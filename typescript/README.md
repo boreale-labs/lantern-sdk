@@ -1,6 +1,6 @@
 # lantern-protocol (TypeScript)
 
-The TypeScript library of the [Lantern protocol](https://github.com/JigSawFr/lantern),
+The TypeScript library of the [Lantern protocol](https://github.com/boreale-labs/lantern),
 the open REST/JSON protocol between console homebrews and the library
 servers people run at home for their own games
 ([lantern.boreale.dev](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)):
@@ -319,6 +319,16 @@ const { decision, reasons } = installDecision(app, formats, satisfies, installed
 const pick = preferVariant(variantsOfOneGame); // Annex B.15: fewest requires, smallest, smaller id
 await client.apps({ format: "nsz" }); // L-6.2-7
 await client.missing(installed, ["update"], { formats, satisfies }); // L-6.3-3
+```
+
+A `nup` is a package a launcher runs from the SD card (Annex A.1): the client places it and never installs it, and
+its app always says `requires` `sd-launcher`, a token the user gives in the client's settings. `nupFiles()` says where
+to write it and in which parts; write each file as `<path>.part`, check the SHA-256 of the whole, then rename it (L-A.1-3):
+
+```ts
+for (const { path, size } of nupFiles(app.name, app.app_id, app.version_code, app.size, true)) {
+  // /Games/<name> [<app_id>][v<version_code>].nup, then .nup.001, .nup.002 on FAT32 (L-A.1-2, L-A.1-4)
+}
 ```
 
 The toolkit's server lists every variant, filters `GET /v1/apps?format=` (an
