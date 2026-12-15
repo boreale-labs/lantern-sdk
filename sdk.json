@@ -83,7 +83,7 @@
       "adapters": [
         "net/http"
       ],
-      "requires": "Go 1.25.0+",
+      "requires": "Go 1.26.0+",
       "readme": "go/README.md"
     },
     {
