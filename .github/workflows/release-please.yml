@@ -32,20 +32,20 @@ jobs:
       # the app (not set up yet: RELEASING.md), nothing is released.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
-        if: vars.RELEASE_APP_ID != ''
+        if: vars.RELEASE_APP_CLIENT_ID != '' || vars.RELEASE_APP_ID != ''
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID || vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
-        if: vars.RELEASE_APP_ID != ''
+        if: vars.RELEASE_APP_CLIENT_ID != '' || vars.RELEASE_APP_ID != ''
         with:
           token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
       - name: Without the release app
-        if: vars.RELEASE_APP_ID == ''
-        run: echo "No RELEASE_APP_ID variable, so no release pull request (RELEASING.md says how to set it up)." >> "$GITHUB_STEP_SUMMARY"
+        if: vars.RELEASE_APP_CLIENT_ID == '' && vars.RELEASE_APP_ID == ''
+        run: echo "No RELEASE_APP_CLIENT_ID (or RELEASE_APP_ID) variable, so no release pull request (RELEASING.md says how to set it up)." >> "$GITHUB_STEP_SUMMARY"
 
       # The release pull request, as release-please left it
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
