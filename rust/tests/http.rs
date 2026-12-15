@@ -59,6 +59,7 @@ fn tls_server() -> (u16, String, Arc<AtomicUsize>) {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         certified.signing_key.serialize_der(),
     ));
+    #[allow(deprecated)] // the library's own choice, see src/http_transport.rs
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

@@ -202,6 +202,10 @@ impl HttpTransport {
                 "pin",
             ));
         }
+        // rustls 0.23.48 deprecates the ring provider for lacking post-quantum key
+        // exchange. The server's key is pinned (SPEC.md § 5.3), so the exchange's
+        // quantum resistance adds nothing here, and aws-lc-rs would need a C build.
+        #[allow(deprecated)]
         let provider = Arc::new(ring::default_provider());
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
