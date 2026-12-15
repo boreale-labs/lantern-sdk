@@ -22,7 +22,7 @@ use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -81,14 +81,16 @@ fn cipher(key: &[u8]) -> Result<XChaCha20Poly1305> {
     if key.len() != KEY {
         return Err(Error::document("XChaCha20-Poly1305 takes a 32-byte key"));
     }
-    Ok(XChaCha20Poly1305::new(Key::from_slice(key)))
+    XChaCha20Poly1305::new_from_slice(key)
+        .map_err(|_| Error::document("XChaCha20-Poly1305 takes a 32-byte key"))
 }
 
 fn nonce(nonce: &[u8]) -> Result<&XNonce> {
     if nonce.len() != NONCE {
         return Err(Error::document("XChaCha20-Poly1305 takes a 24-byte nonce"));
     }
-    Ok(XNonce::from_slice(nonce))
+    <&XNonce>::try_from(nonce)
+        .map_err(|_| Error::document("XChaCha20-Poly1305 takes a 24-byte nonce"))
 }
 
 /// The ciphertext, then its 16-byte tag.
