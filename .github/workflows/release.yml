@@ -356,7 +356,7 @@ jobs:
             echo "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$RUNNER_TEMP/.npmrc"
             export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc"
           fi
-          npm publish "dist/lantern-protocol-$VERSION.tgz" --provenance --access public
+          npm publish "./dist/lantern-protocol-$VERSION.tgz" --provenance --access public
 
   # pub.dev, by trusted publishing (OIDC): pub.dev trusts this repository's
   # tags `v{{version}}` and the pub environment (RELEASING.md); `dart pub
