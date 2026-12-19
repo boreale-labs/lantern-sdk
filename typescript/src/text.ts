@@ -11,3 +11,10 @@
 export function caseless(text: string | undefined): string {
   return (text ?? "").normalize("NFD").toUpperCase().toLowerCase().normalize("NFD");
 }
+
+/** `value` without its trailing slashes (a loop, not a pattern: a long run of slashes cannot make it slow). */
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end--;
+  return value.slice(0, end);
+}

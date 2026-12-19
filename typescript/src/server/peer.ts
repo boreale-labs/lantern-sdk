@@ -35,6 +35,7 @@ import type { LanternClient } from "../client/client.ts";
 import { PEER_SERVICE } from "../dnssd.ts";
 import { DATAGRAM, NAME, printable } from "../limits.ts";
 import { GRANT_HEADER, grantKey, plainHttpToPeer, verifyGrant } from "../peers.ts";
+import { trimTrailingSlashes } from "../text.ts";
 import { sendFile } from "./adapters.ts";
 import { isLocalAddress } from "./discovery.ts";
 import { DnssdAdvertiser, type DnssdOptions } from "./dnssd.ts";
@@ -83,7 +84,7 @@ export class PeerServer {
     this.files = options.files;
     this.keys = options.keys;
     this.slots = slots;
-    this.base = (options.base ?? "/lantern").replace(/\/+$/, "");
+    this.base = trimTrailingSlashes(options.base ?? "/lantern");
     this.name = printable(options.name ?? "Lantern peer", NAME);
     this.uid = options.uid === undefined ? randomUUID() : checkUid(options.uid);
     this.clock = options.clock ?? (() => Date.now() / 1000);

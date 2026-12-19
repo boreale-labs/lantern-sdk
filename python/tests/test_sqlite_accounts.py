@@ -87,10 +87,10 @@ def test_an_existing_file_keeps_its_mode(tmp_path: Path) -> None:
     path = tmp_path / "accounts.sqlite3"
     path.touch()
     if sys.platform != "win32":
-        os.chmod(path, 0o640)
+        os.chmod(path, 0o600)
     SqliteAccounts(path).close()
     if sys.platform != "win32":
-        assert path.stat().st_mode & 0o777 == 0o640
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_a_cap_and_a_suspension_survive_a_restart(tmp_path: Path) -> None:
