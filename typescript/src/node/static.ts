@@ -10,8 +10,7 @@
  * below the root (L-21.1-2).
  */
 
-import { createReadStream } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { DocumentError, SCHEMA } from "../base.ts";
 import type { LanternClient } from "../client/client.ts";
@@ -54,26 +53,37 @@ export class FileStaticSource implements StaticSource {
   async read(rel: string, limit: number): Promise<Uint8Array | undefined> {
     const path = await this.#path(rel);
     if (path === undefined) return undefined;
-    const info = await stat(path);
-    if (!info.isFile()) return undefined;
-    if (info.size > limit) throw new DocumentError(`more than ${limit} bytes`, rel);
-    return new Uint8Array(await readFile(path));
+    // opened first, then checked through the handle: the file checked is the file read
+    const file = await open(path, "r");
+    try {
+      const info = await file.stat();
+      if (!info.isFile()) return undefined;
+      if (info.size > limit) throw new DocumentError(`more than ${limit} bytes`, rel);
+      return new Uint8Array(await file.readFile());
+    } finally {
+      await file.close();
+    }
   }
 
   async stream(rel: string): Promise<AsyncIterable<Uint8Array> | undefined> {
     const path = await this.#path(rel);
-    if (path === undefined || !(await stat(path)).isFile()) return undefined;
-    return createReadStream(path) as AsyncIterable<Uint8Array>;
+    if (path === undefined) return undefined;
+    const file = await open(path, "r");
+    if (!(await file.stat()).isFile()) {
+      await file.close();
+      return undefined;
+    }
+    return file.createReadStream() as AsyncIterable<Uint8Array>; // closes the handle when it ends
   }
 
   async range(rel: string, start: number, end: number): Promise<Uint8Array | undefined> {
     const path = await this.#path(rel);
     if (path === undefined) return undefined;
-    const info = await stat(path);
-    if (!info.isFile()) return undefined;
-    if (start < 0 || end < start || end >= info.size) throw new DocumentError(`${rel}: no bytes ${start}-${end}`);
     const file = await open(path, "r");
     try {
+      const info = await file.stat();
+      if (!info.isFile()) return undefined;
+      if (start < 0 || end < start || end >= info.size) throw new DocumentError(`${rel}: no bytes ${start}-${end}`);
       const out = new Uint8Array(end - start + 1);
       const { bytesRead } = await file.read(out, 0, out.length, start);
       if (bytesRead !== out.length) throw new DocumentError(`${rel}: a short read`);

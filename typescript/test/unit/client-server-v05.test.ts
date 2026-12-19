@@ -489,7 +489,9 @@ describe("a static library written from the demo (SPEC.md § 21)", () => {
   test("over HTTP, whatever the Content-Type", async () => {
     const server = http.createServer((req, res) => {
       try {
-        const data = readFileSync(join(out, decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/")));
+        const asked = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
+        if (asked.includes("..")) throw new Error("a path above the folder");
+        const data = readFileSync(join(out, asked));
         res.setHeader("Content-Type", "application/octet-stream");
         res.end(data);
       } catch {

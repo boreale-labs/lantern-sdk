@@ -53,19 +53,23 @@ export class FileRef {
   }
 }
 
-const RANGE = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/;
+// the digits and the blanks around them never overlap, so a long run of blanks cannot make it backtrack
+const RANGE = /^bytes\s*=\s*(?:(\d+)\s*)?-\s*(\d*)$/;
 
 /** [first, last] byte of a single range (RFC 9110 § 14), "unsatisfiable", or undefined to ignore it. */
 export function parseRange(header: string, size: number): [number, number] | "unsatisfiable" | undefined {
-  const m = RANGE.exec(header);
-  if (m === null || (m[1] === "" && m[2] === "")) return undefined;
-  if (m[1] === "") {
-    const n = Number(m[2]);
+  const m = RANGE.exec(header.trim());
+  if (m === null) return undefined;
+  const from = m[1] ?? "";
+  const to = m[2] ?? "";
+  if (from === "" && to === "") return undefined;
+  if (from === "") {
+    const n = Number(to);
     return n > 0 && size > 0 ? [Math.max(0, size - n), size - 1] : "unsatisfiable";
   }
-  const first = Number(m[1]);
-  const last = m[2] !== "" ? Number(m[2]) : size - 1;
-  if (m[2] !== "" && last < first) return undefined;
+  const first = Number(from);
+  const last = to !== "" ? Number(to) : size - 1;
+  if (to !== "" && last < first) return undefined;
   if (first >= size) return "unsatisfiable";
   return [first, Math.min(last, size - 1)];
 }

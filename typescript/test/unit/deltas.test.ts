@@ -581,9 +581,11 @@ describe("a static library's chunk indexes (SPEC.md § 21.1, § 22)", () => {
     let ranges = 0;
     const serve = (honour: boolean) =>
       http.createServer((req, res) => {
-        const path = join(folder, decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/"));
+        const asked = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
+        const path = join(folder, asked);
         let size: number;
         try {
+          if (asked.includes("..")) throw new Error("a path above the folder");
           size = statSync(path).size;
         } catch {
           res.statusCode = 404;

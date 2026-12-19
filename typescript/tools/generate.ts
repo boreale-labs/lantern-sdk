@@ -368,7 +368,12 @@ function main(argv: string[]): number {
   const stale: string[] = [];
   for (const [rel, content] of Object.entries(files)) {
     const path = join(OUT, rel);
-    const current = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+    let current: string | undefined;
+    try {
+      current = readFileSync(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     if (current !== content) {
       stale.push(rel);
       if (!check) {
