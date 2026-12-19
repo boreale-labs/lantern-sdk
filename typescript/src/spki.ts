@@ -54,10 +54,14 @@ export function spkiDer(certificate: Uint8Array): Uint8Array {
   return certificate.slice(spki[1], spki[2]);
 }
 
+const PEM_BEGIN = "-----BEGIN CERTIFICATE-----";
+const PEM_END = "-----END CERTIFICATE-----";
+
 /** The DER bytes of a PEM certificate (its first). */
 export function pemToDer(pem: string): Uint8Array {
-  const m = /-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/.exec(pem);
-  const der = m?.[1] !== undefined ? fromBase64(m[1].replace(/\s+/g, "")) : undefined;
+  const begin = pem.indexOf(PEM_BEGIN);
+  const end = begin < 0 ? -1 : pem.indexOf(PEM_END, begin + PEM_BEGIN.length);
+  const der = end >= 0 ? fromBase64(pem.slice(begin + PEM_BEGIN.length, end).replace(/\s+/g, "")) : undefined;
   if (der === undefined) throw new CertificateError("not a PEM certificate");
   return der;
 }

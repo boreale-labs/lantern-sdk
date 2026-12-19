@@ -30,6 +30,7 @@ import { CHEAT_SET } from "../limits.ts";
 import { nodeSha256 } from "../node/hash.ts";
 import { profile, singleFilePath } from "../profiles.ts";
 import { definition } from "../schema.ts";
+import { trimTrailingSlashes } from "../text.ts";
 import { uniqueTokens } from "../variants.ts";
 import { utc } from "./accounts.ts";
 import type { LibraryChange } from "./events.ts";
@@ -264,7 +265,7 @@ export class MemoryLibrary implements Library, Journal {
       deltas?: false | { min?: number; max?: number };
     } = {},
   ) {
-    this.base = (options.base ?? "/api/lantern").replace(/\/+$/, "");
+    this.base = trimTrailingSlashes(options.base ?? "/api/lantern");
     this.#deltas = options.deltas === false ? undefined : { min: DELTAS_MIN, max: DELTAS_MAX, ...options.deltas };
     const families = new Set(options.families ?? LIBRARY_FAMILIES);
     if (this.#deltas === undefined) families.delete("deltas");

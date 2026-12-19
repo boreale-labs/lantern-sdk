@@ -118,7 +118,7 @@ export function isPrivateAddress(host: string): boolean {
     const [a = 0, b = 0] = v4;
     return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
   }
-  if (!h.includes(":") || !/^[0-9a-f:.%a-z0-9]+$/.test(h)) return false;
+  if (!h.includes(":") || !/^[0-9a-z:.%]+$/.test(h)) return false;
   const first = h.split(":")[0] ?? "";
   if (first === "") return false;
   const word = Number.parseInt(first, 16);
