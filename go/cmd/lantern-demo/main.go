@@ -97,7 +97,7 @@ func run(addr, cert, key, discovery, dnssd, mirror string, multicast bool, acc a
 		SoftwareName: "lantern-demo-go", SoftwareVersion: lantern.Version,
 		Motd:        "A fictional library, for tests.",
 		CORSOrigins: []string{demo.Origin},
-		OnError:     func(r *http.Request, err error) { log.Printf("%s %s: %v", r.Method, r.URL.Path, err) },
+		OnError:     func(r *http.Request, err error) { log.Printf("%q %q: %q", r.Method, r.URL.Path, err.Error()) },
 	}
 	demo.Serve(&opts, acc.on)
 	if acc.on {
