@@ -550,7 +550,7 @@ def main() -> None:
              ("Lantern", LANTERN_URL, "The protocol these libraries speak."),
              ("Specification", f"{LANTERN_URL}spec/", "The Lantern specification the libraries follow.")]), encoding="utf-8")
     host = boreale.urlparse(SITE_URL).hostname if hasattr(boreale, "urlparse") else SITE_URL.split("/")[2]
-    if host and not host.endswith("github.io"):
+    if host and host != "github.io" and not host.endswith(".github.io"):
         (out / "CNAME").write_text(host + "\n", encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
     print(f"build_site: {len(urls)} pages in {out}")
