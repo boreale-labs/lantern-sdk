@@ -150,7 +150,11 @@ static lantern_status folder_begin(void* user, lantern_str path, lantern_error* 
         return folder_error(error, "the file's name is too long");
     if (!make_folders(folder->target))
         return folder_error(error, "cannot make the folders");
-    folder->file = fopen(folder->temporary, "wb");
+    /* Created readable by others and writable by its owner, whatever the umask lets through. */
+    const int fd = open(folder->temporary, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    folder->file = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (fd >= 0 && folder->file == NULL)
+        close(fd);
     return folder->file != NULL ? LANTERN_OK : folder_error(error, "cannot write the file");
 }
 
