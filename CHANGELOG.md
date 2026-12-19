@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/boreale-labs/lantern-sdk/compare/v0.5.0...v0.5.1) (2026-12-19)
+
+
+### 🐞 Bug Fixes
+
+* **go:** quote request data in the demo server's error log ([#264](https://github.com/boreale-labs/lantern-sdk/issues/264)) ([4cdded3](https://github.com/boreale-labs/lantern-sdk/commit/4cdded3eb90fab11a0238cb1d19a1597e796c300))
+* **typescript:** publish the npm tarball by a relative path ([#261](https://github.com/boreale-labs/lantern-sdk/issues/261)) ([faf725f](https://github.com/boreale-labs/lantern-sdk/commit/faf725ff6c8ca37768a176d1ead9fa21858338b9))
+
 ## [0.5.0](https://github.com/boreale-labs/lantern-sdk/compare/v0.4.0...v0.5.0) (2026-12-15)
 
 

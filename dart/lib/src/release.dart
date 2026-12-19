@@ -6,7 +6,7 @@
 library;
 
 /// The SDK's version.
-const String lanternVersion = '0.5.0'; // x-release-please-version
+const String lanternVersion = '0.5.1'; // x-release-please-version
 
 /// The `User-Agent` a client sends by default.
 const String defaultUserAgent = 'lantern-protocol/$lanternVersion (dart)';
