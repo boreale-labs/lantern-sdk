@@ -296,12 +296,14 @@ jobs:
 
   windows:
     name: windows (${{ matrix.compiler }})
+    # The reduced matrix leaves out clang-cl. Not a matrix `exclude`: with only `include` entries
+    # GitHub creates no job at all for it
+    if: inputs.full || matrix.compiler != 'clang-cl'
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        exclude: ${{ fromJSON(inputs.full && '[]' || '[{"compiler":"clang-cl"}]') }}
         include:
           - { compiler: msvc, toolset: "" }
           - { compiler: clang-cl, toolset: "-T ClangCL" }

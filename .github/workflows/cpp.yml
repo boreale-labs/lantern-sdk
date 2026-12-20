@@ -133,13 +133,14 @@ jobs:
   # build of Ubuntu's GCC
   linux:
     name: linux (${{ matrix.name }})
+    # The reduced matrix leaves out the two libc++ builds (the sanitizer and tidy jobs cover libc++);
+    # not a matrix `exclude`, which with only `include` entries leaves GitHub no job to create
+    if: inputs.full || !startsWith(matrix.name, 'clang, libc++')
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # The reduced matrix leaves out the two libc++ builds (the sanitizer and tidy jobs cover libc++)
-        exclude: ${{ fromJSON(inputs.full && '[]' || '[{"name":"clang, libc++"},{"name":"clang, libc++, no exceptions"}]') }}
         include:
           # tls: libcurl, mbedTLS and openssl, for the TLS adapters and their
           # tests against the reference server over HTTPS, and Python's
@@ -415,12 +416,14 @@ jobs:
 
   windows:
     name: windows (${{ matrix.compiler }})
+    # The reduced matrix leaves out clang-cl. Not a matrix `exclude`: with only `include` entries
+    # GitHub creates no job at all for it
+    if: inputs.full || matrix.compiler != 'clang-cl'
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        exclude: ${{ fromJSON(inputs.full && '[]' || '[{"compiler":"clang-cl"}]') }}
         include:
           - { compiler: msvc, toolset: "" }
           - { compiler: clang-cl, toolset: "-T ClangCL" }
