@@ -68,14 +68,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lantern-reference-") as folder:
         root = Path(folder)
         library_root = fiction.make(root / "library")
-        password = ls.hash_password("frost-lantern", 1000)
+        password_hash = ls.hash_password("frost-lantern", 1000)
         users = root / "users.json"
         accounts = (
-            [{"name": "lea", "password": password, "scopes": ["library", "cheats"], "state": "active"}]
+            [{"name": "lea", "password": password_hash, "scopes": ["library", "cheats"], "state": "active"}]
             if args.public
             else [
-                {"name": "lea", "password": password, "scopes": LEA + (SYNC if args.v05 else []), "state": "active"},
-                {"name": "ada", "password": password, "scopes": EVERY + (SYNC if args.v05 else []), "state": "active"},
+                {"name": "lea", "password": password_hash, "scopes": LEA + (SYNC if args.v05 else []), "state": "active"},
+                {"name": "ada", "password": password_hash, "scopes": EVERY + (SYNC if args.v05 else []), "state": "active"},
             ]
         )
         users.write_text(json.dumps({"schema": 1, "public": args.public, "users": accounts}), encoding="utf-8")

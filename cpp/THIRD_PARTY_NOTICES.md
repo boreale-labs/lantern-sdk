@@ -20,6 +20,10 @@ in `LICENSES/`.
 - From: <https://monocypher.org/download/monocypher-4.0.2.tar.gz>, checked
   against the SHA-512 the site publishes next to it:
   `bf275d4c53ff94af6cdc723a4e002e9f080f4d1436c86c76bb37870b34807f1d7b32331d8ff8a1aeb369e946f3769021e03e63efac25b82efc5abf54dc084714`.
+- One change to `monocypher.c`: the products of `s4` in `poly_block` (the four
+  `(u64)s4*rr…` terms) are cast to 64 bits before they are multiplied, so that no
+  scanner reads them as a 32-bit overflow. The values are 26-bit limbs, and the result is
+  the same.
 - Licence: `BSD-2-Clause OR CC0-1.0`, at the user's choice.
   Copyright (c) 2017-2023 Loup Vaillant, 2017-2019 Michael Savage,
   2017-2023 Fabio Scotoni.
