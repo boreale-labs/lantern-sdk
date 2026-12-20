@@ -496,6 +496,44 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON -DLANTERN_MBEDTLS=ON
           cmake --build build -j "$(nproc)"
 
+  # The Switch 2 (compile only: it has never run on a console), with the
+  # mbedTLS adapter. libounce, a libnx fork, and its CMake toolchain come
+  # from ounce-devkit's pacman repository on top of the Switch's image,
+  # which ships switch-mbedtls: devkitPro's portlibs that use only the C
+  # library and libnx build unchanged against libounce. Aurore's Switch 2
+  # image is not needed: its drako3d and uam2 are for rendering. Not required
+  # yet, like Aurore's: to make required once it has passed.
+  switch2:
+    name: switch 2 (libounce)
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 20
+    container:
+      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    env:
+      # The commit of ounce-devkit whose install.sh checks the repository's signing key
+      OUNCE_DEVKIT_COMMIT: 707bcc9f2ce4042bd34eff03b6d3f7eb2670aa2b
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: libounce
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends ca-certificates curl
+          # devkitA64 at the repository's current version: libounce's C++ library must be as new as the compiler's
+          dkp-pacman -Sy --noconfirm devkitA64
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" \
+            "https://raw.githubusercontent.com/ouncebrew/ounce-devkit/$OUNCE_DEVKIT_COMMIT/install.sh"
+          sh "$RUNNER_TEMP/install.sh"
+          dkp-pacman -Q libounce devkitA64 switch-mbedtls
+      - name: Build
+        run: |
+          . "$DEVKITPRO/switch2vars.sh"
+          aarch64-none-elf-cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON -DLANTERN_MBEDTLS=ON
+          cmake --build build -j "$(nproc)"
+
   ctr:
     name: 3ds (devkitARM)
     runs-on: ubuntu-26.04
