@@ -301,10 +301,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        exclude: ${{ fromJSON(inputs.full && '[]' || '[{"compiler":"clang-cl"}]') }}
-        include:
-          - { compiler: msvc, toolset: "" }
-          - { compiler: clang-cl, toolset: "-T ClangCL" }
+        # The reduced matrix leaves out clang-cl (not a matrix `exclude` on `include` entries: GitHub
+        # then creates no job at all); its toolset is set where it is used
+        compiler: ${{ fromJSON(inputs.full && '["msvc","clang-cl"]' || '["msvc"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -323,7 +322,7 @@ jobs:
             -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF "-DCMAKE_VS_GLOBALS=UseMultiToolTask=true;EnforceProcessCountAcrossBuilds=true"
           cmake --build build --config Debug --parallel
         env:
-          TOOLSET: ${{ matrix.toolset }}
+          TOOLSET: ${{ matrix.compiler == 'clang-cl' && '-T ClangCL' || '' }}
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure -R "c_unit|c_abi|c_readme"
 

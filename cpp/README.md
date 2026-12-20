@@ -638,7 +638,7 @@ If-Match, another generation, another device's item, malformed items), +deltas (
 again, the route, a newer version put together from the older) and +encrypted_saves (except without it, where a backup with an
 encryption must be a 400); anonymously the suite leaves out the signed requests it has no key
 for and the writing of a set. `ctest -R server` plays the library read by this library's own
-client over the listener, `ctest -R unit` the server's cases in memory.
+client over the listener, `ctest -R unit` (five tests, one per group of source files, run side by side) the server's cases in memory.
 
 Not in this slice, and so not offered by the handshake: discovery; chunks and differential updates for the homebrew
 packages (§ 22); compression of the JSON (§ 2.1: the
