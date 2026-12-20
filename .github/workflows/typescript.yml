@@ -20,6 +20,12 @@ name: typescript
 # Python library its tests run, and this workflow (.github/scripts/changes.sh)
 on:
   workflow_call:
+    inputs:
+      # The whole matrix (nightly, on demand, label ci-full, .github/ changed);
+      # a pull request and a push to main run a smaller one
+      full:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -85,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [ "22.18", "22", "24", "26" ]
+        node: ${{ fromJSON(inputs.full && '["22.18","22","24","26"]' || '["22.18","26"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ "xcode-27", "windows-2025" ]
+        os: ${{ fromJSON(inputs.full && '["xcode-27","windows-2025"]' || '["windows-2025"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [ "22", "26" ]
+        node: ${{ fromJSON(inputs.full && '["22","26"]' || '["26"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

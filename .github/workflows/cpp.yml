@@ -17,6 +17,12 @@ name: cpp
 # the malicious test server its integration tests run (.github/scripts/changes.sh)
 on:
   workflow_call:
+    inputs:
+      # The whole matrix (nightly, on demand, label ci-full, .github/ changed);
+      # a pull request and a push to main run a smaller one
+      full:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,7 +88,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [ dev, noexcept, asan, ubsan ]
+        preset: ${{ fromJSON(inputs.full && '["dev","noexcept","asan","ubsan"]' || '["dev","asan"]') }}
     env:
       # The image's GCC, in /usr/local (cc and c++ are Debian's)
       CC: gcc
@@ -132,6 +138,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The reduced matrix leaves out the two libc++ builds (the sanitizer and tidy jobs cover libc++)
+        exclude: ${{ fromJSON(inputs.full && '[]' || '[{"name":"clang, libc++"},{"name":"clang, libc++, no exceptions"}]') }}
         include:
           # tls: libcurl, mbedTLS and openssl, for the TLS adapters and their
           # tests against the reference server over HTTPS, and Python's
@@ -233,7 +241,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [ asan, tsan ]
+        preset: ${{ fromJSON(inputs.full && '["asan","tsan"]' || '["tsan"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -273,7 +281,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stdlib: [ libc++, libstdc++ ]
+        stdlib: ${{ fromJSON(inputs.full && '["libc++","libstdc++"]' || '["libc++"]') }}
     env:
       # Ubuntu's LLVM 22, whose checks the code is clean of: clang-tidy 23
       # brings new ones (readability-trailing-comma, pointees in
@@ -380,7 +388,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        consumer: [ package, subdirectory ]
+        consumer: ${{ fromJSON(inputs.full && '["package","subdirectory"]' || '["package"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -412,6 +420,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        exclude: ${{ fromJSON(inputs.full && '[]' || '[{"compiler":"clang-cl"}]') }}
         include:
           - { compiler: msvc, toolset: "" }
           - { compiler: clang-cl, toolset: "-T ClangCL" }
@@ -440,6 +449,8 @@ jobs:
         run: ctest --test-dir build -C Debug --output-on-failure -R unit
 
   macos:
+    # Only in the full matrix: the macOS runners are the scarce ones
+    if: inputs.full
     # macOS 27 and Xcode 27, a preview image, as Aurore's
     runs-on: xcode-27
     # Not required, as in Aurore: GitHub's macOS runners sometimes leave the
@@ -573,7 +584,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        abi: [ arm64-v8a, armeabi-v7a, x86_64 ]
+        abi: ${{ fromJSON(inputs.full && '["arm64-v8a","armeabi-v7a","x86_64"]' || '["arm64-v8a"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -593,6 +604,7 @@ jobs:
 
   ios:
     name: ios (Xcode)
+    if: inputs.full
     # macOS 27 and Xcode 27, as Aurore's
     runs-on: xcode-27
     # Not required, as Aurore's ios and macos jobs (see macos above)
