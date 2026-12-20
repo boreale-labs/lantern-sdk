@@ -133,27 +133,22 @@ jobs:
   # build of Ubuntu's GCC
   linux:
     name: linux (${{ matrix.name }})
-    # The reduced matrix leaves out the two libc++ builds (the sanitizer and tidy jobs cover libc++);
-    # not a matrix `exclude`, which with only `include` entries leaves GitHub no job to create
-    if: inputs.full || !startsWith(matrix.name, 'clang, libc++')
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # tls: libcurl, mbedTLS and openssl, for the TLS adapters and their
-          # tests against the reference server over HTTPS, and Python's
-          # cryptography for the malicious server's TLS scenarios. With
-          # clang's source-based coverage: the report goes to the summary
-          - { name: "clang, libstdc++, coverage", cc: clang, packages: "tls coverage", preset: coverage }
-          - { name: "clang, libc++", cc: clang, packages: "libcxx tls", cxxflags: "-stdlib=libc++" }
-          # The library, its tests, the adapters and the example with -fno-exceptions -fno-rtti
-          - { name: "clang, libc++, no exceptions", cc: clang, packages: "libcxx tls", cxxflags: "-stdlib=libc++", preset: noexcept }
-          # The 32-bit consoles (3DS, Vita) and armeabi-v7a, on a desktop;
-          # the adapters' and the compression libraries are the runner's 64-bit ones: left out
-          - { name: "gcc 15, 32-bit", cc: gcc, packages: "multilib", cxxflags: "-m32", cflags: "-m32",
-              cmake: "-DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF -DLANTERN_ZSTD=OFF -DLANTERN_BROTLI=OFF" }
+        # The reduced matrix leaves out the two libc++ builds (the sanitizer and tidy jobs cover
+        # libc++); not a matrix `exclude` on `include` entries (GitHub then creates no job at all).
+        # The entries, whole matrix then reduced one:
+        # - tls: libcurl, mbedTLS and openssl, for the TLS adapters and their tests against the
+        #   reference server over HTTPS, and Python's cryptography for the malicious server's TLS
+        #   scenarios; with clang's source-based coverage the report goes to the summary
+        # - clang, libc++, no exceptions: the library, its tests, the adapters and the example with
+        #   -fno-exceptions -fno-rtti
+        # - gcc 15, 32-bit: the 32-bit consoles (3DS, Vita) and armeabi-v7a, on a desktop; the
+        #   adapters' and the compression libraries are the runner's 64-bit ones: left out
+        include: ${{ fromJSON(inputs.full && '[{"name":"clang, libstdc++, coverage","cc":"clang","packages":"tls coverage","preset":"coverage"},{"name":"clang, libc++","cc":"clang","packages":"libcxx tls","cxxflags":"-stdlib=libc++"},{"name":"clang, libc++, no exceptions","cc":"clang","packages":"libcxx tls","cxxflags":"-stdlib=libc++","preset":"noexcept"},{"name":"gcc 15, 32-bit","cc":"gcc","packages":"multilib","cxxflags":"-m32","cflags":"-m32","cmake":"-DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF -DLANTERN_ZSTD=OFF -DLANTERN_BROTLI=OFF"}]' || '[{"name":"clang, libstdc++, coverage","cc":"clang","packages":"tls coverage","preset":"coverage"},{"name":"gcc 15, 32-bit","cc":"gcc","packages":"multilib","cxxflags":"-m32","cflags":"-m32","cmake":"-DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF -DLANTERN_ZSTD=OFF -DLANTERN_BROTLI=OFF"}]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -416,17 +411,14 @@ jobs:
 
   windows:
     name: windows (${{ matrix.compiler }})
-    # The reduced matrix leaves out clang-cl. Not a matrix `exclude`: with only `include` entries
-    # GitHub creates no job at all for it
-    if: inputs.full || matrix.compiler != 'clang-cl'
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { compiler: msvc, toolset: "" }
-          - { compiler: clang-cl, toolset: "-T ClangCL" }
+        # The reduced matrix leaves out clang-cl (not a matrix `exclude` on `include` entries: GitHub
+        # then creates no job at all); its toolset is set where it is used
+        compiler: ${{ fromJSON(inputs.full && '["msvc","clang-cl"]' || '["msvc"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -447,7 +439,7 @@ jobs:
             -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF -DLANTERN_ZSTD=OFF -DLANTERN_BROTLI=OFF "-DCMAKE_VS_GLOBALS=UseMultiToolTask=true;EnforceProcessCountAcrossBuilds=true"
           cmake --build build --config Debug --parallel
         env:
-          TOOLSET: ${{ matrix.toolset }}
+          TOOLSET: ${{ matrix.compiler == 'clang-cl' && '-T ClangCL' || '' }}
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure -R unit
 
