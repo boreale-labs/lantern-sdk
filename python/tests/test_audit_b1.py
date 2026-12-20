@@ -82,8 +82,15 @@ def test_two_workers_draw_one_secret(tmp_path: Path) -> None:
 @pytest.mark.parametrize("make", [lambda p: MemoryAccounts(), lambda p: SqliteAccounts(p / "a.db")])
 def test_redeeming_a_non_ascii_code_is_a_miss(tmp_path: Path, make: object) -> None:
     accounts = make(tmp_path)  # type: ignore[operator]
-    assert accounts.redeem("é") is None
-    assert accounts.redeem("\u017f\u017f\u017f\u017f-\u017f\u017f\u017f\u017f") is None
+    try:
+        assert accounts.redeem("é") is None
+        assert accounts.redeem("\u017f\u017f\u017f\u017f-\u017f\u017f\u017f\u017f") is None
+    finally:
+        # The SQLite file's connection: left to the garbage collector, Python 3.14 reports it as an
+        # unclosed database in whichever test happens to be running when it is collected
+        close = getattr(accounts, "close", None)
+        if close is not None:
+            close()
 
 
 def test_the_pairing_desk_does_not_fold_long_s() -> None:

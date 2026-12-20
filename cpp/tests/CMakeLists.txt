@@ -88,7 +88,26 @@ if (LANTERN_BUILD_TESTS)
     if (LANTERN_NO_EXCEPTIONS)
         lantern_no_exceptions(lantern_unit_tests)
     endif ()
-    add_test(NAME unit COMMAND lantern_unit_tests)
+    # One ctest test per group of source files, run side by side (ctest
+    # --parallel): the sanitizers' unit run is one process of ten minutes, the
+    # longest test of a job. A group is doctest's --source-file filter (its
+    # files, comma-separated); the last one takes every file the others do not
+    # name, so no case is left out.
+    set(LANTERN_UNIT_GROUPS
+        "crypto=crypto_tests,signing_tests,encrypted_save_tests"
+        "codecs=deflate_tests,inflate_tests,compression_cache_tests,coding_tests"
+        "server=server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_tests,static_export_tests"
+        "client=client_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,v07_tests,v09_tests,v11_tests")
+    set(LANTERN_UNIT_NAMED "")
+    foreach (entry IN LISTS LANTERN_UNIT_GROUPS)
+        string(REGEX MATCH "^([a-z]+)=(.*)$" unused "${entry}")
+        set(group "${CMAKE_MATCH_1}")
+        string(REPLACE "," ".cpp,*" filter "*${CMAKE_MATCH_2}.cpp")
+        add_test(NAME unit_${group} COMMAND lantern_unit_tests --source-file=${filter})
+        list(APPEND LANTERN_UNIT_NAMED "${filter}")
+    endforeach ()
+    string(REPLACE ";" "," LANTERN_UNIT_EXCLUDE "${LANTERN_UNIT_NAMED}")
+    add_test(NAME unit_rest COMMAND lantern_unit_tests --source-file-exclude=${LANTERN_UNIT_EXCLUDE})
 
     # The server core behind the POSIX listener, read by this library's
     # own client on loopback; and the conformance suite against the demo
