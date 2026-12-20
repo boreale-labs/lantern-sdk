@@ -16,8 +16,19 @@ on:
   push:
     branches: [ main ]
   pull_request:
-  # Every part, on demand
+    # `labeled`: the label ci-full runs the whole matrix
+    types: [ opened, synchronize, reopened, labeled ]
+  # Every part, on demand, and every night with the whole matrix
   workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+
+# The GitHub-hosted runners are capped at 20 jobs at a time for the whole
+# organisation (5 on macOS): a pull request and a push to main run a smaller
+# matrix of each library (`full: false`: the newest and the oldest version,
+# one compiler of each family, no macOS but for the ones no other job covers),
+# and the whole one runs every night, on demand, on a pull request labelled
+# `ci-full`, and when .github/ changes. See CONTRIBUTING.md.
 
 # A new push to a pull request cancels the run on the commit it replaces;
 # on main, every push keeps its own run (a run per commit, for the caches
@@ -46,6 +57,7 @@ jobs:
       dotnet: ${{ steps.files.outputs.dotnet }}
       release: ${{ steps.files.outputs.release }}
       workflows: ${{ steps.files.outputs.workflows }}
+      full: ${{ steps.full.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +70,20 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
         run: .github/scripts/changes.sh "$EVENT" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
+      # The whole matrix: a nightly or manual run, a pull request labelled
+      # ci-full, a change to .github/ (its parts are all true then)
+      - name: Whole matrix?
+        id: full
+        env:
+          EVENT: ${{ github.event_name }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          WORKFLOWS: ${{ steps.files.outputs.workflows }}
+        run: |
+          full=false
+          case "$EVENT" in schedule | workflow_dispatch) full=true ;; esac
+          case ",$LABELS," in *,ci-full,*) full=true ;; esac
+          if [ "$WORKFLOWS" = true ]; then full=true; fi
+          echo "full=$full" | tee -a "$GITHUB_OUTPUT"
 
   cpp:
     needs: changes
@@ -65,6 +91,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/cpp.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   c:
     needs: changes
@@ -72,6 +100,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/c.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   python:
     needs: changes
@@ -79,6 +109,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/python.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   typescript:
     needs: changes
@@ -86,6 +118,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/typescript.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   go:
     needs: changes
@@ -93,6 +127,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/go.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   rust:
     needs: changes
@@ -100,6 +136,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/rust.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   dart:
     needs: changes
@@ -107,6 +145,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/dart.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   dotnet:
     needs: changes
@@ -114,6 +154,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/dotnet.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
 
   release:
     needs: changes

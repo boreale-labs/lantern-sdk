@@ -17,6 +17,12 @@ name: dart
 # it follows, and this workflow (.github/scripts/changes.sh)
 on:
   workflow_call:
+    inputs:
+      # The whole matrix (nightly, on demand, label ci-full, .github/ changed);
+      # a pull request and a push to main run a smaller one
+      full:
+        type: boolean
+        default: false
 
 permissions:
   contents: read

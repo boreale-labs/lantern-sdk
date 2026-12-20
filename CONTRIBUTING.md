@@ -18,7 +18,10 @@ specification's draft. A security flaw is not an issue: see
 - Each language's own checks pass before pushing; its README lists them.
   The CI (`.github/workflows/ci.yml`) runs those of the parts a pull
   request touches, and sums them up in one check, `all green`: the one
-  branch protection requires. A weekly run (`audit.yml`) looks up the
+  branch protection requires. A pull request and a push to main run a
+  reduced matrix (newest and oldest versions, one compiler of each family,
+  macOS only in the full one); the whole matrix runs every night, on a
+  pull request labelled `ci-full` and when `.github/` changes. A weekly run (`audit.yml`) looks up the
   advisories of every language's dependencies, whatever changed.
 - The tests that start a Python harness (`LANTERN_PYTHON`) are skipped on
   your machine without it, and fail when `CI=true` (but for the CI jobs that set `LANTERN_PYTHON_OPTIONAL`, which run without Python): a run that lost its

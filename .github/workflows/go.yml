@@ -13,6 +13,12 @@ name: go
 # shares (.github/scripts/changes.sh)
 on:
   workflow_call:
+    inputs:
+      # The whole matrix (nightly, on demand, label ci-full, .github/ changed);
+      # a pull request and a push to main run a smaller one
+      full:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,12 +85,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ ubuntu-26.04 ]
-        go: [ "1.26", stable ]
-        include:
-          - os: macos-26
-            go: stable
-          - os: windows-2025
-            go: stable
+        go: ${{ fromJSON(inputs.full && '["1.26","stable"]' || '["stable"]') }}
+        include: ${{ fromJSON(inputs.full && '[{"os":"macos-26","go":"stable"},{"os":"windows-2025","go":"stable"}]' || '[{"os":"windows-2025","go":"stable"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,7 +257,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ linux/amd64, linux/arm64, linux/arm, linux/riscv64, darwin/arm64, windows/amd64, freebsd/amd64 ]
+        target: ${{ fromJSON(inputs.full && '["linux/amd64","linux/arm64","linux/arm","linux/riscv64","darwin/arm64","windows/amd64","freebsd/amd64"]' || '["linux/amd64","darwin/arm64","windows/amd64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
