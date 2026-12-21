@@ -38,7 +38,8 @@ class StdlibTransport:
         self.verify = verify and pin is None
         self.pin = pin
         self._context = context or verified_context(cafile)
-        self._context.minimum_version = max(self._context.minimum_version, MINIMUM_VERSION)  # SPEC.md § 2, L-2-9
+        if self._context.minimum_version < MINIMUM_VERSION:  # SPEC.md § 2, L-2-9: never below TLS 1.2
+            self._context.minimum_version = MINIMUM_VERSION
         self._unverified = unverified_context()
         self.seen: str | None = None
 
