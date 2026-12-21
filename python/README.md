@@ -409,9 +409,14 @@ It gives a `FoundServer(root, handshake)`, a `FoundStatic(root, library)` or
 ```python
 from lantern.discovery import directed_broadcast, discover, browse_dnssd
 
-for found in discover([directed_broadcast("192.168.1.20", 24)]):  # UDP 47115 (SPEC.md § 4.1)
+for found in discover():  # UDP 47115 (SPEC.md § 4.1)
     print(found.name, found.url)
+
+discover([directed_broadcast("10.0.3.7", 16)])  # a network that is not a /24
 ```
+
+With no address, `discover()` and `discover_peers()` send to `255.255.255.255`
+and to the broadcast address of this machine's /24.
 
 A reply is a hint, never a proof: the client then reads the handshake over
 TLS and pairs. DNS-SD (`_lantern._tcp`) needs an mDNS stack, which the
@@ -778,10 +783,11 @@ that ends TLS, give `scheme="https"`.
 
 `lantern.server.discovery`: `DiscoveryResponder(app, https_port).start()`
 answers LAN discovery on UDP 47115 (local networks only, a few times a
-second per address). It listens on the machine's LAN interface only, on its
-address and on its network's broadcast address (`prefix=24` unless the
-network is another size); `host="0.0.0.0"` hears every interface,
-`host="127.0.0.1"` this machine alone. `Peer.discovery(port, host)` and
+second per address). It listens on the machine's LAN interface only: on its
+address, on its network's broadcast address and on `255.255.255.255`, where
+it hears that network alone (`prefix=24` unless the network is another
+size); `host="0.0.0.0"` hears every interface, `host="127.0.0.1"` this machine
+alone. `Peer.discovery(port, host)` and
 `python -m lantern.peer --discovery-host` choose the same way; `advertise_dnssd()` advertises with DNS-SD (the
 `dnssd` extra; one address or a list, IPv4 and IPv6 alike, so a dual-stack server
 is found on both). Multicast is not testable in CI: the tests cover the logic
