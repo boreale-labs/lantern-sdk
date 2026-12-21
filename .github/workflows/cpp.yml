@@ -518,12 +518,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: libounce
+      - name: curl
         run: |
           apt-get update -q
           apt-get install -y -q --no-install-recommends ca-certificates curl
-          # devkitA64 at the repository's current version: libounce's C++ library must be as new as the compiler's
-          dkp-pacman -Sy --noconfirm devkitA64
+      # devkitA64 at the repository's current version: libounce's C++ library must be as new as the compiler's.
+      # The action retries the sync and falls back to the cache when pkg.devkitpro.org answers 403.
+      - name: devkitA64
+        uses: boreale-labs/.github/.github/actions/dkp-pacman@553245f97980e899a59a4188e2b1d23d1abd3969
+        with:
+          packages: devkitA64
+          key: switch2
+      - name: libounce
+        run: |
           curl -fsSL -o "$RUNNER_TEMP/install.sh" \
             "https://raw.githubusercontent.com/ouncebrew/ounce-devkit/$OUNCE_DEVKIT_COMMIT/install.sh"
           sh "$RUNNER_TEMP/install.sh"
