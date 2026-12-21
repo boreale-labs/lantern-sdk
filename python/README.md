@@ -246,10 +246,14 @@ numbering, and the client says so before it reads a byte, and refuses only a ver
 (`exact`), never a floor the server worked out:
 
 ```python
-client.download_app(app, "frostline.nsp", system="17.0.2",
-                    on_system=lambda check: confirm(check.says))  # "system 18.1.0 or later; this device has 17.0.2"; False stops (SystemTooOld)
-check_min_system(app, "17.0.2")  # SystemCheck("ok" | "warn" | "refusable", says), with no network (L-6.1-8, L-6.1-9)
-system_version_from_packed(1209008128)  # "18.1.0": a Switch RequiredSystemVersion, for a server that reads a package's cnmt
+client.download_app(
+    app,
+    "frostline.nsp",
+    system="17.0.2",
+    on_system=lambda check: confirm(check.says),  # "system 18.1.0 or later; this device has 17.0.2"; False stops
+)  # SystemTooOld when it stops, or for an exact version nobody said to go on with
+check_min_system(app, "17.0.2")  # SystemCheck("ok" | "warn" | "refusable", says), with no network
+system_version_from_packed(1209008128)  # "18.1.0": a Switch RequiredSystemVersion
 ```
 
 Without `system` (or with one that is not dotted) nothing is checked, as without the field; a `min_system` that is
