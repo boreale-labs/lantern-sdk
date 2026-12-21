@@ -815,6 +815,16 @@ older than TLS 1.2. `Lantern::curl` sets `CURLOPT_SSLVERSION` to
 `MBEDTLS_SSL_VERSION_TLS1_2` as the configuration's minimum; each reports it
 as `minimum_tls()`. A transport of the app's own must do the same.
 
+**The hybrid post-quantum exchange** (SPEC.md § 2, L-2-12, a SHOULD): the
+adapters set no list of key-exchange groups, so what they offer is what the TLS
+library offers. `Lantern::curl` negotiates `X25519MLKEM768` when libcurl is
+built over OpenSSL 3.5 or later (or another TLS backend that has it).
+`Lantern::mbedtls` cannot: mbedTLS has no ML-KEM (it is on the library's
+roadmap, not released), so a connection through it keeps a classical exchange
+(X25519, secp256r1, ...). Pinning the server's key (§ 5.3) still authenticates
+the peer, but a recorder of that traffic could read it once a quantum computer
+exists. Where that matters, build with `LANTERN_CURL` over a recent OpenSSL.
+
 ## Pairing and signed requests
 
 `examples/pair_device.cpp`, in short:
