@@ -129,7 +129,7 @@ constant LANTERN_TRUST_UNVERIFIED: 2
 constant LANTERN_UNAVAILABLE: 1
 constant LANTERN_WARN: 1
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 21
+define LANTERN_C_API_VERSION: 22
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_NUP_PART: 4294967295ULL
 define LANTERN_SAVE_CHUNK_SIZE: 65536
@@ -694,6 +694,7 @@ function lantern_peer_reply_get_port: bool lantern_peer_reply_get_port(const lan
 function lantern_peer_reply_get_servers_at: lantern_str lantern_peer_reply_get_servers_at(const lantern_peer_reply*value, size_t index)
 function lantern_peer_reply_get_servers_count: size_t lantern_peer_reply_get_servers_count(const lantern_peer_reply*value)
 function lantern_peer_reply_get_slots: bool lantern_peer_reply_get_slots(const lantern_peer_reply*value, uint64_t*out)
+function lantern_peer_reply_get_spki: bool lantern_peer_reply_get_spki(const lantern_peer_reply*value, uint8_t out[32])
 function lantern_peer_reply_get_tls: bool lantern_peer_reply_get_tls(const lantern_peer_reply*value, bool*out)
 function lantern_peer_reply_get_uid: lantern_str lantern_peer_reply_get_uid(const lantern_peer_reply*value)
 function lantern_peer_serves: bool lantern_peer_serves(const lantern_peer_reply*reply, const char*uid)

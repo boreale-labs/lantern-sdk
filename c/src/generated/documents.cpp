@@ -2808,6 +2808,15 @@ LANTERN_API bool lantern_peer_reply_get_tls(const lantern_peer_reply* value, boo
     return true;
 }
 
+LANTERN_API bool lantern_peer_reply_get_spki(const lantern_peer_reply* value, uint8_t out[32])
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->spki)
+        return false;
+    copy_digest(*v->spki, out);
+    return true;
+}
+
 LANTERN_API bool lantern_peer_reply_get_slots(const lantern_peer_reply* value, uint64_t* out)
 {
     const auto* v = as(value);
