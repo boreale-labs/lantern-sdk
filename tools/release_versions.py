@@ -5,7 +5,7 @@ release-please writes the version into the files release-please-config.json
 lists as extra-files (a marker x-release-please-version on the line, or a
 block between x-release-please-start-version and x-release-please-end; a JSON
 path for package.json). The release pull request's sync step then brings the
-files derived from them along (typescript/package-lock.json, c/abi/lantern.abi).
+files derived from them along (typescript/package-lock.json, rust/Cargo.lock, c/abi/lantern.abi).
 This script reads them all back:
 
     python3 tools/release_versions.py              # the table; fails if a file states none
@@ -34,6 +34,7 @@ SEMVER = re.compile(r"\b\d+\.\d+\.\d+(?:-[\w.]+)?(?:\+[-\w.]+)?\b")
 DERIVED = [
     ("typescript/package-lock.json", "json:$.version"),
     ("typescript/package-lock.json", 'json:$.packages[""].version'),
+    ("rust/Cargo.lock", "toml:$.package[?(@.name=='lantern-protocol')].version"),
     ("c/abi/lantern.abi", r're:^define LANTERN_VERSION_STRING: "([^"]+)"$'),
 ]
 

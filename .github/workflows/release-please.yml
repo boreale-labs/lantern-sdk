@@ -3,7 +3,7 @@
 # date from the Conventional Commits: CHANGELOG.md, and the version in every
 # language (release-please-config.json's extra-files). This workflow then
 # brings the files made from those along on that pull request
-# (typescript/package-lock.json, c/abi/lantern.abi), so its checks pass.
+# (typescript/package-lock.json, rust/Cargo.lock, c/abi/lantern.abi), so its checks pass.
 # Merging it creates the vX.Y.Z tag and the GitHub release, which starts
 # release.yml: the packages built, attested and published.
 name: release-please
@@ -66,6 +66,16 @@ jobs:
           jq --arg v "$version" '.version = $v | .packages[""].version = $v' typescript/package-lock.json \
             > "$RUNNER_TEMP/package-lock.json"
           mv "$RUNNER_TEMP/package-lock.json" typescript/package-lock.json
+          # rust/Cargo.lock's copy: release-please's TOML updater leaves it at the old version
+          VERSION="$version" python3 - <<'PY'
+          import os, pathlib, re
+          path = pathlib.Path("rust/Cargo.lock")
+          text = path.read_text(encoding="utf-8")
+          text, n = re.subn(r'(name = "lantern-protocol"\nversion = ")[^"]+(")', lambda m: m.group(1) + os.environ["VERSION"] + m.group(2), text)
+          if n != 1:
+              raise SystemExit("rust/Cargo.lock: lantern-protocol not found exactly once")
+          path.write_text(text, encoding="utf-8")
+          PY
           python3 c/tools/abi_dump.py --update
           python3 tools/site_data.py --write
           python3 tools/release_versions.py --expect "$version"
