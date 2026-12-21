@@ -13,7 +13,7 @@ import { isObject, SCHEMA } from "./base.ts";
 import { fromUtf8, utf8 } from "./bytes.ts";
 import { urlHost } from "./http.ts";
 import { DATAGRAM, NAME, printable } from "./limits.ts";
-import { announcedSpki, type Peer, peerUrl, spkiField } from "./peers.ts";
+import { announcedSpki, isUuid, type Peer, peerUrl, spkiField } from "./peers.ts";
 
 export { urlHost };
 export const PORT = 47115;
@@ -131,7 +131,8 @@ export function readPeerReply(data: Uint8Array, address: string): Peer | undefin
     port,
     base,
     tls,
-    uid,
+    // A uid that is not a UUID in lower case leaves the peer without one (L-19.5-5): kept, but not identified.
+    uid: isUuid(uid) ? uid : undefined,
     name: printable(name, NAME).replaceAll("\n", " "),
     slots,
     servers: servers as string[],

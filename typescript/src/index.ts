@@ -84,6 +84,7 @@ export * as staticLibrary from "./static.ts";
 export { type FoundLibrary, findLibrary, HttpStaticSource, StaticLibrary, type StaticSource } from "./static.ts";
 export * as sync from "./sync.ts";
 export { ConsentRequired, GenerationChanged, type SyncState } from "./sync.ts";
+export { checkMinSystem, type SystemCheck, systemVersionFromPacked } from "./system.ts";
 export * as variants from "./variants.ts";
 export {
   type InstallDecision,

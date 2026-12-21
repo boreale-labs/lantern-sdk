@@ -465,7 +465,7 @@ export async function discoverPeers(
   return options.server === undefined ? found : found.filter((p) => p.servers.includes(options.server as string));
 }
 
-async function gather<T extends { uid: string; address: string }>(
+async function gather<T extends { uid?: string | undefined; address: string }>(
   addresses: readonly string[],
   request: Uint8Array,
   read: (data: Uint8Array, address: string) => T | undefined,
@@ -477,8 +477,8 @@ async function gather<T extends { uid: string; address: string }>(
   socket.on("message", (data, remote) => {
     if (data.length > DATAGRAM) return;
     const reply = read(new Uint8Array(data), remote.address);
-    if (reply !== undefined && !found.has(`${reply.uid} ${reply.address}`))
-      found.set(`${reply.uid} ${reply.address}`, reply);
+    if (reply !== undefined && !found.has(`${reply.uid ?? ""} ${reply.address}`))
+      found.set(`${reply.uid ?? ""} ${reply.address}`, reply);
   });
   await new Promise<void>((resolve, reject) => {
     socket.once("error", reject);

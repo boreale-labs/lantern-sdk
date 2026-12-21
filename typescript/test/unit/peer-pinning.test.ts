@@ -23,6 +23,7 @@ import {
   type PeerChoice,
   type PeerPin,
   type PeerState,
+  peerIdentity,
   peerState,
   peerWarning,
 } from "../../src/peers.ts";
@@ -79,6 +80,69 @@ describe("the states of a peer's connection (vectors/peer-pinning.json)", () => 
   });
 });
 
+interface NoUidCase extends Case {
+  pin: PeerPin | null;
+}
+
+interface IdentityCase {
+  name: string;
+  instance: string;
+  txt_uid: string | null;
+  reply_uid: string | null;
+  uid: string | null;
+}
+
+describe("a peer with no uid (SPEC.md § 19.5, § 19.6; vectors/peer-pinning.json, no_uid)", () => {
+  const doc = vectors<{ no_uid: NoUidCase[] }>("peer-pinning");
+  for (const c of doc.no_uid) {
+    test(`[L-19.6-10] ${c.name}`, () => {
+      const v = peerState({
+        pin: c.pin,
+        identified: false,
+        tls: c.tls,
+        announced: c.announced_spki,
+        presented: c.presented_spki,
+      });
+      assert.equal(v.state, c.state);
+      assert.equal(v.asks, c.asks);
+      assert.deepEqual([...v.choices], c.choices);
+      assert.equal(v.default, c.default);
+    });
+  }
+
+  test("[L-19.6-10] a pin that exists for some other peer does not matter: it is Unpinnable or Unprotected", () => {
+    const pin: PeerPin = { mode: "tls", spki: "79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0" };
+    const https = peerState({ pin, identified: false, tls: true, announced: pin.spki, presented: pin.spki });
+    assert.equal(https.state, "unpinnable");
+    assert.deepEqual([...https.choices], ["trust-once", "refuse"]);
+    const plain = peerState({ pin: { mode: "plain" }, identified: false, tls: false });
+    assert.equal(plain.state, "unprotected");
+    assert.deepEqual([...plain.choices], ["trust-once", "refuse"]);
+  });
+});
+
+describe("who a peer is: its uid (SPEC.md § 19.5; vectors/peer-pinning.json, identity)", () => {
+  const doc = vectors<{ identity: IdentityCase[] }>("peer-pinning");
+  const txt = (o: Record<string, string>) => new Map(Object.entries(o).map(([k, v]) => [k, utf8(v)]));
+  for (const c of doc.identity) {
+    test(`[L-19.5-5] [L-19.5-6] ${c.name}`, () => {
+      assert.equal(peerIdentity(c.txt_uid ?? undefined, c.reply_uid ?? undefined) ?? null, c.uid);
+      // The record alone, as the browser reads it, with the instance name of the vector.
+      const record: Record<string, string> = { servers: "6f1c2a8e", path: "/lantern", v: "1", tls: "0" };
+      if (c.txt_uid !== null) record["uid"] = c.txt_uid;
+      const peer = peerFromTxt("192.168.1.5", 47116, txt(record), c.instance, c.reply_uid ?? undefined);
+      assert.ok(peer, "the record is a peer; its uid is what is in question");
+      assert.equal(peer.uid ?? null, c.uid);
+      assert.equal(peer.name, c.instance);
+    });
+  }
+
+  test("[L-19.5-4] a peer that advertises itself gives its own uid in the record", () => {
+    const peer = new PeerServer({ files: new Map(), keys: {}, uid: "6a3f0c1e-7b52-4d98-8e14-2f90a7c5d3b8" });
+    assert.equal(peerIdentity("6a3f0c1e-7b52-4d98-8e14-2f90a7c5d3b8"), peer.uid);
+  });
+});
+
 describe("what a peer announces (SPEC.md § 19.5)", () => {
   const spki = "79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0";
   const reply = (extra: Record<string, unknown>, tls = true): Uint8Array =>
@@ -86,7 +150,7 @@ describe("what a peer announces (SPEC.md § 19.5)", () => {
       JSON.stringify({
         schema: 1,
         lantern: "peer",
-        uid: "peer-1",
+        uid: "6a3f0c1e-7b52-4d98-8e14-2f90a7c5d3b8",
         name: "Lea's Switch",
         port: 47116,
         base: "/lantern",
@@ -104,6 +168,15 @@ describe("what a peer announces (SPEC.md § 19.5)", () => {
     assert.equal(readPeerReply(reply({ spki: "abc" }), "192.168.1.5")?.spki, undefined);
     assert.equal(readPeerReply(reply({ spki: 3 }), "192.168.1.5")?.spki, undefined);
     assert.equal(readPeerReply(reply({ spki }, false), "192.168.1.5")?.spki, undefined);
+  });
+
+  test("[L-19.5-5] a reply whose uid is not a UUID in lower case leaves the peer kept, without a uid", () => {
+    assert.equal(readPeerReply(reply({}), "192.168.1.5")?.uid, "6a3f0c1e-7b52-4d98-8e14-2f90a7c5d3b8");
+    for (const uid of ["peer-1", "6A3F0C1E-7B52-4D98-8E14-2F90A7C5D3B8", "Den console"]) {
+      const peer = readPeerReply(reply({ uid }), "192.168.1.5");
+      assert.ok(peer);
+      assert.equal(peer.uid, undefined);
+    }
   });
 
   test("its DNS-SD record gives spki= when tls=1", () => {
@@ -215,6 +288,7 @@ describe("a client and a peer over HTTPS", () => {
     return {
       c,
       found,
+      uid: peer.uid,
       peer,
       pins,
       questions,
@@ -264,7 +338,7 @@ describe("a client and a peer over HTTPS", () => {
     try {
       assert.deepEqual(await s.get(), ["peer"]);
       assert.deepEqual(s.questions, []);
-      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[0]?.spki });
+      assert.deepEqual(await s.pins.pin(s.uid), { mode: "tls", spki: certs[0]?.spki });
       assert.deepEqual(await s.get(), ["peer"]);
       assert.deepEqual(s.questions, []);
     } finally {
@@ -292,7 +366,7 @@ describe("a client and a peer over HTTPS", () => {
       assert.deepEqual(s.seen, []); // not a request: the grant went nowhere (L-19.6-1)
       assert.equal(s.questions[0]?.state, "unpinnable");
       assert.deepEqual([...(s.questions[0]?.choices ?? [])], ["trust-once", "pin", "refuse"]);
-      assert.equal(await s.pins.pin(s.found.uid), undefined);
+      assert.equal(await s.pins.pin(s.uid), undefined);
       // A question that throws is a refusal; one that answers nonsense too.
       s.answers.push(new Error("the screen closed"));
       assert.deepEqual(await sourcesOf(s), ["server"]);
@@ -334,10 +408,10 @@ describe("a client and a peer over HTTPS", () => {
     try {
       s.answers.push("trust-once");
       assert.deepEqual(await s.get(), ["peer"]);
-      assert.equal(await s.pins.pin(s.found.uid), undefined);
+      assert.equal(await s.pins.pin(s.uid), undefined);
       s.answers.push("pin");
       assert.deepEqual(await s.get(), ["peer"]);
-      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[0]?.spki });
+      assert.deepEqual(await s.pins.pin(s.uid), { mode: "tls", spki: certs[0]?.spki });
       assert.equal(s.questions.length, 2);
       assert.deepEqual(await s.get(), ["peer"]); // known: no third question
       assert.equal(s.questions.length, 2);
@@ -350,14 +424,14 @@ describe("a client and a peer over HTTPS", () => {
     if (!needs(t)) return;
     const s = await setup({ tls: 1, announce: true });
     try {
-      await s.pins.save(s.found.uid, { mode: "tls", spki: certs[0]?.spki ?? "" });
+      await s.pins.save(s.uid, { mode: "tls", spki: certs[0]?.spki ?? "" });
       assert.deepEqual(await s.get(), ["server"]); // refused by default
       assert.equal(s.questions[0]?.state, "changed");
       assert.deepEqual(s.seen, []);
-      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[0]?.spki });
+      assert.deepEqual(await s.pins.pin(s.uid), { mode: "tls", spki: certs[0]?.spki });
       s.answers.push("pin");
       assert.deepEqual(await s.get(), ["peer"]);
-      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[1]?.spki });
+      assert.deepEqual(await s.pins.pin(s.uid), { mode: "tls", spki: certs[1]?.spki });
       // An announcement of another fingerprint than the certificate's: changed, though the pin matches the certificate.
       s.found.spki = certs[0]?.spki;
       assert.deepEqual(await s.get(), ["server"]);
@@ -394,10 +468,10 @@ describe("a client and a peer over HTTPS", () => {
       assert.equal(s.questions[0]?.presented, undefined);
       s.answers.push("pin");
       assert.deepEqual(await s.get(), ["peer"]);
-      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "plain" });
+      assert.deepEqual(await s.pins.pin(s.uid), { mode: "plain" });
       assert.deepEqual(await s.get(), ["peer"]);
       assert.equal(s.questions.length, 2);
-      await s.pins.save(s.found.uid, { mode: "tls", spki: certs[0]?.spki ?? "" });
+      await s.pins.save(s.uid, { mode: "tls", spki: certs[0]?.spki ?? "" });
       assert.deepEqual(await s.get(), ["server"]);
       assert.equal(s.questions.at(-1)?.state, "downgraded");
     } finally {
@@ -510,6 +584,41 @@ describe("a client and a peer over HTTPS", () => {
       } finally {
         await c.close();
       }
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("[L-19.5-6] [L-19.6-10] a peer with no uid has no pin looked up or kept, and is offered two choices", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: true });
+    try {
+      const lookups: string[] = [];
+      const pin = s.pins.pin.bind(s.pins);
+      s.pins.pin = (uid: string) => {
+        lookups.push(uid);
+        return pin(uid);
+      };
+      // Not First sight, though the certificate is the announced one: there is nothing to pin it to.
+      const nobody: Peer = { ...s.found, uid: undefined };
+      const run = async (): Promise<string[]> => {
+        const sources: string[] = [];
+        await s.c.downloadApp(await appFor(s.c), new MemorySink(), {
+          peers: [nobody],
+          onSource: (x) => sources.push(x),
+        });
+        return sources;
+      };
+      assert.deepEqual(await run(), ["server"]); // refused by default
+      assert.equal(s.questions[0]?.state, "unpinnable");
+      assert.deepEqual([...(s.questions[0]?.choices ?? [])], ["trust-once", "refuse"]);
+      assert.deepEqual(s.seen, []);
+      s.answers.push("pin"); // not offered: it is a refusal
+      assert.deepEqual(await run(), ["server"]);
+      s.answers.push("trust-once");
+      assert.deepEqual(await run(), ["peer"]);
+      assert.deepEqual(await s.pins.list(), []);
+      assert.deepEqual(lookups, []);
     } finally {
       await s.close();
     }
