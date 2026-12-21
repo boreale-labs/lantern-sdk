@@ -290,7 +290,8 @@ function writeFiles(lib: MemoryLibrary): Map<string, { path: string; size: numbe
 describe("grants, peers and mirrors (SPEC.md § 19)", () => {
   test("a grant verified by peers.key; a file from a peer, checked; the server when the peer fails", async () => {
     const lib = app.library as MemoryLibrary;
-    const c = admin({ platform: "switch" });
+    // Plain HTTP peers are Unprotected (SPEC.md § 19.6): this user trusts them once.
+    const c = admin({ platform: "switch", askPeer: () => "trust-once" });
     const hello = await c.handshake();
     const appOf = lib.apps().find((a) => a.size > 1000 && a.platform === "switch");
     assert.ok(appOf);

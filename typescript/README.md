@@ -210,6 +210,28 @@ await client.downloadAppTo(app, "frostline.nsp", { peers, mirrors: true, onSourc
   `uid`, not expired by the client's clock (corrected by the server's
   `Date`), signed by `peers.key`, Ed25519's strict checks first
   (`peers.verifyGrant()`).
+- A peer's connection is judged before a grant or anything but the TLS
+  handshake goes over it (§ 19.6). A peer that speaks HTTPS announces `spki`
+  (its certificate's fingerprint) in its reply and its DNS-SD record
+  (`PeerServer` does, from `tls.cert`; `peer.shortSpki` is the form to show
+  where its user turns sharing on). The client keeps a pin per peer `uid` in
+  `peerPins` (`MemoryPeerPins` by default; implement `PeerPins` to keep them
+  per console profile, list and forget them) and `peers.peerState()` puts the
+  peer in one state: known, first sight (pinned, no question), unpinnable,
+  changed, downgraded or unprotected. The last four ask `askPeer`, which
+  shows `question.warning` and the fingerprints and answers `"trust-once"`,
+  `"pin"` or `"refuse"`. Without `askPeer` (a transfer in the background)
+  the client refuses: the file comes from the next source, and the peer
+  saw nothing (`PeerRefused`). The node transport reads the certificate
+  of each connection (`decide`) before the request is written; a transport
+  that cannot (`fetch`, a browser) trusts no peer's HTTPS. Plain HTTP peers
+  are Unprotected: ask, or pin `plain`.
+
+```ts
+const client = new NodeLanternClient(url, {
+  askPeer: async (q) => (await dialog(q.warning, q.presented)) ?? "refuse", // "trust-once" | "pin" | "refuse"
+});
+```
 
 ### Sync
 

@@ -13,7 +13,7 @@ import { isObject, SCHEMA } from "./base.ts";
 import { fromUtf8, utf8 } from "./bytes.ts";
 import { urlHost } from "./http.ts";
 import { DATAGRAM, NAME, printable } from "./limits.ts";
-import { type Peer, peerUrl } from "./peers.ts";
+import { announcedSpki, type Peer, peerUrl, spkiField } from "./peers.ts";
 
 export { urlHost };
 export const PORT = 47115;
@@ -135,6 +135,7 @@ export function readPeerReply(data: Uint8Array, address: string): Peer | undefin
     name: printable(name, NAME).replaceAll("\n", " "),
     slots,
     servers: servers as string[],
+    ...spkiField(announcedSpki(doc["spki"], tls)),
     url,
   };
 }

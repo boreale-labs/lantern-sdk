@@ -5,7 +5,8 @@ import { UnexpectedResponse } from "../errors.ts";
 import type { App, ChunksRef, Encryption } from "../generated/models.ts";
 import { quote } from "../http.ts";
 import type { Check } from "../model.ts";
-import type { Peer } from "../peers.ts";
+import type { Peer, PeerChoice, PeerPin, PeerState } from "../peers.ts";
+import type { PeerPins } from "../pinning.ts";
 import type { HasherFactory } from "../sha256.ts";
 import type { DeviceKey } from "../signatures.ts";
 import { WORDS_MAX } from "../variants.ts";
@@ -71,8 +72,39 @@ export interface ClientOptions {
    * pinned one: FetchTransport by default; the `node` entry's gives a
    * NodeTransport, which also reaches a peer's HTTPS that nobody pins.
    */
-  elsewhere?: (options: { verify: boolean }) => Transport;
+  elsewhere?: (options: {
+    verify: boolean;
+    /** Judges the certificate of each connection to a peer before anything is sent (SPEC.md § 19.6). */
+    decide?: (spki: string) => void | Promise<void>;
+  }) => Transport;
+  /** Where the peers a user let this client use are pinned (SPEC.md § 19.6); in memory by default. */
+  peerPins?: PeerPins;
+  /**
+   * Asks the user about a peer whose state asks (SPEC.md § 19.6, L-19.6-3 to 5): trust once, pin or refuse. Without
+   * it, nobody can be asked (a transfer in the background) and the client refuses: the file comes from its server.
+   */
+  askPeer?: PeerAsker;
 }
+
+/** What a client tells its user about a peer in a state that asks (SPEC.md § 19.6, L-19.6-3). */
+export interface PeerQuestion {
+  peer: Peer;
+  state: PeerState;
+  /** What is wrong, in words. */
+  warning: string;
+  /** The choices, in order; the last, `refuse`, is the default (L-19.6-4). */
+  choices: readonly PeerChoice[];
+  default: PeerChoice;
+  /** The fingerprint of the certificate the connection presents, absent over plain HTTP. */
+  presented: string | undefined;
+  /** The fingerprint the peer announces, absent when it announces none. */
+  announced: string | undefined;
+  /** The pin kept for the peer, when there is one. */
+  pinned: PeerPin | undefined;
+}
+
+/** Asks the user; a rejection or any other answer than one of `choices` is a refusal. */
+export type PeerAsker = (question: PeerQuestion) => Promise<PeerChoice> | PeerChoice;
 
 /** One request below <base>/v1 (or the handshake, or an address a document gave), and how its answer reads. */
 export interface Call<T> {

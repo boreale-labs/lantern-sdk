@@ -13,7 +13,7 @@ import type { Handshake, RatingCap } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import { JSON_TYPE, mediaType, origin, PLATFORM_HEADER, plainHttpAllowed, quote, splitZone } from "../http.ts";
 import { JSON_DOCUMENT, loadJson, printable } from "../limits.ts";
-import type { ServerRecord } from "../pinning.ts";
+import { MemoryPeerPins, type PeerPins, type ServerRecord } from "../pinning.ts";
 import { type HasherFactory, sha256Factory } from "../sha256.ts";
 import { DeviceKey, SKEW } from "../signatures.ts";
 import type { SyncState } from "../sync.ts";
@@ -24,6 +24,7 @@ import {
   type ClientOptions,
   type Deprecation,
   ERROR_BODY,
+  type PeerAsker,
   reject,
   trimSlashes,
   USER_AGENT,
@@ -64,7 +65,10 @@ export abstract class ClientBase {
   /** The address of the last upload left unfinished, to resume (uploadSave(…, { resume })). */
   lastUpload: string | undefined;
   readonly pipeline: Pipeline;
-  protected readonly elsewhere: (options: { verify: boolean }) => Transport;
+  protected readonly elsewhere: NonNullable<ClientOptions["elsewhere"]>;
+  /** The peers the user let this client use (SPEC.md § 19.6) and who asks the user about one that needs it. */
+  readonly peerPins: PeerPins;
+  protected readonly askPeer: PeerAsker | undefined;
   protected sync: SyncState | undefined;
   protected readonly extractable: boolean;
   protected readonly onDeprecation: (d: Deprecation) => void;
@@ -117,6 +121,8 @@ export abstract class ClientBase {
       });
     } else this.transport = options.transportFactory?.({ verify: true }) ?? new FetchTransport();
     this.elsewhere = options.elsewhere ?? (() => new FetchTransport());
+    this.peerPins = options.peerPins ?? new MemoryPeerPins();
+    this.askPeer = options.askPeer;
     if (zone !== undefined) {
       if (this.transport.useZone === undefined)
         throw new Unsupported(

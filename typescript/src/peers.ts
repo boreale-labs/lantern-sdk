@@ -10,6 +10,7 @@ import { isObject } from "./base.ts";
 import { fromBase64, fromBase64Url, fromUtf8, toBase64Url, utf8 } from "./bytes.ts";
 import * as ed25519 from "./ed25519.ts";
 import { isLoopback, urlHost } from "./http.ts";
+import { short } from "./spki.ts";
 import { SHA256_HEX } from "./vocabulary.ts";
 
 /** A grant's purpose (SPEC.md § 19.3). */
@@ -167,8 +168,98 @@ export interface Peer {
   name: string;
   slots: number;
   servers: string[];
+  /**
+   * The fingerprint (SHA-256 of the DER SubjectPublicKeyInfo, lower-case hex) its reply or advertisement announces
+   * for its certificate (SPEC.md § 19.5); absent from a peer that speaks plain HTTP, and from an older one.
+   */
+  spki?: string | undefined;
   /** `<scheme>://<address>:<port><base>`: where its route is. */
   url: string;
+}
+
+/** A peer's announced `spki`, when it is a SHA-256 in lower-case hex; anything else is no announcement (SPEC.md § 19.5, L-19.5-3). */
+export function announcedSpki(value: unknown, tls: boolean): string | undefined {
+  return tls && typeof value === "string" && SHA256_HEX.test(value) ? value : undefined;
+}
+
+/** `{ spki }` when there is an announcement, nothing otherwise: a peer without one has no such key. */
+export function spkiField(spki: string | undefined): { spki?: string } {
+  return spki === undefined ? {} : { spki };
+}
+
+/** What a client keeps for a peer its user let it use (SPEC.md § 19.6): its certificate's fingerprint, or plain HTTP. */
+export type PeerPin = { mode: "tls"; spki: string } | { mode: "plain" };
+
+/** The state a peer's connection is in (SPEC.md § 19.6). */
+export type PeerState = "known" | "first sight" | "unpinnable" | "changed" | "downgraded" | "unprotected";
+
+/** What a user chooses in a state that asks (L-19.6-4): `refuse` is the default. */
+export type PeerChoice = "trust-once" | "pin" | "refuse";
+
+/** The choices a state that asks offers, in order. */
+export const PEER_CHOICES: readonly PeerChoice[] = ["trust-once", "pin", "refuse"];
+
+/** The state of a peer, and whether it asks (SPEC.md § 19.6: the vectors `peer-pinning.json`). */
+export interface PeerVerdict {
+  state: PeerState;
+  asks: boolean;
+  choices: readonly PeerChoice[];
+  default: PeerChoice | null;
+}
+
+/**
+ * Puts a peer in its state (SPEC.md § 19.6). `pin` is what the client keeps for the peer's `uid`; `tls` whether the
+ * peer speaks HTTPS; `announced` the `spki` of its reply or advertisement; `presented` the fingerprint of the
+ * certificate of the connection the client will use (SPEC.md § 5.3), which it ignores dates, names and chain of.
+ */
+export function peerState(input: {
+  pin?: PeerPin | null | undefined;
+  tls: boolean;
+  announced?: string | null | undefined;
+  presented?: string | null | undefined;
+}): PeerVerdict {
+  const pin = input.pin ?? undefined;
+  const announced = input.announced?.toLowerCase();
+  const presented = input.presented?.toLowerCase();
+  const said = (state: PeerState, asks: boolean): PeerVerdict => ({
+    state,
+    asks,
+    choices: asks ? PEER_CHOICES : [],
+    default: asks ? "refuse" : null,
+  });
+  if (!input.tls) {
+    if (pin?.mode === "tls") return said("downgraded", true);
+    return pin?.mode === "plain" ? said("known", false) : said("unprotected", true);
+  }
+  if (pin?.mode === "tls") {
+    const pinned = pin.spki.toLowerCase();
+    const same = presented === pinned && (announced === undefined || announced === pinned);
+    return same ? said("known", false) : said("changed", true);
+  }
+  const first = announced !== undefined && presented === announced;
+  return first ? said("first sight", false) : said("unpinnable", true);
+}
+
+/** What a client shows its user in a state that asks (L-19.6-3): what is wrong, in words. */
+export function peerWarning(
+  state: PeerState,
+  peer: { name: string },
+  seen: { pinned?: string | undefined; presented?: string | undefined } = {},
+): string {
+  const name = peer.name === "" ? "this peer" : peer.name;
+  const form = (f: string | undefined): string => (f === undefined ? "none" : short(f));
+  switch (state) {
+    case "unpinnable":
+      return `${name} shows no fingerprint for its certificate, or a certificate that is not the one it announces (it shows ${form(seen.presented)}): nothing says it is the peer it claims to be.`;
+    case "changed":
+      return `The certificate of ${name} changed since it was last used: it was ${form(seen.pinned)}, it is now ${form(seen.presented)}. A renewed key looks like this, and so does an impostor.`;
+    case "downgraded":
+      return `${name} was used with an encrypted connection (${form(seen.pinned)}) and now answers plain HTTP: its grant and the file would cross the network in the clear.`;
+    case "unprotected":
+      return `${name} does not encrypt: its grant and the file cross the network in the clear, to anyone who listens.`;
+    default:
+      return "";
+  }
 }
 
 /**

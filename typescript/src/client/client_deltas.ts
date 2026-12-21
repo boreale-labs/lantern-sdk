@@ -4,7 +4,7 @@ import { digestSha256 } from "../digest.ts";
 import { IntegrityError, NewerSchema, ProblemError, UnexpectedResponse } from "../errors.ts";
 import type { App, ChunksRef, Package } from "../generated/models.ts";
 import { JSON_TYPE } from "../http.ts";
-import { blobUrl, GRANT_HEADER, peerOnLan, usableMirrors } from "../peers.ts";
+import { blobUrl, GRANT_HEADER, type Peer, peerOnLan, usableMirrors } from "../peers.ts";
 import {
   type DeltaFileArg,
   type DeltaOptions,
@@ -15,7 +15,7 @@ import {
 import { ClientPeers } from "./client_peers.ts";
 import { type DeltaReport, deltaDownload } from "./delta.ts";
 import type { DownloadSink } from "./download.ts";
-import { readBody, type TransportRequest, type TransportResponse } from "./transport.ts";
+import { readBody, type Transport, type TransportRequest, type TransportResponse } from "./transport.ts";
 
 /** Differential updates (SPEC.md § 22). */
 export abstract class ClientDeltas extends ClientPeers {
@@ -140,6 +140,27 @@ export abstract class ClientDeltas extends ClientPeers {
         close: async () => transport.close?.(),
       };
     };
+    // A peer's connection is judged when its first range is asked, before the grant goes over it (SPEC.md § 19.6).
+    const peerSource = (peer: Peer, url: string, extra: Record<string, string>): Source => {
+      let opened: Promise<Transport> | undefined;
+      return {
+        read: async (start, end) => {
+          opened ??= this.openPeer(peer);
+          const transport = await opened;
+          return this.fetchRange(
+            (r) => transport.send(r, { timeout: this.timeout }),
+            this.elsewhereRequest("GET", url, extra),
+            file,
+            start,
+            end,
+          );
+        },
+        close: async () => {
+          const transport = await opened?.catch(() => undefined);
+          await transport?.close?.();
+        },
+      };
+    };
     if (options.peers !== undefined && options.peers.length > 0) {
       const hello = this.hello ?? (await this.handshake());
       const asked = options.peers.filter((p) => p.servers.includes(hello.uid) && peerOnLan(p)).slice(0, 2);
@@ -147,7 +168,7 @@ export abstract class ClientDeltas extends ClientPeers {
         try {
           const granted = (await this.grant(file.sha256)).grant;
           for (const peer of asked)
-            sources.push(elsewhere(blobUrl(peer.url, file.sha256), false, { [GRANT_HEADER]: granted }));
+            sources.push(peerSource(peer, blobUrl(peer.url, file.sha256), { [GRANT_HEADER]: granted }));
         } catch (e) {
           if (!(e instanceof LanternError)) throw e; // no grant: the server serves the ranges
         }

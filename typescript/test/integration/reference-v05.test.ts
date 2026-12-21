@@ -60,6 +60,7 @@ async function lea(): Promise<NodeLanternClient> {
     platform: "switch",
     token: ref.lea_token,
     key: await DeviceKey.fromBase64(ref.lea_seed),
+    askPeer: () => "trust-once", // the reference peer speaks plain HTTP: Unprotected, which asks (SPEC.md § 19.6)
   });
   clients.push(c);
   return c;
