@@ -312,3 +312,94 @@ fn peer_pinning_vectors() {
         }
     }
 }
+
+#[test]
+// L-19.5-5 L-19.5-6: the uid of a peer found by DNS-SD, never from the instance name.
+fn peer_identity_vectors() {
+    use lantern_protocol::peers::peer_identity;
+    let file = vectors("peer-pinning");
+    let cases = file["identity"].as_array().unwrap();
+    assert!(cases.len() >= 7);
+    for case in cases {
+        let got = peer_identity(case["txt_uid"].as_str(), case["reply_uid"].as_str());
+        assert_eq!(
+            got.as_deref(),
+            case["uid"].as_str(),
+            "{}",
+            text(case, "name")
+        );
+    }
+}
+
+#[test]
+// L-19.5-6 L-19.6-10: no uid, no pin: the peer always asks, with two choices.
+fn peer_pinning_without_a_uid_vectors() {
+    use lantern_protocol::peer_trust::{
+        PEER_CHOICES_UNIDENTIFIED, PeerChoice, PeerState, peer_state_unidentified,
+    };
+    let file = vectors("peer-pinning");
+    let cases = file["no_uid"].as_array().unwrap();
+    assert!(cases.len() >= 4);
+    for case in cases {
+        let name = text(case, "name");
+        let state = peer_state_unidentified(case["tls"].as_bool().unwrap());
+        let want = match text(case, "state") {
+            "unpinnable" => PeerState::Unpinnable,
+            "unprotected" => PeerState::Unprotected,
+            other => panic!("{name}: {other}"),
+        };
+        assert_eq!(state, want, "{name}");
+        assert!(state.asks(), "{name}");
+        let listed: Vec<&str> = case["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap())
+            .collect();
+        let choices: Vec<&str> = PEER_CHOICES_UNIDENTIFIED
+            .iter()
+            .map(|c| match c {
+                PeerChoice::TrustOnce => "trust-once",
+                PeerChoice::Pin => "pin",
+                _ => "refuse",
+            })
+            .collect();
+        assert_eq!(choices, listed, "{name}");
+        assert_eq!(text(case, "default"), "refuse", "{name}");
+    }
+}
+
+#[test]
+// L-6.1-8 L-6.1-9: what a client says about an app's min_system, and when it may refuse.
+fn min_system_vectors() {
+    use lantern_protocol::generated::models::App;
+    use lantern_protocol::system::{SystemDecision, check_min_system, system_version_from_packed};
+    let file = vectors("min-system");
+    for case in file["packing"].as_array().unwrap() {
+        let value = case["value"].as_u64().unwrap();
+        let got = u32::try_from(value)
+            .ok()
+            .and_then(system_version_from_packed);
+        assert_eq!(got.as_deref(), case["version"].as_str(), "packed {value}");
+    }
+    let cases = file["cases"].as_array().unwrap();
+    assert!(cases.len() >= 10);
+    for case in cases {
+        let name = text(case, "name");
+        // An app is read whatever its min_system: one that is not of its form is no min_system.
+        let mut doc = case["app"].clone();
+        doc["sha256"] = Value::from("0".repeat(64));
+        doc["file"] = Value::from("/files/x");
+        let app: App = serde_json::from_value(doc).unwrap();
+        let min = app.min_system;
+        let check = check_min_system(min.as_ref(), case["device"].as_str());
+        let want = match text(case, "decision") {
+            "ok" => SystemDecision::Ok,
+            "warn" => SystemDecision::Warn,
+            "refusable" => SystemDecision::Refusable,
+            other => panic!("{name}: {other}"),
+        };
+        assert_eq!(check.decision, want, "{name}");
+        assert_eq!(check.says, text(case, "says"), "{name}");
+    }
+}

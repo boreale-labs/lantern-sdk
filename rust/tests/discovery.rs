@@ -105,7 +105,7 @@ fn discovery_over_udp_takes_one_reply_per_server() {
 
 // Peers (SPEC.md § 19.5) and DNS-SD.
 
-const PEER: &str = r#"{"schema":1,"lantern":"peer","uid":"p1","name":"Lea's Switch","port":47116,"base":"/lantern","tls":false,"slots":2,"servers":["s1","s2"]}"#;
+const PEER: &str = r#"{"schema":1,"lantern":"peer","uid":"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3","name":"Lea's Switch","port":47116,"base":"/lantern","tls":false,"slots":2,"servers":["s1","s2"]}"#;
 
 #[test]
 fn a_peers_reply_is_read_and_a_hint_only() {
@@ -132,7 +132,10 @@ fn a_peers_reply_is_read_and_a_hint_only() {
             "tls not a boolean",
             PEER.replace("\"tls\":false", "\"tls\":\"no\""),
         ),
-        ("no uid", PEER.replace("\"uid\":\"p1\",", "")),
+        (
+            "no uid",
+            PEER.replace("\"uid\":\"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3\",", ""),
+        ),
         ("not JSON", "peer".to_owned()),
         (
             "too long",

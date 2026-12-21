@@ -264,6 +264,41 @@ impl Responder {
         )
     }
 
+    /// The responder of a peer (SPEC.md § 19.5): the service
+    /// `_lantern-peer._tcp` named `name`, with the TXT keys `uid=<uid>` (its own,
+    /// a UUID in lower case, L-19.5-4: the instance name is only a label),
+    /// `servers=<uid>,…`, `path=<base>`, `v=1`, `tls=0|1` and, over HTTPS,
+    /// `spki=<hex>` (L-19.5-3). `spki` is left out for plain HTTP.
+    #[must_use]
+    pub fn for_peer(
+        name: &str,
+        uid: &str,
+        port: u16,
+        servers: &[&str],
+        base: &str,
+        spki: Option<&str>,
+    ) -> Self {
+        let servers = servers.join(",");
+        let tls = if spki.is_some() { "1" } else { "0" };
+        let mut txt = vec![
+            ("uid", uid),
+            ("servers", servers.as_str()),
+            ("path", base),
+            ("v", "1"),
+            ("tls", tls),
+        ];
+        if let Some(spki) = spki {
+            txt.push(("spki", spki));
+        }
+        Self::new(
+            "_lantern-peer._tcp",
+            name,
+            port,
+            &txt,
+            &format!("lantern-{}", uid.get(..8).unwrap_or(uid)),
+        )
+    }
+
     fn answers(
         &self,
         asked: &[Question],
@@ -513,4 +548,44 @@ fn route_address(peer: IpAddr) -> IpAddr {
             probe.local_addr()
         })
         .map_or(loopback, |a| a.ip())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Responder;
+
+    // L-19.5-4: a peer's record gives its own uid; spki only over HTTPS.
+    #[test]
+    fn a_peer_record_gives_its_uid() {
+        let uid = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
+        let spki = "79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0";
+        let tls = Responder::for_peer(
+            "Lea's Switch",
+            uid,
+            47116,
+            &["s1", "s2"],
+            "/lantern",
+            Some(spki),
+        );
+        let keys: Vec<(&str, &str)> = tls
+            .txt
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("uid", uid),
+                ("servers", "s1,s2"),
+                ("path", "/lantern"),
+                ("v", "1"),
+                ("tls", "1"),
+                ("spki", spki),
+            ]
+        );
+        let plain = Responder::for_peer("Lea's Switch", uid, 47116, &[], "/lantern", None);
+        assert!(plain.txt.contains(&("tls".to_owned(), "0".to_owned())));
+        assert!(plain.txt.iter().all(|(k, _)| k != "spki"));
+        assert!(plain.txt.contains(&("uid".to_owned(), uid.to_owned())));
+    }
 }

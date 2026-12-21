@@ -52,6 +52,11 @@ pub enum Error {
     },
     /// Plain HTTP to an address that is not a loopback one (SPEC.md § 2).
     InsecureTransport(String),
+    /// An app whose `min_system` (SPEC.md § 6.1) is above the device's system
+    /// version, and that was not downloaded: its version is exact (the package
+    /// states it) and nothing said to go on, or the user stopped it (L-6.1-9).
+    /// The text says both versions.
+    SystemTooOld(String),
     /// An answer the protocol does not allow here: a redirect, an unexpected
     /// status or content type.
     UnexpectedResponse {
@@ -119,6 +124,7 @@ impl fmt::Display for Error {
                 crate::spki::short(pinned).unwrap_or_default()
             ),
             Self::InsecureTransport(message) => write!(f, "insecure transport: {message}"),
+            Self::SystemTooOld(says) => f.write_str(says),
             Self::UnexpectedResponse { message, .. } => f.write_str(message),
             Self::ConsentRequired(message) => {
                 write!(f, "sync without the user's consent: {message}")

@@ -217,6 +217,26 @@ impl<T: Transport> Client<T> {
         )
     }
 
+    /// [`download_app_with_seeds`](Self::download_app_with_seeds) for a device
+    /// at a known system version: an app whose `min_system` is above it is said
+    /// before the chunk index is read, and refused only when its version is
+    /// exact (SPEC.md § 6.1, L-6.1-8, L-6.1-9).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SystemTooOld`], then as
+    /// [`download_app_with_seeds`](Self::download_app_with_seeds).
+    pub fn download_app_with_seeds_for(
+        &mut self,
+        app: &App,
+        sink: &mut dyn DownloadSink,
+        seeds: &[&[u8]],
+        device: &crate::system::DeviceSystem<'_>,
+    ) -> Result<Option<DeltaReport>> {
+        device.require(app.min_system.as_ref())?;
+        self.download_app_with_seeds(app, sink, seeds)
+    }
+
     /// A homebrew package's file saved with the chunks `seeds` hold of an
     /// older version, after the checks of
     /// [`check_package`] (manifest, signature) and before a byte is written.

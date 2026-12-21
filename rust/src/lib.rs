@@ -38,6 +38,7 @@ pub mod signatures;
 pub mod spki;
 pub mod static_library;
 pub mod sync;
+pub mod system;
 pub mod transport;
 pub mod uid;
 pub mod variants;
@@ -47,6 +48,15 @@ pub use error::{Error, Result};
 
 /// The specification draft this version follows.
 pub const SPEC_DRAFT: &str = "0.11";
+
+/// The serde helper of an optional field read leniently: a value that is not of
+/// the field's form is read as absent, and the document is still read.
+pub(crate) fn lenient<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    let value = <Option<serde_json::Value> as serde::Deserialize>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
 
 /// The serde helper of an optional field that may also be `null` (a static
 /// page's `next`): `None` is absent, `Some(None)` is `null`.

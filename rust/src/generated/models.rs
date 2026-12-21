@@ -408,7 +408,7 @@ pub struct App {
     pub atlas: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_size: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
     pub min_system: Option<MinSystem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirrors: Option<Vec<Mirror>>,

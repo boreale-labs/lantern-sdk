@@ -29,6 +29,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# Fields read leniently: one that is not of its form is read as absent and the
+# document is still read (SPEC.md § 6.1: a `min_system` the client cannot read
+# says nothing, and the app installs as it would without the field).
+LENIENT_TYPES = {"MinSystem"}
+
 # Fields that are secrets: the model's `Debug` prints them as `<redacted>`.
 SECRET_FIELDS = {
     "PairingToken": ["token"],
@@ -215,6 +220,8 @@ class RustGenerator(py.Generator):  # type: ignore[misc]
                 out.append(f"    pub {name}: Option<Option<{inner}>>,")
             else:
                 parts = ["default", 'skip_serializing_if = "Option::is_none"']
+                if annotation.removesuffix(" | None") in LENIENT_TYPES:
+                    parts.insert(1, 'deserialize_with = "crate::lenient"')
                 if rename:
                     parts.insert(0, rename)
                 out.append(f"    #[serde({', '.join(parts)})]")

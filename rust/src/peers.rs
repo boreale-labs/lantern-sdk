@@ -249,8 +249,13 @@ pub struct Peer {
     /// Whether it speaks HTTPS (with a certificate of its own, which the
     /// client pins, § 19.6).
     pub tls: bool,
-    /// Its own `uid` (empty when only DNS-SD told of it).
-    pub uid: String,
+    /// Its own `uid` (SPEC.md § 19.5, L-19.5-4 to 6): a UUID in lower case,
+    /// from its reply or the `uid=` of its DNS-SD record, never from the
+    /// instance name, `name` or the address. `None` when it cannot be
+    /// identified (an older peer, a `uid` that is not a UUID, or two that
+    /// disagree, [`peer_identity`]): it has no pin, and a client offers only
+    /// "trust once" or "refuse" (L-19.6-10).
+    pub uid: Option<String>,
     /// Its `name`, bounded and on one line.
     pub name: String,
     /// The downloads it serves at once, 1 to 8.
@@ -263,6 +268,31 @@ pub struct Peer {
     pub spki: Option<String>,
     /// `<scheme>://<address>:<port><base>`: where its route is.
     pub url: String,
+}
+
+/// Whether `uid` is a UUID in lower case, the form of a peer's `uid` (SPEC.md
+/// § 4.2, § 19.5).
+#[must_use]
+pub fn is_peer_uid(uid: &str) -> bool {
+    crate::uid::is_uuid(uid) && !uid.bytes().any(|b| b.is_ascii_uppercase())
+}
+
+/// The `uid` of a peer found by DNS-SD (SPEC.md § 19.5, L-19.5-5, L-19.5-6):
+/// the TXT key `uid` (`txt`), or when the record has none the `uid` of a reply
+/// from the peer's address (`reply`, when the client asked it); `None` when
+/// the peer cannot be identified: a record whose `uid` is not a UUID, a record
+/// and a reply that disagree, or no `uid` at all. The instance name is a
+/// label, and is no argument here. Test vectors: `vectors/peer-pinning.json`,
+/// `identity`.
+#[must_use]
+pub fn peer_identity(txt: Option<&str>, reply: Option<&str>) -> Option<String> {
+    match (txt, reply) {
+        (None, None) => None,
+        (None, Some(reply)) => is_peer_uid(reply).then(|| reply.to_owned()),
+        (Some(txt), reply) => {
+            (is_peer_uid(txt) && reply.is_none_or(|r| r == txt)).then(|| txt.to_owned())
+        }
+    }
 }
 
 /// An address as the host of a URL; an IPv6 link-local address keeps its zone

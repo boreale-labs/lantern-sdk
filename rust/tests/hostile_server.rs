@@ -602,7 +602,7 @@ fn public_peer(name: &str) {
     let h = Hostile::start(name);
     let mut c = h.client();
     let app = first_app(&mut c);
-    let reply = r#"{"schema":1,"lantern":"peer","uid":"a-peer","name":"A peer","port":47116,"base":"/lantern","tls":true,"slots":2,"servers":[]}"#;
+    let reply = r#"{"schema":1,"lantern":"peer","uid":"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3","name":"A peer","port":47116,"base":"/lantern","tls":true,"slots":2,"servers":[]}"#;
     let peer: Peer = lantern_protocol::discovery::read_peer_reply(
         reply.as_bytes(),
         "203.0.113.9".parse().unwrap(),

@@ -91,6 +91,24 @@ pub enum PeerChoice {
 pub const PEER_CHOICES: [PeerChoice; 3] =
     [PeerChoice::TrustOnce, PeerChoice::Pin, PeerChoice::Refuse];
 
+/// The two choices for a peer with no `uid`, which has no pin to keep
+/// (L-19.6-10): the default (refuse) last.
+pub const PEER_CHOICES_UNIDENTIFIED: [PeerChoice; 2] = [PeerChoice::TrustOnce, PeerChoice::Refuse];
+
+/// The state of a peer with no `uid` (SPEC.md § 19.5, L-19.6-10, vectors
+/// `peer-pinning`, `no_uid`): it has no pin whatever a table says, and it always
+/// asks: [`PeerState::Unpinnable`] when it speaks HTTPS,
+/// [`PeerState::Unprotected`] when it speaks plain HTTP. Its choices are
+/// [`PEER_CHOICES_UNIDENTIFIED`].
+#[must_use]
+pub fn peer_state_unidentified(tls: bool) -> PeerState {
+    if tls {
+        PeerState::Unpinnable
+    } else {
+        PeerState::Unprotected
+    }
+}
+
 /// The state of a peer (SPEC.md § 19.6, vectors `peer-pinning`): `pin` is what
 /// the client keeps for its `uid`, `tls` whether it answers HTTPS, `announced`
 /// the `spki` of its reply (a reply with none does not change a pin), and
@@ -191,8 +209,9 @@ impl PeerPins for MemoryPeerPins {
 pub struct PeerQuestion {
     /// The peer's `name`.
     pub name: String,
-    /// The peer's `uid` (empty when only DNS-SD told of it).
-    pub uid: String,
+    /// The peer's `uid`; `None` when it has none (SPEC.md § 19.5): only
+    /// [`PEER_CHOICES_UNIDENTIFIED`] are offered then.
+    pub uid: Option<String>,
     /// The state, which is not [`PeerState::Known`] or [`PeerState::FirstSight`].
     pub state: PeerState,
     /// What is wrong, in words ([`PeerState::reason`]).
@@ -222,27 +241,28 @@ pub(crate) enum PeerDecision {
 }
 
 /// Decides, and keeps a pin when the rules say so (first sight, or the user's
-/// choice to pin). Nothing is kept for a peer with no `uid`: it cannot be
-/// recognised later (L-19.6-6).
+/// choice to pin). A peer with no `uid` has no pin to look up or keep
+/// (L-19.5-6): it is Unpinnable or Unprotected, and the user is offered "trust
+/// once" and "refuse" only (L-19.6-10); a "pin" answer is a refusal.
 pub(crate) fn decide_peer(
     peer: &Peer,
     presented: Option<&str>,
     pins: &dyn PeerPins,
     asker: Option<&dyn PeerAsker>,
 ) -> PeerDecision {
-    let kept = (!peer.uid.is_empty())
-        .then(|| pins.get(&peer.uid))
-        .flatten();
     let presented = presented.map(str::to_ascii_lowercase);
-    let state = peer_state(
-        kept.as_ref(),
-        peer.tls,
-        peer.spki.as_deref(),
-        presented.as_deref(),
-    );
+    let state = match &peer.uid {
+        None => peer_state_unidentified(peer.tls),
+        Some(uid) => peer_state(
+            pins.get(uid).as_ref(),
+            peer.tls,
+            peer.spki.as_deref(),
+            presented.as_deref(),
+        ),
+    };
     let keep = |pin: PeerPin| {
-        if !peer.uid.is_empty() {
-            pins.set(&peer.uid, pin);
+        if let Some(uid) = &peer.uid {
+            pins.set(uid, pin);
         }
     };
     let pin_now = || match &presented {
@@ -274,11 +294,11 @@ pub(crate) fn decide_peer(
             };
             match asker.map(|a| a.ask(&question)).unwrap_or_default() {
                 PeerChoice::TrustOnce => PeerDecision::Use(presented),
-                PeerChoice::Pin => {
+                PeerChoice::Pin if peer.uid.is_some() => {
                     keep(pin_now());
                     PeerDecision::Use(presented)
                 }
-                PeerChoice::Refuse => PeerDecision::Skip,
+                _ => PeerDecision::Skip,
             }
         }
     }
