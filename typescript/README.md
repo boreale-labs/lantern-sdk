@@ -43,7 +43,8 @@ before the first release (`"private": true` until then).
 
 ## Installing
 
-Node 22.18 or later, or a browser of 2025 (Chrome 137, Firefox 129,
+Node 22.20 or later (its OpenSSL 3.5 offers the hybrid post-quantum
+TLS exchange X25519MLKEM768), or a browser of 2025 (Chrome 137, Firefox 129,
 Safari 17: Ed25519 in WebCrypto). **No runtime dependency.** ESM only, typed.
 
 ```sh
@@ -576,7 +577,7 @@ until it is lifted. Without `accounts`, an
 
 A server that must remember its pairings, requests, sync data and library
 changes across a restart takes the stores that keep them in SQLite files
-(`node:sqlite`, Node 22.18 or later; nothing to install) from
+(`node:sqlite`, Node 22.20 or later; nothing to install) from
 `lantern-protocol/node`:
 
 ```ts
@@ -820,7 +821,7 @@ and `GenerationChanged` (sync). All derive from `LanternError`.
 ## Developing
 
 From `typescript/`, with the specification's submodule checked out
-(`git submodule update --init`), and Node 22.18 or later (the tests and the
+(`git submodule update --init`), and Node 22.20 or later (the tests and the
 tools run as TypeScript, by Node's type stripping):
 
 ```sh
