@@ -8,20 +8,24 @@
 //! gets a grant (§ 19.3) and nothing else.
 //!
 //! They are reached through transports of their own: a mirror's certificate
-//! is checked as any site's, a peer's is its own and nobody pins it (§ 19.4),
-//! so neither is the transport of the client, which pins the server's key. An
+//! is checked as any site's, a peer's is its own, which no one vouches for, so
+//! the client pins it per peer (§ 19.6, [`crate::peer_trust`]) before it sends
+//! the peer anything but the TLS handshake. Neither is the transport of the
+//! client, which pins the server's key. An
 //! [`HttpTransport`](crate::http_transport::HttpTransport) made with
-//! `verify: true` and no pin is right for mirrors, and with `verify: false`
-//! and no pin for peers.
+//! `verify: true` and no pin is right for mirrors,
+//! [`HttpPeers`](crate::http_transport::HttpPeers) for peers.
 
 use crate::download::{DownloadSink, Expected, run_download};
 use crate::error::{Error, Result};
 use crate::generated::models::{App, Grant, Mirror};
+use crate::peer_trust::{PeerAsker, PeerDecision, PeerPins, decide_peer};
 use crate::peers::{
     GRANT_HEADER, GRANT_LIFETIME_LIMIT, GRANT_LIMIT, Peer, blob_url, grant_key, lower_hex,
     plain_http_to_peer, usable_mirrors, verify_grant,
 };
 use crate::transport::{Headers, Request, Response, Transport};
+use std::time::Duration;
 
 use super::{Call, Client, document};
 
@@ -41,11 +45,39 @@ pub enum Source {
     Server,
 }
 
+/// How a peer is reached (SPEC.md § 19.6): its certificate is its own, so the
+/// key of the connection is read before anything but the handshake is sent,
+/// and the request then goes over a connection that must present that key.
+pub trait PeerTransport: Send + Sync {
+    /// The fingerprint (SHA-256 of the SPKI, lower-case hex) of the
+    /// certificate a connection to `peer` presents, computed as SPEC.md § 5.3
+    /// says and ignoring its dates, names and chain; `None` for a peer that
+    /// speaks plain HTTP. It sends nothing but the TLS handshake (L-19.6-1)
+    /// and offers no protocol older than TLS 1.2 (L-19.6-2).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Transport`] when the peer cannot be reached.
+    fn presented_key(&self, peer: &Peer, timeout: Duration) -> Result<Option<String>>;
+
+    /// Sends `request` to a peer over a connection that presents `key` (`None`:
+    /// plain HTTP): a handshake that shows another key fails before a byte of
+    /// the request is written, with [`Error::PinMismatch`] or
+    /// [`Error::Transport`].
+    ///
+    /// # Errors
+    ///
+    /// As above, and any error of the exchange.
+    fn send(&self, request: &Request, timeout: Duration, key: Option<&str>) -> Result<Response>;
+}
+
 /// Where [`Client::download_via`] looks for a file before it asks the server.
 #[derive(Clone, Copy, Default)]
 pub struct Sources<'a> {
     peers: &'a [Peer],
-    peer_transport: Option<&'a dyn Transport>,
+    peer_transport: Option<&'a dyn PeerTransport>,
+    peer_pins: Option<&'a dyn PeerPins>,
+    peer_asker: Option<&'a dyn PeerAsker>,
     mirror_transport: Option<&'a dyn Transport>,
 }
 
@@ -67,12 +99,28 @@ impl<'a> Sources<'a> {
 
     /// Peers to try first, in order: those that take this server's grants (see
     /// [`peers_of`](crate::discovery::peers_of)), reached through `transport`,
-    /// which must accept a certificate of the peer's own. A grant is asked of
-    /// the server once.
+    /// with `pins` kept per console profile (SPEC.md § 19.6). A peer in a
+    /// state that asks is passed by unless an asker is given
+    /// ([`with_peer_asker`](Self::with_peer_asker)): the client never chooses
+    /// for its user (L-19.6-5). A grant is asked of the server once.
     #[must_use]
-    pub fn with_peers(mut self, peers: &'a [Peer], transport: &'a dyn Transport) -> Self {
+    pub fn with_peers(
+        mut self,
+        peers: &'a [Peer],
+        transport: &'a dyn PeerTransport,
+        pins: &'a dyn PeerPins,
+    ) -> Self {
         self.peers = peers;
         self.peer_transport = Some(transport);
+        self.peer_pins = Some(pins);
+        self
+    }
+
+    /// Who is asked when a peer's connection cannot be trusted (SPEC.md
+    /// § 19.6): trust once, pin, or refuse (the default).
+    #[must_use]
+    pub fn with_peer_asker(mut self, asker: &'a dyn PeerAsker) -> Self {
+        self.peer_asker = Some(asker);
         self
     }
 
@@ -206,7 +254,11 @@ impl<T: Transport> Client<T> {
         sources: &Sources<'_>,
     ) -> Result<Source> {
         let mut tried = false;
-        if let (Some(transport), false) = (sources.peer_transport, sources.peers.is_empty()) {
+        if let (Some(transport), Some(pins), false) = (
+            sources.peer_transport,
+            sources.peer_pins,
+            sources.peers.is_empty(),
+        ) {
             match self.grant(expected.sha256) {
                 Ok(grant) if u64::try_from(grant.size) == Ok(expected.size) => {
                     // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not.
@@ -218,11 +270,26 @@ impl<T: Transport> Client<T> {
                         let Ok(target) = blob_url(&peer.url, expected.sha256) else {
                             continue;
                         };
+                        // The key is decided before the grant leaves (L-19.6-1),
+                        // and the request then goes over that very key.
+                        let Ok(presented) = transport.presented_key(peer, self.options.timeout)
+                        else {
+                            continue;
+                        };
+                        let key =
+                            match decide_peer(peer, presented.as_deref(), pins, sources.peer_asker)
+                            {
+                                PeerDecision::Use(key) => key,
+                                PeerDecision::Skip => continue,
+                            };
                         tried = true;
                         let mut extra = Headers::new();
                         extra.set(GRANT_HEADER, grant.grant.clone());
+                        let send = |request: &Request, timeout: Duration| {
+                            transport.send(request, timeout, key.as_deref())
+                        };
                         if self
-                            .read_source(transport, &target, &extra, sink, expected)
+                            .read_source(&send, &target, &extra, sink, expected)
                             .is_ok()
                         {
                             return Ok(Source::Peer);
@@ -236,8 +303,9 @@ impl<T: Transport> Client<T> {
         if let Some(transport) = sources.mirror_transport {
             for address in usable_mirrors(mirrors) {
                 tried = true;
+                let send = |request: &Request, timeout: Duration| transport.send(request, timeout);
                 if self
-                    .read_source(transport, &address, &Headers::new(), sink, expected)
+                    .read_source(&send, &address, &Headers::new(), sink, expected)
                     .is_ok()
                 {
                     return Ok(Source::Mirror);
@@ -258,7 +326,7 @@ impl<T: Transport> Client<T> {
     /// checked as the server's is.
     fn read_source(
         &self,
-        transport: &dyn Transport,
+        send: &dyn Fn(&Request, Duration) -> Result<Response>,
         target: &str,
         extra: &Headers,
         sink: &mut dyn DownloadSink,
@@ -282,7 +350,7 @@ impl<T: Transport> Client<T> {
                 for (name, value) in extra.iter() {
                     headers.set(name, value);
                 }
-                transport.send(
+                send(
                     &Request {
                         method: "GET".to_owned(),
                         url: target.to_owned(),

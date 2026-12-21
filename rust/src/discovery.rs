@@ -242,7 +242,15 @@ pub fn read_peer_reply(data: &[u8], address: IpAddr) -> Option<Peer> {
         .iter()
         .map(|s| s.as_str().filter(|s| s.len() <= 64).map(str::to_owned))
         .collect::<Option<_>>()?;
-    peer_of(address, None, port, base, tls, uid, name, slots, servers)
+    let spki = announced_spki(
+        object.get("spki").and_then(Value::as_str),
+        object.contains_key("spki"),
+        tls,
+    )
+    .ok()?;
+    peer_of(
+        address, None, port, base, tls, uid, name, slots, servers, spki,
+    )
 }
 
 /// A peer's DNS-SD advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=1`,
@@ -287,7 +295,30 @@ pub fn peer_from_txt_zone<S: std::hash::BuildHasher>(
         }
         servers.push(server.to_owned());
     }
-    peer_of(address, zone, port, base, tls, "", name, 1, servers)
+    let spki = announced_spki(
+        txt.get("spki").map(String::as_str),
+        txt.contains_key("spki"),
+        tls,
+    )
+    .ok()?;
+    peer_of(address, zone, port, base, tls, "", name, 1, servers, spki)
+}
+
+/// The fingerprint a peer announces (SPEC.md § 19.5, L-19.5-3): `given` is
+/// the text of the field and `present` whether the field is there. `Ok(None)` when there is none (an
+/// older peer, or one that speaks plain HTTP); `Err` when the field is not
+/// 64 digits of lower-case hex, or comes from a peer that speaks plain HTTP,
+/// and the reply is passed by.
+fn announced_spki(
+    given: Option<&str>,
+    present: bool,
+    tls: bool,
+) -> std::result::Result<Option<String>, ()> {
+    match (present, given) {
+        (false, _) => Ok(None),
+        (true, Some(t)) if tls && crate::peers::lower_hex(t) => Ok(Some(t.to_owned())),
+        (true, _) => Err(()),
+    }
 }
 
 /// The most servers a peer names.
@@ -304,6 +335,7 @@ fn peer_of(
     name: &str,
     slots: u8,
     servers: Vec<String>,
+    spki: Option<String>,
 ) -> Option<Peer> {
     let url = peer_url_zone(address, zone, port, base, tls).ok()?;
     Some(Peer {
@@ -315,6 +347,7 @@ fn peer_of(
         name: printable(name, NAME).replace('\n', " "),
         slots,
         servers,
+        spki,
         url,
     })
 }

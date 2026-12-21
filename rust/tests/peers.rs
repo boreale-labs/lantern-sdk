@@ -7,7 +7,8 @@
     clippy::indexing_slicing,
     clippy::too_many_lines,
     clippy::cast_possible_wrap,
-    clippy::unnecessary_wraps
+    clippy::unnecessary_wraps,
+    clippy::panic
 )]
 
 use std::collections::HashMap;
@@ -17,12 +18,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lantern_protocol::bytes::from_hex;
-use lantern_protocol::client::{Client, ClientOptions, Entropy, Source, Sources};
+use lantern_protocol::client::{Client, ClientOptions, Entropy, PeerTransport, Source, Sources};
 use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::discovery::{discover_peers, peers_of, read_peer_reply};
 use lantern_protocol::download::{Expected, MemorySink};
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::generated::models::Mirror;
+use lantern_protocol::peer_trust::{
+    MemoryPeerPins, PeerAsker, PeerChoice, PeerPin, PeerPins, PeerQuestion, PeerState,
+};
 use lantern_protocol::peers::{
     GRANT_LIMIT, Peer, blob_url, grant_contents, is_private_address, make_grant_payload,
     mirror_allowed, peer_url, plain_http_to_peer, sign_grant, usable_mirrors, verify_grant,
@@ -243,6 +247,68 @@ impl Transport for Fake {
     }
 }
 
+/// How peers are reached in these tests: the key a connection to a peer
+/// presents is `key` (`None`: plain HTTP), and a request goes through `peer`
+/// only if it is sent over that key, as a handshake that shows another fails
+/// before anything is written.
+#[derive(Clone)]
+struct Lan {
+    peer: Fake,
+    key: Arc<Mutex<Option<String>>>,
+    /// The key of each connection a request was sent over.
+    sent_over: Arc<Mutex<Vec<Option<String>>>>,
+    /// How often the key was read.
+    probes: Arc<Mutex<usize>>,
+}
+
+impl PeerTransport for Lan {
+    fn presented_key(&self, _peer: &Peer, _timeout: Duration) -> Result<Option<String>> {
+        *self.probes.lock().unwrap() += 1;
+        Ok(self.key.lock().unwrap().clone())
+    }
+    fn send(&self, request: &Request, timeout: Duration, key: Option<&str>) -> Result<Response> {
+        let presented = self.key.lock().unwrap().clone();
+        if presented.as_deref() != key {
+            return Err(Error::PinMismatch {
+                seen: presented.unwrap_or_default(),
+                pinned: key.unwrap_or_default().to_owned(),
+            });
+        }
+        self.sent_over.lock().unwrap().push(key.map(str::to_owned));
+        self.peer.send(request, timeout)
+    }
+}
+
+/// An asker that answers `choice` and counts the questions.
+struct User {
+    choice: PeerChoice,
+    asked: Mutex<Vec<PeerQuestion>>,
+}
+
+impl User {
+    fn new(choice: PeerChoice) -> Self {
+        Self {
+            choice,
+            asked: Mutex::default(),
+        }
+    }
+}
+
+impl PeerAsker for User {
+    fn ask(&self, question: &PeerQuestion) -> PeerChoice {
+        self.asked.lock().unwrap().push(question.clone());
+        self.choice
+    }
+}
+
+/// A user who gives no answer.
+struct Silent;
+impl PeerAsker for Silent {
+    fn ask(&self, _: &PeerQuestion) -> PeerChoice {
+        PeerChoice::default()
+    }
+}
+
 struct Zero;
 impl Entropy for Zero {
     fn fill(&self, buffer: &mut [u8]) {
@@ -297,6 +363,8 @@ struct World {
     body: &'static [u8],
     server: Fake,
     peer: Fake,
+    lan: Lan,
+    pins: MemoryPeerPins,
     mirror: Fake,
 }
 
@@ -335,11 +403,22 @@ fn world(
         assert_eq!(path, "/files/x", "{path}");
         bytes(200, &[("Content-Type", "application/octet-stream")], body)
     });
+    let peer = Fake::new(peer);
+    // The peers of these tests speak plain HTTP, which their user let the client use.
+    let pins = MemoryPeerPins::new();
+    pins.set("p1", PeerPin::Plain);
     World {
         sha,
         body,
         server,
-        peer: Fake::new(peer),
+        lan: Lan {
+            peer: peer.clone(),
+            key: Arc::default(),
+            sent_over: Arc::default(),
+            probes: Arc::default(),
+        },
+        peer,
+        pins,
         mirror: Fake::new(mirror),
     }
 }
@@ -433,7 +512,7 @@ fn a_file_comes_from_a_peer_with_a_grant_and_nothing_else() {
     let peers = the_peer();
     let mut sink = MemorySink::new();
     let sources = Sources::new()
-        .with_peers(&peers, &w.peer)
+        .with_peers(&peers, &w.lan, &w.pins)
         .with_mirrors(&w.mirror);
     let got = client
         .download_via(
@@ -483,7 +562,7 @@ fn a_peer_at_a_public_address_is_sent_no_grant() {
     let peers = vec![read_peer_reply(reply.as_bytes(), "203.0.113.9".parse().unwrap()).unwrap()];
     assert!(peers[0].tls && peers[0].url.starts_with("https://203.0.113.9:"));
     let mut sink = MemorySink::new();
-    let sources = Sources::new().with_peers(&peers, &w.peer);
+    let sources = Sources::new().with_peers(&peers, &w.lan, &w.pins);
     let got = client
         .download_via("/files/x", &[], expected(&w), &mut sink, &sources)
         .unwrap();
@@ -508,7 +587,7 @@ fn a_source_whose_bytes_fail_the_check_is_passed_by() {
     let peers = the_peer();
     let mut sink = MemorySink::new();
     let sources = Sources::new()
-        .with_peers(&peers, &w.peer)
+        .with_peers(&peers, &w.lan, &w.pins)
         .with_mirrors(&w.mirror);
     let got = client
         .download_via(
@@ -549,7 +628,7 @@ fn a_copy_a_source_left_half_done_is_resumed_from_the_next_one() {
     let peers = the_peer();
     let mut sink = MemorySink::new();
     let sources = Sources::new()
-        .with_peers(&peers, &w.peer)
+        .with_peers(&peers, &w.lan, &w.pins)
         .with_mirrors(&w.mirror);
     let got = client
         .download_via(
@@ -580,7 +659,7 @@ fn what_a_client_may_not_read_is_never_asked_and_the_server_gives_the_file() {
     let peers = the_peer();
     let mut sink = MemorySink::new();
     let sources = Sources::new()
-        .with_peers(&peers, &w.peer)
+        .with_peers(&peers, &w.lan, &w.pins)
         .with_mirrors(&w.mirror);
     let got = client
         .download_via(
@@ -624,7 +703,7 @@ fn a_redirect_from_a_source_is_not_followed() {
     let peers = the_peer();
     let mut sink = MemorySink::new();
     let sources = Sources::new()
-        .with_peers(&peers, &w.peer)
+        .with_peers(&peers, &w.lan, &w.pins)
         .with_mirrors(&w.mirror);
     let got = client
         .download_via(
@@ -763,7 +842,7 @@ fn a_grant_that_is_wrong_is_no_reason_to_ask_a_peer() {
             &[],
             expected(&w),
             &mut sink,
-            &Sources::new().with_peers(&peers, &w.peer),
+            &Sources::new().with_peers(&peers, &w.lan, &w.pins),
         )
         .unwrap();
     assert_eq!(got, Source::Server);
@@ -826,4 +905,182 @@ fn peers_are_found_and_kept_for_a_server() {
     *clock.lock().unwrap() = Duration::from_secs(60);
     finder.peers("another-server").unwrap();
     assert_eq!(*searches.lock().unwrap(), 2);
+}
+
+// A peer's connection (SPEC.md § 19.6).
+
+const A: &str = "79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0";
+const B: &str = "6e0867eabff3e70661c74d0ef1d5946514a977724f33429bf4b6c704766fd71a";
+
+fn tls_peer(spki: Option<&str>) -> Vec<Peer> {
+    let mut reply: Value = serde_json::from_str(PEER_REPLY).unwrap();
+    reply["tls"] = json!(true);
+    if let Some(spki) = spki {
+        reply["spki"] = json!(spki);
+    }
+    vec![
+        read_peer_reply(
+            reply.to_string().as_bytes(),
+            "192.168.1.30".parse().unwrap(),
+        )
+        .unwrap(),
+    ]
+}
+
+/// A world whose peer holds `BODY`, a fresh store of pins and `key` as the
+/// certificate its connections present.
+fn pinned_world(key: Option<&str>, pin: Option<PeerPin>) -> World {
+    let sha = sha256_hex(BODY);
+    let doc = grant_doc(&sha, BODY.len() as i64, 1500);
+    let w = world(
+        BODY,
+        move |wanted| (wanted == sha256_hex(BODY)).then(|| doc.clone()),
+        |request, _| serving(request),
+        |_, _| panic!("a mirror was asked"),
+    );
+    w.pins.forget("p1");
+    if let Some(pin) = pin {
+        w.pins.set("p1", pin);
+    }
+    *w.lan.key.lock().unwrap() = key.map(str::to_owned);
+    w
+}
+
+fn fetch(w: &World, peers: &[Peer], asker: Option<&User>) -> Source {
+    let mut client = client(w);
+    let mut sink = MemorySink::new();
+    let mut sources = Sources::new().with_peers(peers, &w.lan, &w.pins);
+    if let Some(asker) = asker {
+        sources = sources.with_peer_asker(asker);
+    }
+    let got = client
+        .download_via("/files/x", &[], expected(w), &mut sink, &sources)
+        .unwrap();
+    if got == Source::Peer {
+        assert_eq!(sink.bytes(), BODY);
+    }
+    got
+}
+
+#[test]
+// L-19.6-1 L-19.6-6: first sight pins by uid; the next time it is known.
+fn a_peer_seen_for_the_first_time_is_pinned_and_used_without_asking() {
+    let w = pinned_world(Some(A), None);
+    let user = User::new(PeerChoice::Refuse);
+    assert_eq!(fetch(&w, &tls_peer(Some(A)), Some(&user)), Source::Peer);
+    assert!(user.asked.lock().unwrap().is_empty());
+    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(A.to_owned())));
+    assert_eq!(*w.lan.sent_over.lock().unwrap(), vec![Some(A.to_owned())]);
+    // The next time it is known, and still not asked.
+    assert_eq!(fetch(&w, &tls_peer(None), Some(&user)), Source::Peer);
+    assert!(user.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+// L-19.6-1 L-19.6-5: a state that asks sends no grant until the user chose; with no one to ask, refuse.
+fn a_peer_that_asks_is_refused_with_no_one_to_ask_and_is_sent_nothing() {
+    for (name, key, pin, peers) in [
+        ("older peer", Some(A), None, tls_peer(None)),
+        ("not the announced one", Some(B), None, tls_peer(Some(A))),
+        (
+            "changed",
+            Some(B),
+            Some(PeerPin::Tls(A.to_owned())),
+            tls_peer(Some(B)),
+        ),
+        (
+            "downgraded",
+            None,
+            Some(PeerPin::Tls(A.to_owned())),
+            the_peer(),
+        ),
+        ("unprotected", None, None, the_peer()),
+    ] {
+        let w = pinned_world(key, pin.clone());
+        assert_eq!(fetch(&w, &peers, None), Source::Server, "{name}");
+        assert!(w.peer.requests().is_empty(), "{name}: a grant was sent");
+        assert_eq!(w.pins.get("p1"), pin, "{name}: nothing is kept");
+        // The user, asked, who gives no answer: the same.
+        let mut client = client(&w);
+        let mut sink = MemorySink::new();
+        let sources = Sources::new()
+            .with_peers(&peers, &w.lan, &w.pins)
+            .with_peer_asker(&Silent);
+        let got = client
+            .download_via("/files/x", &[], expected(&w), &mut sink, &sources)
+            .unwrap();
+        assert_eq!(got, Source::Server, "{name}");
+        assert!(w.peer.requests().is_empty(), "{name}");
+    }
+}
+
+#[test]
+// L-19.6-3 L-19.6-4: the user is told what is wrong; trust once keeps nothing.
+fn the_user_is_told_what_is_wrong_and_trust_once_keeps_nothing() {
+    let w = pinned_world(Some(B), Some(PeerPin::Tls(A.to_owned())));
+    let user = User::new(PeerChoice::TrustOnce);
+    assert_eq!(fetch(&w, &tls_peer(Some(B)), Some(&user)), Source::Peer);
+    let asked = user.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].state, PeerState::Changed);
+    assert!(
+        asked[0].reason.contains("certificate"),
+        "{}",
+        asked[0].reason
+    );
+    assert_eq!(
+        asked[0].short,
+        lantern_protocol::spki::short(B),
+        "the short form is shown to compare"
+    );
+    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(A.to_owned())));
+    assert_eq!(*w.lan.sent_over.lock().unwrap(), vec![Some(B.to_owned())]);
+}
+
+#[test]
+// L-19.6-4: pin replaces any former pin, refuse is the default and goes to the server.
+fn pin_replaces_the_former_pin_and_refuse_goes_to_the_server() {
+    let w = pinned_world(Some(B), Some(PeerPin::Tls(A.to_owned())));
+    let user = User::new(PeerChoice::Pin);
+    assert_eq!(fetch(&w, &tls_peer(Some(B)), Some(&user)), Source::Peer);
+    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(B.to_owned())));
+
+    let w = pinned_world(None, None);
+    let user = User::new(PeerChoice::Pin);
+    assert_eq!(fetch(&w, &the_peer(), Some(&user)), Source::Peer);
+    assert_eq!(w.pins.get("p1"), Some(PeerPin::Plain));
+    assert_eq!(user.asked.lock().unwrap()[0].state, PeerState::Unprotected);
+
+    let w = pinned_world(None, None);
+    let user = User::new(PeerChoice::Refuse);
+    assert_eq!(fetch(&w, &the_peer(), Some(&user)), Source::Server);
+    assert_eq!(user.asked.lock().unwrap().len(), 1);
+    assert!(w.peer.requests().is_empty());
+    assert_eq!(w.pins.get("p1"), None);
+}
+
+#[test]
+// L-19.6-6 L-19.6-7: a pin is of a uid; forgetting puts the peer back in first sight.
+fn a_pin_belongs_to_a_uid_not_to_an_address() {
+    // Another uid at the same address has no pin: it is a first sight, not a change.
+    let w = pinned_world(Some(B), Some(PeerPin::Tls(A.to_owned())));
+    let mut other = tls_peer(Some(B));
+    other[0].uid = "p2".to_owned();
+    let user = User::new(PeerChoice::Refuse);
+    assert_eq!(fetch(&w, &other, Some(&user)), Source::Peer);
+    assert!(user.asked.lock().unwrap().is_empty());
+    assert_eq!(w.pins.get("p2"), Some(PeerPin::Tls(B.to_owned())));
+    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(A.to_owned())));
+    // Forgetting puts the peer back in first sight.
+    w.pins.forget("p1");
+    assert_eq!(w.pins.list().len(), 1);
+}
+
+#[test]
+fn a_peer_with_no_uid_is_used_but_nothing_is_kept_for_it() {
+    let w = pinned_world(Some(A), None);
+    let mut peers = tls_peer(Some(A));
+    peers[0].uid = String::new();
+    assert_eq!(fetch(&w, &peers, None), Source::Peer);
+    assert!(w.pins.list().is_empty());
 }
