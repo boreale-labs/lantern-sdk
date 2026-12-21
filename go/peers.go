@@ -226,6 +226,9 @@ type Peer struct {
 	Name    string
 	Slots   int
 	Servers []string
+	// SPKI is the fingerprint of the certificate the peer announces (SPEC.md § 19.5, § 19.6): 64
+	// digits of lower-case hex, "" when it announces none (plain HTTP, or an older peer).
+	SPKI string
 	// URL is "<scheme>://<address>:<port><base>": where its route is.
 	URL string
 }

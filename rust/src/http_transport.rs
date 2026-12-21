@@ -28,8 +28,10 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
+use crate::client::PeerTransport;
 use crate::error::{Error, Result};
 use crate::limits::clip;
+use crate::peers::Peer;
 use crate::spki::{check_pin, is_sha256_hex, spki_sha256};
 use crate::transport::{Headers, Request, Response, Transport};
 
@@ -258,6 +260,77 @@ impl HttpTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+/// Reaches peers (SPEC.md § 19.6): each peer's certificate is its own, so no
+/// authority checks it; the key a connection presents is read first, by a
+/// handshake that is stopped before a byte is written, and the request then
+/// goes over a connection that must present that key. Feature `http`.
+#[derive(Debug, Clone)]
+pub struct HttpPeers {
+    /// The wait to connect, as [`HttpOptions::timeout`].
+    pub timeout: Duration,
+    /// A deadline for a whole request, as [`HttpOptions::total`].
+    pub total: Option<Duration>,
+}
+
+impl Default for HttpPeers {
+    fn default() -> Self {
+        let options = HttpOptions::default();
+        Self {
+            timeout: options.timeout,
+            total: options.total,
+        }
+    }
+}
+
+impl HttpPeers {
+    fn transport(&self, pin: Option<String>) -> Result<HttpTransport> {
+        HttpTransport::new(&HttpOptions {
+            verify: false,
+            pin,
+            ca: Vec::new(),
+            timeout: self.timeout,
+            total: self.total,
+        })
+    }
+}
+
+impl PeerTransport for HttpPeers {
+    fn presented_key(&self, peer: &Peer, timeout: Duration) -> Result<Option<String>> {
+        if !peer.tls {
+            return Ok(None);
+        }
+        // A pin that no certificate has: the handshake fails as soon as the
+        // key is seen, before any request is written, and says which key it saw.
+        let probe = self.transport(Some("0".repeat(64)))?;
+        let request = Request {
+            method: "HEAD".to_owned(),
+            url: peer.url.clone(),
+            headers: Headers::new(),
+            body: Vec::new(),
+        };
+        match probe.send(&request, timeout) {
+            Err(Error::PinMismatch { seen, .. }) if is_sha256_hex(&seen) => {
+                Ok(Some(seen.to_ascii_lowercase()))
+            }
+            Err(e @ Error::Transport(_)) => Err(e),
+            Err(_) | Ok(_) => Err(Error::Transport(format!(
+                "{}: no certificate was presented",
+                peer.url
+            ))),
+        }
+    }
+
+    fn send(&self, request: &Request, timeout: Duration, key: Option<&str>) -> Result<Response> {
+        if request.url.starts_with("https:") != key.is_some() {
+            return Err(Error::Transport(
+                "a peer's key is for HTTPS and its absence for plain HTTP".to_owned(),
+            ));
+        }
+        self.transport(key.map(str::to_ascii_lowercase))?
+            .send(request, timeout)
     }
 }
 

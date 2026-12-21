@@ -40,6 +40,7 @@ var (
 	ErrIntegrity          = errors.New("lantern: a download that is not what its document says")
 	ErrTransport          = errors.New("lantern: transport failed")
 	ErrPinMismatch        = errors.New("lantern: the server's key is not the one pinned")
+	ErrPeerRefused        = errors.New("lantern: a peer that was not trusted (SPEC.md § 19.6)")
 	ErrInsecureTransport  = errors.New("lantern: plain HTTP to an address that is not a loopback one")
 	ErrUnexpectedResponse = errors.New("lantern: an answer the protocol does not allow here")
 )
@@ -56,6 +57,7 @@ var parents = map[error][]error{
 	ErrUnavailable:       {ErrServer},
 	ErrPinMismatch:       {ErrTransport},
 	ErrInsecureTransport: {ErrTransport},
+	ErrPeerRefused:       {ErrTransport},
 }
 
 // DetailLimit bounds the detail of a problem a client keeps, in bytes.

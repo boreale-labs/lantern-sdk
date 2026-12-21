@@ -27,6 +27,7 @@ pub mod http_transport;
 pub mod limits;
 pub mod missing;
 pub mod pairing;
+pub mod peer_trust;
 pub mod peers;
 pub mod problem;
 pub mod profiles;
