@@ -380,15 +380,27 @@ public sealed partial class LanternClient
     /// <summary>An app's file, checked against its <c>sha256</c> and <c>size</c> (SPEC.md § 6.1, § 6.6).</summary>
     /// <exception cref="DocumentException">The app's size is negative, or its <c>file</c> is not an address.</exception>
     /// <exception cref="UnexpectedResponseException">The file is not on the server's origin.</exception>
-    public Task DownloadAppAsync(App app, IDownloadSink sink, CancellationToken cancellationToken = default)
+    public Task DownloadAppAsync(App app, IDownloadSink sink, CancellationToken cancellationToken = default) =>
+        DownloadAppAsync(app, sink, null, cancellationToken);
+
+    /// <summary>
+    /// An app's file, checked against its <c>sha256</c> and <c>size</c> (SPEC.md § 6.1, § 6.6), after its <c>min_system</c>
+    /// is checked against the device's system version (<paramref name="system"/>): said before anything is downloaded
+    /// (L-6.1-8), and refused only when the version is exact (L-6.1-9).
+    /// </summary>
+    /// <exception cref="SystemTooOldException">The device is below an exact <c>min_system</c> and nothing said to go on, or the prompt stopped it.</exception>
+    /// <exception cref="DocumentException">The app's size is negative, or its <c>file</c> is not an address.</exception>
+    /// <exception cref="UnexpectedResponseException">The file is not on the server's origin.</exception>
+    public async Task DownloadAppAsync(App app, IDownloadSink sink, SystemOptions? system, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(app);
+        await SystemRules.CheckAsync(app, system, cancellationToken).ConfigureAwait(false);
         if (app.Size < 0)
         {
             throw new DocumentException("size", "a negative size");
         }
 
-        return DownloadAsync(OnOriginUrl(app.File, "download"), sink, new Expected(app.Sha256, app.Size), true, cancellationToken);
+        await DownloadAsync(OnOriginUrl(app.File, "download"), sink, new Expected(app.Sha256, app.Size), true, cancellationToken).ConfigureAwait(false);
     }
 
     // Where an answer starts: 200 from the start, 206 at Content-Range's first byte.
