@@ -91,9 +91,9 @@ struct PeerEndpoint
     bool tls = false;
     // The peer's own uid (its reply's, § 19.5): a pin belongs to it, not to
     // the address (L-19.6-6). A DNS-SD record gives none.
-    std::string_view uid {};
+    std::string_view uid {}; // NOLINT(readability-redundant-member-init)
     // The fingerprint its reply or TXT record announces (§ 19.5), HTTPS only.
-    std::optional<Digest> spki {};
+    std::optional<Digest> spki {}; // NOLINT(readability-redundant-member-init)
 };
 
 // Whether `uid` is a peer's uid (a UUID, 36 characters).
