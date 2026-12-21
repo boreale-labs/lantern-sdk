@@ -11,7 +11,7 @@ import { createReadStream, mkdtempSync, readdirSync, rmSync, statSync } from "no
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
   type App,
@@ -583,7 +583,7 @@ describe("a static library's chunk indexes (SPEC.md § 21.1, § 22)", () => {
       http.createServer((req, res) => {
         const asked = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
         // only a file the folder holds is served: the path comes from the listing, not from the request
-        const held = readdirSync(folder, { recursive: true, encoding: "utf8" }).find((name) => `/${name}` === asked);
+        const held = readdirSync(folder, { recursive: true, encoding: "utf8" }).find((name) => `/${name.split(sep).join("/")}` === asked);
         let size: number;
         let path = "";
         try {
