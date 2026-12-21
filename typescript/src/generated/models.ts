@@ -468,7 +468,7 @@ export function readApp(value: unknown, where = "App"): App {
   m.req(o, "file", where, m.str);
   m.opt(o, "atlas", where, m.str);
   m.opt(o, "installed_size", where, m.int);
-  m.opt(o, "min_system", where, readMinSystem);
+  m.lenient(o, "min_system", where, readMinSystem);
   m.opt(o, "mirrors", where, m.list(readMirror));
   m.opt(o, "chunks", where, readChunksRef);
   return o as unknown as App;

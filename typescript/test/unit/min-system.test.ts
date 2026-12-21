@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { MemorySink } from "../../src/client/download.ts";
 import { SystemTooOld } from "../../src/errors.ts";
+import { readApp } from "../../src/generated/models.ts";
 import { NodeLanternClient } from "../../src/node/index.ts";
 import { listen, type MemoryLibrary } from "../../src/server/index.ts";
 import { DeviceKey } from "../../src/signatures.ts";
@@ -46,6 +47,14 @@ describe("min-system.json (SPEC.md § 6.1, Annex A.1)", () => {
     assert.equal(checkMinSystem({ min_system: { version: "18.1.0", exact: "yes" } }, "9.0.0").decision, "ok");
     assert.equal(checkMinSystem({ min_system: { version: "eighteen", exact: true } }, "9.0.0").decision, "ok");
     assert.equal(checkMinSystem({ min_system: { version: "18.1.0", exact: true } }, "nine").decision, "ok");
+  });
+
+  test("an app whose min_system cannot be read is read as if it had none", () => {
+    for (const c of doc.cases.filter((x) => x.decision === "ok" && x.app.min_system !== undefined)) {
+      const read = readApp(structuredClone({ ...c.app, sha256: "0".repeat(64), file: "/f", name: "x" }));
+      const bad = typeof c.app.min_system?.exact !== "boolean";
+      assert.equal(read.min_system === undefined, bad);
+    }
   });
 
   test("[L-6.1-9] a floor is never refused, whatever the device", () => {
