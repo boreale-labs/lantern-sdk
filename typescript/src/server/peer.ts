@@ -269,7 +269,7 @@ export class PeerServer {
 
   /**
    * Advertises the peer as `_lantern-peer._tcp` (SPEC.md § 19.5), with the TXT
-   * keys `servers`, `path`, `v` and `tls`, at the addresses of the device on
+   * keys `uid`, `servers`, `path`, `v` and `tls` (and `spki` over HTTPS), at the addresses of the device on
    * local networks, IPv4 and IPv6 (or `addresses`); the `port` of `listen()`
    * unless one is given. An advertisement says no `slots`.
    */
@@ -285,6 +285,7 @@ export class PeerServer {
       name: this.name,
       port: served,
       txt: {
+        uid: this.uid,
         servers: Object.keys(this.keys).sort().join(","),
         path: this.base,
         v: "1",

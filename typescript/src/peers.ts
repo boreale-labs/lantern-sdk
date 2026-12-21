@@ -164,7 +164,12 @@ export interface Peer {
   port: number;
   base: string;
   tls: boolean;
-  uid: string;
+  /**
+   * The peer's own uid (SPEC.md § 19.5, L-19.5-4 to 6): from its reply or the `uid=` of its DNS-SD record, never from
+   * the instance name, `name` or the address. Absent when the peer cannot be identified (an older peer, a `uid` that
+   * is not a UUID, or two that disagree): it has no pin, and only "trust once" or "refuse" (L-19.6-10).
+   */
+  uid?: string | undefined;
   name: string;
   slots: number;
   servers: string[];
@@ -175,6 +180,25 @@ export interface Peer {
   spki?: string | undefined;
   /** `<scheme>://<address>:<port><base>`: where its route is. */
   url: string;
+}
+
+/** Whether `uid` is a UUID in lower case, the form of a peer's `uid` (SPEC.md § 4.2, § 19.5). */
+export function isUuid(uid: string): boolean {
+  return UUID.test(uid);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The `uid` of a peer found by DNS-SD (SPEC.md § 19.5, L-19.5-5, L-19.5-6): the TXT key `uid`, or when the record
+ * has none the `uid` of a reply from the peer's address (`reply`, when the client asked it); undefined when the peer
+ * cannot be identified: a record whose `uid` is not a UUID, a record and a reply that disagree, or no `uid` at all.
+ * The instance name is a label, and is no argument here. Test vectors: `vectors/peer-pinning.json`, `identity`.
+ */
+export function peerIdentity(txt: string | undefined, reply?: string | undefined): string | undefined {
+  if (txt === undefined) return reply !== undefined && UUID.test(reply) ? reply : undefined;
+  if (!UUID.test(txt)) return undefined;
+  return reply === undefined || reply === txt ? txt : undefined;
 }
 
 /** A peer's announced `spki`, when it is a SHA-256 in lower-case hex; anything else is no announcement (SPEC.md § 19.5, L-19.5-3). */
@@ -199,6 +223,9 @@ export type PeerChoice = "trust-once" | "pin" | "refuse";
 /** The choices a state that asks offers, in order. */
 export const PEER_CHOICES: readonly PeerChoice[] = ["trust-once", "pin", "refuse"];
 
+/** The choices for a peer with no `uid`, which has no pin to keep (L-19.6-10). */
+export const PEER_CHOICES_UNIDENTIFIED: readonly PeerChoice[] = ["trust-once", "refuse"];
+
 /** The state of a peer, and whether it asks (SPEC.md § 19.6: the vectors `peer-pinning.json`). */
 export interface PeerVerdict {
   state: PeerState;
@@ -214,6 +241,8 @@ export interface PeerVerdict {
  */
 export function peerState(input: {
   pin?: PeerPin | null | undefined;
+  /** False for a peer with no `uid` (SPEC.md § 19.5): it has no pin, whatever `pin` says, and its choices are two. */
+  identified?: boolean | undefined;
   tls: boolean;
   announced?: string | null | undefined;
   presented?: string | null | undefined;
@@ -221,12 +250,14 @@ export function peerState(input: {
   const pin = input.pin ?? undefined;
   const announced = input.announced?.toLowerCase();
   const presented = input.presented?.toLowerCase();
+  const identified = input.identified !== false;
   const said = (state: PeerState, asks: boolean): PeerVerdict => ({
     state,
     asks,
-    choices: asks ? PEER_CHOICES : [],
+    choices: asks ? (identified ? PEER_CHOICES : PEER_CHOICES_UNIDENTIFIED) : [],
     default: asks ? "refuse" : null,
   });
+  if (!identified) return said(input.tls ? "unpinnable" : "unprotected", true); // no uid: nothing to pin (L-19.6-10)
   if (!input.tls) {
     if (pin?.mode === "tls") return said("downgraded", true);
     return pin?.mode === "plain" ? said("known", false) : said("unprotected", true);
