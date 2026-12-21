@@ -525,7 +525,7 @@ jobs:
       # devkitA64 at the repository's current version: libounce's C++ library must be as new as the compiler's.
       # The action retries the sync and falls back to the cache when pkg.devkitpro.org answers 403.
       - name: devkitA64
-        uses: boreale-labs/.github/.github/actions/dkp-pacman@553245f97980e899a59a4188e2b1d23d1abd3969
+        uses: boreale-labs/.github/.github/actions/dkp-pacman@3e29b2a25bb96b623d90904dcd2fc6379137cd44
         with:
           packages: devkitA64
           key: switch2
