@@ -122,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.full && '["xcode-27","windows-2025"]' || '["windows-2025"]') }}
+        os: ${{ fromJSON(inputs.full && vars.MACOS_CI == 'on' && '["xcode-27","windows-2025"]' || '["windows-2025"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

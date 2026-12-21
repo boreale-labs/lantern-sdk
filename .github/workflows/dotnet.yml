@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.full && '["ubuntu-26.04","macos-26","windows-2025"]' || '["ubuntu-26.04","windows-2025"]') }}
+        os: ${{ fromJSON(inputs.full && vars.MACOS_CI == 'on' && '["ubuntu-26.04","macos-26","windows-2025"]' || inputs.full && '["ubuntu-26.04","windows-2025"]' || '["ubuntu-26.04","windows-2025"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
