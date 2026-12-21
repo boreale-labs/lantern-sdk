@@ -286,6 +286,7 @@ describe("an advertisement, found over loopback", () => {
       });
       assert.equal(found.length, 1);
       assert.equal(found[0]?.name, "Den console");
+      assert.equal(found[0]?.uid, peer.uid); // the TXT key `uid`, not the instance name (L-19.5-4)
       assert.equal(found[0]?.port, listening.port);
       assert.equal(found[0]?.tls, false);
       assert.deepEqual(found[0]?.servers, [UID]);

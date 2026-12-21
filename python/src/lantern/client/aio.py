@@ -4,6 +4,7 @@ LanternClient, awaited."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import aclosing
 from pathlib import Path
@@ -93,6 +94,7 @@ from lantern.client.shared import (
     peer_sources,
     peers_to_ask,
     range_request,
+    read_peer_spki,
     resumed_upload,
     upload_request,
     whole_request,
@@ -113,16 +115,32 @@ from lantern.errors import (
     Gone,
     IntegrityError,
     SlowDown,
+    TransportError,
     UnexpectedResponse,
 )
 from lantern.events import ServerEvent
 from lantern.limits import CHEAT_SET
+from lantern.peer_trust import (
+    MemoryPeerPins,
+    PeerChoice,
+    PeerChooser,
+    PeerPins,
+    PeerQuestion,
+    VettedPeer,
+    question_for,
+    vet_peer,
+)
 from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
 
 T = TypeVar("T")
 I = TypeVar("I")  # noqa: E741
 Progress = Callable[[int, int], None]
+
+
+def _answer(choice: PeerChoice) -> PeerChooser:
+    """A chooser that gives the answer already awaited."""
+    return lambda _question: choice
 
 
 class AsyncLanternClient:
@@ -147,6 +165,8 @@ class AsyncLanternClient:
         transport: AsyncTransport | None = None,
         mirror_transport: AsyncTransport | None = None,
         peer_transport: AsyncTransport | None = None,
+        peer_pins: PeerPins | None = None,
+        peer_chooser: PeerChooser | Callable[[PeerQuestion], Awaitable[PeerChoice]] | None = None,
         verify: bool = True,
         pin: str | None = None,
         accept_language: str | None = None,
@@ -179,6 +199,11 @@ class AsyncLanternClient:
         self._mirror_transport = mirror_transport
         self._peer_transport = peer_transport
         self._own_side_transports: list[AsyncTransport] = []
+        #: What this console profile pinned of each peer (SPEC.md § 19.6) and who is asked when a peer's
+        #: connection cannot be trusted (an async or a sync callable; none: refuse, L-19.6-5).
+        self.peer_pins: PeerPins = peer_pins if peer_pins is not None else MemoryPeerPins()
+        self.peer_chooser = peer_chooser
+        self._pinned_transports: dict[str, AsyncTransport] = {}
         self.timeout = timeout
         self.last_upload: str | None = None
         #: What the last download_delta() did: a differential update, or why the whole file was read.
@@ -208,15 +233,22 @@ class AsyncLanternClient:
         for side in self._own_side_transports:
             await side.close()
         self._own_side_transports.clear()
+        self._pinned_transports.clear()
 
-    def _side_transport(self, peer: bool) -> AsyncTransport:
+    def _side_transport(self, peer: bool, pin: str | None = None) -> AsyncTransport:
         """The transport of mirrors (certificates checked) or of peers (a console's own key: nothing but a
-        grant goes there, SPEC.md § 19.4), the app's or one made on first use."""
+        grant goes there, SPEC.md § 19.4), the app's or one made on first use. A peer over HTTPS gets one that
+        trusts only the certificate carrying `pin` (§ 19.6), unless the app gave a `peer_transport`."""
         given = self._peer_transport if peer else self._mirror_transport
         if given is not None:
             return given
         from lantern.client.httpx_transport import AsyncHttpxTransport
 
+        if peer and pin is not None:
+            if pin not in self._pinned_transports:
+                self._pinned_transports[pin] = AsyncHttpxTransport(pin=pin)
+                self._own_side_transports.append(self._pinned_transports[pin])
+            return self._pinned_transports[pin]
         made = AsyncHttpxTransport(verify=not peer)
         self._own_side_transports.append(made)
         if peer:
@@ -1025,16 +1057,38 @@ class AsyncLanternClient:
     ) -> list[Source]:
         """LanternClient._sources(), awaited: (url, from a peer, headers) of the mirrors, then the peers."""
         sources = mirror_sources(file, mirrors)
-        chosen = peers_to_ask(self.core.hello, peers)
-        if chosen:
+        vetted = await self.vet_peers(peers_to_ask(self.core.hello, peers))
+        if vetted:
             if self.core.hello is None:
                 await self.handshake()
             try:
                 grant = await self.grant(file.sha256, file.size, platform=platform)
             except (LanternError, ValueError):
                 grant = None
-            sources += peer_sources(file, chosen, grant)
+            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.uid: v.spki for v in vetted})
         return sources
+
+    async def vet_peers(self, peers: Sequence[FoundPeer]) -> list[VettedPeer]:
+        """LanternClient.vet_peers(), awaited: the peers a grant may go to (SPEC.md § 19.6). Certificates are
+        read off the event loop's thread; `peer_chooser` may be a coroutine function. A peer that cannot be
+        reached is left out; no chooser refuses what asks (L-19.6-5)."""
+        out: list[VettedPeer] = []
+        for peer in peers:
+            presented: str | None = None
+            if peer.tls:
+                try:
+                    presented = await asyncio.to_thread(read_peer_spki, peer, self.timeout)
+                except TransportError:
+                    continue
+            choice: PeerChoice = "refuse"
+            question = question_for(peer, presented, self.peer_pins)
+            if question is not None and self.peer_chooser is not None:
+                answer = self.peer_chooser(question)
+                choice = await answer if inspect.isawaitable(answer) else answer
+            vetted = vet_peer(peer, presented, self.peer_pins, _answer(choice))
+            if vetted is not None:
+                out.append(vetted)
+        return out
 
     async def download_from(
         self,
@@ -1056,7 +1110,7 @@ class AsyncLanternClient:
             try:
                 return await self._download_source(
                     source.url,
-                    transport=self._side_transport(bool(source.peer)),
+                    transport=self._side_transport(bool(source.peer), source.pin),
                     headers=source.headers,
                     sha256=file.sha256,
                     size=file.size,
@@ -1191,7 +1245,13 @@ class AsyncLanternClient:
             start, end = group_window(rest)
             try:
                 chunks = self._range(
-                    file=file, url=source.url, from_peer=source.peer, headers=source.headers, start=start, end=end
+                    file=file,
+                    url=source.url,
+                    from_peer=source.peer,
+                    pin=source.pin,
+                    headers=source.headers,
+                    start=start,
+                    end=end,
                 )
                 async with aclosing(chunks):
                     async for data in chunks:
@@ -1214,6 +1274,7 @@ class AsyncLanternClient:
         file: App | Package,
         url: str,
         from_peer: bool | None,
+        pin: str | None = None,
         headers: dict[str, str],
         start: int,
         end: int,
@@ -1225,7 +1286,7 @@ class AsyncLanternClient:
             transport = self.transport
         else:
             request = range_request(self.core.user_agent, url, headers, start, end)
-            transport = self._side_transport(from_peer)
+            transport = self._side_transport(from_peer, pin)
         span = Span(url, start, end)
         async with await transport.send(request, timeout=self.timeout) as response:
             if response.status >= 400:

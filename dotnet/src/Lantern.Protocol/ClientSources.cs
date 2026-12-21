@@ -133,16 +133,25 @@ public sealed partial class LanternClient
     }
 
     /// <summary>
-    /// Saves an app's file into <paramref name="sink"/> as <see cref="DownloadAppAsync"/> does, from a peer or a mirror
+    /// Saves an app's file into <paramref name="sink"/> as <see cref="DownloadAppAsync(App, IDownloadSink, CancellationToken)"/> does, from a peer or a mirror
     /// when it can, and from the server when none gives the file (see <see cref="DownloadViaAsync"/>). Gives the source
     /// the file came from.
     /// </summary>
-    public Task<Source> DownloadAppViaAsync(App app, IDownloadSink sink, Sources sources, CancellationToken cancellationToken = default)
+    public Task<Source> DownloadAppViaAsync(App app, IDownloadSink sink, Sources sources, CancellationToken cancellationToken = default) =>
+        DownloadAppViaAsync(app, sink, sources, null, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="DownloadAppViaAsync(App, IDownloadSink, Sources, CancellationToken)"/>, after the app's <c>min_system</c>
+    /// is checked against the device's system version, before any source is asked (L-6.1-8, L-6.1-9).
+    /// </summary>
+    /// <exception cref="SystemTooOldException">The device is below an exact <c>min_system</c> and nothing said to go on, or the prompt stopped it.</exception>
+    public async Task<Source> DownloadAppViaAsync(App app, IDownloadSink sink, Sources sources, SystemOptions? system, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(app);
+        await SystemRules.CheckAsync(app, system, cancellationToken).ConfigureAwait(false);
         return app.Size < 0
             ? throw new DocumentException("size", "a negative size")
-            : DownloadViaAsync(OnOriginUrl(app.File, "download"), app.Mirrors ?? [], new Expected(app.Sha256, app.Size), sink, sources, cancellationToken);
+            : await DownloadViaAsync(OnOriginUrl(app.File, "download"), app.Mirrors ?? [], new Expected(app.Sha256, app.Size), sink, sources, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -91,6 +91,7 @@ from lantern.client.shared import (
     peer_sources,
     peers_to_ask,
     range_request,
+    read_peer_spki,
     resumed_upload,
     upload_request,
     whole_request,
@@ -110,6 +111,7 @@ from lantern.errors import (
 )
 from lantern.events import ServerEvent
 from lantern.limits import CHEAT_SET
+from lantern.peer_trust import MemoryPeerPins, PeerChooser, PeerPins, VettedPeer, vet_peers
 from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
 
@@ -162,6 +164,8 @@ class LanternClient:
         timeout: float = 30.0,
         mirror_transport: Transport | None = None,
         peer_transport: Transport | None = None,
+        peer_pins: PeerPins | None = None,
+        peer_chooser: PeerChooser | None = None,
     ) -> None:
         if token is not None and credentials is not None:
             raise ValueError("token or credentials, not both")
@@ -196,6 +200,12 @@ class LanternClient:
         #: never the server's, which carry its pin, and never a credential.
         self.mirror_transport: Transport = mirror_transport or StdlibTransport()
         self.peer_transport: Transport = peer_transport or StdlibTransport(verify=False)
+        #: What this console profile pinned of each peer (SPEC.md § 19.6), and who is asked when a peer's
+        #: connection cannot be trusted: without a chooser, such a peer is refused (L-19.6-5).
+        self.peer_pins: PeerPins = peer_pins if peer_pins is not None else MemoryPeerPins()
+        self.peer_chooser = peer_chooser
+        self._pinned_transports: dict[str, Transport] = {}
+        self._custom_peer_transport = peer_transport is not None
 
     @classmethod
     def paired(cls, record: ServerRecord, **options: object) -> LanternClient:
@@ -216,6 +226,9 @@ class LanternClient:
         self.transport.close()
         self.mirror_transport.close()
         self.peer_transport.close()
+        for pinned in self._pinned_transports.values():
+            pinned.close()
+        self._pinned_transports.clear()
 
     def set_token(self, token: str | None, key: DeviceKey | None = None) -> None:
         """Set or clear the token of later calls, and the device key it is bound to."""
@@ -423,10 +436,22 @@ class LanternClient:
         self.core.check_grant(found, sha256, size)
         return found
 
-    def _side_transport(self, peer: bool) -> Transport:
+    def _side_transport(self, peer: bool, pin: str | None = None) -> Transport:
         """The transport of mirrors (certificates checked) or of peers (a console's own key: nothing but a
-        grant goes there, SPEC.md § 19.4)."""
-        return self.peer_transport if peer else self.mirror_transport
+        grant goes there, SPEC.md § 19.4). A peer over HTTPS gets one that checks its connection's key
+        against `pin` before it sends a byte (§ 19.6), unless the caller gave a `peer_transport` of its own."""
+        if not peer:
+            return self.mirror_transport
+        if pin is None or self._custom_peer_transport:
+            return self.peer_transport
+        if pin not in self._pinned_transports:
+            self._pinned_transports[pin] = StdlibTransport(pin=pin)
+        return self._pinned_transports[pin]
+
+    def vet_peers(self, peers: Sequence[FoundPeer]) -> list[VettedPeer]:
+        """The peers a grant may go to (SPEC.md § 19.6): each one's state decided from its pin, its reply and
+        the certificate its connection presents; a state that asks goes to `peer_chooser`, none refuses."""
+        return vet_peers(peers, self.peer_pins, self.peer_chooser, lambda p: read_peer_spki(p, self.timeout))
 
     def _sources(
         self, file: App | Package, mirrors: bool, peers: Sequence[FoundPeer], platform: str | None
@@ -435,15 +460,15 @@ class LanternClient:
         (SPEC.md § 19): at most 8 mirrors and 2 peers, plain HTTP only to a private network (L-19.2-1,
         L-19.4-6, L-19.5-2)."""
         sources = mirror_sources(file, mirrors)
-        chosen = peers_to_ask(self.core.hello, peers)
-        if chosen:
+        vetted = self.vet_peers(peers_to_ask(self.core.hello, peers))
+        if vetted:
             if self.core.hello is None:
                 self.handshake()
             try:
                 grant = self.grant(file.sha256, file.size, platform=platform)
             except (LanternError, ValueError):
                 grant = None
-            sources += peer_sources(file, chosen, grant)
+            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.uid: v.spki for v in vetted})
         return sources
 
     def download_from(
@@ -466,7 +491,7 @@ class LanternClient:
             try:
                 return self._download_source(
                     source.url,
-                    transport=self._side_transport(bool(source.peer)),
+                    transport=self._side_transport(bool(source.peer), source.pin),
                     headers=source.headers,
                     sha256=file.sha256,
                     size=file.size,
@@ -608,7 +633,13 @@ class LanternClient:
             start, end = group_window(rest)
             try:
                 for data in self._range(
-                    file=file, url=source.url, peer=source.peer, headers=source.headers, start=start, end=end
+                    file=file,
+                    url=source.url,
+                    peer=source.peer,
+                    pin=source.pin,
+                    headers=source.headers,
+                    start=start,
+                    end=end,
                 ):
                     for piece, body in collector.feed(data):
                         out.write(assembly.take(piece, body))
@@ -629,6 +660,7 @@ class LanternClient:
         file: App | Package,
         url: str,
         peer: bool | None,
+        pin: str | None = None,
         headers: dict[str, str],
         start: int,
         end: int,
@@ -641,7 +673,7 @@ class LanternClient:
             transport = self.transport
         else:
             request = range_request(self.core.user_agent, url, headers, start, end)
-            transport = self._side_transport(peer)
+            transport = self._side_transport(peer, pin)
         span = Span(url, start, end)
         with transport.send(request, timeout=self.timeout) as response:
             if response.status >= 400:

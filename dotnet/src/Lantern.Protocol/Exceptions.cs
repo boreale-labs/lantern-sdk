@@ -169,3 +169,20 @@ public sealed class GenerationChangedException : LanternException
     /// <summary>The server's now.</summary>
     public string Now { get; }
 }
+
+/// <summary>
+/// An app whose <c>min_system</c> (SPEC.md § 6.1) is above the device's system version, and that was not downloaded:
+/// its version is exact (the package states it) and nothing said to go on, or the user stopped it (L-6.1-9).
+/// </summary>
+public sealed class SystemTooOldException : LanternException
+{
+    /// <summary>Makes the error with what was said, both versions included.</summary>
+    public SystemTooOldException(string says)
+        : base("system too old: " + says)
+    {
+        Says = says;
+    }
+
+    /// <summary>What was said: <c>system 18.1.0 or later; this device has 17.0.2</c>.</summary>
+    public string Says { get; }
+}

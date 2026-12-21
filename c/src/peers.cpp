@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include <lantern/http_signature.hpp>
+#include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
 
 #include "callbacks.hpp"
@@ -248,13 +249,37 @@ LANTERN_API lantern_status lantern_client_download_with_mirrors(lantern_client* 
         error);
 }
 
+namespace
+{
+
+// The C API has no pin store or prompter for peers yet (the C slice of SPEC.md
+// 19.6 adds them): until then a peer is judged with nothing pinned and nobody to
+// ask, so every peer is refused (L-19.6-5), and none is pinned.
+class NoPeerPins final : public lantern::PeerPinStore
+{
+  public:
+    lantern::Result<std::optional<lantern::PeerPin>> load(std::string_view /*uid*/) override
+    {
+        return std::optional<lantern::PeerPin> {};
+    }
+    lantern::Result<void> store(std::string_view /*uid*/, const lantern::PeerPin& /*pin*/) override
+    {
+        return lantern::fail(lantern::Category::storage, "the C API keeps no peer pins yet");
+    }
+    lantern::Result<void> forget(std::string_view /*uid*/) override { return {}; }
+};
+
+} // namespace
+
 LANTERN_API lantern_status lantern_client_peer_holds(lantern_client* client,
     const lantern_peer_endpoint* peer, const lantern_grant* grant, bool* holds, lantern_error* error)
 {
     if (client == nullptr || peer == nullptr || grant == nullptr || holds == nullptr)
         return usage(error, "a NULL argument");
-    *holds          = false;
-    const auto held = client->client.peer_holds(endpoint_of(copy_struct(peer)), *as(grant));
+    *holds = false;
+    NoPeerPins pins;
+    lantern::PeerTrust trust(pins);
+    const auto held = client->client.peer_holds(endpoint_of(copy_struct(peer)), *as(grant), trust);
     if (!held)
         return fail(error, held.error());
     *holds = *held;
@@ -268,8 +293,10 @@ LANTERN_API lantern_status lantern_client_download_from_peer(lantern_client* cli
     if (client == nullptr || peer == nullptr || grant == nullptr || target == nullptr || state == nullptr
         || sink == nullptr)
         return usage(error, "a NULL argument");
+    NoPeerPins pins;
+    lantern::PeerTrust trust(pins);
     return done(client->client.download_from_peer(endpoint_of(copy_struct(peer)), *as(grant),
-                    target_of(copy_struct(target)), state->state, *sink->impl),
+                    target_of(copy_struct(target)), state->state, *sink->impl, trust),
         error);
 }
 

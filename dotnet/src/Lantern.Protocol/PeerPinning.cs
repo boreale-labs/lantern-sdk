@@ -125,7 +125,12 @@ public sealed class MemoryPeerPinStore : IPeerPinStore
 /// <param name="Presented">The fingerprint of the certificate of the connection, or <c>null</c> over plain HTTP.</param>
 /// <param name="Message">What is wrong, in words a user reads.</param>
 /// <param name="ShortFingerprint">The short form (§ 5.3) of <paramref name="Presented"/>, for comparing it with what the peer shows where its user turns sharing on.</param>
-public sealed record PeerQuestion(Peer Peer, PeerState State, PeerPin? Pinned, string? Presented, string Message, string? ShortFingerprint);
+/// <param name="Choices">The choices to offer, the default last: three, or two (trust once, refuse) for a peer with no <c>uid</c> (L-19.6-10).</param>
+public sealed record PeerQuestion(Peer Peer, PeerState State, PeerPin? Pinned, string? Presented, string Message, string? ShortFingerprint, IReadOnlyList<PeerChoice>? Choices = null)
+{
+    /// <summary>The choices to offer, the default last.</summary>
+    public IReadOnlyList<PeerChoice> Offered => Choices ?? PeerPinning.Choices;
+}
 
 /// <summary>Asks a user which of the three choices they take (L-19.6-4). It must never answer for them (L-19.6-5).</summary>
 public delegate Task<PeerChoice> PeerPrompt(PeerQuestion question, CancellationToken cancellationToken);
@@ -151,6 +156,9 @@ public static class PeerPinning
     /// <summary>The choices a client offers in a state that asks, the default last: trust once, pin, refuse (L-19.6-4).</summary>
     public static IReadOnlyList<PeerChoice> Choices { get; } = [PeerChoice.TrustOnce, PeerChoice.Pin, PeerChoice.Refuse];
 
+    /// <summary>The choices for a peer with no <c>uid</c>, which has no pin to keep: trust once, refuse (L-19.6-10).</summary>
+    public static IReadOnlyList<PeerChoice> ChoicesUnidentified { get; } = [PeerChoice.TrustOnce, PeerChoice.Refuse];
+
     /// <summary>The choice taken when none is made: <see cref="PeerChoice.Refuse"/>.</summary>
     public const PeerChoice Default = PeerChoice.Refuse;
 
@@ -163,8 +171,14 @@ public static class PeerPinning
     /// <param name="tls">Whether the peer answers HTTPS.</param>
     /// <param name="announced">The fingerprint its reply announces, or <c>null</c>.</param>
     /// <param name="presented">The fingerprint of the certificate of the connection, or <c>null</c> over plain HTTP.</param>
-    public static PeerState Classify(PeerPin? pin, bool tls, string? announced, string? presented)
+    /// <param name="identified">Whether the peer has a <c>uid</c> (§ 19.5). Without one it has no pin, whatever <paramref name="pin"/> says: <see cref="PeerState.Unpinnable"/> over HTTPS, <see cref="PeerState.Unprotected"/> over plain HTTP (L-19.6-10).</param>
+    public static PeerState Classify(PeerPin? pin, bool tls, string? announced, string? presented, bool identified = true)
     {
+        if (!identified)
+        {
+            return tls ? PeerState.Unpinnable : PeerState.Unprotected;
+        }
+
         if (!tls)
         {
             return pin is null ? PeerState.Unprotected : pin.Tls ? PeerState.Downgraded : PeerState.Known;
@@ -205,17 +219,19 @@ public static class PeerPinning
     {
         ArgumentNullException.ThrowIfNull(peer);
         ArgumentNullException.ThrowIfNull(store);
-        // A pin belongs to a peer, by its uid, never to an address or to another uid (L-19.6-6).
-        var kept = peer.Uid.Length > 0 ? await store.GetAsync(peer.Uid, cancellationToken).ConfigureAwait(false) : null;
-        var state = Classify(kept, peer.Tls, peer.Spki, presented);
+        // A pin belongs to a peer, by its uid, never to an address or to another uid (L-19.6-6); none is read or kept
+        // for a peer with no uid (L-19.5-6).
+        var identified = peer.Identified;
+        var kept = identified ? await store.GetAsync(peer.Uid!, cancellationToken).ConfigureAwait(false) : null;
+        var state = Classify(kept, peer.Tls, peer.Spki, presented, identified);
         switch (state)
         {
             case PeerState.Known:
                 return new PeerDecision(peer, state, null, true, presented);
             case PeerState.FirstSight:
-                if (peer.Uid.Length > 0)
+                if (identified)
                 {
-                    await store.SaveAsync(peer.Uid, PeerPin.ForTls(presented!), cancellationToken).ConfigureAwait(false);
+                    await store.SaveAsync(peer.Uid!, PeerPin.ForTls(presented!), cancellationToken).ConfigureAwait(false);
                 }
 
                 return new PeerDecision(peer, state, null, true, presented);
@@ -225,7 +241,7 @@ public static class PeerPinning
         if (prompt is not null)
         {
             var question = new PeerQuestion(peer, state, kept, presented, Explain(state, peer.Name.Length > 0 ? peer.Name : "This peer"),
-                presented is null ? null : Spki.ShortFingerprint(presented));
+                presented is null ? null : Spki.ShortFingerprint(presented), identified ? Choices : ChoicesUnidentified);
             try
             {
                 choice = await prompt(question, cancellationToken).ConfigureAwait(false);
@@ -237,18 +253,18 @@ public static class PeerPinning
             }
 #pragma warning restore CA1031
 
-            if (!Enum.IsDefined(choice))
+            // Anything undefined is a refusal, and so is "pin" for a peer with no uid: it offers no such choice (L-19.6-10).
+            if (!Enum.IsDefined(choice) || (choice == PeerChoice.Pin && !identified))
             {
                 choice = Default;
             }
         }
 
-        if (choice == PeerChoice.Pin && peer.Uid.Length > 0)
+        if (choice == PeerChoice.Pin)
         {
-            await store.SaveAsync(peer.Uid, presented is null ? PeerPin.ForPlain() : PeerPin.ForTls(presented), cancellationToken).ConfigureAwait(false);
+            await store.SaveAsync(peer.Uid!, presented is null ? PeerPin.ForPlain() : PeerPin.ForTls(presented), cancellationToken).ConfigureAwait(false);
         }
 
-        // A peer with no uid of its own (only DNS-SD told of it) has no pin to keep: Pin is then a trust for this transfer.
         return new PeerDecision(peer, state, choice, choice != PeerChoice.Refuse, presented);
     }
 }

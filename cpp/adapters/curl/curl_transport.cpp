@@ -14,6 +14,8 @@
 
 #include <curl/curl.h>
 
+#include <lantern/memory.hpp>
+#include <lantern/tls.hpp>
 #include <lantern/url.hpp>
 
 namespace lantern::curl
@@ -27,6 +29,7 @@ struct Transfer
 {
     ResponseHandler* handler = nullptr;
     ServerTrust* trust       = nullptr;
+    ConnectionCheck* check   = nullptr; // a peer's connection (SPEC.md § 19.6)
     CURL* handle             = nullptr;
     bool informational       = false; // headers of a 1xx answer, skipped
     bool stopped             = false; // the handler asked to stop
@@ -119,6 +122,23 @@ int on_connected(
     void* user, char* /*primary_ip*/, char* /*local_ip*/, int /*primary_port*/, int /*local_port*/)
 {
     auto& transfer = *static_cast<Transfer*>(user);
+    if (transfer.check != nullptr)
+    {
+        // A peer's connection is never a kept one (send() forbids it), so a
+        // certificate is always there to show
+        const auto shown = leaf_pem(transfer.handle);
+        const auto cert  = shown ? pem_certificate(*shown)
+                                 : Result<Vector<std::uint8_t>>(
+                                      std::unexpected(Error::make(Category::transport, "no certificate")));
+        const auto key   = cert ? certificate_spki(*cert)
+                                : Result<std::span<const std::uint8_t>>(std::unexpected(cert.error()));
+        if (!key || !transfer.check->accept(*key))
+        {
+            transfer.key_refused = true;
+            return CURL_PREREQFUNC_ABORT;
+        }
+        return CURL_PREREQFUNC_OK;
+    }
     if (transfer.trust == nullptr)
         return CURL_PREREQFUNC_OK;
     long connects = 0;
@@ -250,7 +270,8 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     const std::string target(request.url);
     Transfer transfer;
     transfer.handler = &handler;
-    transfer.trust   = options_.trust;
+    transfer.trust   = request.check != nullptr ? nullptr : options_.trust;
+    transfer.check   = request.check;
     transfer.handle  = handle;
 
     curl_easy_setopt(handle, CURLOPT_URL, target.c_str());
@@ -298,9 +319,22 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     // to the TLS library
     curl_easy_setopt(handle, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
 
-    // The server's key (SPEC.md § 5.3)
-    if (options_.trust != nullptr)
+    if (request.check != nullptr)
     {
+        // A peer's key (SPEC.md § 19.6): the check decides, whatever the CA
+        // store says, on a connection of its own with a full handshake
+        curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 0L);
+        curl_easy_setopt(handle, CURLOPT_CERTINFO, 1L);
+        curl_easy_setopt(handle, CURLOPT_SSL_SESSIONID_CACHE, 0L);
+        curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, 1L);
+        curl_easy_setopt(handle, CURLOPT_FORBID_REUSE, 1L);
+        curl_easy_setopt(handle, CURLOPT_PREREQFUNCTION, on_connected);
+        curl_easy_setopt(handle, CURLOPT_PREREQDATA, &transfer);
+    }
+    else if (options_.trust != nullptr)
+    {
+        // The server's key (SPEC.md § 5.3)
         const ServerTrust::Mode mode = options_.trust->mode();
         const bool by_ca             = mode == ServerTrust::Mode::ca;
         curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, by_ca ? 1L : 0L);
@@ -323,7 +357,9 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     const CURLcode code = curl_easy_perform(handle);
     if (transfer.key_refused)
         return fail(Category::refused,
-            "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
+            request.check != nullptr
+                ? "the peer's key was not accepted (SPEC.md 19.6)"
+                : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
     if (transfer.stopped || code == CURLE_OK)
         return {};
     switch (code)

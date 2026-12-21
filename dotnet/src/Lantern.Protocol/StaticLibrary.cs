@@ -324,12 +324,21 @@ public sealed class StaticLibrary
     }
 
     /// <summary>An app's file. Throws as <see cref="DownloadAsync"/>.</summary>
-    public Task DownloadAppAsync(App app, IDownloadSink sink, CancellationToken cancellationToken = default)
+    public Task DownloadAppAsync(App app, IDownloadSink sink, CancellationToken cancellationToken = default) =>
+        DownloadAppAsync(app, sink, null, cancellationToken);
+
+    /// <summary>An app's file, after its <c>min_system</c> is checked against the device's system version (L-6.1-8, L-6.1-9). Throws as <see cref="DownloadAsync"/>.</summary>
+    /// <exception cref="SystemTooOldException">The device is below an exact <c>min_system</c> and nothing said to go on, or the prompt stopped it.</exception>
+    public async Task DownloadAppAsync(App app, IDownloadSink sink, SystemOptions? system, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(app);
-        return app.Size < 0
-            ? throw new DocumentException("size", "a negative size")
-            : DownloadAsync(app.File, new Expected(app.Sha256, app.Size), sink, cancellationToken);
+        await SystemRules.CheckAsync(app, system, cancellationToken).ConfigureAwait(false);
+        if (app.Size < 0)
+        {
+            throw new DocumentException("size", "a negative size");
+        }
+
+        await DownloadAsync(app.File, new Expected(app.Sha256, app.Size), sink, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -419,12 +428,18 @@ public sealed class StaticLibrary
     }
 
     /// <summary>An app's file with the chunks <paramref name="seeds"/> hold of an older version (see <see cref="DownloadWithSeedsAsync"/>).</summary>
-    public Task<DeltaReport?> DownloadAppWithSeedsAsync(App app, IDownloadSink sink, IReadOnlyList<byte[]> seeds, CancellationToken cancellationToken = default)
+    public Task<DeltaReport?> DownloadAppWithSeedsAsync(App app, IDownloadSink sink, IReadOnlyList<byte[]> seeds, CancellationToken cancellationToken = default) =>
+        DownloadAppWithSeedsAsync(app, sink, seeds, null, cancellationToken);
+
+    /// <summary>An app's file with the chunks <paramref name="seeds"/> hold of an older version, after its <c>min_system</c> is checked against the device's system version (L-6.1-8, L-6.1-9).</summary>
+    /// <exception cref="SystemTooOldException">The device is below an exact <c>min_system</c> and nothing said to go on, or the prompt stopped it.</exception>
+    public async Task<DeltaReport?> DownloadAppWithSeedsAsync(App app, IDownloadSink sink, IReadOnlyList<byte[]> seeds, SystemOptions? system, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(app);
+        await SystemRules.CheckAsync(app, system, cancellationToken).ConfigureAwait(false);
         return app.Size < 0
             ? throw new DocumentException("size", "a negative size")
-            : DownloadWithSeedsAsync(app.File, app.Chunks, new Expected(app.Sha256, app.Size), sink, seeds, cancellationToken);
+            : await DownloadWithSeedsAsync(app.File, app.Chunks, new Expected(app.Sha256, app.Size), sink, seeds, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

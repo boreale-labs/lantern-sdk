@@ -66,6 +66,54 @@ public sealed class HomebrewTests
         }
     }
 
+    // SPEC.md § 5.4: an `alg` the reader does not know makes the signature one it cannot check (not valid), and
+    // nothing else of the document changes (L-3.2-2).
+    [Theory]
+    [InlineData("ml-dsa-65")]
+    [InlineData("ED25519")]
+    [InlineData("")]
+    public void ASignatureOfAnUnknownAlgorithmCannotBeChecked(string alg)
+    {
+        var checkedOne = false;
+        foreach (var v in Spec.Vectors("homebrew-signatures").GetProperty("signed").EnumerateArray())
+        {
+            if (!v.GetProperty("verifies").GetBoolean())
+            {
+                continue;
+            }
+
+            var e = v.GetProperty("entry");
+            var package = e.GetProperty("package");
+            var entry = new Homebrew
+            {
+                Id = e.GetProperty("id").GetString()!,
+                Platform = e.GetProperty("platform").GetString()!,
+                Name = "n",
+                Version = "1",
+                Build = e.GetProperty("build").GetInt64(),
+                Package = new Package
+                {
+                    Format = "zip",
+                    File = "/f",
+                    Size = 1,
+                    Sha256 = package.GetProperty("sha256").GetString()!,
+                    ManifestSha256 = package.GetProperty("manifest_sha256").GetString()!,
+                },
+            };
+            Assert.True(HomebrewRules.SignatureOk(entry, entry.Package, Signature.FromJson(v.GetProperty("signature"))));
+
+            var node = JsonNode.Parse(v.GetProperty("signature").GetRawText())!;
+            node["alg"] = alg;
+            var other = Signature.FromJson(JsonDocument.Parse(node.ToJsonString()).RootElement);
+            Assert.Equal(alg, other.Alg); // read, and kept as it was
+            Assert.Equal(v.GetProperty("signature").GetProperty("public_key").GetString(), other.PublicKey);
+            Assert.False(HomebrewRules.SignatureOk(entry, entry.Package, other));
+            checkedOne = true;
+        }
+
+        Assert.True(checkedOne);
+    }
+
     [Fact]
     public void AnAuthorsSignatureIsTheVectorsAndATamperedBuildDoesNotVerify()
     {
