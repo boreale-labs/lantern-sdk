@@ -8,7 +8,13 @@
 // offered is the SDK's. This test runs where CI starts
 // `tools/pq-tls-server.sh` (a server that takes only X25519MLKEM768) and sets
 // LANTERN_PQ_TLS_URL: a client that does not offer the group fails the
-// handshake, so an SDK that loses it turns the job red.
+// handshake, so an SDK that loses it turns the job red. (A body is not read:
+// `openssl s_server -www` waits for the client's close_notify before it ends
+// one.)
+//
+// Found by this test: Dart 3.10.0, the oldest supported, does not offer the
+// group (the handshake is refused); Dart 3.14.2 does. The CI matrix sets the
+// variable for the SDKs that do.
 
 import 'dart:io';
 
@@ -29,7 +35,6 @@ void main() {
           Request(method: 'GET', url: url!, headers: Headers()),
           timeout: const Duration(seconds: 10),
         );
-        await response.body.drain<void>();
         expect(response.status, 200);
       } finally {
         transport.close(force: true);
