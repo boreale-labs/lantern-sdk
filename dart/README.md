@@ -248,6 +248,18 @@ The core, the client and `FetchTransport` compile for the web too
 reach its end; `test/web_transport_test.dart` runs under Node with
 `dart test -p node`). The server does not (it needs `dart:io`).
 
+## Post-quantum TLS
+
+`dart:io` uses the TLS library built into the Dart SDK and has no way to choose
+the key-exchange groups, so the library cannot ask for the hybrid post-quantum
+exchange `X25519MLKEM768` (SPEC.md § 2, `L-2-12`): it depends on the Dart
+version. CI found it absent in Dart 3.10.0 (the oldest supported) and present in
+Dart 3.14.2. An older Dart falls back to the classical exchange, which still
+protects the connection against anyone who cannot break it today; it does not
+protect recordings kept to be decrypted later. Pinning a peer's key does not
+change that. The test `test/hybrid_tls_test.dart` runs where the SDK offers the
+group.
+
 ## Working on it
 
 ```sh
