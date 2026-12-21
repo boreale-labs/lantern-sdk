@@ -152,7 +152,7 @@ class Peer(ThreadingHTTPServer):
             self.address_family = socket.AF_INET6
         super().__init__(address, _Handler)
         if tls is not None:
-            if tls.minimum_version < ssl.TLSVersion.TLSv1_2:  # SPEC.md § 2, L-2-10: never below TLS 1.2
+            if tls.minimum_version < ssl.TLSVersion.TLSv1_2:  # noqa: PLR1730 - CodeQL wants the explicit floor; SPEC.md § 2, L-2-10: never below TLS 1.2
                 tls.minimum_version = ssl.TLSVersion.TLSv1_2
             self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
         self.files, self.keys = dict(files), dict(keys)
