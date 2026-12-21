@@ -120,6 +120,10 @@ jobs:
           ccache --show-stats
         env:
           PRESET: ${{ matrix.preset }}
+      # The hybrid post-quantum exchange, against libcurl over this image's OpenSSL
+      # (tls_curl.cpp reads LANTERN_PQ_TLS_URL)
+      - name: A server that takes only the hybrid post-quantum TLS exchange (X25519MLKEM768)
+        run: tools/pq-tls-server.sh
       # Unit tests, the integration tests against spec/server (its peer, its
       # static export, each scenario of python/tools/hostile_server.py), each
       # TLS adapter over HTTPS: side by side, each on its own ports
