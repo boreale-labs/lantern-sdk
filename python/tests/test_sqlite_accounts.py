@@ -3,7 +3,6 @@ restart, keeps no token, is private, refuses a newer schema and leaves what it d
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import sys
 import threading
@@ -85,9 +84,7 @@ def test_the_file_is_private(tmp_path: Path) -> None:
 
 def test_an_existing_file_keeps_its_mode(tmp_path: Path) -> None:
     path = tmp_path / "accounts.sqlite3"
-    path.touch()
-    if sys.platform != "win32":
-        os.chmod(path, 0o600)
+    path.touch(mode=0o600)
     SqliteAccounts(path).close()
     if sys.platform != "win32":
         assert path.stat().st_mode & 0o777 == 0o600

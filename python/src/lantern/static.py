@@ -63,7 +63,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -682,22 +681,21 @@ def export(
     # Written: v1/ whole (staged beside it, then swapped in), then lantern.json last, so that a reader never
     # sees a handshake without its pages and a failed export leaves the earlier one as it was.
     root.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix=".v1-", dir=root))
+    stage = _files.new_folder(root, ".v1-")
 
     def at(rel: str) -> Path:  # a layout path ("v1/...") below the staging folder
         return stage.joinpath(*rel.split("/")[1:])
 
     try:
         for rel, data in docs.items():
-            _files.replace_file(at(rel), data, mode=0o644)
+            _files.replace_file(at(rel), data, private=False)
         for sha, index in indexes.items():
             # its bytes as kept: those whose size and SHA-256 `chunks` gives (SPEC.md § 22.1)
-            _files.replace_file(at(layout_path("chunks", ident=sha)), index, mode=0o644)
+            _files.replace_file(at(layout_path("chunks", ident=sha)), index, private=False)
         for sha, ref in blobs.items():
             _copy(ref, at(layout_path("blob", ident=sha)))
         for cid, ref in texts.items():
             _copy(ref, at(layout_path("cheat", ident=cid)))
-        os.chmod(stage, 0o755)  # noqa: S103 - the tree is meant to be served
         tree = root / "v1"
         if tree.is_symlink():
             tree.unlink()  # a link goes, not its target
@@ -707,7 +705,7 @@ def export(
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
-    _files.replace_file(root / HANDSHAKE, _dump(hello), mode=0o644)
+    _files.replace_file(root / HANDSHAKE, _dump(hello), private=False)
     return {
         "documents": len(docs) + 1,
         "files": len(blobs) + len(texts),
@@ -723,9 +721,10 @@ def _copy(ref: object, target: Path) -> None:
 
     target.parent.mkdir(parents=True, exist_ok=True)
     data = getattr(ref, "data", None)
-    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    # served files: the umask decides their mode, not this library
+    empty, tmp = _files.create_file(target.parent, f".{target.name}.", ".tmp", private=False)
+    empty.close()
     try:
-        os.close(fd)
         if data is not None:
             Path(tmp).write_bytes(data)
         else:
@@ -733,8 +732,6 @@ def _copy(ref: object, target: Path) -> None:
         h = sha256_file(Path(tmp))
         if h.hexdigest() != getattr(ref, "sha256", None) or h.size != getattr(ref, "size", None):
             raise IntegrityError(f"{target}: not the file of its SHA-256 once copied")
-        if os.name != "nt":
-            os.chmod(tmp, 0o644)
         os.replace(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
