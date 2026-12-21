@@ -214,8 +214,8 @@ export class PeerRefused extends TransportError {
   override name = "PeerRefused";
   readonly state: string;
 
-  constructor(state: string, message: string) {
-    super(message);
+  constructor(state: string, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.state = state;
   }
 }

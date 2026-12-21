@@ -9,6 +9,7 @@ import {
   grantKey,
   type Peer,
   type PeerChoice,
+  type PeerPin,
   peerOnLan,
   peerState,
   peerWarning,
@@ -101,11 +102,31 @@ export abstract class ClientPeers extends ClientEvents {
 
   /** Puts the peer in its state and settles it: what is kept, what is asked, PeerRefused when it is not trusted. */
   protected async settlePeer(peer: Peer, presented: string | undefined): Promise<PeerChoice | "go-on"> {
-    const pin = await this.peerPins.pin(peer.uid);
+    // One settlement at a time per peer: two first sights of one uid must not both read "no pin" and overwrite each other.
+    const before = this.#settling.get(peer.uid) ?? Promise.resolve();
+    const mine = before.catch(() => undefined).then(() => this.#settle(peer, presented));
+    const tail = mine.catch(() => undefined);
+    this.#settling.set(peer.uid, tail);
+    try {
+      return await mine;
+    } finally {
+      if (this.#settling.get(peer.uid) === tail) this.#settling.delete(peer.uid);
+    }
+  }
+
+  readonly #settling = new Map<string, Promise<unknown>>();
+
+  async #settle(peer: Peer, presented: string | undefined): Promise<PeerChoice | "go-on"> {
+    let pin: Awaited<ReturnType<typeof this.peerPins.pin>>;
+    try {
+      pin = await this.peerPins.pin(peer.uid);
+    } catch (e) {
+      throw new PeerRefused("unpinnable", `${peer.name}: its pin cannot be read (${String(e)}), refused`, { cause: e });
+    }
     const verdict = peerState({ pin, tls: peer.tls, announced: peer.spki, presented });
     if (verdict.state === "known") return "go-on";
     if (verdict.state === "first sight") {
-      if (presented !== undefined) await this.peerPins.save(peer.uid, { mode: "tls", spki: presented });
+      if (presented !== undefined) await this.#keep(peer, { mode: "tls", spki: presented });
       return "go-on";
     }
     let choice: PeerChoice = "refuse";
@@ -130,12 +151,18 @@ export abstract class ClientPeers extends ClientEvents {
       throw new PeerRefused(verdict.state, `${peer.name}: its connection is not trusted (${verdict.state}), refused`);
     }
     if (choice === "pin") {
-      await this.peerPins.save(
-        peer.uid,
-        presented === undefined ? { mode: "plain" } : { mode: "tls", spki: presented },
-      );
+      await this.#keep(peer, presented === undefined ? { mode: "plain" } : { mode: "tls", spki: presented });
     }
     return choice;
+  }
+
+  /** Keeps a pin; a store that fails keeps the peer refused (the file comes from the next source). */
+  async #keep(peer: Peer, pin: PeerPin): Promise<void> {
+    try {
+      await this.peerPins.save(peer.uid, pin);
+    } catch (e) {
+      throw new PeerRefused("unpinnable", `${peer.name}: its pin cannot be kept (${String(e)}), refused`, { cause: e });
+    }
   }
 
   /** A request to a mirror or a peer: nothing of the server's, no credential, no signature. */

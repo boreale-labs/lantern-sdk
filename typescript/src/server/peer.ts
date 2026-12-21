@@ -68,7 +68,10 @@ const ROUTE = /^\/v1\/blobs\/sha256\/([0-9a-f]{64})$/;
 /** The fingerprint of the certificate a peer serves: `cert` is the PEM (text or bytes) or the DER, or a list whose first is the leaf's. */
 function certificateSpki(cert: https.ServerOptions["cert"]): string {
   const first = Array.isArray(cert) ? cert[0] : cert;
-  if (first === undefined) throw new RangeError("a peer that speaks HTTPS needs its certificate (tls.cert)");
+  if (first === undefined)
+    throw new RangeError(
+      "a peer that speaks HTTPS gives its certificate (tls.cert, PEM or DER) and its key: a pfx alone does not tell the fingerprint it must announce (SPEC.md § 19.5)",
+    );
   if (typeof first === "string") return spkiSha256(first);
   const bytes = new Uint8Array(first.buffer, first.byteOffset, first.byteLength);
   return spkiSha256(bytes[0] === 0x30 ? bytes : fromUtf8(bytes));
@@ -239,6 +242,7 @@ export class PeerServer {
     // Every address of the device ("0.0.0.0", "::") is allowed: a request from outside its networks is refused (403).
     if (options.tls === undefined && !plainHttpToPeer(host) && host !== "0.0.0.0" && host !== "::")
       throw new RangeError(`${host}: a peer speaks plain HTTP on a private network only`);
+    const spki = options.tls === undefined ? undefined : certificateSpki(options.tls.cert); // before any socket is bound
     const server =
       options.tls === undefined
         ? http.createServer(this.handler())
@@ -250,7 +254,7 @@ export class PeerServer {
     const address = server.address() as AddressInfo;
     this.#port = address.port;
     this.#tls = options.tls !== undefined;
-    this.#spki = options.tls === undefined ? undefined : certificateSpki(options.tls.cert);
+    this.#spki = spki;
     const shown = address.family === "IPv6" ? `[${address.address}]` : address.address;
     return {
       url: `${this.#tls ? "https" : "http"}://${shown}:${address.port}${this.base}`,

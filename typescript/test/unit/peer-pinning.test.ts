@@ -126,10 +126,10 @@ describe("a client and a peer over HTTPS", () => {
   let ready = true;
 
   before(async () => {
-    try {
-      for (const n of [0, 1]) {
-        const key = join(folder, `key${n}.pem`);
-        const cert = join(folder, `cert${n}.pem`);
+    for (const n of [0, 1]) {
+      const key = join(folder, `key${n}.pem`);
+      const cert = join(folder, `cert${n}.pem`);
+      try {
         execFileSync(
           "openssl",
           ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1"].concat([
@@ -137,11 +137,12 @@ describe("a client and a peer over HTTPS", () => {
           ]),
           { stdio: "ignore" },
         );
-        certs.push({ key: readFileSync(key), cert: readFileSync(cert), spki: spkiSha256(readFileSync(cert, "utf8")) });
+      } catch {
+        ready = false; // no openssl here: the tests that need a certificate skip
+        return;
       }
-    } catch {
-      ready = false;
-      return;
+      // Reading the fingerprint is not skipped: if it fails, the setup fails.
+      certs.push({ key: readFileSync(key), cert: readFileSync(cert), spki: spkiSha256(readFileSync(cert, "utf8")) });
     }
     app = await makeLantern();
     served = await listen(app);
@@ -444,6 +445,79 @@ describe("a client and a peer over HTTPS", () => {
     } finally {
       await s.close();
     }
+  });
+
+  test("a pin store that fails keeps the peer refused: the file comes from the server", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: true });
+    try {
+      const failing = {
+        pin: () => {
+          throw new Error("disk gone");
+        },
+        save: () => undefined,
+        forget: () => undefined,
+        list: () => [],
+      };
+      const c = new NodeLanternClient(served.url, {
+        userAgent: AGENT,
+        token: DEMO_TOKEN,
+        key: adminKey,
+        platform: "switch",
+        peerPins: failing,
+        askPeer: () => "pin",
+      });
+      try {
+        const sources: string[] = [];
+        await c.downloadApp(await appFor(c), new MemorySink(), { peers: [s.found], onSource: (x) => sources.push(x) });
+        assert.deepEqual(sources, ["server"]);
+        assert.deepEqual(s.seen, []);
+      } finally {
+        await c.close();
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("two first sights of one peer are settled one after the other", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: true });
+    try {
+      const saved: string[] = [];
+      const slow = new MemoryPeerPins();
+      const save = slow.save.bind(slow);
+      slow.save = async (uid, pin) => {
+        await new Promise((r) => setTimeout(r, 30));
+        saved.push(JSON.stringify(pin));
+        save(uid, pin);
+      };
+      const c = new NodeLanternClient(served.url, {
+        userAgent: AGENT,
+        token: DEMO_TOKEN,
+        key: adminKey,
+        platform: "switch",
+        peerPins: slow,
+      });
+      try {
+        const appOf = await appFor(c);
+        const out: string[] = [];
+        await Promise.all(
+          [1, 2].map(() => c.downloadApp(appOf, new MemorySink(), { peers: [s.found], onSource: (x) => out.push(x) })),
+        );
+        assert.deepEqual(out, ["peer", "peer"]);
+        assert.equal(saved.length, 1); // the second found the pin the first kept: known, not a second first sight
+      } finally {
+        await c.close();
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("a peer given a pfx alone is refused before a socket is bound", async () => {
+    const peer = new PeerServer({ files: new Map(), keys: {} });
+    await assert.rejects(peer.listen({ tls: { pfx: Buffer.alloc(8) } }), RangeError);
   });
 
   async function appFor(c: LanternClient) {
