@@ -31,10 +31,8 @@ class Discard final : public ResponseHandler
 
 TEST_CASE("tls: a send to a server that stopped reading ends at the timeout")
 {
-    const char* script = std::getenv("LANTERN_TEST_STALL_SERVER");
-    if (script == nullptr)
-        return; // not run through ctest
-    const std::string command = std::string("python3 ") + script + " --hold 8";
+    // The script's path is fixed when the tests are built (CMakeLists.txt), never read at run time
+    const std::string command = std::string("python3 ") + LANTERN_TEST_STALL_SERVER + " --hold 8";
     FILE* server              = ::popen(command.c_str(), "r");
     REQUIRE(server != nullptr);
     char line[64] {};

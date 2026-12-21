@@ -34,6 +34,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -68,17 +69,20 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lantern-reference-") as folder:
         root = Path(folder)
         library_root = fiction.make(root / "library")
-        password_hash = ls.hash_password("frost-lantern", 1000)
+        verifier = ls.hash_password("frost-lantern", 1024)
         users = root / "users.json"
         accounts = (
-            [{"name": "lea", "password": password_hash, "scopes": ["library", "cheats"], "state": "active"}]
+            [{"name": "lea", "password": verifier, "scopes": ["library", "cheats"], "state": "active"}]
             if args.public
             else [
-                {"name": "lea", "password": password_hash, "scopes": LEA + (SYNC if args.v05 else []), "state": "active"},
-                {"name": "ada", "password": password_hash, "scopes": EVERY + (SYNC if args.v05 else []), "state": "active"},
+                {"name": "lea", "password": verifier, "scopes": LEA + (SYNC if args.v05 else []), "state": "active"},
+                {"name": "ada", "password": verifier, "scopes": EVERY + (SYNC if args.v05 else []), "state": "active"},
             ]
         )
-        users.write_text(json.dumps({"schema": 1, "public": args.public, "users": accounts}), encoding="utf-8")
+        # the salted PBKDF2 verifier of a fictional password, as the server's users file holds it, in a file of
+        # this run's private folder, for its owner alone
+        with os.fdopen(os.open(users, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
+            json.dump({"schema": 1, "public": args.public, "users": accounts}, out)
         context = spki = None
         if args.tls:
             from hostile_server import make_certificate, server_context, spki_of
