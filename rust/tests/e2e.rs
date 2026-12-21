@@ -238,18 +238,10 @@ fn a_nonce_marks_the_last_chunk_and_the_index() {
 
 #[test]
 fn a_backup_round_trips_at_the_chunk_boundaries() {
-    struct Counter;
-    impl Entropy for Counter {
-        fn fill(&self, buffer: &mut [u8]) {
-            for (i, b) in buffer.iter_mut().enumerate() {
-                *b = u8::try_from(i % 251).unwrap().wrapping_add(7);
-            }
-        }
-    }
-    let key = SaveKey::generate(&Counter);
+    let key = SaveKey::generate(&Random);
     for size in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK] {
         let archive: Vec<u8> = (0..size).map(|i| u8::try_from(i % 253).unwrap()).collect();
-        let header = new_header(&key, &Counter).unwrap();
+        let header = new_header(&key, &Random).unwrap();
         let sealed = encrypt(&key, &archive, &header).unwrap();
         assert_eq!(sealed.len() as u64, encrypted_size(size as u64));
         assert_eq!(key_id_of(&sealed).unwrap(), key.key_id());
@@ -258,7 +250,7 @@ fn a_backup_round_trips_at_the_chunk_boundaries() {
     assert!(
         decrypt(
             &SaveKey::generate(&Random),
-            &encrypt(&key, b"x", &new_header(&key, &Counter).unwrap()).unwrap()
+            &encrypt(&key, b"x", &new_header(&key, &Random).unwrap()).unwrap()
         )
         .is_err()
     );
@@ -298,13 +290,6 @@ impl Entropy for Random {
     }
 }
 
-struct Fixed;
-impl Entropy for Fixed {
-    fn fill(&self, buffer: &mut [u8]) {
-        buffer.fill(5);
-    }
-}
-
 fn reply(status: u16, content_type: &str, body: &[u8]) -> Result<Response> {
     let mut headers = Headers::new();
     headers.set("Content-Type", content_type);
@@ -340,7 +325,7 @@ fn client(
         seen: Arc::new(Mutex::new(Vec::new())),
         handler: Arc::new(handler),
     };
-    let mut options = ClientOptions::new(Arc::new(Fixed));
+    let mut options = ClientOptions::new(Arc::new(Random));
     options.platform = Some("switch".to_owned());
     let mut client = Client::new(URL, fake.clone(), options).unwrap();
     client.set_token(Some("et_example"), None).unwrap();
@@ -443,7 +428,7 @@ fn an_encrypted_save_resumes_on_the_encrypted_bytes() {
 #[test]
 fn an_encrypted_save_downloads_checked_and_opened() {
     let key = SaveKey::generate(&Random);
-    let header = new_header(&key, &Fixed).unwrap();
+    let header = new_header(&key, &Random).unwrap();
     let sealed = encrypt(&key, b"the archive", &header).unwrap();
     let mut save = example("save");
     save["size"] = json!(sealed.len());
@@ -512,7 +497,7 @@ impl std::io::Write for Sizes {
 #[test]
 fn a_stream_gives_the_same_backup_in_chunks_and_opens() {
     let key = SaveKey::generate(&Random);
-    let header = new_header(&key, &Fixed).unwrap();
+    let header = new_header(&key, &Random).unwrap();
     for size in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK] {
         let archive: Vec<u8> = (0..size).map(|i| u8::try_from(i % 249).unwrap()).collect();
         let whole = encrypt(&key, &archive, &header).unwrap();
@@ -544,7 +529,7 @@ fn a_stream_gives_the_same_backup_in_chunks_and_opens() {
 #[test]
 fn a_stream_refuses_what_the_buffers_refuse() {
     let key = SaveKey::generate(&Random);
-    let header = new_header(&key, &Fixed).unwrap();
+    let header = new_header(&key, &Random).unwrap();
     let archive = vec![7_u8; 2 * CHUNK + 5];
     let whole = encrypt(&key, &archive, &header).unwrap();
     let chunk = CHUNK + 16;
@@ -589,7 +574,7 @@ fn a_stream_failure_of_the_sink_is_an_io_error() {
         }
     }
     let key = SaveKey::generate(&Random);
-    let header = new_header(&key, &Fixed).unwrap();
+    let header = new_header(&key, &Random).unwrap();
     let error = lantern_protocol::e2e::encrypt_stream(&key, &header, &mut &b"abc"[..], &mut Full)
         .unwrap_err();
     assert!(matches!(error, Error::Io(_)), "{error}");
@@ -619,7 +604,7 @@ impl std::io::Seek for Probe {
 #[test]
 fn a_sealed_source_gives_the_backup_by_ranges() {
     let key = SaveKey::generate(&Random);
-    let header = new_header(&key, &Fixed).unwrap();
+    let header = new_header(&key, &Random).unwrap();
     for size in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 5] {
         let archive: Vec<u8> = (0..size).map(|i| u8::try_from(i % 241).unwrap()).collect();
         let whole = encrypt(&key, &archive, &header).unwrap();
@@ -707,7 +692,7 @@ fn a_big_encrypted_save_goes_up_a_chunk_at_a_time() {
 #[test]
 fn a_big_encrypted_save_comes_down_a_chunk_at_a_time() {
     let key = SaveKey::generate(&Random);
-    let header = new_header(&key, &Fixed).unwrap();
+    let header = new_header(&key, &Random).unwrap();
     let archive: Vec<u8> = (0..4 * CHUNK + 3)
         .map(|i| u8::try_from(i % 239).unwrap())
         .collect();
@@ -780,7 +765,7 @@ impl std::io::Seek for Shared {
 #[test]
 fn a_sealed_source_refuses_an_archive_that_changed_between_passes() {
     let key = SaveKey::generate(&Random);
-    let header = new_header(&key, &Fixed).unwrap();
+    let header = new_header(&key, &Random).unwrap();
     let archive = std::rc::Rc::new(std::cell::RefCell::new(vec![7_u8; CHUNK + 600]));
     let mut source =
         lantern_protocol::e2e::SealedSource::new(&key, &header, Shared(archive.clone(), 0))
