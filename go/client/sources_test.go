@@ -54,7 +54,11 @@ func (g *granter) expiry(life int64) int64 {
 }
 
 func newGranter(t *testing.T) (*granter, *client.Client) {
-	d, c := newDepot(t)
+	return newGranterWith(t, client.Options{PeerDecide: trustOnce})
+}
+
+func newGranterWith(t *testing.T, opts client.Options) (*granter, *client.Client) {
+	d, c := newDepotWith(t, opts)
 	g := &granter{d: d, uid: "6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14", file: bigFile(), lifeSec: 600}
 	g.pub, g.priv, _ = ed25519.GenerateKey(nil)
 	var hello map[string]any
