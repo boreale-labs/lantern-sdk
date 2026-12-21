@@ -53,14 +53,18 @@ fn read_request(stream: &mut impl Read) -> String {
 /// A TLS server with a fresh self-signed key: its port, its key's SPKI
 /// fingerprint, and the number of requests it read.
 fn tls_server() -> (u16, String, Arc<AtomicUsize>) {
+    tls_server_with(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
+fn tls_server_with(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> (u16, String, Arc<AtomicUsize>) {
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
     let der = certified.cert.der().to_vec();
     let spki = spki_sha256(&der).unwrap();
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         certified.signing_key.serialize_der(),
     ));
-    #[allow(deprecated)] // the library's own choice, see src/http_transport.rs
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -134,6 +138,25 @@ fn a_server_no_ca_vouches_for_gives_its_key_to_be_pinned() {
     open.pin_seen(&spki);
     assert_eq!(open.pin().as_deref(), Some(spki.as_str()));
     assert_eq!(get(&open, &url).unwrap(), 200);
+}
+
+/// SPEC.md § 2, L-2-12: a server that takes only the hybrid post-quantum exchange
+/// (X25519 with ML-KEM-768) is reached, so the client offers it.
+#[test]
+fn a_server_that_takes_only_the_hybrid_post_quantum_exchange_is_reached() {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    let (port, spki, requests) = tls_server_with(Arc::new(provider));
+    let transport = HttpTransport::new(&HttpOptions {
+        pin: Some(spki),
+        ..HttpOptions::default()
+    })
+    .unwrap();
+    assert_eq!(
+        get(&transport, &format!("https://localhost:{port}/")).unwrap(),
+        200
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 #[test]
