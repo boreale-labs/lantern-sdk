@@ -892,11 +892,37 @@ again (Annex B.10).
 // that fails the app's size and SHA-256 is dropped
 client->download_with_mirrors(app.mirrors, {app.file, app.size, app.sha256}, state, sink);
 
-// A peer found by discovery (DiscoveryOptions::peers, on_peer), with a grant
+// A peer found by discovery (DiscoveryOptions::peers, on_peer), with a grant.
+// Its connection is trusted as § 19.6 says: the app keeps the pins per profile
+// (PeerPinStore) and asks its user (PeerPrompter); with no one to ask, a peer
+// that is not known is refused
+lantern::PeerTrust trust(pins, &prompter);
 const auto grant = client->grant(app.sha256);             // scope library
-if (client->peer_holds(found.endpoint, **grant).value_or(false))
-    client->download_from_peer(found.endpoint, **grant, {app.file, app.size, app.sha256}, state, sink);
+if (client->peer_holds(found.endpoint, **grant, trust).value_or(false))
+    client->download_from_peer(found.endpoint, **grant, {app.file, app.size, app.sha256}, state, sink, trust);
 ```
+
+A peer's certificate is its own, so the client pins it (`peer_trust.hpp`,
+§ 19.6), by the peer's `uid`, as it pins its server's. Before the grant goes
+to a peer, over the very connection it then uses, `peer_holds`,
+`download_from_peer` and `DeltaOptions::peer_trust` put the peer in one of
+six states: *known* and *first sight* go on (the second pins the key the peer
+announces as `spki` and shows), *unpinnable*, *changed*, *downgraded* and
+*unprotected* ask. `PeerPrompter::choose` gets the state, what is wrong in
+words (`peer_state_words`) and the key to compare (`short_form`), and returns
+`trust_once`, `pin` or `refuse`; refuse is the default, and the answer when
+the app has no prompter (a transfer in the background). Over HTTPS the
+transport gives the key to the request's `ConnectionCheck` after the
+handshake and before anything else is sent, ignoring the certificate's dates,
+names and chain; both adapters do. `assess_peer` is the table of § 19.6 on its
+own, tested with `vectors/peer-pinning.json`.
+
+A peer announces itself with `peer_reply_text` (the datagram answering a
+discovery request that asks for peers) and `DnssdResponder::for_peer`; a
+peer that speaks HTTPS gives `spki`, the SHA-256 of its certificate's SPKI
+(`spki_sha256`), in both, and a plain one gives none. A DNS-SD record has no
+`uid`, so a peer found only that way is completed from its reply before it can be
+pinned.
 
 A console that shares its files answers with `PeerGate`: the app's HTTP
 server gives it each request (method, target, `Lantern-Grant`, `Range`,

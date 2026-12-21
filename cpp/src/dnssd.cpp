@@ -730,7 +730,15 @@ Result<void> browse(std::span<const Channel> channels, const DnssdOptions& optio
             reply.base.assign(base);
             reply.tls   = *tls == "1";
             reply.slots = 1;
-            bool valid  = true;
+            // `spki=` goes with `tls=1` and only with it (L-19.5-3)
+            const auto spki = txt_value(instance.txt, "spki");
+            if (spki)
+            {
+                reply.spki = digest_from_hex(*spki);
+                if (!reply.spki || !reply.tls)
+                    continue;
+            }
+            bool valid = true;
             for (std::string_view rest = *servers; !rest.empty();)
             {
                 const std::size_t comma = rest.find(',');
@@ -757,6 +765,7 @@ Result<void> browse(std::span<const Channel> channels, const DnssdOptions& optio
             out.endpoint.port = instance.port;
             out.endpoint.base = reply.base;
             out.endpoint.tls  = reply.tls;
+            out.endpoint.spki = reply.spki;
             if (!handler.on_peer(out))
                 return {};
             continue;

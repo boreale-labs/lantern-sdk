@@ -87,6 +87,7 @@ add_library(lantern
     src/missing.cpp
     src/pairing.cpp
     src/paths.cpp
+    src/peer_trust.cpp
     src/peers.cpp
     src/pinning.cpp
     src/profiles.cpp
