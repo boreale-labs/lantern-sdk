@@ -3707,7 +3707,7 @@ String& String::operator+=(const String& other) {
             data.size = total_size;
             data.ptr  = temp;
             // transfer the rest of the data
-            memcpy(data.ptr + my_old_size, other.c_str(), other_size + 1);
+            memcpy(temp + my_old_size, other.c_str(), other_size + 1); // lantern patch: see PATCHES.md
         }
     }
 
