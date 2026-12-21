@@ -79,7 +79,7 @@ public static class ServerDiscovery
         return Text.Format($"{value >> 24}.{(value >> 16) & 255}.{(value >> 8) & 255}.{value & 255}");
     }
 
-    private static bool BaseOk(string path)
+    internal static bool BaseOk(string path)
     {
         if (!path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) || path.Length > 256 || path.IndexOfAny(['?', '#', '\\', ' ']) >= 0)
         {
@@ -89,7 +89,7 @@ public static class ServerDiscovery
         return path.All(c => c is > ' ' and < (char)127);
     }
 
-    private static bool Integer(JsonElement v, out long value)
+    internal static bool Integer(JsonElement v, out long value)
     {
         value = 0;
         return v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out value)

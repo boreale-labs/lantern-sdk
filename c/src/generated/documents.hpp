@@ -198,6 +198,23 @@ inline lantern_app_include* wrap_mutable(lantern::AppInclude* value) noexcept
     return reinterpret_cast<lantern_app_include*>(value);
 }
 
+inline const lantern::AppMinSystem* as(const lantern_app_min_system* value) noexcept
+{
+    return reinterpret_cast<const lantern::AppMinSystem*>(value);
+}
+inline lantern::AppMinSystem* as_mutable(lantern_app_min_system* value) noexcept
+{
+    return reinterpret_cast<lantern::AppMinSystem*>(value);
+}
+inline const lantern_app_min_system* wrap(const lantern::AppMinSystem* value) noexcept
+{
+    return reinterpret_cast<const lantern_app_min_system*>(value);
+}
+inline lantern_app_min_system* wrap_mutable(lantern::AppMinSystem* value) noexcept
+{
+    return reinterpret_cast<lantern_app_min_system*>(value);
+}
+
 inline const lantern::Mirror* as(const lantern_mirror* value) noexcept
 {
     return reinterpret_cast<const lantern::Mirror*>(value);

@@ -62,7 +62,7 @@ class Reference:
     def __init__(self, root: Path) -> None:
         self.root = fiction.make(root / "library")
         users = root / "users.json"
-        password = ls.hash_password("frost-lantern", 1000)
+        password = ls.hash_password("frost-lantern", 1024)
         users.write_text(
             json.dumps(
                 {
