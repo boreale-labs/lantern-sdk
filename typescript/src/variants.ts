@@ -125,7 +125,14 @@ export function nupFiles(title: string, appId: string, versionCode: number, size
   const suffix = ` [${appId}][v${versionCode}].nup`;
   const bytes = (text: string): number => new TextEncoder().encode(text).length;
   const budget = 255 - bytes(suffix) - (fat32 && size > NUP_PART ? 4 : 0);
-  const trim = (text: string): string => text.replace(/^[ .]+|[ .]+$/g, "");
+  const trim = (text: string): string => {
+    // the spaces and dots at both ends, one linear pass (a regex on a title of spaces backtracks)
+    let from = 0;
+    let to = text.length;
+    while (from < to && (text[from] === " " || text[from] === ".")) from++;
+    while (to > from && (text[to - 1] === " " || text[to - 1] === ".")) to--;
+    return text.slice(from, to);
+  };
   let name = [...trim(title.replace(NUP_FORBIDDEN, ""))];
   while (name.length > 0 && bytes(name.join("")) > budget) name = name.slice(0, -1);
   const base = `/Games/${trim(name.join("")) || "game"}${suffix}`;
