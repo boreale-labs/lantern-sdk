@@ -42,7 +42,7 @@ README says what is there.
   gives `OsEntropy`.
 
 - **An HTTP transport** (feature `http`: `reqwest` blocking, `rustls` with
-  `ring`): the server's key pinned as the TLS handshake ends, so that a key
+  `aws-lc-rs`, which offers the hybrid post-quantum key exchange `X25519MLKEM768`; it needs a C compiler and CMake to build): the server's key pinned as the TLS handshake ends, so that a key
   other than the pinned one fails with `PinMismatch` before a byte of the
   request is written (SPEC.md § 5.3); a server no CA vouches for gives the key
   it showed, to pin at pairing; no redirect is followed; plain HTTP only to

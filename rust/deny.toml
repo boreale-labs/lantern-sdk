@@ -26,6 +26,8 @@ allow = [
     "BSD-3-Clause",
     "ISC",
     "CDLA-Permissive-2.0",
+    # aws-lc-sys, the C library of aws-lc-rs (rustls's provider, SPEC.md § 2, L-2-12)
+    "OpenSSL",
 ]
 confidence-threshold = 0.9
 

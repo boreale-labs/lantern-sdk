@@ -25,7 +25,7 @@ use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, ring};
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
 use crate::error::{Error, Result};
@@ -202,11 +202,12 @@ impl HttpTransport {
                 "pin",
             ));
         }
-        // rustls 0.23.48 deprecates the ring provider for lacking post-quantum key
-        // exchange. The server's key is pinned (SPEC.md § 5.3), so the exchange's
-        // quantum resistance adds nothing here, and aws-lc-rs would need a C build.
-        #[allow(deprecated)]
-        let provider = Arc::new(ring::default_provider());
+        // aws-lc-rs is the provider that offers the hybrid post-quantum key exchange
+        // (X25519MLKEM768, preferred by rustls 0.23.48 and later); `ring` has none.
+        // Pinning the server's key (SPEC.md § 5.3) authenticates it but does not keep
+        // the exchange secret from a recording read later, so the transport takes
+        // the post-quantum one (SPEC.md § 2, L-2-12).
+        let provider = Arc::new(aws_lc_rs::default_provider());
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         for der in &options.ca {
