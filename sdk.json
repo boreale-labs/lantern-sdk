@@ -69,7 +69,7 @@
         "node:http",
         "Hono (web Requests)"
       ],
-      "requires": "Node 22.18+ or a browser",
+      "requires": "Node 22.20+ or a browser",
       "readme": "typescript/README.md"
     },
     {
