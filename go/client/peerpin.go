@@ -19,7 +19,8 @@ import (
 
 // PeerQuestion is what a user is asked about a peer in a state that asks (L-19.6-3, L-19.6-4): say
 // Reason in words, show Presented (see lantern.ShortFingerprint) and offer lantern.PeerChoices,
-// whose last, lantern.PeerRefuse, is the default.
+// whose last, lantern.PeerRefuse, is the default. A peer with no uid (Peer.UID is "") has no pin to
+// keep: offer lantern.PeerChoicesFor(false), trust once and refuse (L-19.6-10).
 type PeerQuestion struct {
 	Peer      lantern.Peer
 	State     lantern.PeerState
@@ -59,14 +60,14 @@ func (c *Client) peerTLSClient(ctx context.Context, peer *lantern.Peer) *http.Cl
 // fingerprint of the connection's certificate, "" over plain HTTP. It gives ErrPeerRefused when the
 // grant must not be sent.
 func (c *Client) peerGate(ctx context.Context, peer *lantern.Peer, presented string) error {
-	pin, err := c.peerPins.Pin(peer.UID) // a pin belongs to a uid, not to an address (L-19.6-6)
-	if peer.UID == "" {
-		pin, err = nil, nil // a peer that gives no uid has no pin
+	var pin *lantern.PeerPin
+	if peer.UID != "" { // a peer with no uid has no pin to look up (L-19.5-6)
+		var err error
+		if pin, err = c.peerPins.Pin(peer.UID); err != nil { // a pin belongs to a uid, not to an address (L-19.6-6)
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	state := lantern.ClassifyPeer(pin, lantern.PeerObservation{TLS: peer.TLS, Announced: peer.SPKI, Presented: presented})
+	state := lantern.ClassifyPeer(pin, lantern.PeerObservation{TLS: peer.TLS, Announced: peer.SPKI, Presented: presented, NoUID: peer.UID == ""})
 	switch {
 	case state == lantern.PeerKnown:
 		return nil
@@ -81,12 +82,15 @@ func (c *Client) peerGate(ctx context.Context, peer *lantern.Peer, presented str
 	case lantern.PeerTrustOnce:
 		return nil
 	case lantern.PeerPinIt:
+		if peer.UID == "" { // it offers no such choice (L-19.6-10): an answer that is not offered is a refusal
+			break
+		}
 		if peer.TLS {
 			return c.keepPeerPin(peer, lantern.PeerPin{Mode: lantern.PinTLS, SPKI: presented})
 		}
 		return c.keepPeerPin(peer, lantern.PeerPin{Mode: lantern.PinPlain})
 	}
-	return fmt.Errorf("%w: %s (%s)", lantern.ErrPeerRefused, peer.UID, state)
+	return fmt.Errorf("%w: %s (%s)", lantern.ErrPeerRefused, peer.URL, state)
 }
 
 func (c *Client) keepPeerPin(peer *lantern.Peer, pin lantern.PeerPin) error {

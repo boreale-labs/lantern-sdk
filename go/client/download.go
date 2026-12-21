@@ -232,7 +232,18 @@ func (f *File) Close() error { return f.body.Close() }
 // request, and starts again when the server sends the whole file. Only a file whose size and
 // SHA-256 are the app's is renamed to path: a wrong one is deleted and the error is
 // lantern.ErrIntegrity. progress, when set, is told how many bytes of the file are there.
+//
+// Before it reads anything it checks the app's min_system against Options.System (SPEC.md § 6.1):
+// lantern.ErrSystemTooOld when the app is not downloaded.
 func (c *Client) Download(ctx context.Context, app *lantern.App, path string, progress func(done, total int64)) error {
+	if err := c.checkSystem(ctx, app); err != nil {
+		return err
+	}
+	return c.downloadAll(ctx, app, path, progress)
+}
+
+// downloadAll is Download without the system check, for the callers that did it.
+func (c *Client) downloadAll(ctx context.Context, app *lantern.App, path string, progress func(done, total int64)) error {
 	return download(ctx, app.Size, app.SHA256, path, progress, func(offset int64, prefix *lantern.Sha256) (*File, error) {
 		return c.OpenFile(ctx, app, offset, prefix)
 	})

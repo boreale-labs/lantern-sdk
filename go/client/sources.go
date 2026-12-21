@@ -208,6 +208,9 @@ type Sources struct {
 // check, is passed by. A copy a source left half done is resumed from the next one. It gives the
 // source the file came from: "peer", "mirror" or "server".
 func (c *Client) DownloadVia(ctx context.Context, app *lantern.App, path string, src Sources, progress func(done, total int64)) (string, error) {
+	if err := c.checkSystem(ctx, app); err != nil {
+		return "", err
+	}
 	try := func(open func(offset int64, prefix *lantern.Sha256) (*File, error)) error {
 		return download(ctx, app.Size, app.SHA256, path, progress, open)
 	}
@@ -242,7 +245,7 @@ func (c *Client) DownloadVia(ctx context.Context, app *lantern.App, path string,
 			}
 		}
 	}
-	if err := c.Download(ctx, app, path, progress); err != nil {
+	if err := c.downloadAll(ctx, app, path, progress); err != nil {
 		return "", err
 	}
 	return "server", nil
