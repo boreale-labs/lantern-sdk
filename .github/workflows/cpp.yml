@@ -525,16 +525,22 @@ jobs:
       # devkitA64 at the repository's current version: libounce's C++ library must be as new as the compiler's.
       # The action retries the sync and falls back to the cache when pkg.devkitpro.org answers 403.
       - name: devkitA64
-        uses: boreale-labs/.github/.github/actions/dkp-pacman@3e29b2a25bb96b623d90904dcd2fc6379137cd44
+        uses: boreale-labs/.github/.github/actions/dkp-pacman@dd583509a0bff20065575f0233003acc6e14f2a9
         with:
           packages: devkitA64
           key: switch2
-      - name: libounce
+      - name: ounce-devkit install script
         run: |
           curl -fsSL -o "$RUNNER_TEMP/install.sh" \
             "https://raw.githubusercontent.com/ouncebrew/ounce-devkit/$OUNCE_DEVKIT_COMMIT/install.sh"
-          sh "$RUNNER_TEMP/install.sh"
-          dkp-pacman -Q libounce devkitA64 switch-mbedtls
+      # The script calls dkp-pacman itself: the action's run mode gives it the same retries and offline fallback.
+      - name: libounce
+        uses: boreale-labs/.github/.github/actions/dkp-pacman@dd583509a0bff20065575f0233003acc6e14f2a9
+        with:
+          run: |
+            sh "$RUNNER_TEMP/install.sh"
+            dkp-pacman -Q libounce devkitA64 switch-mbedtls
+          key: switch2
       - name: Build
         run: |
           . "$DEVKITPRO/switch2vars.sh"
