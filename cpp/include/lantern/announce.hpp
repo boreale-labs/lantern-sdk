@@ -140,11 +140,14 @@ class DnssdResponder
         const Allocator& allocator = {});
 
     // The advertisement of a peer as `_lantern-peer._tcp` (§ 19.5): `servers` (the
-    // uids it shares the files of), `path`, `v` and `tls`.
+    // uids it shares the files of), `path`, `v`, `tls` and, for a peer that
+    // speaks HTTPS, `spki` (L-19.5-3): the SHA-256 of its certificate's SPKI,
+    // as discovery's reply gives it (PeerAnnouncement). Category::usage for
+    // `tls` without `spki` or `spki` without `tls`.
     [[nodiscard]] static Result<DnssdResponder> for_peer(std::string_view name,
-        std::span<const std::string_view> server_uids, std::string_view base, bool tls, std::uint16_t port,
-        std::span<const std::string_view> addresses, std::string_view host = "lantern",
-        const Allocator& allocator = {});
+        std::span<const std::string_view> server_uids, std::string_view base, bool tls,
+        const std::optional<Digest>& spki, std::uint16_t port, std::span<const std::string_view> addresses,
+        std::string_view host = "lantern", const Allocator& allocator = {});
 
     // The instance's label now: the name it ended with, which probing may have changed.
     [[nodiscard]] std::string_view instance() const noexcept { return instance_; }

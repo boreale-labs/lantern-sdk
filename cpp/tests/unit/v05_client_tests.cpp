@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "../peer_pins.hpp"
 #include "support.hpp"
 
 using namespace lantern;
@@ -529,13 +530,17 @@ TEST_CASE("peers: a grant asked and checked by peers.key, then the file from a p
     Grant held  = **grant;
     held.sha256 = sha;
     held.size   = file.size();
-    PeerEndpoint peer { "192.168.1.30", 47116, "/lantern", false };
-    const auto holds = setup.client->peer_holds(peer, held);
+    PeerEndpoint peer { "192.168.1.30", 47116, "/lantern", false, test::some_peer_uid };
+    // § 19.6: a peer that does not encrypt is asked about, the user trusts it once
+    test::MemoryPeerPins pins;
+    test::ScriptedPrompter user(PeerChoice::trust_once);
+    PeerTrust trust(pins, &user);
+    const auto holds = setup.client->peer_holds(peer, held, trust);
     REQUIRE(holds);
     CHECK(*holds);
     DownloadState state;
     Collect sink;
-    REQUIRE(setup.client->download_from_peer(peer, held, { "", file.size(), sha }, state, sink));
+    REQUIRE(setup.client->download_from_peer(peer, held, { "", file.size(), sha }, state, sink, trust));
     CHECK(sink.bytes == file);
     const Recorded& asked = setup.transport.requests.back();
     CHECK(asked.url
@@ -544,12 +549,12 @@ TEST_CASE("peers: a grant asked and checked by peers.key, then the file from a p
     CHECK(*asked.header("Lantern-Grant") == vector_grant);
     CHECK(asked.header("Authorization") == nullptr);
     // L-19.4-6: no grant over plain HTTP outside a private network
-    PeerEndpoint outside { "203.0.113.5", 47116, "/lantern", false };
-    CHECK_FALSE(setup.client->peer_holds(outside, held));
+    PeerEndpoint outside { "203.0.113.5", 47116, "/lantern", false, test::some_peer_uid };
+    CHECK_FALSE(setup.client->peer_holds(outside, held, trust));
     // A peer is on the LAN (§ 19.5): no grant to a public address either, `tls=1` or not
-    PeerEndpoint tls { "203.0.113.5", 47116, "/lantern", true };
+    PeerEndpoint tls { "203.0.113.5", 47116, "/lantern", true, test::some_peer_uid };
     CHECK_FALSE(peer_blob_url(tls, sha));
-    CHECK_FALSE(setup.client->peer_holds(tls, held));
+    CHECK_FALSE(setup.client->peer_holds(tls, held, trust));
     CHECK(peer_blob_url({ "192.168.1.30", 47116, "/lantern", true }, sha));
     CHECK(grant_key_of(*setup.client->server()));
 }

@@ -146,7 +146,7 @@ def test_l_2_10_a_peer_never_negotiates_below_tls_12(tmp_path: Path) -> None:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
     ctx.load_cert_chain(tmp_path / "c.pem", tmp_path / "k.pem")
-    peer = Peer(("127.0.0.1", 0), {}, {}, tls=ctx)
+    peer = Peer(("127.0.0.1", 0), {}, {}, tls=ctx, spki="0" * 64)
     try:
         assert ctx.minimum_version >= ssl.TLSVersion.TLSv1_2
     finally:

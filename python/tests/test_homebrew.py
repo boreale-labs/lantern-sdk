@@ -153,6 +153,22 @@ def test_signatures() -> None:
     assert hb.verify_signature(e, extra) is True
 
 
+@pytest.mark.parametrize("alg", ["ml-dsa-65", "ED25519", ""])
+def test_a_signature_of_an_unknown_algorithm_cannot_be_checked(alg: str) -> None:
+    """SPEC.md § 5.4: an `alg` the reader does not know makes the signature one it cannot check (not valid),
+    and nothing else of the document changes (L-3.2-2)."""
+    e = entry()
+    e.signature = _sign(e, b"\x01" * 32)
+    assert hb.verify_signature(e) is True
+    e.signature.alg = alg
+    assert hb.verify_signature(e) is False
+    again = Homebrew.from_json(e.to_json())  # read back: the entry is still read, the algorithm is kept as it was
+    assert again.signature is not None
+    assert again.signature.alg == alg
+    assert (again.id, again.build, again.package.sha256) == (e.id, e.build, e.package.sha256)
+    assert hb.verify_signature(again) is False
+
+
 def test_key_change_and_fingerprint() -> None:
     e = entry()
     assert hb.key_change(None, e) == "pin"

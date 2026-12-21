@@ -150,6 +150,7 @@ struct Found final : DiscoveryHandler
         bool tls;
         std::vector<std::string> servers;
         std::uint16_t port;
+        std::optional<Digest> spki;
     };
     std::vector<Server> servers;
     std::vector<Peer> peers;
@@ -165,7 +166,7 @@ struct Found final : DiscoveryHandler
     {
         peers.push_back({ std::string(peer.reply->name), std::string(peer.reply->base), peer.reply->tls,
             std::vector<std::string>(peer.reply->servers.begin(), peer.reply->servers.end()),
-            peer.endpoint.port });
+            peer.endpoint.port, peer.endpoint.spki });
         return true;
     }
 };
@@ -363,17 +364,37 @@ TEST_CASE("dnssd responder: a server is found by the client's browse, with its a
 TEST_CASE("dnssd responder: a peer is found by the client's browse of _lantern-peer._tcp")
 {
     const std::array<std::string_view, 2> servers { uid, "6f1c2a8e-0000-4000-8000-000000000002" };
+    const Digest key = Sha256::of(std::string_view("a certificate's key"));
     auto responder
-        = DnssdResponder::for_peer("Hall console", servers, "/mirror", true, 9443, addresses, "hall");
+        = DnssdResponder::for_peer("Hall console", servers, "/mirror", true, key, 9443, addresses, "hall");
     REQUIRE(responder);
     const Found found = browse(*responder, true);
     REQUIRE(found.peers.size() == 1);
+    // L-19.5-3: `spki=` goes with `tls=1`
+    REQUIRE(found.peers[0].spki);
+    CHECK(same_digest(*found.peers[0].spki, key));
     CHECK(found.peers[0].name == "Hall console");
     CHECK(found.peers[0].base == "/mirror");
     CHECK(found.peers[0].tls);
     CHECK(found.peers[0].port == 9443);
     CHECK(found.peers[0].servers == std::vector<std::string>(servers.begin(), servers.end()));
     CHECK(browse(*responder, false).servers.empty());
+}
+
+TEST_CASE("dnssd responder: a peer gives its spki when it speaks HTTPS, and only then (L-19.5-3)")
+{
+    const std::array<std::string_view, 1> servers { uid };
+    const Digest key = Sha256::of(std::string_view("a certificate's key"));
+    CHECK_FALSE(
+        DnssdResponder::for_peer("Hall console", servers, "/mirror", true, std::nullopt, 9443, addresses));
+    CHECK_FALSE(DnssdResponder::for_peer("Hall console", servers, "/mirror", false, key, 9443, addresses));
+    auto plain
+        = DnssdResponder::for_peer("Hall console", servers, "/mirror", false, std::nullopt, 9443, addresses);
+    REQUIRE(plain);
+    const Found found = browse(*plain, true);
+    REQUIRE(found.peers.size() == 1);
+    CHECK_FALSE(found.peers[0].tls);
+    CHECK_FALSE(found.peers[0].spki);
 }
 
 TEST_CASE("dnssd responder: the announcement and the goodbye are what a listening client reads")

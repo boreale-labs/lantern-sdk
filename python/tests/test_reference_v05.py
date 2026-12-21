@@ -174,7 +174,7 @@ def test_a_reference_peer(ref: Reference, tmp_path: Path) -> None:
         found = FoundPeer(
             "127.0.0.1", peer.server_address[1], reference_peer.BASE, False, peer.uid, "Noor's console", 2, (uid,)
         )
-        with ref.lea() as c:
+        with ref.lea(peer_chooser=lambda q: "trust-once") as c:
             app = next(a for a in c.iter_apps() if a.size > 1000 and a.sha256 in files)
             got = c.download_from(app, tmp_path / "frost.nsp", peers=[found])
             assert hashlib.sha256(got.read_bytes()).hexdigest() == app.sha256 and taken == [1]

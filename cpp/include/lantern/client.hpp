@@ -26,6 +26,7 @@
 #include <lantern/events.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
 #include <lantern/sync.hpp>
 #include <lantern/tls.hpp>
@@ -218,6 +219,10 @@ struct DeltaOptions
     // A peer is asked first, then the mirrors in turn, then the server
     // (what failed is dropped, L-19.1-3).
     std::span<const DeltaPeer> peers;
+    // § 19.6: how each peer's connection is trusted, which the call ends once
+    // the file is read. Without it no peer is asked: a client with no one to
+    // ask refuses (L-19.6-5).
+    PeerTrust* peer_trust = nullptr;
     std::span<const Mirror> mirrors;
     // Chunks to read are joined into one range when at most this many bytes
     // of chunks found in a seed lie between them (Annex B.13).
@@ -456,9 +461,18 @@ class Client
         const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
     // § 19.4: whether a peer holds the file (HEAD), and the file from it,
     // with the grant alone; checked by `target`'s size and SHA-256.
-    [[nodiscard]] Result<bool> peer_holds(const PeerEndpoint& peer, const Grant& grant);
+    //
+    // § 19.6: before it sends the peer the grant, over the very connection it
+    // then uses, the client puts the peer in one of six states with `trust`
+    // (peer_trust.hpp) and, in those that ask, lets the user choose. Refused
+    // (Category::refused) is the answer when the user refused or nobody could
+    // be asked: the file then comes from its server or another source
+    // (§ 19.1). `peer.uid` and, for HTTPS, `peer.spki` are the peer's reply's.
+    // download_from_peer ends the "trust once" of `trust`; after peer_holds
+    // alone, the app calls PeerTrust::end_transfer().
+    [[nodiscard]] Result<bool> peer_holds(const PeerEndpoint& peer, const Grant& grant, PeerTrust& trust);
     [[nodiscard]] Result<void> download_from_peer(const PeerEndpoint& peer, const Grant& grant,
-        const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+        const DownloadTarget& target, DownloadState& state, DownloadSink& sink, PeerTrust& trust);
 
     // § 20: nothing of sync before the user's consent (L-20.1-1). The app
     // gives what it kept for this profile and server: the consent and the

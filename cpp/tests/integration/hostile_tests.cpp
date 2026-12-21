@@ -24,6 +24,7 @@
 
 #include <lantern/lantern.hpp>
 
+#include "../peer_pins.hpp"
 #include "posix_system.hpp"
 #ifdef LANTERN_HOSTILE_TLS
 #include "tls_support.hpp"
@@ -536,14 +537,16 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         const auto grant = device->grant(app.sha256);
         REQUIRE(grant);
         REQUIRE(*grant);
-        const PeerEndpoint peer { "203.0.113.9", 47116, "/lantern", true };
-        const auto holds = device->peer_holds(peer, **grant);
+        const PeerEndpoint peer { "203.0.113.9", 47116, "/lantern", true, test::some_peer_uid };
+        test::MemoryPeerPins pins;
+        PeerTrust trust(pins);
+        const auto holds = device->peer_holds(peer, **grant, trust);
         REQUIRE_FALSE(holds);
         CHECK(holds.error().category() == Category::refused);
         DownloadState state;
         Sink sink;
-        const auto got
-            = device->download_from_peer(peer, **grant, { app.file, app.size, app.sha256 }, state, sink);
+        const auto got = device->download_from_peer(
+            peer, **grant, { app.file, app.size, app.sha256 }, state, sink, trust);
         REQUIRE_FALSE(got);
         CHECK(got.error().category() == Category::refused);
         for (const Logged& entry : server_log())
