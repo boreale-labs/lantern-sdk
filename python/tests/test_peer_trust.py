@@ -195,7 +195,7 @@ def test_l_19_5_3_the_reply_and_the_txt_record_carry_spki() -> None:
 
 def _certificate(name: str) -> tuple[str, str]:
     pytest.importorskip("cryptography")
-    from hostile_server import make_certificate  # type: ignore[import-not-found]
+    from hostile_server import make_certificate
 
     cert, key = make_certificate(name)
     return str(cert), str(key)
