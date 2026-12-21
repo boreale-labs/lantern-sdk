@@ -1262,35 +1262,17 @@ static void v05_grants_peers_mirrors(void)
     char host[64];
     const lantern_peer_endpoint peer = test_peer(host, sizeof(host));
     bool holds                       = false;
-    REQUIRE_CALL(lantern_client_peer_holds(d.client, &peer, grant, &holds, &error), LANTERN_OK, &error);
-    CHECK(holds);
+    /* The C API has no pin store or prompter for peers yet (SPEC.md 19.6): a peer is
+       refused, and nothing is sent to it, until the C slice of the pinning adds them */
+    CHECK_STATUS(lantern_client_peer_holds(d.client, &peer, grant, &holds, &error), LANTERN_ERROR_USAGE);
+    CHECK(!holds);
     memory_sink sink;
     lantern_download_sink* out    = memory_sink_make(&sink);
     lantern_download_state* state = NULL;
     REQUIRE_STATUS(lantern_download_state_create(NULL, &state, NULL), LANTERN_OK);
-    REQUIRE_CALL(lantern_client_download_from_peer(d.client, &peer, grant, &target, state, out, &error),
-        LANTERN_OK, &error);
-    CHECK(sink.size == target.size);
-
-    /* The grant of one file, for another: the peer says 403 */
-    const lantern_app* other = lantern_apps_page_get_items_at(page, 1);
-    uint8_t other_sha[32];
-    uint64_t other_size = 0;
-    char hex[65];
-    lantern_app_get_sha256(other, other_sha);
-    lantern_app_get_size(other, &other_size);
-    lantern_digest_to_hex(other_sha, hex);
-    char forged_text[2048];
-    snprintf(forged_text, sizeof(forged_text),
-        "{\"schema\":1,\"sha256\":\"%s\",\"size\":%llu,\"grant\":\"%s\",\"expires\":\"%s\"}", hex,
-        (unsigned long long)other_size, lantern_grant_get_grant(grant).data,
-        lantern_grant_get_expires(grant).data);
-    lantern_grant* forged = NULL;
-    REQUIRE_CALL(lantern_read_grant(forged_text, strlen(forged_text), NULL, NULL, &forged, &error),
-        LANTERN_OK, &error);
-    CHECK_STATUS(lantern_client_peer_holds(d.client, &peer, forged, &holds, &error), LANTERN_ERROR_PROTOCOL);
-    CHECK(error.http_status == 403);
-    lantern_grant_free(forged);
+    CHECK_STATUS(
+        lantern_client_download_from_peer(d.client, &peer, grant, &target, state, out, &error), LANTERN_ERROR_USAGE);
+    CHECK(sink.size == 0);
 
     /* A mirror: the server's own file at another address, read untrusted */
     char mirror[512];
@@ -1302,7 +1284,7 @@ static void v05_grants_peers_mirrors(void)
     REQUIRE_CALL(
         lantern_client_download_from_mirror(d.client, mirror, &target, mirror_state, mirror_out, &error),
         LANTERN_OK, &error);
-    CHECK(mirrored.size == sink.size && memcmp(mirrored.bytes, sink.bytes, sink.size) == 0);
+    CHECK(mirrored.size == target.size);
     /* With mirrors and then the server: none here, the server serves */
     memory_sink served;
     lantern_download_sink* served_out = memory_sink_make(&served);
@@ -1310,7 +1292,7 @@ static void v05_grants_peers_mirrors(void)
     REQUIRE_CALL(
         lantern_client_download_with_mirrors(d.client, NULL, 0, &target, mirror_state, served_out, &error),
         LANTERN_OK, &error);
-    CHECK(served.size == sink.size);
+    CHECK(served.size == target.size);
 
     lantern_download_sink_free(served_out);
     memory_sink_clear(&served);
