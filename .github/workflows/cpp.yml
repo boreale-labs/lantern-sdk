@@ -445,7 +445,8 @@ jobs:
 
   macos:
     # Only in the full matrix: the macOS runners are the scarce ones
-    if: inputs.full
+    # and, while they are short (2026-12-21), only if MACOS_CI is 'on'
+    if: inputs.full && vars.MACOS_CI == 'on'
     # macOS 27 and Xcode 27, a preview image, as Aurore's
     runs-on: xcode-27
     # Not required, as in Aurore: GitHub's macOS runners sometimes leave the
@@ -650,7 +651,8 @@ jobs:
 
   ios:
     name: ios (Xcode)
-    if: inputs.full
+    # Suspended with the macOS runners (2026-12-21): only if MACOS_CI is 'on'
+    if: inputs.full && vars.MACOS_CI == 'on'
     # macOS 27 and Xcode 27, as Aurore's
     runs-on: xcode-27
     # Not required, as Aurore's ios and macos jobs (see macos above)

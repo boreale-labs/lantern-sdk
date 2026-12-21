@@ -328,7 +328,8 @@ jobs:
 
   macos:
     # Only in the full matrix: the macOS runners are the scarce ones
-    if: inputs.full
+    # and, while they are short (2026-12-21), only if MACOS_CI is 'on'
+    if: inputs.full && vars.MACOS_CI == 'on'
     # macOS 27 and Xcode 27, a preview image, as cpp.yml's
     runs-on: xcode-27
     # Not required, as in cpp.yml and Aurore: GitHub's macOS runners
@@ -483,7 +484,8 @@ jobs:
   # app against. Not required, as the macos job: the macOS runners sometimes
   # leave a job without a machine.
   xcframework:
-    if: inputs.full
+    # Suspended with the macOS runners (2026-12-21): only if MACOS_CI is 'on'
+    if: inputs.full && vars.MACOS_CI == 'on'
     runs-on: xcode-27
     continue-on-error: true
     timeout-minutes: 45

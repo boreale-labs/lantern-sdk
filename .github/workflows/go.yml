@@ -86,7 +86,7 @@ jobs:
       matrix:
         os: [ ubuntu-26.04 ]
         go: ${{ fromJSON(inputs.full && '["1.26","stable"]' || '["stable"]') }}
-        include: ${{ fromJSON(inputs.full && '[{"os":"macos-26","go":"stable"},{"os":"windows-2025","go":"stable"}]' || '[{"os":"windows-2025","go":"stable"}]') }}
+        include: ${{ fromJSON(inputs.full && vars.MACOS_CI == 'on' && '[{"os":"macos-26","go":"stable"},{"os":"windows-2025","go":"stable"}]' || '[{"os":"windows-2025","go":"stable"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
