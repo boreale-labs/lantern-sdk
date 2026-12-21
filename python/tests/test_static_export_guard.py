@@ -57,3 +57,22 @@ def test_a_link_at_v1_is_replaced_and_its_target_kept(tmp_path: Path) -> None:
     static.export(build_library(), out, uid=UID, name="Demo shelf")
     assert not (out / "v1").is_symlink()
     assert (elsewhere / "mine.txt").read_text() == "mine"
+
+
+@posix
+@pytest.mark.parametrize("umask", [0o022, 0o077])
+def test_the_umask_decides_the_mode_of_an_exported_tree(tmp_path: Path, umask: int) -> None:
+    """No mode is forced: files and folders are what the process' umask makes them, so served (0644/0755) under
+    the usual 022 and private under 077, and nothing is left writable beyond the umask."""
+    old = os.umask(umask)
+    try:
+        out = tmp_path / "library"
+        static.export(build_library(), out, uid=UID, name="Demo shelf")
+    finally:
+        os.umask(old)
+    for path in [out / "lantern.json", *out.rglob("*")]:
+        mode = path.stat().st_mode & 0o777
+        ceiling = 0o777 if path.is_dir() else 0o666
+        assert mode & umask == 0, path
+        assert mode & ~ceiling == 0, path
+    assert (out / "lantern.json").stat().st_mode & 0o777 == 0o666 & ~umask

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import secrets
 import tempfile
 from pathlib import Path
 from typing import BinaryIO
@@ -21,19 +22,49 @@ def sync_folder(folder: Path) -> None:
             os.close(fd)
 
 
-def replace_file(target: Path, data: bytes, *, mode: int = 0o600) -> None:
-    """`data` becomes the content of `target`: written to a new file of the same folder (created by
-    `mkstemp`: exclusive, never following a link, readable by its owner alone until `mode`), synced, renamed over
-    `target`, the folder synced."""
+def _unguessable(prefix: str, suffix: str = "") -> str:
+    return f"{prefix}{secrets.token_hex(8)}{suffix}"
+
+
+def create_file(folder: Path, prefix: str, suffix: str, *, private: bool) -> tuple[BinaryIO, str]:
+    """A new, empty file of `folder` and its path. Private (the default of the stores): made by `mkstemp`, which
+    is exclusive, never follows a link and leaves the file to its owner alone. Not private (a tree meant to be
+    served): made exclusively by name (`open(..., "xb")`, which never follows a link either) with the mode the
+    process' umask gives a new file, so that the system's settings decide who reads it, not this library."""
+    if private:
+        fd, tmp = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=folder)
+        return os.fdopen(fd, "wb"), tmp
+    while True:
+        tmp = str(folder / _unguessable(prefix, suffix))
+        try:
+            return Path(tmp).open("xb"), tmp
+        except FileExistsError:
+            continue
+
+
+def new_folder(parent: Path, prefix: str) -> Path:
+    """A new, empty folder of `parent` under a name nobody can guess, with the mode the process' umask gives a
+    new folder (what a served tree needs: its readers are not its owner)."""
+    while True:
+        folder = parent / _unguessable(prefix)
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            continue
+        return folder
+
+
+def replace_file(target: Path, data: bytes, *, private: bool = True) -> None:
+    """`data` becomes the content of `target`: written to a new file of the same folder (exclusive, never
+    following a link; readable by its owner alone if `private`, else with the mode the umask gives a new file),
+    synced, renamed over `target`, the folder synced."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    out, tmp = create_file(target.parent, f".{target.name}.", ".tmp", private=private)
     try:
-        with os.fdopen(fd, "wb") as out:
+        with out:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        if os.name != "nt":
-            os.chmod(tmp, mode)
         os.replace(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
