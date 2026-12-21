@@ -609,7 +609,8 @@ fn public_peer(name: &str) {
     )
     .unwrap();
     let peers = [peer];
-    let transport = h.transport(false);
+    let transport = lantern_protocol::http_transport::HttpPeers::default();
+    let pins = lantern_protocol::peer_trust::MemoryPeerPins::new();
     let dest = dir(name).join("frost.nsp");
     // the grant goes to no public address: no connection is tried, the file comes from the server
     let start = Instant::now();
@@ -617,7 +618,7 @@ fn public_peer(name: &str) {
         .download_app_via(
             &app,
             &mut FileSink::new(&dest),
-            &Sources::new().with_peers(&peers, &transport),
+            &Sources::new().with_peers(&peers, &transport, &pins),
         )
         .unwrap_or_else(|e| panic!("{e}: {}", h.expect()));
     assert_eq!(from, Source::Server, "{}", h.expect());

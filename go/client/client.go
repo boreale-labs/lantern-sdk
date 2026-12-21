@@ -66,6 +66,11 @@ type Options struct {
 	Base string
 	// Timeout of a request, thirty seconds when 0.
 	Timeout time.Duration
+	// PeerPins keeps the pins of peers (SPEC.md § 19.6), per console profile; in memory when nil.
+	PeerPins lantern.PeerPinStore
+	// PeerDecide asks the user what to do with a peer in a state that asks (§ 19.6). Without it,
+	// the client refuses the peer: it never chooses for its user (L-19.6-5).
+	PeerDecide PeerDecider
 }
 
 // Deprecation is a route or schema a server said is going away (SPEC.md § 3.4).
@@ -78,15 +83,18 @@ type Deprecation struct {
 
 // Client is a Lantern client. It is safe for concurrent use.
 type Client struct {
-	root      string // scheme://host[:port]
-	origin    lantern.Origin
-	http      *http.Client
-	mirror    *http.Client // mirrors and peers: none of the server's credentials, nor its pin
-	peer      *http.Client
-	userAgent string
-	platform  string
-	language  string
-	timeout   time.Duration
+	root     string // scheme://host[:port]
+	origin   lantern.Origin
+	http     *http.Client
+	mirror   *http.Client // mirrors and peers: none of the server's credentials, nor its pin
+	peer     *http.Client
+	peerPins lantern.PeerPinStore
+	// peerDecide asks the user; nil means refuse.
+	peerDecide PeerDecider
+	userAgent  string
+	platform   string
+	language   string
+	timeout    time.Duration
 
 	mu          sync.Mutex
 	base        string
@@ -159,6 +167,10 @@ func New(rawURL string, opts Options) (*Client, error) {
 		c.http = &http.Client{Transport: tr}
 	}
 	c.mirror, c.peer = newSourceClients()
+	c.peerPins, c.peerDecide = opts.PeerPins, opts.PeerDecide
+	if c.peerPins == nil {
+		c.peerPins = &lantern.MemoryPeerPinStore{}
+	}
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return c, nil
 }

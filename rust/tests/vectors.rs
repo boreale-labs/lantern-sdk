@@ -257,3 +257,58 @@ fn rating_cap_vectors() {
         assert!(!hidden_by_cap(&ratings, None), "{name}");
     }
 }
+
+#[test]
+// L-19.6-3 L-19.6-4: the states, what asks, the three choices and the default.
+fn peer_pinning_vectors() {
+    use lantern_protocol::peer_trust::{PEER_CHOICES, PeerChoice, PeerPin, PeerState, peer_state};
+    let file = vectors("peer-pinning");
+    let cases = file["cases"].as_array().unwrap();
+    assert!(cases.len() >= 10);
+    for case in cases {
+        let name = text(case, "name");
+        let pin = match case["pin"]["mode"].as_str() {
+            Some("tls") => Some(PeerPin::Tls(text(&case["pin"], "spki").to_owned())),
+            Some("plain") => Some(PeerPin::Plain),
+            _ => None,
+        };
+        let state = peer_state(
+            pin.as_ref(),
+            case["tls"].as_bool().unwrap(),
+            case["announced_spki"].as_str(),
+            case["presented_spki"].as_str(),
+        );
+        let want = match text(case, "state") {
+            "known" => PeerState::Known,
+            "first sight" => PeerState::FirstSight,
+            "unpinnable" => PeerState::Unpinnable,
+            "changed" => PeerState::Changed,
+            "downgraded" => PeerState::Downgraded,
+            "unprotected" => PeerState::Unprotected,
+            other => panic!("{name}: a state this test does not know: {other}"),
+        };
+        assert_eq!(state, want, "{name}");
+        let asks = case["asks"].as_bool().unwrap();
+        assert_eq!(state.asks(), asks, "{name}");
+        assert_eq!(!state.reason().is_empty(), asks, "{name}: said in words");
+        if asks {
+            let choices: Vec<&str> = PEER_CHOICES
+                .iter()
+                .map(|c| match c {
+                    PeerChoice::TrustOnce => "trust-once",
+                    PeerChoice::Pin => "pin",
+                    _ => "refuse",
+                })
+                .collect();
+            let listed: Vec<&str> = case["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c.as_str().unwrap())
+                .collect();
+            assert_eq!(choices, listed, "{name}");
+            assert_eq!(text(case, "default"), "refuse", "{name}");
+            assert_eq!(PeerChoice::default(), PeerChoice::Refuse, "{name}");
+        }
+    }
+}

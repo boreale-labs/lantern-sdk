@@ -198,7 +198,12 @@ void main() {
         final from = await client.downloadAppVia(
           app,
           sink,
-          Sources(peers: [peer], peerTransport: peerTransport),
+          Sources(
+            peers: [peer],
+            peerTransport: peerTransport,
+            // the reference peer speaks plain HTTP: the user chooses (§ 19.6)
+            trust: PeerTrust(ask: (_) async => PeerChoice.trustOnce),
+          ),
         );
         expect(from, Source.peer);
         expect(sha256Hex(sink.bytes), app.sha256);

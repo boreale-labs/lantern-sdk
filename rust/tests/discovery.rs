@@ -7,7 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use lantern_protocol::discovery::{
-    Datagram, REQUEST, UdpDatagram, directed_broadcast, discover, read_reply,
+    Datagram, REQUEST, UdpDatagram, directed_broadcast, discover, peer_from_txt, read_peer_reply,
+    read_reply,
 };
 
 const LOOP: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -275,4 +276,56 @@ fn a_link_local_address_keeps_its_zone_in_the_url() {
     let peer_txt = txt(&[("path", "/lantern"), ("v", "1"), ("tls", "1")]);
     let peer = peer_from_txt_zone(link, Some("eth0"), 47116, &peer_txt, "Console").unwrap();
     assert_eq!(peer.url, "https://[fe80::1%25eth0]:47116/lantern");
+}
+
+#[test]
+// L-19.5-3: a peer that speaks HTTPS announces `spki` (reply and DNS-SD), plain HTTP gives none.
+fn a_peer_announces_the_fingerprint_of_its_certificate() {
+    const SPKI: &str = "79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0";
+    let lan: IpAddr = "192.168.1.30".parse().unwrap();
+    let tls = PEER.replace("\"tls\":false", "\"tls\":true");
+    // An older peer announces none.
+    assert_eq!(read_peer_reply(tls.as_bytes(), lan).unwrap().spki, None);
+    let announced = tls.replace("\"tls\":true", &format!("\"tls\":true,\"spki\":\"{SPKI}\""));
+    assert_eq!(
+        read_peer_reply(announced.as_bytes(), lan)
+            .unwrap()
+            .spki
+            .as_deref(),
+        Some(SPKI)
+    );
+    // Not of its form: not 64 digits of lower-case hex, not a text, or from a peer that speaks plain HTTP.
+    for bad in [
+        SPKI.to_ascii_uppercase(),
+        SPKI[..63].to_owned(),
+        "z".repeat(64),
+    ] {
+        let reply = tls.replace("\"tls\":true", &format!("\"tls\":true,\"spki\":\"{bad}\""));
+        assert!(read_peer_reply(reply.as_bytes(), lan).is_none(), "{bad}");
+    }
+    let number = tls.replace("\"tls\":true", "\"tls\":true,\"spki\":7");
+    assert!(read_peer_reply(number.as_bytes(), lan).is_none());
+    let plain = PEER.replace(
+        "\"tls\":false",
+        &format!("\"tls\":false,\"spki\":\"{SPKI}\""),
+    );
+    assert!(read_peer_reply(plain.as_bytes(), lan).is_none());
+    // DNS-SD says it in `spki=` when `tls=1`.
+    let record = |tls: &str, spki: Option<&str>| {
+        let mut pairs = vec![("path", "/lantern"), ("v", "1"), ("tls", tls)];
+        if let Some(spki) = spki {
+            pairs.push(("spki", spki));
+        }
+        txt(&pairs)
+    };
+    let peer = peer_from_txt(lan, 47116, &record("1", Some(SPKI)), "x").unwrap();
+    assert_eq!(peer.spki.as_deref(), Some(SPKI));
+    assert_eq!(
+        peer_from_txt(lan, 47116, &record("1", None), "x")
+            .unwrap()
+            .spki,
+        None
+    );
+    assert!(peer_from_txt(lan, 47116, &record("0", Some(SPKI)), "x").is_none());
+    assert!(peer_from_txt(lan, 47116, &record("1", Some("nope")), "x").is_none());
 }

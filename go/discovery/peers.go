@@ -4,6 +4,8 @@ package discovery
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -45,6 +47,7 @@ func ReadPeerReply(data []byte, address string) *lantern.Peer {
 	port, okPort := integer(obj["port"])
 	slots, okSlots := integer(obj["slots"])
 	list, okList := obj["servers"].([]any)
+	spki, hasSPKI := obj["spki"]
 	if obj["lantern"] != "peer" || !okUID || len(uid) < 1 || len(uid) > 64 || !okName || !baseOK(base) || !okTLS ||
 		!okPort || port < 1 || port > 65535 || !okSlots || slots < 1 || slots > 8 || !okList || len(list) > 16 {
 		return nil
@@ -57,7 +60,18 @@ func ReadPeerReply(data []byte, address string) *lantern.Peer {
 		}
 		servers = append(servers, s)
 	}
-	return peer(address, int(port), base, tls, uid, name, int(slots), servers)
+	announced := ""
+	if hasSPKI { // only a peer that speaks HTTPS gives one, as 64 digits of lower-case hex (L-19.5-3)
+		announced, _ = spki.(string)
+		if !tls || !lantern.ValidPeerSPKI(announced) {
+			return nil
+		}
+	}
+	p := peer(address, int(port), base, tls, uid, name, int(slots), servers)
+	if p != nil {
+		p.SPKI = announced
+	}
+	return p
 }
 
 func peer(address string, port int, base string, tls bool, uid, name string, slots int, servers []string) *lantern.Peer {
@@ -91,7 +105,100 @@ func PeerFromTXT(address string, port int, txt map[string]string, name string) *
 			list = append(list, s)
 		}
 	}
-	return peer(address, port, path, txt["tls"] == "1", "", name, 1, list)
+	announced, hasSPKI := txt["spki"]
+	if hasSPKI && (txt["tls"] != "1" || !lantern.ValidPeerSPKI(announced)) { // only with tls=1, as L-19.5-3 says
+		return nil
+	}
+	p := peer(address, port, path, txt["tls"] == "1", "", name, 1, list)
+	if p != nil {
+		p.SPKI = announced
+	}
+	return p
+}
+
+// PeerAnnouncement is what a peer says of itself (SPEC.md § 19.5): its own uid, its name, where it
+// serves, whether it speaks HTTPS and, when it does, SPKI, the fingerprint of the certificate it
+// serves (SPEC.md § 5.3: 64 digits of lower-case hex, L-19.5-3). Servers are the uids of the servers
+// whose grants it takes.
+type PeerAnnouncement struct {
+	UID     string
+	Name    string
+	Port    int
+	Base    string
+	TLS     bool
+	SPKI    string
+	Slots   int
+	Servers []string
+}
+
+func (a PeerAnnouncement) check() error {
+	switch {
+	case a.UID == "" || len(a.UID) > 64 || a.Name == "":
+		return fmt.Errorf("lantern: a peer has a uid of 1 to 64 characters and a name")
+	case a.Port < 1 || a.Port > 65535 || !baseOK(a.Base):
+		return fmt.Errorf("lantern: a peer's port is 1 to 65535 and its base a path")
+	case a.Slots < 1 || a.Slots > 8 || len(a.Servers) > 16:
+		return fmt.Errorf("lantern: a peer has 1 to 8 slots and 16 servers at most")
+	case a.TLS && !lantern.ValidPeerSPKI(a.SPKI):
+		return fmt.Errorf("lantern: a peer that speaks HTTPS gives the fingerprint of its certificate (L-19.5-3)")
+	case !a.TLS && a.SPKI != "":
+		return fmt.Errorf("lantern: a peer that speaks plain HTTP gives no fingerprint (L-19.5-3)")
+	}
+	for _, s := range a.Servers {
+		if len(s) > 64 {
+			return fmt.Errorf("lantern: a server's uid is 64 characters at most")
+		}
+	}
+	return nil
+}
+
+// PeerReply is the datagram a peer answers a PeersRequest with, unicast (SPEC.md § 19.5), and only
+// when the peer is on (L-19.5-1). `spki` is in it when the peer speaks HTTPS.
+func PeerReply(a PeerAnnouncement) ([]byte, error) {
+	if err := a.check(); err != nil {
+		return nil, err
+	}
+	servers := a.Servers
+	if servers == nil {
+		servers = []string{}
+	}
+	doc := struct {
+		Schema  int      `json:"schema"`
+		Lantern string   `json:"lantern"`
+		UID     string   `json:"uid"`
+		Name    string   `json:"name"`
+		Port    int      `json:"port"`
+		Base    string   `json:"base"`
+		TLS     bool     `json:"tls"`
+		Slots   int      `json:"slots"`
+		Servers []string `json:"servers"`
+		SPKI    string   `json:"spki,omitempty"`
+	}{lantern.Schema, "peer", a.UID, a.Name, a.Port, a.Base, a.TLS, a.Slots, servers, a.SPKI}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > lantern.MaxDatagram {
+		return nil, fmt.Errorf("lantern: a peer's reply is %d bytes at most", lantern.MaxDatagram)
+	}
+	return out, nil
+}
+
+// PeerTXT is the TXT record of a peer's DNS-SD advertisement as `_lantern-peer._tcp` (SPEC.md
+// § 19.5): `servers=`, `path=`, `v=1`, `tls=0|1` and, with tls=1, `spki=`.
+func PeerTXT(a PeerAnnouncement) ([]string, error) {
+	if err := a.check(); err != nil {
+		return nil, err
+	}
+	tls := "0"
+	if a.TLS {
+		tls = "1"
+	}
+	txt := []string{"servers=" + strings.Join(a.Servers, ","), "path=" + a.Base, "v=1", "tls=" + tls}
+	if a.TLS {
+		txt = append(txt, "spki="+a.SPKI)
+	}
+	return txt, nil
 }
 
 // DiscoverPeers sends the datagram that asks for peers to each of addresses and gathers their

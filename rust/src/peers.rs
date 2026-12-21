@@ -246,8 +246,8 @@ pub struct Peer {
     pub port: u16,
     /// Its `base` path.
     pub base: String,
-    /// Whether it speaks HTTPS (with a certificate of its own that nobody
-    /// pins, § 19.4).
+    /// Whether it speaks HTTPS (with a certificate of its own, which the
+    /// client pins, § 19.6).
     pub tls: bool,
     /// Its own `uid` (empty when only DNS-SD told of it).
     pub uid: String,
@@ -257,6 +257,10 @@ pub struct Peer {
     pub slots: u8,
     /// The `uid`s of the servers whose grants it takes.
     pub servers: Vec<String>,
+    /// The fingerprint of its certificate that it announces (SPEC.md § 19.5,
+    /// 64 digits of lower-case hex); none from a peer that speaks plain HTTP
+    /// or an older one. A client pins it (§ 19.6, [`crate::peer_trust::peer_state`]).
+    pub spki: Option<String>,
     /// `<scheme>://<address>:<port><base>`: where its route is.
     pub url: String,
 }

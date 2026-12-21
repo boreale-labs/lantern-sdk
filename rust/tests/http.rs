@@ -367,3 +367,57 @@ fn requests_a_muted_server_holds_are_bounded() {
         "the transport kept starting threads for a muted server"
     );
 }
+
+#[test]
+// L-19.6-1 L-19.6-2: the key is read by the handshake alone, and the request goes over that key.
+fn a_peers_key_is_read_before_anything_is_sent_and_the_request_goes_over_it() {
+    use lantern_protocol::client::PeerTransport;
+    use lantern_protocol::discovery::read_peer_reply;
+    use lantern_protocol::http_transport::HttpPeers;
+    let (port, spki, requests) = tls_server();
+    let reply = format!(
+        r#"{{"schema":1,"lantern":"peer","uid":"p1","name":"Lea's Switch","port":{port},"base":"/lantern","tls":true,"slots":1,"servers":[],"spki":"{spki}"}}"#
+    );
+    let peer = read_peer_reply(reply.as_bytes(), "127.0.0.1".parse().unwrap()).unwrap();
+    let peers = HttpPeers::default();
+    let timeout = Duration::from_secs(5);
+    // The key is the certificate's, read by the handshake alone: no request reached the server.
+    assert_eq!(
+        peers.presented_key(&peer, timeout).unwrap(),
+        Some(spki.clone())
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    let request = Request {
+        method: "GET".to_owned(),
+        url: format!("{}/x", peer.url),
+        headers: Headers::new(),
+        body: Vec::new(),
+    };
+    // Over that key the request goes, over another it does not.
+    assert_eq!(
+        peers.send(&request, timeout, Some(&spki)).unwrap().status,
+        200
+    );
+    let other = "ab".repeat(32);
+    assert!(matches!(
+        peers.send(&request, timeout, Some(&other)),
+        Err(Error::PinMismatch { .. })
+    ));
+    assert!(
+        peers.send(&request, timeout, None).is_err(),
+        "plain HTTP to a TLS address"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    // A peer that speaks plain HTTP presents no key.
+    let plain = read_peer_reply(
+        reply
+            .replace("\"tls\":true", "\"tls\":false")
+            .replace(&format!(",\"spki\":\"{spki}\""), "")
+            .as_bytes(),
+        "127.0.0.1".parse().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(peers.presented_key(&plain, timeout).unwrap(), None);
+}

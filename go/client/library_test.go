@@ -106,10 +106,17 @@ func (d *depot) requests() []*http.Request {
 
 func newDepot(t *testing.T) (*depot, *client.Client) {
 	t.Helper()
+	return newDepotWith(t, client.Options{PeerDecide: trustOnce})
+}
+
+// newDepotWith is newDepot with the client's options (its base and platform are set when empty).
+func newDepotWith(t *testing.T, opts client.Options) (*depot, *client.Client) {
+	t.Helper()
 	d := &depot{}
 	srv := httptest.NewServer(d)
 	t.Cleanup(srv.Close)
-	c, err := client.New(srv.URL, client.Options{Base: "/api/lantern", Platform: "switch"})
+	opts.Base, opts.Platform = "/api/lantern", "switch"
+	c, err := client.New(srv.URL, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

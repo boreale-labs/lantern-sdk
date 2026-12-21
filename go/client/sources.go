@@ -168,7 +168,15 @@ func (c *Client) OpenPeer(ctx context.Context, peer *lantern.Peer, grant string,
 	if len(grant) > lantern.GrantLimit {
 		return nil, errors.New("lantern: a grant above its limit")
 	}
-	return c.openSource(ctx, c.peer, target, "peer", http.Header{lantern.GrantHeader: {grant}}, size, sha, offset, prefix)
+	hc := c.peer
+	if peer.TLS {
+		// the certificate of the very connection the grant goes over is checked in its handshake
+		// (L-19.6-1), before a byte of the request is sent
+		hc = c.peerTLSClient(ctx, peer)
+	} else if err := c.peerGate(ctx, peer, ""); err != nil {
+		return nil, err
+	}
+	return c.openSource(ctx, hc, target, "peer", http.Header{lantern.GrantHeader: {grant}}, size, sha, offset, prefix)
 }
 
 // checkPeerURL refuses a peer address that is not an http or https URL with a host and no

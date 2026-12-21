@@ -19,6 +19,8 @@ import 'generated/models.dart' show HandshakePeers, Mirror;
 import 'http.dart' show isLoopback;
 import 'limits.dart' show ijsonInteger, loadJson;
 import 'signatures.dart' show SigningKey, ed25519Verify, toBase64Url;
+import 'spki.dart' show shortFingerprint;
+import 'transport.dart' show Transport;
 
 /// A grant's `purpose` (SPEC.md § 19.3).
 const String grantPurpose = 'lantern-grant-1';
@@ -367,6 +369,11 @@ final class Peer {
   /// `<scheme>://<address>:<port><base>`: where its route is.
   final String url;
 
+  /// The fingerprint of its certificate that it announces (SPEC.md § 19.5):
+  /// the SHA-256 of the `SubjectPublicKeyInfo`, 64 lower-case hex digits.
+  /// `null` when it speaks plain HTTP or announces none (an older peer).
+  final String? spki;
+
   /// A peer.
   const Peer({
     required this.address,
@@ -378,6 +385,7 @@ final class Peer {
     required this.slots,
     required this.servers,
     required this.url,
+    this.spki,
   });
 
   @override
@@ -484,4 +492,254 @@ String blobUrl(String peer, String sha256) {
     );
   }
   return '${peer.replaceFirst(RegExp(r'/+$'), '')}/v1/blobs/sha256/$sha256';
+}
+
+/// What a client keeps of a peer (SPEC.md § 19.6): `tls` with the fingerprint
+/// of its certificate, or `plain`.
+final class PeerPin {
+  /// Whether the peer was pinned as one that speaks HTTPS.
+  final bool tls;
+
+  /// The fingerprint (64 lower-case hex digits) of a `tls` pin, else `null`.
+  final String? spki;
+
+  const PeerPin._(this.tls, this.spki);
+
+  /// A peer that speaks plain HTTP.
+  const PeerPin.plain() : this._(false, null);
+
+  /// A peer whose certificate has the fingerprint [spki].
+  ///
+  /// Throws a [DocumentException] for a fingerprint that is not 64 hex digits.
+  factory PeerPin.tls(String spki) {
+    final lower = spki.toLowerCase();
+    if (!lowerHex(lower)) {
+      throw const DocumentException('64 hex digits', 'spki');
+    }
+    return PeerPin._(true, lower);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PeerPin && other.tls == tls && other.spki == spki;
+
+  @override
+  int get hashCode => Object.hash(tls, spki);
+
+  @override
+  String toString() => tls ? 'PeerPin(tls, $spki)' : 'PeerPin(plain)';
+}
+
+/// The state a peer's connection is in (SPEC.md § 19.6).
+enum PeerState {
+  /// A pin exists and matches.
+  known,
+
+  /// No pin (or a plain one); it speaks HTTPS and shows the certificate it
+  /// announces: pinned, and used.
+  firstSight,
+
+  /// No pin (or a plain one); it speaks HTTPS and shows no fingerprint, or a
+  /// certificate other than the one it announces.
+  unpinnable,
+
+  /// A `tls` pin exists and the certificate, or the announcement, is another.
+  changed,
+
+  /// A `tls` pin exists and the peer now answers plain HTTP.
+  downgraded,
+
+  /// No pin, and the peer speaks plain HTTP.
+  unprotected,
+}
+
+/// What a user chooses when a peer's state asks (SPEC.md § 19.6, L-19.6-4).
+enum PeerChoice {
+  /// This transfer only; nothing is kept.
+  trustOnce,
+
+  /// Keep what the peer shows now, in place of any former pin.
+  pin,
+
+  /// The file comes from its server or another source. The default.
+  refuse,
+}
+
+/// The choices a state that asks offers, the default last.
+const List<PeerChoice> peerChoices = <PeerChoice>[
+  PeerChoice.trustOnce,
+  PeerChoice.pin,
+  PeerChoice.refuse,
+];
+
+/// The default choice, taken when there is no one to ask (L-19.6-5).
+const PeerChoice peerDefaultChoice = PeerChoice.refuse;
+
+/// What [assessPeer] found.
+final class PeerAssessment {
+  /// The state.
+  final PeerState state;
+
+  /// Whether the user must choose before a grant is sent.
+  final bool asks;
+
+  /// In words, what is wrong (L-19.6-3); empty when nothing asks.
+  final String reason;
+
+  const PeerAssessment._(this.state, this.asks, this.reason);
+
+  /// The choices to offer: none when nothing asks.
+  List<PeerChoice> get choices => asks ? peerChoices : const <PeerChoice>[];
+
+  /// The default choice: `null` when nothing asks.
+  PeerChoice? get defaultChoice => asks ? peerDefaultChoice : null;
+
+  @override
+  String toString() => 'PeerAssessment($state)';
+}
+
+String _short(String? spki) =>
+    (spki == null ? null : shortFingerprint(spki)) ?? 'none';
+
+/// The state of a peer's connection (SPEC.md § 19.6).
+///
+/// [pin] is what the client keeps for this peer's `uid` (`null` for none),
+/// [tls] whether the peer answers HTTPS, [announced] the `spki` of its reply
+/// (`null` for none) and [presented] the fingerprint of the certificate of the
+/// connection that will be used, computed by the client (`null` over plain
+/// HTTP).
+PeerAssessment assessPeer({
+  required PeerPin? pin,
+  required bool tls,
+  required String? announced,
+  required String? presented,
+}) {
+  final a = announced?.toLowerCase();
+  final p = presented?.toLowerCase();
+  if (!tls) {
+    if (pin == null) {
+      return const PeerAssessment._(
+        PeerState.unprotected,
+        true,
+        'This peer does not encrypt: the grant and the file would cross the '
+        'network in the clear, to anyone who listens.',
+      );
+    }
+    if (pin.tls) {
+      return PeerAssessment._(
+        PeerState.downgraded,
+        true,
+        'This peer used to encrypt (certificate ${_short(pin.spki)}) and now '
+        'answers plain HTTP: the grant and the file would cross the network '
+        'in the clear.',
+      );
+    }
+    return const PeerAssessment._(PeerState.known, false, '');
+  }
+  if (p == null) {
+    return const PeerAssessment._(
+      PeerState.unpinnable,
+      true,
+      'This peer shows no certificate that could be read.',
+    );
+  }
+  if (pin != null && pin.tls) {
+    if (p == pin.spki && (a == null || a == pin.spki)) {
+      return const PeerAssessment._(PeerState.known, false, '');
+    }
+    return PeerAssessment._(
+      PeerState.changed,
+      true,
+      'This peer\'s certificate changed since it was last used: it was '
+      '${_short(pin.spki)}, it shows ${_short(p)}'
+      '${a == null ? '' : ' and announces ${_short(a)}'}. '
+      'A renewed key looks the same as an impostor.',
+    );
+  }
+  if (a != null && a == p) {
+    return const PeerAssessment._(PeerState.firstSight, false, '');
+  }
+  return PeerAssessment._(
+    PeerState.unpinnable,
+    true,
+    a == null
+        ? 'This peer announces no certificate fingerprint (an older peer), so '
+              'the certificate it shows (${_short(p)}) cannot be checked.'
+        : 'The certificate this peer shows (${_short(p)}) is not the one it '
+              'announces (${_short(a)}).',
+  );
+}
+
+/// Where a client keeps its peer pins, per console profile (SPEC.md § 19.6):
+/// by the peer's `uid`, never by its address (L-19.6-6).
+abstract interface class PeerPins {
+  /// The pin of the peer [uid], or `null`.
+  PeerPin? read(String uid);
+
+  /// Keeps [pin] for [uid], in place of any former one.
+  void write(String uid, PeerPin pin);
+
+  /// Forgets the pin of [uid] (L-19.6-7).
+  void forget(String uid);
+}
+
+/// Pins kept in memory.
+final class MemoryPeerPins implements PeerPins {
+  final Map<String, PeerPin> _pins = <String, PeerPin>{};
+
+  @override
+  PeerPin? read(String uid) => _pins[uid];
+
+  @override
+  void write(String uid, PeerPin pin) => _pins[uid] = pin;
+
+  @override
+  void forget(String uid) => _pins.remove(uid);
+
+  /// The pins, for a list of peers the user sees (L-19.6-7).
+  Map<String, PeerPin> get all => Map<String, PeerPin>.unmodifiable(_pins);
+}
+
+/// What a client shows its user when a peer's state asks.
+final class PeerQuestion {
+  /// The peer.
+  final Peer peer;
+
+  /// What was found, with the words to say.
+  final PeerAssessment assessment;
+
+  /// The fingerprint the connection presents (`null` over plain HTTP).
+  final String? presented;
+
+  /// A question about [peer].
+  const PeerQuestion(this.peer, this.assessment, this.presented);
+}
+
+/// How a client trusts peers (SPEC.md § 19.6): its [pins] and whom to [ask].
+///
+/// With no [ask] (a transfer in the background) a state that asks is refused
+/// (L-19.6-5): the client never chooses for its user.
+final class PeerTrust {
+  /// The pins kept; `null` keeps none (a first sight is used, not remembered).
+  final PeerPins? pins;
+
+  /// Asks the user. It gives the choice; a [PeerChoice.refuse] is the default.
+  final Future<PeerChoice> Function(PeerQuestion question)? ask;
+
+  /// How a client trusts peers.
+  const PeerTrust({this.pins, this.ask});
+}
+
+/// A transport that reaches peers over HTTPS with certificates of their own,
+/// and shows what a peer presents before anything is sent (SPEC.md § 19.6).
+abstract interface class PeerTransport implements Transport {
+  /// The fingerprint of the certificate the peer at [url] presents, after the
+  /// TLS handshake and nothing more.
+  ///
+  /// Throws a [TransportException] when it cannot be read.
+  Future<String> presentedKey(String url);
+
+  /// Lets requests to [url] go only over a connection whose certificate has
+  /// the fingerprint [spki] (the one the user was shown), and so none other.
+  void allowKey(String url, String spki);
 }
