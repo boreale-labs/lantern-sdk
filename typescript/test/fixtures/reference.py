@@ -69,7 +69,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lantern-reference-") as folder:
         root = Path(folder)
         library_root = fiction.make(root / "library")
-        verifier = ls.hash_password("frost-lantern", 1000)
+        verifier = ls.hash_password("frost-lantern", 1024)
         users = root / "users.json"
         accounts = (
             [{"name": "lea", "password": verifier, "scopes": ["library", "cheats"], "state": "active"}]
