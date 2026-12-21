@@ -11,7 +11,7 @@ import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
   type App,
@@ -582,10 +582,11 @@ describe("a static library's chunk indexes (SPEC.md § 21.1, § 22)", () => {
     const serve = (honour: boolean) =>
       http.createServer((req, res) => {
         const asked = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
-        const path = join(folder, asked);
+        const path = resolve(folder, `.${asked}`);
         let size: number;
         try {
-          if (asked.includes("..")) throw new Error("a path above the folder");
+          if (relative(folder, path).startsWith("..") || relative(folder, path).split(sep).includes(".."))
+            throw new Error("a path above the folder");
           size = statSync(path).size;
         } catch {
           res.statusCode = 404;

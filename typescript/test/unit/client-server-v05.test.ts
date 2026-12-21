@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
   BadRequest,
@@ -490,8 +490,9 @@ describe("a static library written from the demo (SPEC.md § 21)", () => {
     const server = http.createServer((req, res) => {
       try {
         const asked = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
-        if (asked.includes("..")) throw new Error("a path above the folder");
-        const data = readFileSync(join(out, asked));
+        const path = resolve(out, `.${asked}`);
+        if (relative(out, path).startsWith("..")) throw new Error("a path above the folder");
+        const data = readFileSync(path);
         res.setHeader("Content-Type", "application/octet-stream");
         res.end(data);
       } catch {

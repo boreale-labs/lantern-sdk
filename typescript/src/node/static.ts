@@ -10,6 +10,7 @@
  * below the root (L-21.1-2).
  */
 
+import { constants } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { DocumentError, SCHEMA } from "../base.ts";
@@ -23,6 +24,11 @@ import { caseless } from "../text.ts";
 import { FAMILIES } from "../vocabulary.ts";
 import { writeFileAtomic } from "./fsafe.ts";
 import { FileSink, sha256File } from "./index.ts";
+
+/** Opened read-only, never through a link the path became since it was resolved (where the system has O_NOFOLLOW). */
+function openFile(path: string) {
+  return open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+}
 
 /** A static library in a folder: its files read below it, never outside (no `..`, no link out). */
 export class FileStaticSource implements StaticSource {
@@ -54,7 +60,7 @@ export class FileStaticSource implements StaticSource {
     const path = await this.#path(rel);
     if (path === undefined) return undefined;
     // opened first, then checked through the handle: the file checked is the file read
-    const file = await open(path, "r");
+    const file = await openFile(path);
     try {
       const info = await file.stat();
       if (!info.isFile()) return undefined;
@@ -68,7 +74,7 @@ export class FileStaticSource implements StaticSource {
   async stream(rel: string): Promise<AsyncIterable<Uint8Array> | undefined> {
     const path = await this.#path(rel);
     if (path === undefined) return undefined;
-    const file = await open(path, "r");
+    const file = await openFile(path);
     if (!(await file.stat()).isFile()) {
       await file.close();
       return undefined;
@@ -79,7 +85,7 @@ export class FileStaticSource implements StaticSource {
   async range(rel: string, start: number, end: number): Promise<Uint8Array | undefined> {
     const path = await this.#path(rel);
     if (path === undefined) return undefined;
-    const file = await open(path, "r");
+    const file = await openFile(path);
     try {
       const info = await file.stat();
       if (!info.isFile()) return undefined;

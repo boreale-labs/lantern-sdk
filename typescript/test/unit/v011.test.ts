@@ -114,7 +114,7 @@ describe("Strict-Transport-Security (SPEC.md § 2)", () => {
         const req = https.get(
           `${served.url}.well-known/lantern`,
           {
-            rejectUnauthorized: false,
+            ca: cert,
             minVersion: "TLSv1",
             maxVersion: "TLSv1.1",
             ciphers: "ALL:@SECLEVEL=0",

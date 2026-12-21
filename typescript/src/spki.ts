@@ -61,7 +61,7 @@ const PEM_END = "-----END CERTIFICATE-----";
 export function pemToDer(pem: string): Uint8Array {
   const begin = pem.indexOf(PEM_BEGIN);
   const end = begin < 0 ? -1 : pem.indexOf(PEM_END, begin + PEM_BEGIN.length);
-  const der = end >= 0 ? fromBase64(pem.slice(begin + PEM_BEGIN.length, end).replace(/\s+/g, "")) : undefined;
+  const der = end >= 0 ? fromBase64(pem.slice(begin + PEM_BEGIN.length, end).replace(/\s/g, "")) : undefined;
   if (der === undefined) throw new CertificateError("not a PEM certificate");
   return der;
 }

@@ -382,7 +382,13 @@ function main(argv: string[]): number {
       }
     }
   }
-  const extra = existsSync(OUT) ? readdirSync(OUT).filter((f) => !(f in files)) : [];
+  let present: string[] = [];
+  try {
+    present = readdirSync(OUT);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const extra = present.filter((f) => !(f in files));
   stale.push(...extra);
   if (check) {
     for (const rel of stale) console.error(`generate: ${rel} is stale: run node tools/generate.ts`);
