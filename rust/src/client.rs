@@ -49,7 +49,7 @@ pub use events::{EventStream, EventsOptions, StopHandle, events_of};
 pub use homebrew::HomebrewOptions;
 pub use library::{AppsOptions, MissingOptions};
 pub use saves::{SaveMeta, UploadState};
-pub use sources::{Source, Sources};
+pub use sources::{PeerTransport, Source, Sources};
 pub use sync::{PushOptions, SyncPull, Syncer};
 
 const ERROR_BODY: usize = 1 << 16;
