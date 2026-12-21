@@ -230,6 +230,34 @@ from lantern.peer_trust import FilePeerPins
 client = LanternClient(url, peer_pins=FilePeerPins("peers.json"), peer_chooser=ask_the_user)
 ```
 
+A peer's `uid` is the one it says itself: its reply's, or the `uid=` of its DNS-SD record
+(`Peer.advertise_dnssd()` gives it), never the instance name, `name` or the address (§ 19.5, L-19.5-4 to 6).
+A record whose `uid` is not a lower-case UUID, or that a reply from the same address contradicts, leaves
+`FoundPeer.uid` at `None` (`lantern.discovery.peer_identity()`, which also takes the `uid` of a reply you asked an
+older peer for: `peer_from_txt(…, reply_uid=…)`); so does a UDP reply whose `uid` is not a UUID, and the peer is
+kept. A peer with no `uid` has no pin: the client looks none up and keeps none, it is `unpinnable` (HTTPS) or
+`unprotected` (plain HTTP) whatever it announces, and `peer_chooser` is offered `"trust-once"` and `"refuse"`
+only (`question.choices`; a `"pin"` answer is a refusal) (L-19.6-10). `peer_sources()` takes its pins by the
+peer's `url`.
+
+An app may say the oldest system it asks of the device, `min_system` (`{version, exact}`, § 6.1): a warning
+that comes before the download, never a `requires` token. Give the device's system version, in the profile's
+numbering, and the client says so before it reads a byte, and refuses only a version the package states itself
+(`exact`), never a floor the server worked out:
+
+```python
+client.download_app(app, "frostline.nsp", system="17.0.2",
+                    on_system=lambda check: confirm(check.says))  # "system 18.1.0 or later; this device has 17.0.2"; False stops (SystemTooOld)
+check_min_system(app, "17.0.2")  # SystemCheck("ok" | "warn" | "refusable", says), with no network (L-6.1-8, L-6.1-9)
+system_version_from_packed(1209008128)  # "18.1.0": a Switch RequiredSystemVersion, for a server that reads a package's cnmt
+```
+
+Without `system` (or with one that is not dotted) nothing is checked, as without the field; a `min_system` that is
+not of its form is read as absent. With `system` and no `on_system`, an exact version is refused (`SystemTooOld`)
+and a floor goes on. `download_from()` and `download_delta()` take the same two arguments (`download_delta()` asks
+before it reads the chunk index), and `AsyncLanternClient` too (`on_system` may be a coroutine function).
+(`from lantern.system import check_min_system, system_version_from_packed`.)
+
 ### Differential updates
 
 ```python

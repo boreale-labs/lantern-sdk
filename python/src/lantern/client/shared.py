@@ -66,13 +66,14 @@ def peer_sources(
     pins: Mapping[str, str | None] | None = None,
 ) -> list[Source]:
     """The chosen peers with the grant asked for once, none when the server gave none (L-19.1-2). `pins` is
-    the fingerprint each peer's connection must carry, by peer uid (what vet_peers() decided, § 19.6)."""
+    the fingerprint each peer's connection must carry, by peer `url` (a peer may have no uid; what
+    vet_peers() decided, § 19.6)."""
     if grant is None:
         return []
     # A peer is on the LAN (§ 19.5): the grant is not sent to a public address an advertisement names.
     picked = [peer for peer in chosen if is_private(peer.address) and plain_http_to(peer.blob_url(file.sha256))]
     return [
-        Source(peer.blob_url(file.sha256), True, {"Lantern-Grant": grant.grant}, (pins or {}).get(peer.uid))
+        Source(peer.blob_url(file.sha256), True, {"Lantern-Grant": grant.grant}, (pins or {}).get(peer.url))
         for peer in picked
     ]
 

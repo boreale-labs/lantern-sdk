@@ -65,6 +65,10 @@ NAMES = {
 LENIENT = {("Homebrew", "kind")}
 # Fields of an open vocabulary, read through a property that maps what the
 # reader does not know to the value the specification says.
+# Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
+# `min_system` it does not understand is installed as it would be without the field (SPEC.md § 6.1,
+# vectors/min-system.json).
+IGNORED = {("App", "min_system")}
 EFFECTIVE = {
     ("Homebrew", "kind"): ("effective_kind", "KINDS", '"app"', "8.1", "a kind it does not know, or none, is an app"),
     ("Port", "assets"): ("effective_assets", "ASSETS", '"user_owned"', "8.6", "a value it does not know is user_owned"),
@@ -354,7 +358,8 @@ class Generator:
         ]
         for f in model.fields:
             fn = "req" if f.required else "opt"
-            out.append(f'            {f.attr}=_m.{fn}(o, "{f.key}", where, {f.type.reader}),')
+            reader = f"_m.ignoring({f.type.reader})" if (model.name, f.key) in IGNORED else f.type.reader
+            out.append(f'            {f.attr}=_m.{fn}(o, "{f.key}", where, {reader}),')
         out.append("            extra=_m.extras(o, cls.KEYS),")
         if nullables:
             names = ", ".join(f'"{f.key}"' for f in nullables)

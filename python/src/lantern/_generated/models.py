@@ -745,7 +745,7 @@ class App:
             file=_m.req(o, "file", where, _m.as_str),
             atlas=_m.opt(o, "atlas", where, _m.as_str),
             installed_size=_m.opt(o, "installed_size", where, _m.as_int),
-            min_system=_m.opt(o, "min_system", where, MinSystem.from_json),
+            min_system=_m.opt(o, "min_system", where, _m.ignoring(MinSystem.from_json)),
             mirrors=_m.opt(o, "mirrors", where, lambda v, w: _m.as_list(v, w, Mirror.from_json)),
             chunks=_m.opt(o, "chunks", where, ChunksRef.from_json),
             extra=_m.extras(o, cls.KEYS),

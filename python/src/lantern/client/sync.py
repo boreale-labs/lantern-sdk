@@ -114,6 +114,7 @@ from lantern.limits import CHEAT_SET
 from lantern.peer_trust import MemoryPeerPins, PeerChooser, PeerPins, VettedPeer, vet_peers
 from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
+from lantern.system import NO_CALLBACK, OnSystem, check_min_system, ensure_system
 
 T = TypeVar("T")
 I = TypeVar("I")  # noqa: E741
@@ -468,7 +469,7 @@ class LanternClient:
                 grant = self.grant(file.sha256, file.size, platform=platform)
             except (LanternError, ValueError):
                 grant = None
-            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.uid: v.spki for v in vetted})
+            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.url: v.spki for v in vetted})
         return sources
 
     def download_from(
@@ -480,13 +481,19 @@ class LanternClient:
         peers: Sequence[FoundPeer] = (),
         platform: str | None = None,
         progress: Progress | None = None,
+        system: str | None = None,
+        on_system: OnSystem | None = None,
     ) -> Path:
         """An app's or a package's file, from its mirrors and from peers first, then from the server
         (SPEC.md § 19): whatever gave the bytes, they are checked by the size and SHA-256 of the server's
         document before they are kept (L-19.1-1), and a source that gave more than the size, or bytes
         that fail the check, is left for the next (L-19.1-3). No token, signature or cookie goes to a
         mirror or a peer; a peer gets a grant, asked for once (L-19.1-2). Plain HTTP only to a private
-        network's address (L-19.2-1, L-19.4-6); at most 2 peers are tried (L-19.5-2)."""
+        network's address (L-19.2-1, L-19.4-6); at most 2 peers are tried (L-19.5-2). With `system` (the device's
+        system version, dotted), an app that asks for a newer one (`min_system`) is said so before anything is
+        read, to `on_system(check)`, which returns False to stop (SystemTooOld); an exact version is refused
+        when there is no `on_system` (L-6.1-8, L-6.1-9)."""
+        self._check_system(file, system, on_system)
         for source in self._sources(file, mirrors, peers, platform):
             try:
                 return self._download_source(
@@ -501,6 +508,12 @@ class LanternClient:
             except SOURCE_FAILURES:
                 continue
         return self.download(file.file, dest, sha256=file.sha256, size=file.size, resume=False, progress=progress)
+
+    def _check_system(self, file: App | Package, system: str | None, on_system: OnSystem | None) -> None:
+        """What a client does about `min_system` before it downloads (SPEC.md § 6.1, L-6.1-8, L-6.1-9)."""
+        check = check_min_system(file, system)
+        if check.decision != "ok":
+            ensure_system(check, NO_CALLBACK if on_system is None else on_system(check))
 
     # Differential updates (SPEC.md § 22).
 
@@ -536,6 +549,8 @@ class LanternClient:
         peers: Sequence[FoundPeer] = (),
         platform: str | None = None,
         progress: Progress | None = None,
+        system: str | None = None,
+        on_system: OnSystem | None = None,
     ) -> Path:
         """An app's or a package's file put together from `seeds`, the bytes of an older version the caller
         holds (bytes, or the paths of files), and the ranges of the file they lack (SPEC.md § 22.3): the index
@@ -550,7 +565,9 @@ class LanternClient:
 
         When the file has no index or no seed shares a chunk with it, or an index, a chunk, a seed or every
         source fails, the whole file is read as download_from() does (L-22.3-4); `last_delta` says which
-        happened and how many bytes each way."""
+        happened and how many bytes each way. `system` and `on_system` are asked before the index is read, as in
+        download_from()."""
+        self._check_system(file, system, on_system)
         report = self.last_delta = DeltaReport()
         part = part_path(dest)
         if file.chunks is None or not (seeds or has_leftover(dest)):
@@ -1432,9 +1449,19 @@ class LanternClient:
         raise LanternError(f"{url}: the download could not be resumed")
 
     def download_app(
-        self, app: App, dest: str | Path, *, resume: bool = True, progress: Progress | None = None
+        self,
+        app: App,
+        dest: str | Path,
+        *,
+        resume: bool = True,
+        progress: Progress | None = None,
+        system: str | None = None,
+        on_system: OnSystem | None = None,
     ) -> Path:
-        """An app's file, checked against its sha256 (SPEC.md § 6.1, § 6.6)."""
+        """An app's file, checked against its sha256 (SPEC.md § 6.1, § 6.6). With `system`, the device's system
+        version, an app whose `min_system` is above it is said so before the download (`on_system`), and an exact
+        version is refused when nothing says to go on (SystemTooOld; L-6.1-8, L-6.1-9)."""
+        self._check_system(app, system, on_system)
         return self.download(app.file, dest, sha256=app.sha256, size=app.size, resume=resume, progress=progress)
 
     def download_package(
