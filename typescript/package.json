@@ -27,7 +27,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.20"
   },
   "sideEffects": false,
   "exports": {

@@ -220,6 +220,21 @@ export class PeerRefused extends TransportError {
   }
 }
 
+/**
+ * An app whose `min_system` (SPEC.md § 6.1) is above the device's system version, and that was not downloaded:
+ * its version is exact (the package states it) and nothing said to go on, or the user stopped it (L-6.1-9).
+ */
+export class SystemTooOld extends LanternError {
+  override name = "SystemTooOld";
+  /** What was said, with both versions: `system 18.1.0 or later; this device has 17.0.2`. */
+  readonly says: string;
+
+  constructor(says: string) {
+    super(says);
+    this.says = says;
+  }
+}
+
 /** Plain HTTP to an address that is not a loopback one (SPEC.md § 2). */
 export class InsecureTransport extends TransportError {
   override name = "InsecureTransport";

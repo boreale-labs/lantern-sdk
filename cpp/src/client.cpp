@@ -595,6 +595,7 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         request.method  = call.method;
         request.url     = call.url;
         request.headers = headers;
+        request.check   = call.connection_check;
         return transport_->send(request, handler);
     }
     if (auto scheme = check_scheme(*target); !scheme)

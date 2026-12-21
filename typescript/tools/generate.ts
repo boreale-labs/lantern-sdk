@@ -59,6 +59,9 @@ const NAMES: Record<string, string> = {
 // Fields a reader takes even when a writer must give them (SPEC.md § 8.1: a
 // kind it does not know, or none, is an app).
 const LENIENT = new Set(["Homebrew.kind"]);
+// Fields a reader ignores (reads as absent) when they are not of their form, rather than refusing the document
+// (SPEC.md § 6.1: an app whose `min_system` it does not understand is installed as it would be without the field).
+const IGNORED = new Set(["App.min_system"]);
 // The vocabularies the schemas enumerate, by where they are.
 const VOCABULARIES: Record<string, [string, string[], string]> = {
   GENRES: ["common", ["$defs", "genre", "enum"], "Genres of a title or a homebrew (SPEC.md § 7.1)."],
@@ -316,7 +319,8 @@ class Generator {
     );
     out.push("  const o = m.obj(value, where);");
     for (const f of model.fields) {
-      out.push(`  m.${f.required ? "req" : "opt"}(o, ${JSON.stringify(f.key)}, where, ${f.type.check});`);
+      const read = f.required ? "req" : IGNORED.has(`${model.name}.${f.key}`) ? "lenient" : "opt";
+      out.push(`  m.${read}(o, ${JSON.stringify(f.key)}, where, ${f.type.check});`);
     }
     out.push(`  return o as unknown as ${model.name};`, "}");
     return out;

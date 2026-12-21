@@ -211,6 +211,25 @@ handshake's `peers.key` before it leaves), and plain HTTP goes only to a
 private network's address. `browse_dnssd_peers()` finds `_lantern-peer._tcp`
 with the `dnssd` extra.
 
+A peer's certificate is its own, so a client pins it per peer `uid` (§ 19.6),
+before any grant goes to it, over the connection it then uses. A peer that
+speaks HTTPS announces `spki` in its reply and its TXT record (`Peer(...,
+spki=...)`; the command line reads it from `--tls-cert` and shows its short
+form). The states `known` and `first sight` go on (the latter pins); the
+others (`unpinnable`, `changed`, `downgraded`, `unprotected`) ask the user
+through `peer_chooser`, which answers `"trust-once"`, `"pin"` or `"refuse"`
+(`lantern.peer_trust`: the question carries the reason in words and the short
+fingerprints). With no `peer_chooser` (a transfer in the background) such a
+peer is refused and the file comes from the server. Pins live in `peer_pins`
+(`MemoryPeerPins`, or `FilePeerPins` for a JSON file; `all()` lists them,
+`forget(uid)` drops one):
+
+```python
+from lantern.peer_trust import FilePeerPins
+
+client = LanternClient(url, peer_pins=FilePeerPins("peers.json"), peer_chooser=ask_the_user)
+```
+
 ### Differential updates
 
 ```python

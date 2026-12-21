@@ -69,7 +69,7 @@
         "node:http",
         "Hono (web Requests)"
       ],
-      "requires": "Node 22.18+ or a browser",
+      "requires": "Node 22.20+ or a browser",
       "readme": "typescript/README.md"
     },
     {
@@ -810,7 +810,7 @@
         "python": "python/src/lantern/client/aio.py",
         "typescript": "typescript/src/node/index.ts",
         "dart": "dart/lib/src/client.dart",
-        "dotnet": "dotnet/src/Lantern.Protocol/ClientSources.cs"
+        "dotnet": "dotnet/src/Lantern.Protocol/ClientDelta.cs"
       }
     },
     {

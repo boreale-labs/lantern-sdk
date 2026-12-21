@@ -85,6 +85,54 @@ func TestHomebrewSignatureVectors(t *testing.T) {
 	}
 }
 
+// An algorithm the reader does not know (SPEC.md § 5.4, § 8.4): the signature is one it cannot check, so it is
+// not valid, and the entry's other fields are read as before (L-3.2-2).
+func TestHomebrewSignatureOfAnUnknownAlgorithmIsNotValid(t *testing.T) {
+	var v struct {
+		Signed []struct {
+			Entry struct {
+				ID       string `json:"id"`
+				Platform string `json:"platform"`
+				Build    int64  `json:"build"`
+				Package  struct {
+					SHA256         string `json:"sha256"`
+					ManifestSHA256 string `json:"manifest_sha256"`
+				} `json:"package"`
+			} `json:"entry"`
+			Signature lantern.Signature `json:"signature"`
+			Verifies  bool              `json:"verifies"`
+		} `json:"signed"`
+	}
+	testutil.Vectors(t, "homebrew-signatures", &v)
+	checked := 0
+	for i, s := range v.Signed {
+		if !s.Verifies {
+			continue
+		}
+		sig := s.Signature
+		entry := &lantern.Homebrew{ID: s.Entry.ID, Platform: s.Entry.Platform, Build: s.Entry.Build, Signature: &sig,
+			Package: lantern.Package{SHA256: s.Entry.Package.SHA256, ManifestSHA256: s.Entry.Package.ManifestSHA256}}
+		if valid, signed := lantern.VerifySignature(entry, entry.Package); !valid || !signed {
+			t.Fatalf("signed %d: the vector no longer verifies (%v %v)", i, valid, signed)
+		}
+		for _, alg := range []string{"ml-dsa-65", "ED25519", ""} {
+			other := sig
+			other.Alg = alg
+			entry.Signature = &other
+			if valid, signed := lantern.VerifySignature(entry, entry.Package); valid || !signed {
+				t.Errorf("signed %d, alg %q: valid %v signed %v, want a signature that cannot be checked", i, alg, valid, signed)
+			}
+			if entry.ID != s.Entry.ID || entry.Build != s.Entry.Build {
+				t.Errorf("signed %d, alg %q: the rest of the entry changed", i, alg)
+			}
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("no vector verifies: nothing was checked")
+	}
+}
+
 func TestHomebrewRequiresVectors(t *testing.T) {
 	var v struct {
 		Cases []struct {

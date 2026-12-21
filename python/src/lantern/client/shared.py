@@ -4,7 +4,7 @@ failed delta says. Each client keeps the I/O (a thread for the async one) and ca
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -12,6 +12,7 @@ from lantern._generated.models import App, Encryption, Grant, Handshake, Package
 from lantern.chunks import Piece, Refused
 from lantern.client.core import RESUME_CHUNK, UploadState
 from lantern.client.delta import DeltaReport, range_headers
+from lantern.client.tls import fetch_certificate
 from lantern.client.transport import Request
 from lantern.discovery import FoundPeer
 from lantern.errors import (
@@ -25,6 +26,7 @@ from lantern.errors import (
 from lantern.grants import is_private, plain_http_to
 from lantern.http import Headers
 from lantern.limits import UPLOAD_CHUNK
+from lantern.spki import CertificateError, spki_sha256
 
 # A source that fails with one of these is left for the next (L-19.1-3, L-22.3-4).
 SOURCE_FAILURES = (IntegrityError, TransportError, UnexpectedResponse, DocumentError, ProblemError)
@@ -40,6 +42,8 @@ class Source(NamedTuple):
     url: str
     peer: bool | None
     headers: dict[str, str]
+    #: A peer over HTTPS: the fingerprint its connection must carry (SPEC.md § 19.6), checked before a byte is sent.
+    pin: str | None = None
 
 
 def mirror_sources(file: App | Package, mirrors: bool) -> list[Source]:
@@ -50,17 +54,37 @@ def mirror_sources(file: App | Package, mirrors: bool) -> list[Source]:
 
 
 def peers_to_ask(hello: Handshake | None, peers: Sequence[FoundPeer]) -> list[FoundPeer]:
-    """The peers that serve this server's library, at most 2 (L-19.5-2)."""
-    return [p for p in peers if hello is None or hello.uid in p.servers][:MAX_PEERS]
+    """The peers that serve this server's library, at most 2 (L-19.5-2). A peer is on the LAN (§ 19.5): one at
+    a public address an advertisement names is not asked, nor even connected to."""
+    return [p for p in peers if (hello is None or hello.uid in p.servers) and is_private(p.address)][:MAX_PEERS]
 
 
-def peer_sources(file: App | Package, chosen: Sequence[FoundPeer], grant: Grant | None) -> list[Source]:
-    """The chosen peers with the grant asked for once, none when the server gave none (L-19.1-2)."""
+def peer_sources(
+    file: App | Package,
+    chosen: Sequence[FoundPeer],
+    grant: Grant | None,
+    pins: Mapping[str, str | None] | None = None,
+) -> list[Source]:
+    """The chosen peers with the grant asked for once, none when the server gave none (L-19.1-2). `pins` is
+    the fingerprint each peer's connection must carry, by peer uid (what vet_peers() decided, § 19.6)."""
     if grant is None:
         return []
     # A peer is on the LAN (§ 19.5): the grant is not sent to a public address an advertisement names.
-    urls = [peer.blob_url(file.sha256) for peer in chosen if is_private(peer.address)]
-    return [Source(url, True, {"Lantern-Grant": grant.grant}) for url in urls if plain_http_to(url)]
+    picked = [peer for peer in chosen if is_private(peer.address) and plain_http_to(peer.blob_url(file.sha256))]
+    return [
+        Source(peer.blob_url(file.sha256), True, {"Lantern-Grant": grant.grant}, (pins or {}).get(peer.uid))
+        for peer in picked
+    ]
+
+
+def read_peer_spki(peer: FoundPeer, timeout: float) -> str | None:
+    """The fingerprint of the certificate a peer's HTTPS connection presents, read without any authority to
+    vouch for it (§ 19.6: its dates, names and chain are ignored); None when it shows none this library reads.
+    TransportError when the peer cannot be reached. Blocking."""
+    try:
+        return spki_sha256(fetch_certificate(peer.address, peer.port, timeout))
+    except CertificateError:
+        return None
 
 
 def side_request(user_agent: str, url: str, headers: dict[str, str], *, base: dict[str, str]) -> Request:

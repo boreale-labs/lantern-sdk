@@ -41,6 +41,23 @@ struct Header
     std::string_view value;
 };
 
+// What a transport asks about the connection it made, over HTTPS, before it
+// sends anything but the TLS handshake (SPEC.md § 19.6, L-19.6-1).
+class ConnectionCheck
+{
+  public:
+    ConnectionCheck()                                  = default;
+    ConnectionCheck(const ConnectionCheck&)            = default;
+    ConnectionCheck(ConnectionCheck&&)                 = default;
+    ConnectionCheck& operator=(const ConnectionCheck&) = default;
+    ConnectionCheck& operator=(ConnectionCheck&&)      = default;
+    virtual ~ConnectionCheck()                         = default;
+
+    // The DER SubjectPublicKeyInfo of the certificate the connection
+    // presents: true to go on, false to close it before the request is sent.
+    [[nodiscard]] virtual bool accept(std::span<const std::uint8_t> spki_der) = 0;
+};
+
 struct Request
 {
     Method method = Method::get;
@@ -48,6 +65,12 @@ struct Request
     std::string_view url;
     std::span<const Header> headers;
     std::span<const std::byte> body;
+    // A peer's connection (§ 19.6): when set, the transport does not ask its
+    // ServerTrust or the CA store about the certificate, whose dates, names
+    // and chain it ignores (no one vouches for them), and gives the check
+    // its key on every connection, a kept one included; it still offers
+    // nothing older than TLS 1.2. Ignored for plain HTTP.
+    ConnectionCheck* check = nullptr;
 };
 
 class ResponseHandler

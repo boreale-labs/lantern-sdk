@@ -233,7 +233,7 @@ def test_a_redirect(hostile: HostileServer) -> None:
 def test_a_grant_that_does_not_verify(hostile: HostileServer, tmp_path: Path) -> None:
     peer_requests = FakeTransport(lambda r: (500, {}, b""))
     peer = FoundPeer("192.168.1.30", 47116, "/lantern", False, "a-peer", "Noor's console", 2, (hostile_uid(),))
-    with client(hostile, peer_transport=peer_requests) as c:
+    with client(hostile, peer_transport=peer_requests, peer_chooser=lambda q: "trust-once") as c:
         with pytest.raises(lantern.IntegrityError):
             c.grant(FILE_SHA256, len(FILE))
         got = c.download_from(the_app(c), tmp_path / "frost.nsp", peers=[peer])  # the server's file, then
@@ -245,7 +245,7 @@ def test_a_grant_that_does_not_verify(hostile: HostileServer, tmp_path: Path) ->
 def test_a_peer_at_a_public_address(hostile: HostileServer, tmp_path: Path) -> None:
     peer_requests = FakeTransport(lambda r: (200, {}, FILE))
     peer = FoundPeer("203.0.113.9", 47116, "/lantern", True, "a-peer", "Noor's console", 2, (hostile_uid(),))
-    with client(hostile, peer_transport=peer_requests) as c:
+    with client(hostile, peer_transport=peer_requests, peer_chooser=lambda q: "trust-once") as c:
         got = c.download_from(the_app(c), tmp_path / "frost.nsp", peers=[peer])  # the server's file
         assert hashlib.sha256(got.read_bytes()).hexdigest() == FILE_SHA256
     assert peer_requests.requests == []  # the grant went to no public address

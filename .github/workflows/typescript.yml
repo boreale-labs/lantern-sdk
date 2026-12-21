@@ -1,7 +1,7 @@
 # The TypeScript library (typescript/): the generated types against the
 # specification's schemas, Biome, tsc in strict mode, the build and its
 # package (and its lantern-static command); the unit tests and the
-# specification's vectors on Node 22.18 (the least package.json's engines
+# specification's vectors on Node 22.20 (the least package.json's engines
 # takes), 22, 24 and 26 (every LTS); the client against the malicious
 # test server (every scenario its --list gives) and against the
 # specification's reference server (over TLS, with a token bound to its key;
@@ -91,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ${{ fromJSON(inputs.full && '["22.18","22","24","26"]' || '["22.18","26"]') }}
+        node: ${{ fromJSON(inputs.full && '["22.20","22","24","26"]' || '["22.20","26"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

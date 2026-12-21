@@ -140,6 +140,46 @@ void main() {
     }
   });
 
+  // SPEC.md § 5.4: an `alg` the reader does not know makes the signature one it
+  // cannot check (not valid), and nothing else of the document changes.
+  for (final alg in ['ml-dsa-65', 'ED25519', '']) {
+    test('a signature of the algorithm "$alg" cannot be checked', () async {
+      var checkedOne = false;
+      for (final c in list(vectors('homebrew-signatures')['signed']).map(map)) {
+        if (c['verifies'] != true) continue;
+        final e = map(c['entry']);
+        final p = map(e['package']);
+        final built = Homebrew(
+          id: e['id']! as String,
+          platform: e['platform']! as String,
+          name: 'Fictional',
+          version: '1',
+          build: e['build']! as int,
+          package: Package(
+            format: 'nro',
+            file: '/f',
+            size: 1,
+            sha256: p['sha256']! as String,
+            manifestSha256: p['manifest_sha256']! as String,
+          ),
+        );
+        expect(
+          await signatureOk(
+            built,
+            built.package,
+            Signature.fromJson(c['signature']),
+          ),
+          isTrue,
+        );
+        final other = Signature.fromJson({...map(c['signature']), 'alg': alg});
+        expect(other.alg, alg); // read, and kept as it was
+        expect(await signatureOk(built, built.package, other), isFalse);
+        checkedOne = true;
+      }
+      expect(checkedOne, isTrue);
+    });
+  }
+
   test('a package is checked: manifest digest, then signature', () async {
     final manifest = [
       _one(
