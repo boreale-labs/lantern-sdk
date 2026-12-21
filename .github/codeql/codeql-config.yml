@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+#
+# What CodeQL reads. The libraries we embed unchanged (doctest, monocypher) are not ours: they are the upstream projects' code, kept as released (their licences are in REUSE.toml), not analysed
+# here, so that neither today's alerts nor tomorrow's land on code this repository does not write. Everything else
+# is read, tests included.
+name: lantern-sdk CodeQL
+
+paths-ignore:
+  - cpp/third_party
