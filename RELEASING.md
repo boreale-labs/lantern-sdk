@@ -37,10 +37,10 @@ Where it is written, all by release-please (`release-please-config.json`,
 Each of these lines carries an `x-release-please-version` marker (or sits
 between `x-release-please-start-version` and `x-release-please-end`): a
 new place that states the version gets one, and an entry in
-`extra-files`. Two files are made from them on the release pull request
+`extra-files`. Three files are made from them on the release pull request
 by `release-please.yml`, since release-please cannot write them:
-`typescript/package-lock.json` (its copy of the version) and
-`c/abi/lantern.abi` (which records the header's version string).
+`typescript/package-lock.json` and `rust/Cargo.lock` (their copies of the
+version) and `c/abi/lantern.abi` (which records the header's version string).
 `python3 tools/release_versions.py` lists them all; the release refuses to
 start unless each states the tag's version.
 
