@@ -372,7 +372,7 @@ fn peer_pinning_without_a_uid_vectors() {
 #[test]
 // L-6.1-8 L-6.1-9: what a client says about an app's min_system, and when it may refuse.
 fn min_system_vectors() {
-    use lantern_protocol::generated::models::MinSystem;
+    use lantern_protocol::generated::models::App;
     use lantern_protocol::system::{SystemDecision, check_min_system, system_version_from_packed};
     let file = vectors("min-system");
     for case in file["packing"].as_array().unwrap() {
@@ -386,14 +386,12 @@ fn min_system_vectors() {
     assert!(cases.len() >= 10);
     for case in cases {
         let name = text(case, "name");
-        // A min_system that is not of its form (a flag that is not a boolean) is no min_system.
-        let min = case["app"]["min_system"]
-            .as_object()
-            .filter(|m| {
-                m.get("version").is_some_and(Value::is_string)
-                    && m.get("exact").is_some_and(Value::is_boolean)
-            })
-            .map(|m| serde_json::from_value::<MinSystem>(Value::Object(m.clone())).unwrap());
+        // An app is read whatever its min_system: one that is not of its form is no min_system.
+        let mut doc = case["app"].clone();
+        doc["sha256"] = Value::from("0".repeat(64));
+        doc["file"] = Value::from("/files/x");
+        let app: App = serde_json::from_value(doc).unwrap();
+        let min = app.min_system;
         let check = check_min_system(min.as_ref(), case["device"].as_str());
         let want = match text(case, "decision") {
             "ok" => SystemDecision::Ok,
