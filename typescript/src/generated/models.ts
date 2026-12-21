@@ -737,6 +737,7 @@ export interface DiscoveryPeer {
   port: number;
   base: string;
   tls: boolean;
+  spki?: string;
   slots: number;
   servers: string[];
 }
@@ -750,6 +751,7 @@ export function readDiscoveryPeer(value: unknown, where = "DiscoveryPeer"): Disc
   m.req(o, "port", where, m.int);
   m.req(o, "base", where, m.str);
   m.req(o, "tls", where, m.bool);
+  m.opt(o, "spki", where, m.str);
   m.req(o, "slots", where, m.int);
   m.req(o, "servers", where, m.list(m.str));
   return o as unknown as DiscoveryPeer;

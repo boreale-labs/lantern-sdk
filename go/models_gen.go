@@ -622,6 +622,7 @@ type DiscoveryPeer struct {
 	Port    int64    `json:"port" lantern:"required"`
 	Base    string   `json:"base" lantern:"required"`
 	TLS     bool     `json:"tls" lantern:"required"`
+	SPKI    *string  `json:"spki"`
 	Slots   int64    `json:"slots" lantern:"required"`
 	Servers []string `json:"servers" lantern:"required"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).

@@ -3226,6 +3226,7 @@ struct PeerReply
     std::uint64_t port = 0;
     String base;
     bool tls = false;
+    std::optional<Digest> spki;
     std::uint64_t slots = 0;
     Vector<String> servers;
 
@@ -3245,6 +3246,7 @@ struct PeerReply
           port(other.port),
           base(other.base, allocator),
           tls(other.tls),
+          spki(other.spki),
           slots(other.slots),
           servers(other.servers, allocator)
     {
@@ -3256,6 +3258,7 @@ struct PeerReply
           port(other.port),
           base(std::move(other.base), allocator),
           tls(other.tls),
+          spki(other.spki),
           slots(other.slots),
           servers(std::move(other.servers), allocator)
     {

@@ -3722,6 +3722,11 @@ internal static class GeneratedSchemas
     "tls": {
       "type": "boolean"
     },
+    "spki": {
+      "description": "SHA-256 of the DER SubjectPublicKeyInfo of the certificate the peer serves (SPEC.md § 19.5, § 5.3): only a peer that speaks HTTPS, which a client pins (§ 19.6).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
     "slots": {
       "type": "integer",
       "minimum": 1,
@@ -3748,7 +3753,21 @@ internal static class GeneratedSchemas
     "tls",
     "slots",
     "servers"
-  ]
+  ],
+  "if": {
+    "properties": {
+      "tls": {
+        "const": false
+      }
+    }
+  },
+  "then": {
+    "not": {
+      "required": [
+        "spki"
+      ]
+    }
+  }
 }
 """,
         ["discovery-request"] = """

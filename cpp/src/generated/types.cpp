@@ -3611,14 +3611,19 @@ bool bind(BindContext& c, PeerReply& out)
             if (!c.once(seen, 5, "PeerReply.tls") || !c.boolean(out.tls, "PeerReply.tls"))
                 return false;
         }
+        else if (key == "spki")
+        {
+            if (!c.once(seen, 6, "PeerReply.spki") || !c.digest(out.spki, "PeerReply.spki"))
+                return false;
+        }
         else if (key == "slots")
         {
-            if (!c.once(seen, 6, "PeerReply.slots") || !c.u64(out.slots, 1U, 8U, "PeerReply.slots"))
+            if (!c.once(seen, 7, "PeerReply.slots") || !c.u64(out.slots, 1U, 8U, "PeerReply.slots"))
                 return false;
         }
         else if (key == "servers")
         {
-            if (!c.once(seen, 7, "PeerReply.servers") || !c.strings(out.servers, 16, 4096, "PeerReply.servers"))
+            if (!c.once(seen, 8, "PeerReply.servers") || !c.strings(out.servers, 16, 4096, "PeerReply.servers"))
                 return false;
         }
         else if (!c.skip())
@@ -3638,9 +3643,9 @@ bool bind(BindContext& c, PeerReply& out)
         return c.fail(Category::invalid_response, "PeerReply.base", "missing");
     if ((seen & (std::uint64_t{1} << 5U)) == 0)
         return c.fail(Category::invalid_response, "PeerReply.tls", "missing");
-    if ((seen & (std::uint64_t{1} << 6U)) == 0)
-        return c.fail(Category::invalid_response, "PeerReply.slots", "missing");
     if ((seen & (std::uint64_t{1} << 7U)) == 0)
+        return c.fail(Category::invalid_response, "PeerReply.slots", "missing");
+    if ((seen & (std::uint64_t{1} << 8U)) == 0)
         return c.fail(Category::invalid_response, "PeerReply.servers", "missing");
     return true;
 }
