@@ -1270,8 +1270,8 @@ static void v05_grants_peers_mirrors(void)
     lantern_download_sink* out    = memory_sink_make(&sink);
     lantern_download_state* state = NULL;
     REQUIRE_STATUS(lantern_download_state_create(NULL, &state, NULL), LANTERN_OK);
-    CHECK_STATUS(
-        lantern_client_download_from_peer(d.client, &peer, grant, &target, state, out, &error), LANTERN_ERROR_USAGE);
+    CHECK_STATUS(lantern_client_download_from_peer(d.client, &peer, grant, &target, state, out, &error),
+        LANTERN_ERROR_USAGE);
     CHECK(sink.size == 0);
 
     /* A mirror: the server's own file at another address, read untrusted */
