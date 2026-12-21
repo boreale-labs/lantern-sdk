@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::documents::SCHEMA;
 use crate::error::{Error, Result};
 use crate::limits::{DATAGRAM, NAME, printable};
-use crate::peers::{Peer, peer_url_zone, scoped_host};
+use crate::peers::{Peer, is_peer_uid, peer_identity, peer_url_zone, scoped_host};
 
 /// The UDP port.
 pub const PORT: u16 = 47115;
@@ -225,10 +225,9 @@ pub fn read_peer_reply(data: &[u8], address: IpAddr) -> Option<Peer> {
     if object.get("lantern")?.as_str()? != "peer" {
         return None;
     }
-    let uid = object.get("uid")?.as_str()?;
-    if uid.is_empty() || uid.len() > 64 {
-        return None;
-    }
+    // A peer's own uid is a UUID in lower case (SPEC.md § 4.2, § 19.5): a reply
+    // with another form is no peer's.
+    let uid = object.get("uid")?.as_str().filter(|u| is_peer_uid(u))?;
     let name = object.get("name")?.as_str()?;
     let base = object.get("base")?.as_str().filter(|b| base_ok(b))?;
     let tls = object.get("tls")?.as_bool()?;
@@ -249,13 +248,25 @@ pub fn read_peer_reply(data: &[u8], address: IpAddr) -> Option<Peer> {
     )
     .ok()?;
     peer_of(
-        address, None, port, base, tls, uid, name, slots, servers, spki,
+        address,
+        None,
+        port,
+        base,
+        tls,
+        Some(uid),
+        name,
+        slots,
+        servers,
+        spki,
     )
 }
 
-/// A peer's DNS-SD advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=1`,
-/// `tls=0|1`), or `None` when it is not one this library reads. A peer's
-/// slots are not advertised: one is assumed, and its `uid` is not known.
+/// A peer's DNS-SD advertisement (SPEC.md § 19.5: `uid=`, `servers=`, `path=`,
+/// `v=1`, `tls=0|1`), or `None` when it is not one this library reads. A
+/// peer's slots are not advertised: one is assumed. Its `uid` is the record's
+/// (L-19.5-4), never the instance `name`: a record with none, or whose `uid`
+/// is not a UUID, gives a peer with no `uid` (L-19.5-5, L-19.5-6); see
+/// [`peer_from_txt_reply`] for the `uid` of a reply from its address.
 #[must_use]
 pub fn peer_from_txt<S: std::hash::BuildHasher>(
     address: IpAddr,
@@ -264,6 +275,24 @@ pub fn peer_from_txt<S: std::hash::BuildHasher>(
     name: &str,
 ) -> Option<Peer> {
     peer_from_txt_zone(address, None, port, txt, name)
+}
+
+/// [`peer_from_txt_zone`] with the `uid` of a reply (`reply_uid`) that a
+/// datagram ([`PEERS_REQUEST`]) sent to the peer's address brought back: it
+/// gives the `uid` of a record that has none, and a record it contradicts
+/// leaves the peer unidentified (L-19.5-5, L-19.5-6).
+#[must_use]
+pub fn peer_from_txt_reply<S: std::hash::BuildHasher>(
+    address: IpAddr,
+    zone: Option<&str>,
+    port: u16,
+    txt: &HashMap<String, String, S>,
+    name: &str,
+    reply_uid: Option<&str>,
+) -> Option<Peer> {
+    let mut peer = peer_from_txt_zone(address, zone, port, txt, name)?;
+    peer.uid = peer_identity(txt.get("uid").map(String::as_str), reply_uid);
+    Some(peer)
 }
 
 /// [`peer_from_txt`] for an address with a `zone` (see [`from_txt_zone`]).
@@ -301,7 +330,19 @@ pub fn peer_from_txt_zone<S: std::hash::BuildHasher>(
         tls,
     )
     .ok()?;
-    peer_of(address, zone, port, base, tls, "", name, 1, servers, spki)
+    let uid = peer_identity(txt.get("uid").map(String::as_str), None);
+    peer_of(
+        address,
+        zone,
+        port,
+        base,
+        tls,
+        uid.as_deref(),
+        name,
+        1,
+        servers,
+        spki,
+    )
 }
 
 /// The fingerprint a peer announces (SPEC.md § 19.5, L-19.5-3): `given` is
@@ -331,7 +372,7 @@ fn peer_of(
     port: u16,
     base: &str,
     tls: bool,
-    uid: &str,
+    uid: Option<&str>,
     name: &str,
     slots: u8,
     servers: Vec<String>,
@@ -343,7 +384,7 @@ fn peer_of(
         port,
         base: base.to_owned(),
         tls,
-        uid: uid.to_owned(),
+        uid: uid.map(str::to_owned),
         name: printable(name, NAME).replace('\n', " "),
         slots,
         servers,

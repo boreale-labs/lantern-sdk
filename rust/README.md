@@ -127,7 +127,13 @@ README says what is there.
   looking at most once a minute) and reads DNS-SD records the application's
   mDNS library browses (`from_txt`, `peer_from_txt`; `from_txt_zone` and
   `peer_from_txt_zone` keep the zone of an IPv6 link-local address in the URL,
-  `%25eth0`, RFC 6874).
+  `%25eth0`, RFC 6874). A peer's `uid` is the one it says itself, its reply's
+  or the `uid=` of its record, never the instance name, `name` or the address
+  (§ 19.5, L-19.5-4 to 6): `Peer::uid` is `None` for a record with none, a
+  `uid` that is not a UUID in lower case, or one that a reply contradicts
+  (`peers::peer_identity`; `peer_from_txt_reply` takes the `uid` of a reply
+  you asked an older peer for), and a reply whose `uid` is not a UUID is
+  passed by.
 
 - **Pinning peers** (SPEC.md § 19.6): a peer's certificate is its own, so the
   client pins it per peer `uid`, as it pins its server's. A peer that speaks
@@ -140,7 +146,25 @@ README says what is there.
   `PeerPins` the application keeps per console profile (`MemoryPeerPins`
   lists and forgets them). In a state that asks, the grant is not sent until
   the user chose, through a `PeerAsker`: trust once, pin, or refuse, which is
-  the default and what a client with no one to ask does.
+  the default and what a client with no one to ask does. A peer with no `uid`
+  has no pin: the client looks none up and keeps none, it is Unpinnable
+  (HTTPS) or Unprotected (plain HTTP) whatever it announces
+  (`peer_state_unidentified`), and the user is offered `PEER_CHOICES_UNIDENTIFIED`
+  (trust once, refuse); a `Pin` answer is a refusal (L-19.6-10).
+
+- **System version** (SPEC.md § 6.1, L-6.1-8, L-6.1-9): an app may say the
+  oldest system it asks of the device, `min_system` (`{ version, exact }`), a
+  warning that comes before the download and never a `requires` token.
+  `system::check_min_system` compares it with the device's version, in the
+  profile's numbering, with no network (`vectors/min-system.json`);
+  `system_version_from_packed` reads a Switch `RequiredSystemVersion`. Give the
+  device's version as a `DeviceSystem` to `Client::download_app_for`, or to
+  `Sources::with_system` for `download_app_via`: the client says so, through a
+  `SystemNotice`, before it reads a byte, and refuses only a version the
+  package states itself (`exact`, `Error::SystemTooOld`), never a floor the
+  server worked out. Without a notice an exact version is refused and a floor
+  goes on; without a device version, or with one that is not dotted, nothing
+  is checked.
 
 - **Sync** (SPEC.md § 20, scopes `sync.read` and `sync.write`): `Client::syncer`
   works on a profile's `SyncState`, which the application keeps and which
@@ -265,7 +289,9 @@ README says what is there.
     (`tests/server_families.rs`); the conformance suite reaches Lantern Core
     +titles +homebrew +cheats.
   - **DNS-SD** (`server::mdns::Responder`, SPEC.md § 4.1, L-4.1-4): the
-    service `_lantern._tcp` with the keys `uid`, `path` and `v`, answered to
+    service `_lantern._tcp` with the keys `uid`, `path` and `v` (`Responder::for_peer`
+    does the same for a peer's `_lantern-peer._tcp`, with `uid`, `servers`, `path`,
+    `v`, `tls` and `spki`, § 19.5), answered to
     the questions for the type, the instance, the host and the list of
     services, by multicast or by unicast to a one-shot query, silent beyond
     the local networks; `reply` is without input or output, `serve` reads the

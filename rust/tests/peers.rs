@@ -214,7 +214,7 @@ fn a_peers_address() {
 const URL: &str = "https://shelf.example.org";
 const UID: &str = "6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14";
 const NOW: f64 = 1000.0;
-const PEER_REPLY: &str = r#"{"schema":1,"lantern":"peer","uid":"p1","name":"Lea's Switch","port":47116,"base":"/lantern","tls":false,"slots":2,"servers":["6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14"]}"#;
+const PEER_REPLY: &str = r#"{"schema":1,"lantern":"peer","uid":"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3","name":"Lea's Switch","port":47116,"base":"/lantern","tls":false,"slots":2,"servers":["6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14"]}"#;
 
 type Handler = dyn Fn(&Request, usize) -> Result<Response> + Send + Sync;
 
@@ -406,7 +406,7 @@ fn world(
     let peer = Fake::new(peer);
     // The peers of these tests speak plain HTTP, which their user let the client use.
     let pins = MemoryPeerPins::new();
-    pins.set("p1", PeerPin::Plain);
+    pins.set("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3", PeerPin::Plain);
     World {
         sha,
         body,
@@ -859,7 +859,10 @@ fn peers_are_found_and_kept_for_a_server() {
     let asker = UdpDatagram::bind(SocketAddr::new(loopback, 0)).unwrap();
     let asker_at = asker.local_addr().unwrap();
     let other = PEER_REPLY
-        .replace("\"p1\"", "\"p2\"")
+        .replace(
+            "\"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3\"",
+            "\"5e9a3c70-81d4-4f26-b7a5-3c0e9d12a8f4\"",
+        )
         .replace(UID, "another-server");
     let server = r#"{"schema":1,"lantern":"server","uid":"u","name":"n","base":"/api","port":8443,"versions":[1]}"#;
     let helper = std::thread::spawn(move || {
@@ -882,7 +885,10 @@ fn peers_are_found_and_kept_for_a_server() {
     );
     let of = peers_of(&peers, UID);
     assert_eq!(of.len(), 1);
-    assert_eq!(of[0].uid, "p1");
+    assert_eq!(
+        of[0].uid.as_deref(),
+        Some("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3")
+    );
     assert_eq!(of[0].slots, 2);
     assert_eq!(of[0].name, "Lea's Switch");
 
@@ -938,9 +944,9 @@ fn pinned_world(key: Option<&str>, pin: Option<PeerPin>) -> World {
         |request, _| serving(request),
         |_, _| panic!("a mirror was asked"),
     );
-    w.pins.forget("p1");
+    w.pins.forget("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3");
     if let Some(pin) = pin {
-        w.pins.set("p1", pin);
+        w.pins.set("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3", pin);
     }
     *w.lan.key.lock().unwrap() = key.map(str::to_owned);
     w
@@ -969,7 +975,10 @@ fn a_peer_seen_for_the_first_time_is_pinned_and_used_without_asking() {
     let user = User::new(PeerChoice::Refuse);
     assert_eq!(fetch(&w, &tls_peer(Some(A)), Some(&user)), Source::Peer);
     assert!(user.asked.lock().unwrap().is_empty());
-    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(A.to_owned())));
+    assert_eq!(
+        w.pins.get("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"),
+        Some(PeerPin::Tls(A.to_owned()))
+    );
     assert_eq!(*w.lan.sent_over.lock().unwrap(), vec![Some(A.to_owned())]);
     // The next time it is known, and still not asked.
     assert_eq!(fetch(&w, &tls_peer(None), Some(&user)), Source::Peer);
@@ -999,7 +1008,11 @@ fn a_peer_that_asks_is_refused_with_no_one_to_ask_and_is_sent_nothing() {
         let w = pinned_world(key, pin.clone());
         assert_eq!(fetch(&w, &peers, None), Source::Server, "{name}");
         assert!(w.peer.requests().is_empty(), "{name}: a grant was sent");
-        assert_eq!(w.pins.get("p1"), pin, "{name}: nothing is kept");
+        assert_eq!(
+            w.pins.get("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"),
+            pin,
+            "{name}: nothing is kept"
+        );
         // The user, asked, who gives no answer: the same.
         let mut client = client(&w);
         let mut sink = MemorySink::new();
@@ -1033,7 +1046,10 @@ fn the_user_is_told_what_is_wrong_and_trust_once_keeps_nothing() {
         lantern_protocol::spki::short(B),
         "the short form is shown to compare"
     );
-    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(A.to_owned())));
+    assert_eq!(
+        w.pins.get("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"),
+        Some(PeerPin::Tls(A.to_owned()))
+    );
     assert_eq!(*w.lan.sent_over.lock().unwrap(), vec![Some(B.to_owned())]);
 }
 
@@ -1043,12 +1059,18 @@ fn pin_replaces_the_former_pin_and_refuse_goes_to_the_server() {
     let w = pinned_world(Some(B), Some(PeerPin::Tls(A.to_owned())));
     let user = User::new(PeerChoice::Pin);
     assert_eq!(fetch(&w, &tls_peer(Some(B)), Some(&user)), Source::Peer);
-    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(B.to_owned())));
+    assert_eq!(
+        w.pins.get("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"),
+        Some(PeerPin::Tls(B.to_owned()))
+    );
 
     let w = pinned_world(None, None);
     let user = User::new(PeerChoice::Pin);
     assert_eq!(fetch(&w, &the_peer(), Some(&user)), Source::Peer);
-    assert_eq!(w.pins.get("p1"), Some(PeerPin::Plain));
+    assert_eq!(
+        w.pins.get("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"),
+        Some(PeerPin::Plain)
+    );
     assert_eq!(user.asked.lock().unwrap()[0].state, PeerState::Unprotected);
 
     let w = pinned_world(None, None);
@@ -1056,7 +1078,7 @@ fn pin_replaces_the_former_pin_and_refuse_goes_to_the_server() {
     assert_eq!(fetch(&w, &the_peer(), Some(&user)), Source::Server);
     assert_eq!(user.asked.lock().unwrap().len(), 1);
     assert!(w.peer.requests().is_empty());
-    assert_eq!(w.pins.get("p1"), None);
+    assert_eq!(w.pins.get("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"), None);
 }
 
 #[test]
@@ -1065,22 +1087,259 @@ fn a_pin_belongs_to_a_uid_not_to_an_address() {
     // Another uid at the same address has no pin: it is a first sight, not a change.
     let w = pinned_world(Some(B), Some(PeerPin::Tls(A.to_owned())));
     let mut other = tls_peer(Some(B));
-    other[0].uid = "p2".to_owned();
+    other[0].uid = Some("5e9a3c70-81d4-4f26-b7a5-3c0e9d12a8f4".to_owned());
     let user = User::new(PeerChoice::Refuse);
     assert_eq!(fetch(&w, &other, Some(&user)), Source::Peer);
     assert!(user.asked.lock().unwrap().is_empty());
-    assert_eq!(w.pins.get("p2"), Some(PeerPin::Tls(B.to_owned())));
-    assert_eq!(w.pins.get("p1"), Some(PeerPin::Tls(A.to_owned())));
+    assert_eq!(
+        w.pins.get("5e9a3c70-81d4-4f26-b7a5-3c0e9d12a8f4"),
+        Some(PeerPin::Tls(B.to_owned()))
+    );
+    assert_eq!(
+        w.pins.get("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"),
+        Some(PeerPin::Tls(A.to_owned()))
+    );
     // Forgetting puts the peer back in first sight.
-    w.pins.forget("p1");
+    w.pins.forget("0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3");
     assert_eq!(w.pins.list().len(), 1);
 }
 
+// L-19.5-6, L-19.6-10: a peer with no uid has no pin: the user is asked, with two choices,
+// whatever the pin table says, and nothing is kept.
 #[test]
-fn a_peer_with_no_uid_is_used_but_nothing_is_kept_for_it() {
-    let w = pinned_world(Some(A), None);
+fn a_peer_with_no_uid_asks_and_nothing_is_kept_for_it() {
+    // The certificate is the announced one, and a pin exists for the uid the peer would have.
+    let w = pinned_world(Some(A), Some(PeerPin::Tls(A.to_owned())));
     let mut peers = tls_peer(Some(A));
-    peers[0].uid = String::new();
-    assert_eq!(fetch(&w, &peers, None), Source::Peer);
+    peers[0].uid = None;
+    // Nobody to ask: refused, the file comes from the server.
+    assert_eq!(fetch(&w, &peers, None), Source::Server);
+    // Trust once: used, nothing kept (the pin of the uid it does not give is not read either).
+    let once = User::new(PeerChoice::TrustOnce);
+    assert_eq!(fetch(&w, &peers, Some(&once)), Source::Peer);
+    let asked = once.asked.lock().unwrap();
+    assert_eq!((asked.len(), asked[0].state), (1, PeerState::Unpinnable));
+    assert_eq!(asked[0].uid, None);
+    drop(asked);
+    // "Pin" is not on offer: it is a refusal.
+    let pin = User::new(PeerChoice::Pin);
+    assert_eq!(fetch(&w, &peers, Some(&pin)), Source::Server);
+    assert_eq!(w.pins.list().len(), 1, "the one pin was there before");
+    // A fresh store keeps nothing.
+    let w = pinned_world(Some(A), None);
+    assert_eq!(fetch(&w, &peers, Some(&once)), Source::Peer);
     assert!(w.pins.list().is_empty());
+}
+
+#[test]
+fn a_plain_peer_with_no_uid_is_unprotected_and_asks() {
+    let w = pinned_world(None, Some(PeerPin::Plain));
+    let mut peers =
+        vec![read_peer_reply(PEER_REPLY.as_bytes(), "192.168.1.30".parse().unwrap()).unwrap()];
+    peers[0].uid = None;
+    let user = User::new(PeerChoice::Refuse);
+    assert_eq!(fetch(&w, &peers, Some(&user)), Source::Server);
+    assert_eq!(user.asked.lock().unwrap()[0].state, PeerState::Unprotected);
+}
+
+// L-19.5-5: the uid is the record's or a reply's; the instance name is a label.
+#[test]
+fn a_peers_uid_comes_from_its_record_or_its_reply_never_its_name() {
+    use lantern_protocol::discovery::{peer_from_txt, peer_from_txt_reply};
+    let lan: IpAddr = "192.168.1.30".parse().unwrap();
+    let record = |uid: Option<&str>| {
+        let mut m: HashMap<String, String> = [
+            ("servers", ""),
+            ("path", "/lantern"),
+            ("v", "1"),
+            ("tls", "0"),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+        if let Some(uid) = uid {
+            m.insert("uid".to_owned(), uid.to_owned());
+        }
+        m
+    };
+    let uid = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
+    let other = "5e9a3c70-81d4-4f26-b7a5-3c0e9d12a8f4";
+    // An instance named like a uid, with no uid in its record: no uid.
+    assert_eq!(peer_from_txt(lan, 1, &record(None), uid).unwrap().uid, None);
+    assert_eq!(
+        peer_from_txt(lan, 1, &record(Some(uid)), "Lea")
+            .unwrap()
+            .uid
+            .as_deref(),
+        Some(uid)
+    );
+    assert_eq!(
+        peer_from_txt(lan, 1, &record(Some("lea-switch")), "Lea")
+            .unwrap()
+            .uid,
+        None
+    );
+    // Upper case is not the form of a uid.
+    assert_eq!(
+        peer_from_txt(lan, 1, &record(Some(&uid.to_uppercase())), "Lea")
+            .unwrap()
+            .uid,
+        None
+    );
+    let with = |txt: Option<&str>, reply: Option<&str>| {
+        peer_from_txt_reply(lan, None, 1, &record(txt), "Lea", reply)
+            .unwrap()
+            .uid
+    };
+    assert_eq!(with(None, Some(other)).as_deref(), Some(other));
+    assert_eq!(with(Some(uid), Some(uid)).as_deref(), Some(uid));
+    assert_eq!(with(Some(uid), Some(other)), None);
+    assert_eq!(with(None, Some("p1")), None);
+}
+
+// A reply whose uid is not a UUID is no peer's.
+#[test]
+fn a_peers_reply_with_a_uid_that_is_not_a_uuid_is_passed_by() {
+    let lan: IpAddr = "192.168.1.30".parse().unwrap();
+    let uid = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
+    for bad in ["p1", "", &uid.to_uppercase(), &uid[..35]] {
+        let doc = PEER_REPLY.replace(uid, bad);
+        assert!(read_peer_reply(doc.as_bytes(), lan).is_none(), "{bad:?}");
+    }
+    assert!(read_peer_reply(PEER_REPLY.as_bytes(), lan).is_some());
+}
+
+// L-6.1-8 L-6.1-9: an app that asks for a newer system is said before anything is read, and
+// refused only when its version is exact.
+mod min_system {
+    use super::*;
+    use lantern_protocol::generated::models::{App, MinSystem};
+    use lantern_protocol::system::{DeviceSystem, SystemCheck, SystemDecision, SystemNotice};
+
+    fn app(world: &World, min: Option<(&str, bool)>) -> App {
+        let mut app: App = serde_json::from_value(json!({
+            "id": "a_sys", "platform": "switch", "title_id": "0100ABCD00010000",
+            "app_id": "0100ABCD00010000", "type": "base", "version_code": 0,
+            "size": world.body.len(), "format": "nsp", "sha256": world.sha, "file": "/files/x"
+        }))
+        .unwrap();
+        app.min_system = min.map(|(version, exact)| {
+            serde_json::from_value::<MinSystem>(json!({"version": version, "exact": exact}))
+                .unwrap()
+        });
+        app
+    }
+
+    struct Notice {
+        go: bool,
+        told: Mutex<Vec<SystemCheck>>,
+    }
+    impl SystemNotice for Notice {
+        fn go_on(&self, check: &SystemCheck) -> bool {
+            self.told.lock().unwrap().push(check.clone());
+            self.go
+        }
+    }
+
+    fn world_of_the_file() -> World {
+        pinned_world(None, None)
+    }
+
+    #[test]
+    fn an_exact_version_is_refused_before_a_byte_is_read() {
+        let w = world_of_the_file();
+        let app = app(&w, Some(("18.1.0", true)));
+        let device = DeviceSystem::new("17.0.2");
+        let mut sink = MemorySink::new();
+        let err = client(&w)
+            .download_app_for(&app, &mut sink, &device)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            Error::SystemTooOld("system 18.1.0 or later; this device has 17.0.2".to_owned())
+        );
+        let sources = Sources::new().with_system(device);
+        let err = client(&w)
+            .download_app_via(&app, &mut sink, &sources)
+            .unwrap_err();
+        assert!(matches!(err, Error::SystemTooOld(_)));
+        assert!(
+            w.server.requests().is_empty(),
+            "nothing was asked of anyone"
+        );
+    }
+
+    #[test]
+    fn a_floor_is_said_and_goes_on_and_the_user_may_stop() {
+        let w = world_of_the_file();
+        let app = app(&w, Some(("18.1.0", false)));
+        let says = Notice {
+            go: true,
+            told: Mutex::default(),
+        };
+        let device = DeviceSystem::new("17.0.2").with_notice(&says);
+        let mut sink = MemorySink::new();
+        client(&w)
+            .download_app_for(&app, &mut sink, &device)
+            .unwrap();
+        assert_eq!(sink.bytes(), BODY);
+        assert_eq!(says.told.lock().unwrap()[0].decision, SystemDecision::Warn);
+        // Without a notice a floor goes on too.
+        let mut sink = MemorySink::new();
+        client(&w)
+            .download_app_for(&app, &mut sink, &DeviceSystem::new("17.0.2"))
+            .unwrap();
+        // The user stops it.
+        let stop = Notice {
+            go: false,
+            told: Mutex::default(),
+        };
+        let mut sink = MemorySink::new();
+        let err = client(&w)
+            .download_app_for(
+                &app,
+                &mut sink,
+                &DeviceSystem::new("17.0.2").with_notice(&stop),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::SystemTooOld(_)));
+        // An exact version that the user lets go on.
+        let exact = self::app(&w, Some(("18.1.0", true)));
+        let mut sink = MemorySink::new();
+        client(&w)
+            .download_app_for(
+                &exact,
+                &mut sink,
+                &DeviceSystem::new("17.0.2").with_notice(&says),
+            )
+            .unwrap();
+        assert_eq!(
+            says.told.lock().unwrap()[1].decision,
+            SystemDecision::Refusable
+        );
+    }
+
+    #[test]
+    fn nothing_is_said_when_the_device_meets_it_or_nothing_is_known() {
+        let w = world_of_the_file();
+        let says = Notice {
+            go: false,
+            told: Mutex::default(),
+        };
+        for (min, device) in [
+            (None, "17.0.2"),
+            (Some(("17.0.2", true)), "17.0.2"),
+            (Some(("18.1.0", true)), "not dotted"),
+        ] {
+            let mut sink = MemorySink::new();
+            client(&w)
+                .download_app_for(
+                    &app(&w, min),
+                    &mut sink,
+                    &DeviceSystem::new(device).with_notice(&says),
+                )
+                .unwrap();
+        }
+        assert!(says.told.lock().unwrap().is_empty());
+    }
 }

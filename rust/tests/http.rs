@@ -376,7 +376,7 @@ fn a_peers_key_is_read_before_anything_is_sent_and_the_request_goes_over_it() {
     use lantern_protocol::http_transport::HttpPeers;
     let (port, spki, requests) = tls_server();
     let reply = format!(
-        r#"{{"schema":1,"lantern":"peer","uid":"p1","name":"Lea's Switch","port":{port},"base":"/lantern","tls":true,"slots":1,"servers":[],"spki":"{spki}"}}"#
+        r#"{{"schema":1,"lantern":"peer","uid":"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3","name":"Lea's Switch","port":{port},"base":"/lantern","tls":true,"slots":1,"servers":[],"spki":"{spki}"}}"#
     );
     let peer = read_peer_reply(reply.as_bytes(), "127.0.0.1".parse().unwrap()).unwrap();
     let peers = HttpPeers::default();

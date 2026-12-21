@@ -1,5 +1,7 @@
 //! Downloads (SPEC.md § 6.6): a file into a sink, resumed and checked.
 
+use crate::system::DeviceSystem;
+
 use super::{Call, Client, DownloadSink, Error, Expected, Result, Transport, run_download};
 
 impl<T: Transport> Client<T> {
@@ -65,5 +67,23 @@ impl<T: Transport> Client<T> {
             },
             true,
         )
+    }
+
+    /// [`download_app`](Self::download_app) for a device at a known system
+    /// version: an app whose `min_system` is above it is said before anything
+    /// is read, and refused only when its version is exact (SPEC.md § 6.1,
+    /// L-6.1-8, L-6.1-9).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SystemTooOld`], then as [`download`](Self::download).
+    pub fn download_app_for(
+        &mut self,
+        app: &crate::generated::models::App,
+        sink: &mut dyn DownloadSink,
+        device: &DeviceSystem<'_>,
+    ) -> Result<()> {
+        device.require(app.min_system.as_ref())?;
+        self.download_app(app, sink)
     }
 }

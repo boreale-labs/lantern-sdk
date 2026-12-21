@@ -24,6 +24,7 @@ use crate::peers::{
     GRANT_HEADER, GRANT_LIFETIME_LIMIT, GRANT_LIMIT, Peer, blob_url, grant_key, lower_hex,
     plain_http_to_peer, usable_mirrors, verify_grant,
 };
+use crate::system::DeviceSystem;
 use crate::transport::{Headers, Request, Response, Transport};
 use std::time::Duration;
 
@@ -79,6 +80,7 @@ pub struct Sources<'a> {
     peer_pins: Option<&'a dyn PeerPins>,
     peer_asker: Option<&'a dyn PeerAsker>,
     mirror_transport: Option<&'a dyn Transport>,
+    system: Option<DeviceSystem<'a>>,
 }
 
 impl std::fmt::Debug for Sources<'_> {
@@ -121,6 +123,15 @@ impl<'a> Sources<'a> {
     #[must_use]
     pub fn with_peer_asker(mut self, asker: &'a dyn PeerAsker) -> Self {
         self.peer_asker = Some(asker);
+        self
+    }
+
+    /// The device's system version: [`Client::download_app_via`] checks an
+    /// app's `min_system` against it before it reads anything (SPEC.md § 6.1,
+    /// L-6.1-8, L-6.1-9). Without it nothing is checked.
+    #[must_use]
+    pub fn with_system(mut self, system: DeviceSystem<'a>) -> Self {
+        self.system = Some(system);
         self
     }
 
@@ -210,13 +221,17 @@ impl<T: Transport> Client<T> {
     ///
     /// # Errors
     ///
-    /// As [`download_via`](Self::download_via).
+    /// As [`download_via`](Self::download_via); [`Error::SystemTooOld`] before
+    /// anything is read, for an app the device's system is too old for.
     pub fn download_app_via(
         &mut self,
         app: &App,
         sink: &mut dyn DownloadSink,
         sources: &Sources<'_>,
     ) -> Result<Source> {
+        if let Some(system) = sources.system {
+            system.require(app.min_system.as_ref())?;
+        }
         let size = u64::try_from(app.size).map_err(|_| Error::field("a negative size", "size"))?;
         let mirrors = app.mirrors.clone().unwrap_or_default();
         self.download_via(
