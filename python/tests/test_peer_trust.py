@@ -206,6 +206,7 @@ def _tls_peer(tmp_path: Path, files: dict[str, Any], name: str = "Noor") -> tupl
     (tmp_path / f"{name}.crt").write_text(cert, encoding="ascii")
     (tmp_path / f"{name}.key").write_text(key, encoding="ascii")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(tmp_path / f"{name}.crt", tmp_path / f"{name}.key")
     spki = spki_sha256(cert)
     peer = Peer(("127.0.0.1", 0), files, {UID: ed25519.public_key(GRANT_SEED)}, tls=ctx, spki=spki, name=name)
@@ -223,8 +224,10 @@ def test_l_19_5_3_a_peer_announces_its_spki_and_a_tls_peer_without_one_is_refuse
     finally:
         peer.shutdown()
         peer.server_close()
+    no_spki = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    no_spki.minimum_version = ssl.TLSVersion.TLSv1_2
     with pytest.raises(ValueError):
-        Peer(("127.0.0.1", 0), {}, {}, tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
+        Peer(("127.0.0.1", 0), {}, {}, tls=no_spki)
     with pytest.raises(ValueError):
         Peer(("127.0.0.1", 0), {}, {}, spki=A)
     plain = Peer(("127.0.0.1", 0), {}, {})

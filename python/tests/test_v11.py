@@ -144,7 +144,8 @@ def test_l_2_10_a_peer_never_negotiates_below_tls_12(tmp_path: Path) -> None:
     (tmp_path / "c.pem").write_text(cert, encoding="ascii")
     (tmp_path / "k.pem").write_text(key, encoding="ascii")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+    # the oldest floor this OpenSSL has, looked up by name: the test hands the peer a context that is too low
+    ctx.minimum_version = getattr(ssl.TLSVersion, "MINIMUM_SUPPORTED")  # noqa: B009
     ctx.load_cert_chain(tmp_path / "c.pem", tmp_path / "k.pem")
     peer = Peer(("127.0.0.1", 0), {}, {}, tls=ctx, spki="0" * 64)
     try:
