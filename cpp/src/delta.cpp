@@ -37,6 +37,9 @@ struct Client::RangeSource
     String grant;
     // Failed: not asked again for this file (L-19.1-3)
     bool dead = false;
+    // A peer (§ 19.6): where it is, and how its connection is trusted
+    const PeerEndpoint* peer = nullptr;
+    PeerTrust* trust         = nullptr;
 
     explicit RangeSource(const allocator_type& allocator = {})
         : url(allocator)
@@ -48,6 +51,8 @@ struct Client::RangeSource
         , untrusted(other.untrusted)
         , grant(other.grant, allocator)
         , dead(other.dead)
+        , peer(other.peer)
+        , trust(other.trust)
     {
     }
     RangeSource(RangeSource&& other, const allocator_type& allocator)
@@ -55,6 +60,8 @@ struct Client::RangeSource
         , untrusted(other.untrusted)
         , grant(std::move(other.grant), allocator)
         , dead(other.dead)
+        , peer(other.peer)
+        , trust(other.trust)
     {
     }
     RangeSource(const RangeSource&)            = default;
@@ -213,12 +220,30 @@ Result<void> Client::fetch_range(DeltaAssembler& assembler, const ByteRange& ran
 
     RangeHandler handler(assembler, range, target.size, max_error_body_, allocator_);
     Call call;
-    call.method     = Method::get;
-    call.url        = source.url;
-    call.untrusted  = source.untrusted;
-    call.accept     = "*/*";
-    call.extra      = std::span(extra.data(), extras);
-    const auto sent = exchange(call, handler);
+    call.method    = Method::get;
+    call.url       = source.url;
+    call.untrusted = source.untrusted;
+    call.accept    = "*/*";
+    call.extra     = std::span(extra.data(), extras);
+    // § 19.6: a peer is judged before the grant goes to it, over plain HTTP
+    // here, over HTTPS by the transport once its handshake is done
+    std::optional<PeerConnectionCheck> check;
+    if (source.peer != nullptr)
+    {
+        if (!source.peer->tls)
+        {
+            if (const auto admitted = source.trust->admit(*source.peer, std::nullopt); !admitted)
+                return admitted;
+        }
+        else
+        {
+            check.emplace(*source.trust, *source.peer);
+            call.connection_check = &*check;
+        }
+    }
+    auto sent = exchange(call, handler);
+    if (!sent && check && check->refusal())
+        sent = std::unexpected(*check->refusal());
     if (handler.error())
         return std::unexpected(*handler.error());
     if (handler.status() != 0 && !handler.success())
@@ -397,10 +422,12 @@ Result<void> Client::download_whole(
     {
         if (++tried > max_peers)
             break;
-        if (peer.grant == nullptr)
+        if (peer.grant == nullptr || options.peer_trust == nullptr)
             continue;
         state.reset();
-        if (auto done = download_from_peer(peer.endpoint, *peer.grant, target, state, sink); done)
+        if (auto done
+            = download_from_peer(peer.endpoint, *peer.grant, target, state, sink, *options.peer_trust);
+            done)
             return done;
         state.reset();
         if (auto dropped = sink.restart(); !dropped)
@@ -441,8 +468,9 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
     {
         if (++tried > max_peers)
             break;
-        if (peer.grant == nullptr || !same_digest(peer.grant->sha256, target.sha256)
-            || peer.grant->size != target.size || !header_value(peer.grant->grant))
+        if (peer.grant == nullptr || options.peer_trust == nullptr
+            || !same_digest(peer.grant->sha256, target.sha256) || peer.grant->size != target.size
+            || !header_value(peer.grant->grant))
             continue;
         const auto url = peer_blob_url(peer.endpoint, target.sha256, allocator_);
         if (!url)
@@ -451,6 +479,8 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
         source.url          = *url;
         source.untrusted    = true;
         source.grant        = peer.grant->grant;
+        source.peer         = &peer.endpoint;
+        source.trust        = options.peer_trust;
     }
     tried = 0;
     for (const Mirror& mirror : options.mirrors)
@@ -486,6 +516,25 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
 Result<DeltaReport> Client::download_with_seeds(const DownloadTarget& target, const AppChunks& chunks,
     std::span<const Seed> seeds, DownloadSink& sink, const DeltaOptions& options)
 {
+    // "Trust once" (§ 19.6) lasts for this file
+    struct EndTransfer
+    {
+        explicit EndTransfer(PeerTrust* peer_trust) noexcept
+            : trust(peer_trust)
+        {
+        }
+        PeerTrust* trust;
+        EndTransfer(const EndTransfer&)            = delete;
+        EndTransfer& operator=(const EndTransfer&) = delete;
+        EndTransfer(EndTransfer&&)                 = delete;
+        EndTransfer& operator=(EndTransfer&&)      = delete;
+        ~EndTransfer()
+        {
+            if (trust != nullptr)
+                trust->end_transfer();
+        }
+    };
+    const EndTransfer end { options.peer_trust };
     const auto index = chunk_index(chunks, target);
     if (!index || !*index)
     {

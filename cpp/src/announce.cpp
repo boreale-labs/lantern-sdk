@@ -590,9 +590,14 @@ Result<DnssdResponder> DnssdResponder::for_server(const Announced& announced,
 }
 
 Result<DnssdResponder> DnssdResponder::for_peer(std::string_view name,
-    std::span<const std::string_view> server_uids, std::string_view base, bool tls, std::uint16_t port,
-    std::span<const std::string_view> addresses, std::string_view host, const Allocator& allocator)
+    std::span<const std::string_view> server_uids, std::string_view base, bool tls,
+    const std::optional<Digest>& spki, std::uint16_t port, std::span<const std::string_view> addresses,
+    std::string_view host, const Allocator& allocator)
 {
+    // L-19.5-3: `spki` with `tls=1`, and only then
+    if (tls != spki.has_value())
+        return fail(
+            Category::usage, "a peer gives its spki when it speaks HTTPS, and only then (SPEC.md 19.5)");
     String servers("servers=", allocator);
     for (const std::string_view uid : server_uids)
     {
@@ -602,13 +607,19 @@ Result<DnssdResponder> DnssdResponder::for_peer(std::string_view name,
     }
     String path("path=", allocator);
     path.append(base);
-    const std::array<std::string_view, 4> txt { servers, path, "v=1", tls ? "tls=1" : "tls=0" };
+    String fingerprint("spki=", allocator);
+    if (spki)
+    {
+        const auto hex = to_hex(*spki);
+        fingerprint.append(hex.data(), hex.size());
+    }
+    const std::array<std::string_view, 5> txt { servers, path, "v=1", tls ? "tls=1" : "tls=0", fingerprint };
     DnssdAdvertisement advertisement;
     advertisement.service   = dnssd_peer_service;
     advertisement.instance  = name;
     advertisement.host      = host;
     advertisement.port      = port;
-    advertisement.txt       = txt;
+    advertisement.txt       = std::span<const std::string_view>(txt).first(spki ? 5 : 4);
     advertisement.addresses = addresses;
     return create(advertisement, allocator);
 }

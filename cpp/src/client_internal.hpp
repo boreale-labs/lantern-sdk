@@ -40,6 +40,9 @@ struct Client::Call
     // client's own headers but its User-Agent; plain HTTP to a private
     // network allowed (§ 19.2).
     bool untrusted = false;
+    // A peer's HTTPS connection (§ 19.6): its key goes to the check before
+    // anything but the TLS handshake is sent.
+    ConnectionCheck* connection_check = nullptr;
     // A JSON document: Accept-Encoding gzip (§ 2.1).
     bool compressible = false;
     // The most a 2xx answer's body may hold (0: the document limit).

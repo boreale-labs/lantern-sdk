@@ -11,6 +11,7 @@
 #include <lantern/digest.hpp>
 #include <lantern/discovery.hpp>
 #include <lantern/encoding.hpp>
+#include <lantern/json.hpp>
 
 namespace lantern
 {
@@ -282,10 +283,67 @@ Read<PeerReply> read_peer_datagram(std::span<const std::byte> datagram, const De
         || reply.base.back() == '/' || reply.base.find_first_of("?#") != String::npos
         || reply.base.size() > 256)
         return fail(Category::invalid_response, "a peer's base that is not a path");
+    // L-19.5-3: only a peer that speaks HTTPS gives a fingerprint. One that
+    // speaks HTTPS and gives none is an older peer, which § 19.6 asks about
+    if (reply.spki && !reply.tls)
+        return fail(Category::invalid_response, "a peer over plain HTTP that gives a spki (SPEC.md 19.5)");
     if (reply.servers.empty() || reply.servers.size() > 16
         || !std::ranges::all_of(reply.servers, [](const String& uid) { return is_uuid(uid); }))
         return fail(Category::invalid_response, "a peer's servers are 1 to 16 uids (SPEC.md 19.5)");
     return read;
+}
+
+bool is_peer_uid(std::string_view uid) noexcept
+{
+    return is_uuid(uid);
+}
+
+Result<String> peer_reply_text(const PeerAnnouncement& peer, const Allocator& allocator)
+{
+    if (!is_uuid(peer.uid) || peer.name.empty() || peer.port == 0 || peer.slots == 0 || peer.slots > 8
+        || peer.base.empty() || peer.base.front() != '/' || peer.base.starts_with("//")
+        || peer.base.back() == '/' || peer.base.find_first_of("?# ") != std::string_view::npos
+        || peer.servers.empty() || peer.servers.size() > 16
+        || !std::ranges::all_of(peer.servers, [](std::string_view uid) { return is_uuid(uid); }))
+        return fail(Category::usage, "a peer's announcement not of SPEC.md 19.5's form");
+    // L-19.5-3: a peer that speaks HTTPS gives `spki`, one that speaks plain HTTP gives none
+    if (peer.tls != peer.spki.has_value())
+        return fail(
+            Category::usage, "a peer gives its spki when it speaks HTTPS, and only then (SPEC.md 19.5)");
+    String out(allocator);
+    json::Writer w(out);
+    w.begin_object();
+    w.key("schema");
+    w.number(known_schema);
+    w.key("lantern");
+    w.string("peer");
+    w.key("uid");
+    w.string(peer.uid);
+    w.key("name");
+    w.string(peer.name);
+    w.key("port");
+    w.number(static_cast<std::uint64_t>(peer.port));
+    w.key("base");
+    w.string(peer.base);
+    w.key("tls");
+    w.boolean(peer.tls);
+    if (peer.spki)
+    {
+        const auto hex = to_hex(*peer.spki);
+        w.key("spki");
+        w.string(std::string_view(hex.data(), hex.size()));
+    }
+    w.key("slots");
+    w.number(static_cast<std::uint64_t>(peer.slots));
+    w.key("servers");
+    w.begin_array();
+    for (const std::string_view uid : peer.servers)
+        w.string(uid);
+    w.end_array();
+    w.end_object();
+    if (out.size() > max_discovery_datagram)
+        return fail(Category::limit, "a peer's reply above 1200 bytes (SPEC.md 4.1)");
+    return out;
 }
 
 bool peer_serves(const PeerReply& reply, std::string_view uid) noexcept

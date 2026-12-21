@@ -21,6 +21,7 @@
 
 #include <lantern/lantern.hpp>
 
+#include "../peer_pins.hpp"
 #include "posix_http.hpp"
 #include "posix_system.hpp"
 
@@ -257,13 +258,18 @@ TEST_CASE("v05: a grant, the reference peer's file with it, and the same file fr
     const std::string peer_origin = env("LANTERN_TEST_PEER");
     const auto parts              = split_url(peer_origin);
     REQUIRE(parts);
-    const PeerEndpoint peer { parts->host, parts->port, "/lantern", false };
-    const auto holds = device->peer_holds(peer, **grant);
+    const PeerEndpoint peer { parts->host, parts->port, "/lantern", false, test::some_peer_uid };
+    // The reference peer speaks plain HTTP: § 19.6 asks, the user trusts it once
+    test::MemoryPeerPins pins;
+    test::ScriptedPrompter user(PeerChoice::trust_once);
+    PeerTrust trust(pins, &user);
+    const auto holds = device->peer_holds(peer, **grant, trust);
     REQUIRE(holds);
     CHECK(*holds);
     DownloadState state;
     StringSink sink;
-    REQUIRE(device->download_from_peer(peer, **grant, { app.file, app.size, app.sha256 }, state, sink));
+    REQUIRE(
+        device->download_from_peer(peer, **grant, { app.file, app.size, app.sha256 }, state, sink, trust));
     CHECK(sink.bytes.size() == app.size);
 
     // A grant for another file is no grant for this one: the peer says 403
@@ -275,7 +281,7 @@ TEST_CASE("v05: a grant, the reference peer's file with it, and the same file fr
     Grant forged       = **grant;
     forged.sha256      = other.sha256;
     forged.size        = other.size;
-    const auto refused = device->peer_holds(peer, forged);
+    const auto refused = device->peer_holds(peer, forged, trust);
     REQUIRE_FALSE(refused);
     CHECK(refused.error().status() == 403);
 

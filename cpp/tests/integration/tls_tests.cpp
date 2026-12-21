@@ -162,3 +162,90 @@ TEST_CASE("tls: before pairing, any key is taken and shown; no token goes over i
     client->clear_bearer_token();
     CHECK(client->handshake());
 }
+
+namespace
+{
+
+// A peer's connection (SPEC.md § 19.6): the key it shows goes to the check
+// before anything is sent.
+class KeyCheck final : public ConnectionCheck
+{
+  public:
+    explicit KeyCheck(bool accepts)
+        : accepts_(accepts)
+    {
+    }
+    bool accept(std::span<const std::uint8_t> spki_der) override
+    {
+        ++calls;
+        shown = Sha256::of(std::as_bytes(spki_der));
+        return accepts_;
+    }
+    unsigned calls = 0;
+    Digest shown {};
+
+  private:
+    bool accepts_;
+};
+
+class StatusHandler final : public ResponseHandler
+{
+  public:
+    bool on_status(std::uint16_t value) override
+    {
+        status = value;
+        return true;
+    }
+    bool on_header(std::string_view, std::string_view) override { return true; }
+    bool on_body(std::span<const std::byte>) override { return true; }
+    std::uint16_t status = 0;
+};
+
+} // namespace
+
+TEST_CASE(
+    "tls: a peer's connection shows its key to the check before the request, whatever the CA store says")
+{
+    posix::SystemRandom random;
+    // The server's own trust is another one's: a pin that is not this key
+    ServerTrust trust;
+    Digest other = server_spki();
+    other[0] ^= 0x80U;
+    trust.pin(other);
+    auto transport = test::make_tls_transport(&trust, {}, random);
+    REQUIRE(transport);
+    const std::string target = env("LANTERN_TEST_TLS") + "/";
+    {
+        KeyCheck check(true);
+        StatusHandler handler;
+        Request request;
+        request.url   = target;
+        request.check = &check;
+        REQUIRE(transport->send(request, handler));
+        CHECK(check.calls == 1);
+        CHECK(same_digest(check.shown, server_spki()));
+        CHECK(handler.status != 0);
+    }
+    {
+        // Refused: nothing is sent, and the answer never starts
+        KeyCheck check(false);
+        StatusHandler handler;
+        Request request;
+        request.url     = target;
+        request.check   = &check;
+        const auto sent = transport->send(request, handler);
+        REQUIRE_FALSE(sent);
+        CHECK(sent.error().category() == Category::refused);
+        CHECK(check.calls == 1);
+        CHECK(handler.status == 0);
+    }
+    {
+        // Without a check, the pin of the server's key still decides
+        StatusHandler handler;
+        Request request;
+        request.url     = target;
+        const auto sent = transport->send(request, handler);
+        REQUIRE_FALSE(sent);
+        CHECK(sent.error().category() == Category::refused);
+    }
+}
