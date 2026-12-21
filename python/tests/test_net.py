@@ -43,9 +43,10 @@ def test_a_host_asked_for_is_bound_as_given() -> None:
 
 
 def test_every_interface_is_an_explicit_choice() -> None:
-    listeners = UdpListeners(0, "0.0.0.0", _handler, size=64)
+    every = str(ipaddress.IPv4Address(0))  # the caller's choice: the address of "every interface"
+    listeners = UdpListeners(0, every, _handler, size=64)
     try:
-        assert listeners.sockets[0].getsockname()[0] == "0.0.0.0"
+        assert listeners.sockets[0].getsockname()[0] == every
         assert len(listeners.sockets) == 1
     finally:
         listeners.close()

@@ -943,6 +943,8 @@ public sealed class App
 
     public long? InstalledSize { get; init; }
 
+    public MinSystem? MinSystem { get; init; }
+
     public IReadOnlyList<Mirror>? Mirrors { get; init; }
 
     public ChunksRef? Chunks { get; init; }
@@ -950,7 +952,7 @@ public sealed class App
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["id", "platform", "title_id", "app_id", "type", "version_code", "version_name", "name", "size", "format", "requires", "includes", "sha256", "added", "file", "atlas", "installed_size", "mirrors", "chunks"];
+    private static readonly HashSet<string> Keys = ["id", "platform", "title_id", "app_id", "type", "version_code", "version_name", "name", "size", "format", "requires", "includes", "sha256", "added", "file", "atlas", "installed_size", "min_system", "mirrors", "chunks"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static App FromJson(JsonElement data, string where = "App")
@@ -975,6 +977,7 @@ public sealed class App
             File = Read.Required(data, "file", where, Read.String),
             Atlas = Read.Optional(data, "atlas", where, Read.String),
             InstalledSize = Read.OptionalValue(data, "installed_size", where, Read.Long),
+            MinSystem = Read.Optional(data, "min_system", where, MinSystem.FromJson),
             Mirrors = Read.Optional(data, "mirrors", where, Read.List(Mirror.FromJson)),
             Chunks = Read.Optional(data, "chunks", where, ChunksRef.FromJson),
             Extra = Read.Extras(data, Keys),
@@ -1030,14 +1033,19 @@ public sealed class App
             o["installed_size"] = JsonValue.Create(f16);
         }
 
-        if (Mirrors is { } f17)
+        if (MinSystem is { } f17)
         {
-            o["mirrors"] = Write.List(f17, e17 => e17.ToJson());
+            o["min_system"] = f17.ToJson();
         }
 
-        if (Chunks is { } f18)
+        if (Mirrors is { } f18)
         {
-            o["chunks"] = f18.ToJson();
+            o["mirrors"] = Write.List(f18, e17 => e17.ToJson());
+        }
+
+        if (Chunks is { } f19)
+        {
+            o["chunks"] = f19.ToJson();
         }
 
         foreach (var (key, value) in Extra)
@@ -1079,6 +1087,45 @@ public sealed class AppIncludes
         var o = new JsonObject();
         o["app_id"] = JsonValue.Create(AppId);
         o["version_code"] = JsonValue.Create(VersionCode);
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token. From `common.json#/$defs/min_system`.</summary>
+public sealed class MinSystem
+{
+    public required string Version { get; init; }
+
+    public required bool Exact { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["version", "exact"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static MinSystem FromJson(JsonElement data, string where = "MinSystem")
+    {
+        Read.Object(data, where);
+        return new MinSystem
+        {
+            Version = Read.Required(data, "version", where, Read.String),
+            Exact = Read.Required(data, "exact", where, Read.Bool),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["version"] = JsonValue.Create(Version);
+        o["exact"] = JsonValue.Create(Exact);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();

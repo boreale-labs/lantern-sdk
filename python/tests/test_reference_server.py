@@ -44,7 +44,7 @@ class Reference:
                     "users": [
                         {
                             "name": "lea",
-                            "password": ls.hash_password("frost-lantern", 1000),
+                            "password": ls.hash_password("frost-lantern", 1024),
                             "scopes": ["library", "cheats"],
                             "state": "active",
                         }

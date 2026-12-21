@@ -383,6 +383,7 @@ type App struct {
 	File          string        `json:"file" lantern:"required"`
 	Atlas         *string       `json:"atlas"`
 	InstalledSize *int64        `json:"installed_size"`
+	MinSystem     *MinSystem    `json:"min_system"`
 	Mirrors       []Mirror      `json:"mirrors"`
 	Chunks        *ChunksRef    `json:"chunks"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
@@ -410,6 +411,22 @@ func (m *AppIncludes) UnmarshalJSON(data []byte) error { return model.Decode(dat
 
 // MarshalJSON writes AppIncludes with the fields it kept.
 func (m AppIncludes) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// MinSystem is the oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token.
+//
+// From common.json#/$defs/min_system.
+type MinSystem struct {
+	Version string `json:"version" lantern:"required"`
+	Exact   bool   `json:"exact" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MinSystem, keeping the fields it does not know.
+func (m *MinSystem) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MinSystem with the fields it kept.
+func (m MinSystem) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Mirror is another address of a file's exact bytes (SPEC.md § 19.2): HTTPS, or HTTP at an address of a private network (10/8, 172.16/12, 192.168/16, fc00::/7, fe80::/10), or of loopback for testing (127/8, ::1; SPEC.md § 2).
 //

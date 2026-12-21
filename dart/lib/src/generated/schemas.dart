@@ -1091,6 +1091,9 @@ const Map<String, String> schemas = <String, String>{
           "$ref": "common.json#/$defs/uint53",
           "description": "The bytes it takes once installed, when the server knows them (SPEC.md § 6.1, § 6.3)."
         },
+        "min_system": {
+          "$ref": "common.json#/$defs/min_system"
+        },
         "mirrors": {
           "$ref": "common.json#/$defs/mirrors"
         },
@@ -2664,6 +2667,19 @@ const Map<String, String> schemas = <String, String>{
           }
         }
       ]
+    },
+    "min_system": {
+      "description": "The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token. exact is true when the package states it, false for a floor the server worked out.",
+      "type": "object",
+      "required": ["version", "exact"],
+      "properties": {
+        "version": {
+          "$ref": "common.json#/$defs/dotted"
+        },
+        "exact": {
+          "type": "boolean"
+        }
+      }
     },
     "dotted": {
       "description": "A dotted version, compared part by part as numbers (SPEC.md § 8.7).",
