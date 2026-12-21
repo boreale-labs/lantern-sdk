@@ -1018,7 +1018,7 @@ final class App {
       file: req<String>(o, 'file', where, asString),
       atlas: opt<String>(o, 'atlas', where, asString),
       installedSize: opt<int>(o, 'installed_size', where, asInt),
-      minSystem: opt<MinSystem>(o, 'min_system', where, MinSystem.fromJson),
+      minSystem: opt<MinSystem>(o, 'min_system', where, lenient(MinSystem.fromJson)),
       mirrors: opt<List<Mirror>>(o, 'mirrors', where, (v, w) => asList<Mirror>(v, w, Mirror.fromJson)),
       chunks: opt<ChunksRef>(o, 'chunks', where, ChunksRef.fromJson),
       extra: extras(o, keys),

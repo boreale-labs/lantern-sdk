@@ -178,18 +178,29 @@ Uint8List? peerReply({
 }
 
 /// The TXT keys of a peer's DNS-SD advertisement as `_lantern-peer._tcp`
-/// (SPEC.md § 19.5): `servers=`, `path=`, `v=1`, `tls=0|1` and, when it speaks
-/// HTTPS, `spki=` (L-19.5-3).
+/// (SPEC.md § 19.5): `uid=` (its own, the one of its reply, L-19.5-4),
+/// `servers=`, `path=`, `v=1`, `tls=0|1` and, when it speaks HTTPS, `spki=`
+/// (L-19.5-3).
 ///
-/// Throws an [ArgumentError] as [peerReply] does.
+/// Throws an [ArgumentError] as [peerReply] does, and for a [uid] that is not a
+/// UUID in lower case.
 Map<String, String> peerTxt({
+  required String uid,
   required String base,
   required bool tls,
   required List<String> servers,
   String? spki,
 }) {
   _checkPeerKey(tls, spki);
+  if (peerIdentity(uid) == null) {
+    throw ArgumentError.value(
+      uid,
+      'uid',
+      'a peer gives its own uid, a UUID in lower case (L-19.5-4)',
+    );
+  }
   return <String, String>{
+    'uid': uid,
     'servers': servers.join(','),
     'path': base,
     'v': '1',

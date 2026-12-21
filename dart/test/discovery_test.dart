@@ -13,6 +13,7 @@ import 'package:lantern_protocol/io.dart';
 import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:test/test.dart';
 
+const String peerUid = '0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3';
 const String uid = '6f1c2a8e-0000-4000-8000-000000000001';
 
 List<int> bytes(Object json) => utf8.encode(jsonEncode(json));
@@ -31,7 +32,7 @@ Map<String, Object?> server([Map<String, Object?> change = const {}]) => {
 Map<String, Object?> peer([Map<String, Object?> change = const {}]) => {
   'schema': 1,
   'lantern': 'peer',
-  'uid': 'p1',
+  'uid': peerUid,
   'name': 'Den console',
   'base': '/peer/',
   'tls': false,
@@ -190,7 +191,7 @@ void main() {
     test('reads a peer\'s reply, by the same rules', () {
       final found = readPeerReply(bytes(peer()), '192.168.1.30');
       expect(found, isNotNull);
-      expect(found!.uid, 'p1');
+      expect(found!.uid, peerUid);
       expect(found.slots, 2);
       expect(found.servers, [uid]);
       expect(found.tls, isFalse);
@@ -257,7 +258,7 @@ void main() {
       final b = readPeerReply(
         bytes(
           peer({
-            'uid': 'p2',
+            'uid': '5e9a3c70-81d4-4f26-b7a5-3c0e9d12a8f4',
             'servers': ['other'],
           }),
         ),
@@ -799,7 +800,7 @@ void main() {
       final peers = await discoverPeers(socket, [
         target,
       ], wait: const Duration(milliseconds: 400));
-      expect(peers.map((p) => p.uid), ['p1']);
+      expect(peers.map((p) => p.uid), [peerUid]);
       expect(asked, [
         '{"schema":1,"lantern":"discover"}',
         '{"schema":1,"lantern":"discover","peers":true}',

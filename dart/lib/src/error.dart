@@ -151,6 +151,19 @@ final class InsecureTransportException extends LanternException {
   String toString() => 'insecure transport: $message';
 }
 
+/// An app whose `min_system` (SPEC.md § 6.1) is above the device's system
+/// version, and that was not downloaded: its version is exact (the package
+/// states it) and nothing said to go on, or the user stopped it (L-6.1-9).
+final class SystemTooOldException extends LanternException {
+  /// What was said, with both versions: `system 18.1.0 or later; this device
+  /// has 17.0.2`.
+  @override
+  final String message;
+
+  /// A system too old.
+  const SystemTooOldException(this.message);
+}
+
 /// An answer the protocol does not allow here: a redirect, an unexpected status
 /// or content type.
 final class UnexpectedResponseException extends LanternException {

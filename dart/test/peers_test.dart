@@ -491,12 +491,12 @@ void main() {
         }),
       );
 
-      Peer tlsPeer({String? spki = keyA}) => Peer(
+      Peer tlsPeer({String? spki = keyA, String? own = 'p'}) => Peer(
         address: '192.168.1.5',
         port: 8080,
         base: '/lantern',
         tls: true,
-        uid: 'p',
+        uid: own,
         name: 'Lea\'s Switch',
         slots: 2,
         servers: [uid],
@@ -568,6 +568,36 @@ void main() {
         expect(from, Source.peer);
         expect(asked, isEmpty);
       });
+
+      test(
+        'a peer with no uid has no pin looked up or kept (L-19.6-10)',
+        () async {
+          // Not a first sight, though the certificate is the announced one:
+          // there is nothing to pin it to.
+          final pins = MemoryPeerPins()..write('p', PeerPin.tls(keyA));
+          final (from, peers, asked) = await fetch(
+            tlsPeer(own: null),
+            presented: keyA,
+            pins: pins,
+            answer: PeerChoice.pin, // not offered: a refusal
+          );
+          expect(from, Source.server);
+          expect(peers.sent, isEmpty);
+          expect(asked.single.assessment.state, PeerState.unpinnable);
+          expect(asked.single.assessment.choices, [
+            PeerChoice.trustOnce,
+            PeerChoice.refuse,
+          ]);
+          final (again, _, _) = await fetch(
+            tlsPeer(own: null),
+            presented: keyA,
+            pins: pins,
+            answer: PeerChoice.trustOnce,
+          );
+          expect(again, Source.peer);
+          expect(pins.all, {'p': PeerPin.tls(keyA)}, reason: 'nothing kept');
+        },
+      );
 
       test('a changed certificate asks, and refuses by default', () async {
         final pins = MemoryPeerPins()..write('p', PeerPin.tls(keyA));

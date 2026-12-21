@@ -30,6 +30,7 @@ import 'problem.dart';
 import 'release.dart';
 import 'signatures.dart';
 import 'sync.dart';
+import 'system.dart';
 import 'transport.dart';
 import 'vocabulary.dart' show families;
 
@@ -849,7 +850,20 @@ final class Client {
 
   /// An app's file, checked against its `sha256` and `size` (SPEC.md § 6.1,
   /// § 6.6).
-  Future<void> downloadApp(App app, DownloadSink sink) {
+  ///
+  /// [system] is the device's system version, dotted, in the profile's
+  /// numbering (`17.0.2`): with it, an app that asks for a newer system
+  /// (`min_system`, SPEC.md § 6.1) is checked before anything is downloaded
+  /// (L-6.1-8) and [onSystem] is told, with both versions; it answers `false`
+  /// to stop. With none, a floor goes on and an exact version is refused
+  /// (L-6.1-9). Throws a [SystemTooOldException] for an app not downloaded.
+  Future<void> downloadApp(
+    App app,
+    DownloadSink sink, {
+    String? system,
+    SystemAsk? onSystem,
+  }) async {
+    await checkSystemBeforeDownload(app.minSystem, system, onSystem);
     if (app.size < 0) {
       throw const DocumentException('a negative size', 'size');
     }

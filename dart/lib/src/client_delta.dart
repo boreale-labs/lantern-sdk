@@ -188,12 +188,23 @@ extension ClientDeltas on Client {
   }
 
   /// An app's file saved with the chunks [seeds] hold of an older version (see
-  /// [downloadWithSeeds]).
+  /// [downloadWithSeeds]). The system is checked before the chunk index is
+  /// read, as [downloadApp] does.
+  ///
+  /// [system] is the device's system version, dotted, in the profile's
+  /// numbering (`17.0.2`): with it, an app that asks for a newer system
+  /// (`min_system`, SPEC.md § 6.1) is checked before anything is downloaded
+  /// (L-6.1-8) and [onSystem] is told, with both versions; it answers `false`
+  /// to stop. With none, a floor goes on and an exact version is refused
+  /// (L-6.1-9). Throws a [SystemTooOldException] for an app not downloaded.
   Future<DeltaReport?> downloadAppWithSeeds(
     App app,
     DownloadSink sink,
-    List<Uint8List> seeds,
-  ) {
+    List<Uint8List> seeds, {
+    String? system,
+    SystemAsk? onSystem,
+  }) async {
+    await checkSystemBeforeDownload(app.minSystem, system, onSystem);
     if (app.size < 0) {
       throw const DocumentException('a negative size', 'size');
     }

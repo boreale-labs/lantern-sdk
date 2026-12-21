@@ -52,6 +52,12 @@ ANY = "Object?"
 OBJECT = "Map<String, Object?>"
 
 
+# Fields a reader ignores when they are not of their form, rather than refusing the document: an app
+# whose `min_system` it does not understand is installed as it would be without the field
+# (SPEC.md § 6.1, vectors/min-system.json).
+LENIENT = {("App", "min_system")}
+
+
 def w(t: Any, v: str) -> str:
     """The expression that writes `v`, a value of type `t`, as JSON."""
     return t.writer.replace("@V@", v)
@@ -272,7 +278,8 @@ class DartGenerator(py.Generator):  # type: ignore[misc]
         out += [f"  factory {model.name}.fromJson(Object? data, [String where = {quote(model.name)}]) {{", "    final o = asObject(data, where);", f"    return {model.name}("]
         for f, name in params:
             fn = "req" if f.required else "opt"
-            out.append(f"      {name}: {fn}<{f.type.annotation}>(o, {quote(f.key)}, where, {f.type.reader}),")
+            reader = f"lenient({f.type.reader})" if (model.name, f.key) in LENIENT else f.type.reader
+            out.append(f"      {name}: {fn}<{f.type.annotation}>(o, {quote(f.key)}, where, {reader}),")
         out.append("      extra: extras(o, keys),")
         if nullables:
             names = ", ".join(quote(f.key) for f in nullables)

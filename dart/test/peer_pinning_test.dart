@@ -12,6 +12,8 @@ import 'dart:typed_data';
 import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:test/test.dart';
 
+const String peerUid = '0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3';
+
 const String keyA =
     '79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0';
 
@@ -28,7 +30,7 @@ Uint8List bytes(Object? doc) =>
 Map<String, Object?> reply([Map<String, Object?> change = const {}]) => {
   'schema': 1,
   'lantern': 'peer',
-  'uid': 'p1',
+  'uid': peerUid,
   'name': 'Den console',
   'base': '/peer',
   'tls': true,
@@ -158,6 +160,101 @@ void main() {
     });
   });
 
+  group('a peer with no uid (vectors no_uid, L-19.6-10)', () {
+    test('has no pin, and is offered two choices', () {
+      for (final c
+          in (vectors()['no_uid']! as List<Object?>)
+              .cast<Map<Object?, Object?>>()) {
+        final pin = c['pin'] as Map<Object?, Object?>?;
+        final found = assessPeer(
+          pin: pin == null
+              ? null
+              : pin['mode'] == 'tls'
+              ? PeerPin.tls(pin['spki']! as String)
+              : const PeerPin.plain(),
+          tls: c['tls']! as bool,
+          announced: c['announced_spki'] as String?,
+          presented: c['presented_spki'] as String?,
+          identified: false,
+        );
+        final reason = '${c['name']}';
+        expect(found.state.name, switch (c['state']) {
+          'unpinnable' => 'unpinnable',
+          'unprotected' => 'unprotected',
+          final other => fail('a state not known: $other'),
+        }, reason: reason);
+        expect(found.asks, c['asks'], reason: reason);
+        expect(
+          [
+            for (final choice in found.choices)
+              switch (choice) {
+                PeerChoice.trustOnce => 'trust-once',
+                PeerChoice.pin => 'pin',
+                PeerChoice.refuse => 'refuse',
+              },
+          ],
+          c['choices'],
+          reason: reason,
+        );
+        expect(found.defaultChoice, PeerChoice.refuse, reason: reason);
+      }
+    });
+  });
+
+  group('who a peer is: its uid (vectors identity, L-19.5-4 to 6)', () {
+    test('comes from the record or a reply, never the instance name', () {
+      for (final c
+          in (vectors()['identity']! as List<Object?>)
+              .cast<Map<Object?, Object?>>()) {
+        final reason = '${c['name']}';
+        final txtUid = c['txt_uid'] as String?;
+        final replyUid = c['reply_uid'] as String?;
+        expect(peerIdentity(txtUid, replyUid), c['uid'], reason: reason);
+        final peer = peerFromTxt(
+          '192.168.1.5',
+          47116,
+          {
+            'servers': 'a',
+            'path': '/lantern',
+            'v': '1',
+            'tls': '0',
+            'uid': ?txtUid,
+          },
+          c['instance']! as String,
+          replyUid,
+        );
+        expect(peer, isNotNull, reason: reason);
+        expect(peer!.uid, c['uid'], reason: reason);
+        expect(peer.name, c['instance'], reason: reason);
+      }
+    });
+
+    test(
+      'a peer advertises its own uid, and a reply with no UUID has no uid',
+      () {
+        expect(
+          peerTxt(uid: peerUid, base: '/peer', tls: false, servers: [])['uid'],
+          peerUid,
+        );
+        expect(
+          () => peerTxt(uid: 'p1', base: '/peer', tls: false, servers: []),
+          throwsArgumentError,
+        );
+        // A reply whose uid is not a UUID in lower case is a peer that cannot be
+        // identified: read, with no uid and so no pin (L-19.5-5)
+        for (final bad in ['p1', peerUid.toUpperCase()]) {
+          final peer = readPeerReply(
+            bytes(reply({'uid': bad})),
+            '192.168.1.30',
+          );
+          expect(peer, isNotNull, reason: bad);
+          expect(peer!.uid, isNull, reason: bad);
+        }
+        expect(readPeerReply(bytes(reply()), '192.168.1.30')!.uid, peerUid);
+      },
+    );
+  });
+
   group('the peer\'s side', () {
     final request = bytes({'schema': 1, 'lantern': 'discover', 'peers': true});
 
@@ -168,7 +265,7 @@ void main() {
       bool on = true,
       String address = '192.168.1.30',
     }) => peerReply(
-      uid: 'p1',
+      uid: peerUid,
       name: 'Den console',
       base: '/peer',
       port: 47116,
@@ -209,18 +306,42 @@ void main() {
       expect(() => answer(spki: null), throwsArgumentError);
       expect(() => answer(spki: keyA.toUpperCase()), throwsArgumentError);
       expect(
-        () => peerTxt(base: '/peer', tls: false, servers: [], spki: keyA),
+        () => peerTxt(
+          uid: peerUid,
+          base: '/peer',
+          tls: false,
+          servers: [],
+          spki: keyA,
+        ),
         throwsArgumentError,
       );
     });
 
     test('its TXT record has spki= when it speaks HTTPS', () {
       expect(
-        peerTxt(base: '/peer', tls: true, servers: ['a', 'b'], spki: keyA),
-        {'servers': 'a,b', 'path': '/peer', 'v': '1', 'tls': '1', 'spki': keyA},
+        peerTxt(
+          uid: peerUid,
+          base: '/peer',
+          tls: true,
+          servers: ['a', 'b'],
+          spki: keyA,
+        ),
+        {
+          'uid': peerUid,
+          'servers': 'a,b',
+          'path': '/peer',
+          'v': '1',
+          'tls': '1',
+          'spki': keyA,
+        },
       );
       expect(
-        peerTxt(base: '/peer', tls: false, servers: ['a']).containsKey('spki'),
+        peerTxt(
+          uid: peerUid,
+          base: '/peer',
+          tls: false,
+          servers: ['a'],
+        ).containsKey('spki'),
         isFalse,
       );
     });
