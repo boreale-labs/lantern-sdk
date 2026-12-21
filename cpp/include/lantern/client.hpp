@@ -29,6 +29,7 @@
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
 #include <lantern/sync.hpp>
+#include <lantern/system.hpp>
 #include <lantern/tls.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>
@@ -92,6 +93,15 @@ struct ClientConfig
     // Told of each Deprecation a server announces (§ 3.4, L-3.4-5), for the
     // app's log; nothing is done otherwise.
     DeprecationLog* deprecations = nullptr;
+    // The device's system version, dotted ("18.1.0"), in the profile's own
+    // numbering (system_version_from_packed() reads a Switch's): a download
+    // whose DownloadTarget::min_system is above it is said before anything is
+    // read (§ 6.1, L-6.1-8), once per call. Empty: the device's version is
+    // not known, and nothing is said.
+    std::string_view system;
+    // Told of it (system.hpp); without one, an exact version is refused
+    // (Category::refused) and a floor goes on (L-6.1-9).
+    SystemDecider* system_decide = nullptr;
 };
 
 // § 5.2: how a device asks to pair.
@@ -558,6 +568,7 @@ class Client
     Client(Transport& transport, const ClientConfig& config);
 
     struct Response;
+    struct SystemScope;
     struct Call;
     class Collector;
     class Retry;
@@ -612,6 +623,9 @@ class Client
     String origin_text_;
     String user_agent_;
     String platform_;
+    String system_;
+    SystemDecider* system_decide_ = nullptr;
+    unsigned system_depth_        = 0;
     String accept_language_;
     void wipe_token() noexcept; // overwrites the token before it is dropped
     String token_;

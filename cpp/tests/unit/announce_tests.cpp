@@ -21,6 +21,8 @@
 #include <lantern/announce.hpp>
 #include <lantern/lantern.hpp>
 
+#include "../peer_pins.hpp"
+
 using namespace lantern;
 
 namespace
@@ -151,6 +153,7 @@ struct Found final : DiscoveryHandler
         std::vector<std::string> servers;
         std::uint16_t port;
         std::optional<Digest> spki;
+        std::string uid;
     };
     std::vector<Server> servers;
     std::vector<Peer> peers;
@@ -166,7 +169,7 @@ struct Found final : DiscoveryHandler
     {
         peers.push_back({ std::string(peer.reply->name), std::string(peer.reply->base), peer.reply->tls,
             std::vector<std::string>(peer.reply->servers.begin(), peer.reply->servers.end()),
-            peer.endpoint.port, peer.endpoint.spki });
+            peer.endpoint.port, peer.endpoint.spki, std::string(peer.endpoint.uid) });
         return true;
     }
 };
@@ -365,8 +368,8 @@ TEST_CASE("dnssd responder: a peer is found by the client's browse of _lantern-p
 {
     const std::array<std::string_view, 2> servers { uid, "6f1c2a8e-0000-4000-8000-000000000002" };
     const Digest key = Sha256::of(std::string_view("a certificate's key"));
-    auto responder
-        = DnssdResponder::for_peer("Hall console", servers, "/mirror", true, key, 9443, addresses, "hall");
+    auto responder   = DnssdResponder::for_peer(
+        "Hall console", lantern::test::some_peer_uid, servers, "/mirror", true, key, 9443, addresses, "hall");
     REQUIRE(responder);
     const Found found = browse(*responder, true);
     REQUIRE(found.peers.size() == 1);
@@ -374,6 +377,8 @@ TEST_CASE("dnssd responder: a peer is found by the client's browse of _lantern-p
     REQUIRE(found.peers[0].spki);
     CHECK(same_digest(*found.peers[0].spki, key));
     CHECK(found.peers[0].name == "Hall console");
+    // L-19.5-4, L-19.5-5: its uid is the record's `uid=`, not its instance name
+    CHECK(found.peers[0].uid == lantern::test::some_peer_uid);
     CHECK(found.peers[0].base == "/mirror");
     CHECK(found.peers[0].tls);
     CHECK(found.peers[0].port == 9443);
@@ -385,11 +390,17 @@ TEST_CASE("dnssd responder: a peer gives its spki when it speaks HTTPS, and only
 {
     const std::array<std::string_view, 1> servers { uid };
     const Digest key = Sha256::of(std::string_view("a certificate's key"));
-    CHECK_FALSE(
-        DnssdResponder::for_peer("Hall console", servers, "/mirror", true, std::nullopt, 9443, addresses));
-    CHECK_FALSE(DnssdResponder::for_peer("Hall console", servers, "/mirror", false, key, 9443, addresses));
-    auto plain
-        = DnssdResponder::for_peer("Hall console", servers, "/mirror", false, std::nullopt, 9443, addresses);
+    CHECK_FALSE(DnssdResponder::for_peer("Hall console", lantern::test::some_peer_uid, servers, "/mirror",
+        true, std::nullopt, 9443, addresses));
+    CHECK_FALSE(DnssdResponder::for_peer(
+        "Hall console", lantern::test::some_peer_uid, servers, "/mirror", false, key, 9443, addresses));
+    // L-19.5-4: its own uid, a UUID in lower case; the name of the instance is no uid
+    CHECK_FALSE(DnssdResponder::for_peer(
+        "Hall console", "Hall console", servers, "/mirror", false, std::nullopt, 9443, addresses));
+    CHECK_FALSE(DnssdResponder::for_peer("Hall console", "6F1C2A8E-0000-4000-8000-0000000000A1", servers,
+        "/mirror", false, std::nullopt, 9443, addresses));
+    auto plain = DnssdResponder::for_peer("Hall console", lantern::test::some_peer_uid, servers, "/mirror",
+        false, std::nullopt, 9443, addresses);
     REQUIRE(plain);
     const Found found = browse(*plain, true);
     REQUIRE(found.peers.size() == 1);

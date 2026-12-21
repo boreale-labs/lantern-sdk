@@ -8,6 +8,7 @@
 #include <span>
 
 #include <lantern/json.hpp>
+#include <lantern/peers.hpp>
 
 namespace lantern
 {
@@ -589,7 +590,7 @@ Result<DnssdResponder> DnssdResponder::for_server(const Announced& announced,
     return create(advertisement, allocator);
 }
 
-Result<DnssdResponder> DnssdResponder::for_peer(std::string_view name,
+Result<DnssdResponder> DnssdResponder::for_peer(std::string_view name, std::string_view uid,
     std::span<const std::string_view> server_uids, std::string_view base, bool tls,
     const std::optional<Digest>& spki, std::uint16_t port, std::span<const std::string_view> addresses,
     std::string_view host, const Allocator& allocator)
@@ -598,12 +599,17 @@ Result<DnssdResponder> DnssdResponder::for_peer(std::string_view name,
     if (tls != spki.has_value())
         return fail(
             Category::usage, "a peer gives its spki when it speaks HTTPS, and only then (SPEC.md 19.5)");
+    // L-19.5-4: the peer's own uid, the one of its reply
+    if (!is_peer_uid(uid))
+        return fail(Category::usage, "a peer gives its own uid, a UUID in lower case (SPEC.md 19.5)");
+    String uid_txt("uid=", allocator);
+    uid_txt.append(uid);
     String servers("servers=", allocator);
-    for (const std::string_view uid : server_uids)
+    for (const std::string_view server : server_uids)
     {
         if (servers.size() > 8)
             servers.push_back(',');
-        servers.append(uid);
+        servers.append(server);
     }
     String path("path=", allocator);
     path.append(base);
@@ -613,13 +619,14 @@ Result<DnssdResponder> DnssdResponder::for_peer(std::string_view name,
         const auto hex = to_hex(*spki);
         fingerprint.append(hex.data(), hex.size());
     }
-    const std::array<std::string_view, 5> txt { servers, path, "v=1", tls ? "tls=1" : "tls=0", fingerprint };
+    const std::array<std::string_view, 6> txt { uid_txt, servers, path, "v=1", tls ? "tls=1" : "tls=0",
+        fingerprint };
     DnssdAdvertisement advertisement;
     advertisement.service   = dnssd_peer_service;
     advertisement.instance  = name;
     advertisement.host      = host;
     advertisement.port      = port;
-    advertisement.txt       = std::span<const std::string_view>(txt).first(spki ? 5 : 4);
+    advertisement.txt       = std::span<const std::string_view>(txt).first(spki ? 6 : 5);
     advertisement.addresses = addresses;
     return create(advertisement, allocator);
 }

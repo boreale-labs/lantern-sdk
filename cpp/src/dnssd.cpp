@@ -725,8 +725,12 @@ Result<void> browse(std::span<const Channel> channels, const DnssdOptions& optio
                 continue;
             PeerReply reply(allocator);
             reply.lantern = "peer";
-            reply.name    = display(instance.first, allocator);
-            reply.port    = instance.port;
+            // L-19.5-4 to 6: its uid is the record's `uid=`, never the instance name; none, or one
+            // that is not a UUID, makes it a peer with no uid
+            const auto txt_uid = txt_value(instance.txt, "uid");
+            reply.uid.assign(peer_identity(txt_uid));
+            reply.name = display(instance.first, allocator);
+            reply.port = instance.port;
             reply.base.assign(base);
             reply.tls   = *tls == "1";
             reply.slots = 1;
@@ -764,6 +768,7 @@ Result<void> browse(std::span<const Channel> channels, const DnssdOptions& optio
             out.endpoint.host = address;
             out.endpoint.port = instance.port;
             out.endpoint.base = reply.base;
+            out.endpoint.uid  = reply.uid;
             out.endpoint.tls  = reply.tls;
             out.endpoint.spki = reply.spki;
             if (!handler.on_peer(out))

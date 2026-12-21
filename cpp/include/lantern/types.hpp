@@ -3682,6 +3682,8 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, SyncWrite& out);
 [[nodiscard]] bool bind(BindContext& c, Wish& out);
 [[nodiscard]] bool bind(BindContext& c, Installed& out);
+// An app's `min_system` (§ 6.1): one that is not {version, exact} is ignored (src/lenient.cpp).
+[[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);
 
 // The documents, read with the `schema` rule: an empty optional for a newer schema.
 // handshake.json

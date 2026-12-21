@@ -51,6 +51,7 @@ if (LANTERN_BUILD_TESTS)
         unit/persist_tests.cpp
         unit/profiles_tests.cpp
         unit/requires_tests.cpp
+        unit/system_tests.cpp
         unit/server_auth_tests.cpp
         unit/server_catalog_tests.cpp
         unit/server_deltas_tests.cpp

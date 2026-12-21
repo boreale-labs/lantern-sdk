@@ -277,7 +277,7 @@ Read<PeerReply> read_peer_datagram(std::span<const std::byte> datagram, const De
     const PeerReply& reply = **read;
     if (reply.lantern != "peer")
         return fail(Category::invalid_response, "a datagram that is not a peer's reply (SPEC.md 19.5)");
-    if (!is_uuid(reply.uid) || reply.port == 0 || reply.port > 65535 || reply.slots == 0 || reply.slots > 8)
+    if (reply.port == 0 || reply.port > 65535 || reply.slots == 0 || reply.slots > 8)
         return fail(Category::invalid_response, "a peer's reply not of SPEC.md 19.5's form");
     if (reply.base.empty() || reply.base.front() != '/' || reply.base.starts_with("//")
         || reply.base.back() == '/' || reply.base.find_first_of("?#") != String::npos
@@ -290,17 +290,37 @@ Read<PeerReply> read_peer_datagram(std::span<const std::byte> datagram, const De
     if (reply.servers.empty() || reply.servers.size() > 16
         || !std::ranges::all_of(reply.servers, [](const String& uid) { return is_uuid(uid); }))
         return fail(Category::invalid_response, "a peer's servers are 1 to 16 uids (SPEC.md 19.5)");
+    // L-19.5-5: a uid that is not a UUID in lower case is no uid: the peer is one the client cannot
+    // identify (it is no pin's), not a reply to drop
+    if (!is_peer_uid(reply.uid))
+        (**read).uid.clear();
     return read;
 }
 
 bool is_peer_uid(std::string_view uid) noexcept
 {
-    return is_uuid(uid);
+    const auto lower_hex = [](std::string_view part)
+    {
+        return std::ranges::all_of(
+            part, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    };
+    return uid.size() == 36 && uid[8] == '-' && uid[13] == '-' && uid[18] == '-' && uid[23] == '-'
+        && lower_hex(uid.substr(0, 8)) && lower_hex(uid.substr(9, 4)) && lower_hex(uid.substr(14, 4))
+        && lower_hex(uid.substr(19, 4)) && lower_hex(uid.substr(24));
+}
+
+std::string_view peer_identity(std::optional<std::string_view> txt, std::string_view reply) noexcept
+{
+    if (!txt)
+        return is_peer_uid(reply) ? reply : std::string_view {};
+    if (!is_peer_uid(*txt))
+        return {};
+    return reply.empty() || reply == *txt ? *txt : std::string_view {};
 }
 
 Result<String> peer_reply_text(const PeerAnnouncement& peer, const Allocator& allocator)
 {
-    if (!is_uuid(peer.uid) || peer.name.empty() || peer.port == 0 || peer.slots == 0 || peer.slots > 8
+    if (!is_peer_uid(peer.uid) || peer.name.empty() || peer.port == 0 || peer.slots == 0 || peer.slots > 8
         || peer.base.empty() || peer.base.front() != '/' || peer.base.starts_with("//")
         || peer.base.back() == '/' || peer.base.find_first_of("?# ") != std::string_view::npos
         || peer.servers.empty() || peer.servers.size() > 16

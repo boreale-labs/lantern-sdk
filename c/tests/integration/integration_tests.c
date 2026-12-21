@@ -1264,14 +1264,14 @@ static void v05_grants_peers_mirrors(void)
     bool holds                       = false;
     /* The C API has no pin store or prompter for peers yet (SPEC.md 19.6): a peer is
        refused, and nothing is sent to it, until the C slice of the pinning adds them */
-    CHECK_STATUS(lantern_client_peer_holds(d.client, &peer, grant, &holds, &error), LANTERN_ERROR_USAGE);
+    CHECK_STATUS(lantern_client_peer_holds(d.client, &peer, grant, &holds, &error), LANTERN_ERROR_REFUSED);
     CHECK(!holds);
     memory_sink sink;
     lantern_download_sink* out    = memory_sink_make(&sink);
     lantern_download_state* state = NULL;
     REQUIRE_STATUS(lantern_download_state_create(NULL, &state, NULL), LANTERN_OK);
     CHECK_STATUS(lantern_client_download_from_peer(d.client, &peer, grant, &target, state, out, &error),
-        LANTERN_ERROR_USAGE);
+        LANTERN_ERROR_REFUSED);
     CHECK(sink.size == 0);
 
     /* A mirror: the server's own file at another address, read untrusted */

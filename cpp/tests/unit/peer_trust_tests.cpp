@@ -285,12 +285,12 @@ TEST_CASE("peer trust: a pin belongs to a uid, not to an address (L-19.6-6)")
     other.uid          = "6f1c2a8e-0000-4000-8000-0000000000b2";
     REQUIRE(peers.download(other, trust));
     CHECK(peers.pins.pins.contains("6f1c2a8e-0000-4000-8000-0000000000b2"));
-    // A peer with no uid (a DNS-SD record) cannot be pinned
+    // A peer with no uid (L-19.5-6) has no pin: it asks (nobody here), and is refused
     PeerEndpoint nameless = peers.endpoint(true, peers.shown());
     nameless.uid          = {};
     const auto none       = peers.download(nameless, trust);
     REQUIRE_FALSE(none);
-    CHECK(none.error().category() == Category::usage);
+    CHECK(none.error().category() == Category::refused);
     // Forgetting is the store's (L-19.6-7): the peer is in first sight again
     REQUIRE(peers.pins.forget(some_peer_uid));
     REQUIRE(peers.download(peers.endpoint(true, peers.shown()), trust));
@@ -358,4 +358,106 @@ TEST_CASE("peer reply: a peer announces its spki, and only an HTTPS peer does (L
     REQUIRE(old_read);
     REQUIRE(*old_read);
     CHECK_FALSE((*old_read)->spki);
+}
+
+TEST_CASE("peer identity: the vectors' uid comes from the record or a reply, never from the name (L-19.5-5)")
+{
+    const json::Value* cases = vector_cases().find("identity");
+    REQUIRE(cases != nullptr);
+    CHECK(cases->items().size() >= 7);
+    for (const json::Value& entry : cases->items())
+    {
+        const std::string name(entry.find("name")->text());
+        const json::Value* txt   = entry.find("txt_uid");
+        const json::Value* reply = entry.find("reply_uid");
+        const json::Value* want  = entry.find("uid");
+        REQUIRE((txt != nullptr && reply != nullptr && want != nullptr));
+        const std::optional<std::string_view> from_txt
+            = txt->is_string() ? std::optional<std::string_view>(txt->text()) : std::nullopt;
+        const std::string_view got
+            = peer_identity(from_txt, reply->is_string() ? reply->text() : std::string_view {});
+        CHECK_MESSAGE(got == (want->is_string() ? want->text() : std::string_view {}), name);
+    }
+    CHECK_FALSE(is_peer_uid("6F1C2A8E-0000-4000-8000-0000000000A1"));
+    CHECK(is_peer_uid(some_peer_uid));
+}
+
+TEST_CASE("peer pins: a peer with no uid is in a state that asks, and has no pin to keep (L-19.6-10)")
+{
+    const json::Value* cases = vector_cases().find("no_uid");
+    REQUIRE(cases != nullptr);
+    CHECK(cases->items().size() >= 4);
+    for (const json::Value& entry : cases->items())
+    {
+        const std::string name(entry.find("name")->text());
+        PeerObservation seen;
+        seen.no_uid              = true;
+        seen.tls                 = entry.find("tls")->boolean();
+        seen.announced           = digest_at(entry, "announced_spki");
+        seen.presented           = digest_at(entry, "presented_spki");
+        const PeerAssessment got = assess_peer(pin_of(entry), seen);
+        CHECK_MESSAGE(got.state == state_named(entry.find("state")->text()), name);
+        CHECK_MESSAGE(got.asks(), name);
+        const json::Value* choices = entry.find("choices");
+        REQUIRE(choices != nullptr);
+        const std::span<const PeerChoice> offered = peer_choices(false);
+        REQUIRE(choices->items().size() == offered.size());
+        CHECK(offered.front() == PeerChoice::trust_once);
+        CHECK(offered.back() == PeerChoice::refuse);
+        CHECK(peer_choices(true).size() == 3);
+        CHECK_FALSE(peer_state_words(got.state, false).empty());
+    }
+}
+
+TEST_CASE("peer trust: a peer with no uid is asked about, never pinned, and 'pin' is a refusal")
+{
+    Peers peers;
+    ScriptedPrompter user(PeerChoice::trust_once);
+    PeerTrust trust(peers.pins, &user);
+    PeerEndpoint no_uid = peers.endpoint(true, peers.shown());
+    no_uid.uid          = {};
+    // Not First sight, though its certificate is the one it announces: nothing to pin it to
+    REQUIRE(peers.download(no_uid, trust));
+    CHECK(user.asked == std::vector<PeerState> { PeerState::unpinnable });
+    CHECK(peers.pins.pins.empty());
+    CHECK(peers.pins.stores == 0);
+    // Trust once holds for that transfer only
+    REQUIRE(peers.download(no_uid, trust));
+    CHECK(user.asked.size() == 2);
+    user.choice       = PeerChoice::pin;
+    const auto pinned = peers.download(no_uid, trust);
+    REQUIRE_FALSE(pinned);
+    CHECK(pinned.error().category() == Category::refused);
+    CHECK(peers.pins.pins.empty());
+    // A name or a record that is no UUID is no uid either
+    no_uid.uid  = "Lea's Switch";
+    user.choice = PeerChoice::refuse;
+    CHECK_FALSE(peers.download(no_uid, trust));
+    CHECK(peers.pins.pins.empty());
+    // Plain HTTP: Unprotected
+    PeerEndpoint plain = peers.endpoint(false);
+    plain.uid          = {};
+    CHECK_FALSE(peers.download(plain, trust));
+    CHECK(user.asked.back() == PeerState::unprotected);
+    // No one to ask: refused
+    PeerTrust nobody(peers.pins);
+    CHECK_FALSE(peers.download(no_uid, nobody));
+}
+
+TEST_CASE("peer replies: a uid that is not a lower-case UUID leaves a peer with no uid (L-19.5-5)")
+{
+    const auto read = [](std::string_view uid)
+    {
+        const std::string text = std::string(R"({"schema":1,"lantern":"peer","uid":")") + std::string(uid)
+            + R"(","name":"Hall console","port":47116,"base":"/lantern","tls":false,"slots":2,"servers":[")"
+            + std::string(some_peer_uid) + R"("]})";
+        const auto datagram = std::as_bytes(std::span(text.data(), text.size()));
+        auto got            = read_peer_datagram(datagram);
+        REQUIRE(got);
+        REQUIRE(*got);
+        return std::string((*got)->uid);
+    };
+    CHECK(read(some_peer_uid) == some_peer_uid);
+    CHECK(read("lea-switch").empty());
+    CHECK(read("6F1C2A8E-0000-4000-8000-0000000000A1").empty());
 }

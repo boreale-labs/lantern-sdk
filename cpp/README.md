@@ -161,8 +161,8 @@ for peers and the sync: see
   a local address only, five answers a second at most for an address, the
   uid, name, port, base and versions of the handshake), and `DnssdResponder`
   advertises `_lantern._tcp` (`for_server()`: `uid`, `path`, `v`) or, for a
-  console that shares its files, `_lantern-peer._tcp` (`for_peer()`: `servers`,
-  `path`, `v`, `tls`). It probes for the instance's name and takes `Name (2)`
+  console that shares its files, `_lantern-peer._tcp` (`for_peer()`: `uid`,
+  `servers`, `path`, `v`, `tls`). It probes for the instance's name and takes `Name (2)`
   when another holds it, announces twice, answers a question on the group, one
   that wants a unicast answer and a one-shot question (RFC 6762 § 6.7), and
   says goodbye. Both work over the `UdpSocket` the app gives, one datagram at
@@ -920,9 +920,30 @@ own, tested with `vectors/peer-pinning.json`.
 A peer announces itself with `peer_reply_text` (the datagram answering a
 discovery request that asks for peers) and `DnssdResponder::for_peer`; a
 peer that speaks HTTPS gives `spki`, the SHA-256 of its certificate's SPKI
-(`spki_sha256`), in both, and a plain one gives none. A DNS-SD record has no
-`uid`, so a peer found only that way is completed from its reply before it can be
-pinned.
+(`spki_sha256`), in both, and a plain one gives none. A peer's `uid` is its
+own, in its reply and in the `uid=` of its DNS-SD record (§ 19.5): the browse
+takes it from there, never from the instance name, `name` or the address
+(`peer_identity()` applies L-19.5-5 and L-19.5-6, with the vectors'
+`identity`), and a `uid` that is not a UUID in lower case, or that a reply
+contradicts, is none. A peer with no `uid` (an older one) has no pin looked up
+or kept: `PeerEndpoint::uid` is empty, it is always asked about (*unpinnable*
+over HTTPS, *unprotected* over plain HTTP), `peer_choices(false)` offers
+*trust once* and *refuse* only, and a `pin` answer is a refusal.
+
+## The device's system (`min_system`)
+
+An app's `min_system` (§ 6.1, `{version, exact}`) is said before it is
+downloaded, never after. Give the client the device's version
+(`ClientConfig::system`, dotted, in the profile's numbering;
+`system_version_from_packed()` reads a Switch's `RequiredSystemVersion`) and
+point `DownloadTarget::min_system` at the app's: `download`,
+`download_from_mirror`, `download_with_mirrors`, `download_from_peer` and
+`download_with_seeds`/`_index` then call the app's `SystemDecider`
+(`ClientConfig::system_decide`) once per call, before they read anything. With
+none, a floor goes on and an exact version is refused (`Category::refused`).
+`check_min_system()` is the decision alone (vectors `min-system.json`). A
+`min_system` that is not `{version: string, exact: boolean}` is ignored when the
+app is read, and so is a version that is not dotted.
 
 A console that shares its files answers with `PeerGate`: the app's HTTP
 server gives it each request (method, target, `Lantern-Grant`, `Range`,
