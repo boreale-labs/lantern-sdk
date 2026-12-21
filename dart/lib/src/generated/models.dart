@@ -1691,6 +1691,7 @@ final class DiscoveryPeer {
   final int port;
   final String base;
   final bool tls;
+  final String? spki;
   final int slots;
   final List<String> servers;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
@@ -1704,12 +1705,13 @@ final class DiscoveryPeer {
     required this.port,
     required this.base,
     required this.tls,
+    this.spki,
     required this.slots,
     required this.servers,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'lantern', 'uid', 'name', 'port', 'base', 'tls', 'slots', 'servers'};
+  static const Set<String> keys = <String>{'schema', 'lantern', 'uid', 'name', 'port', 'base', 'tls', 'spki', 'slots', 'servers'};
 
   factory DiscoveryPeer.fromJson(Object? data, [String where = 'DiscoveryPeer']) {
     final o = asObject(data, where);
@@ -1721,6 +1723,7 @@ final class DiscoveryPeer {
       port: req<int>(o, 'port', where, asInt),
       base: req<String>(o, 'base', where, asString),
       tls: req<bool>(o, 'tls', where, asBool),
+      spki: opt<String>(o, 'spki', where, asString),
       slots: req<int>(o, 'slots', where, asInt),
       servers: req<List<String>>(o, 'servers', where, (v, w) => asList<String>(v, w, asString)),
       extra: extras(o, keys),
@@ -1744,10 +1747,14 @@ final class DiscoveryPeer {
     out['base'] = f5;
     final f6 = tls;
     out['tls'] = f6;
-    final f7 = slots;
-    out['slots'] = f7;
-    final f8 = servers;
-    out['servers'] = [for (final e27 in f8) e27];
+    final f7 = spki;
+    if (f7 != null) {
+      out['spki'] = f7;
+    }
+    final f8 = slots;
+    out['slots'] = f8;
+    final f9 = servers;
+    out['servers'] = [for (final e27 in f9) e27];
     out.addAll(extra);
     return out;
   }
