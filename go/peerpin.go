@@ -50,6 +50,19 @@ const (
 // PeerChoices are the choices offered in a state that asks, the default last (L-19.6-4).
 var PeerChoices = []PeerChoice{PeerTrustOnce, PeerPinIt, PeerRefuse}
 
+// PeerChoicesWithoutUID are the choices for a peer with no uid, which has no pin to keep
+// (L-19.6-10): trust once or refuse, the default last.
+var PeerChoicesWithoutUID = []PeerChoice{PeerTrustOnce, PeerRefuse}
+
+// PeerChoicesFor are the choices a state that asks offers: PeerChoices, or PeerChoicesWithoutUID
+// for a peer that has no uid.
+func PeerChoicesFor(hasUID bool) []PeerChoice {
+	if hasUID {
+		return PeerChoices
+	}
+	return PeerChoicesWithoutUID
+}
+
 // PeerObservation is what a client saw of a peer before it sent anything but the TLS handshake:
 // whether the peer answers HTTPS, the fingerprint its reply or record announces ("" when none),
 // and the fingerprint of the certificate of the connection itself ("" over plain HTTP).
@@ -57,11 +70,20 @@ type PeerObservation struct {
 	TLS       bool
 	Announced string
 	Presented string
+	// NoUID is set for a peer that has no uid (SPEC.md § 19.5): it has no pin, whatever the pin
+	// table says, and is in Unpinnable (HTTPS) or Unprotected (plain HTTP) (L-19.6-10).
+	NoUID bool
 }
 
 // ClassifyPeer puts a peer in its state from the pin held for its uid (nil when none) and what was
 // seen (SPEC.md § 19.6). Fingerprints are compared without case.
 func ClassifyPeer(pin *PeerPin, seen PeerObservation) PeerState {
+	if seen.NoUID { // nothing to pin it to (L-19.5-6, L-19.6-10)
+		if seen.TLS {
+			return PeerUnpinnable
+		}
+		return PeerUnprotected
+	}
 	tlsPin := pin != nil && pin.Mode == PinTLS
 	if !seen.TLS {
 		switch {

@@ -59,6 +59,10 @@ var names = map[string]string{
 // lenient fields are taken by a reader even when a writer must give them.
 var lenient = map[[2]string]bool{{"Homebrew", "kind"}: true}
 
+// tolerant fields are left out, and kept in Extra, when their value cannot be read, so that a reader
+// never rejects a document for a field it may ignore.
+var tolerant = map[[2]string]bool{{"App", "min_system"}: true}
+
 type effective struct{ method, vocab, def, section, why string }
 
 // effectives are the fields of an open vocabulary, read through a method that
@@ -129,6 +133,7 @@ type fld struct {
 	key, name string
 	t         typ
 	required  bool
+	tolerant  bool
 }
 
 type mdl struct {
@@ -388,7 +393,7 @@ func (g *generator) model(where string, node object) string {
 			}
 		}
 		t := g.typeOf(prop, where+"/"+key)
-		m.fields = append(m.fields, fld{key: key, name: pascal(key), t: t, required: required[key] && !lenient[[2]string{name, key}]})
+		m.fields = append(m.fields, fld{key: key, name: pascal(key), t: t, required: required[key] && !lenient[[2]string{name, key}], tolerant: tolerant[[2]string{name, key}]})
 	}
 	return name
 }
@@ -509,6 +514,9 @@ func (g *generator) source() string {
 			var flags []string
 			if f.required {
 				flags = append(flags, "required")
+			}
+			if f.tolerant {
+				flags = append(flags, "tolerant")
 			}
 			if f.t.nullable {
 				flags = append(flags, "nullable")

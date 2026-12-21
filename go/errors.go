@@ -41,6 +41,7 @@ var (
 	ErrTransport          = errors.New("lantern: transport failed")
 	ErrPinMismatch        = errors.New("lantern: the server's key is not the one pinned")
 	ErrPeerRefused        = errors.New("lantern: a peer that was not trusted (SPEC.md § 19.6)")
+	ErrSystemTooOld       = errors.New("lantern: the device's system is older than the app's min_system (SPEC.md § 6.1)")
 	ErrInsecureTransport  = errors.New("lantern: plain HTTP to an address that is not a loopback one")
 	ErrUnexpectedResponse = errors.New("lantern: an answer the protocol does not allow here")
 )

@@ -181,7 +181,10 @@ func (c *Client) DownloadPackageWithSeedsVia(ctx context.Context, entry *lantern
 }
 
 func (c *Client) deltaDownload(ctx context.Context, app *lantern.App, ref *lantern.ChunksRef, path string, seeds [][]byte, src Sources, progress func(done, total int64)) (*DeltaReport, error) {
-	whole := func() (*DeltaReport, error) { return nil, c.Download(ctx, app, path, progress) }
+	if err := c.checkSystem(ctx, app); err != nil { // before anything is read
+		return nil, err
+	}
+	whole := func() (*DeltaReport, error) { return nil, c.downloadAll(ctx, app, path, progress) }
 	if ref == nil || len(seeds) == 0 {
 		return whole()
 	}

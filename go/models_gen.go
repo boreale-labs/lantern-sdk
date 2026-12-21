@@ -383,7 +383,7 @@ type App struct {
 	File          string        `json:"file" lantern:"required"`
 	Atlas         *string       `json:"atlas"`
 	InstalledSize *int64        `json:"installed_size"`
-	MinSystem     *MinSystem    `json:"min_system"`
+	MinSystem     *MinSystem    `json:"min_system" lantern:"tolerant"`
 	Mirrors       []Mirror      `json:"mirrors"`
 	Chunks        *ChunksRef    `json:"chunks"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).

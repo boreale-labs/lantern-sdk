@@ -71,6 +71,15 @@ type Options struct {
 	// PeerDecide asks the user what to do with a peer in a state that asks (§ 19.6). Without it,
 	// the client refuses the peer: it never chooses for its user (L-19.6-5).
 	PeerDecide PeerDecider
+	// System is the device's system version, dotted, in the profile's numbering ("17.0.2"). With it,
+	// an app that asks for a newer system (min_system, SPEC.md § 6.1) is checked before anything is
+	// downloaded (L-6.1-8). Without it, or with one that is not dotted, nothing is said.
+	System string
+	// SystemDecide is told, before the download, that the device's system is below the app's
+	// min_system, with the words to show; it returns false to stop (the error is
+	// lantern.ErrSystemTooOld). Without it, a floor (exact false) goes on and an exact version is
+	// refused (L-6.1-9: never on a floor alone).
+	SystemDecide SystemDecider
 }
 
 // Deprecation is a route or schema a server said is going away (SPEC.md § 3.4).
@@ -90,11 +99,13 @@ type Client struct {
 	peer     *http.Client
 	peerPins lantern.PeerPinStore
 	// peerDecide asks the user; nil means refuse.
-	peerDecide PeerDecider
-	userAgent  string
-	platform   string
-	language   string
-	timeout    time.Duration
+	peerDecide   PeerDecider
+	system       string
+	systemDecide SystemDecider
+	userAgent    string
+	platform     string
+	language     string
+	timeout      time.Duration
 
 	mu          sync.Mutex
 	base        string
@@ -168,6 +179,7 @@ func New(rawURL string, opts Options) (*Client, error) {
 	}
 	c.mirror, c.peer = newSourceClients()
 	c.peerPins, c.peerDecide = opts.PeerPins, opts.PeerDecide
+	c.system, c.systemDecide = opts.System, opts.SystemDecide
 	if c.peerPins == nil {
 		c.peerPins = &lantern.MemoryPeerPinStore{}
 	}

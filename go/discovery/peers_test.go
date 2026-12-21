@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/discovery"
+	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
 )
 
-const peerReply = `{"schema":1,"lantern":"peer","uid":"p1","name":"Lea's Switch","port":47116,"base":"/lantern","tls":false,"slots":2,"servers":["s1","s2"]}`
+const peerReply = `{"schema":1,"lantern":"peer","uid":"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3","name":"Lea's Switch","port":47116,"base":"/lantern","tls":false,"slots":2,"servers":["s1","s2"]}`
 
 func TestReadPeerReply(t *testing.T) {
 	p := discovery.ReadPeerReply([]byte(peerReply), "192.168.1.30")
@@ -73,7 +75,7 @@ func TestDiscoverPeersAsksForPeersAndKeepsTheOnesOfAServer(t *testing.T) {
 		if err != nil || string(buf[:n]) != string(discovery.PeersRequest) {
 			return
 		}
-		other := strings.Replace(strings.Replace(peerReply, `"p1"`, `"p2"`, 1), `["s1","s2"]`, `["s9"]`, 1)
+		other := strings.Replace(strings.Replace(peerReply, `"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"`, `"5e9a3c70-81d4-4f26-b7a5-3c0e9d12a8f4"`, 1), `["s1","s2"]`, `["s9"]`, 1)
 		for _, r := range []string{`{"schema":1,"lantern":"server","uid":"u","name":"n","base":"/api","port":8443,"versions":[1]}`, peerReply, peerReply, other} {
 			_, _ = responder.WriteTo([]byte(r), from)
 		}
@@ -82,7 +84,7 @@ func TestDiscoverPeersAsksForPeersAndKeepsTheOnesOfAServer(t *testing.T) {
 	if err != nil || len(peers) != 2 {
 		t.Fatalf("%+v %v", peers, err)
 	}
-	if got := discovery.PeersOf(peers, "s1"); len(got) != 1 || got[0].UID != "p1" {
+	if got := discovery.PeersOf(peers, "s1"); len(got) != 1 || got[0].UID != "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3" {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -140,17 +142,17 @@ func TestPeerFromTXTSPKI(t *testing.T) {
 }
 
 func TestPeerReplyAndTXTAnnounceSPKI(t *testing.T) {
-	a := discovery.PeerAnnouncement{UID: "p1", Name: "Lea's Switch", Port: 47116, Base: "/lantern", TLS: true, SPKI: spkiA, Slots: 2, Servers: []string{"s1"}}
+	a := discovery.PeerAnnouncement{UID: "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3", Name: "Lea's Switch", Port: 47116, Base: "/lantern", TLS: true, SPKI: spkiA, Slots: 2, Servers: []string{"s1"}}
 	reply, err := discovery.PeerReply(a)
 	if err != nil || !strings.Contains(string(reply), `"spki":"`+spkiA+`"`) {
 		t.Fatalf("%s %v", reply, err)
 	}
 	p := discovery.ReadPeerReply(reply, "192.168.1.30")
-	if p == nil || p.SPKI != spkiA || p.UID != "p1" || !p.TLS {
+	if p == nil || p.SPKI != spkiA || p.UID != "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3" || !p.TLS {
 		t.Fatalf("what a peer says is not what a client reads: %+v", p)
 	}
 	txt, err := discovery.PeerTXT(a)
-	if err != nil || strings.Join(txt, " ") != "servers=s1 path=/lantern v=1 tls=1 spki="+spkiA {
+	if err != nil || strings.Join(txt, " ") != "uid=0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3 servers=s1 path=/lantern v=1 tls=1 spki="+spkiA {
 		t.Fatalf("%v %v", txt, err)
 	}
 	plain := a
@@ -170,6 +172,72 @@ func TestPeerReplyAndTXTAnnounceSPKI(t *testing.T) {
 		}
 		if _, err := discovery.PeerTXT(bad); err == nil {
 			t.Errorf("%+v", bad)
+		}
+	}
+}
+
+// The vectors of SPEC.md § 19.5 (vectors/peer-pinning.json, "identity"): a peer's uid is the record's
+// or a reply's, never the instance name (L-19.5-4 to 6).
+func TestPeerIdentityVectors(t *testing.T) {
+	var v struct {
+		Identity []struct {
+			Name     string  `json:"name"`
+			Instance string  `json:"instance"`
+			TXTUID   *string `json:"txt_uid"`
+			ReplyUID *string `json:"reply_uid"`
+			UID      *string `json:"uid"`
+		} `json:"identity"`
+	}
+	testutil.Vectors(t, "peer-pinning", &v)
+	if len(v.Identity) == 0 {
+		t.Fatal("no vectors")
+	}
+	str := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	for _, c := range v.Identity {
+		if got := lantern.PeerIdentity(str(c.TXTUID), c.TXTUID != nil, str(c.ReplyUID)); got != str(c.UID) {
+			t.Errorf("%s: PeerIdentity = %q, want %q", c.Name, got, str(c.UID))
+		}
+		txt := map[string]string{"servers": "s1", "path": "/lantern", "v": "1", "tls": "0"}
+		if c.TXTUID != nil {
+			txt["uid"] = *c.TXTUID
+		}
+		p := discovery.PeerFromTXTWithReply("10.0.0.7", 47116, txt, c.Instance, str(c.ReplyUID))
+		if p == nil || p.UID != str(c.UID) || p.Name != c.Instance {
+			t.Errorf("%s: %+v, want uid %q and the instance as its name only", c.Name, p, str(c.UID))
+		}
+	}
+}
+
+func TestReadPeerReplyWithoutAUUIDIsAPeerWithNoUID(t *testing.T) {
+	for _, uid := range []string{"p1", "0B6F1D4E-52A7-4C1B-9E30-7D2C8A41F6B3", ""} {
+		doc := strings.Replace(peerReply, `"`+"0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"+`"`, `"`+uid+`"`, 1)
+		if p := discovery.ReadPeerReply([]byte(doc), "192.168.1.30"); p == nil || p.UID != "" {
+			t.Errorf("uid %q: %+v, want a peer with no uid", uid, p)
+		}
+	}
+}
+
+func TestPeerAnnouncesItsUIDAndOnlyAUUID(t *testing.T) {
+	a := discovery.PeerAnnouncement{UID: "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3", Name: "Lea's Switch", Port: 47116, Base: "/lantern", Slots: 1}
+	txt, err := discovery.PeerTXT(a)
+	if err != nil || txt[0] != "uid="+a.UID {
+		t.Fatalf("%v %v", txt, err)
+	}
+	if p := discovery.PeerFromTXT("10.0.0.7", 47116, map[string]string{"uid": a.UID, "path": a.Base, "v": "1", "tls": "0"}, "x"); p == nil || p.UID != a.UID {
+		t.Fatalf("a client does not read what a peer announces: %+v", p)
+	}
+	for _, uid := range []string{"p1", "", "Lea's Switch"} {
+		a.UID = uid
+		if _, err := discovery.PeerTXT(a); err == nil {
+			t.Errorf("uid %q announced in a record", uid)
+		}
+		if _, err := discovery.PeerReply(a); err == nil {
+			t.Errorf("uid %q announced in a reply", uid)
 		}
 	}
 }

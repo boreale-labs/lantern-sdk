@@ -196,3 +196,40 @@ func TestPeerPinBelongsToItsUidAndTheServerGetsTheFile(t *testing.T) {
 		t.Fatalf("%q %v hits %d", from, err, plain.src.hits.Load())
 	}
 }
+
+// A peer with no uid (SPEC.md § 19.5, L-19.5-6, L-19.6-10) has no pin to look up or keep, and is
+// offered trust once and refuse: an answer "pin" is a refusal.
+func TestPeerWithNoUIDHasNoPin(t *testing.T) {
+	for _, secure := range []bool{true, false} {
+		f := newPeerFixture(t, secure)
+		f.peer.UID = ""
+		want := lantern.PeerUnprotected
+		if secure {
+			want = lantern.PeerUnpinnable // its certificate is the announced one, and still nothing to pin
+		}
+		// a pin kept under the empty uid, or the name, is never read
+		f.pins.Save("", lantern.PeerPin{Mode: lantern.PinTLS, SPKI: f.spki})
+		f.pins.Save(f.peer.Name, lantern.PeerPin{Mode: lantern.PinTLS, SPKI: f.spki})
+		f.answer = lantern.PeerPinIt
+		if err := f.open(); !errors.Is(err, lantern.ErrPeerRefused) || f.src.hits.Load() != 0 {
+			t.Fatalf("secure %t, pin: %v", secure, err)
+		}
+		if len(f.asked) != 1 || f.asked[0].State != want || f.asked[0].Pin != nil {
+			t.Fatalf("secure %t: asked %+v", secure, f.asked)
+		}
+		if pins, _ := f.pins.Pins(); len(pins) != 2 {
+			t.Fatalf("secure %t: a pin was kept: %v", secure, pins)
+		}
+		f.answer = lantern.PeerTrustOnce
+		if err := f.open(); err != nil || f.src.hits.Load() == 0 {
+			t.Fatalf("secure %t, trust once: %v", secure, err)
+		}
+		f.answer = lantern.PeerRefuse
+		if err := f.open(); !errors.Is(err, lantern.ErrPeerRefused) {
+			t.Fatalf("secure %t, refuse: %v", secure, err)
+		}
+		if len(f.asked) != 3 {
+			t.Fatalf("secure %t: asked %d times, once a transfer", secure, len(f.asked))
+		}
+	}
+}

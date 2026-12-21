@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -222,6 +223,10 @@ type Peer struct {
 	Port    int
 	Base    string
 	TLS     bool
+	// UID is the peer's own uid (SPEC.md § 19.5, L-19.5-4 to 6): from its reply or the uid= of its
+	// DNS-SD record, never from the instance name, Name or the address. "" when the peer cannot be
+	// identified (an older peer, a uid that is not a UUID, or two that disagree): it has no pin, and
+	// only "trust once" or "refuse" (L-19.6-10).
 	UID     string
 	Name    string
 	Slots   int
@@ -251,4 +256,31 @@ func BlobURL(peer, sha256 string) (string, error) {
 		return "", fmt.Errorf("lantern: sha256 is 64 lower-case hex digits")
 	}
 	return strings.TrimRight(peer, "/") + "/v1/blobs/sha256/" + sha256, nil
+}
+
+var peerUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsPeerUID reports whether s is the form of a peer's uid (SPEC.md § 4.2, § 19.5): a UUID in lower case.
+func IsPeerUID(s string) bool { return peerUIDPattern.MatchString(s) }
+
+// PeerIdentity is the uid of a peer found by DNS-SD (SPEC.md § 19.5, L-19.5-5, L-19.5-6): the TXT
+// key uid (txt, hasTXT when the record has the key), or when the record has none the uid of a reply
+// from the peer's address (reply, "" when none was asked or given). "" when the peer cannot be
+// identified: a record whose uid is not a UUID, a record and a reply that disagree, or no uid at
+// all. The instance name is a label, and is no argument here. Test vectors:
+// vectors/peer-pinning.json, "identity".
+func PeerIdentity(txt string, hasTXT bool, reply string) string {
+	if !hasTXT {
+		if IsPeerUID(reply) {
+			return reply
+		}
+		return ""
+	}
+	if !IsPeerUID(txt) {
+		return ""
+	}
+	if reply == "" || reply == txt {
+		return txt
+	}
+	return ""
 }

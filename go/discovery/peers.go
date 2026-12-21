@@ -23,7 +23,8 @@ const PeerServiceType = "_lantern-peer._tcp"
 // ReadPeerReply reads a peer's reply (SPEC.md § 19.5), or nil when it is not one this library
 // reads: above 1200 bytes, not UTF-8 JSON, of a newer schema, not a peer's, with a field not of
 // its form, or plain HTTP from an address outside a private network (a grant never goes there,
-// L-19.4-6). A hint, as any reply.
+// L-19.4-6). A reply whose uid is not a UUID in lower case is a peer the client cannot identify
+// (L-19.5-5): it is read, with UID "". A hint, as any reply.
 func ReadPeerReply(data []byte, address string) *lantern.Peer {
 	if len(data) > lantern.MaxDatagram {
 		return nil
@@ -41,6 +42,12 @@ func ReadPeerReply(data []byte, address string) *lantern.Peer {
 		return nil
 	}
 	uid, okUID := obj["uid"].(string)
+	if len(uid) > 64 {
+		okUID = false
+	}
+	if !lantern.IsPeerUID(uid) { // a reply whose uid is not a UUID is a peer it cannot identify (L-19.5-5)
+		uid = ""
+	}
 	name, okName := obj["name"].(string)
 	base, _ := obj["base"].(string)
 	tls, okTLS := obj["tls"].(bool)
@@ -48,7 +55,7 @@ func ReadPeerReply(data []byte, address string) *lantern.Peer {
 	slots, okSlots := integer(obj["slots"])
 	list, okList := obj["servers"].([]any)
 	spki, hasSPKI := obj["spki"]
-	if obj["lantern"] != "peer" || !okUID || len(uid) < 1 || len(uid) > 64 || !okName || !baseOK(base) || !okTLS ||
+	if obj["lantern"] != "peer" || !okUID || !okName || !baseOK(base) || !okTLS ||
 		!okPort || port < 1 || port > 65535 || !okSlots || slots < 1 || slots > 8 || !okList || len(list) > 16 {
 		return nil
 	}
@@ -85,10 +92,20 @@ func peer(address string, port int, base string, tls bool, uid, name string, slo
 	}
 }
 
-// PeerFromTXT reads a peer's DNS-SD advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=1`,
-// `tls=0|1`), or nil when it is not one this library reads. A peer's slots are not advertised: one
-// is assumed. txt maps the record's keys to their values; name is the instance's.
+// PeerFromTXT reads a peer's DNS-SD advertisement (SPEC.md § 19.5: `uid=`, `servers=`, `path=`,
+// `v=1`, `tls=0|1`), or nil when it is not one this library reads. A peer's slots are not
+// advertised: one is assumed. txt maps the record's keys to their values; name is the instance's,
+// a label for people and never the peer's uid (L-19.5-4, L-19.5-5). A record with no usable `uid`
+// gives a peer with UID "" (see PeerFromTXTWithReply).
 func PeerFromTXT(address string, port int, txt map[string]string, name string) *lantern.Peer {
+	return PeerFromTXTWithReply(address, port, txt, name, "")
+}
+
+// PeerFromTXTWithReply is PeerFromTXT for a client that asked the peer's address with a datagram
+// (SPEC.md § 4.1): replyUID is the uid of the reply that came from it, "" when none. The peer's UID is
+// the record's, or the reply's when the record has none; "" when it cannot be identified, that is when
+// the record's is not a UUID or the record and the reply disagree (L-19.5-5, L-19.5-6).
+func PeerFromTXTWithReply(address string, port int, txt map[string]string, name, replyUID string) *lantern.Peer {
 	servers, path := txt["servers"], txt["path"]
 	if v, err := strconv.Atoi(txt["v"]); err != nil || v < 1 || !baseOK(path) || port < 1 || port > 65535 {
 		return nil
@@ -109,7 +126,8 @@ func PeerFromTXT(address string, port int, txt map[string]string, name string) *
 	if hasSPKI && (txt["tls"] != "1" || !lantern.ValidPeerSPKI(announced)) { // only with tls=1, as L-19.5-3 says
 		return nil
 	}
-	p := peer(address, port, path, txt["tls"] == "1", "", name, 1, list)
+	recorded, hasUID := txt["uid"]
+	p := peer(address, port, path, txt["tls"] == "1", lantern.PeerIdentity(recorded, hasUID, replyUID), name, 1, list)
 	if p != nil {
 		p.SPKI = announced
 	}
@@ -133,8 +151,8 @@ type PeerAnnouncement struct {
 
 func (a PeerAnnouncement) check() error {
 	switch {
-	case a.UID == "" || len(a.UID) > 64 || a.Name == "":
-		return fmt.Errorf("lantern: a peer has a uid of 1 to 64 characters and a name")
+	case !lantern.IsPeerUID(a.UID) || a.Name == "":
+		return fmt.Errorf("lantern: a peer has a uid (a UUID in lower case, L-19.5-4) and a name")
 	case a.Port < 1 || a.Port > 65535 || !baseOK(a.Base):
 		return fmt.Errorf("lantern: a peer's port is 1 to 65535 and its base a path")
 	case a.Slots < 1 || a.Slots > 8 || len(a.Servers) > 16:
@@ -185,7 +203,7 @@ func PeerReply(a PeerAnnouncement) ([]byte, error) {
 }
 
 // PeerTXT is the TXT record of a peer's DNS-SD advertisement as `_lantern-peer._tcp` (SPEC.md
-// § 19.5): `servers=`, `path=`, `v=1`, `tls=0|1` and, with tls=1, `spki=`.
+// § 19.5): `uid=` (L-19.5-4), `servers=`, `path=`, `v=1`, `tls=0|1` and, with tls=1, `spki=`.
 func PeerTXT(a PeerAnnouncement) ([]string, error) {
 	if err := a.check(); err != nil {
 		return nil, err
@@ -194,7 +212,7 @@ func PeerTXT(a PeerAnnouncement) ([]string, error) {
 	if a.TLS {
 		tls = "1"
 	}
-	txt := []string{"servers=" + strings.Join(a.Servers, ","), "path=" + a.Base, "v=1", "tls=" + tls}
+	txt := []string{"uid=" + a.UID, "servers=" + strings.Join(a.Servers, ","), "path=" + a.Base, "v=1", "tls=" + tls}
 	if a.TLS {
 		txt = append(txt, "spki="+a.SPKI)
 	}
