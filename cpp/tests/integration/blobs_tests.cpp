@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdlib>
 #include <span>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -28,8 +29,7 @@ class TempDir
   public:
     TempDir()
     {
-        std::string pattern = std::string(std::getenv("TMPDIR") != nullptr ? std::getenv("TMPDIR") : "/tmp")
-            + "/lantern-blobs-XXXXXX";
+        std::string pattern = (std::filesystem::temp_directory_path() / "lantern-blobs-XXXXXX").string();
         REQUIRE(::mkdtemp(pattern.data()) != nullptr);
         path_ = pattern;
     }

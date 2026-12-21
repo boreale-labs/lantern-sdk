@@ -127,7 +127,7 @@ TEST_CASE("tls: the CA store decides when nothing is pinned")
     if (test::tls_checks_ip_names())
     {
         // The certificate itself as the CA: taken, its name (IP:127.0.0.1) checked
-        auto transport = test::make_tls_transport(&trust, env("LANTERN_TEST_TLS_CERT"), random);
+        auto transport = test::make_tls_transport(&trust, "tls-cert.pem" /* in the run's folder, see run_server.py */, random);
         REQUIRE(transport);
         auto client = Client::create(*transport, config(random, &trust));
         REQUIRE(client);
