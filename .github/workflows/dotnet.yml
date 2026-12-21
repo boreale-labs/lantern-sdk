@@ -89,6 +89,9 @@ jobs:
         run: |
           uv pip install "cryptography>=42"
           uv pip install -r ../spec/tools/requirements.txt
+      - name: A server that takes only the hybrid post-quantum TLS exchange (X25519MLKEM768), for HybridTlsTests
+        if: runner.os == 'Linux'
+        run: ../tools/pq-tls-server.sh
       - name: dotnet test (the client against every scenario of the malicious test server, python/tools/hostile_server.py)
         env:
           LANTERN_PYTHON: python
