@@ -155,8 +155,8 @@ there.
   a floor goes on (L-6.1-8, L-6.1-9). Without `system`, nothing is checked.
   `checkMinSystem` decides with no network, and `systemVersionFromPacked` reads
   a Switch `RequiredSystemVersion` (the vectors of `min-system.json`). A
-  `min_system` whose `exact` is not a boolean is a document the library
-  refuses, which is stricter than the vector that ignores it.
+  `min_system` the model cannot read (an `exact` that is not a boolean) is read
+  as none, so the app is installed as it would be without the field.
 - **Discovery** (SPEC.md § 14): `discover` and `discoverPeers` over a
   `Datagram` (`UdpDatagram` in `io.dart`), and DNS-SD over mDNS, IPv4 and IPv6
   (`browse`); what is not understood is ignored and nothing reads beyond its

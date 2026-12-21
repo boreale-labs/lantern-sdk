@@ -40,16 +40,22 @@ void main() {
   group('the decision and its words (L-6.1-8, L-6.1-9)', () {
     for (final c in cases) {
       test('${c['name']}', () {
-        // The typed model refuses a flag that is not a boolean when the
-        // document is read, so nothing of that app is downloaded: stricter
-        // than the vector, which has it ignored.
-        final raw = (c['app']! as Map<String, Object?>)['min_system'];
-        MinSystem? want;
-        if (raw is Map<String, Object?> && raw['exact'] is! bool) {
-          expect(() => MinSystem.fromJson(raw), throwsFormatException);
-        } else if (raw != null) {
-          want = MinSystem.fromJson(raw);
-        }
+        // A min_system the model cannot read is read as none: the app is
+        // installed as it would be without the field
+        final app = App.fromJson({
+          'id': 'a_sys',
+          'platform': 'switch',
+          'title_id': '0100ABCD00010000',
+          'app_id': '0100ABCD00010000',
+          'type': 'base',
+          'version_code': 0,
+          'size': 100,
+          'format': 'nsp',
+          'sha256': '0' * 64,
+          'file': 'x',
+          'min_system': ?(c['app']! as Map<String, Object?>)['min_system'],
+        });
+        final want = app.minSystem;
         final found = checkMinSystem(want, c['device'] as String?);
         expect(found.decision.name, c['decision']);
         expect(found.says, c['says']);

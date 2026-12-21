@@ -92,6 +92,17 @@ T req<T>(JsonObject o, String key, String where, Reader<T> read) {
   return read(o[key], '$where.$key');
 }
 
+/// [read], but a value that is not of its form is `null`, as if the field were
+/// not there: for a field a reader ignores rather than refuses (SPEC.md § 6.1,
+/// `min_system`).
+Reader<T?> lenient<T>(Reader<T> read) => (Object? value, String where) {
+  try {
+    return read(value, where);
+  } on FormatException {
+    return null;
+  }
+};
+
 /// A field the document may leave out: `null` when it does. A field given as
 /// `null` is read by [read], which may take it (`asNullable`) or refuse it.
 T? opt<T>(JsonObject o, String key, String where, Reader<T?> read) {
