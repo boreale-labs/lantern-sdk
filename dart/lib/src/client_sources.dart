@@ -127,7 +127,21 @@ extension ClientSources on Client {
   /// Saves an app's file into [sink] as [downloadApp] does, from a peer or a
   /// mirror when it can, and from the server when none gives the file (see
   /// [downloadVia]). Gives the source the file came from.
-  Future<Source> downloadAppVia(App app, DownloadSink sink, Sources sources) {
+  ///
+  /// [system] is the device's system version, dotted, in the profile's
+  /// numbering (`17.0.2`): with it, an app that asks for a newer system
+  /// (`min_system`, SPEC.md § 6.1) is checked before anything is downloaded
+  /// (L-6.1-8) and [onSystem] is told, with both versions; it answers `false`
+  /// to stop. With none, a floor goes on and an exact version is refused
+  /// (L-6.1-9). Throws a [SystemTooOldException] for an app not downloaded.
+  Future<Source> downloadAppVia(
+    App app,
+    DownloadSink sink,
+    Sources sources, {
+    String? system,
+    SystemAsk? onSystem,
+  }) async {
+    await checkSystemBeforeDownload(app.minSystem, system, onSystem);
     if (app.size < 0) {
       throw const DocumentException('a negative size', 'size');
     }
@@ -226,7 +240,9 @@ extension ClientSources on Client {
     Transport transport,
     PeerTrust trust,
   ) async {
-    final pins = peer.uid.isEmpty ? null : trust.pins;
+    // A peer with no uid has no pin looked up or kept (L-19.5-6)
+    final uid = peer.uid;
+    final pins = uid == null ? null : trust.pins;
     final String? presented;
     if (peer.tls) {
       // Only a transport that shows the certificate before anything is sent
@@ -243,10 +259,11 @@ extension ClientSources on Client {
       presented = null;
     }
     final assessment = assessPeer(
-      pin: pins?.read(peer.uid),
+      pin: uid == null ? null : pins?.read(uid),
       tls: peer.tls,
       announced: peer.spki,
       presented: presented,
+      identified: uid != null,
     );
     var keep = false;
     if (assessment.asks) {
@@ -263,13 +280,17 @@ extension ClientSources on Client {
       if (choice == PeerChoice.refuse) {
         return false;
       }
+      // "Pin" is no choice of a peer with no uid (L-19.6-10): a refusal
+      if (choice == PeerChoice.pin && !assessment.choices.contains(choice)) {
+        return false;
+      }
       keep = choice == PeerChoice.pin;
     } else if (assessment.state == PeerState.firstSight) {
       keep = true;
     }
-    if (keep && pins != null) {
+    if (keep && pins != null && uid != null) {
       pins.write(
-        peer.uid,
+        uid,
         presented == null ? const PeerPin.plain() : PeerPin.tls(presented),
       );
     }

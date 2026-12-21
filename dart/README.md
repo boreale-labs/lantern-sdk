@@ -132,7 +132,31 @@ there.
   being the default and what a client with no one to ask takes. `IoPeerTransport`
   (`package:lantern_protocol/io.dart`) reads a peer's key after the handshake
   alone and carries a request only over the key allowed. A peer's side:
-  `peerReply` and `peerTxt` announce `spki` (required over HTTPS).
+  `peerReply` and `peerTxt` announce `spki` (required over HTTPS), and
+  `peerTxt` its own `uid`.
+- **Who a peer is** (SPEC.md § 19.5, L-19.5-4 to 6): a peer's `uid` is the one
+  it says itself, the `uid=` of its DNS-SD record or its reply's, never the
+  instance name, `name` or the address. `peerFromTxt(…, replyUid)` reads it
+  (`peerIdentity`, the vectors of `peer-pinning.json`, `identity`); a record
+  whose `uid` is not a UUID in lower case, or that a reply from the same address
+  contradicts, leaves `Peer.uid` `null`, and so does a record with no `uid`
+  and no reply (an older peer). A reply whose `uid` is not a UUID is not read.
+  A peer with no `uid` has no pin: the client looks none up and keeps none,
+  `assessPeer(identified: false)` says unpinnable (HTTPS) or unprotected (plain
+  HTTP) whatever the peer announces, and `PeerAssessment.choices` are `trustOnce`
+  and `refuse` only (a `pin` answer is a refusal, L-19.6-10).
+- **`min_system`** (SPEC.md § 6.1, Annex A.1): an app may say the oldest system
+  it asks of the device, a warning that comes before the download and never a
+  `requires` token. `downloadApp`, `downloadAppVia` and `downloadAppWithSeeds`
+  (of `Client` and `StaticLibrary`) take the device's `system` version, in the
+  profile's numbering (`17.0.2`), and say so through `onSystem` before a byte
+  is read, with both versions (`SystemCheck.says`); it answers `false` to stop
+  (`SystemTooOldException`). With no `onSystem`, an exact version is refused and
+  a floor goes on (L-6.1-8, L-6.1-9). Without `system`, nothing is checked.
+  `checkMinSystem` decides with no network, and `systemVersionFromPacked` reads
+  a Switch `RequiredSystemVersion` (the vectors of `min-system.json`). A
+  `min_system` whose `exact` is not a boolean is a document the library
+  refuses, which is stricter than the vector that ignores it.
 - **Discovery** (SPEC.md § 14): `discover` and `discoverPeers` over a
   `Datagram` (`UdpDatagram` in `io.dart`), and DNS-SD over mDNS, IPv4 and IPv6
   (`browse`); what is not understood is ignored and nothing reads beyond its

@@ -23,7 +23,7 @@ import 'dart:typed_data';
 import 'documents.dart' show schema;
 import 'error.dart' show InsecureTransportException;
 import 'limits.dart' show clip, datagram, nameBytes, printable, utf8Length;
-import 'peers.dart' show Peer, lowerHex, peerUrlZone, scopedHost;
+import 'peers.dart' show Peer, lowerHex, peerIdentity, peerUrlZone, scopedHost;
 
 part 'dnssd_server.dart';
 
@@ -292,9 +292,10 @@ Peer? readPeerReply(List<int> data, String address) {
     return null;
   }
   final spki = announced is String && tls == true ? announced : null;
+  // A peer's own `uid` is a UUID in lower case (SPEC.md § 4.2, § 19.5): a
+  // reply with another is not a peer's.
   if (uid is! String ||
-      uid.isEmpty ||
-      utf8Length(uid) > 64 ||
+      peerIdentity(uid) == null ||
       name is! String ||
       base is! String ||
       !_baseOk(base) ||
@@ -315,15 +316,20 @@ Peer? readPeerReply(List<int> data, String address) {
   return _peerOf(address, port, base, tls, uid, name, slots, servers, spki);
 }
 
-/// A peer's DNS-SD advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=1`,
-/// `tls=0|1`), or `null` when it is not one this library reads. A peer's slots
-/// are not advertised: one is assumed, and its `uid` is not known (empty).
+/// A peer's DNS-SD advertisement (SPEC.md § 19.5: `uid=`, `servers=`, `path=`,
+/// `v=1`, `tls=0|1`, `spki=`), or `null` when it is not one this library
+/// reads. A peer's slots are not advertised: one is assumed.
+///
+/// Its `uid` is the TXT key's, or [replyUid], the one a reply from the same
+/// address gave (L-19.5-5, L-19.5-6); the instance [name] is a label for
+/// people and never a `uid`, so a peer that gives none has none ([peerIdentity]).
 Peer? peerFromTxt(
   String address,
   int port,
   Map<String, String> txt,
-  String name,
-) {
+  String name, [
+  String? replyUid,
+]) {
   final base = txt['path'];
   final v = txt['v'];
   final tls = txt['tls'];
@@ -356,7 +362,7 @@ Peer? peerFromTxt(
     port,
     base,
     tls == '1',
-    '',
+    peerIdentity(txt['uid'], replyUid),
     name,
     1,
     servers,
@@ -369,7 +375,7 @@ Peer? _peerOf(
   int port,
   String base,
   bool tls,
-  String uid,
+  String? uid,
   String name,
   int slots,
   List<String> servers,

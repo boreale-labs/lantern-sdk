@@ -21,6 +21,7 @@ import 'limits.dart' show ijsonInteger, loadJson;
 import 'signatures.dart' show SigningKey, ed25519Verify, toBase64Url;
 import 'spki.dart' show shortFingerprint;
 import 'transport.dart' show Transport;
+import 'uid.dart' show isUuid;
 
 /// A grant's `purpose` (SPEC.md § 19.3).
 const String grantPurpose = 'lantern-grant-1';
@@ -354,8 +355,12 @@ final class Peer {
   /// pins, § 19.4).
   final bool tls;
 
-  /// Its own `uid` (empty when only DNS-SD told of it).
-  final String uid;
+  /// Its own `uid` (SPEC.md § 19.5, L-19.5-4 to L-19.5-6): the one its reply
+  /// gives or the `uid=` of its DNS-SD record, never the instance name, its
+  /// [name] or its address. `null` when the peer cannot be identified (an
+  /// older peer, a `uid` that is not a UUID, or two that disagree): it has no
+  /// pin, and only "trust once" or "refuse" (L-19.6-10).
+  final String? uid;
 
   /// Its `name`, bounded and on one line.
   final String name;
@@ -380,11 +385,11 @@ final class Peer {
     required this.port,
     required this.base,
     required this.tls,
-    required this.uid,
     required this.name,
     required this.slots,
     required this.servers,
     required this.url,
+    this.uid,
     this.spki,
   });
 
@@ -572,6 +577,31 @@ const List<PeerChoice> peerChoices = <PeerChoice>[
   PeerChoice.refuse,
 ];
 
+/// The choices for a peer with no `uid`, which has no pin to keep
+/// (L-19.6-10).
+const List<PeerChoice> peerChoicesUnidentified = <PeerChoice>[
+  PeerChoice.trustOnce,
+  PeerChoice.refuse,
+];
+
+/// The `uid` of a peer found by DNS-SD (SPEC.md § 19.5, L-19.5-5,
+/// L-19.5-6): the TXT key `uid` ([txt]), or when the record has none the `uid`
+/// of a reply from the peer's address ([reply], when the client asked it);
+/// `null` when the peer cannot be identified: a record whose `uid` is not a
+/// UUID in lower case, a record and a reply that disagree, or no `uid` at all.
+/// The instance name is a label, and is no argument here. Test vectors:
+/// `vectors/peer-pinning.json`, `identity`.
+String? peerIdentity(String? txt, [String? reply]) {
+  bool uuid(String s) => isUuid(s) && s == s.toLowerCase();
+  if (txt == null) {
+    return reply != null && uuid(reply) ? reply : null;
+  }
+  if (!uuid(txt)) {
+    return null;
+  }
+  return reply == null || reply == txt ? txt : null;
+}
+
 /// The default choice, taken when there is no one to ask (L-19.6-5).
 const PeerChoice peerDefaultChoice = PeerChoice.refuse;
 
@@ -586,10 +616,23 @@ final class PeerAssessment {
   /// In words, what is wrong (L-19.6-3); empty when nothing asks.
   final String reason;
 
-  const PeerAssessment._(this.state, this.asks, this.reason);
+  /// Whether the peer has a `uid`; one without has no pin to keep, and is
+  /// offered two choices (L-19.6-10).
+  final bool identified;
+
+  const PeerAssessment._(
+    this.state,
+    this.asks,
+    this.reason, [
+    this.identified = true,
+  ]);
 
   /// The choices to offer: none when nothing asks.
-  List<PeerChoice> get choices => asks ? peerChoices : const <PeerChoice>[];
+  List<PeerChoice> get choices => !asks
+      ? const <PeerChoice>[]
+      : identified
+      ? peerChoices
+      : peerChoicesUnidentified;
 
   /// The default choice: `null` when nothing asks.
   PeerChoice? get defaultChoice => asks ? peerDefaultChoice : null;
@@ -608,14 +651,31 @@ String _short(String? spki) =>
 /// (`null` for none) and [presented] the fingerprint of the certificate of the
 /// connection that will be used, computed by the client (`null` over plain
 /// HTTP).
+///
+/// A peer with no `uid` ([identified] `false`, SPEC.md § 19.5) has no pin,
+/// whatever [pin] says: it is unpinnable (HTTPS) or unprotected (plain HTTP),
+/// and its choices are "trust once" and "refuse" (L-19.6-10).
 PeerAssessment assessPeer({
   required PeerPin? pin,
   required bool tls,
   required String? announced,
   required String? presented,
+  bool identified = true,
 }) {
   final a = announced?.toLowerCase();
   final p = presented?.toLowerCase();
+  if (!identified) {
+    return PeerAssessment._(
+      tls ? PeerState.unpinnable : PeerState.unprotected,
+      true,
+      tls
+          ? 'This peer gives no identity of its own, so its certificate '
+                '(${_short(p)}) cannot be pinned to it.'
+          : 'This peer does not encrypt: the grant and the file would cross '
+                'the network in the clear, to anyone who listens.',
+      false,
+    );
+  }
   if (!tls) {
     if (pin == null) {
       return const PeerAssessment._(
