@@ -193,7 +193,7 @@ Result<void> MemorySink::restart()
 
 Result<void> Client::download(const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
 {
-    SystemScope scope(*this);
+    const SystemScope scope(*this);
     if (const auto said = scope.check(target); !said)
         return std::unexpected(said.error());
     const auto url = resolve_url(origin(), target.url, allocator_);

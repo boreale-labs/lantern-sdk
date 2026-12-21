@@ -440,7 +440,7 @@ Result<void> Client::download_whole(
 Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, const ChunkIndex& index,
     std::span<const Seed> seeds, DownloadSink& sink, const DeltaOptions& options)
 {
-    SystemScope scope(*this);
+    const SystemScope scope(*this);
     if (const auto said = scope.check(target); !said)
         return std::unexpected(said.error());
     // L-22.3-4: whatever goes wrong, the file is read whole
@@ -519,7 +519,7 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
 Result<DeltaReport> Client::download_with_seeds(const DownloadTarget& target, const AppChunks& chunks,
     std::span<const Seed> seeds, DownloadSink& sink, const DeltaOptions& options)
 {
-    SystemScope scope(*this);
+    const SystemScope scope(*this);
     if (const auto said = scope.check(target); !said)
         return std::unexpected(said.error());
     // "Trust once" (§ 19.6) lasts for this file
