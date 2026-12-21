@@ -693,11 +693,14 @@ downloaded and checked.
 /* Reads a Lantern server's library, page by page, and downloads its first
  * app, checked, over libcurl: c/README.md's example.
  *   read_library https://shelf.example.org [TOKEN SEED_HEX] */
+#define _POSIX_C_SOURCE 200809L /* fdopen */
 #include <lantern/lantern.h>
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static lantern_status write_file(void* user, const uint8_t* bytes, size_t size)
 {
@@ -817,7 +820,11 @@ int main(int argc, char** argv)
     target.url                     = lantern_app_get_file(app).data;
     lantern_app_get_size(app, &target.size);
     lantern_app_get_sha256(app, target.sha256);
-    FILE* file = fopen("first-app.part", "wb");
+    /* Created for its owner only, whatever the umask lets through. */
+    const int file_fd = open("first-app.part", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    FILE* file        = file_fd >= 0 ? fdopen(file_fd, "wb") : NULL;
+    if (file_fd >= 0 && file == NULL)
+        close(file_fd);
     if (file == NULL)
         goto done;
     lantern_download_callbacks callbacks = LANTERN_INIT(lantern_download_callbacks);

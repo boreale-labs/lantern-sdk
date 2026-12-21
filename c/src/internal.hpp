@@ -118,7 +118,7 @@ template <class T> void unbox(T* value) noexcept
 {
     if (value == nullptr)
         return;
-    auto* bytes             = reinterpret_cast<std::byte*>(value) - box_offset<T>();
+    auto* bytes             = static_cast<std::byte*>(static_cast<void*>(value)) - box_offset<T>();
     auto* header            = std::launder(reinterpret_cast<BoxHeader*>(bytes));
     Resource* resource      = header->resource;
     const std::size_t size  = header->size;

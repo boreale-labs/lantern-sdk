@@ -4,10 +4,14 @@
 #include <doctest.h>
 
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <lantern/lantern.hpp>
 
@@ -34,8 +38,23 @@ TEST_CASE("tls: a send to a server that stopped reading ends at the timeout")
     const char* script = std::getenv("LANTERN_TEST_STALL_SERVER");
     if (script == nullptr)
         return; // not run through ctest
-    const std::string command = std::string("python3 ") + script + " --hold 8";
-    FILE* server              = ::popen(command.c_str(), "r");
+    // Started with a fixed argument vector: no shell sees the script's path.
+    int pipe_fds[2] {};
+    REQUIRE(::pipe(pipe_fds) == 0);
+    const pid_t child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+    {
+        ::dup2(pipe_fds[1], STDOUT_FILENO);
+        ::close(pipe_fds[0]);
+        ::close(pipe_fds[1]);
+        char* const argv[] = { const_cast<char*>("python3"), const_cast<char*>(script), const_cast<char*>("--hold"),
+                               const_cast<char*>("8"), nullptr };
+        ::execvp("python3", argv);
+        ::_exit(127);
+    }
+    ::close(pipe_fds[1]);
+    FILE* server = ::fdopen(pipe_fds[0], "r");
     REQUIRE(server != nullptr);
     char line[64] {};
     REQUIRE(std::fgets(line, sizeof line, server) != nullptr);
@@ -60,7 +79,9 @@ TEST_CASE("tls: a send to a server that stopped reading ends at the timeout")
     const auto started = std::chrono::steady_clock::now();
     const auto sent    = transport->send(request, out);
     const auto took    = std::chrono::steady_clock::now() - started;
-    ::pclose(server);
+    ::fclose(server);
+    ::kill(child, SIGTERM);
+    ::waitpid(child, nullptr, 0);
     REQUIRE_FALSE(sent);
     CHECK(sent.error().category() == Category::transport);
     CHECK(took < std::chrono::seconds(5));
