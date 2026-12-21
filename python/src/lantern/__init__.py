@@ -23,7 +23,8 @@ console homebrews and the game library servers people run at home.
   differential updates: the chunker, chunk indexes, and a file put together
   from the chunks of an older one;
 - lantern.peer: a minimal peer, which serves the files a console holds to
-  the holders of a grant;
+  the holders of a grant; lantern.peer_trust: what a client pins of a peer's
+  certificate, and asks its user (SPEC.md § 19.6);
 - lantern.server: the toolkit a server is built with (Flask and FastAPI
   adapters in lantern.server.flask and lantern.server.fastapi);
 - lantern.schema, lantern.limits, lantern.store: validation, SPEC.md § 13's

@@ -26,6 +26,7 @@ from urllib.parse import quote
 
 from lantern._base import SCHEMA, JSONValue
 from lantern.limits import DATAGRAM, NAME, printable
+from lantern.spki import SHA256_HEX
 
 PORT = 47115
 #: The request a client sends (SPEC.md § 4.1).
@@ -76,6 +77,8 @@ class FoundPeer:
     name: str
     slots: int
     servers: tuple[str, ...]
+    #: The fingerprint of its certificate it announces (§ 19.5, § 19.6), lower-case hex; None: it announces none.
+    spki: str | None = None
 
     @property
     def url(self) -> str:
@@ -181,6 +184,16 @@ def read_reply(data: bytes, address: str) -> Found | None:
     )
 
 
+def _announced_spki(value: object, tls: bool) -> str | None | Literal[False]:
+    """The `spki` a peer announces (§ 19.5): 64 digits of lower-case hex, from a peer that speaks HTTPS; none from
+    one that speaks plain HTTP (a value given there is ignored). False when the value is not of that form."""
+    if value is None or not tls:
+        return None
+    if not isinstance(value, str) or not SHA256_HEX.match(value):
+        return False
+    return value
+
+
 def read_peer_reply(data: bytes, address: str) -> FoundPeer | None:
     """A peer's reply (SPEC.md § 19.5), or None when it is not one this library reads: above 1200 bytes,
     not UTF-8 JSON, of a newer schema, a server's, or with a field not of its form."""
@@ -207,6 +220,9 @@ def read_peer_reply(data: bytes, address: str) -> FoundPeer | None:
     if not all(isinstance(x, str) and 0 < len(x) <= 64 for x in servers):
         return None
     assert isinstance(base, str)
+    announced = _announced_spki(doc.get("spki"), tls)
+    if announced is False:
+        return None
     return FoundPeer(
         address,
         port,
@@ -216,6 +232,7 @@ def read_peer_reply(data: bytes, address: str) -> FoundPeer | None:
         printable(name, NAME).replace("\n", " "),
         slots,
         tuple(x for x in servers if isinstance(x, str)),
+        announced,
     )
 
 
@@ -405,6 +422,9 @@ def peer_from_txt(address: str, port: int, txt: Mapping[bytes, bytes | None], na
             return None
 
     servers, path, versions, tls = text(b"servers"), text(b"path"), text(b"v"), text(b"tls")
+    announced = _announced_spki(text(b"spki"), tls == "1")
+    if announced is False:
+        return None
     if not servers or not _base_ok(path) or not versions or tls not in ("0", "1") or not 1 <= port <= 65535:
         return None
     uids = tuple(u for u in servers.split(",") if u)
@@ -412,7 +432,7 @@ def peer_from_txt(address: str, port: int, txt: Mapping[bytes, bytes | None], na
         return None
     assert path is not None
     label = printable(name, NAME).replace("\n", " ")
-    return FoundPeer(address, port, path.rstrip("/"), tls == "1", label, label, 1, uids)
+    return FoundPeer(address, port, path.rstrip("/"), tls == "1", label, label, 1, uids, announced)
 
 
 def browse_dnssd_peers(
