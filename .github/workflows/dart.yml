@@ -99,6 +99,8 @@ jobs:
       - name: Install the reference server's requirements
         run: uv pip install "cryptography>=42" -r ../spec/tools/requirements.txt
       - run: dart pub get
+      - name: A server that takes only the hybrid post-quantum TLS exchange (X25519MLKEM768), for hybrid_tls_test.dart
+        run: ../tools/pq-tls-server.sh
       - name: Tests, the client against the reference server (a public library, over TLS) and every scenario of the malicious test server (python/tools/hostile_server.py)
         env:
           LANTERN_PYTHON: python
