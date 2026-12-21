@@ -248,6 +248,7 @@ def _limiter() -> Any:
 
 @pytest.fixture
 def library() -> Iterator[tuple[str, Any, dict[str, Any], Any]]:
+    pytest.importorskip("werkzeug")
     app = make_lantern(build_library(), accounts=demo_accounts(), stream_probe=0.1)
     lib = app.library
     apps = [a for a in lib.apps() if a.platform == "switch" and a.size > 1000]
