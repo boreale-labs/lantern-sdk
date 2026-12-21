@@ -35,6 +35,7 @@ import type { LanternClient } from "../client/client.ts";
 import { PEER_SERVICE } from "../dnssd.ts";
 import { DATAGRAM, NAME, printable } from "../limits.ts";
 import { GRANT_HEADER, grantKey, plainHttpToPeer, verifyGrant } from "../peers.ts";
+import { short, spkiSha256 } from "../spki.ts";
 import { trimTrailingSlashes } from "../text.ts";
 import { sendFile } from "./adapters.ts";
 import { isLocalAddress } from "./discovery.ts";
@@ -64,6 +65,15 @@ export interface PeerOptions {
 
 const ROUTE = /^\/v1\/blobs\/sha256\/([0-9a-f]{64})$/;
 
+/** The fingerprint of the certificate a peer serves: `cert` is the PEM (text or bytes) or the DER, or a list whose first is the leaf's. */
+function certificateSpki(cert: https.ServerOptions["cert"]): string {
+  const first = Array.isArray(cert) ? cert[0] : cert;
+  if (first === undefined) throw new RangeError("a peer that speaks HTTPS needs its certificate (tls.cert)");
+  if (typeof first === "string") return spkiSha256(first);
+  const bytes = new Uint8Array(first.buffer, first.byteOffset, first.byteLength);
+  return spkiSha256(bytes[0] === 0x30 ? bytes : fromUtf8(bytes));
+}
+
 /** A peer: answers its route over node:http (listen()), and discovery datagrams that ask for peers. */
 export class PeerServer {
   readonly files: ReadonlyMap<string, { path: string; size: number }>;
@@ -77,6 +87,7 @@ export class PeerServer {
   #active = 0;
   #port = 0;
   #tls = false;
+  #spki: string | undefined;
 
   constructor(options: PeerOptions) {
     const slots = options.slots ?? 2;
@@ -89,6 +100,16 @@ export class PeerServer {
     this.uid = options.uid === undefined ? randomUUID() : checkUid(options.uid);
     this.clock = options.clock ?? (() => Date.now() / 1000);
     this.#limiter = new Limiter(options.rate ?? 10, 1);
+  }
+
+  /** The fingerprint of the certificate it serves, once it listens over HTTPS (SPEC.md § 19.5, L-19.5-3); undefined over plain HTTP. */
+  get spki(): string | undefined {
+    return this.#spki;
+  }
+
+  /** The short form of `spki`, to show where its user turns sharing on (L-19.6-8). */
+  get shortSpki(): string | undefined {
+    return this.#spki === undefined ? undefined : short(this.#spki);
   }
 
   #problem(
@@ -209,7 +230,7 @@ export class PeerServer {
    * nowhere else in clear, L-19.4-6); resolves with its URL and a close().
    * With `tls` (a key and a certificate), it speaks HTTPS instead, on any
    * address of the device, never below TLS 1.2 (L-2-10), and its discovery
-   * reply says `tls: true` (§ 19.5).
+   * reply says `tls: true` and gives the `spki` of its certificate (§ 19.5, L-19.5-3).
    */
   async listen(
     options: { host?: string; port?: number; tls?: https.ServerOptions } = {},
@@ -229,6 +250,7 @@ export class PeerServer {
     const address = server.address() as AddressInfo;
     this.#port = address.port;
     this.#tls = options.tls !== undefined;
+    this.#spki = options.tls === undefined ? undefined : certificateSpki(options.tls.cert);
     const shown = address.family === "IPv6" ? `[${address.address}]` : address.address;
     return {
       url: `${this.#tls ? "https" : "http"}://${shown}:${address.port}${this.base}`,
@@ -258,7 +280,13 @@ export class PeerServer {
       service: PEER_SERVICE,
       name: this.name,
       port: served,
-      txt: { servers: Object.keys(this.keys).sort().join(","), path: this.base, v: "1", tls: this.#tls ? "1" : "0" },
+      txt: {
+        servers: Object.keys(this.keys).sort().join(","),
+        path: this.base,
+        v: "1",
+        tls: this.#tls ? "1" : "0",
+        ...(this.#spki !== undefined ? { spki: this.#spki } : {}),
+      },
     });
   }
 
@@ -284,6 +312,7 @@ export class PeerServer {
         tls: this.#tls,
         slots: this.slots,
         servers: Object.keys(this.keys).sort().slice(0, 16),
+        ...(this.#spki !== undefined ? { spki: this.#spki } : {}),
       }),
     );
   }

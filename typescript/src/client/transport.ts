@@ -47,6 +47,11 @@ export interface Transport {
   send(request: TransportRequest, options: SendOptions): Promise<TransportResponse>;
   pinSeen?(spki: string): void;
   /**
+   * True when the transport reads the certificate of a connection and lets a `decide` callback (given to the
+   * `elsewhere` factory) judge it before a byte of any request is sent: what a peer's HTTPS needs (SPEC.md § 19.6).
+   */
+  readonly decidesPeers?: boolean;
+  /**
    * Connects to `host` (an IPv6 address, as `URL.hostname` writes it: `[fe80::1]`) over the interface `zone`
    * names, which a URL cannot say. Without it, an address with a zone is refused by the client.
    */

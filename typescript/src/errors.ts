@@ -206,6 +206,20 @@ export class PinMismatch extends TransportError {
   }
 }
 
+/**
+ * A peer whose connection a client does not trust (SPEC.md § 19.6): its state asks and its user refused, or there was
+ * no one to ask (L-19.6-5), or the transport cannot read the certificate it presents. Nothing was sent to the peer.
+ */
+export class PeerRefused extends TransportError {
+  override name = "PeerRefused";
+  readonly state: string;
+
+  constructor(state: string, message: string) {
+    super(message);
+    this.state = state;
+  }
+}
+
 /** Plain HTTP to an address that is not a loopback one (SPEC.md § 2). */
 export class InsecureTransport extends TransportError {
   override name = "InsecureTransport";

@@ -16,7 +16,7 @@ import { fromUtf8, sameBytes, utf8 } from "./bytes.ts";
 import type { Found } from "./discovery.ts";
 import { urlHost } from "./http.ts";
 import { NAME, printable } from "./limits.ts";
-import { type Peer, peerUrl } from "./peers.ts";
+import { announcedSpki, type Peer, peerUrl, spkiField } from "./peers.ts";
 
 /** The service of a server (§ 4.1). */
 export const SERVER_SERVICE = "_lantern._tcp.local.";
@@ -254,7 +254,7 @@ export function fromTxt(
   };
 }
 
-/** A peer's advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=`, `tls=`), or undefined. */
+/** A peer's advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=`, `tls=`, `spki=`), or undefined. */
 export function peerFromTxt(
   address: string,
   port: number,
@@ -294,6 +294,7 @@ export function peerFromTxt(
     name: label,
     slots: 1,
     servers: uids,
+    ...spkiField(announcedSpki(text(txt, "spki"), tls === "1")),
     url,
   };
 }

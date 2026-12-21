@@ -1,5 +1,5 @@
 import { LanternError } from "../base.ts";
-import { IntegrityError, UnexpectedResponse, Unsupported } from "../errors.ts";
+import { IntegrityError, PeerRefused, UnexpectedResponse, Unsupported } from "../errors.ts";
 import type { App, Grant, Package } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import {
@@ -8,14 +8,17 @@ import {
   type GrantPayload,
   grantKey,
   type Peer,
+  type PeerChoice,
   peerOnLan,
+  peerState,
+  peerWarning,
   usableMirrors,
   verifyGrant,
 } from "../peers.ts";
 import type { DownloadOptions, SourceOptions } from "./client_common.ts";
 import { ClientEvents } from "./client_events.ts";
 import { type DownloadSink, Verifier } from "./download.ts";
-import type { TransportRequest } from "./transport.ts";
+import type { Transport, TransportRequest } from "./transport.ts";
 
 /** Grants, mirrors and peers (SPEC.md § 19). */
 export abstract class ClientPeers extends ClientEvents {
@@ -53,15 +56,86 @@ export abstract class ClientPeers extends ClientEvents {
    */
   async peerHolds(peer: Peer, sha256: string, grant: string): Promise<boolean> {
     if (!peerOnLan(peer)) return false; // the grant goes to no public address
-    const transport = this.elsewhere({ verify: false });
+    const transport = await this.openPeer(peer); // PeerRefused when its connection is not trusted: no grant went to it
     const request = this.elsewhereRequest("HEAD", blobUrl(peer.url, sha256), { [GRANT_HEADER]: grant });
-    const response = await transport.send(request, { timeout: Math.min(this.timeout, 10) });
     try {
-      return response.status === 200;
+      const response = await transport.send(request, { timeout: Math.min(this.timeout, 10) });
+      try {
+        return response.status === 200;
+      } finally {
+        await response.cancel();
+      }
     } finally {
-      await response.cancel();
       await transport.close?.();
     }
+  }
+
+  /**
+   * A transport to `peer` whose connection is judged before a grant or anything but the TLS handshake goes over
+   * it (SPEC.md § 19.6, L-19.6-1): the peer is put in its state (`peerState()`), and a state that asks goes to
+   * `askPeer`, which says trust once, pin or refuse. A client with no one to ask refuses (L-19.6-5). PeerRefused
+   * when the connection is not trusted; nothing was sent to the peer then.
+   */
+  protected async openPeer(peer: Peer): Promise<Transport> {
+    if (!peer.tls) {
+      await this.settlePeer(peer, undefined);
+      return this.elsewhere({ verify: false });
+    }
+    let once: string | undefined; // a certificate trusted once: this transfer's other connections to it need no new question
+    const transport = this.elsewhere({
+      verify: false,
+      decide: async (presented) => {
+        if (once === presented) return;
+        if ((await this.settlePeer(peer, presented)) === "trust-once") once = presented;
+      },
+    });
+    if (transport.decidesPeers !== true) {
+      await transport.close?.();
+      throw new PeerRefused(
+        "unpinnable",
+        `${peer.name}: this transport cannot read the certificate of a peer's HTTPS, so it cannot be trusted (SPEC.md § 19.6)`,
+      );
+    }
+    return transport;
+  }
+
+  /** Puts the peer in its state and settles it: what is kept, what is asked, PeerRefused when it is not trusted. */
+  protected async settlePeer(peer: Peer, presented: string | undefined): Promise<PeerChoice | "go-on"> {
+    const pin = await this.peerPins.pin(peer.uid);
+    const verdict = peerState({ pin, tls: peer.tls, announced: peer.spki, presented });
+    if (verdict.state === "known") return "go-on";
+    if (verdict.state === "first sight") {
+      if (presented !== undefined) await this.peerPins.save(peer.uid, { mode: "tls", spki: presented });
+      return "go-on";
+    }
+    let choice: PeerChoice = "refuse";
+    if (this.askPeer !== undefined) {
+      try {
+        const answer = await this.askPeer({
+          peer,
+          state: verdict.state,
+          warning: peerWarning(verdict.state, peer, { pinned: pin?.mode === "tls" ? pin.spki : undefined, presented }),
+          choices: verdict.choices,
+          default: "refuse",
+          presented,
+          announced: peer.spki,
+          pinned: pin,
+        });
+        if (answer === "trust-once" || answer === "pin") choice = answer; // anything else is a refusal
+      } catch {
+        choice = "refuse"; // a question that fails is not an answer
+      }
+    }
+    if (choice === "refuse") {
+      throw new PeerRefused(verdict.state, `${peer.name}: its connection is not trusted (${verdict.state}), refused`);
+    }
+    if (choice === "pin") {
+      await this.peerPins.save(
+        peer.uid,
+        presented === undefined ? { mode: "plain" } : { mode: "tls", spki: presented },
+      );
+    }
+    return choice;
   }
 
   /** A request to a mirror or a peer: nothing of the server's, no credential, no signature. */
@@ -80,11 +154,18 @@ export abstract class ClientPeers extends ClientEvents {
     url: string,
     sink: DownloadSink,
     file: { sha256: string; size: number },
-    options: { verify: boolean; headers?: Record<string, string>; progress?: DownloadOptions["progress"] },
+    options: {
+      verify: boolean;
+      peer?: Peer;
+      headers?: Record<string, string>;
+      progress?: DownloadOptions["progress"];
+    },
   ): Promise<void> {
     const verifier = new Verifier(file.sha256, file.size, url);
     await sink.reset();
-    const transport = this.elsewhere({ verify: options.verify });
+    const transport = await (options.peer !== undefined
+      ? this.openPeer(options.peer)
+      : Promise.resolve(this.elsewhere({ verify: options.verify })));
     try {
       const response = await transport.send(this.elsewhereRequest("GET", url, options.headers), {
         timeout: this.timeout,
@@ -141,6 +222,7 @@ export abstract class ClientPeers extends ClientEvents {
           try {
             await this.downloadElsewhere(url, sink, file, {
               verify: false,
+              peer,
               headers: { [GRANT_HEADER]: granted as string },
               ...progress,
             });

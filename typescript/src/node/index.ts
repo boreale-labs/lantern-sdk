@@ -221,8 +221,9 @@ export class NodeLanternClient extends LanternClient {
         if (ca !== undefined) t.ca = ca;
         return new NodeTransport(t);
       },
-      // Mirrors and peers: never the server's pinned key; a peer's HTTPS is checked by the file's hash (§ 19.4).
-      elsewhere: (o) => new NodeTransport({ verify: o.verify, keepAlive: false }),
+      // Mirrors and peers: never the server's pinned key; a peer's HTTPS is judged by its certificate's fingerprint (§ 19.6) and what it serves by the file's hash (§ 19.4).
+      elsewhere: (o) =>
+        new NodeTransport({ verify: o.verify, keepAlive: false, ...(o.decide ? { decide: o.decide } : {}) }),
       ...rest,
     });
   }

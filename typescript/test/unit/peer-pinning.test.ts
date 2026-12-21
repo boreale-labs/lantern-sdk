@@ -1,0 +1,462 @@
+/**
+ * Pinning a peer's connection (SPEC.md § 19.5, § 19.6): the states of vectors/peer-pinning.json, the `spki` a peer
+ * announces in its reply and its advertisement, and a client that decides before a grant goes over the connection.
+ */
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fromUtf8, utf8 } from "../../src/bytes.ts";
+import type { LanternClient } from "../../src/client/client.ts";
+import { MemorySink } from "../../src/client/download.ts";
+import { PEERS_REQUEST, readPeerReply } from "../../src/discovery.ts";
+import { PEER_SERVICE, peerFromTxt } from "../../src/dnssd.ts";
+import { PeerRefused } from "../../src/errors.ts";
+import { NodeLanternClient } from "../../src/node/index.ts";
+import {
+  PEER_CHOICES,
+  type Peer,
+  type PeerChoice,
+  type PeerPin,
+  type PeerState,
+  peerState,
+  peerWarning,
+} from "../../src/peers.ts";
+import { MemoryPeerPins } from "../../src/pinning.ts";
+import { type LanternApp, listen, type MemoryLibrary, PeerServer } from "../../src/server/index.ts";
+import { DeviceKey } from "../../src/signatures.ts";
+import { short, spkiSha256 } from "../../src/spki.ts";
+import { DEMO_SEED, DEMO_TOKEN, makeLantern } from "../demo.ts";
+import { AGENT, vectors } from "../helpers.ts";
+
+interface Case {
+  name: string;
+  pin: PeerPin | null;
+  tls: boolean;
+  announced_spki: string | null;
+  presented_spki: string | null;
+  state: PeerState;
+  asks: boolean;
+  choices: PeerChoice[];
+  default: PeerChoice | null;
+}
+
+describe("the states of a peer's connection (vectors/peer-pinning.json)", () => {
+  const doc = vectors<{ cases: Case[]; a: string; b: string }>("peer-pinning");
+  for (const c of doc.cases) {
+    test(c.name, () => {
+      const v = peerState({ pin: c.pin, tls: c.tls, announced: c.announced_spki, presented: c.presented_spki });
+      assert.equal(v.state, c.state);
+      assert.equal(v.asks, c.asks);
+      assert.deepEqual([...v.choices], c.choices);
+      assert.equal(v.default, c.default);
+    });
+  }
+
+  test("a state that asks says what is wrong, with the short forms", () => {
+    const text = peerWarning("changed", { name: "Lea's Switch" }, { pinned: doc.a, presented: doc.b });
+    assert.match(text, /Lea's Switch/);
+    assert.ok(text.includes(short(doc.a)) && text.includes(short(doc.b)));
+    assert.match(peerWarning("unprotected", { name: "Lea" }), /in the clear/);
+    assert.match(peerWarning("downgraded", { name: "Lea" }, { pinned: doc.a }), /plain HTTP/);
+    assert.match(peerWarning("unpinnable", { name: "Lea" }), /no fingerprint/);
+    assert.equal(peerWarning("known", { name: "Lea" }), "");
+    assert.deepEqual([...PEER_CHOICES], ["trust-once", "pin", "refuse"]);
+  });
+
+  test("the case of the hex does not change a state", () => {
+    const v = peerState({
+      pin: { mode: "tls", spki: doc.a },
+      tls: true,
+      announced: doc.a.toUpperCase(),
+      presented: doc.a.toUpperCase(),
+    });
+    assert.equal(v.state, "known");
+  });
+});
+
+describe("what a peer announces (SPEC.md § 19.5)", () => {
+  const spki = "79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0";
+  const reply = (extra: Record<string, unknown>, tls = true): Uint8Array =>
+    utf8(
+      JSON.stringify({
+        schema: 1,
+        lantern: "peer",
+        uid: "peer-1",
+        name: "Lea's Switch",
+        port: 47116,
+        base: "/lantern",
+        tls,
+        slots: 2,
+        servers: ["6f1c2a8e"],
+        ...extra,
+      }),
+    );
+
+  test("its reply gives spki over HTTPS; a malformed one, or one over plain HTTP, is no announcement", () => {
+    assert.equal(readPeerReply(reply({ spki }), "192.168.1.5")?.spki, spki);
+    assert.equal(readPeerReply(reply({}), "192.168.1.5")?.spki, undefined);
+    assert.equal(readPeerReply(reply({ spki: spki.toUpperCase() }), "192.168.1.5")?.spki, undefined);
+    assert.equal(readPeerReply(reply({ spki: "abc" }), "192.168.1.5")?.spki, undefined);
+    assert.equal(readPeerReply(reply({ spki: 3 }), "192.168.1.5")?.spki, undefined);
+    assert.equal(readPeerReply(reply({ spki }, false), "192.168.1.5")?.spki, undefined);
+  });
+
+  test("its DNS-SD record gives spki= when tls=1", () => {
+    const txt = (o: Record<string, string>) => new Map(Object.entries(o).map(([k, v]) => [k, utf8(v)]));
+    const base = { servers: "6f1c2a8e", path: "/lantern", v: "1" };
+    assert.equal(peerFromTxt("192.168.1.5", 47116, txt({ ...base, tls: "1", spki }), "Lea")?.spki, spki);
+    assert.equal(peerFromTxt("192.168.1.5", 47116, txt({ ...base, tls: "1" }), "Lea")?.spki, undefined);
+    assert.equal(peerFromTxt("192.168.1.5", 47116, txt({ ...base, tls: "0", spki }), "Lea")?.spki, undefined);
+    assert.equal(peerFromTxt("192.168.1.5", 47116, txt({ ...base, tls: "1", spki: "zz" }), "Lea")?.spki, undefined);
+    assert.equal(PEER_SERVICE, "_lantern-peer._tcp.local.");
+  });
+});
+
+describe("a client and a peer over HTTPS", () => {
+  const folder = mkdtempSync(join(tmpdir(), "lantern-peer-pin-"));
+  const certs: { key: Buffer; cert: Buffer; spki: string }[] = [];
+  let app: LanternApp;
+  let served: Awaited<ReturnType<typeof listen>>;
+  let adminKey: DeviceKey;
+  let ready = true;
+
+  before(async () => {
+    try {
+      for (const n of [0, 1]) {
+        const key = join(folder, `key${n}.pem`);
+        const cert = join(folder, `cert${n}.pem`);
+        execFileSync(
+          "openssl",
+          ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1"].concat([
+            ...["-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
+          ]),
+          { stdio: "ignore" },
+        );
+        certs.push({ key: readFileSync(key), cert: readFileSync(cert), spki: spkiSha256(readFileSync(cert, "utf8")) });
+      }
+    } catch {
+      ready = false;
+      return;
+    }
+    app = await makeLantern();
+    served = await listen(app);
+    adminKey = await DeviceKey.fromSeed(DEMO_SEED);
+  });
+
+  after(async () => {
+    if (served !== undefined) await served.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  /** A peer holding the demo's apps, and the client's view of it: who is asked, what the peer saw. */
+  async function setup(options: { tls: number | false; announce: boolean }) {
+    const lib = app.library as MemoryLibrary;
+    const questions: { state: PeerState; presented: string | undefined; choices: readonly PeerChoice[] }[] = [];
+    const answers: (PeerChoice | Error)[] = [];
+    const pins = new MemoryPeerPins();
+    const c: LanternClient = new NodeLanternClient(served.url, {
+      userAgent: AGENT,
+      token: DEMO_TOKEN,
+      key: adminKey,
+      platform: "switch",
+      peerPins: pins,
+      askPeer: (q) => {
+        questions.push({ state: q.state, presented: q.presented, choices: q.choices });
+        const answer = answers.shift() ?? "refuse";
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    });
+    const hello = await c.handshake();
+    const files = new Map<string, { path: string; size: number }>();
+    for (const a of lib.apps()) {
+      const ref = lib.file(/\/files\/([^/]+)$/.exec(a.file)?.[1] ?? "");
+      if (ref?.data === undefined) continue;
+      const path = join(folder, a.sha256);
+      writeFileSync(path, ref.data);
+      files.set(a.sha256, { path, size: ref.size });
+    }
+    const appOf = lib.apps().find((a) => a.size > 1000 && a.platform === "switch");
+    assert.ok(appOf);
+    const peer = new PeerServer({ files, keys: { [hello.uid]: hello.peers?.key ?? "" } });
+    const seen: string[] = [];
+    const handle = peer.handle.bind(peer);
+    peer.handle = (r) => {
+      seen.push(r.method);
+      return handle(r);
+    };
+    const tls = options.tls === false ? undefined : { key: certs[options.tls]?.key, cert: certs[options.tls]?.cert };
+    const listening = await peer.listen(tls === undefined ? {} : { tls });
+    const found: Peer = {
+      address: "127.0.0.1",
+      port: listening.port,
+      base: "/lantern",
+      tls: tls !== undefined,
+      uid: peer.uid,
+      name: "Lea's Switch",
+      slots: 2,
+      servers: [hello.uid],
+      spki: options.announce ? peer.spki : undefined,
+      url: listening.url,
+    };
+    const get = async (): Promise<string[]> => {
+      const sources: string[] = [];
+      const sink = new MemorySink();
+      await c.downloadApp(appOf, sink, { peers: [found], onSource: (s) => sources.push(s) });
+      assert.equal(createHash("sha256").update(sink.bytes()).digest("hex"), appOf.sha256);
+      return sources;
+    };
+    return {
+      c,
+      found,
+      peer,
+      pins,
+      questions,
+      answers,
+      seen,
+      get,
+      close: async () => {
+        await c.close();
+        await listening.close();
+      },
+    };
+  }
+
+  const needs = (t: { skip: (m: string) => void }): boolean => {
+    if (!ready) t.skip("openssl is not here to make a certificate");
+    return ready;
+  };
+
+  test("the peer announces the fingerprint of the certificate it serves, in its reply and its record", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: true });
+    try {
+      assert.equal(s.peer.spki, certs[0]?.spki);
+      assert.equal(s.peer.shortSpki, short(certs[0]?.spki ?? ""));
+      const out = s.peer.reply(PEERS_REQUEST, "192.168.1.5");
+      assert.ok(out);
+      assert.equal((JSON.parse(fromUtf8(out)) as { spki: string }).spki, certs[0]?.spki);
+      const found = readPeerReply(out, "192.168.1.5");
+      assert.equal(found?.spki, certs[0]?.spki);
+    } finally {
+      await s.close();
+    }
+    const plain = await setup({ tls: false, announce: false });
+    try {
+      assert.equal(plain.peer.spki, undefined);
+      const out = plain.peer.reply(PEERS_REQUEST, "192.168.1.5");
+      assert.ok(out);
+      assert.equal("spki" in (JSON.parse(fromUtf8(out)) as object), false);
+    } finally {
+      await plain.close();
+    }
+  });
+
+  test("first sight pins what it announced, without asking; then it is known", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: true });
+    try {
+      assert.deepEqual(await s.get(), ["peer"]);
+      assert.deepEqual(s.questions, []);
+      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[0]?.spki });
+      assert.deepEqual(await s.get(), ["peer"]);
+      assert.deepEqual(s.questions, []);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("unpinnable (no announcement): asked; refused by default and by a failing question; the peer sees nothing", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: false });
+    try {
+      s.answers.push("refuse");
+      const passed: unknown[] = [];
+      const sink = new MemorySink();
+      const sources: string[] = [];
+      await s.c.downloadApp(await appFor(s.c), sink, {
+        peers: [s.found],
+        onSource: (src, _u, p) => {
+          sources.push(src);
+          passed.push(...p.map((x) => x.error));
+        },
+      });
+      assert.deepEqual(sources, ["server"]);
+      assert.ok(passed.some((e) => e instanceof PeerRefused && e.state === "unpinnable"));
+      assert.deepEqual(s.seen, []); // not a request: the grant went nowhere (L-19.6-1)
+      assert.equal(s.questions[0]?.state, "unpinnable");
+      assert.deepEqual([...(s.questions[0]?.choices ?? [])], ["trust-once", "pin", "refuse"]);
+      assert.equal(await s.pins.pin(s.found.uid), undefined);
+      // A question that throws is a refusal; one that answers nonsense too.
+      s.answers.push(new Error("the screen closed"));
+      assert.deepEqual(await sourcesOf(s), ["server"]);
+      s.answers.push("yes" as PeerChoice);
+      assert.deepEqual(await sourcesOf(s), ["server"]);
+      assert.deepEqual(s.seen, []);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("a peer that cannot be asked about (no askPeer) is refused", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: false });
+    try {
+      const quiet = new NodeLanternClient(served.url, {
+        userAgent: AGENT,
+        token: DEMO_TOKEN,
+        key: adminKey,
+        platform: "switch",
+      });
+      try {
+        const appOf = await appFor(quiet);
+        const sources: string[] = [];
+        await quiet.downloadApp(appOf, new MemorySink(), { peers: [s.found], onSource: (x) => sources.push(x) });
+        assert.deepEqual(sources, ["server"]);
+        assert.deepEqual(s.seen, []);
+      } finally {
+        await quiet.close();
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("trust once: this transfer only, nothing kept; pin: kept, then known", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: false });
+    try {
+      s.answers.push("trust-once");
+      assert.deepEqual(await s.get(), ["peer"]);
+      assert.equal(await s.pins.pin(s.found.uid), undefined);
+      s.answers.push("pin");
+      assert.deepEqual(await s.get(), ["peer"]);
+      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[0]?.spki });
+      assert.equal(s.questions.length, 2);
+      assert.deepEqual(await s.get(), ["peer"]); // known: no third question
+      assert.equal(s.questions.length, 2);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("changed: a pin of another certificate asks; pin replaces it; the old fingerprint announced is an impostor still", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 1, announce: true });
+    try {
+      await s.pins.save(s.found.uid, { mode: "tls", spki: certs[0]?.spki ?? "" });
+      assert.deepEqual(await s.get(), ["server"]); // refused by default
+      assert.equal(s.questions[0]?.state, "changed");
+      assert.deepEqual(s.seen, []);
+      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[0]?.spki });
+      s.answers.push("pin");
+      assert.deepEqual(await s.get(), ["peer"]);
+      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "tls", spki: certs[1]?.spki });
+      // An announcement of another fingerprint than the certificate's: changed, though the pin matches the certificate.
+      s.found.spki = certs[0]?.spki;
+      assert.deepEqual(await s.get(), ["server"]);
+      assert.equal(s.questions.at(-1)?.state, "changed");
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("a pin belongs to a peer: another uid at the same address has none (L-19.6-6)", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: false });
+    try {
+      await s.pins.save("another-peer", { mode: "tls", spki: certs[0]?.spki ?? "" });
+      assert.deepEqual(await s.get(), ["server"]);
+      assert.equal(s.questions[0]?.state, "unpinnable");
+      assert.deepEqual(
+        (await s.pins.list()).map(([uid]) => uid),
+        ["another-peer"],
+      );
+      await s.pins.forget("another-peer");
+      assert.deepEqual(await s.pins.list(), []);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("plain HTTP: unprotected asks; a plain pin is known; a tls pin is downgraded", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: false, announce: false });
+    try {
+      assert.deepEqual(await s.get(), ["server"]);
+      assert.equal(s.questions[0]?.state, "unprotected");
+      assert.equal(s.questions[0]?.presented, undefined);
+      s.answers.push("pin");
+      assert.deepEqual(await s.get(), ["peer"]);
+      assert.deepEqual(await s.pins.pin(s.found.uid), { mode: "plain" });
+      assert.deepEqual(await s.get(), ["peer"]);
+      assert.equal(s.questions.length, 2);
+      await s.pins.save(s.found.uid, { mode: "tls", spki: certs[0]?.spki ?? "" });
+      assert.deepEqual(await s.get(), ["server"]);
+      assert.equal(s.questions.at(-1)?.state, "downgraded");
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("peerHolds judges the connection too, before the grant goes", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: false });
+    try {
+      const appOf = await appFor(s.c);
+      const grant = await s.c.grant(appOf.sha256);
+      await assert.rejects(s.c.peerHolds(s.found, appOf.sha256, grant.grant), PeerRefused);
+      assert.deepEqual(s.seen, []);
+      s.answers.push("trust-once");
+      assert.equal(await s.c.peerHolds(s.found, appOf.sha256, grant.grant), true);
+      assert.deepEqual(s.seen, ["HEAD"]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("a transport that cannot read the certificate trusts no peer's HTTPS", async (t) => {
+    if (!needs(t)) return;
+    const s = await setup({ tls: 0, announce: true });
+    try {
+      const blind = new NodeLanternClient(served.url, {
+        userAgent: AGENT,
+        token: DEMO_TOKEN,
+        key: adminKey,
+        platform: "switch",
+        elsewhere: () => ({ send: () => Promise.reject(new Error("never")) }),
+        askPeer: () => "pin",
+      });
+      try {
+        const appOf = await appFor(blind);
+        const sources: string[] = [];
+        await blind.downloadApp(appOf, new MemorySink(), { peers: [s.found], onSource: (x) => sources.push(x) });
+        assert.deepEqual(sources, ["server"]);
+        assert.deepEqual(s.seen, []);
+      } finally {
+        await blind.close();
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  async function appFor(c: LanternClient) {
+    const lib = app.library as MemoryLibrary;
+    const appOf = lib.apps().find((a) => a.size > 1000 && a.platform === "switch");
+    assert.ok(appOf);
+    await c.handshake();
+    return appOf;
+  }
+
+  async function sourcesOf(s: Awaited<ReturnType<typeof setup>>): Promise<string[]> {
+    const sources: string[] = [];
+    await s.c.downloadApp(await appFor(s.c), new MemorySink(), { peers: [s.found], onSource: (x) => sources.push(x) });
+    return sources;
+  }
+});

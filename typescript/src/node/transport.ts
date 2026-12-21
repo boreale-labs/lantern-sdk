@@ -49,22 +49,33 @@ export interface NodeTransportOptions {
   keepAlive?: boolean;
   /** Milliseconds to open a connection, TLS handshake included (10 000 by default): a host that never answers is given up. */
   connectTimeout?: number;
+  /**
+   * Called with the fingerprint of the certificate a connection presents, once its handshake is done and before the
+   * first byte of any request goes over it (a peer's, SPEC.md § 19.6: L-19.6-1). It throws, or rejects, to refuse the
+   * connection, which then fails with that error and carries nothing. The certificate's dates, names and chain are not
+   * read (L-19.6-2).
+   */
+  decide?: (spki: string) => void | Promise<void>;
 }
 
 /** Sends requests with node:http and node:https; pins a LAN server's key. */
 export class NodeTransport implements Transport {
   verify: boolean;
   pin: string | undefined;
+  /** This transport reads a connection's certificate and lets `decide` judge it before anything is sent. */
+  readonly decidesPeers = true;
   readonly #http: http.Agent;
   readonly #https: https.Agent;
   /** The interface a link-local address is reached over, by `URL.hostname` (`[fe80::1]`): a URL has no zone. */
   readonly #zones = new Map<string, string>();
+  readonly #decide: ((spki: string) => void | Promise<void>) | undefined;
 
   constructor(options: NodeTransportOptions = {}) {
     if (options.pin !== undefined && !SHA256_HEX.test(options.pin.toLowerCase())) {
       throw new RangeError("pin is the SHA-256 of the server key's SPKI, hex");
     }
     this.verify = options.verify ?? true;
+    this.#decide = options.decide;
     this.pin = options.pin?.toLowerCase();
     const keepAlive = options.keepAlive ?? true;
     const connectMs = options.connectTimeout ?? 10_000;
@@ -122,7 +133,18 @@ export class NodeTransport implements Transport {
             finish(new PinMismatch(seen ?? "0".repeat(64), pinned, `${connect.host ?? ""}:${connect.port ?? ""}`));
             return;
           }
-          finish(null);
+          const decide = transport.#decide;
+          if (decide === undefined || seen === undefined) {
+            finish(decide === undefined ? null : new TransportError("the connection shows no certificate"));
+            return;
+          }
+          // Nothing is written to the socket before this settles: the request waits for the connection (L-19.6-1).
+          Promise.resolve()
+            .then(() => decide(seen))
+            .then(
+              () => finish(null),
+              (e: unknown) => finish(e instanceof Error ? e : new TransportError(String(e))),
+            );
         });
         socket.once("error", (e) => finish(e));
         return undefined;

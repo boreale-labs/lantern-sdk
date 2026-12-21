@@ -9,6 +9,7 @@
 import { isObject, type JSONObject } from "./base.ts";
 import type { Homebrew } from "./generated/models.ts";
 import { keyChange, keyFingerprint } from "./homebrew.ts";
+import type { PeerPin } from "./peers.ts";
 
 /** Where a client keeps the key it pinned per homebrew id and platform. */
 export interface KeyPins {
@@ -128,5 +129,36 @@ export class MemoryServerStore implements ServerStore {
   }
   forget(uid: string): void {
     this.#servers.delete(uid);
+  }
+}
+
+/**
+ * Where a client keeps the peers its user let it use, by the peer's `uid`, for one console profile (SPEC.md § 19.6,
+ * L-19.6-6): a pin belongs to a peer, never to an address. A client lets its user list them and forget one
+ * (L-19.6-7), which puts the peer back in First sight or Unprotected.
+ */
+export interface PeerPins {
+  pin(uid: string): Promise<PeerPin | undefined> | PeerPin | undefined;
+  /** Keep `pin` for `uid`, in place of any former one. */
+  save(uid: string, pin: PeerPin): Promise<void> | void;
+  forget(uid: string): Promise<void> | void;
+  /** Every peer pinned, for a screen of them. */
+  list(): Promise<[uid: string, pin: PeerPin][]> | [uid: string, pin: PeerPin][];
+}
+
+/** Peer pins kept in memory. */
+export class MemoryPeerPins implements PeerPins {
+  #pins = new Map<string, PeerPin>();
+  pin(uid: string): PeerPin | undefined {
+    return this.#pins.get(uid);
+  }
+  save(uid: string, pin: PeerPin): void {
+    this.#pins.set(uid, pin);
+  }
+  forget(uid: string): void {
+    this.#pins.delete(uid);
+  }
+  list(): [string, PeerPin][] {
+    return [...this.#pins];
   }
 }
