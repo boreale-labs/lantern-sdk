@@ -23,7 +23,7 @@ import 'dart:typed_data';
 import 'documents.dart' show schema;
 import 'error.dart' show InsecureTransportException;
 import 'limits.dart' show clip, datagram, nameBytes, printable, utf8Length;
-import 'peers.dart' show Peer, peerUrlZone, scopedHost;
+import 'peers.dart' show Peer, lowerHex, peerUrlZone, scopedHost;
 
 part 'dnssd_server.dart';
 
@@ -285,6 +285,13 @@ Peer? readPeerReply(List<int> data, String address) {
   final listed = doc['servers'];
   final port = _whole(doc['port'], 1, 65535);
   final slots = _whole(doc['slots'], 1, 8);
+  final announced = doc['spki'];
+  // A fingerprint is 64 lower-case hex digits (L-19.5-3); another form is not
+  // a peer's reply. A peer that speaks plain HTTP gives none: ignored.
+  if (announced != null && (announced is! String || !lowerHex(announced))) {
+    return null;
+  }
+  final spki = announced is String && tls == true ? announced : null;
   if (uid is! String ||
       uid.isEmpty ||
       utf8Length(uid) > 64 ||
@@ -305,7 +312,7 @@ Peer? readPeerReply(List<int> data, String address) {
     }
     servers.add(s);
   }
-  return _peerOf(address, port, base, tls, uid, name, slots, servers);
+  return _peerOf(address, port, base, tls, uid, name, slots, servers, spki);
 }
 
 /// A peer's DNS-SD advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=1`,
@@ -340,7 +347,21 @@ Peer? peerFromTxt(
     }
     servers.add(server);
   }
-  return _peerOf(address, port, base, tls == '1', '', name, 1, servers);
+  final announced = txt['spki'];
+  if (announced != null && !lowerHex(announced)) {
+    return null;
+  }
+  return _peerOf(
+    address,
+    port,
+    base,
+    tls == '1',
+    '',
+    name,
+    1,
+    servers,
+    tls == '1' ? announced : null,
+  );
 }
 
 Peer? _peerOf(
@@ -352,6 +373,7 @@ Peer? _peerOf(
   String name,
   int slots,
   List<String> servers,
+  String? spki,
 ) {
   final String url;
   try {
@@ -370,6 +392,7 @@ Peer? _peerOf(
     slots: slots,
     servers: List<String>.unmodifiable(servers),
     url: url,
+    spki: spki,
   );
 }
 
