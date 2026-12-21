@@ -1112,6 +1112,9 @@ internal static class GeneratedSchemas
           "$ref": "common.json#/$defs/uint53",
           "description": "The bytes it takes once installed, when the server knows them (SPEC.md § 6.1, § 6.3)."
         },
+        "min_system": {
+          "$ref": "common.json#/$defs/min_system"
+        },
         "mirrors": {
           "$ref": "common.json#/$defs/mirrors"
         },
@@ -2686,6 +2689,19 @@ internal static class GeneratedSchemas
         }
       ]
     },
+    "min_system": {
+      "description": "The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token. exact is true when the package states it, false for a floor the server worked out.",
+      "type": "object",
+      "required": ["version", "exact"],
+      "properties": {
+        "version": {
+          "$ref": "common.json#/$defs/dotted"
+        },
+        "exact": {
+          "type": "boolean"
+        }
+      }
+    },
     "dotted": {
       "description": "A dotted version, compared part by part as numbers (SPEC.md § 8.7).",
       "type": "string",
@@ -3722,6 +3738,11 @@ internal static class GeneratedSchemas
     "tls": {
       "type": "boolean"
     },
+    "spki": {
+      "description": "SHA-256 of the DER SubjectPublicKeyInfo of the certificate the peer serves (SPEC.md § 19.5, § 5.3): only a peer that speaks HTTPS, which a client pins (§ 19.6).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
     "slots": {
       "type": "integer",
       "minimum": 1,
@@ -3748,7 +3769,21 @@ internal static class GeneratedSchemas
     "tls",
     "slots",
     "servers"
-  ]
+  ],
+  "if": {
+    "properties": {
+      "tls": {
+        "const": false
+      }
+    }
+  },
+  "then": {
+    "not": {
+      "required": [
+        "spki"
+      ]
+    }
+  }
 }
 """,
         ["discovery-request"] = """

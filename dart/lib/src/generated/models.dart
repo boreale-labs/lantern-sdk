@@ -966,6 +966,7 @@ final class App {
   final String file;
   final String? atlas;
   final int? installedSize;
+  final MinSystem? minSystem;
   final List<Mirror>? mirrors;
   final ChunksRef? chunks;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
@@ -989,12 +990,13 @@ final class App {
     required this.file,
     this.atlas,
     this.installedSize,
+    this.minSystem,
     this.mirrors,
     this.chunks,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'id', 'platform', 'title_id', 'app_id', 'type', 'version_code', 'version_name', 'name', 'size', 'format', 'requires', 'includes', 'sha256', 'added', 'file', 'atlas', 'installed_size', 'mirrors', 'chunks'};
+  static const Set<String> keys = <String>{'id', 'platform', 'title_id', 'app_id', 'type', 'version_code', 'version_name', 'name', 'size', 'format', 'requires', 'includes', 'sha256', 'added', 'file', 'atlas', 'installed_size', 'min_system', 'mirrors', 'chunks'};
 
   factory App.fromJson(Object? data, [String where = 'App']) {
     final o = asObject(data, where);
@@ -1016,6 +1018,7 @@ final class App {
       file: req<String>(o, 'file', where, asString),
       atlas: opt<String>(o, 'atlas', where, asString),
       installedSize: opt<int>(o, 'installed_size', where, asInt),
+      minSystem: opt<MinSystem>(o, 'min_system', where, MinSystem.fromJson),
       mirrors: opt<List<Mirror>>(o, 'mirrors', where, (v, w) => asList<Mirror>(v, w, Mirror.fromJson)),
       chunks: opt<ChunksRef>(o, 'chunks', where, ChunksRef.fromJson),
       extra: extras(o, keys),
@@ -1073,13 +1076,17 @@ final class App {
     if (f16 != null) {
       out['installed_size'] = f16;
     }
-    final f17 = mirrors;
+    final f17 = minSystem;
     if (f17 != null) {
-      out['mirrors'] = [for (final e17 in f17) e17.toJson()];
+      out['min_system'] = f17.toJson();
     }
-    final f18 = chunks;
+    final f18 = mirrors;
     if (f18 != null) {
-      out['chunks'] = f18.toJson();
+      out['mirrors'] = [for (final e17 in f18) e17.toJson()];
+    }
+    final f19 = chunks;
+    if (f19 != null) {
+      out['chunks'] = f19.toJson();
     }
     out.addAll(extra);
     return out;
@@ -1119,6 +1126,44 @@ final class AppIncludes {
     out['app_id'] = f0;
     final f1 = versionCode;
     out['version_code'] = f1;
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token.
+///
+/// From `common.json#/$defs/min_system`.
+final class MinSystem {
+  final String version;
+  final bool exact;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const MinSystem({
+    required this.version,
+    required this.exact,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'version', 'exact'};
+
+  factory MinSystem.fromJson(Object? data, [String where = 'MinSystem']) {
+    final o = asObject(data, where);
+    return MinSystem(
+      version: req<String>(o, 'version', where, asString),
+      exact: req<bool>(o, 'exact', where, asBool),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = version;
+    out['version'] = f0;
+    final f1 = exact;
+    out['exact'] = f1;
     out.addAll(extra);
     return out;
   }
@@ -1691,6 +1736,7 @@ final class DiscoveryPeer {
   final int port;
   final String base;
   final bool tls;
+  final String? spki;
   final int slots;
   final List<String> servers;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
@@ -1704,12 +1750,13 @@ final class DiscoveryPeer {
     required this.port,
     required this.base,
     required this.tls,
+    this.spki,
     required this.slots,
     required this.servers,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'lantern', 'uid', 'name', 'port', 'base', 'tls', 'slots', 'servers'};
+  static const Set<String> keys = <String>{'schema', 'lantern', 'uid', 'name', 'port', 'base', 'tls', 'spki', 'slots', 'servers'};
 
   factory DiscoveryPeer.fromJson(Object? data, [String where = 'DiscoveryPeer']) {
     final o = asObject(data, where);
@@ -1721,6 +1768,7 @@ final class DiscoveryPeer {
       port: req<int>(o, 'port', where, asInt),
       base: req<String>(o, 'base', where, asString),
       tls: req<bool>(o, 'tls', where, asBool),
+      spki: opt<String>(o, 'spki', where, asString),
       slots: req<int>(o, 'slots', where, asInt),
       servers: req<List<String>>(o, 'servers', where, (v, w) => asList<String>(v, w, asString)),
       extra: extras(o, keys),
@@ -1744,10 +1792,14 @@ final class DiscoveryPeer {
     out['base'] = f5;
     final f6 = tls;
     out['tls'] = f6;
-    final f7 = slots;
-    out['slots'] = f7;
-    final f8 = servers;
-    out['servers'] = [for (final e27 in f8) e27];
+    final f7 = spki;
+    if (f7 != null) {
+      out['spki'] = f7;
+    }
+    final f8 = slots;
+    out['slots'] = f8;
+    final f9 = servers;
+    out['servers'] = [for (final e27 in f9) e27];
     out.addAll(extra);
     return out;
   }

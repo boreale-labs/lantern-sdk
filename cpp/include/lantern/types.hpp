@@ -481,6 +481,36 @@ struct AppInclude
     ~AppInclude()                          = default;
 };
 
+// The oldest system version the package asks of the device.
+struct AppMinSystem
+{
+    using allocator_type = Allocator;
+
+    String version;
+    bool exact = false;
+
+    AppMinSystem() : AppMinSystem(allocator_type{}) {}
+    explicit AppMinSystem(const allocator_type& allocator)
+        : version(allocator)
+    {
+    }
+    AppMinSystem(const AppMinSystem& other, const allocator_type& allocator)
+        : version(other.version, allocator),
+          exact(other.exact)
+    {
+    }
+    AppMinSystem(AppMinSystem&& other, const allocator_type& allocator)
+        : version(std::move(other.version), allocator),
+          exact(other.exact)
+    {
+    }
+    AppMinSystem(const AppMinSystem&)            = default;
+    AppMinSystem(AppMinSystem&&) noexcept        = default;
+    AppMinSystem& operator=(const AppMinSystem&) = default;
+    AppMinSystem& operator=(AppMinSystem&&)      = default;
+    ~AppMinSystem()                          = default;
+};
+
 // Another address of a file's exact bytes.
 struct Mirror
 {
@@ -563,6 +593,7 @@ struct App
     String file;
     String atlas;
     std::optional<std::uint64_t> installed_size;
+    std::optional<AppMinSystem> min_system;
     Vector<Mirror> mirrors;
     std::optional<AppChunks> chunks;
 
@@ -602,6 +633,7 @@ struct App
           file(other.file, allocator),
           atlas(other.atlas, allocator),
           installed_size(other.installed_size),
+          min_system(with_allocator(other.min_system, allocator)),
           mirrors(other.mirrors, allocator),
           chunks(with_allocator(other.chunks, allocator))
     {
@@ -624,6 +656,7 @@ struct App
           file(std::move(other.file), allocator),
           atlas(std::move(other.atlas), allocator),
           installed_size(other.installed_size),
+          min_system(with_allocator(std::move(other.min_system), allocator)),
           mirrors(std::move(other.mirrors), allocator),
           chunks(with_allocator(std::move(other.chunks), allocator))
     {
@@ -3572,6 +3605,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);
+[[nodiscard]] bool bind(BindContext& c, AppMinSystem& out);
 [[nodiscard]] bool bind(BindContext& c, Mirror& out);
 [[nodiscard]] bool bind(BindContext& c, AppChunks& out);
 [[nodiscard]] bool bind(BindContext& c, App& out);
