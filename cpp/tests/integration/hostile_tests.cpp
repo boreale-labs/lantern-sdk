@@ -88,9 +88,8 @@ struct Logged
 std::vector<Logged> server_log()
 {
     std::vector<Logged> out;
-    const char* path = std::getenv("LANTERN_TEST_HOSTILE_LOG");
-    REQUIRE(path != nullptr);
-    std::FILE* file = std::fopen(path, "rb");
+    // run_server.py runs each scenario in a folder of its own, with the log in it
+    std::FILE* file = std::fopen("hostile.log", "rb");
     if (file == nullptr)
         return out;
     std::string text;
