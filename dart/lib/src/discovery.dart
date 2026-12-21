@@ -292,10 +292,8 @@ Peer? readPeerReply(List<int> data, String address) {
     return null;
   }
   final spki = announced is String && tls == true ? announced : null;
-  // A peer's own `uid` is a UUID in lower case (SPEC.md § 4.2, § 19.5): a
-  // reply with another is not a peer's.
   if (uid is! String ||
-      peerIdentity(uid) == null ||
+      utf8Length(uid) > 64 ||
       name is! String ||
       base is! String ||
       !_baseOk(base) ||
@@ -313,7 +311,19 @@ Peer? readPeerReply(List<int> data, String address) {
     }
     servers.add(s);
   }
-  return _peerOf(address, port, base, tls, uid, name, slots, servers, spki);
+  // A peer's own `uid` is a UUID in lower case (SPEC.md § 4.2, § 19.5): a
+  // reply with another is a peer that cannot be identified (L-19.5-5).
+  return _peerOf(
+    address,
+    port,
+    base,
+    tls,
+    peerIdentity(uid),
+    name,
+    slots,
+    servers,
+    spki,
+  );
 }
 
 /// A peer's DNS-SD advertisement (SPEC.md § 19.5: `uid=`, `servers=`, `path=`,

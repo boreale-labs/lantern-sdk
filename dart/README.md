@@ -140,7 +140,7 @@ there.
   (`peerIdentity`, the vectors of `peer-pinning.json`, `identity`); a record
   whose `uid` is not a UUID in lower case, or that a reply from the same address
   contradicts, leaves `Peer.uid` `null`, and so does a record with no `uid`
-  and no reply (an older peer). A reply whose `uid` is not a UUID is not read.
+  and no reply (an older peer). A reply whose `uid` is not a UUID in lower case is a peer with no `uid`.
   A peer with no `uid` has no pin: the client looks none up and keeps none,
   `assessPeer(identified: false)` says unpinnable (HTTPS) or unprotected (plain
   HTTP) whatever the peer announces, and `PeerAssessment.choices` are `trustOnce`

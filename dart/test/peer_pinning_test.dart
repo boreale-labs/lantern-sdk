@@ -229,28 +229,30 @@ void main() {
       }
     });
 
-    test('a peer advertises its own uid, and a reply gives a UUID', () {
-      expect(
-        peerTxt(uid: peerUid, base: '/peer', tls: false, servers: [])['uid'],
-        peerUid,
-      );
-      expect(
-        () => peerTxt(uid: 'p1', base: '/peer', tls: false, servers: []),
-        throwsArgumentError,
-      );
-      expect(
-        readPeerReply(bytes(reply({'uid': 'p1'})), '192.168.1.30'),
-        isNull,
-      );
-      expect(
-        readPeerReply(
-          bytes(reply({'uid': peerUid.toUpperCase()})),
-          '192.168.1.30',
-        ),
-        isNull,
-      );
-      expect(readPeerReply(bytes(reply()), '192.168.1.30')!.uid, peerUid);
-    });
+    test(
+      'a peer advertises its own uid, and a reply with no UUID has no uid',
+      () {
+        expect(
+          peerTxt(uid: peerUid, base: '/peer', tls: false, servers: [])['uid'],
+          peerUid,
+        );
+        expect(
+          () => peerTxt(uid: 'p1', base: '/peer', tls: false, servers: []),
+          throwsArgumentError,
+        );
+        // A reply whose uid is not a UUID in lower case is a peer that cannot be
+        // identified: read, with no uid and so no pin (L-19.5-5)
+        for (final bad in ['p1', peerUid.toUpperCase()]) {
+          final peer = readPeerReply(
+            bytes(reply({'uid': bad})),
+            '192.168.1.30',
+          );
+          expect(peer, isNotNull, reason: bad);
+          expect(peer!.uid, isNull, reason: bad);
+        }
+        expect(readPeerReply(bytes(reply()), '192.168.1.30')!.uid, peerUid);
+      },
+    );
   });
 
   group('the peer\'s side', () {
