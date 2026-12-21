@@ -158,7 +158,7 @@ README says what is there.
   `system::check_min_system` compares it with the device's version, in the
   profile's numbering, with no network (`vectors/min-system.json`);
   `system_version_from_packed` reads a Switch `RequiredSystemVersion`. Give the
-  device's version as a `DeviceSystem` to `Client::download_app_for`, or to
+  device's version as a `DeviceSystem` to `Client::download_app_for` (`download_app_with_seeds_for` for a differential download), or to
   `Sources::with_system` for `download_app_via`: the client says so, through a
   `SystemNotice`, before it reads a byte, and refuses only a version the
   package states itself (`exact`, `Error::SystemTooOld`), never a floor the
