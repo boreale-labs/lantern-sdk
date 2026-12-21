@@ -7,7 +7,10 @@
 //
 // A field is described by its struct tag: `json:"key"` names it, and the
 // optional `lantern:"required,nullable"` says that the key must be present
-// (and not null) and that null is a value it may hold.
+// (and not null) and that null is a value it may hold; `tolerant` says that a
+// value that cannot be read leaves the field absent, and is kept as it was in
+// Extra, instead of failing the document (a field a reader may ignore, such as
+// an app's min_system, SPEC.md § 6.1).
 package model
 
 import (
@@ -26,6 +29,7 @@ type field struct {
 	key      string
 	required bool
 	nullable bool
+	tolerant bool
 }
 
 type shape struct {
@@ -67,6 +71,8 @@ func shapeOf(t reflect.Type) *shape {
 				fl.required = true
 			case "nullable":
 				fl.nullable = true
+			case "tolerant":
+				fl.tolerant = true
 			}
 		}
 		s.fields = append(s.fields, fl)
@@ -103,6 +109,7 @@ func Decode(data []byte, v any) error {
 	}
 	s := shapeOf(rv.Type())
 	rv.SetZero()
+	var unread []string // tolerant fields whose value could not be read
 	for _, f := range s.fields {
 		raw, present := object[f.key]
 		isNull := present && bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
@@ -127,12 +134,17 @@ func Decode(data []byte, v any) error {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		if err := dec.Decode(rv.Field(f.index).Addr().Interface()); err != nil {
+			if f.tolerant && !f.required {
+				rv.Field(f.index).SetZero()
+				unread = append(unread, f.key)
+				continue
+			}
 			return &Error{Where: name + "." + f.key, Reason: reason(err)}
 		}
 	}
 	if s.extra >= 0 {
 		for key, raw := range object {
-			if s.known[key] {
+			if s.known[key] && !contains(unread, key) {
 				continue
 			}
 			extra := rv.Field(s.extra)
@@ -143,6 +155,15 @@ func Decode(data []byte, v any) error {
 		}
 	}
 	return nil
+}
+
+func contains(list []string, key string) bool {
+	for _, k := range list {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
 
 func reason(err error) string {

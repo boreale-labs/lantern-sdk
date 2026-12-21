@@ -4,9 +4,11 @@ package client_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
@@ -147,5 +149,29 @@ func TestDownloadViaAndWithSeedsCheckTheSystemOnceBeforeReadingAnything(t *testi
 	}
 	if len(strict.seen) != 0 {
 		t.Errorf("%d requests before the refusal", len(strict.seen))
+	}
+}
+
+// A min_system that is not of its form is ignored, never a reason to reject the app (SPEC.md § 6.1,
+// vectors/min-system.json): the app is read, says nothing, and keeps the field as it was.
+func TestAMalformedMinSystemDoesNotRejectTheApp(t *testing.T) {
+	for _, bad := range []string{
+		`{"version":"18.1.0","exact":"yes"}`, `{"version":18,"exact":true}`, `{"exact":true}`, `"18.1.0"`, `[]`, `{"version":"latest","exact":true}`,
+	} {
+		doc := appJSON("a_f", bigFile(), "/api/lantern/v1/files/f_x")
+		doc["min_system"] = json.RawMessage(bad)
+		raw, _ := json.Marshal(doc)
+		var app lantern.App
+		if err := json.Unmarshal(raw, &app); err != nil {
+			t.Errorf("%s: the app was rejected: %v", bad, err)
+			continue
+		}
+		if got := lantern.CheckMinSystem(app.MinSystem, "17.0.2"); got.Decision != lantern.SystemOK {
+			t.Errorf("%s: %+v, want nothing said", bad, got)
+		}
+		out, err := json.Marshal(app)
+		if err != nil || !strings.Contains(string(out), `"min_system":`+bad) {
+			t.Errorf("%s: written back as %s (%v)", bad, out, err)
+		}
 	}
 }
