@@ -29,7 +29,8 @@ public sealed record GrantPayload(long Exp, string Purpose, string Sha256, long 
 /// <param name="Slots">The downloads it serves at once, 1 to 8.</param>
 /// <param name="Servers">The <c>uid</c>s of the servers whose grants it takes.</param>
 /// <param name="Url"><c>&lt;scheme&gt;://&lt;address&gt;:&lt;port&gt;&lt;base&gt;</c>: where its route is.</param>
-public sealed record Peer(string Address, int Port, string Base, bool Tls, string Uid, string Name, int Slots, IReadOnlyList<string> Servers, string Url);
+/// <param name="Spki">The fingerprint of its certificate that its reply announces (§ 19.5, 64 lower-case hex digits), or <c>null</c> when it announces none (plain HTTP, or an older peer).</param>
+public sealed record Peer(string Address, int Port, string Base, bool Tls, string Uid, string Name, int Slots, IReadOnlyList<string> Servers, string Url, string? Spki = null);
 
 /// <summary>
 /// Mirrors, grants and peers (SPEC.md § 19): what a client checks of a mirror's address, what a grant says and whether

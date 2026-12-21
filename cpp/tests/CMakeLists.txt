@@ -154,6 +154,8 @@ if (LANTERN_BUILD_TESTS)
                 if (adapter STREQUAL "mbedtls")
                     # A server that stops reading: the send's timeout (tls_stall_server.py)
                     target_sources(lantern_tls_mbedtls_tests PRIVATE integration/tls_stall_tests.cpp)
+                    target_compile_definitions(lantern_tls_mbedtls_tests PRIVATE
+                        "LANTERN_TEST_STALL_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_stall_server.py\"")
                 endif ()
                 target_link_libraries(lantern_tls_${adapter}_tests PRIVATE
                     Lantern::lantern Lantern::${adapter} Lantern::posix_http lantern_doctest)
@@ -172,10 +174,6 @@ if (LANTERN_BUILD_TESTS)
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/run_server.py
                         --spec ${LANTERN_SPEC_DIR} --tls ${LANTERN_HOSTILE_ARGS} -- $<TARGET_FILE:lantern_tls_${adapter}_tests>)
                 set_tests_properties(tls_${adapter} PROPERTIES TIMEOUT 600)
-                if (adapter STREQUAL "mbedtls")
-                    set_property(TEST tls_mbedtls APPEND PROPERTY ENVIRONMENT
-                        "LANTERN_TEST_STALL_SERVER=${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_stall_server.py")
-                endif ()
             endif ()
         endforeach ()
     endif ()

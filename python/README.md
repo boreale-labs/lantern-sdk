@@ -703,6 +703,9 @@ python -m lantern.peer --folder /media/games --server https://shelf.example.org/
     --host 192.168.1.20 --discovery
 ```
 
+Discovery listens on the LAN interface by default; `--discovery-host 0.0.0.0`
+makes it hear every interface.
+
 ### The generator of static libraries
 
 ```sh
@@ -724,7 +727,11 @@ that ends TLS, give `scheme="https"`.
 
 `lantern.server.discovery`: `DiscoveryResponder(app, https_port).start()`
 answers LAN discovery on UDP 47115 (local networks only, a few times a
-second per address); `advertise_dnssd()` advertises with DNS-SD (the
+second per address). It listens on the machine's LAN interface only, on its
+address and on its network's broadcast address (`prefix=24` unless the
+network is another size); `host="0.0.0.0"` hears every interface,
+`host="127.0.0.1"` this machine alone. `Peer.discovery(port, host)` and
+`python -m lantern.peer --discovery-host` choose the same way; `advertise_dnssd()` advertises with DNS-SD (the
 `dnssd` extra; one address or a list, IPv4 and IPv6 alike, so a dual-stack server
 is found on both). Multicast is not testable in CI: the tests cover the logic
 (addresses, zones, versions, the IPv4 fallback), and IPv4 on loopback.

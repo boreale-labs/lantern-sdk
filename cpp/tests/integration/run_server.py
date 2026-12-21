@@ -32,9 +32,10 @@ LANTERN_TEST_DISCOVERY_PORT, LANTERN_TEST_PEER (the peer's origin),
 LANTERN_TEST_PEER_DISCOVERY_PORT, LANTERN_TEST_STATIC (the static
 library's root URL) and LANTERN_TEST_STATIC_DIR (its folder), and with
 --tls LANTERN_TEST_TLS, LANTERN_TEST_TLS_SPKI (the SHA-256 of the
-certificate's SPKI, hex) and LANTERN_TEST_TLS_CERT (its PEM file). A
-hostile run reads LANTERN_TEST_HOSTILE (the scenario's JSON line) and
-LANTERN_TEST_HOSTILE_LOG (the file where the server logs each request it
+certificate's SPKI, hex). The test binary runs in a folder made for the
+run, where it finds tls-cert.pem (the certificate, PEM). A hostile run
+reads LANTERN_TEST_HOSTILE (the scenario's JSON line) and, in the folder
+made for that scenario, hostile.log (where the server logs each request it
 read, one JSON line each). Every server is stopped at the end, whatever
 happens. Standard library only, openssl for --tls, and the `cryptography`
 package for the hostile TLS scenarios.
@@ -106,7 +107,9 @@ def hostile_runs(script, command, env, tls, tmp):
         if bool(scenario.get("tls")) != tls:
             continue
         name = scenario["name"]
-        log = tmp / f"hostile-{name}.log"
+        folder = tmp / f"hostile-{name}"
+        folder.mkdir()
+        log = folder / "hostile.log"
         server = subprocess.Popen([python, script, name, "--port", "0"], stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=log.open("ab"), text=True, start_new_session=True)
         try:
@@ -115,8 +118,8 @@ def hostile_runs(script, command, env, tls, tmp):
                 sys.stderr.write(f"run_server: the hostile scenario {name} did not start\n")
                 worst = worst or 1
                 continue
-            run_env = dict(env, LANTERN_TEST_HOSTILE=line.strip(), LANTERN_TEST_HOSTILE_LOG=str(log))
-            code = subprocess.run([*command, "--test-case=hostile*"], env=run_env).returncode
+            run_env = dict(env, LANTERN_TEST_HOSTILE=line.strip())
+            code = subprocess.run([*command, "--test-case=hostile*"], env=run_env, cwd=folder).returncode
             if code:
                 sys.stderr.write(f"run_server: the hostile scenario {name} failed\n")
             worst = worst or code
@@ -196,7 +199,6 @@ def main(argv=None):
                 from server import lantern_server
                 env["LANTERN_TEST_TLS"] = f"https://127.0.0.1:{tls_port}"
                 env["LANTERN_TEST_TLS_SPKI"] = lantern_server.spki_sha256(cert.read_text(encoding="ascii"))
-                env["LANTERN_TEST_TLS_CERT"] = str(cert)
             # A peer of the public server, holding the library's files (§ 19.4)
             peer_port, peer_discovery = free_port(), free_port(socket.SOCK_DGRAM)
             log = tmp / "peer.log"
@@ -240,7 +242,7 @@ def main(argv=None):
             env["LANTERN_TEST_KEY"] = (private_dir / "device.key").read_text(encoding="ascii").strip()
             env["LANTERN_TEST_DISCOVERY_PORT"] = str(discovery_port)
             env["LANTERN_TEST_DNSSD_PORT"] = str(dnssd_port)
-            code = subprocess.run(command, env=env).returncode
+            code = subprocess.run(command, env=env, cwd=tmp).returncode
             if args.hostile_server:
                 code = code or hostile_runs(args.hostile_server, command, env, args.tls, tmp)
             return code

@@ -2,7 +2,8 @@
 client's datagram, a responder on UDP 47115, and a DNS-SD advertisement
 (`_lantern._tcp`, the `dnssd` extra).
 
-    responder = DiscoveryResponder(app, https_port=443).start()
+    responder = DiscoveryResponder(app, https_port=443).start()  # on the LAN interface;
+    # host="0.0.0.0" to hear every interface
     ...
     responder.stop()
 
@@ -17,11 +18,11 @@ import contextlib
 import ipaddress
 import json
 import socket
-import threading
 from collections.abc import Sequence
 from typing import Any
 
 from lantern._base import SCHEMA, JSONValue
+from lantern._net import LAN_PREFIX, UdpListeners
 from lantern.discovery import PORT, SERVICE, IPVersion, dnssd_addresses, open_zeroconf
 from lantern.limits import DATAGRAM, NAME, clip
 from lantern.server.app import LanternApp
@@ -65,39 +66,35 @@ def discovery_reply(app: LanternApp, https_port: int, data: bytes, address: str,
 class DiscoveryResponder:
     """Answers discovery datagrams on UDP `port` (47115) in a thread."""
 
-    def __init__(self, app: LanternApp, https_port: int, *, port: int = PORT, host: str = "") -> None:
+    def __init__(
+        self,
+        app: LanternApp,
+        https_port: int,
+        *,
+        port: int = PORT,
+        host: str | None = None,
+        prefix: int = LAN_PREFIX,
+    ) -> None:
+        """`host` None (the default): the LAN interface, on its own address and on its network's broadcast one
+        (`prefix`: the network's size, 24 for a home network). Another value is bound as given: "0.0.0.0" to hear
+        every interface, "127.0.0.1" to hear this machine alone."""
         self.app, self.https_port = app, https_port
         self.limiter = Limiter(5, 1.0)
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind((host, port))
-        self.port: int = self.sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._listeners = UdpListeners(port, host, self._answer, size=DATAGRAM + 1, prefix=prefix)
+        self.port: int = self._listeners.port
 
     def start(self) -> DiscoveryResponder:
-        self._thread.start()
+        self._listeners.start()
         return self
 
-    def _loop(self) -> None:
-        while True:
-            try:
-                data, peer = self.sock.recvfrom(DATAGRAM + 1)
-            except OSError:
-                return  # closed
-            if not data or not peer:
-                return  # shut down
-            reply = discovery_reply(self.app, self.https_port, data, peer[0], self.limiter)
-            if reply is not None:
-                try:
-                    self.sock.sendto(reply, peer)
-                except OSError:
-                    continue
+    def _answer(self, data: bytes, peer: tuple[str, int], sock: socket.socket) -> None:
+        reply = discovery_reply(self.app, self.https_port, data, peer[0], self.limiter)
+        if reply is not None:
+            with contextlib.suppress(OSError):
+                sock.sendto(reply, peer)
 
     def stop(self) -> None:
-        with contextlib.suppress(OSError):
-            self.sock.shutdown(socket.SHUT_RDWR)
-        self.sock.close()
-        self._thread.join(2)
+        self._listeners.close()
 
 
 def advertise_dnssd(
