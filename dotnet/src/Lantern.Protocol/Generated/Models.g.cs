@@ -1666,6 +1666,8 @@ public sealed class DiscoveryPeer
 
     public required bool Tls { get; init; }
 
+    public string? Spki { get; init; }
+
     public required long Slots { get; init; }
 
     public required IReadOnlyList<string> Servers { get; init; }
@@ -1673,7 +1675,7 @@ public sealed class DiscoveryPeer
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "lantern", "uid", "name", "port", "base", "tls", "slots", "servers"];
+    private static readonly HashSet<string> Keys = ["schema", "lantern", "uid", "name", "port", "base", "tls", "spki", "slots", "servers"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static DiscoveryPeer FromJson(JsonElement data, string where = "DiscoveryPeer")
@@ -1688,6 +1690,7 @@ public sealed class DiscoveryPeer
             Port = Read.Required(data, "port", where, Read.Long),
             Base = Read.Required(data, "base", where, Read.String),
             Tls = Read.Required(data, "tls", where, Read.Bool),
+            Spki = Read.Optional(data, "spki", where, Read.String),
             Slots = Read.Required(data, "slots", where, Read.Long),
             Servers = Read.Required(data, "servers", where, Read.List(Read.String)),
             Extra = Read.Extras(data, Keys),
@@ -1705,6 +1708,11 @@ public sealed class DiscoveryPeer
         o["port"] = JsonValue.Create(Port);
         o["base"] = JsonValue.Create(Base);
         o["tls"] = JsonValue.Create(Tls);
+        if (Spki is { } f7)
+        {
+            o["spki"] = JsonValue.Create(f7);
+        }
+
         o["slots"] = JsonValue.Create(Slots);
         o["servers"] = Write.List(Servers, e27 => JsonValue.Create(e27));
         foreach (var (key, value) in Extra)

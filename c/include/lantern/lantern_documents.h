@@ -616,6 +616,7 @@ LANTERN_API lantern_str lantern_peer_reply_get_name(const lantern_peer_reply* va
 LANTERN_API bool lantern_peer_reply_get_port(const lantern_peer_reply* value, uint64_t* out);
 LANTERN_API lantern_str lantern_peer_reply_get_base(const lantern_peer_reply* value);
 LANTERN_API bool lantern_peer_reply_get_tls(const lantern_peer_reply* value, bool* out);
+LANTERN_API bool lantern_peer_reply_get_spki(const lantern_peer_reply* value, uint8_t out[32]);
 LANTERN_API bool lantern_peer_reply_get_slots(const lantern_peer_reply* value, uint64_t* out);
 LANTERN_API size_t lantern_peer_reply_get_servers_count(const lantern_peer_reply* value);
 LANTERN_API lantern_str lantern_peer_reply_get_servers_at(const lantern_peer_reply* value, size_t index);

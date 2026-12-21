@@ -1238,11 +1238,12 @@ class DiscoveryPeer:
     port: int
     base: str
     tls: bool
+    spki: str | None = None
     slots: int
     servers: list[str]
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "lantern", "uid", "name", "port", "base", "tls", "slots", "servers"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "lantern", "uid", "name", "port", "base", "tls", "spki", "slots", "servers"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "DiscoveryPeer") -> DiscoveryPeer:
@@ -1255,6 +1256,7 @@ class DiscoveryPeer:
             port=_m.req(o, "port", where, _m.as_int),
             base=_m.req(o, "base", where, _m.as_str),
             tls=_m.req(o, "tls", where, _m.as_bool),
+            spki=_m.opt(o, "spki", where, _m.as_str),
             slots=_m.req(o, "slots", where, _m.as_int),
             servers=_m.req(o, "servers", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             extra=_m.extras(o, cls.KEYS),
@@ -1269,6 +1271,8 @@ class DiscoveryPeer:
         out["port"] = self.port
         out["base"] = self.base
         out["tls"] = self.tls
+        if self.spki is not None:
+            out["spki"] = self.spki
         out["slots"] = self.slots
         out["servers"] = _m.json_list(self.servers)
         out.update(self.extra)
