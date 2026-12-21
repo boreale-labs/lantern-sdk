@@ -583,7 +583,9 @@ describe("a static library's chunk indexes (SPEC.md § 21.1, § 22)", () => {
       http.createServer((req, res) => {
         const asked = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
         // only a file the folder holds is served: the path comes from the listing, not from the request
-        const held = readdirSync(folder, { recursive: true, encoding: "utf8" }).find((name) => `/${name.split(sep).join("/")}` === asked);
+        const held = readdirSync(folder, { recursive: true, encoding: "utf8" }).find(
+          (name) => `/${name.split(sep).join("/")}` === asked,
+        );
         let size: number;
         let path = "";
         try {
