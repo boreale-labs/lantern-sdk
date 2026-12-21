@@ -2,13 +2,14 @@ import { SCHEMA } from "../base.ts";
 import { utf8Length } from "../bytes.ts";
 import type * as chunks from "../chunks.ts";
 import { UnexpectedResponse } from "../errors.ts";
-import type { App, ChunksRef, Encryption } from "../generated/models.ts";
+import type { App, ChunksRef, Encryption, MinSystem } from "../generated/models.ts";
 import { quote } from "../http.ts";
 import type { Check } from "../model.ts";
 import type { Peer, PeerChoice, PeerPin, PeerState } from "../peers.ts";
 import type { PeerPins } from "../pinning.ts";
 import type { HasherFactory } from "../sha256.ts";
 import type { DeviceKey } from "../signatures.ts";
+import type { SystemCheck } from "../system.ts";
 import { WORDS_MAX } from "../variants.ts";
 import { FAMILIES, isPlatform } from "../vocabulary.ts";
 import type { DeltaReport } from "./delta.ts";
@@ -190,6 +191,21 @@ export interface SourceOptions {
   peers?: readonly Peer[];
   /** Told where the file came from, and why each source before it was passed by. */
   onSource?: (source: "peer" | "mirror" | "server", url: string, passed: { url: string; error: unknown }[]) => void;
+  /**
+   * The device's system version, dotted, in the profile's numbering (`17.0.2`). With it, an app that asks for a newer
+   * system (`min_system`, SPEC.md § 6.1) is checked before anything is downloaded (L-6.1-8). Without it, or with one
+   * that is not dotted, nothing is said and the app is downloaded as it would be without the field.
+   */
+  system?: string;
+  /**
+   * Told, before the download, that the device's system is below the app's `min_system`, with the words to show
+   * (both versions). Returns `false` to stop (SystemTooOld is thrown); anything else goes on. With no callback, a
+   * floor (`exact: false`) goes on and an exact version is refused (L-6.1-9: never `exact: false` alone).
+   */
+  onSystem?: (
+    check: SystemCheck,
+    file: { min_system?: MinSystem | undefined },
+  ) => boolean | undefined | Promise<boolean | undefined>;
 }
 
 /** Differential updates (SPEC.md § 22): the seeds' use, and what it saved. */

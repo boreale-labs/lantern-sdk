@@ -977,7 +977,7 @@ public sealed class App
             File = Read.Required(data, "file", where, Read.String),
             Atlas = Read.Optional(data, "atlas", where, Read.String),
             InstalledSize = Read.OptionalValue(data, "installed_size", where, Read.Long),
-            MinSystem = Read.Optional(data, "min_system", where, MinSystem.FromJson),
+            MinSystem = Read.Lenient(data, "min_system", where, MinSystem.FromJson),
             Mirrors = Read.Optional(data, "mirrors", where, Read.List(Mirror.FromJson)),
             Chunks = Read.Optional(data, "chunks", where, ChunksRef.FromJson),
             Extra = Read.Extras(data, Keys),

@@ -24,13 +24,17 @@ public sealed record GrantPayload(long Exp, string Purpose, string Sha256, long 
 /// <param name="Port">Its port.</param>
 /// <param name="Base">Its <c>base</c> path.</param>
 /// <param name="Tls">Whether it speaks HTTPS (with a certificate of its own that nobody pins, § 19.4).</param>
-/// <param name="Uid">Its own <c>uid</c> (empty when only DNS-SD told of it).</param>
+/// <param name="Uid">Its own <c>uid</c>, from its reply or the <c>uid=</c> of its DNS-SD record (L-19.5-4 to 6), never from the instance name, <paramref name="Name"/> or the address; <c>null</c> when the peer cannot be identified (an older peer, a <c>uid</c> that is not a lower-case UUID, or two that disagree): it has no pin, and only "trust once" or "refuse" (L-19.6-10).</param>
 /// <param name="Name">Its <c>name</c>, bounded and on one line.</param>
 /// <param name="Slots">The downloads it serves at once, 1 to 8.</param>
 /// <param name="Servers">The <c>uid</c>s of the servers whose grants it takes.</param>
 /// <param name="Url"><c>&lt;scheme&gt;://&lt;address&gt;:&lt;port&gt;&lt;base&gt;</c>: where its route is.</param>
 /// <param name="Spki">The fingerprint of its certificate that its reply announces (§ 19.5, 64 lower-case hex digits), or <c>null</c> when it announces none (plain HTTP, or an older peer).</param>
-public sealed record Peer(string Address, int Port, string Base, bool Tls, string Uid, string Name, int Slots, IReadOnlyList<string> Servers, string Url, string? Spki = null);
+public sealed record Peer(string Address, int Port, string Base, bool Tls, string? Uid, string Name, int Slots, IReadOnlyList<string> Servers, string Url, string? Spki = null)
+{
+    /// <summary>Whether the peer has a <c>uid</c> of its own, so that a pin can be kept for it (L-19.5-6).</summary>
+    public bool Identified => !string.IsNullOrEmpty(Uid);
+}
 
 /// <summary>
 /// Mirrors, grants and peers (SPEC.md § 19): what a client checks of a mirror's address, what a grant says and whether
