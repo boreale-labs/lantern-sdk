@@ -1,6 +1,6 @@
 import { LanternError } from "../base.ts";
-import { IntegrityError, PeerRefused, UnexpectedResponse, Unsupported } from "../errors.ts";
-import type { App, Grant, Package } from "../generated/models.ts";
+import { IntegrityError, PeerRefused, SystemTooOld, UnexpectedResponse, Unsupported } from "../errors.ts";
+import type { App, Grant, MinSystem, Package } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import {
   blobUrl,
@@ -16,6 +16,7 @@ import {
   usableMirrors,
   verifyGrant,
 } from "../peers.ts";
+import { checkMinSystem } from "../system.ts";
 import type { DownloadOptions, SourceOptions } from "./client_common.ts";
 import { ClientEvents } from "./client_events.ts";
 import { type DownloadSink, Verifier } from "./download.ts";
@@ -102,15 +103,18 @@ export abstract class ClientPeers extends ClientEvents {
 
   /** Puts the peer in its state and settles it: what is kept, what is asked, PeerRefused when it is not trusted. */
   protected async settlePeer(peer: Peer, presented: string | undefined): Promise<PeerChoice | "go-on"> {
+    // A peer with no uid has no pin to read or keep (L-19.5-6): nothing to serialize, and nothing is kept.
+    const uid = peer.uid;
+    if (uid === undefined) return this.#settle(peer, presented);
     // One settlement at a time per peer: two first sights of one uid must not both read "no pin" and overwrite each other.
-    const before = this.#settling.get(peer.uid) ?? Promise.resolve();
+    const before = this.#settling.get(uid) ?? Promise.resolve();
     const mine = before.catch(() => undefined).then(() => this.#settle(peer, presented));
     const tail = mine.catch(() => undefined);
-    this.#settling.set(peer.uid, tail);
+    this.#settling.set(uid, tail);
     try {
       return await mine;
     } finally {
-      if (this.#settling.get(peer.uid) === tail) this.#settling.delete(peer.uid);
+      if (this.#settling.get(uid) === tail) this.#settling.delete(uid);
     }
   }
 
@@ -119,11 +123,18 @@ export abstract class ClientPeers extends ClientEvents {
   async #settle(peer: Peer, presented: string | undefined): Promise<PeerChoice | "go-on"> {
     let pin: Awaited<ReturnType<typeof this.peerPins.pin>>;
     try {
-      pin = await this.peerPins.pin(peer.uid);
+      // L-19.5-6: a client does not look up a pin for a peer with no uid.
+      pin = peer.uid === undefined ? undefined : await this.peerPins.pin(peer.uid);
     } catch (e) {
       throw new PeerRefused("unpinnable", `${peer.name}: its pin cannot be read (${String(e)}), refused`, { cause: e });
     }
-    const verdict = peerState({ pin, tls: peer.tls, announced: peer.spki, presented });
+    const verdict = peerState({
+      pin,
+      identified: peer.uid !== undefined,
+      tls: peer.tls,
+      announced: peer.spki,
+      presented,
+    });
     if (verdict.state === "known") return "go-on";
     if (verdict.state === "first sight") {
       if (presented !== undefined) await this.#keep(peer, { mode: "tls", spki: presented });
@@ -142,7 +153,8 @@ export abstract class ClientPeers extends ClientEvents {
           announced: peer.spki,
           pinned: pin,
         });
-        if (answer === "trust-once" || answer === "pin") choice = answer; // anything else is a refusal
+        // Anything else is a refusal, and so is "pin" for a peer with no uid (L-19.6-10): it offers no such choice.
+        if (answer === "trust-once" || (answer === "pin" && verdict.choices.includes("pin"))) choice = answer;
       } catch {
         choice = "refuse"; // a question that fails is not an answer
       }
@@ -159,6 +171,7 @@ export abstract class ClientPeers extends ClientEvents {
   /** Keeps a pin; a store that fails keeps the peer refused (the file comes from the next source). */
   async #keep(peer: Peer, pin: PeerPin): Promise<void> {
     try {
+      if (peer.uid === undefined) throw new Error("a peer with no uid has no pin");
       await this.peerPins.save(peer.uid, pin);
     } catch (e) {
       throw new PeerRefused("unpinnable", `${peer.name}: its pin cannot be kept (${String(e)}), refused`, { cause: e });
@@ -226,10 +239,17 @@ export abstract class ClientPeers extends ClientEvents {
    * a source that fails is passed by, and the server is the last.
    */
   async downloadFile(
-    file: { file: string; sha256: string; size: number; mirrors?: readonly { url: string }[] | undefined },
+    file: {
+      file: string;
+      sha256: string;
+      size: number;
+      mirrors?: readonly { url: string }[] | undefined;
+      min_system?: MinSystem | undefined;
+    },
     sink: DownloadSink,
     options: Omit<DownloadOptions, "sha256" | "size"> & SourceOptions = {},
   ): Promise<void> {
+    await this.checkSystem(file, options);
     const passed: { url: string; error: unknown }[] = [];
     const progress = options.progress !== undefined ? { progress: options.progress } : {};
     if (options.peers !== undefined && options.peers.length > 0) {
@@ -275,9 +295,25 @@ export abstract class ClientPeers extends ClientEvents {
       }
     }
     if (passed.length > 0) await sink.reset();
-    const { peers: _p, mirrors: _m, onSource: _o, ...rest } = options;
+    const { peers: _p, mirrors: _m, onSource: _o, system: _s, onSystem: _y, ...rest } = options;
     await this.download(file.file, sink, { ...rest, sha256: file.sha256, size: file.size });
     options.onSource?.("server", this.url(file.file), passed);
+  }
+
+  /**
+   * The system version an app asks for (SPEC.md § 6.1): said before the download when the device is below it
+   * (L-6.1-8), and refused only when the version is exact (L-6.1-9). SystemTooOld when it is not downloaded.
+   */
+  protected async checkSystem(
+    file: { min_system?: MinSystem | undefined },
+    options: Pick<SourceOptions, "system" | "onSystem">,
+  ): Promise<void> {
+    const check = checkMinSystem(file, options.system);
+    if (check.decision === "ok") return;
+    const go = options.onSystem === undefined ? undefined : await options.onSystem(check, file);
+    if (go === false || (options.onSystem === undefined && check.decision === "refusable")) {
+      throw new SystemTooOld(check.says);
+    }
   }
 
   downloadApp(

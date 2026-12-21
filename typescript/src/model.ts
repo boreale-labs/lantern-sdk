@@ -25,6 +25,20 @@ export function opt(o: Record<string, unknown>, key: string, where: string, chec
   check(o[key], `${where}.${key}`);
 }
 
+/**
+ * Like opt(), for a field a reader ignores when it is not of its form, rather than refusing the document: it is
+ * read as absent, and taken off the object given (SPEC.md § 6.1: an app whose `min_system` it does not understand
+ * is installed as it would be without the field; `vectors/min-system.json`).
+ */
+export function lenient(o: Record<string, unknown>, key: string, where: string, check: Check<unknown>): void {
+  try {
+    opt(o, key, where, check);
+  } catch (e) {
+    if (!(e instanceof DocumentError)) throw e;
+    delete o[key];
+  }
+}
+
 export const str: Check<string> = (v, where) => {
   if (typeof v !== "string") throw new DocumentError("not a string", where);
   return v;

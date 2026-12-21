@@ -334,6 +334,8 @@ class CSharpGenerator(py.Generator):  # type: ignore[misc]
         for f, name in params:
             if f.required:
                 fn = "Read.Required"
+            elif f.key == "min_system":
+                fn = "Read.Lenient"  # SPEC.md § 6.1: a min_system that is not of its form says nothing
             elif is_value(str(f.type.annotation)):
                 fn = "Read.OptionalValue"
             else:

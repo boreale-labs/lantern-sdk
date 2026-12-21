@@ -55,7 +55,7 @@ declare -A pattern=(
   [go]="^go/|^typescript/test/fixtures/reference\.py$|^python/(tools/hostile_server\.py|src/lantern/)|^\.github/workflows/go\.yml$|$shared"
   [rust]="^rust/|^python/(tools/hostile_server\.py|src/lantern/)|^python/tools/generate\.py$|^\.github/workflows/rust\.yml$|$shared"
   [dart]="^dart/|^python/tools/generate\.py$|^python/(tools/hostile_server\.py|src/lantern/)|^typescript/test/fixtures/reference\.py$|^\.github/workflows/dart\.yml$|$shared"
-  [dotnet]="^dotnet/|^python/tools/generate\.py$|^python/(tools/hostile_server\.py|src/lantern/)|^\.github/workflows/dotnet\.yml$|$shared"
+  [dotnet]="^dotnet/|^tools/pq-tls-server\.sh$|^python/tools/generate\.py$|^python/(tools/hostile_server\.py|src/lantern/)|^\.github/workflows/dotnet\.yml$|$shared"
   [release]="^(cpp|c|python|typescript|go|rust|dart|tools)/|^(release-please-config|\.release-please-manifest)\.json$|^\.github/workflows/release[^/]*\.yml$"
   [workflows]='^\.github/'
 )

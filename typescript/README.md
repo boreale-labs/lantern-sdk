@@ -227,6 +227,16 @@ await client.downloadAppTo(app, "frostline.nsp", { peers, mirrors: true, onSourc
   of each connection (`decide`) before the request is written; a transport
   that cannot (`fetch`, a browser) trusts no peer's HTTPS. Plain HTTP peers
   are Unprotected: ask, or pin `plain`.
+- A peer's `uid` is the one it says itself: its reply's, or the `uid=` of its
+  DNS-SD record (`PeerServer.advertiseDnssd()` gives it), never the instance
+  name, `name` or the address (§ 19.5, L-19.5-4 to 6). A record whose `uid`
+  is not a UUID, or that a reply from the same address contradicts, leaves
+  `peer.uid` undefined (`peers.peerIdentity()`, which also takes the `uid` of
+  a reply you asked an older peer for: `peerFromTxt(…, replyUid)`). A peer
+  with no `uid` has no pin: the client looks none up and keeps none, it is
+  Unpinnable (HTTPS) or Unprotected (plain HTTP) whatever it announces, and
+  `askPeer` is offered `"trust-once"` and `"refuse"` only (`question.choices`;
+  a `"pin"` answer is a refusal) (L-19.6-10).
 
 ```ts
 const client = new NodeLanternClient(url, {
@@ -343,6 +353,26 @@ const pick = preferVariant(variantsOfOneGame); // Annex B.15: fewest requires, s
 await client.apps({ format: "nsz" }); // L-6.2-7
 await client.missing(installed, ["update"], { formats, satisfies }); // L-6.3-3
 ```
+
+An app may say the oldest system it asks of the device, `min_system`
+(`{ version, exact }`, § 6.1): a warning that comes before the download, never a
+`requires` token. Give the device's system version, in the profile's numbering,
+and the client says so before it reads a byte, and refuses only a version the
+package states itself (`exact: true`), never a floor the server worked out:
+
+```ts
+await client.downloadAppTo(app, "frostline.nsp", {
+  system: "17.0.2",
+  onSystem: (check) => confirm(check.says), // "system 18.1.0 or later; this device has 17.0.2"; false stops (SystemTooOld)
+});
+checkMinSystem(app, "17.0.2"); // { decision: "ok" | "warn" | "refusable", says } (L-6.1-8, L-6.1-9), with no network
+systemVersionFromPacked(1209008128); // "18.1.0": a Switch RequiredSystemVersion, for a server that reads a package's cnmt
+```
+
+Without `system` (or with one that is not dotted) nothing is checked, as without
+the field. With `system` and no `onSystem`, an exact version is refused
+(`SystemTooOld`) and a floor goes on. `downloadWithSeeds()` asks before it reads
+the chunk index.
 
 A `nup` is a package a launcher runs from the SD card (Annex A.1): the client places it and never installs it, and
 its app always says `requires` `sd-launcher`, a token the user gives in the client's settings. `nupFiles()` says where
@@ -538,7 +568,7 @@ the device's free space (§ 6.3).
   compares by; `chunks`: differential updates (§ 22, below); `e2e` and `chacha`: encrypted saves (§ 9.4); `staticLibrary`:
   the layout (§ 21.1). The specification's vectors (`signatures`,
   `ed25519-refused`, `spki`, `rating-caps`, `paths`, `homebrew-signatures`,
-  `version-codes`, `requires`, `encrypted-saves`, `grants`, `sync-merge`,
+  `version-codes`, `requires`, `min-system`, `peer-pinning`, `encrypted-saves`, `grants`, `sync-merge`,
   `canonical-json`, `chunks`, `static-layout`) pass byte for byte.
 - Stores (`lantern-protocol/node`): `FileServerStore` and `FileKeyPins` keep
   their files by the `schema` rule (a newer file is never written over,

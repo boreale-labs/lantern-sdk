@@ -41,7 +41,7 @@ public static class PeerDiscovery
     private static bool WellFormed(PeerAdvert advert, out string problem)
     {
         problem = string.Empty;
-        if (advert.Uid.Length is < 1 or > 64 || advert.Port is < 1 or > 65535 || !ServerDiscovery.BaseOk(advert.Base)
+        if (!IsPeerUid(advert.Uid) || advert.Port is < 1 or > 65535 || !ServerDiscovery.BaseOk(advert.Base)
             || advert.Slots is < 1 or > 8 || advert.Servers.Count > MaxServers || advert.Servers.Any(s => s.Length is < 1 or > 64))
         {
             problem = "a field is not of a peer's form";
@@ -88,8 +88,8 @@ public static class PeerDiscovery
     }
 
     /// <summary>
-    /// A peer's DNS-SD TXT record (SPEC.md § 19.5): <c>servers=</c>, <c>path=</c>, <c>v=1</c>, <c>tls=</c> and, when it
-    /// speaks HTTPS, <c>spki=</c> (L-19.5-3).
+    /// A peer's DNS-SD TXT record (SPEC.md § 19.5): <c>uid=</c> (L-19.5-4), <c>servers=</c>, <c>path=</c>, <c>v=1</c>,
+    /// <c>tls=</c> and, when it speaks HTTPS, <c>spki=</c> (L-19.5-3).
     /// </summary>
     /// <exception cref="DocumentException">As <see cref="MakeReply"/>.</exception>
     public static IReadOnlyList<KeyValuePair<string, string>> MakeTxt(PeerAdvert advert)
@@ -102,6 +102,7 @@ public static class PeerDiscovery
 
         List<KeyValuePair<string, string>> txt =
         [
+            new("uid", advert.Uid),
             new("servers", string.Join(',', advert.Servers)),
             new("path", advert.Base),
             new("v", "1"),
@@ -116,6 +117,26 @@ public static class PeerDiscovery
     }
 
     private static string Quote(string text) => Encoding.UTF8.GetString(Canonical.Serialize(System.Text.Json.Nodes.JsonValue.Create(text)));
+
+    /// <summary>Whether <paramref name="uid"/> is the form of a peer's <c>uid</c> (SPEC.md § 4.2, § 19.5): a UUID in lower case.</summary>
+    public static bool IsPeerUid(string? uid) => uid is not null && Uid.IsUuid(uid) && uid.All(c => !char.IsAsciiLetterUpper(c));
+
+    /// <summary>
+    /// The <c>uid</c> of a peer found by DNS-SD (SPEC.md § 19.5, L-19.5-5, L-19.5-6): the TXT key <c>uid</c>, or when the
+    /// record has none the <c>uid</c> of a reply from the peer's address (<paramref name="reply"/>, when the client asked
+    /// it); <c>null</c> when the peer cannot be identified: a record whose <c>uid</c> is not a lower-case UUID, a record
+    /// and a reply that disagree, or no <c>uid</c> at all. The instance name is a label, and is no argument here.
+    /// Test vectors: <c>vectors/peer-pinning.json</c>, <c>identity</c>.
+    /// </summary>
+    public static string? Identify(string? txt, string? reply = null)
+    {
+        if (txt is null)
+        {
+            return IsPeerUid(reply) ? reply : null;
+        }
+
+        return IsPeerUid(txt) && (reply is null || reply == txt) ? txt : null;
+    }
 
     private static bool LowerSpki(string text) => text.Length == 64 && text.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
@@ -186,17 +207,20 @@ public static class PeerDiscovery
             servers.Add(s);
         }
 
-        return Found(address, (int)port, path, tls, uid, name, (int)slots, servers, spki);
+        // L-19.5-5: a uid that is not a lower-case UUID leaves a peer that cannot be identified (nothing is pinned for it).
+        return Found(address, (int)port, path, tls, Identify(null, uid), name, (int)slots, servers, spki);
     }
 
     /// <summary>
     /// Reads a peer's DNS-SD record (SPEC.md § 19.5: <c>servers=</c>, <c>path=</c>, <c>v=1</c>, <c>tls=0|1</c>,
     /// <c>spki=</c>), or <c>null</c> when it is not one this library reads (a <c>spki</c> that is not 64 lower-case hex
-    /// digits, or given with <c>tls=0</c>, included). A peer's slots are not advertised: one is assumed, and its own
-    /// <c>uid</c> is not either (the pin is then kept by nobody, L-19.6-6). <paramref name="txt"/> maps the record's keys
-    /// to their values; <paramref name="name"/> is the instance's.
+    /// digits, or given with <c>tls=0</c>, included). A peer's slots are not advertised: one is assumed. Its <c>uid</c>
+    /// is the key <c>uid</c>'s, or <paramref name="replyUid"/>, the one a reply from the same address gave (L-19.5-5,
+    /// L-19.5-6); the instance <paramref name="name"/> is a label for people and never a <c>uid</c>, so a peer that gives
+    /// none has none (<see cref="Peer.Uid"/> is <c>null</c>, the pin is kept by nobody, L-19.6-6). <paramref name="txt"/>
+    /// maps the record's keys to their values.
     /// </summary>
-    public static Peer? FromTxt(string address, int port, IReadOnlyDictionary<string, string> txt, string name)
+    public static Peer? FromTxt(string address, int port, IReadOnlyDictionary<string, string> txt, string name, string? replyUid = null)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(txt);
@@ -222,10 +246,10 @@ public static class PeerDiscovery
         List<string> uids = [.. (servers ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries)];
         return uids.Count > MaxServers || uids.Any(s => s.Length > 64)
             ? null
-            : Found(address, port, path, tls, string.Empty, name, 1, uids, spki);
+            : Found(address, port, path, tls, Identify(txt.GetValueOrDefault("uid"), replyUid), name, 1, uids, spki);
     }
 
-    private static Peer? Found(string address, int port, string path, bool tls, string uid, string name, int slots, List<string> servers, string? spki)
+    private static Peer? Found(string address, int port, string path, bool tls, string? uid, string name, int slots, List<string> servers, string? spki)
     {
         string url;
         try

@@ -48,6 +48,7 @@ const SERVICE = ["_lantern", "_tcp", "local"];
 const INSTANCE = ["Living room shelf", ...SERVICE];
 const HOST = ["shelf", "local"];
 const UID = "6f1c2a8e-0000-4000-8000-000000000001";
+const PEER_UID = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
 
 function srv(port: number, host: number[]): number[] {
   return [...u16(0), ...u16(0), ...u16(port), ...host];
@@ -193,7 +194,7 @@ describe("DNS-SD answers", () => {
       response([
         record(name(service), 12, name(instance)),
         record(name(instance), 33, srv(47116, name(HOST))),
-        record(name(instance), 16, txt([`servers=${UID},b`, "path=/peer/", "v=1", `tls=${tls}`])),
+        record(name(instance), 16, txt([`uid=${PEER_UID}`, `servers=${UID},b`, "path=/peer/", "v=1", `tls=${tls}`])),
         record(name(HOST), 1, [192, 168, 1, 30]),
       ]);
     const browse = new dnssd.Browse(dnssd.PEER_SERVICE);
@@ -204,7 +205,7 @@ describe("DNS-SD answers", () => {
         port: 47116,
         base: "/peer",
         tls: false,
-        uid: "Den console",
+        uid: PEER_UID, // the record's, never the instance name (L-19.5-5)
         name: "Den console",
         slots: 1,
         servers: [UID, "b"],
