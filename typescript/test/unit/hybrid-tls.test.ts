@@ -41,31 +41,29 @@ function groups(hello: Buffer): number[] {
   return [];
 }
 
-test(
-  "[L-2-12] the Node transport offers the hybrid post-quantum exchange",
-  { skip: openssl35() ? false : `OpenSSL ${process.versions.openssl} has no ML-KEM: the platform's limit` },
-  async () => {
-    const server = net.createServer();
-    const seen = new Promise<Buffer>((resolve) => {
-      server.on("connection", (socket) => {
-        socket.once("data", (data) => {
-          resolve(data);
-          socket.destroy();
-        });
+test("[L-2-12] the Node transport offers the hybrid post-quantum exchange", {
+  skip: openssl35() ? false : `OpenSSL ${process.versions.openssl} has no ML-KEM: the platform's limit`,
+}, async () => {
+  const server = net.createServer();
+  const seen = new Promise<Buffer>((resolve) => {
+    server.on("connection", (socket) => {
+      socket.once("data", (data) => {
+        resolve(data);
+        socket.destroy();
       });
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as net.AddressInfo).port;
-    const transport = new NodeTransport({ verify: false });
-    try {
-      await assert.rejects(
-        transport.send({ method: "GET", url: `https://127.0.0.1:${port}/`, headers: new Headers() }, { timeout: 5 }),
-      );
-      const list = groups(await seen);
-      assert.ok(list.includes(X25519MLKEM768), `supported_groups ${list.map((g) => g.toString(16))}`);
-    } finally {
-      transport.close();
-      server.close();
-    }
-  },
-);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const transport = new NodeTransport({ verify: false });
+  try {
+    await assert.rejects(
+      transport.send({ method: "GET", url: `https://127.0.0.1:${port}/`, headers: new Headers() }, { timeout: 5 }),
+    );
+    const list = groups(await seen);
+    assert.ok(list.includes(X25519MLKEM768), `supported_groups ${list.map((g) => g.toString(16))}`);
+  } finally {
+    transport.close();
+    server.close();
+  }
+});
