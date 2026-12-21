@@ -37,11 +37,6 @@ public sealed class MinSystemTests
         foreach (var c in Vectors().GetProperty("cases").EnumerateArray())
         {
             var app = c.GetProperty("app");
-            if (app.TryGetProperty("min_system", out var want) && want.GetProperty("exact").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-            {
-                continue; // the typed model refuses a document the loose check ignores (next test)
-            }
-
             var device = c.GetProperty("device").ValueKind == JsonValueKind.Null ? null : c.GetProperty("device").GetString();
             var full = System.Text.Json.Nodes.JsonNode.Parse(app.GetRawText())!.AsObject(); // the vectors' apps are short of a file
             full["sha256"] = Digests.Sha256Hex(Body);
@@ -52,11 +47,15 @@ public sealed class MinSystemTests
     }
 
     [Fact]
-    public void TheTypedModelRefusesAFlagThatIsNotABooleanWhichTheLooseCheckIgnores()
+    public void AMinSystemThatIsNotOfItsFormIsIgnoredByTheTypedModelToo()
     {
         var wrong = Vectors().GetProperty("cases").EnumerateArray().Single(c => c.GetProperty("name").GetString()!.StartsWith("A flag that is not a boolean", StringComparison.Ordinal));
-        Assert.Equal(SystemDecision.Ok, SystemRules.CheckDocument(wrong.GetProperty("app"), "9.0.0").Decision);
-        Assert.Throws<DocumentException>(() => App.FromJson(wrong.GetProperty("app")));
+        var full = System.Text.Json.Nodes.JsonNode.Parse(wrong.GetProperty("app").GetRawText())!.AsObject();
+        full["sha256"] = Digests.Sha256Hex(Body);
+        full["file"] = "/api/lantern/v1/files/a_sys";
+        var app = App.FromJson(JsonDocument.Parse(full.ToJsonString()).RootElement); // the app is still read, so that it installs
+        Assert.Null(app.MinSystem);
+        Assert.Equal(SystemDecision.Ok, SystemRules.Check(app.MinSystem, "9.0.0").Decision);
     }
 
     [Fact]
