@@ -168,6 +168,8 @@ Result<void> discover(UdpSocket& socket, const DiscoveryOptions& options, Discov
                 out.endpoint.port = static_cast<std::uint16_t>(found.port);
                 out.endpoint.base = found.base;
                 out.endpoint.tls  = found.tls;
+                out.endpoint.uid  = found.uid;
+                out.endpoint.spki = found.spki;
                 if (!handler.on_peer(out))
                     return {};
             }

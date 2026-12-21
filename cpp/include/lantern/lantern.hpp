@@ -29,6 +29,7 @@
 #include <lantern/json.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/paths.hpp>
+#include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/pinning.hpp>

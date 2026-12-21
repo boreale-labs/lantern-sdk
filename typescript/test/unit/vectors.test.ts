@@ -205,6 +205,27 @@ describe("homebrew-signatures.json (SPEC.md § 8.2, § 8.4)", () => {
   }
 });
 
+describe("an algorithm the reader does not know (SPEC.md § 5.4, § 8.4)", () => {
+  const v = vectors<{
+    signed: { entry: Homebrew; signature: { alg: string; public_key: string; value: string }; verifies: boolean }[];
+  }>("homebrew-signatures");
+  for (const alg of ["ml-dsa-65", "ED25519", ""]) {
+    test(`a signature of ${JSON.stringify(alg)} cannot be checked, and nothing else of the entry changes`, async () => {
+      const good = v.signed.filter((s) => s.verifies);
+      assert.ok(good.length > 0);
+      for (const s of good) {
+        const entry = { ...s.entry, signature: { ...s.signature } } as Homebrew;
+        assert.equal(await hb.verifySignature(entry), true);
+        const other = { ...entry, signature: { ...s.signature, alg } } as Homebrew;
+        assert.equal(await hb.verifySignature(other), false);
+        assert.equal(other.signature?.alg, alg);
+        assert.equal(other.id, s.entry.id);
+        assert.equal(other.build, s.entry.build);
+      }
+    });
+  }
+});
+
 describe("version-codes.json (Annex A)", () => {
   const v = vectors<{
     cases: { platform: string; version: number | string; version_code: number; version_name: string | null }[];
