@@ -90,7 +90,27 @@ Result<void> Client::download_with_mirrors(
     return download(target, state, sink);
 }
 
-Result<bool> Client::peer_holds(const PeerEndpoint& peer, const Grant& grant)
+namespace
+{
+
+// L-19.6-1: over plain HTTP the peer is judged before anything is sent; over
+// HTTPS the transport asks the check once the handshake is done.
+Result<void> admit_plain(const PeerEndpoint& peer, PeerTrust& trust)
+{
+    return peer.tls ? Result<void> {} : trust.admit(peer, std::nullopt);
+}
+
+// The error of a refused connection, when the transport reports only that it failed.
+Result<void> refusal_of(const PeerConnectionCheck& check, Result<void> sent)
+{
+    if (!sent && check.refusal())
+        return std::unexpected(*check.refusal());
+    return sent;
+}
+
+} // namespace
+
+Result<bool> Client::peer_holds(const PeerEndpoint& peer, const Grant& grant, PeerTrust& trust)
 {
     const auto url = peer_blob_url(peer, grant.sha256, allocator_);
     if (!url)
@@ -99,14 +119,19 @@ Result<bool> Client::peer_holds(const PeerEndpoint& peer, const Grant& grant)
         return fail(Category::usage, "a grant that is not a header value");
     const std::array<Header, 1> extra { { { "Lantern-Grant", grant.grant } } };
     Call call;
-    call.method       = Method::head;
-    call.url          = *url;
-    call.untrusted    = true;
-    call.accept       = "*/*";
-    call.extra        = extra;
+    call.method    = Method::head;
+    call.url       = *url;
+    call.untrusted = true;
+    call.accept    = "*/*";
+    call.extra     = extra;
+    if (const auto admitted = admit_plain(peer, trust); !admitted)
+        return std::unexpected(admitted.error());
+    PeerConnectionCheck check(trust, peer);
+    if (peer.tls)
+        call.connection_check = &check;
     const auto answer = fetch(call);
     if (!answer)
-        return std::unexpected(answer.error());
+        return std::unexpected(refusal_of(check, std::unexpected(answer.error())).error());
     if (answer->status == 200)
         return true;
     if (answer->status == 404)
@@ -115,7 +140,7 @@ Result<bool> Client::peer_holds(const PeerEndpoint& peer, const Grant& grant)
 }
 
 Result<void> Client::download_from_peer(const PeerEndpoint& peer, const Grant& grant,
-    const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
+    const DownloadTarget& target, DownloadState& state, DownloadSink& sink, PeerTrust& trust)
 {
     if (!same_digest(grant.sha256, target.sha256) || grant.size != target.size)
         return fail(Category::usage, "a grant for another file than the one downloaded");
@@ -129,7 +154,17 @@ Result<void> Client::download_from_peer(const PeerEndpoint& peer, const Grant& g
     call.url       = *url;
     call.untrusted = true;
     call.extra     = extra;
-    return transfer(call, target, state, sink);
+    if (const auto admitted = admit_plain(peer, trust); !admitted)
+    {
+        trust.end_transfer();
+        return admitted;
+    }
+    PeerConnectionCheck check(trust, peer);
+    if (peer.tls)
+        call.connection_check = &check;
+    const auto done = refusal_of(check, transfer(call, target, state, sink));
+    trust.end_transfer();
+    return done;
 }
 
 } // namespace lantern
