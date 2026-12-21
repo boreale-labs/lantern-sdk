@@ -717,11 +717,12 @@ class App:
     file: str
     atlas: str | None = None
     installed_size: int | None = None
+    min_system: MinSystem | None = None
     mirrors: list[Mirror] | None = None
     chunks: ChunksRef | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "platform", "title_id", "app_id", "type", "version_code", "version_name", "name", "size", "format", "requires", "includes", "sha256", "added", "file", "atlas", "installed_size", "mirrors", "chunks"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "platform", "title_id", "app_id", "type", "version_code", "version_name", "name", "size", "format", "requires", "includes", "sha256", "added", "file", "atlas", "installed_size", "min_system", "mirrors", "chunks"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "App") -> App:
@@ -744,6 +745,7 @@ class App:
             file=_m.req(o, "file", where, _m.as_str),
             atlas=_m.opt(o, "atlas", where, _m.as_str),
             installed_size=_m.opt(o, "installed_size", where, _m.as_int),
+            min_system=_m.opt(o, "min_system", where, MinSystem.from_json),
             mirrors=_m.opt(o, "mirrors", where, lambda v, w: _m.as_list(v, w, Mirror.from_json)),
             chunks=_m.opt(o, "chunks", where, ChunksRef.from_json),
             extra=_m.extras(o, cls.KEYS),
@@ -775,6 +777,8 @@ class App:
             out["atlas"] = self.atlas
         if self.installed_size is not None:
             out["installed_size"] = self.installed_size
+        if self.min_system is not None:
+            out["min_system"] = self.min_system.to_json()
         if self.mirrors is not None:
             out["mirrors"] = _m.json_list(x.to_json() for x in self.mirrors)
         if self.chunks is not None:
@@ -809,6 +813,36 @@ class AppIncludes:
         out: JSONObject = {}
         out["app_id"] = self.app_id
         out["version_code"] = self.version_code
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MinSystem:
+    """The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token.
+
+    From common.json#/$defs/min_system.
+    """
+
+    version: str
+    exact: bool
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"version", "exact"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MinSystem") -> MinSystem:
+        o = _m.obj(data, where)
+        return cls(
+            version=_m.req(o, "version", where, _m.as_str),
+            exact=_m.req(o, "exact", where, _m.as_bool),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["version"] = self.version
+        out["exact"] = self.exact
         out.update(self.extra)
         return out
 
@@ -3837,6 +3871,7 @@ __all__ = [
     "Invitations",
     "Limits",
     "ManifestEntry",
+    "MinSystem",
     "Mirror",
     "MissingRequest",
     "Package",

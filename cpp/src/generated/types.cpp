@@ -545,6 +545,36 @@ bool bind(BindContext& c, AppInclude& out)
     return true;
 }
 
+bool bind(BindContext& c, AppMinSystem& out)
+{
+    if (!c.begin_object("AppMinSystem"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "version")
+        {
+            if (!c.once(seen, 0, "AppMinSystem.version") || !c.string(out.version, 4096, "AppMinSystem.version"))
+                return false;
+        }
+        else if (key == "exact")
+        {
+            if (!c.once(seen, 1, "AppMinSystem.exact") || !c.boolean(out.exact, "AppMinSystem.exact"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "AppMinSystem.version", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "AppMinSystem.exact", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Mirror& out)
 {
     if (!c.begin_object("Mirror"))
@@ -698,14 +728,19 @@ bool bind(BindContext& c, App& out)
             if (!c.once(seen, 16, "App.installed_size") || !c.u64(out.installed_size, 0U, 9007199254740991U, "App.installed_size"))
                 return false;
         }
+        else if (key == "min_system")
+        {
+            if (!c.once(seen, 17, "App.min_system") || !(out.min_system.emplace(c.allocator()), bind(c, *out.min_system)))
+                return false;
+        }
         else if (key == "mirrors")
         {
-            if (!c.once(seen, 17, "App.mirrors") || !c.array(out.mirrors, 8, "App.mirrors", [&](Mirror& item) { return bind(c, item); }))
+            if (!c.once(seen, 18, "App.mirrors") || !c.array(out.mirrors, 8, "App.mirrors", [&](Mirror& item) { return bind(c, item); }))
                 return false;
         }
         else if (key == "chunks")
         {
-            if (!c.once(seen, 18, "App.chunks") || !(out.chunks.emplace(c.allocator()), bind(c, *out.chunks)))
+            if (!c.once(seen, 19, "App.chunks") || !(out.chunks.emplace(c.allocator()), bind(c, *out.chunks)))
                 return false;
         }
         else if (!c.skip())

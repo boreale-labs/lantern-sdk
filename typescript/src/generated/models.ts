@@ -444,6 +444,7 @@ export interface App {
   file: string;
   atlas?: string;
   installed_size?: number;
+  min_system?: MinSystem;
   mirrors?: Mirror[];
   chunks?: ChunksRef;
 }
@@ -467,6 +468,7 @@ export function readApp(value: unknown, where = "App"): App {
   m.req(o, "file", where, m.str);
   m.opt(o, "atlas", where, m.str);
   m.opt(o, "installed_size", where, m.int);
+  m.opt(o, "min_system", where, readMinSystem);
   m.opt(o, "mirrors", where, m.list(readMirror));
   m.opt(o, "chunks", where, readChunksRef);
   return o as unknown as App;
@@ -487,6 +489,23 @@ export function readAppIncludes(value: unknown, where = "AppIncludes"): AppInclu
   m.req(o, "app_id", where, m.str);
   m.req(o, "version_code", where, m.int);
   return o as unknown as AppIncludes;
+}
+
+/**
+ * The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token.
+ *
+ * From common.json#/$defs/min_system.
+ */
+export interface MinSystem {
+  version: string;
+  exact: boolean;
+}
+
+export function readMinSystem(value: unknown, where = "MinSystem"): MinSystem {
+  const o = m.obj(value, where);
+  m.req(o, "version", where, m.str);
+  m.req(o, "exact", where, m.bool);
+  return o as unknown as MinSystem;
 }
 
 /**

@@ -544,6 +544,21 @@ LANTERN_API bool lantern_app_include_get_version_code(const lantern_app_include*
     return true;
 }
 
+LANTERN_API lantern_str lantern_app_min_system_get_version(const lantern_app_min_system* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->version) : empty_str();
+}
+
+LANTERN_API bool lantern_app_min_system_get_exact(const lantern_app_min_system* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->exact;
+    return true;
+}
+
 LANTERN_API lantern_str lantern_mirror_get_url(const lantern_mirror* value)
 {
     const auto* v = as(value);
@@ -702,6 +717,12 @@ LANTERN_API bool lantern_app_get_installed_size(const lantern_app* value, uint64
         return false;
     *out = *v->installed_size;
     return true;
+}
+
+LANTERN_API const lantern_app_min_system* lantern_app_get_min_system(const lantern_app* value)
+{
+    const auto* v = as(value);
+    return v && v->min_system ? wrap(&*v->min_system) : nullptr;
 }
 
 LANTERN_API size_t lantern_app_get_mirrors_count(const lantern_app* value)

@@ -29,6 +29,7 @@ typedef struct lantern_handshake_static lantern_handshake_static;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
+typedef struct lantern_app_min_system lantern_app_min_system;
 typedef struct lantern_mirror lantern_mirror;
 typedef struct lantern_app_chunks lantern_app_chunks;
 typedef struct lantern_app lantern_app;
@@ -180,6 +181,10 @@ LANTERN_API bool lantern_discovery_reply_get_versions_at(const lantern_discovery
 LANTERN_API lantern_str lantern_app_include_get_app_id(const lantern_app_include* value);
 LANTERN_API bool lantern_app_include_get_version_code(const lantern_app_include* value, uint64_t* out);
 
+/* AppMinSystem: The oldest system version the package asks of the device. */
+LANTERN_API lantern_str lantern_app_min_system_get_version(const lantern_app_min_system* value);
+LANTERN_API bool lantern_app_min_system_get_exact(const lantern_app_min_system* value, bool* out);
+
 /* Mirror: Another address of a file's exact bytes. */
 LANTERN_API lantern_str lantern_mirror_get_url(const lantern_mirror* value);
 
@@ -208,6 +213,7 @@ LANTERN_API lantern_str lantern_app_get_added(const lantern_app* value);
 LANTERN_API lantern_str lantern_app_get_file(const lantern_app* value);
 LANTERN_API lantern_str lantern_app_get_atlas(const lantern_app* value);
 LANTERN_API bool lantern_app_get_installed_size(const lantern_app* value, uint64_t* out);
+LANTERN_API const lantern_app_min_system* lantern_app_get_min_system(const lantern_app* value);
 LANTERN_API size_t lantern_app_get_mirrors_count(const lantern_app* value);
 LANTERN_API const lantern_mirror* lantern_app_get_mirrors_at(const lantern_app* value, size_t index);
 LANTERN_API const lantern_app_chunks* lantern_app_get_chunks(const lantern_app* value);
