@@ -162,7 +162,7 @@ README says what is there.
   `Sources::with_system` for `download_app_via`: the client says so, through a
   `SystemNotice`, before it reads a byte, and refuses only a version the
   package states itself (`exact`, `Error::SystemTooOld`), never a floor the
-  server worked out. Without a notice an exact version is refused and a floor
+  server worked out. A `min_system` that is not of its form (a version that is not dotted, an `exact` that is not a boolean) is read as absent and the app is still read. Without a notice an exact version is refused and a floor
   goes on; without a device version, or with one that is not dotted, nothing
   is checked.
 
