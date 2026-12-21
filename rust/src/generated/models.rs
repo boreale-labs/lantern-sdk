@@ -409,6 +409,8 @@ pub struct App {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_size: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_system: Option<MinSystem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirrors: Option<Vec<Mirror>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunks: Option<ChunksRef>,
@@ -425,6 +427,19 @@ pub struct App {
 pub struct AppIncludes {
     pub app_id: String,
     pub version_code: i64,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token.
+///
+/// From `common.json#/$defs/min_system`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MinSystem {
+    pub version: String,
+    pub exact: bool,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -619,6 +634,8 @@ pub struct DiscoveryPeer {
     pub port: i64,
     pub base: String,
     pub tls: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki: Option<String>,
     pub slots: i64,
     pub servers: Vec<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).

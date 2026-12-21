@@ -257,7 +257,7 @@ fn a_backup_round_trips_at_the_chunk_boundaries() {
     }
     assert!(
         decrypt(
-            &SaveKey::from_bytes(&[9; 32]).unwrap(),
+            &SaveKey::generate(&Random),
             &encrypt(&key, b"x", &new_header(&key, &Counter).unwrap()).unwrap()
         )
         .is_err()
@@ -280,6 +280,21 @@ impl Transport for Fake {
     fn send(&self, request: &Request, _timeout: Duration) -> Result<Response> {
         self.seen.lock().unwrap().push(request.clone());
         (self.handler)(request)
+    }
+}
+
+/// Fresh bytes on every call: the keys of these tests are never written down.
+struct Random;
+impl Entropy for Random {
+    fn fill(&self, buffer: &mut [u8]) {
+        use std::hash::{BuildHasher, Hasher};
+        for chunk in buffer.chunks_mut(8) {
+            let word = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
+                .to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
     }
 }
 
@@ -353,7 +368,7 @@ fn an_encrypted_save_goes_in_one_request_with_its_key_id() {
             serve(r)
         }
     });
-    let key = SaveKey::from_bytes(&[3; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let meta = SaveMeta {
         kind: Some("account".to_owned()),
         ..SaveMeta::default()
@@ -404,7 +419,7 @@ fn an_encrypted_save_resumes_on_the_encrypted_bytes() {
         }
         serve(r)
     });
-    let key = SaveKey::from_bytes(&[4; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let archive = vec![42u8; 250];
     client
         .save_upload_encrypted_resumable(
@@ -427,7 +442,7 @@ fn an_encrypted_save_resumes_on_the_encrypted_bytes() {
 
 #[test]
 fn an_encrypted_save_downloads_checked_and_opened() {
-    let key = SaveKey::from_bytes(&[6; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Fixed).unwrap();
     let sealed = encrypt(&key, b"the archive", &header).unwrap();
     let mut save = example("save");
@@ -448,7 +463,7 @@ fn an_encrypted_save_downloads_checked_and_opened() {
         b"the archive"
     );
     // Another key, a save in clear, another scheme: refused before anything is fetched.
-    let other = SaveKey::from_bytes(&[7; 32]).unwrap();
+    let other = SaveKey::generate(&Random);
     assert!(matches!(
         client.save_download_encrypted(&save, &other),
         Err(Error::RefusedBackup(_))
@@ -496,7 +511,7 @@ impl std::io::Write for Sizes {
 
 #[test]
 fn a_stream_gives_the_same_backup_in_chunks_and_opens() {
-    let key = SaveKey::from_bytes(&[3; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Fixed).unwrap();
     for size in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK] {
         let archive: Vec<u8> = (0..size).map(|i| u8::try_from(i % 249).unwrap()).collect();
@@ -528,7 +543,7 @@ fn a_stream_gives_the_same_backup_in_chunks_and_opens() {
 
 #[test]
 fn a_stream_refuses_what_the_buffers_refuse() {
-    let key = SaveKey::from_bytes(&[3; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Fixed).unwrap();
     let archive = vec![7_u8; 2 * CHUNK + 5];
     let whole = encrypt(&key, &archive, &header).unwrap();
@@ -573,7 +588,7 @@ fn a_stream_failure_of_the_sink_is_an_io_error() {
             Ok(())
         }
     }
-    let key = SaveKey::from_bytes(&[3; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Fixed).unwrap();
     let error = lantern_protocol::e2e::encrypt_stream(&key, &header, &mut &b"abc"[..], &mut Full)
         .unwrap_err();
@@ -603,7 +618,7 @@ impl std::io::Seek for Probe {
 
 #[test]
 fn a_sealed_source_gives_the_backup_by_ranges() {
-    let key = SaveKey::from_bytes(&[3; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Fixed).unwrap();
     for size in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 5] {
         let archive: Vec<u8> = (0..size).map(|i| u8::try_from(i % 241).unwrap()).collect();
@@ -656,7 +671,7 @@ fn a_big_encrypted_save_goes_up_a_chunk_at_a_time() {
         }
         serve(r)
     });
-    let key = SaveKey::from_bytes(&[4; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let archive: Vec<u8> = (0..5 * CHUNK + 9)
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
@@ -691,7 +706,7 @@ fn a_big_encrypted_save_goes_up_a_chunk_at_a_time() {
 
 #[test]
 fn a_big_encrypted_save_comes_down_a_chunk_at_a_time() {
-    let key = SaveKey::from_bytes(&[6; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Fixed).unwrap();
     let archive: Vec<u8> = (0..4 * CHUNK + 3)
         .map(|i| u8::try_from(i % 239).unwrap())
@@ -726,7 +741,7 @@ fn a_big_encrypted_save_comes_down_a_chunk_at_a_time() {
     );
     assert_eq!(out.1, archive);
     // Another key: refused before anything is fetched or written.
-    let other = SaveKey::from_bytes(&[7; 32]).unwrap();
+    let other = SaveKey::generate(&Random);
     let mut none = Sizes::default();
     assert!(matches!(
         client.save_download_encrypted_to(&save, &other, &mut sink, &mut none),
@@ -764,7 +779,7 @@ impl std::io::Seek for Shared {
 
 #[test]
 fn a_sealed_source_refuses_an_archive_that_changed_between_passes() {
-    let key = SaveKey::from_bytes(&[3; 32]).unwrap();
+    let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Fixed).unwrap();
     let archive = std::rc::Rc::new(std::cell::RefCell::new(vec![7_u8; CHUNK + 600]));
     let mut source =

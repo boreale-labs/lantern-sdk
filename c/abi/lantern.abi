@@ -129,7 +129,7 @@ constant LANTERN_TRUST_UNVERIFIED: 2
 constant LANTERN_UNAVAILABLE: 1
 constant LANTERN_WARN: 1
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 21
+define LANTERN_C_API_VERSION: 22
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_NUP_PART: 4294967295ULL
 define LANTERN_SAVE_CHUNK_SIZE: 65536
@@ -209,6 +209,7 @@ function lantern_app_get_id: lantern_str lantern_app_get_id(const lantern_app*va
 function lantern_app_get_includes_at: const lantern_app_include*lantern_app_get_includes_at(const lantern_app*value, size_t index)
 function lantern_app_get_includes_count: size_t lantern_app_get_includes_count(const lantern_app*value)
 function lantern_app_get_installed_size: bool lantern_app_get_installed_size(const lantern_app*value, uint64_t*out)
+function lantern_app_get_min_system: const lantern_app_min_system*lantern_app_get_min_system(const lantern_app*value)
 function lantern_app_get_mirrors_at: const lantern_mirror*lantern_app_get_mirrors_at(const lantern_app*value, size_t index)
 function lantern_app_get_mirrors_count: size_t lantern_app_get_mirrors_count(const lantern_app*value)
 function lantern_app_get_name: lantern_str lantern_app_get_name(const lantern_app*value)
@@ -228,6 +229,8 @@ function lantern_app_install_decision: lantern_status lantern_app_install_decisi
 function lantern_app_list_at: const lantern_app*lantern_app_list_at(const lantern_app_list*list, size_t index)
 function lantern_app_list_count: size_t lantern_app_list_count(const lantern_app_list*list)
 function lantern_app_list_free: void lantern_app_list_free(lantern_app_list*list)
+function lantern_app_min_system_get_exact: bool lantern_app_min_system_get_exact(const lantern_app_min_system*value, bool*out)
+function lantern_app_min_system_get_version: lantern_str lantern_app_min_system_get_version(const lantern_app_min_system*value)
 function lantern_app_sink_add: lantern_status lantern_app_sink_add(lantern_app_sink*sink, const lantern_app_entry*app)
 function lantern_apps_page_free: void lantern_apps_page_free(lantern_apps_page*value)
 function lantern_apps_page_get_items_at: const lantern_app*lantern_apps_page_get_items_at(const lantern_apps_page*value, size_t index)
@@ -694,6 +697,7 @@ function lantern_peer_reply_get_port: bool lantern_peer_reply_get_port(const lan
 function lantern_peer_reply_get_servers_at: lantern_str lantern_peer_reply_get_servers_at(const lantern_peer_reply*value, size_t index)
 function lantern_peer_reply_get_servers_count: size_t lantern_peer_reply_get_servers_count(const lantern_peer_reply*value)
 function lantern_peer_reply_get_slots: bool lantern_peer_reply_get_slots(const lantern_peer_reply*value, uint64_t*out)
+function lantern_peer_reply_get_spki: bool lantern_peer_reply_get_spki(const lantern_peer_reply*value, uint8_t out[32])
 function lantern_peer_reply_get_tls: bool lantern_peer_reply_get_tls(const lantern_peer_reply*value, bool*out)
 function lantern_peer_reply_get_uid: lantern_str lantern_peer_reply_get_uid(const lantern_peer_reply*value)
 function lantern_peer_serves: bool lantern_peer_serves(const lantern_peer_reply*reply, const char*uid)
@@ -1102,6 +1106,7 @@ opaque lantern_app_changes_sink
 opaque lantern_app_chunks
 opaque lantern_app_include
 opaque lantern_app_list
+opaque lantern_app_min_system
 opaque lantern_app_sink
 opaque lantern_apps_page
 opaque lantern_changes
