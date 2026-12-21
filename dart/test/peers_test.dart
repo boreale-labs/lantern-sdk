@@ -459,6 +459,7 @@ void main() {
               ),
             ],
             peerTransport: peerScript,
+            trust: PeerTrust(ask: (_) async => PeerChoice.trustOnce),
           ),
         );
         expect(from, Source.peer);
@@ -474,6 +475,205 @@ void main() {
         expect(seen.where((r) => r.url.contains('/files/')), isEmpty);
       },
     );
+
+    group('trusting a peer (SPEC.md § 19.6)', () {
+      const keyA =
+          '79315e024cf7f6e0f2553884fd098ac59df2e2a72f139d8e03b6ee62a2d13fd0';
+      const keyB =
+          '6e0867eabff3e70661c74d0ef1d5946514a977724f33429bf4b6c704766fd71a';
+
+      Response serverFile(Request request) => bytesAnswer(
+        file,
+        request,
+        headers: Headers.of({
+          'Content-Type': 'application/octet-stream',
+          'Repr-Digest': 'sha-256=:${base64.encode(sha256(file))}:',
+        }),
+      );
+
+      Peer tlsPeer({String? spki = keyA}) => Peer(
+        address: '192.168.1.5',
+        port: 8080,
+        base: '/lantern',
+        tls: true,
+        uid: 'p',
+        name: 'Lea\'s Switch',
+        slots: 2,
+        servers: [uid],
+        url: 'https://192.168.1.5:8080/lantern',
+        spki: spki,
+      );
+
+      Future<(Source, _TlsPeers, List<PeerQuestion>)> fetch(
+        Peer peer, {
+        required String presented,
+        PeerPins? pins,
+        PeerChoice? answer,
+        bool noAnswerer = false,
+      }) async {
+        final client =
+            await clientWith(
+                shelfHello(),
+                await grantDocument(),
+                files: serverFile,
+              )
+              ..setToken('tok_secret');
+        final peers = _TlsPeers(presented, (request) {
+          return bytesAnswer(file, request);
+        });
+        final asked = <PeerQuestion>[];
+        final from = await client.downloadVia(
+          '/api/lantern/v1/files/f_1',
+          const [],
+          Expected(sha256: fileSha, size: file.length),
+          MemorySink(),
+          Sources(
+            peers: [peer],
+            peerTransport: peers,
+            trust: PeerTrust(
+              pins: pins,
+              ask: noAnswerer
+                  ? null
+                  : (q) async {
+                      asked.add(q);
+                      return answer ?? PeerChoice.refuse;
+                    },
+            ),
+          ),
+        );
+        return (from, peers, asked);
+      }
+
+      test('a first sight is pinned and used, nobody is asked', () async {
+        final pins = MemoryPeerPins();
+        final (from, peers, asked) = await fetch(
+          tlsPeer(),
+          presented: keyA,
+          pins: pins,
+        );
+        expect(from, Source.peer);
+        expect(asked, isEmpty);
+        expect(pins.read('p'), PeerPin.tls(keyA));
+        expect(peers.allowed, [keyA]);
+        expect(peers.sent.single.headers['Lantern-Grant'], isNotNull);
+      });
+
+      test('a known peer is used with no question', () async {
+        final pins = MemoryPeerPins()..write('p', PeerPin.tls(keyA));
+        final (from, _, asked) = await fetch(
+          tlsPeer(spki: null),
+          presented: keyA,
+          pins: pins,
+        );
+        expect(from, Source.peer);
+        expect(asked, isEmpty);
+      });
+
+      test('a changed certificate asks, and refuses by default', () async {
+        final pins = MemoryPeerPins()..write('p', PeerPin.tls(keyA));
+        final (from, peers, asked) = await fetch(
+          tlsPeer(spki: keyB),
+          presented: keyB,
+          pins: pins,
+        );
+        expect(from, Source.server);
+        expect(asked.single.assessment.state, PeerState.changed);
+        expect(asked.single.assessment.reason, contains('changed'));
+        expect(peers.sent, isEmpty, reason: 'no grant went');
+        expect(pins.read('p'), PeerPin.tls(keyA), reason: 'nothing kept');
+      });
+
+      test('with no one to ask, a state that asks is refused', () async {
+        final (from, peers, _) = await fetch(
+          tlsPeer(spki: null),
+          presented: keyA,
+          noAnswerer: true,
+        );
+        expect(from, Source.server);
+        expect(peers.sent, isEmpty);
+      });
+
+      test('trust once uses the peer and keeps nothing', () async {
+        final pins = MemoryPeerPins();
+        final (from, _, asked) = await fetch(
+          tlsPeer(spki: null),
+          presented: keyA,
+          pins: pins,
+          answer: PeerChoice.trustOnce,
+        );
+        expect(from, Source.peer);
+        expect(asked.single.assessment.state, PeerState.unpinnable);
+        expect(pins.read('p'), isNull);
+      });
+
+      test('pin keeps what the peer shows, in place of the old pin', () async {
+        final pins = MemoryPeerPins()..write('p', PeerPin.tls(keyA));
+        final (from, peers, _) = await fetch(
+          tlsPeer(spki: keyB),
+          presented: keyB,
+          pins: pins,
+          answer: PeerChoice.pin,
+        );
+        expect(from, Source.peer);
+        expect(pins.read('p'), PeerPin.tls(keyB));
+        expect(peers.allowed, [keyB]);
+      });
+
+      test('a peer of another uid has no pin of this one', () async {
+        final pins = MemoryPeerPins()..write('other', PeerPin.tls(keyA));
+        final (_, _, asked) = await fetch(
+          tlsPeer(spki: null),
+          presented: keyA,
+          pins: pins,
+          answer: PeerChoice.refuse,
+        );
+        expect(asked.single.assessment.state, PeerState.unpinnable);
+      });
+
+      test('a certificate that cannot be read passes the peer by', () async {
+        final client = await clientWith(
+          shelfHello(),
+          await grantDocument(),
+          files: serverFile,
+        );
+        final peers = _TlsPeers(null, (request) => bytesAnswer(file, request));
+        final from = await client.downloadVia(
+          '/api/lantern/v1/files/f_1',
+          const [],
+          Expected(sha256: fileSha, size: file.length),
+          MemorySink(),
+          Sources(
+            peers: [tlsPeer()],
+            peerTransport: peers,
+            trust: PeerTrust(ask: (_) async => PeerChoice.trustOnce),
+          ),
+        );
+        expect(from, Source.server);
+        expect(peers.sent, isEmpty);
+      });
+
+      test('an HTTPS peer over a transport that cannot show its key', () async {
+        final client = await clientWith(
+          shelfHello(),
+          await grantDocument(),
+          files: serverFile,
+        );
+        final script = Scripted((request, _) => bytesAnswer(file, request));
+        final from = await client.downloadVia(
+          '/api/lantern/v1/files/f_1',
+          const [],
+          Expected(sha256: fileSha, size: file.length),
+          MemorySink(),
+          Sources(
+            peers: [tlsPeer()],
+            peerTransport: script,
+            trust: PeerTrust(ask: (_) async => PeerChoice.trustOnce),
+          ),
+        );
+        expect(from, Source.server);
+        expect(script.sent, isEmpty);
+      });
+    });
 
     test(
       'a mirror with other bytes is passed by, and the server gives the file',
@@ -564,4 +764,30 @@ void main() {
       expect(mirror.sent, hasLength(1));
     });
   });
+}
+
+/// A transport to HTTPS peers that shows [presented] as the key of the peer.
+final class _TlsPeers implements PeerTransport {
+  final String? presented;
+  final Response Function(Request) answer;
+  final List<Request> sent = <Request>[];
+  final List<String> allowed = <String>[];
+
+  _TlsPeers(this.presented, this.answer);
+
+  @override
+  Future<String> presentedKey(String url) async =>
+      presented ?? (throw const TransportException('no certificate'));
+
+  @override
+  void allowKey(String url, String spki) => allowed.add(spki);
+
+  @override
+  Future<Response> send(Request request, {required Duration timeout}) async {
+    sent.add(request);
+    return answer(request);
+  }
+
+  @override
+  void pinSeen(String spki) {}
 }
