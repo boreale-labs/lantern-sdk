@@ -180,12 +180,21 @@ public sealed partial class LanternClient
     }
 
     /// <summary>An app's file saved with the chunks <paramref name="seeds"/> hold of an older version (see <see cref="DownloadWithSeedsAsync"/>).</summary>
-    public Task<DeltaReport?> DownloadAppWithSeedsAsync(App app, IDownloadSink sink, IReadOnlyList<byte[]> seeds, CancellationToken cancellationToken = default)
+    public Task<DeltaReport?> DownloadAppWithSeedsAsync(App app, IDownloadSink sink, IReadOnlyList<byte[]> seeds, CancellationToken cancellationToken = default) =>
+        DownloadAppWithSeedsAsync(app, sink, seeds, null, cancellationToken);
+
+    /// <summary>
+    /// An app's file saved with the chunks <paramref name="seeds"/> hold of an older version, after its <c>min_system</c>
+    /// is checked as <see cref="DownloadAppAsync(App, IDownloadSink, SystemOptions?, CancellationToken)"/> does, before anything is read.
+    /// </summary>
+    /// <exception cref="SystemTooOldException">The device is below an exact <c>min_system</c> and nothing said to go on, or the prompt stopped it.</exception>
+    public async Task<DeltaReport?> DownloadAppWithSeedsAsync(App app, IDownloadSink sink, IReadOnlyList<byte[]> seeds, SystemOptions? system, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(app);
+        await SystemRules.CheckAsync(app, system, cancellationToken).ConfigureAwait(false);
         return app.Size < 0
             ? throw new DocumentException("size", "a negative size")
-            : DownloadWithSeedsAsync(app.File, app.Chunks, new Expected(app.Sha256, app.Size), sink, seeds, cancellationToken);
+            : await DownloadWithSeedsAsync(app.File, app.Chunks, new Expected(app.Sha256, app.Size), sink, seeds, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

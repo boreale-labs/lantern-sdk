@@ -43,10 +43,11 @@ int random_bytes(void* source, unsigned char* out, std::size_t size)
 // What the verification callback learns of one handshake.
 struct Verification
 {
-    ServerTrust* trust  = nullptr;
-    std::uint32_t chain = 0; // flags of the certificates above the leaf
-    bool leaf_seen      = false;
-    bool accepted       = false;
+    ServerTrust* trust     = nullptr;
+    ConnectionCheck* check = nullptr; // a peer's connection (SPEC.md § 19.6)
+    std::uint32_t chain    = 0; // flags of the certificates above the leaf
+    bool leaf_seen         = false;
+    bool accepted          = false;
 };
 
 // Called for each certificate of the chain, the root first and the leaf
@@ -54,6 +55,21 @@ struct Verification
 int verify(void* data, mbedtls_x509_crt* certificate, int depth, std::uint32_t* flags)
 {
     auto& verification = *static_cast<Verification*>(data);
+    if (verification.check != nullptr)
+    {
+        // A peer's certificate: no chain, name or date counts, its key alone
+        if (depth != 0)
+        {
+            *flags = 0;
+            return 0;
+        }
+        verification.leaf_seen = true;
+        const auto key
+            = certificate_spki(std::span<const std::uint8_t>(certificate->raw.p, certificate->raw.len));
+        verification.accepted = key && verification.check->accept(*key);
+        *flags = verification.accepted ? 0U : static_cast<std::uint32_t>(MBEDTLS_X509_BADCERT_NOT_TRUSTED);
+        return 0;
+    }
     if (depth != 0)
     {
         verification.chain |= *flags;
@@ -261,7 +277,8 @@ Result<void> MbedTlsTransport::send(const Request& request, ResponseHandler& han
         return std::unexpected(socket.error());
 
     Verification verification;
-    verification.trust = state.options.trust;
+    verification.trust = request.check != nullptr ? nullptr : state.options.trust;
+    verification.check = request.check;
     Bio bio { &*socket };
     Session session;
     if (mbedtls_ssl_setup(&session.ssl, &state.config) != 0)
@@ -279,15 +296,19 @@ Result<void> MbedTlsTransport::send(const Request& request, ResponseHandler& han
             continue;
         if (verification.leaf_seen && !verification.accepted)
             return fail(Category::refused,
-                "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
-        if (done == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)
+                request.check != nullptr
+                    ? "the peer's key was not accepted (SPEC.md 19.6)"
+                    : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
+        if (done == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && request.check == nullptr)
             return fail(Category::refused,
                 "no CA the client trusts vouches for the server's certificate (SPEC.md 2)");
         return fail(Category::transport, "the TLS handshake failed");
     }
     if (!verification.leaf_seen || !verification.accepted)
         return fail(Category::refused,
-            "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
+            request.check != nullptr
+                ? "the peer's key was not accepted (SPEC.md 19.6)"
+                : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
 
     TlsStream stream(session.ssl);
     auto exchanged = http1::exchange(stream, *url, request, handler);

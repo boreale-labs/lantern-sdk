@@ -69,9 +69,19 @@ class FakeTransport final : public Transport
   public:
     std::function<Answer(const Recorded&)> respond;
     std::vector<Recorded> requests;
+    // The key an HTTPS peer's connection shows (a DER SubjectPublicKeyInfo),
+    // given to the request's ConnectionCheck before anything is sent (§ 19.6)
+    std::vector<std::uint8_t> shows { 1, 2, 3 };
+    std::size_t connections_checked = 0;
 
     Result<void> send(const Request& request, ResponseHandler& handler) override
     {
+        if (request.check != nullptr && request.url.starts_with("https://"))
+        {
+            ++connections_checked;
+            if (!request.check->accept(shows))
+                return fail(Category::refused, "the peer's key was not accepted");
+        }
         Recorded recorded;
         recorded.method = std::string(method_name(request.method));
         recorded.url    = std::string(request.url);

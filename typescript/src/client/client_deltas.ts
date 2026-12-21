@@ -2,7 +2,7 @@ import { DocumentError, LanternError } from "../base.ts";
 import * as chunks from "../chunks.ts";
 import { digestSha256 } from "../digest.ts";
 import { IntegrityError, NewerSchema, ProblemError, UnexpectedResponse } from "../errors.ts";
-import type { App, ChunksRef, Package } from "../generated/models.ts";
+import type { App, ChunksRef, MinSystem, Package } from "../generated/models.ts";
 import { JSON_TYPE } from "../http.ts";
 import { blobUrl, GRANT_HEADER, type Peer, peerOnLan, usableMirrors } from "../peers.ts";
 import {
@@ -231,12 +231,14 @@ export abstract class ClientDeltas extends ClientPeers {
       size: number;
       chunks?: ChunksRef | undefined;
       mirrors?: readonly { url: string }[] | undefined;
+      min_system?: MinSystem | undefined;
     },
     sink: DownloadSink,
     seeds: readonly Uint8Array[],
     options: DeltaOptions = {},
   ): Promise<void> {
-    const { onDelta, ...rest } = options;
+    await this.checkSystem(file, options); // before anything is read; downloadFile() below need not ask again
+    const { onDelta, system: _s, onSystem: _y, ...rest } = options;
     if (file.chunks !== undefined) {
       let reader: RangeReader | undefined;
       let report: DeltaReport | undefined;

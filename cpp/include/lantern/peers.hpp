@@ -89,12 +89,40 @@ struct PeerEndpoint
     std::uint16_t port = 0;
     std::string_view base; // "/lantern"
     bool tls = false;
+    // The peer's own uid (its reply's, § 19.5): a pin belongs to it, not to
+    // the address (L-19.6-6). A DNS-SD record gives none.
+    std::string_view uid {}; // NOLINT(readability-redundant-member-init)
+    // The fingerprint its reply or TXT record announces (§ 19.5), HTTPS only.
+    std::optional<Digest> spki {}; // NOLINT(readability-redundant-member-init)
 };
+
+// Whether `uid` is a peer's uid (a UUID, 36 characters).
+[[nodiscard]] bool is_peer_uid(std::string_view uid) noexcept;
 
 // A datagram read as a peer's reply (§ 19.5): absent for a newer schema; an
 // error for one that is not a peer's reply of § 19.5's form.
 [[nodiscard]] Read<PeerReply> read_peer_datagram(
     std::span<const std::byte> datagram, const DecodeOptions& options = {});
+// What a peer announces of itself (§ 19.5), in its discovery reply and, as
+// `_lantern-peer._tcp`, in DNS-SD (DnssdResponder::for_peer).
+struct PeerAnnouncement
+{
+    std::string_view uid; // its own, a UUID
+    std::string_view name; // "Lea's Switch"
+    std::uint16_t port    = 0;
+    std::string_view base = "/lantern";
+    bool tls              = false;
+    // The SHA-256 of the DER SubjectPublicKeyInfo of the certificate it
+    // serves (spki_sha256(), tls.hpp): given by a peer that speaks HTTPS and
+    // only by one (L-19.5-3).
+    std::optional<Digest> spki;
+    std::uint32_t slots = 2; // 1 to 8
+    std::span<const std::string_view> servers; // 1 to 16 uids whose grants it takes
+};
+// The datagram a peer answers a discovery request with, `"peers": true`
+// (§ 19.5), within § 4.1's limits: Category::usage for an announcement of
+// another form, such as HTTPS without a fingerprint or plain HTTP with one.
+[[nodiscard]] Result<String> peer_reply_text(const PeerAnnouncement& peer, const Allocator& allocator = {});
 // Whether a peer takes the grants of the server of `uid`.
 [[nodiscard]] bool peer_serves(const PeerReply& reply, std::string_view uid) noexcept;
 // <scheme>://<host>:<port><base>/v1/blobs/sha256/<hex>; plain HTTP only to

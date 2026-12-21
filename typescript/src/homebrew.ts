@@ -36,7 +36,7 @@ export const PURPOSE = "lantern-homebrew-1";
 export const DOTTED_KEYS = ["glibc", "firmware", "atmosphere", "luma", "goldhen", "sdk"] as const;
 /** The hashes a port's accepted version may give, and their length in hex. */
 export const HASH_FORMS = { sha256: 64, sha1: 40, md5: 32 } as const;
-const DOTTED = /^[0-9]+(\.[0-9]+){0,3}$/;
+export const DOTTED = /^[0-9]+(\.[0-9]+){0,3}$/;
 const SCREEN = /^([1-9][0-9]{0,5})x([1-9][0-9]{0,5})$/;
 
 /** A homebrew a client must not install; the message says why. */

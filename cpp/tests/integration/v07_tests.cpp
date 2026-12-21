@@ -21,6 +21,7 @@
 
 #include <lantern/lantern.hpp>
 
+#include "../peer_pins.hpp"
 #include "posix_http.hpp"
 #include "posix_system.hpp"
 
@@ -419,9 +420,13 @@ TEST_CASE("v07: the reference peer reads the ranges with a grant")
     const auto parts              = split_url(peer_origin);
     REQUIRE(parts);
     const std::array<DeltaPeer, 1> peers { DeltaPeer {
-        PeerEndpoint { parts->host, parts->port, "/lantern", false }, &**grant } };
+        PeerEndpoint { parts->host, parts->port, "/lantern", false, test::some_peer_uid }, &**grant } };
+    test::MemoryPeerPins pins;
+    test::ScriptedPrompter user(PeerChoice::trust_once);
+    PeerTrust trust(pins, &user);
     DeltaOptions options;
-    options.peers = peers;
+    options.peers      = peers;
+    options.peer_trust = &trust;
     StringSink sink;
     const auto seeds = seed_of(older);
     const auto report

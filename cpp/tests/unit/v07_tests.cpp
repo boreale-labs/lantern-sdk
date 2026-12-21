@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "../peer_pins.hpp"
 #include "support.hpp"
 
 using namespace lantern;
@@ -1014,8 +1015,13 @@ TEST_CASE("client: mirrors and peers read the ranges, and what fails is dropped 
         endpoint.host = "192.168.1.20";
         endpoint.port = 47116;
         endpoint.base = "/lantern";
+        endpoint.uid  = test::some_peer_uid;
         const std::array<DeltaPeer, 1> peers { DeltaPeer { endpoint, &grant } };
-        options.peers = peers;
+        test::MemoryPeerPins pins;
+        test::ScriptedPrompter user(PeerChoice::trust_once);
+        PeerTrust trust(pins, &user);
+        options.peers      = peers;
+        options.peer_trust = &trust;
         const auto report
             = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, options);
         REQUIRE(report);

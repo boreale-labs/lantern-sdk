@@ -27,7 +27,7 @@ public sealed class PeerPinningTests
     private const string B = "6e0867eabff3e70661c74d0ef1d5946514a977724f33429bf4b6c704766fd71a";
 
     private static Peer Plain(string address = "192.168.1.20", string? uid = Uid) =>
-        new(address, 47116, "/lantern", false, uid ?? string.Empty, "Lea's Switch", 2, [Server], PeerRules.PeerUrl(address, 47116, "/lantern", false));
+        new(address, 47116, "/lantern", false, uid, "Lea's Switch", 2, [Server], PeerRules.PeerUrl(address, 47116, "/lantern", false));
 
     // A peer that speaks HTTPS: its address and port are the listening ones.
     private static Peer Secure(string url, string? announced, string uid = Uid)
@@ -144,7 +144,7 @@ public sealed class PeerPinningTests
 
         // a pin of one uid is not another's, and forgetting puts the peer back
         Assert.Equal(PeerState.Unprotected, (await PeerPinning.DecideAsync(Plain(uid: "another"), null, store, null)).State);
-        Assert.Equal(PeerState.Unprotected, (await PeerPinning.DecideAsync(Plain(uid: string.Empty), null, store, null)).State);
+        Assert.Equal(PeerState.Unprotected, (await PeerPinning.DecideAsync(Plain(uid: null), null, store, null)).State);
         await store.ForgetAsync(Uid);
         Assert.Equal(PeerState.Unprotected, (await PeerPinning.DecideAsync(peer, null, store, null)).State);
     }
@@ -192,7 +192,7 @@ public sealed class PeerPinningTests
         Assert.Equal([Server], read.Servers);
 
         var txt = PeerDiscovery.MakeTxt(advert).ToDictionary(p => p.Key, p => p.Value);
-        Assert.Equal(new Dictionary<string, string> { ["servers"] = Server, ["path"] = "/lantern", ["v"] = "1", ["tls"] = "1", ["spki"] = A }, txt);
+        Assert.Equal(new Dictionary<string, string> { ["uid"] = Uid, ["servers"] = Server, ["path"] = "/lantern", ["v"] = "1", ["tls"] = "1", ["spki"] = A }, txt);
         Assert.Equal(A, PeerDiscovery.FromTxt("192.168.1.20", 47116, txt, "Lea")!.Spki);
 
         // a peer that speaks plain HTTP gives none
@@ -408,5 +408,130 @@ public sealed class PeerPinningTests
         using var answer = await known.SendAsync(Get(peer), TimeSpan.FromSeconds(10));
         Assert.Equal(200, answer.Status);
         Assert.Equal(1, seen.Requests);
+    }
+
+    // ---- uid (SPEC.md § 19.5, L-19.5-4 to 6; § 19.6, L-19.6-10) ----
+
+    private static string? Opt(JsonElement e, string name) => e.GetProperty(name).ValueKind == JsonValueKind.Null ? null : e.GetProperty(name).GetString();
+
+    [Fact]
+    public void ThePeersUidIsTheRecordsOrTheRepliesAndNeverTheInstanceName()
+    {
+        var vectors = PinningVectors();
+        Assert.True(vectors.TryGetProperty("identity", out var identity), "the specification's submodule is older than L-19.5-4");
+        foreach (var c in identity.EnumerateArray())
+        {
+            var name = c.GetProperty("name").GetString();
+            Assert.True(PeerDiscovery.Identify(Opt(c, "txt_uid"), Opt(c, "reply_uid")) == Opt(c, "uid"), name);
+
+            // the same through a record: the instance name (a label, here the uid itself in one case) gives nothing
+            var txt = new Dictionary<string, string> { ["path"] = "/lantern", ["v"] = "1", ["tls"] = "0" };
+            if (Opt(c, "txt_uid") is { } given)
+            {
+                txt["uid"] = given;
+            }
+
+            var peer = PeerDiscovery.FromTxt("192.168.1.20", 47116, txt, Opt(c, "instance")!, Opt(c, "reply_uid"))!;
+            Assert.True(peer.Uid == Opt(c, "uid"), name);
+            Assert.Equal(Opt(c, "uid") is not null, peer.Identified);
+        }
+    }
+
+    [Fact]
+    public async Task APeerWithNoUidHasNoPinAndIsOfferedTwoChoices()
+    {
+        var vectors = PinningVectors();
+        Assert.True(vectors.TryGetProperty("no_uid", out var noUid), "the specification's submodule is older than L-19.6-10");
+        foreach (var c in noUid.EnumerateArray())
+        {
+            var name = c.GetProperty("name").GetString();
+            var tls = c.GetProperty("tls").GetBoolean();
+            var state = PeerPinning.Classify(PinOf(c.GetProperty("pin")), tls, Text_(c, "announced_spki"), Text_(c, "presented_spki"), identified: false);
+            Assert.True(StateName(state) == c.GetProperty("state").GetString(), name);
+            Assert.True(PeerPinning.Asks(state), name);
+
+            var peer = tls
+                ? new Peer("192.168.1.20", 47116, "/lantern", true, null, "P", 1, [], "https://192.168.1.20:47116/lantern", Text_(c, "announced_spki"))
+                : Plain(uid: null);
+            var store = new MemoryPeerPinStore();
+            PeerQuestion? seen = null;
+            var decision = await PeerPinning.DecideAsync(peer, Text_(c, "presented_spki"), store, (q, _) =>
+            {
+                seen = q;
+                return Task.FromResult(PeerChoice.TrustOnce);
+            });
+            Assert.True(decision.Allowed, name);
+            var choices = c.GetProperty("choices").EnumerateArray().Select(e => e.GetString()).ToArray();
+            Assert.Equal(["trust-once", "refuse"], choices);
+            Assert.Equal([PeerChoice.TrustOnce, PeerChoice.Refuse], seen!.Offered);
+            Assert.Empty(await store.ListAsync()); // nothing is kept for it
+        }
+    }
+
+    [Fact]
+    public async Task APeerWithNoUidIsNeverPinnedAndNoPinIsLookedUpForIt()
+    {
+        var store = new LookupCounter();
+        var peer = Plain(uid: null);
+
+        // "pin" is no choice it offers: refused, and nothing is saved
+        var pin = await PeerPinning.DecideAsync(peer, null, store, (_, _) => Task.FromResult(PeerChoice.Pin));
+        Assert.False(pin.Allowed);
+        Assert.Equal(PeerChoice.Refuse, pin.Choice);
+
+        // a peer whose uid is empty (an old caller's form) is the same
+        Assert.False((await PeerPinning.DecideAsync(Plain(uid: string.Empty), null, store, (_, _) => Task.FromResult(PeerChoice.Pin))).Allowed);
+
+        // a first sight that would be one for a peer with a uid asks here instead of pinning
+        var secure = new Peer("192.168.1.20", 47116, "/lantern", true, null, "P", 1, [], "https://192.168.1.20:47116/lantern", A);
+        var nobody = await PeerPinning.DecideAsync(secure, A, store, null);
+        Assert.Equal(PeerState.Unpinnable, nobody.State);
+        Assert.False(nobody.Allowed);
+        Assert.Equal(0, store.Calls);
+    }
+
+    private sealed class LookupCounter : IPeerPinStore
+    {
+        public int Calls { get; private set; }
+
+        public Task<PeerPin?> GetAsync(string uid, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromResult<PeerPin?>(null);
+        }
+
+        public Task SaveAsync(string uid, PeerPin pin, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.CompletedTask;
+        }
+
+        public Task ForgetAsync(string uid, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyDictionary<string, PeerPin>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, PeerPin>>(new Dictionary<string, PeerPin>());
+    }
+
+    [Fact]
+    public void ARecordGivesItsUidAndAReplyOnlyKeepsOneThatIsALowerCaseUuid()
+    {
+        var advert = new PeerAdvert(Uid, "Lea's Switch", 47116, "/lantern", false, 2, [Server]);
+        var txt = PeerDiscovery.MakeTxt(advert);
+        Assert.Equal(new KeyValuePair<string, string>("uid", Uid), txt[0]);
+        Assert.Equal(Uid, PeerDiscovery.FromTxt("192.168.1.20", 47116, txt.ToDictionary(p => p.Key, p => p.Value), "Lea")!.Uid);
+
+        // a peer announces a uid of the form (L-19.5-4)
+        Assert.Throws<DocumentException>(() => PeerDiscovery.MakeTxt(advert with { Uid = "lea-switch" }));
+        Assert.Throws<DocumentException>(() => PeerDiscovery.MakeReply(advert with { Uid = Uid.ToUpperInvariant() }));
+
+        string Reply(string uid) =>
+            $$"""{"schema":1,"lantern":"peer","uid":"{{uid}}","name":"P","port":47116,"base":"/lantern","tls":false,"slots":1,"servers":[]}""";
+        Assert.Equal(Uid, PeerDiscovery.ReadReply(Encoding.UTF8.GetBytes(Reply(Uid)), "192.168.1.20")!.Uid);
+        foreach (var bad in new[] { "p", Uid.ToUpperInvariant(), "lea-switch" })
+        {
+            var peer = PeerDiscovery.ReadReply(Encoding.UTF8.GetBytes(Reply(bad)), "192.168.1.20")!; // still a peer, one that cannot be identified
+            Assert.Null(peer.Uid);
+            Assert.False(peer.Identified);
+        }
     }
 }

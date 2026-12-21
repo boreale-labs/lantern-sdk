@@ -16,7 +16,7 @@ import { fromUtf8, sameBytes, utf8 } from "./bytes.ts";
 import type { Found } from "./discovery.ts";
 import { urlHost } from "./http.ts";
 import { NAME, printable } from "./limits.ts";
-import { announcedSpki, type Peer, peerUrl, spkiField } from "./peers.ts";
+import { announcedSpki, type Peer, peerIdentity, peerUrl, spkiField } from "./peers.ts";
 
 /** The service of a server (§ 4.1). */
 export const SERVER_SERVICE = "_lantern._tcp.local.";
@@ -254,12 +254,17 @@ export function fromTxt(
   };
 }
 
-/** A peer's advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=`, `tls=`, `spki=`), or undefined. */
+/**
+ * A peer's advertisement (SPEC.md § 19.5: `uid=`, `servers=`, `path=`, `v=`, `tls=`, `spki=`), or undefined. Its `uid`
+ * is the TXT key's, or `replyUid`, the one a reply from the same address gave (L-19.5-5, L-19.5-6); the instance
+ * `name` is a label for people and never a uid, so a peer that gives none has no `uid`.
+ */
 export function peerFromTxt(
   address: string,
   port: number,
   txt: ReadonlyMap<string, Uint8Array | undefined>,
   name: string,
+  replyUid?: string,
 ): Peer | undefined {
   const servers = text(txt, "servers");
   const path = text(txt, "path");
@@ -290,7 +295,7 @@ export function peerFromTxt(
     port,
     base: path.replace(/\/+$/, ""),
     tls: tls === "1",
-    uid: label,
+    uid: peerIdentity(text(txt, "uid"), replyUid),
     name: label,
     slots: 1,
     servers: uids,

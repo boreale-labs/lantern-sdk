@@ -166,7 +166,7 @@ def test_a_peer_a_mirror_and_the_server(demo: tuple[str, LanternApp], tmp_path: 
     threading.Thread(target=mirror.serve_forever, daemon=True).start()
     try:
         found = FoundPeer("127.0.0.1", peer.port, "/lantern", False, peer.uid, "Noor's console", 2, (UID,))
-        with client(url) as c:
+        with client(url, peer_chooser=lambda q: "trust-once") as c:  # a plain peer asks (SPEC.md § 19.6)
             target = apps[0]
             grant = c.grant(target.sha256, target.size)
             assert grant.sha256 == target.sha256
@@ -225,7 +225,14 @@ def test_the_async_client_downloads_from_a_peer_a_mirror_and_the_server(
     async def run() -> None:
         found = FoundPeer("127.0.0.1", peer.port, "/lantern", False, peer.uid, "Noor's console", 2, (UID,))
         progress: list[tuple[int, int]] = []
-        async with AsyncLanternClient(url, user_agent=AGENT, platform="switch", token=DEMO_TOKEN, key=DEMO_KEY) as c:
+        async with AsyncLanternClient(
+            url,
+            user_agent=AGENT,
+            platform="switch",
+            token=DEMO_TOKEN,
+            key=DEMO_KEY,
+            peer_chooser=lambda q: "trust-once",
+        ) as c:
             target = apps[0]
             got = await c.download_from(
                 target, tmp_path / "a.nsp", mirrors=False, peers=[found], progress=lambda d, t: progress.append((d, t))

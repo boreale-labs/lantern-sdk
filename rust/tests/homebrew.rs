@@ -116,6 +116,34 @@ fn the_signatures_of_the_vectors() {
     }
 }
 
+/// SPEC.md § 5.4: an `alg` the reader does not know makes the signature one it cannot check (not valid), and
+/// nothing else of the document changes (L-3.2-2).
+#[test]
+fn a_signature_of_an_unknown_algorithm_cannot_be_checked() {
+    let mut checked = 0;
+    for case in vectors("homebrew-signatures")["signed"].as_array().unwrap() {
+        if !case["verifies"].as_bool().unwrap() {
+            continue;
+        }
+        let (entry, package, signature) = entry_of(case);
+        assert!(
+            signature_ok(&entry, &package, &signature),
+            "the vector verifies"
+        );
+        for alg in ["ml-dsa-65", "ED25519", ""] {
+            let mut other = case["signature"].clone();
+            other["alg"] = Value::String(alg.to_owned());
+            // The document is still read, the algorithm kept as it was.
+            let read: Signature = serde_json::from_value(other).unwrap();
+            assert_eq!(read.alg, alg);
+            assert_eq!(read.public_key, signature.public_key);
+            assert!(!signature_ok(&entry, &package, &read), "alg {alg:?}");
+        }
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
 #[test]
 fn a_package_is_checked_against_its_manifest_and_its_signature() {
     let file = vectors("homebrew-signatures");
