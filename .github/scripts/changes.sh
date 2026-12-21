@@ -48,7 +48,7 @@ if grep -qE '^\.github/(workflows/ci\.yml|scripts/|actions/)' <<< "$files"; then
 # release-please's files (release-check.yml).
 shared='^(spec|\.gitmodules|REUSE\.toml)$|^LICENSES/'
 declare -A pattern=(
-  [cpp]="^cpp/|^python/(tools/hostile_server\.py|src/lantern/)|^\.github/workflows/cpp\.yml$|$shared"
+  [cpp]="^cpp/|^tools/pq-tls-server\.sh$|^python/(tools/hostile_server\.py|src/lantern/)|^\.github/workflows/cpp\.yml$|$shared"
   [c]="^c/|^cpp/|^\.github/workflows/c\.yml$|$shared"
   [python]="^python/|^\.github/workflows/python\.yml$|$shared"
   [typescript]="^typescript/|^python/(tools/hostile_server\.py|src/lantern/)|^\.github/workflows/typescript\.yml$|$shared"
