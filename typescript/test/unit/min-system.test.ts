@@ -42,6 +42,12 @@ describe("min-system.json (SPEC.md § 6.1, Annex A.1)", () => {
     });
   }
 
+  test("a min_system whose exact is not a boolean, or whose version is not dotted, says nothing", () => {
+    assert.equal(checkMinSystem({ min_system: { version: "18.1.0", exact: "yes" } }, "9.0.0").decision, "ok");
+    assert.equal(checkMinSystem({ min_system: { version: "eighteen", exact: true } }, "9.0.0").decision, "ok");
+    assert.equal(checkMinSystem({ min_system: { version: "18.1.0", exact: true } }, "nine").decision, "ok");
+  });
+
   test("[L-6.1-9] a floor is never refused, whatever the device", () => {
     const app = { min_system: { version: "99.0.0", exact: false } };
     assert.equal(checkMinSystem(app, "1.0.0").decision, "warn");

@@ -150,7 +150,7 @@ describe("what a peer announces (SPEC.md § 19.5)", () => {
       JSON.stringify({
         schema: 1,
         lantern: "peer",
-        uid: "peer-1",
+        uid: "6a3f0c1e-7b52-4d98-8e14-2f90a7c5d3b8",
         name: "Lea's Switch",
         port: 47116,
         base: "/lantern",
@@ -168,6 +168,15 @@ describe("what a peer announces (SPEC.md § 19.5)", () => {
     assert.equal(readPeerReply(reply({ spki: "abc" }), "192.168.1.5")?.spki, undefined);
     assert.equal(readPeerReply(reply({ spki: 3 }), "192.168.1.5")?.spki, undefined);
     assert.equal(readPeerReply(reply({ spki }, false), "192.168.1.5")?.spki, undefined);
+  });
+
+  test("[L-19.5-5] a reply whose uid is not a UUID in lower case leaves the peer kept, without a uid", () => {
+    assert.equal(readPeerReply(reply({}), "192.168.1.5")?.uid, "6a3f0c1e-7b52-4d98-8e14-2f90a7c5d3b8");
+    for (const uid of ["peer-1", "6A3F0C1E-7B52-4D98-8E14-2F90A7C5D3B8", "Den console"]) {
+      const peer = readPeerReply(reply({ uid }), "192.168.1.5");
+      assert.ok(peer);
+      assert.equal(peer.uid, undefined);
+    }
   });
 
   test("its DNS-SD record gives spki= when tls=1", () => {
