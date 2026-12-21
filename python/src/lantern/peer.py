@@ -56,6 +56,7 @@ from lantern.limits import DATAGRAM, NAME, clip
 from lantern.server.files import FileRef, file_response
 from lantern.server.http import ProblemError, ServerRequest, ServerResponse, problem_response
 from lantern.server.pairing import Limiter
+from lantern.spki import SHA256_HEX, short, spki_sha256
 from lantern.uid import check_uid, new_uid
 
 BASE = "/lantern"
@@ -140,10 +141,18 @@ class Peer(ThreadingHTTPServer):
         name: str = "Lantern peer",
         base: str = BASE,
         tls: ssl.SSLContext | None = None,
+        spki: str | None = None,
         uid: str | None = None,
         quiet: bool = True,
         rate: tuple[int, float] = RATE,
     ) -> None:
+        host = address[0]
+        if tls is not None and (spki is None or not SHA256_HEX.match(spki)):
+            raise ValueError(
+                "a peer that speaks HTTPS gives `spki`, the SHA-256 of its certificate's key (SPEC.md § 19.5)"
+            )
+        if tls is None and spki is not None:
+            raise ValueError("a peer that speaks plain HTTP gives no `spki`")
         host = address[0]
         if tls is None and host not in ("0.0.0.0", "::") and not is_private(host):  # noqa: S104 - its networks
             raise ValueError("plain HTTP only on a loopback or private address: give a TLS context")
@@ -158,6 +167,8 @@ class Peer(ThreadingHTTPServer):
             self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
         self.files, self.keys = dict(files), dict(keys)
         self.slots, self.name, self.base, self.tls = slots, name, base.rstrip("/"), tls is not None
+        #: The fingerprint of the certificate it serves (§ 19.6), announced in its reply and its TXT record.
+        self.spki = spki
         self.uid, self.quiet = check_uid(uid) if uid is not None else new_uid(), quiet
         self.limiter = Limiter(*rate)
         self.active = 0
@@ -249,6 +260,8 @@ class Peer(ThreadingHTTPServer):
             "slots": self.slots,
             "servers": sorted(self.keys)[:16],
         }
+        if self.spki is not None:
+            reply["spki"] = self.spki
         raw = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode()
         return raw if len(raw) <= DATAGRAM else None
 
@@ -279,17 +292,20 @@ class Peer(ThreadingHTTPServer):
         except ImportError as e:  # pragma: no cover - the extra is missing
             raise ImportError("DNS-SD needs the dnssd extra: pip install 'lantern-protocol[dnssd]'") from e
         label = "".join(c if c.isalnum() or c in " -" else "-" for c in self.name)[:63].strip() or "Lantern peer"
+        properties = {
+            "servers": ",".join(sorted(self.keys)),
+            "path": self.base,
+            "v": "1",
+            "tls": "1" if self.tls else "0",
+        }
+        if self.spki is not None:
+            properties["spki"] = self.spki
         info = ServiceInfo(
             PEER_SERVICE,
             f"{label}.{PEER_SERVICE}",
             addresses=dnssd_addresses(address),
             port=self.port,
-            properties={
-                "servers": ",".join(sorted(self.keys)),
-                "path": self.base,
-                "v": "1",
-                "tls": "1" if self.tls else "0",
-            },
+            properties=properties,
         )
         zc = open_zeroconf(interfaces, ip_version)
         zc.register_service(info)
@@ -385,13 +401,29 @@ def main(argv: list[str] | None = None) -> int:
         uid, grant, wanted = server_files(c)
     files = held_files(args.folder, wanted)
     tls = None
+    spki = None
     if args.tls_cert:
+        found = re.search(
+            r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+            Path(args.tls_cert).read_text(encoding="ascii"),
+            re.S,
+        )
+        if found is None:
+            p.error("--tls-cert holds no PEM certificate")
+        spki = spki_sha256(found.group(0))
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2  # SPEC.md § 2, L-2-10
         tls.load_cert_chain(args.tls_cert, args.tls_key)
     try:
         peer = Peer(
-            (args.host, args.port), files, {uid: grant}, slots=args.slots, name=args.name, tls=tls, quiet=args.quiet
+            (args.host, args.port),
+            files,
+            {uid: grant},
+            slots=args.slots,
+            name=args.name,
+            tls=tls,
+            spki=spki,
+            quiet=args.quiet,
         )
     except ValueError as e:
         p.error(str(e))
@@ -404,6 +436,8 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
         flush=True,
     )
+    if spki is not None:  # L-19.6-8: for the user to compare with the one a client shows
+        print(f"peer: certificate fingerprint {short(spki)}", file=sys.stderr, flush=True)
     try:
         peer.serve_forever()
     except KeyboardInterrupt:
