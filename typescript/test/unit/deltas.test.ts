@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createReadStream, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -582,10 +582,13 @@ describe("a static library's chunk indexes (SPEC.md § 21.1, § 22)", () => {
     const serve = (honour: boolean) =>
       http.createServer((req, res) => {
         const asked = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
-        const path = join(folder, asked);
+        // only a file the folder holds is served: the path comes from the listing, not from the request
+        const held = readdirSync(folder, { recursive: true, encoding: "utf8" }).find((name) => `/${name}` === asked);
         let size: number;
+        let path = "";
         try {
-          if (asked.includes("..")) throw new Error("a path above the folder");
+          if (held === undefined) throw new Error("not in the folder");
+          path = join(folder, held);
           size = statSync(path).size;
         } catch {
           res.statusCode = 404;
