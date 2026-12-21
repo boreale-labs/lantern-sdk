@@ -65,6 +65,7 @@ from lantern.errors import (
     Unprocessable,
 )
 from lantern.sync import ConsentRequired, SyncReset
+from lantern.system import SystemTooOld
 
 __all__ = [
     "SCHEMA",
@@ -99,6 +100,7 @@ __all__ = [
     "SignatureRequired",
     "SlowDown",
     "SyncReset",
+    "SystemTooOld",
     "TooLarge",
     "TransportError",
     "Unauthorized",

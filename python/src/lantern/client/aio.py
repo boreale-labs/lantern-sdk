@@ -132,6 +132,7 @@ from lantern.peer_trust import (
 )
 from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
+from lantern.system import NO_CALLBACK, OnSystem, check_min_system, ensure_system
 
 T = TypeVar("T")
 I = TypeVar("I")  # noqa: E741
@@ -1065,7 +1066,7 @@ class AsyncLanternClient:
                 grant = await self.grant(file.sha256, file.size, platform=platform)
             except (LanternError, ValueError):
                 grant = None
-            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.uid: v.spki for v in vetted})
+            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.url: v.spki for v in vetted})
         return sources
 
     async def vet_peers(self, peers: Sequence[FoundPeer]) -> list[VettedPeer]:
@@ -1099,13 +1100,17 @@ class AsyncLanternClient:
         peers: Sequence[FoundPeer] = (),
         platform: str | None = None,
         progress: Progress | None = None,
+        system: str | None = None,
+        on_system: OnSystem | None = None,
     ) -> Path:
         """LanternClient.download_from(), awaited: an app's or a package's file from its mirrors and from
         peers first, then from the server (SPEC.md § 19), checked by the size and SHA-256 of the server's
         document before it is kept (L-19.1-1); a source that gives more, or bytes that fail the check, is
         left for the next (L-19.1-3). No token, signature or cookie goes to a mirror or a peer; a peer gets
         a grant, asked for once (L-19.1-2). Plain HTTP only to a private network's address (L-19.2-1,
-        L-19.4-6); at most 2 peers are tried (L-19.5-2)."""
+        L-19.4-6); at most 2 peers are tried (L-19.5-2). `system` and `on_system` (a function or a coroutine
+        function) say before anything is read that the device is below the app's `min_system` (L-6.1-8, L-6.1-9)."""
+        await self._check_system(file, system, on_system)
         for source in await self._sources(file, mirrors, peers, platform):
             try:
                 return await self._download_source(
@@ -1120,6 +1125,13 @@ class AsyncLanternClient:
             except SOURCE_FAILURES:
                 continue
         return await self.download(file.file, dest, sha256=file.sha256, size=file.size, resume=False, progress=progress)
+
+    async def _check_system(self, file: App | Package, system: str | None, on_system: OnSystem | None) -> None:
+        """What a client does about `min_system` before it downloads (SPEC.md § 6.1, L-6.1-8, L-6.1-9)."""
+        check = check_min_system(file, system)
+        if check.decision != "ok":
+            answer = NO_CALLBACK if on_system is None else on_system(check)
+            ensure_system(check, await answer if inspect.isawaitable(answer) else answer)
 
     # Differential updates (SPEC.md § 22).
 
@@ -1151,12 +1163,16 @@ class AsyncLanternClient:
         peers: Sequence[FoundPeer] = (),
         platform: str | None = None,
         progress: Progress | None = None,
+        system: str | None = None,
+        on_system: OnSystem | None = None,
     ) -> Path:
         """LanternClient.download_delta(), awaited: an app's or a package's file put together from `seeds`
         (bytes, or the paths of files) and the ranges of the file they lack (SPEC.md § 22.3), each chunk and
         then the whole file checked before `dest` exists; the whole file is read, as download_from() does,
         when anything fails (L-22.3-4). What an interrupted call left (`<dest>.part`) is one more seed, as in
-        LanternClient.download_delta(). The seeds are cut, and written pieces are read, in a worker thread."""
+        LanternClient.download_delta(). The seeds are cut, and written pieces are read, in a worker thread.
+        `system` and `on_system` are asked before the index is read, as in download_from()."""
+        await self._check_system(file, system, on_system)
         report = self.last_delta = DeltaReport()
         part = part_path(dest)
         seeded = bool(seeds) or await asyncio.to_thread(has_leftover, dest)
@@ -1345,8 +1361,17 @@ class AsyncLanternClient:
         return target
 
     async def download_app(
-        self, app: App, dest: str | Path, *, resume: bool = True, progress: Progress | None = None
+        self,
+        app: App,
+        dest: str | Path,
+        *,
+        resume: bool = True,
+        progress: Progress | None = None,
+        system: str | None = None,
+        on_system: OnSystem | None = None,
     ) -> Path:
+        """LanternClient.download_app(), awaited: with `system`, `min_system` is checked first (L-6.1-8, L-6.1-9)."""
+        await self._check_system(app, system, on_system)
         return await self.download(app.file, dest, sha256=app.sha256, size=app.size, resume=resume, progress=progress)
 
     async def download_package(

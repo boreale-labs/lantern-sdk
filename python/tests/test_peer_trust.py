@@ -18,7 +18,7 @@ from conftest import SPEC
 from demo import GRANT_SEED, UID, build_library, demo_accounts, make_lantern, serve
 from lantern import ed25519
 from lantern.client import LanternClient
-from lantern.discovery import FoundPeer, peer_from_txt, read_peer_reply
+from lantern.discovery import FoundPeer, peer_from_txt, peer_identity, read_peer_reply
 from lantern.errors import PinMismatch
 from lantern.peer import Peer
 from lantern.peer_trust import (
@@ -381,3 +381,70 @@ def test_the_async_client_vets_peers_too(library: tuple[str, Any, dict[str, Any]
     finally:
         peer.shutdown()
         peer.server_close()
+
+
+PEER_UID = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"
+
+
+@pytest.mark.parametrize("case", VECTORS["identity"], ids=lambda c: c["name"])
+def test_l_19_5_5_the_uid_of_a_peer_found_by_dns_sd(case: dict[str, Any]) -> None:
+    """[L-19.5-5] [L-19.5-6] From the record's `uid` and a reply's, never from the instance name."""
+    txt = {b"servers": b"s1", b"path": b"/lantern", b"v": b"1", b"tls": b"0"}
+    if case["txt_uid"] is not None:
+        txt[b"uid"] = case["txt_uid"].encode()
+    found = peer_from_txt("192.168.1.5", 47116, txt, case["instance"], case["reply_uid"])
+    assert found is not None and found.uid == case["uid"]
+    assert found.name == case["instance"]  # the instance is a label for people
+    assert peer_identity(case["txt_uid"], case["reply_uid"]) == case["uid"]
+
+
+def test_l_19_5_4_a_reply_whose_uid_is_not_a_uuid_keeps_the_peer_without_a_uid() -> None:
+    assert read_peer_reply(_reply(uid=PEER_UID), "192.168.1.5").uid == PEER_UID  # type: ignore[union-attr]
+    for uid in ("p1", PEER_UID.upper(), "x" * 36):
+        peer = read_peer_reply(_reply(uid=uid), "192.168.1.5")
+        assert peer is not None and peer.uid is None
+
+
+@pytest.mark.parametrize("case", VECTORS["no_uid"], ids=lambda c: c["name"])
+def test_l_19_6_10_a_peer_with_no_uid_always_asks_and_cannot_be_pinned(case: dict[str, Any]) -> None:
+    state = peer_state(
+        _pin(case["pin"]),
+        tls=case["tls"],
+        announced=case["announced_spki"],
+        presented=case["presented_spki"],
+        identified=False,
+    )
+    assert state == case["state"] and state in ASKING
+    peer = _peer(uid=None, tls=case["tls"], spki=case["announced_spki"])
+    pins = MemoryPeerPins()
+    asked: list[PeerQuestion] = []
+
+    def pin_it(question: PeerQuestion) -> Any:
+        asked.append(question)
+        return "pin"  # not offered: a refusal
+
+    assert vet_peer(peer, case["presented_spki"], pins, pin_it) is None
+    assert [list(q.choices) for q in asked] == [case["choices"]] and asked[0].default == case["default"]
+    assert pins.all() == {}  # nothing kept, and nothing looked up
+    once = vet_peer(peer, case["presented_spki"], pins, lambda _: "trust-once")
+    assert once is not None and pins.all() == {}
+    assert vet_peer(peer, case["presented_spki"], pins, None) is None  # no one to ask: refused (L-19.6-5)
+
+
+def test_l_19_5_4_a_peer_advertises_its_uid(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("zeroconf")
+    import lantern.peer as peer_module
+
+    registered: list[Any] = []
+
+    class Zc:
+        def register_service(self, info: Any) -> None:
+            registered.append(info)
+
+    monkeypatch.setattr(peer_module, "open_zeroconf", lambda *a, **k: Zc())
+    peer = Peer(("127.0.0.1", 0), {}, {UID: ed25519.public_key(GRANT_SEED)}, name="Lea")
+    try:
+        peer.advertise_dnssd("127.0.0.1")
+    finally:
+        peer.server_close()
+    assert registered[0].properties[b"uid"] == peer.uid.encode()

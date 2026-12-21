@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import select
 import socket
 import time
@@ -66,14 +67,17 @@ class Found:
 @dataclass(frozen=True)
 class FoundPeer:
     """A peer that answered (SPEC.md § 19.5): its `address`, `port` and `base`, whether it speaks HTTPS
-    (`tls`), its own `uid` and `name`, how many downloads it serves at once (`slots`), and the uids of the
-    servers whose grants it takes. A hint, as discovery is: what it serves is checked by its hash."""
+    (`tls`), its own `uid` (None when it has none) and `name`, how many downloads it serves at once (`slots`), and
+    the uids of the servers whose grants it takes. A hint, as discovery is: what it serves is checked by its hash."""
 
     address: str
     port: int
     base: str
     tls: bool
-    uid: str
+    #: The peer's own uid (§ 19.5, L-19.5-4 to L-19.5-6): from its reply or the `uid=` of its DNS-SD record, never
+    #: from the instance name, `name` or the address. None when it cannot be identified (an older peer, a `uid` that
+    #: is not a UUID, or two that disagree): it has no pin, and only "trust once" or "refuse" (L-19.6-10).
+    uid: str | None
     name: str
     slots: int
     servers: tuple[str, ...]
@@ -88,6 +92,21 @@ class FoundPeer:
     def blob_url(self, sha256: str) -> str:
         """The address of a file it may hold: <base>/v1/blobs/sha256/<hex> (SPEC.md § 19.4)."""
         return f"{self.url}/v1/blobs/sha256/{sha256}"
+
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def peer_identity(txt: str | None, reply: str | None = None) -> str | None:
+    """The `uid` of a peer (SPEC.md § 19.5, L-19.5-5, L-19.5-6): the TXT key `uid` of its DNS-SD record, or when the
+    record has none the `uid` of a reply from its address (`reply`, when the client asked it); None when the peer
+    cannot be identified: a `uid` that is not a lower-case UUID, a record and a reply that disagree, or none at all.
+    The instance name is a label, and is no argument here. Test vectors: `vectors/peer-pinning.json`, `identity`."""
+    if txt is None:
+        return reply if reply is not None and _UUID.fullmatch(reply) else None
+    if not _UUID.fullmatch(txt):
+        return None
+    return txt if reply is None or reply == txt else None
 
 
 def url_host(address: str) -> str:
@@ -228,7 +247,7 @@ def read_peer_reply(data: bytes, address: str) -> FoundPeer | None:
         port,
         base.rstrip("/"),
         tls,
-        uid,
+        peer_identity(None, uid),  # a reply whose uid is not a UUID is a peer that cannot be identified
         printable(name, NAME).replace("\n", " "),
         slots,
         tuple(x for x in servers if isinstance(x, str)),
@@ -411,8 +430,12 @@ def browse_dnssd(timeout: float = 2.0, *, interfaces: Any = None, ip_version: IP
     return found
 
 
-def peer_from_txt(address: str, port: int, txt: Mapping[bytes, bytes | None], name: str) -> FoundPeer | None:
-    """A peer's DNS-SD advertisement (SPEC.md § 19.5: `servers=`, `path=`, `v=`, `tls=`), or None."""
+def peer_from_txt(
+    address: str, port: int, txt: Mapping[bytes, bytes | None], name: str, reply_uid: str | None = None
+) -> FoundPeer | None:
+    """A peer's DNS-SD advertisement (SPEC.md § 19.5: `uid=`, `servers=`, `path=`, `v=`, `tls=`), or None. Its
+    `uid` is the TXT key's, or `reply_uid`, the one a reply from the same address gave (L-19.5-5, L-19.5-6); the
+    instance `name` is a label for people and never a uid, so a peer that gives none has no `uid`."""
 
     def text(key: bytes) -> str | None:
         value = txt.get(key)
@@ -432,7 +455,9 @@ def peer_from_txt(address: str, port: int, txt: Mapping[bytes, bytes | None], na
         return None
     assert path is not None
     label = printable(name, NAME).replace("\n", " ")
-    return FoundPeer(address, port, path.rstrip("/"), tls == "1", label, label, 1, uids, announced)
+    return FoundPeer(
+        address, port, path.rstrip("/"), tls == "1", peer_identity(text(b"uid"), reply_uid), label, 1, uids, announced
+    )
 
 
 def browse_dnssd_peers(

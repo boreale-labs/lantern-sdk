@@ -74,6 +74,18 @@ def opt(o: JSONObject, key: str, where: str, read: Callable[[JSONValue, str], T]
     return None if value is None else read(value, f"{where}.{key}")
 
 
+def ignoring(read: Callable[[JSONValue, str], T]) -> Callable[[JSONValue, str], T | None]:
+    """A reader that takes a field not of its form for absent, rather than refusing the document."""
+
+    def tolerant(value: JSONValue, where: str) -> T | None:
+        try:
+            return read(value, where)
+        except DocumentError:
+            return None
+
+    return tolerant
+
+
 def nulls(o: JSONObject, keys: tuple[str, ...]) -> frozenset[str]:
     """The optional fields of `keys` given as null, so that they are written back as null."""
     return frozenset(k for k in keys if k in o and o[k] is None)

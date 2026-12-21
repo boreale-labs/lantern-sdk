@@ -33,6 +33,8 @@ PeerChoice = Literal["trust-once", "pin", "refuse"]
 ASKING: frozenset[str] = frozenset({"unpinnable", "changed", "downgraded", "unprotected"})
 #: The choices, the default last (L-19.6-4).
 CHOICES: tuple[PeerChoice, ...] = ("trust-once", "pin", "refuse")
+#: The choices for a peer with no `uid`, which has no pin to keep (L-19.6-10).
+CHOICES_UNIDENTIFIED: tuple[PeerChoice, ...] = ("trust-once", "refuse")
 DEFAULT_CHOICE: PeerChoice = "refuse"
 
 
@@ -51,10 +53,15 @@ class PeerPin:
             raise ValueError("a plain pin carries no fingerprint")
 
 
-def peer_state(pin: PeerPin | None, *, tls: bool, announced: str | None, presented: str | None) -> PeerState:
+def peer_state(
+    pin: PeerPin | None, *, tls: bool, announced: str | None, presented: str | None, identified: bool = True
+) -> PeerState:
     """The state of a peer (SPEC.md § 19.6's table). `announced` is the `spki` its reply gives (None for
     none), `presented` the fingerprint of the certificate of the connection it will be used over (None
-    when it is plain HTTP, or shows no certificate)."""
+    when it is plain HTTP, or shows no certificate). `identified` is False for a peer with no `uid` (§ 19.5): it
+    has no pin, whatever `pin` says, and is always in a state that asks (L-19.6-10)."""
+    if not identified:
+        return "unpinnable" if tls else "unprotected"
     if not tls:
         if pin is not None and pin.mode == "tls":
             return "downgraded"
@@ -225,11 +232,21 @@ class PeerRefused(LanternError):
     """A peer the user, or the lack of one, refused (L-19.6-5): its file comes from another source."""
 
 
+def _pin_of(peer: FoundPeer, pins: PeerPins) -> PeerPin | None:
+    """What is pinned for `peer`: nothing is looked up for a peer with no `uid` (L-19.5-6)."""
+    return None if peer.uid is None else pins.pinned(peer.uid)
+
+
+def _question(peer: FoundPeer, state: PeerState, presented: str | None, pin: PeerPin | None) -> PeerQuestion:
+    choices = CHOICES if peer.uid is not None else CHOICES_UNIDENTIFIED
+    return PeerQuestion(peer, state, REASONS[state], presented, pin, choices)
+
+
 def question_for(peer: FoundPeer, presented: str | None, pins: PeerPins) -> PeerQuestion | None:
     """What the user is asked about `peer`, None in a state that does not ask (known, first sight)."""
-    pin = pins.pinned(peer.uid)
-    state = peer_state(pin, tls=peer.tls, announced=peer.spki, presented=presented)
-    return PeerQuestion(peer, state, REASONS[state], presented, pin) if state in ASKING else None
+    pin = _pin_of(peer, pins)
+    state = peer_state(pin, tls=peer.tls, announced=peer.spki, presented=presented, identified=peer.uid is not None)
+    return _question(peer, state, presented, pin) if state in ASKING else None
 
 
 def vet_peer(
@@ -242,20 +259,22 @@ def vet_peer(
     refused. `known` and `first sight` go on (the latter pins what it shows); the others ask `chooser`, and
     no chooser is a refusal (L-19.6-5). "trust once" keeps nothing; "pin" keeps what the peer shows now, in
     place of any former pin."""
-    pin = pins.pinned(peer.uid)
-    state = peer_state(pin, tls=peer.tls, announced=peer.spki, presented=presented)
+    pin = _pin_of(peer, pins)
+    state = peer_state(pin, tls=peer.tls, announced=peer.spki, presented=presented, identified=peer.uid is not None)
     if state == "known":
         return VettedPeer(peer, pin.spki if pin is not None else None, state)
     if state == "first sight":
         assert presented is not None
+        assert peer.uid is not None  # a peer with no uid is never in this state
         pins.pin(peer.uid, PeerPin("tls", presented))
         return VettedPeer(peer, presented, state)
     if chooser is None:
         return None
-    choice = chooser(PeerQuestion(peer, state, REASONS[state], presented, pin))
+    question = _question(peer, state, presented, pin)
+    choice = chooser(question)
     if choice == "trust-once":
         return VettedPeer(peer, presented if peer.tls else None, state)
-    if choice == "pin":
+    if choice == "pin" and peer.uid is not None:  # a peer with no uid offers no such choice: "pin" is a refusal
         if peer.tls:
             if presented is None:
                 return None  # a certificate to pin is needed

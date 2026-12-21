@@ -286,14 +286,15 @@ class Peer(ThreadingHTTPServer):
         self, address: str | Sequence[str], *, interfaces: Any = None, ip_version: IPVersion = "all"
     ) -> Any:
         """Advertises the peer with DNS-SD as `_lantern-peer._tcp` (SPEC.md § 19.5), with the TXT keys
-        servers, path, v and tls; the zeroconf.Zeroconf to close(). `address` is one address or several, IPv4 and
-        IPv6 alike. The `dnssd` extra."""
+        uid, servers, path, v and tls (and spki over HTTPS); the
+        zeroconf.Zeroconf to close(). `address` is one address or several, IPv4 and IPv6 alike. The `dnssd` extra."""
         try:
             from zeroconf import ServiceInfo
         except ImportError as e:  # pragma: no cover - the extra is missing
             raise ImportError("DNS-SD needs the dnssd extra: pip install 'lantern-protocol[dnssd]'") from e
         label = "".join(c if c.isalnum() or c in " -" else "-" for c in self.name)[:63].strip() or "Lantern peer"
         properties = {
+            "uid": self.uid,
             "servers": ",".join(sorted(self.keys)),
             "path": self.base,
             "v": "1",
