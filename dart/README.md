@@ -123,6 +123,16 @@ there.
   `TransportSource` (a web host) or a `FolderSource` (`io.dart`); `findLibrary`
   tells a server from a static library at an address. A newer `schema` is a
   `NewerSchemaException`, never written over.
+- **Peer pinning** (SPEC.md § 19.5 and § 19.6): a `Peer` carries the `spki` it
+  announces; `assessPeer` puts a peer's connection in one of six states
+  (`PeerState`: known, first sight, unpinnable, changed, downgraded,
+  unprotected; the vectors of `peer-pinning.json`). `Sources.trust`
+  (`PeerTrust`: its `PeerPins`, and whom to `ask`) decides before a grant
+  leaves: a state that asks offers `trustOnce`, `pin` or `refuse`, refuse
+  being the default and what a client with no one to ask takes. `IoPeerTransport`
+  (`package:lantern_protocol/io.dart`) reads a peer's key after the handshake
+  alone and carries a request only over the key allowed. A peer's side:
+  `peerReply` and `peerTxt` announce `spki` (required over HTTPS).
 - **Discovery** (SPEC.md § 14): `discover` and `discoverPeers` over a
   `Datagram` (`UdpDatagram` in `io.dart`), and DNS-SD over mDNS, IPv4 and IPv6
   (`browse`); what is not understood is ignored and nothing reads beyond its

@@ -13,6 +13,7 @@ import 'download.dart';
 import 'error.dart';
 import 'http.dart' show isLoopback;
 import 'limits.dart' show clip;
+import 'peers.dart' show PeerTransport;
 import 'safe_files.dart';
 import 'spki.dart';
 import 'transport.dart';
@@ -193,6 +194,74 @@ final class IoTransport implements Transport {
 
   /// Closes the transport; [force] ends the requests under way.
   void close({bool force = false}) => _http.close(force: force);
+}
+
+/// An HTTP transport to peers over `dart:io` (SPEC.md § 19.6): a peer's
+/// certificate is its own, so it is read first ([presentedKey], the TLS
+/// handshake and nothing more), shown to whoever decides, and only a
+/// connection whose certificate is the one allowed ([allowKey]) carries a
+/// request: a grant is never written to another.
+final class IoPeerTransport implements PeerTransport {
+  final Duration _timeout;
+  final Map<String, String> _allowed = <String, String>{};
+
+  /// A transport; [timeout] bounds the wait to connect.
+  IoPeerTransport({Duration timeout = const Duration(seconds: 30)})
+    : _timeout = timeout;
+
+  static String _key(Uri uri) =>
+      '${uri.host}:${uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80)}';
+
+  @override
+  Future<String> presentedKey(String url) async {
+    final uri = Uri.parse(url);
+    SecureSocket? socket;
+    try {
+      socket = await SecureSocket.connect(
+        uri.host,
+        uri.hasPort ? uri.port : 443,
+        onBadCertificate: (_) => true,
+        timeout: _timeout,
+      );
+      final certificate = socket.peerCertificate;
+      if (certificate == null) {
+        throw const TransportException('the peer shows no certificate');
+      }
+      return spkiSha256(Uint8List.fromList(certificate.der));
+    } on LanternException {
+      rethrow;
+    } on Object catch (error) {
+      throw TransportException('${clip(url, 100)}: ${clip('$error', 300)}');
+    } finally {
+      socket?.destroy();
+    }
+  }
+
+  @override
+  void allowKey(String url, String spki) {
+    _allowed[_key(Uri.parse(url))] = spki.toLowerCase();
+  }
+
+  @override
+  Future<Response> send(Request request, {required Duration timeout}) async {
+    final uri = Uri.parse(request.url);
+    final pin = uri.scheme == 'https' ? _allowed[_key(uri)] : null;
+    if (uri.scheme == 'https' && pin == null) {
+      throw TransportException(
+        '${clip(request.url, 100)}: the peer\'s certificate was not allowed',
+      );
+    }
+    // One client for the request, over the key allowed and no other
+    final one = IoTransport(verify: false, pin: pin, timeout: _timeout);
+    try {
+      return await one.send(request, timeout: timeout);
+    } finally {
+      one.close();
+    }
+  }
+
+  @override
+  void pinSeen(String spki) {}
 }
 
 /// A sink in a file: the download goes to `<path>.part`, which a cut

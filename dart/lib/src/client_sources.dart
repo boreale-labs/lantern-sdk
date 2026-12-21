@@ -47,11 +47,17 @@ final class Sources {
   /// browser does. The file's own mirrors (§ 19.2) are tried after the peers.
   final Transport? mirrorTransport;
 
+  /// How the peers are trusted (SPEC.md § 19.6): the pins kept and whom to
+  /// ask. By default nobody is asked, so a peer whose state asks is refused
+  /// (L-19.6-5), and none is remembered.
+  final PeerTrust trust;
+
   /// Sources: none, the server alone, by default.
   const Sources({
     this.peers = const <Peer>[],
     this.peerTransport,
     this.mirrorTransport,
+    this.trust = const PeerTrust(),
   });
 }
 
@@ -172,6 +178,10 @@ extension ClientSources on Client {
           } on LanternException {
             continue;
           }
+          // Decided before the grant leaves (L-19.6-1)
+          if (!await _trustPeer(peer, peerTransport, sources.trust)) {
+            continue;
+          }
           tried = true;
           final extra = Headers()..set(grantHeader, grant.grant);
           if (await _readSource(peerTransport, target, extra, sink, expected)) {
@@ -206,6 +216,67 @@ extension ClientSources on Client {
       await download(url, sink, expected);
     }
     return Source.server;
+  }
+
+  /// Whether the peer may be sent a grant, by the state of its connection
+  /// (SPEC.md § 19.6): known and first-sight peers go on, the others only when
+  /// the user chose to trust or to pin; without a user, they are refused.
+  Future<bool> _trustPeer(
+    Peer peer,
+    Transport transport,
+    PeerTrust trust,
+  ) async {
+    final pins = peer.uid.isEmpty ? null : trust.pins;
+    final String? presented;
+    if (peer.tls) {
+      // Only a transport that shows the certificate before anything is sent
+      // can be trusted over HTTPS
+      if (transport is! PeerTransport) {
+        return false;
+      }
+      try {
+        presented = await transport.presentedKey(peer.url);
+      } on Exception {
+        return false;
+      }
+    } else {
+      presented = null;
+    }
+    final assessment = assessPeer(
+      pin: pins?.read(peer.uid),
+      tls: peer.tls,
+      announced: peer.spki,
+      presented: presented,
+    );
+    var keep = false;
+    if (assessment.asks) {
+      final ask = trust.ask;
+      if (ask == null) {
+        return false;
+      }
+      final PeerChoice choice;
+      try {
+        choice = await ask(PeerQuestion(peer, assessment, presented));
+      } on Exception {
+        return false;
+      }
+      if (choice == PeerChoice.refuse) {
+        return false;
+      }
+      keep = choice == PeerChoice.pin;
+    } else if (assessment.state == PeerState.firstSight) {
+      keep = true;
+    }
+    if (keep && pins != null) {
+      pins.write(
+        peer.uid,
+        presented == null ? const PeerPin.plain() : PeerPin.tls(presented),
+      );
+    }
+    if (presented != null && transport is PeerTransport) {
+      transport.allowKey(peer.url, presented);
+    }
+    return true;
   }
 
   /// One read of a file at an address that is not the server's: none of the

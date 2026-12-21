@@ -129,6 +129,19 @@ README says what is there.
   `peer_from_txt_zone` keep the zone of an IPv6 link-local address in the URL,
   `%25eth0`, RFC 6874).
 
+- **Pinning peers** (SPEC.md § 19.6): a peer's certificate is its own, so the
+  client pins it per peer `uid`, as it pins its server's. A peer that speaks
+  HTTPS announces `spki` in its reply and DNS-SD record (`Peer::spki`), and
+  `peer_trust::peer_state` puts it in one of six states (known, first sight,
+  unpinnable, changed, downgraded, unprotected, against
+  `vectors/peer-pinning.json`). `Sources::with_peers` takes a `PeerTransport`
+  (`HttpPeers`, which reads the key by a handshake stopped before a byte is
+  written, then sends over a connection that must present it) and the
+  `PeerPins` the application keeps per console profile (`MemoryPeerPins`
+  lists and forgets them). In a state that asks, the grant is not sent until
+  the user chose, through a `PeerAsker`: trust once, pin, or refuse, which is
+  the default and what a client with no one to ask does.
+
 - **Sync** (SPEC.md § 20, scopes `sync.read` and `sync.write`): `Client::syncer`
   works on a profile's `SyncState`, which the application keeps and which
   reads by the schema rule (absent, newer or not a state is `None`; unknown

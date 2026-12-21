@@ -115,6 +115,103 @@ Uint8List? discoveryReply({
   return raw.length <= datagram ? Uint8List.fromList(raw) : null;
 }
 
+/// The reply of a peer to one datagram [data] from [address] (SPEC.md § 19.5),
+/// or `null` to stay silent: only a datagram that asks for peers
+/// (`"peers":true`), from a local address, a few times a second at most, and
+/// only from a peer that is on [on] (L-19.5-1).
+///
+/// A peer that speaks HTTPS ([tls]) gives [spki], the SHA-256 of the DER
+/// `SubjectPublicKeyInfo` of the certificate it serves, 64 lower-case hex
+/// digits (L-19.5-3); one that speaks plain HTTP gives none.
+///
+/// Throws an [ArgumentError] for a peer with [tls] and no valid [spki], or
+/// with [spki] and no [tls].
+Uint8List? peerReply({
+  required String uid,
+  required String name,
+  required String base,
+  required int port,
+  required bool tls,
+  required int slots,
+  required List<String> servers,
+  required List<int> data,
+  required String address,
+  required DiscoveryLimiter limiter,
+  required int now,
+  String? spki,
+  bool on = true,
+}) {
+  _checkPeerKey(tls, spki);
+  if (!on || data.length > datagram || !isLocalAddress(address)) {
+    return null;
+  }
+  Object? doc;
+  try {
+    doc = jsonDecode(utf8.decode(data));
+  } on FormatException {
+    return null;
+  }
+  if (doc is! Map ||
+      doc['lantern'] != 'discover' ||
+      doc['schema'] != schema ||
+      doc['peers'] != true) {
+    return null;
+  }
+  if (!limiter.allow(address, now)) {
+    return null;
+  }
+  final raw = utf8.encode(
+    jsonEncode({
+      'schema': schema,
+      'lantern': 'peer',
+      'uid': uid,
+      'name': clip(name, nameBytes),
+      'port': port,
+      'base': base,
+      'tls': tls,
+      'slots': slots,
+      'servers': servers,
+      'spki': ?spki,
+    }),
+  );
+  return raw.length <= datagram ? Uint8List.fromList(raw) : null;
+}
+
+/// The TXT keys of a peer's DNS-SD advertisement as `_lantern-peer._tcp`
+/// (SPEC.md § 19.5): `servers=`, `path=`, `v=1`, `tls=0|1` and, when it speaks
+/// HTTPS, `spki=` (L-19.5-3).
+///
+/// Throws an [ArgumentError] as [peerReply] does.
+Map<String, String> peerTxt({
+  required String base,
+  required bool tls,
+  required List<String> servers,
+  String? spki,
+}) {
+  _checkPeerKey(tls, spki);
+  return <String, String>{
+    'servers': servers.join(','),
+    'path': base,
+    'v': '1',
+    'tls': tls ? '1' : '0',
+    'spki': ?spki,
+  };
+}
+
+void _checkPeerKey(bool tls, String? spki) {
+  if (tls && (spki == null || !lowerHex(spki))) {
+    throw ArgumentError.value(
+      spki,
+      'spki',
+      'a peer that speaks HTTPS gives the fingerprint of its certificate '
+          '(64 lower-case hex digits, L-19.5-3)',
+    );
+  }
+  if (!tls && spki != null) {
+    throw ArgumentError.value(spki, 'spki', 'a peer on plain HTTP gives none');
+  }
+}
+
 /// A question a responder reads.
 final class DnsQuestion {
   /// The name, as a key (lower case).
