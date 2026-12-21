@@ -48,7 +48,7 @@ test("[L-2-12] the Node transport offers the hybrid post-quantum exchange", {
   const seen = new Promise<Buffer>((resolve) => {
     server.on("connection", (socket) => {
       socket.once("data", (data) => {
-        resolve(data);
+        resolve(Buffer.from(data));
         socket.destroy();
       });
     });
