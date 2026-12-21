@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from lantern._base import SCHEMA, JSONValue
+from lantern._net import LAN_PREFIX, UdpListeners
 from lantern.digest import sha256_file
 from lantern.discovery import PEER_SERVICE, PORT, IPVersion, dnssd_addresses, open_zeroconf
 from lantern.grants import grant_key, is_private, read_grant
@@ -250,30 +251,21 @@ class Peer(ThreadingHTTPServer):
         raw = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode()
         return raw if len(raw) <= DATAGRAM else None
 
-    def discovery(self, port: int = PORT, host: str = "") -> socket.socket:
-        """Answers, on UDP `port`, the discovery datagrams that ask for peers; the socket, to close."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if hasattr(socket, "SO_REUSEPORT"):
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        sock.bind((host, port))
+    def discovery(self, port: int = PORT, host: str | None = None, *, prefix: int = LAN_PREFIX) -> UdpListeners:
+        """Answers, on UDP `port`, the discovery datagrams that ask for peers; the listeners, to close. `host`
+        None (the default) is the LAN interface, on its address and its network's broadcast one (`prefix`: the
+        network's size); another value is bound as given ("0.0.0.0" hears every interface)."""
         limiter = Limiter(5, 1.0)
 
-        def loop() -> None:
-            while True:
-                try:
-                    data, source = sock.recvfrom(DATAGRAM + 1)
-                except OSError:
-                    return
-                if not data:
-                    return
-                out = self.reply(data, source[0], limiter)
-                if out is not None:
-                    with contextlib.suppress(OSError):
-                        sock.sendto(out, source)
+        def answer(data: bytes, source: tuple[str, int], sock: socket.socket) -> None:
+            out = self.reply(data, source[0], limiter)
+            if out is not None:
+                with contextlib.suppress(OSError):
+                    sock.sendto(out, source)
 
-        threading.Thread(target=loop, daemon=True).start()
-        return sock
+        listeners = UdpListeners(port, host, answer, size=DATAGRAM + 1, prefix=prefix, reuse_port=True)
+        listeners.start()
+        return listeners
 
     def advertise_dnssd(
         self, address: str | Sequence[str], *, interfaces: Any = None, ip_version: IPVersion = "all"
@@ -377,6 +369,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tls-key")
     p.add_argument("--discovery", action="store_true", help="answer discovery datagrams that ask for peers")
     p.add_argument("--discovery-port", type=int, default=PORT)
+    p.add_argument(
+        "--discovery-host",
+        default=None,
+        help="where discovery listens: the LAN interface by default, 0.0.0.0 for every interface",
+    )
     p.add_argument("--dns-sd", action="store_true", help="advertise _lantern-peer._tcp (the dnssd extra)")
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
@@ -398,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         p.error(str(e))
     if args.discovery:
-        peer.discovery(args.discovery_port)
+        peer.discovery(args.discovery_port, args.discovery_host)
     zc = peer.advertise_dnssd(args.host) if args.dns_sd else None
     print(
         f"peer: {len(files)} file(s) of {uid} shared, on {'https' if tls else 'http'}://{args.host}:{peer.port}"
