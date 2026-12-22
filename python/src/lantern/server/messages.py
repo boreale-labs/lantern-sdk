@@ -128,13 +128,26 @@ class Recipient:
     answered: str | None = None
 
 
+@dataclass(frozen=True)
+class Target:
+    """A console a message was chosen for by its telemetry (L-5.9-48): `console` and `homebrew`, those of its entry
+    (SPEC.md § 5.10), and `device`, the name of the device that sent it."""
+
+    console: str
+    homebrew: str
+    device: str
+
+
 class MessageStore(Protocol):
     """What LanternApp keeps of messages. Every method is called under LanternApp's lock of messages. Times are
     RFC 3339, in UTC, to the second: they compare as texts."""
 
-    def add(self, message: StoredMessage, to: Sequence[str] = ()) -> StoredMessage:
+    def add(
+        self, message: StoredMessage, to: Sequence[str] = (), targets: Sequence[Target] | None = None
+    ) -> StoredMessage:
         """Keeps a message as the newest, and gives it with its `seq`; `to`: the accounts an announcement reaches,
-        those that exist now (L-5.9-17). When the same `sender` and `by` already have one with this `client_id`,
+        those that exist now (L-5.9-17); `targets`: the consoles it was chosen for by their telemetry, None for a
+        message that was not. When the same `sender` and `by` already have one with this `client_id`,
         gives that one and keeps nothing. LookupError, and nothing kept, for an `image` the store does not have."""
         ...
 
@@ -209,6 +222,16 @@ class MessageStore(Protocol):
         """The accounts a message was written to, by name, those that removed it included."""
         ...
 
+    def targets(self, user: str | None = None) -> Mapping[str, Sequence[Target]]:
+        """The consoles for which the messages chosen by telemetry were, by the id of the message: those of an
+        account's conversation, or every one. A message whose consoles all stopped is there, with none."""
+        ...
+
+    def untarget(self, user: str | None = None, console: str | None = None, homebrew: str | None = None) -> None:
+        """Takes a console, by its entry, out of the targets of its account's messages, which stay (L-5.9-51); without
+        `user`, every console of everyone's."""
+        ...
+
     def keep_image(self, image: StoredImage, data: bytes, time: str) -> None:
         """Keeps an image a message may name; one already kept has just come again (L-5.9-36)."""
         ...
@@ -239,12 +262,15 @@ class MemoryMessages:
         self._answers: dict[str, dict[str, tuple[str, str]]] = {}  # by message, then by account
         self._seen: dict[str, dict[str, str]] = {}
         self._views: set[str] = set()
+        self._targets: dict[str, list[Target]] = {}  # of the messages chosen by telemetry, by their id
         self._images: dict[str, tuple[StoredImage, bytes, str]] = {}  # with when each came last
         self._used: set[str] = set()  # the images a message named
         self._seq = 0
         self._lock = threading.RLock()
 
-    def add(self, message: StoredMessage, to: Sequence[str] = ()) -> StoredMessage:
+    def add(
+        self, message: StoredMessage, to: Sequence[str] = (), targets: Sequence[Target] | None = None
+    ) -> StoredMessage:
         with self._lock:
             old = self.find(message.sender, message.by, message.client_id)
             if old is not None:
@@ -258,6 +284,8 @@ class MemoryMessages:
             self._messages.append(kept)
             if kept.user is None:
                 self._to[kept.id] = set(to)
+            if targets is not None:
+                self._targets[kept.id] = [*targets]
             return kept
 
     def find(self, sender: str, by: str, client_id: str) -> StoredMessage | None:
@@ -368,6 +396,15 @@ class MemoryMessages:
             seen, answers = self._seen.get(found.id, {}), self._answers.get(found.id, {})
             return [Recipient(u, u in self._views, seen.get(u), *answers.get(u, (None, None))) for u in sorted(users)]
 
+    def targets(self, user: str | None = None) -> dict[str, list[Target]]:
+        with self._lock:
+            return {m.id: [*self._targets[m.id]] for m in self.every(user) if m.id in self._targets}
+
+    def untarget(self, user: str | None = None, console: str | None = None, homebrew: str | None = None) -> None:
+        with self._lock:
+            for i, found in self.targets(user).items():
+                self._targets[i] = [t for t in found if user and (t.console, t.homebrew) != (console, homebrew)]
+
     def keep_image(self, image: StoredImage, data: bytes, time: str) -> None:
         with self._lock:
             self._images[image.sha256] = image, data, time
@@ -395,7 +432,7 @@ class MemoryMessages:
             self._messages = [m for m in self._messages if m.id not in ids]
             self._hidden -= ids
             for i in ids:
-                for by_message in (self._to, self._removed, self._answers, self._seen):
+                for by_message in (self._to, self._removed, self._answers, self._seen, self._targets):
                     by_message.pop(i, None)
 
 
@@ -409,5 +446,6 @@ __all__ = [
     "StoredImage",
     "StoredMessage",
     "Subject",
+    "Target",
     "new_message_id",
 ]

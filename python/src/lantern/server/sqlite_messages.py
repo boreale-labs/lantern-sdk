@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from collections.abc import Collection, Sequence
 
 from lantern._base import JSONObject
 from lantern.server._sqlite import SqliteFile, StoreSchemaError
-from lantern.server.messages import Recipient, StoredImage, StoredMessage, Subject
+from lantern.server.messages import Recipient, StoredImage, StoredMessage, Subject, Target
 
 __all__ = ["SCHEMA", "MessagesSchemaError", "SqliteMessages"]
 
@@ -91,6 +92,14 @@ CREATE TABLE IF NOT EXISTS message_images (
 )
 """
 
+#: What came after those, in the same way: the messages chosen by telemetry, with their consoles as a JSON list.
+_TARGETS = """
+CREATE TABLE IF NOT EXISTS message_targets (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    targets TEXT NOT NULL
+)
+"""
+
 _COLUMNS = (
     "id, sender, by, user, client_id, created, body, language, reply_to, subject_kind, subject_platform, "
     "subject_ident, level, expires, author, device"
@@ -134,6 +143,10 @@ def _json(value: list[JSONObject] | None) -> str | None:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")) if value is not None else None
 
 
+def _targets_text(targets: Sequence[Target]) -> str:
+    return json.dumps([dataclasses.asdict(t) for t in targets], ensure_ascii=False, separators=(",", ":"))
+
+
 class SqliteMessages:
     """The same messages as `MemoryMessages`, in a SQLite file; safe from several threads of one process."""
 
@@ -141,11 +154,12 @@ class SqliteMessages:
         self._file = SqliteFile(path, what="messages", schema=SCHEMA, tables=_TABLES, sentinel="messages")
         try:
             self._file.db.execute("PRAGMA foreign_keys = ON")  # an announcement's accounts go with it
-            last = "SELECT 1 FROM sqlite_master WHERE name = 'message_images'"
-            if self._file.db.execute(last).fetchone() is None:
-                with self._file.transaction() as db:
-                    for statement in _ADDED.split(";"):
-                        db.execute(statement)
+            for last, tables in (("message_images", _ADDED), ("message_targets", _TARGETS)):
+                made = self._file.db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (last,)).fetchone()
+                if made is None:
+                    with self._file.transaction() as db:
+                        for statement in tables.split(";"):
+                            db.execute(statement)
         except BaseException:
             self._file.close()
             raise
@@ -168,7 +182,9 @@ class SqliteMessages:
             ).fetchall()
         return [_message(r) for r in rows]
 
-    def add(self, message: StoredMessage, to: Sequence[str] = ()) -> StoredMessage:
+    def add(
+        self, message: StoredMessage, to: Sequence[str] = (), targets: Sequence[Target] | None = None
+    ) -> StoredMessage:
         s = message.subject
         with self._file.transaction() as db:
             old = self.find(message.sender, message.by, message.client_id)
@@ -204,6 +220,8 @@ class SqliteMessages:
             parts = (message.display, _json(message.rich), message.image, _json(message.actions))
             if any(p is not None for p in parts):
                 db.execute("INSERT INTO message_parts VALUES (?, ?, ?, ?, ?)", (message.id, *parts))
+            if targets is not None:
+                db.execute("INSERT INTO message_targets VALUES (?, ?)", (message.id, _targets_text(targets)))
             return self._select("id = ?", (message.id,))[0]
 
     def find(self, sender: str, by: str, client_id: str) -> StoredMessage | None:
@@ -315,6 +333,22 @@ class SqliteMessages:
                 {"id": message_id},
             ).fetchall()
         return [Recipient(user, bool(views), seen, choice, time) for user, views, seen, choice, time in rows]
+
+    def targets(self, user: str | None = None) -> dict[str, list[Target]]:
+        with self._file.lock:
+            rows = self._file.db.execute(
+                "SELECT t.message, t.targets FROM message_targets t JOIN messages m ON m.id = t.message "
+                "WHERE ?1 IS NULL OR m.user = ?1",
+                (user,),
+            ).fetchall()
+        return {i: [Target(t["console"], t["homebrew"], t["device"]) for t in json.loads(text)] for i, text in rows}
+
+    def untarget(self, user: str | None = None, console: str | None = None, homebrew: str | None = None) -> None:
+        with self._file.transaction() as db:
+            for i, found in self.targets(user).items():
+                left = [t for t in found if user and (t.console, t.homebrew) != (console, homebrew)]
+                if len(left) != len(found):
+                    db.execute("UPDATE message_targets SET targets = ? WHERE message = ?", (_targets_text(left), i))
 
     def keep_image(self, image: StoredImage, data: bytes, time: str) -> None:
         with self._file.transaction() as db:

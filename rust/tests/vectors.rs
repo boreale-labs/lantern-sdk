@@ -7,7 +7,7 @@ use lantern_protocol::bytes::{from_base64, from_hex, to_base64, to_hex};
 use lantern_protocol::canonical::canonical_json;
 use lantern_protocol::digest::{content_digest, digest_sha256, format_digest, sha256_hex};
 use lantern_protocol::spki::{short, spki_sha256_pem};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn vectors(name: &str) -> Value {
     let path = format!("{}/../spec/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -522,6 +522,117 @@ fn server_icon_vectors() {
             case["problem"].as_str(),
             "{}",
             text(case, "name")
+        );
+    }
+}
+
+/// The strings of a list.
+fn words(value: &Value) -> Vec<&str> {
+    let list = value.as_array().unwrap();
+    list.iter().map(|v| v.as_str().unwrap()).collect()
+}
+
+#[test]
+fn message_vectors() {
+    // L-5.9-28 to L-5.9-32, L-5.9-34, L-5.9-35, L-5.9-38, L-5.9-42, L-5.9-44, L-5.9-45, L-5.9-50
+    use lantern_protocol::generated::models::{Message, MessageImage};
+    use lantern_protocol::icon::IconProblem;
+    use lantern_protocol::messages::{
+        Abilities, link_host, message_image_problem, plain_rich, shown,
+    };
+
+    /// A message with these fields.
+    fn message(more: &Value) -> Message {
+        let mut doc = json!({
+            "id": "m_1", "from": "server", "created": "2026-12-22T18:00:00Z", "body": "Hello",
+        });
+        for (key, value) in more.as_object().unwrap() {
+            doc[key] = value.clone();
+        }
+        serde_json::from_value(doc).unwrap()
+    }
+
+    let file = vectors("messages");
+    for case in file["rich"].as_array().unwrap() {
+        let name = text(case, "name");
+        // As a message gives them: a list that is not of blocks is absent.
+        let rich = message(&json!({ "rich": case["rich"] })).rich;
+        let plain = rich.as_deref().and_then(plain_rich);
+        assert_eq!(json!(plain.is_some()), case["readable"], "{name}");
+        if case["status"] == 201 {
+            assert_eq!(plain.as_deref(), case["plain"].as_str(), "{name}");
+        }
+    }
+    for case in file["links"].as_array().unwrap() {
+        let host = link_host(text(case, "url"));
+        assert_eq!(
+            host.as_deref(),
+            case["host"].as_str(),
+            "{}",
+            text(case, "name")
+        );
+    }
+    for case in file["shown"].as_array().unwrap() {
+        let message: Message = serde_json::from_value(case["message"].clone()).unwrap();
+        let client = &case["client"];
+        let got = shown(
+            &message,
+            &Abilities {
+                actions: &words(&client["actions"]),
+                screens: &words(&client["screens"]),
+                most: text(client, "most"),
+                opening: client["opening"].as_bool().unwrap(),
+                playing: client["playing"].as_bool().unwrap(),
+            },
+        );
+        let got = json!({
+            "level": got.level, "badge": got.badge, "display": got.display,
+            "text": if got.rich { "rich" } else { "body" },
+            "actions": got.actions, "stop": got.stop,
+        });
+        assert_eq!(got, case["shown"], "{}", text(case, "name"));
+    }
+    for case in file["images"].as_array().unwrap() {
+        let mut image = case["image"].clone();
+        image["url"] = Value::from("/i");
+        let image: MessageImage = serde_json::from_value(image).unwrap();
+        let data = from_base64(text(case, "data")).unwrap();
+        assert_eq!(
+            message_image_problem(&image, &data).map(IconProblem::as_str),
+            case["problem"].as_str(),
+            "{}",
+            text(case, "name")
+        );
+    }
+
+    // A client never fails on a part it cannot read.
+    for odd in [
+        json!([{"kind": "paragraph"}]),
+        json!([{"kind": "paragraph", "runs": [3]}]),
+        json!([{"kind": "paragraph", "runs": [{"text": 3}]}]),
+        json!([{"kind": "list", "items": 3}]),
+        json!([{"kind": "list", "items": ["x"]}]),
+        json!([3]),
+        json!("Hello"),
+    ] {
+        let odd = message(&json!({
+            "rich": odd,
+            "actions": [
+                {"kind": "link"},
+                {"kind": "link", "url": 3},
+                {"kind": "open_screen", "screen": ["updates"]},
+            ],
+        }));
+        let every = Abilities {
+            actions: &lantern_protocol::messages::ACTION_KINDS,
+            screens: &lantern_protocol::messages::SCREENS,
+            most: "unknown",
+            ..Abilities::default()
+        };
+        let got = shown(&odd, &every);
+        assert_eq!(
+            (got.rich, got.actions, got.level, got.display),
+            (false, vec![], "info", "brief")
         );
     }
 }

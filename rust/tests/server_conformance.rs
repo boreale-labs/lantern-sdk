@@ -35,8 +35,8 @@ use lantern_protocol::server::static_export::{
 };
 use lantern_protocol::server::{
     AccountInfo, ActivityStore, Auth, Discovery, EventOptions, MemoryAccounts, MemoryRequests,
-    MemorySaves, MemorySync, MemoryTokens, MessageStore, Options, PeersOptions, SaveOptions,
-    Server,
+    MemorySaves, MemorySync, MemoryTokens, MessageParts, MessageStore, Options, PeersOptions,
+    SaveOptions, Server,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
@@ -205,6 +205,11 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "messages.refused",
     "messages.write",
     "messages.admin",
+    "messages.parts",
+    "messages.quiet",
+    "messages.image",
+    "messages.answer",
+    "messages.views",
     "messages.event",
     "messages.rate-limit",
     "pairing.unknown-scope",
@@ -474,6 +479,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     let kept = Kept::new();
     options.activity = Some(kept.activity());
     options.messages = Some(kept.messages());
+    options.message_parts = MessageParts::default();
     let server = demo_server(options);
     let port = serve(&server);
     let udp = discover(&server, port);

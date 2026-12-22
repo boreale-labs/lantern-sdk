@@ -51,19 +51,25 @@ var (
 	notice = server.StoredMessage{ID: "m_2", Sender: "server", By: "ada", ClientID: "client-0000000002",
 		Created: at.Add(30 * time.Minute), Body: "Tonight.", Level: "important", Author: "Ada", Seq: 2,
 		Expires: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
-	console = server.StoredTelemetry{TelemetryKey: server.TelemetryKey{User: "lea", Console: "Q7rT2mXv9KpLw4ZsB1nYcE", Homebrew: "org.example.shelf"},
-		Platform: "switch", Consent: "Zk3vQ0s1T9bXhR7mWc2LpA", Received: at, Device: "console", DeviceID: "d_1",
-		Uses: []string{"view", "history"}, Sections: []string{"system"}, Refused: []string{"play"}, Stopped: []string{"messages"},
-		Size: 77, HistorySize: 146, Since: "2026-11-01", HistoryDays: lantern.NoLimit, Seq: 1}
-	handheld = server.StoredTelemetry{TelemetryKey: server.TelemetryKey{User: "lea", Console: "Hq3mUe5YpB0dWt6KoGx9Cr", Homebrew: "org.example.shelf"},
-		Platform: "switch", Consent: "b8NwYf6JrD1uEo5SaHi7Mg", Received: at.Add(30 * time.Minute), Device: "tablet", DeviceID: "d_2",
-		Uses: []string{"statistics"}, Sections: []string{}, Refused: []string{}, Stopped: []string{}, Size: 45, Seq: 2}
+	console = server.StoredTelemetry{TelemetryKey: server.TelemetryKey{User: "lea", Console: "k7Xc2Rj9TqLw4VbZs81NfA", Homebrew: "org.example.exampleshelf"},
+		Platform: "switch", Consent: "Zk3vQ0s1T9bXhR7mWc2LpA", Received: time.Date(2026, 12, 22, 19, 30, 0, 0, time.UTC),
+		Device: "Console du salon", DeviceID: "d_1",
+		Uses: []string{"view", "history"}, Sections: []string{"system"}, Refused: []string{"apps", "play"}, Stopped: []string{"messages"},
+		Size: 75, HistorySize: 120, Since: "2026-12-01", HistoryDays: lantern.NoLimit, Seq: 1}
+	// The same console by another app, with no history yet.
+	notes = func() server.StoredTelemetry {
+		e := console
+		e.Homebrew, e.Since, e.HistoryDays, e.HistorySize, e.Seq = "org.example.frostline-notes", "", 30, 0, 2
+		return e
+	}()
+	// A console whose user stopped it all.
+	stopped = server.TelemetryKey{User: "lea", Console: "Hq3mUe5YpB0dWt6KoGx9Cr", Homebrew: "org.example.exampleshelf"}
 )
 
 const (
 	consoleDocument = `{"app":{"name":"Étagère","version":"2.7.0"},"system":{"version":"23.0.1"}}`
-	consoleHistory  = `{"changes":[{"day":"2026-11-01","part":"system","after":{"version":"23.0.1"}}],"play":{"2026-W44":{"0100000000000001":340}}}`
-	handheldApp     = `{"app":{"name":"Paper Shelf","version":"2.1.0"}}`
+	consoleHistory  = `{"changes":[{"day":"2026-12-01","part":"system","after":{"version":"23.0.1"}}],"play":{"2026-W51":{"0100ABCD00010000":340}}}`
+	notesDocument   = `{"app":{}}`
 )
 
 func openActivity(t *testing.T, path string) *sqlitestore.Activity {
@@ -203,15 +209,13 @@ func fillTelemetry(t *testing.T, path string) {
 	for _, one := range []struct {
 		entry             server.StoredTelemetry
 		document, history []byte
-	}{{console, []byte(consoleDocument), []byte(consoleHistory)}, {handheld, []byte(handheldApp), nil}} {
+	}{{console, []byte(consoleDocument), []byte(consoleHistory)}, {notes, []byte(notesDocument), nil}} {
 		one.entry.Seq = 0
 		if _, err := store.Save(ctx, one.entry, one.document, one.history); err != nil {
 			t.Fatal(err)
 		}
 	}
-	gone := console.TelemetryKey
-	gone.User = "ada"
-	if err := store.Drop(ctx, gone, console.Consent); err != nil {
+	if err := store.Drop(ctx, stopped, console.Consent); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -222,7 +226,7 @@ func fillTelemetry(t *testing.T, path string) {
 func checkTelemetry(t *testing.T, path string) {
 	t.Helper()
 	store := openTelemetry(t, path)
-	if got, err := store.Entries(ctx, "lea"); err != nil || !reflect.DeepEqual(got, []server.StoredTelemetry{console, handheld}) {
+	if got, err := store.Entries(ctx, "lea"); err != nil || !reflect.DeepEqual(got, []server.StoredTelemetry{console, notes}) {
 		t.Errorf("read again: %+v %v", got, err)
 	}
 	same := func(what string, got []byte, err error, want string) {
@@ -236,12 +240,10 @@ func checkTelemetry(t *testing.T, path string) {
 	same("the document", got, err, consoleDocument)
 	got, err = store.History(ctx, console.TelemetryKey)
 	same("the history", got, err, consoleHistory)
-	if got, err := store.History(ctx, handheld.TelemetryKey); err != nil || got != nil {
+	if got, err := store.History(ctx, notes.TelemetryKey); err != nil || got != nil {
 		t.Errorf("no history: %s %v", got, err)
 	}
-	gone := console.TelemetryKey
-	gone.User = "ada"
-	if ended, err := store.Ended(ctx, gone); err != nil || ended != console.Consent {
+	if ended, err := store.Ended(ctx, stopped); err != nil || ended != console.Consent {
 		t.Errorf("ended: %q %v", ended, err)
 	}
 }
@@ -283,7 +285,7 @@ func TestTelemetryErasedLeavesTheFile(t *testing.T) {
 	if err := store.Drop(ctx, console.TelemetryKey, console.Consent); err != nil {
 		t.Fatal(err)
 	}
-	if held("another-marker") || held("0100000000000001") || !held(console.Consent) {
+	if held("another-marker") || held("0100ABCD00010000") || !held(console.Consent) {
 		t.Error("what was stopped is still in the file, or the agreement that ended is not")
 	}
 	if err := store.Forget(ctx, "lea"); err != nil || held(console.Consent) {
@@ -329,10 +331,13 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		}
 		return string(out)
 	}
-	for kind, store := range map[string]struct{ fill, check func(*testing.T, string) }{
-		"activity":  {fillActivity, checkActivity},
-		"messages":  {fillMessages, checkMessages},
-		"telemetry": {fillTelemetry, checkTelemetry},
+	for kind, store := range map[string]struct {
+		fill, check func(*testing.T, string)
+		second      string // of what is there, the last
+	}{
+		"activity":  {fillActivity, checkActivity, "a_2"},
+		"messages":  {fillMessages, checkMessages, "m_2"},
+		"telemetry": {fillTelemetry, checkTelemetry, notes.Homebrew},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			folder := t.TempDir()
@@ -340,7 +345,7 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 			run("write", kind, theirs)
 			store.fill(t, ours)
 			want := run("read", kind, theirs)
-			if got := run("read", kind, ours); got != want || !strings.Contains(got, "_2") {
+			if got := run("read", kind, ours); got != want || !strings.Contains(got, store.second) {
 				t.Errorf("Python reads of ours\n%s\nand of its own\n%s", got, want)
 			}
 			store.check(t, theirs)

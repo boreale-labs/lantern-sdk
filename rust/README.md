@@ -111,6 +111,35 @@ README says what is there.
   checked against `limits.message_size` before it is sent. Show a message as
   plain text and open no address it holds by yourself.
 
+  A message of the server may hold more than its text: a level, a display,
+  blocks, an image, buttons. `lantern_protocol::messages::shown` says what to
+  show of it from what your app can do (`Abilities`): the level, whether it
+  counts in the badge, the display, its blocks or its `body`, the buttons. A part
+  it does not know is never an error, and the text is always enough:
+
+  ```rust
+  use lantern_protocol::messages::{Abilities, shown};
+
+  let able = Abilities { actions: &["open_title", "link", "answer"], ..Abilities::default() };
+  for message in client.messages(&AdminList::default())?.items {
+      let seen = shown(&message, &able);
+      // Checked before anything decodes it; `None`: show the message without it.
+      let picture = message.image.as_ref().map(|i| client.message_image(i)).transpose()?.flatten();
+  }
+  client.answer_message(&id, "yes")?; // one of the choices of its button `answer`
+  ```
+
+  Before a link opens, ask, with its host (`link_host`). `share_views(true)`,
+  only when the user says so, lets the administrators see when a message was
+  seen; `say_seen` then says it, and sends nothing while the account did not
+  agree. An administrator's app writes the same parts
+  (`AdminMessageCreate::with_rich`, which writes `body` too, `MessageBlock` and
+  `MessageAction`; `keep_message_image` sends an image first): they are refused
+  before they are sent when the server does not announce them in `limits`.
+  `admin_message_recipients` gives whom a message went to and their answers: an
+  account whose `views` is false does not share what it saw, never show it as
+  "not seen".
+
 - **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
   and `server_icon`, the icon read without the token, on the server's origin
   alone, and checked before anything decodes it (`icon::icon_problem`: size,
@@ -365,11 +394,21 @@ README says what is there.
     another content, `429` past the limits by minute and by day, erased in
     number and in time and with the account. `Server::write_message` writes
     from the application's own pages. Announcements need `Auth::with_admin`,
-    which lists the accounts.
+    which lists the accounts. `Options::message_parts` says what the
+    administrators may put beyond a text: `MessageParts::default()` is
+    everything (the level `quiet`, displays, text in blocks, an image, buttons,
+    who saw it), `MessageParts::none()`, the default, a text alone.
+    `Server::set_message_parts` changes it while the server runs: a part turned
+    off leaves every message, those written before included, and turning
+    `views` off erases what was seen. `Server::keep_message_image` and
+    `Server::message_recipients` are for the application's own pages. A
+    `MessageStore` of your own has these methods to add (`answer`, `saw`,
+    `recipients`, `keep_image`…).
   - **What survives a restart** (feature `sqlite`): `SqliteActivity::open` and
     `SqliteMessages::open` keep the activity and the messages in a file each,
     readable by its owner alone, the same files as the Python and TypeScript
-    stores. One written by a newer version is refused (`StoreSchemaError`) and
+    stores. A file of a version before the messages' parts gains their tables and
+    keeps its schema. One written by a newer version is refused (`StoreSchemaError`) and
     left as it is. SQLite is built with the crate, so a C compiler is needed.
     Accounts, tokens, requests, saves and sync are kept in memory or by the
     application: `TokenRecord::new`, `StoredRequest::new`, `UploadSession::new`
@@ -390,7 +429,7 @@ README says what is there.
     the long poll (`changes?since=&wait=`). `library` events come from the
     library (`Library::on_change`, which `MemoryLibrary` calls; a library that
     does not calls `Server::library_changed`), `request`, `save`,
-    `message` (ids and counts, never the text) and `pairing` events from the server itself, each told only to the callers
+    `message` (ids, level and counts, never the text) and `pairing` events from the server itself, each told only to the callers
     that may see it (scope, account, platform, rating cap).
     `Server::shutdown` tells the streams and ends them. A client that is gone
     frees its slot at once (`Body::Stream::close`). The event `sync` tells

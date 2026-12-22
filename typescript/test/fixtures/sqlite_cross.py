@@ -213,60 +213,6 @@ def write_messages(path: str) -> None:
         store.hide("lea", "m_1")
 
 
-def read_telemetry(path: str) -> object:
-    with SqliteTelemetry(path) as store:
-        histories = [store.history(e.key) for e in store.entries()]
-        return {
-            "entries": [dataclasses.asdict(e) for e in store.entries()],
-            "documents": [store.document(e.key) for e in store.entries()],
-            "histories": [None if h is None else h.to_json() for h in histories],
-            "ended": store.ended(("ada", "Q7rT2mXv9KpLw4ZsB1nYcE", "org.example.shelf")),
-        }
-
-
-def write_telemetry(path: str) -> None:
-    console = StoredTelemetry(
-        user="lea",
-        console="Q7rT2mXv9KpLw4ZsB1nYcE",
-        homebrew="org.example.shelf",
-        platform="switch",
-        consent="Zk3vQ0s1T9bXhR7mWc2LpA",
-        received="2026-11-07T11:00:00Z",
-        device="console",
-        device_id="d_1",
-        uses=("view", "history"),
-        sections=("system",),
-        refused=("play",),
-        stopped=("messages",),
-        size=77,
-        since="2026-11-01",
-        history_size=146,
-    )
-    handheld = StoredTelemetry(
-        user="lea",
-        console="Hq3mUe5YpB0dWt6KoGx9Cr",
-        homebrew="org.example.shelf",
-        platform="switch",
-        consent="b8NwYf6JrD1uEo5SaHi7Mg",
-        received="2026-11-07T11:30:00Z",
-        device="tablet",
-        device_id="d_2",
-        uses=("statistics",),
-        size=45,
-    )
-    system = {"version": "23.0.1"}
-    with SqliteTelemetry(path) as store:
-        store.save(
-            console,
-            {"app": {"name": "Étagère", "version": "2.7.0"}, "system": system},
-            TelemetryHistory(
-                ({"day": "2026-11-01", "part": "system", "after": system},), {"2026-W44": {"0100000000000001": 340}}
-            ),
-        )
-        store.save(handheld, {"app": {"name": "Paper Shelf", "version": "2.1.0"}}, None)
-        store.drop(("ada", "Q7rT2mXv9KpLw4ZsB1nYcE", "org.example.shelf"), console.consent)
-
-
 def read_rich_messages(path: str) -> object:
     """What messages hold beyond a text: their parts, their image, and what the accounts said of them."""
     with SqliteMessages(path) as store:
@@ -309,6 +255,47 @@ def write_rich_messages(path: str) -> None:
         store.saw("lea", ["m_1"], "2026-11-07T11:31:00Z")
         store.answer("lea", "m_1", "yes", "2026-11-07T11:32:00Z")
         store.hide("lea", "m_1")
+
+
+def read_telemetry(path: str) -> object:
+    with SqliteTelemetry(path) as store:
+        found = [(e, store.history(e.key)) for e in store.entries()]
+        return {
+            "entries": [dataclasses.asdict(e) for e, _ in found],
+            "documents": [store.document(e.key) for e, _ in found],
+            "histories": [None if h is None else h.to_json() for _, h in found],
+            "ended": store.ended(("lea", "Hq3mUe5YpB0dWt6KoGx9Cr", "org.example.exampleshelf")),
+        }
+
+
+def write_telemetry(path: str) -> None:
+    with SqliteTelemetry(path) as store:
+        entry = StoredTelemetry(
+            user="lea",
+            console="k7Xc2Rj9TqLw4VbZs81NfA",
+            homebrew="org.example.exampleshelf",
+            platform="switch",
+            consent="Zk3vQ0s1T9bXhR7mWc2LpA",
+            received="2026-12-22T19:30:00Z",
+            device="Console du salon",
+            device_id="d_1",
+            uses=("view", "history"),
+            sections=("system",),
+            refused=("apps", "play"),
+            stopped=("messages",),
+            size=75,
+            since="2026-12-01",
+            history_days=None,
+            history_size=120,
+        )
+        document = {"app": {"name": "Étagère", "version": "2.7.0"}, "system": {"version": "23.0.1"}}
+        changes = ({"day": "2026-12-01", "part": "system", "after": {"version": "23.0.1"}},)
+        store.save(entry, document, TelemetryHistory(changes, {"2026-W51": {"0100ABCD00010000": 340}}))
+        plain = dataclasses.replace(entry, homebrew="org.example.frostline-notes", since=None, history_days=30, history_size=0)
+        store.save(plain, {"app": {}}, None)
+        gone = dataclasses.replace(entry, console="Hq3mUe5YpB0dWt6KoGx9Cr")
+        store.save(gone, document, None)
+        store.drop(gone.key, gone.consent)
 
 
 READ = {

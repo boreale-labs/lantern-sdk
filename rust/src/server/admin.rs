@@ -409,6 +409,16 @@ impl Server {
                 &["GET", "HEAD", "POST"],
                 |s, r, c, _| s.handle_admin_messages(r, c),
             )],
+            ["messages", "images", sha256] if !sha256.is_empty() => {
+                vec![route("admin.messages.image", &["PUT"], |s, r, _, a| {
+                    s.handle_admin_message_image(r, arg(a, 3))
+                })]
+            }
+            ["messages", id, "recipients"] if !id.is_empty() => {
+                vec![route("admin.messages", &["GET", "HEAD"], |s, r, _, a| {
+                    s.handle_admin_message_recipients(r, arg(a, 2))
+                })]
+            }
             ["requests"] => vec![route("admin.requests", &["GET", "HEAD"], |s, r, _, _| {
                 s.handle_admin_requests(r)
             })],

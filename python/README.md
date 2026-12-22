@@ -1085,7 +1085,19 @@ What consoles say of themselves (§ 5.10), for the accounts that agreed:
 - nothing of a document is logged, or said in an error. An entry past `entries` for one account gets `413`, and none
   is dropped;
 - turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it;
-- choosing the readers of a message by telemetry (§ 5.9) is not there yet: such a message is refused.
+- with the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```python
+  records = app.telemetry
+  chosen = records.entries(use="messages")
+  old = [e for e in chosen if runs_an_old_system(records.document(*e.key, use="messages"))]  # your own condition
+  sent = app.write_to_consoles("System 23.0.1 is out.", old, client_id=kept_with_the_draft)  # one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was
+  chosen, or agreed anew, is left out: compare what was sent with what was asked. Whenever the use stops, by its user,
+  by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted
+  to the route with `targeted` or `targets` is refused (L-5.9-49).
 
 ### A peer
 

@@ -104,6 +104,16 @@ export { type FoundLibrary, findLibrary, HttpStaticSource, StaticLibrary, type S
 export * as sync from "./sync.ts";
 export { ConsentRequired, GenerationChanged, type SyncState } from "./sync.ts";
 export { checkMinSystem, type SystemCheck, systemVersionFromPacked } from "./system.ts";
+export * as telemetry from "./telemetry.ts";
+export {
+  Agreement,
+  type Choice,
+  minutesPlayed,
+  newConsoleId,
+  Plan,
+  type Played,
+  type TelemetrySections,
+} from "./telemetry.ts";
 export * as variants from "./variants.ts";
 export {
   type InstallDecision,

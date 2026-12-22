@@ -39,7 +39,15 @@ describe("the account (SPEC.md § 5.8)", () => {
     assert.deepEqual(whole["scopes"], ALL);
     assert.equal((whole["device"] as Doc)["current"], true);
     assert.equal((whole["device"] as Doc)["device"], "lea-console");
-    assert.deepEqual(whole["totals"], { devices: 2, saves: 0, requests: 0, messages: 0, unread: 0, unread_quiet: 0 });
+    assert.deepEqual(whole["totals"], {
+      devices: 2,
+      saves: 0,
+      requests: 0,
+      messages: 0,
+      unread: 0,
+      unread_quiet: 0,
+      telemetry: 0,
+    });
     const little = (await shelf.call("phone", "GET", "/account")).json;
     assert.equal("scopes" in little, false);
     assert.deepEqual(little["totals"], {});

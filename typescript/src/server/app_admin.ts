@@ -15,7 +15,7 @@ import {
   utc,
 } from "./accounts.ts";
 import { cap, clientApp, deviceKey, deviceName, INVITATION_DAYS, INVITATIONS_LIMIT, parse } from "./app_common.ts";
-import { AppMessages } from "./app_messages.ts";
+import { AppTelemetry } from "./app_telemetry.ts";
 import {
   badRequest,
   emptyResponse,
@@ -30,7 +30,7 @@ import type { Account } from "./library.ts";
 import { type PairingDesk, slowDown } from "./pairing.ts";
 
 /** The pairing and administration routes (SPEC.md § 5.2, § 5.7). */
-export abstract class AppAdmin extends AppMessages {
+export abstract class AppAdmin extends AppTelemetry {
   // Pairing (SPEC.md § 5.2, § 5.4, § 5.5).
 
   verifyUrl(request: ServerRequest): string {
@@ -215,11 +215,12 @@ export abstract class AppAdmin extends AppMessages {
       if (e instanceof AccountError) throw new HttpProblem(e.status, e.code, e.detail);
       throw e;
     }
-    // Its save backups, uploads, requests, sync data, activity and messages with it (SPEC.md § 5.7, L-5.7-7).
+    // Its save backups, uploads, requests, sync data, activity, telemetry and messages with it (SPEC.md § 5.7, L-5.7-7).
     await this.syncStore?.forget(name);
     await this.saveStore?.forget(name);
     await this.requestStore?.forget(name);
     await this.activityStore?.forget(name);
+    await this.telemetry?.forget(name);
     if (this.messageStore !== undefined)
       await this.writingMessages(async () => {
         await this.messages.forget(name);
