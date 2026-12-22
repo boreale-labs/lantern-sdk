@@ -243,7 +243,7 @@ func (s *Server) fileHidden(r *http.Request, c *caller, id string) (bool, error)
 			if !lantern.HiddenByCap(e.Ratings, c.cap) {
 				continue
 			}
-			for _, p := range append([]lantern.Package{e.Package}, e.Packages...) {
+			for _, p := range lantern.PackagesOf(&e) {
 				if strings.HasSuffix(p.File, tail) {
 					return true, nil
 				}

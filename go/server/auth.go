@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -93,6 +94,9 @@ func (s *Server) setupAccounts(opts Options) error {
 		return errors.New("lantern: TokenLifetime is not negative")
 	}
 	s.desk = newPairingDesk(opts.Accounts, interval, expires, opts.TokenLifetime, s.now)
+	s.desk.paired = func(ctx context.Context, d Device) {
+		s.noteActivity(ctx, d.User, d.ID, d.Name, StoredActivity{Kind: "signed_in"})
+	}
 	s.pairLimit, s.attempts = newLimiter(30, time.Minute), newLimiter(10, 10*time.Minute)
 	return nil
 }
@@ -130,6 +134,14 @@ func (s *Server) offered(family string) bool {
 		return s.admin() != nil
 	case "admin.requests":
 		return s.admin() != nil && s.requests != nil
+	case "account", "account.read":
+		return s.deviceKeeper() != nil
+	case "sign_out": // a client asks for it whatever the handshake says (L-5.8-8)
+		return s.accounts != nil
+	case "messages":
+		return s.messages != nil
+	case "admin.messages":
+		return s.admin() != nil && s.messages != nil
 	case "events":
 		return s.events != nil
 	case "peers":
@@ -215,6 +227,9 @@ func (s *Server) allow(c *caller, family string) *Problem {
 	if c.state == "anonymous" && !s.mayUse(c, family) {
 		return unauthorized("This server asks for a token.", false)
 	}
+	if family == "sign_out" { // whatever the token's scopes, and a frozen account's device too (L-5.8-7)
+		return nil
+	}
 	if c.state == "frozen" {
 		p := NewProblem(403, "account_frozen", "This account may do nothing for now.")
 		p.Title = "Account frozen"
@@ -232,6 +247,9 @@ func (s *Server) allow(c *caller, family string) *Problem {
 // mayUse is whether the caller's scopes open the family: the scope it asks for, and for `events` the scope of any kind of
 // event (SPEC.md § 18.2: it is offered to whoever may read one).
 func (s *Server) mayUse(c *caller, family string) bool {
+	if family == "account" || family == "sign_out" { // whatever the token's scopes (SPEC.md § 5.8)
+		return c.state != "anonymous"
+	}
 	if family == "events" {
 		for _, scope := range eventScopes {
 			if slices.Contains(c.scopes, scope) {
@@ -248,7 +266,8 @@ var scopeOf = map[string]string{
 	"library": "library", "titles": "library", "changes": "library", "sections": "library", "homebrew": "library",
 	"cheats": "cheats", "cheats.write": "cheats.write", "saves": "saves", "encrypted_saves": "saves", "requests": "requests",
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
-	"sync.write": "sync.write", "events": "",
+	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
+	"admin.messages": "admin",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

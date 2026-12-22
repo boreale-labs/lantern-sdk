@@ -276,7 +276,7 @@ func CheckHomebrew(entry lantern.Homebrew) []string {
 	if err := checkDefinition("homebrew", entry); err != nil {
 		problems = append(problems, "schema: "+err.Error())
 	}
-	for _, p := range append([]lantern.Package{entry.Package}, entry.Packages...) {
+	for _, p := range lantern.PackagesOf(&entry) {
 		manifest := lantern.ManifestOf(p)
 		problems = append(problems, lantern.ManifestProblems(manifest)...)
 		if lantern.ManifestSHA256(manifest) != p.ManifestSHA256 {
@@ -296,6 +296,7 @@ func CheckHomebrew(entry lantern.Homebrew) []string {
 			}
 		}
 	}
+	problems = append(problems, lantern.ConsoleProblems(&entry)...)
 	problems = append(problems, lantern.PortProblems(&entry)...)
 	problems = append(problems, lantern.RequiresProblems(&entry)...)
 	return problems
@@ -309,10 +310,13 @@ func (m *MemoryLibrary) AddHomebrew(entry lantern.Homebrew, files map[string]Fil
 	if err := served(entry.Platform, "homebrew "+entry.ID); err != nil {
 		return lantern.Homebrew{}, err
 	}
-	entry.Packages = slices.Clone(entry.Packages)
+	entry.Packages, entry.ConsolePackages = slices.Clone(entry.Packages), slices.Clone(entry.ConsolePackages)
 	packages := []*lantern.Package{&entry.Package}
 	for i := range entry.Packages {
 		packages = append(packages, &entry.Packages[i])
+	}
+	for i := range entry.ConsolePackages {
+		packages = append(packages, &entry.ConsolePackages[i])
 	}
 	var added []string
 	var chunkErr error
@@ -392,7 +396,7 @@ var maxArchiveExpanded int64 = 16 << 30
 // from it, a single file's path given by the profile (Annex A), none for a format the platform's installer
 // installs (whose manifest is empty). Only an archive carries `manifest`. Its `file` is a placeholder that
 // AddHomebrew replaces: pass {package.File: file} as its files. fileName is the name of an overlay or another
-// file whose place holds {file}.
+// file whose place holds {file}. Its `consoles` is what its programs state, when they do (SPEC.md § 6.1, Annex A.1).
 func MakePackage(data []byte, format, platform, homebrewID, fileName string, arch []string) (lantern.Package, File, error) {
 	file := FileOfBytes(data)
 	p := lantern.Package{Format: format, File: "sha256:" + file.SHA256, Size: file.Size, SHA256: file.SHA256, Arch: arch}
@@ -434,6 +438,11 @@ func MakePackage(data []byte, format, platform, homebrewID, fileName string, arc
 		}
 	}
 	p.ManifestSHA256 = lantern.ManifestSHA256(manifest)
+	consoles, err := lantern.PackageConsoles(platform, format, data)
+	if err != nil {
+		return lantern.Package{}, File{}, err
+	}
+	p.Consoles = consoles
 	return p, file, nil
 }
 

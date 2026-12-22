@@ -14,6 +14,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"slices"
 	"strings"
 	"time"
@@ -96,6 +100,9 @@ func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
 		app := lantern.App{
 			Platform: "switch", TitleID: v.titleID, AppID: v.titleID, Type: "base", Name: &name, VersionName: &versionName,
 			Format: v.format, Added: ptr(v.added), Requires: v.requires, Includes: v.includes,
+		}
+		if v.format == "xcz" { // what the package itself says it is made for (SPEC.md § 6.1)
+			app.Consoles = strs("switch1", "switch2")
 		}
 		if _, err := lib.AddAppBytes(app, Blob(v.label, v.size)); err != nil {
 			return nil, err
@@ -325,11 +332,11 @@ type Credentials struct {
 	Key   *lantern.SigningKey
 }
 
-// User is the demo's account: it holds the scopes `library`, `saves`, `cheats`, `cheats.write`, `requests`, `admin`, `sync.read`
-// and `sync.write`.
+// User is the demo's account: it holds the scopes `library`, `saves`, `cheats`, `cheats.write`, `requests`, `admin`, `sync.read`,
+// `sync.write`, `account` and `messages`.
 const User = "lea"
 
-var demoScopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write"}
+var demoScopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages"}
 
 // Accounts is a store with the demo's account and one device of it, whose token is bound to a key
 // made now, for the conformance suite's `--token` and `--key`.
@@ -353,13 +360,39 @@ func GrantKey() ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(seed[:])
 }
 
+// Icon is the demo's icon: a square PNG of one colour, drawn here.
+func Icon(side int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, side, side))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{0xf2, 0xa9, 0x3b, 0xff}), image.Point{}, draw.Src)
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		panic(err)
+	}
+	return out.Bytes()
+}
+
+// About is what the demo says of itself (SPEC.md § 4.2).
+func About() *server.ServerAbout {
+	return &server.ServerAbout{
+		Provider: "Mira",
+		TextIn: map[string]string{
+			"en": "A small shelf of games that do not exist.",
+			"fr": "Une petite étagère de jeux qui n'existent pas.",
+		},
+		Icon: Icon(96), Website: "https://shelf.example.org/", AccountURL: "https://shelf.example.org/account",
+	}
+}
+
 // Serve gives opts what the demo offers beyond the library: the events (a line on a stream every 5 seconds at least, which
-// keeps a conformance run short), grants for peers and, with accounts, the sync data kept in memory.
+// keeps a conformance run short), grants for peers, what the server says of itself and, with accounts, the sync data,
+// the activity and the messages kept in memory.
 func Serve(opts *server.Options, withAccounts bool) {
 	opts.Events = &server.EventOptions{Heartbeat: 5, Wait: 30}
 	opts.GrantKey = GrantKey()
+	opts.About = About()
 	if withAccounts {
 		opts.Sync = server.NewMemorySync(0)
+		opts.Activity, opts.Messages = server.NewMemoryActivity(), server.NewMemoryMessages()
 	}
 }
 
