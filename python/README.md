@@ -209,6 +209,51 @@ say (L-5.9-21 to L-5.9-23). With the scope `admin`, `iter_admin_messages(user=�
 `send_admin_message(body, client_id=…, user="lea")` (or `everyone=True`) answers; the event `message` says when to
 read again, and never holds the text.
 
+A message of the server may hold more than its text (§ 5.9): a level, a display, blocks, an image, buttons. Say what
+your app can do, and `shown` says what to draw; a part it does not know is never an error, and the text is always
+enough to read the message:
+
+```python
+from lantern.messages import Abilities, link_host, shown
+
+able = Abilities(actions=("open_title", "link", "answer"), screens=(), most="poster", opening=True)
+for message in page.items:
+    s = shown(message, able)  # .level, .badge, .display ("list" … "poster"), .text ("rich" or "body"), .actions, .stop
+    picture = client.message_image(message.image) if message.image else None  # checked; None: show it without
+    ...  # a link: ask first, with link_host(url), and open nothing by yourself (L-5.9-44)
+client.answer_message(message.id, "yes")  # one of the choices of its action "answer"; the last one counts
+
+client.share_views(True)  # only when the user says so: the administrators then see when a message was seen
+client.say_seen([message.id])  # sends nothing, and gives False, while the account did not agree (L-5.9-56)
+```
+
+`playing=True` while a game runs keeps a message out of its way. An administrator's app writes the same parts, with the
+models. What the server does not announce in `hello.limits` raises `LanternError` before anything is sent, since an
+older server would drop it in silence (L-5.9-27):
+
+```python
+from lantern.messages import plain_rich
+from lantern.models import MessageAction, MessageBlock
+
+blocks = [MessageBlock.from_json({"kind": "heading", "runs": [{"text": "Moon Garden is here"}]})]
+choices = [{"id": "yes", "label": "Thanks"}, {"id": "no", "label": "Not mine"}]
+ask = MessageAction.from_json({"kind": "answer", "choices": choices})
+image = client.keep_message_image(Path("poster.jpg").read_bytes())  # PNG or JPEG; its SHA-256
+sent = client.send_admin_message(
+    plain_rich(blocks),
+    client_id=new_client_id(),
+    everyone=True,
+    level="important",
+    display="poster",
+    expires="2027-01-10T00:00:00Z",
+    rich=blocks,
+    image=image,
+    actions=[ask],
+)  # `body` is the plain text of `rich` (L-5.9-34)
+for who in client.iter_admin_message_recipients(sent.id):  # `answer`, and `seen` for those who agreed
+    ...
+```
+
 What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client.server_icon()` gives its icon's bytes once checked, or `None`: then show something of your own. It proves
 nothing of who the server is.
@@ -865,7 +910,7 @@ same rules.
 ### Each account's devices, activity and messages
 
 ```python
-from lantern.server import LanternApp, MessageLimits, SqliteActivity, SqliteMessages
+from lantern.server import LanternApp, MessageLimits, MessageParts, SqliteActivity, SqliteMessages
 
 app = LanternApp(
     library,
@@ -876,6 +921,7 @@ app = LanternApp(
     activity_days=30,
     messages=SqliteMessages("messages.sqlite3"),  # or MemoryMessages(), or a MessageStore of the server's own
     message_limits=MessageLimits(size=2048, per_minute=10, per_day=100, kept=500, days=90),
+    message_parts=MessageParts(),  # everything beyond a text; without it, text alone
 )
 app.write_message("It arrives on Friday.", user="lea", author="Ada")  # from the server's own pages
 ```
@@ -891,6 +937,14 @@ app.write_message("It arrives on Friday.", user="lea", author="Ada")  # from the
   old or expired erased, an announcement seen by the accounts there are when it is written. The event `message`
   gives each account its own count of unread ones, and never the text. `every_message()`, `write_message()` and
   `message_counts()` are for the server's own pages;
+- what the administrators may put beyond the text is `message_parts`: `MessageParts(quiet, displays, rich, image,
+  actions, views)` offers everything by default, and `limits` announces each part. A part turned off, which may be
+  done while the server runs, is refused, and left out of the messages written before; turning `views` off erases what
+  was seen. `write_message()` takes the same parts, with the SHA-256 `keep_message_image(data)` gives, and
+  `message_recipients(id)` says who answered, and who saw it among those who agreed. An image is given to those who
+  see a message with it, and erased with the last one. An account with a rating cap gets no button to a game
+  (L-5.9-20). `SqliteMessages` keeps all this in tables of its own, added to a file made before, which an older
+  version still opens;
 - give both scopes to the accounts that should have them: `accounts.update_user("lea", scopes=[…, "account",
   "messages"])`; a device paired before asks for them by pairing again.
 
@@ -1164,12 +1218,13 @@ download, a wrong `Content-Range`, extra bytes, a forged signature of a
 small-order key, signature refusals that never end, a pairing code that
 points elsewhere, a redirect; and draft 0.5's: a forged or expired grant,
 an event of 64 KiB, a mirror that serves other bytes, a static library of
-a newer schema. `tests/test_hostile.py` proves this client
+a newer schema; and messages whose image is not the one said. `tests/test_hostile.py` proves this client
 refuses each one. It is shared: any language's CI starts it from the
 command line.
 
 ```sh
 python tools/hostile_server.py --list                  # every scenario, and what a client must do (JSON)
+python tools/hostile_server.py --list --all            # those some libraries have no test for yet too
 python tools/hostile_server.py bad-digest --port 8099  # prints {"url", "token", "pin", "expect", …}, then serves
 ```
 

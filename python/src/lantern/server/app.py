@@ -117,7 +117,8 @@ class LanternApp(
       empty: the family account comes with `accounts` anyway. `revoke_device()` signs a device out.
     - `messages`: a MessageStore (MemoryMessages, SqliteMessages), which offers messages (SPEC.md § 5.9) between the
       accounts with the scope messages and those with the scope admin, within `message_limits`; `write_message()`
-      writes as the administrators do, from a server's own pages.
+      writes as the administrators do, from a server's own pages. `message_parts`, a MessageParts, says what they may
+      put beyond the text (levels, displays, blocks, an image, buttons, who saw it): without one, nothing.
     - `app_backups`: an AppBackupStore (MemoryAppBackups, FileAppBackups) for the apps' own backups (SPEC.md § 9.5),
       which this server cannot read: it takes none in clear, and asks for no key. They are offered to the accounts
       with the scope app_backups only once the server's owner says so: `app_backups_mode` is "off" by default,

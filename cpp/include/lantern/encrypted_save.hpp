@@ -23,6 +23,18 @@
 //   hands each chunk on only once it opened; finish() says whether the
 //   whole backup did (L-9.4-1). Until then, restore nothing.
 //
+// An app's own backup (§ 9.5), scheme `lantern-app-e2e-1`: what a homebrew
+// holds of its user and no game's save does. The same construction under the
+// same save key, key id and phrase, but for its first bytes (`LTNAPP01`) and a
+// wrapping key of each homebrew's own (info "lantern-app-e2e-1 wrap " and its
+// id): give the homebrew's id to the functions below. One made for a homebrew
+// opens neither for another nor as a save's. Client::send_app_backup() and
+// Client::open_app_backup() carry it.
+//
+//     auto header = make_save_header(key, random, "org.example.frostline");
+//     auto sealed = EncryptingSource::create(key, *header, content, size, {}, "org.example.frostline");
+//     client.send_app_backup("org.example.frostline", *sealed, sealed->size());
+//
 // Every secret (save key, wrapping key, file key, the buffers that held
 // them) is wiped when its holder goes.
 #pragma once
@@ -45,10 +57,13 @@
 namespace lantern
 {
 
-inline constexpr std::string_view save_scheme = "lantern-save-e2e-1";
-inline constexpr std::size_t save_chunk_size  = 65536;
-inline constexpr std::size_t save_header_size = 88;
-inline constexpr std::size_t save_tag_size    = 16;
+inline constexpr std::string_view save_scheme       = "lantern-save-e2e-1";
+inline constexpr std::string_view app_backup_scheme = "lantern-app-e2e-1";
+inline constexpr std::size_t save_chunk_size        = 65536;
+inline constexpr std::size_t save_header_size       = 88;
+inline constexpr std::size_t save_tag_size          = 16;
+// The largest backup of an app that a server may take (§ 9.5), encrypted.
+inline constexpr std::uint64_t max_app_backup_size = std::uint64_t { 64 } << 20U;
 
 using SaveKeyBytes   = std::array<std::uint8_t, 32>;
 using SaveHeader     = std::array<std::uint8_t, save_header_size>;
@@ -58,6 +73,11 @@ using KeyId          = std::array<std::uint8_t, 8>;
 using KeyIdText      = std::array<char, 16>;
 using RecoveryPhrase = std::array<char, 69>; // 14 groups of 4 symbols, 13 dashes
 using KeyQrText      = std::array<char, 75>; // "LANTERN-SAVE-KEY-1:" and 56 symbols
+
+// Whose backup it is: nothing for a game's save (§ 9.4), or the id of the
+// homebrew whose own it is (§ 9.5). An empty or malformed id is an error
+// (Category::usage), never taken for a save.
+using BackupOwner = std::optional<std::string_view>;
 
 class SaveKey
 {
@@ -84,7 +104,11 @@ class SaveKey
     [[nodiscard]] const KeyId& id() const noexcept { return id_; }
     // The key id as the protocol writes it, 16 lower-case hex digits.
     [[nodiscard]] KeyIdText id_text() const noexcept;
+    // What wraps the file keys of the backups of saves.
     [[nodiscard]] const SaveKeyBytes& wrapping_key() const noexcept { return wrap_; }
+    // What wraps those of the own backups of the homebrew of that id (§ 9.5),
+    // into `out`, a secret the caller wipes (secure_wipe, hkdf.hpp).
+    [[nodiscard]] Result<void> app_wrapping_key(std::string_view homebrew, SaveKeyBytes& out) const noexcept;
     // "96PA-S67D-…", to show only when the user asks (L-9.4-8).
     [[nodiscard]] RecoveryPhrase phrase() const noexcept;
     // The QR code's text, in its alphanumeric mode.
@@ -108,22 +132,29 @@ class SaveKey
 // A new backup's header: a new file key and wrap nonce from `random`, for
 // each backup (L-9.4-3). The app keeps the header (it holds nothing in
 // clear but the key id) to resume an upload.
-[[nodiscard]] Result<SaveHeader> make_save_header(const SaveKey& key, RandomSource& random);
+[[nodiscard]] Result<SaveHeader> make_save_header(
+    const SaveKey& key, RandomSource& random, BackupOwner homebrew = {});
 // The same with the file key and nonce given: the test vectors' way.
 [[nodiscard]] SaveHeader make_save_header(
     const SaveKey& key, const FileKey& file_key, const WrapNonce& nonce) noexcept;
+[[nodiscard]] Result<SaveHeader> make_save_header(
+    const SaveKey& key, const FileKey& file_key, const WrapNonce& nonce, std::string_view homebrew) noexcept;
 
 // The key id a backup needs, from its first 16 bytes at least; an error
 // for bytes that do not begin as an encrypted backup does.
 [[nodiscard]] Result<KeyIdText> save_key_id(std::span<const std::byte> backup) noexcept;
+// The same of an app's own backup (`LTNAPP01`, § 9.5).
+[[nodiscard]] Result<KeyIdText> app_backup_key_id(std::span<const std::byte> backup) noexcept;
 
 // A backup's file key, from its header: seals and opens its chunks.
 class SaveCipher
 {
   public:
-    // Checks the header: `LTNE2E01`, the key's id (another key's backup is
-    // Category::refused), and the file key, which must open.
-    [[nodiscard]] static Result<SaveCipher> open(const SaveKey& key, const SaveHeader& header) noexcept;
+    // Checks the header: `LTNE2E01` (`LTNAPP01` with a homebrew), the key's id
+    // (another key's backup is Category::refused), and the file key, which must
+    // open.
+    [[nodiscard]] static Result<SaveCipher> open(
+        const SaveKey& key, const SaveHeader& header, BackupOwner homebrew = {}) noexcept;
 
     SaveCipher(const SaveCipher& other) noexcept;
     SaveCipher& operator=(const SaveCipher& other) noexcept;
@@ -141,7 +172,10 @@ class SaveCipher
         std::span<std::byte> plain) const noexcept;
 
   private:
+    friend class DecryptingSink;
     SaveCipher() = default;
+    [[nodiscard]] static Result<SaveCipher> open(
+        const KeyId& id, const SaveKeyBytes& wrap, bool app, const SaveHeader& header) noexcept;
     FileKey file_key_ {};
     SaveHeader header_ {};
 };
@@ -153,9 +187,10 @@ class SaveCipher
 class EncryptingSource final : public UploadSource
 {
   public:
-    // `archive`: the archive in clear, `archive_size` bytes.
+    // `archive`: the archive in clear, `archive_size` bytes. `homebrew`: the one `header` was made for.
     [[nodiscard]] static Result<EncryptingSource> create(const SaveKey& key, const SaveHeader& header,
-        UploadSource& archive, std::uint64_t archive_size, Allocator allocator = {});
+        UploadSource& archive, std::uint64_t archive_size, Allocator allocator = {},
+        BackupOwner homebrew = {});
 
     EncryptingSource(const EncryptingSource&)            = delete;
     EncryptingSource& operator=(const EncryptingSource&) = delete;
@@ -167,8 +202,8 @@ class EncryptingSource final : public UploadSource
     [[nodiscard]] std::uint64_t size() const noexcept { return encrypted_save_size(archive_size_); }
     // Its SHA-256: the whole archive read and encrypted once.
     [[nodiscard]] Result<Digest> digest();
-    // An upload's document for it: size, sha256, and `encryption` (the
-    // scheme and the key id, in clear, § 9.4).
+    // A save's upload document for it: size, sha256, and `encryption` (the
+    // scheme and the key id, in clear, § 9.4). An app's own backup has none.
     [[nodiscard]] Result<void> describe(UploadRequest& request);
 
     [[nodiscard]] Result<void> read(std::uint64_t offset, std::span<std::byte> out) override;
@@ -196,7 +231,10 @@ class DecryptingSink final : public DownloadSink
 {
   public:
     // `out` gets the archive, a chunk at a time, each once it opened.
-    DecryptingSink(SaveKey key, DownloadSink& out, Allocator allocator = {});
+    // `homebrew`: the one whose own backup it must be; a malformed id is
+    // the first write's error.
+    DecryptingSink(
+        const SaveKey& key, DownloadSink& out, Allocator allocator = {}, BackupOwner homebrew = {});
     DecryptingSink(const DecryptingSink&)            = delete;
     DecryptingSink& operator=(const DecryptingSink&) = delete;
     DecryptingSink(DecryptingSink&&)                 = delete;
@@ -215,7 +253,11 @@ class DecryptingSink final : public DownloadSink
     [[nodiscard]] Result<void> open_chunk(bool last);
     [[nodiscard]] Result<void> failed(const Error& error);
 
-    SaveKey key_;
+    // What opens a header, and no more of the save key
+    KeyId id_;
+    SaveKeyBytes wrap_ {};
+    bool app_;
+    std::optional<Error> unusable_; // a malformed homebrew id
     DownloadSink* out_;
     std::optional<SaveCipher> cipher_;
     SaveHeader header_ {};
@@ -240,10 +282,10 @@ class DecryptingSink final : public DownloadSink
     const WrapNonce& nonce, std::span<const std::uint8_t> aad, std::span<const std::uint8_t> sealed,
     std::span<std::uint8_t> plain) noexcept;
 
-// A whole backup in memory, both ways: for small saves and the tests.
-[[nodiscard]] Result<void> encrypt_save(
-    const SaveKey& key, const SaveHeader& header, std::span<const std::byte> archive, Vector<std::byte>& out);
-[[nodiscard]] Result<void> decrypt_save(
-    const SaveKey& key, std::span<const std::byte> backup, DownloadSink& out, Allocator allocator = {});
+// A whole backup in memory, both ways: for small ones and the tests.
+[[nodiscard]] Result<void> encrypt_save(const SaveKey& key, const SaveHeader& header,
+    std::span<const std::byte> archive, Vector<std::byte>& out, BackupOwner homebrew = {});
+[[nodiscard]] Result<void> decrypt_save(const SaveKey& key, std::span<const std::byte> backup,
+    DownloadSink& out, Allocator allocator = {}, BackupOwner homebrew = {});
 
 } // namespace lantern

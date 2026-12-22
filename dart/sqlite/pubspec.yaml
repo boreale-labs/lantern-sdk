@@ -1,0 +1,25 @@
+name: lantern_protocol_sqlite
+description: >-
+  What a Lantern server keeps across a restart, in SQLite files: the accounts'
+  activity and the messages, for the server of package:lantern_protocol.
+version: 0.5.0 # x-release-please-version
+repository: https://github.com/boreale-labs/lantern-sdk
+homepage: https://lantern.boreale.dev/
+issue_tracker: https://github.com/boreale-labs/lantern-sdk/issues
+# Taken from the repository for now: the release does not publish it yet
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  # The file made readable by its owner alone, which dart:io cannot ask for
+  ffi: ^2.1.0
+  lantern_protocol:
+    path: ..
+  # SQLite itself, which its build hook brings
+  sqlite3: ^3.4.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

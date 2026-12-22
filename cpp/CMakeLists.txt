@@ -63,6 +63,7 @@ add_library(lantern
     src/coding.cpp
     src/consoles.cpp
     src/account.cpp
+    src/app_backups.cpp
     src/client.cpp
     src/device_key.cpp
     src/delta.cpp

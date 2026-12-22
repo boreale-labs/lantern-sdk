@@ -64,6 +64,11 @@ struct Client::Call
     Method method = Method::get;
     std::string_view url;
     std::span<const std::byte> body;
+    // A body read a piece at a time instead (Request::source), with its SHA-256,
+    // for a transport that streams bodies.
+    UploadSource* source      = nullptr;
+    std::uint64_t source_size = 0;
+    Digest source_sha256 {};
     std::string_view content_type = "application/json";
     std::span<const Header> extra;
     // Sent without the token (pairing).

@@ -73,6 +73,9 @@ class FakeTransport final : public Transport
     // given to the request's ConnectionCheck before anything is sent (§ 19.6)
     std::vector<std::uint8_t> shows { 1, 2, 3 };
     std::size_t connections_checked = 0;
+    // Whether it reads Request::source, as the adapters do
+    bool streams = false;
+    [[nodiscard]] bool streams_bodies() const noexcept override { return streams; }
 
     Result<void> send(const Request& request, ResponseHandler& handler) override
     {
@@ -88,6 +91,18 @@ class FakeTransport final : public Transport
         for (const Header& header : request.headers)
             recorded.headers.emplace_back(std::string(header.name), std::string(header.value));
         recorded.body.assign(reinterpret_cast<const char*>(request.body.data()), request.body.size());
+        if (request.source != nullptr)
+        {
+            recorded.body.resize(static_cast<std::size_t>(request.source_size));
+            const auto all = std::as_writable_bytes(std::span(recorded.body));
+            for (std::size_t at = 0; at < all.size(); at += 5000)
+            {
+                if (auto got
+                    = request.source->read(at, all.subspan(at, std::min<std::size_t>(5000, all.size() - at)));
+                    !got)
+                    return got;
+            }
+        }
         requests.push_back(recorded);
         const Answer answer = respond(recorded);
         if (!handler.on_status(answer.status))

@@ -3,7 +3,7 @@
   "sdk": {
     "version": "0.5.0",
     "spec_draft": "0.11",
-    "c_api_version": 28,
+    "c_api_version": 29,
     "c_abi_version": 1,
     "release": null,
     "repository": "https://github.com/boreale-labs/lantern-sdk",
@@ -801,7 +801,7 @@
       "family": "app_backups",
       "support": {
         "cpp": {
-          "client": "no",
+          "client": "yes",
           "server": "no"
         },
         "c": {

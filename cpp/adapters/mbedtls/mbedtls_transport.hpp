@@ -80,6 +80,7 @@ class MbedTlsTransport final : public Transport
     ~MbedTlsTransport() override;
 
     [[nodiscard]] Result<void> send(const Request& request, ResponseHandler& handler) override;
+    [[nodiscard]] bool streams_bodies() const noexcept override { return true; }
 
     // Closes the connections kept: before the console sleeps, when the
     // network changes, or when the app is done with the server for a while.

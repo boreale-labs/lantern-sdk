@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 28).
+specification's **draft 0.11** (C API version 29).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -122,7 +122,9 @@ c/tools/xcframework.sh [build/xcframework]
 (`module CLantern`): an example of a binding, built and tested by the CI on
 macOS against the library installed (see its `Package.swift`). An app on
 iOS brings its own transport (URLSession) and keeps credentials in the
-keychain through the callbacks below.
+keychain through the callbacks below. Its `Client` reads the handshake and the
+server's icon, a page of apps with whether each is for the console the app
+runs on, the account and its messages, writes one, and signs out.
 
 `LibraryServer.swift` is the server side of it: a `LibraryServer` over a few
 apps held in memory, whose `handle(method:target:headers:body:)` is
@@ -136,8 +138,10 @@ that calls `handle()` in the process. Like the C server, it must not call
 ### Android: JNI
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
-stack, errors as exceptions; the handshake and a page of apps) and
-`lantern_jni.c`, its JNI side, one native method per C call. It is a Gradle
+stack, errors as exceptions; the same calls as the Swift one's) and
+`lantern_jni.c`, its JNI side, one native method per C call. Names and messages
+cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
+another way. It is a Gradle
 build too: the CI (`kotlin` in `c.yml`) compiles the file with warnings as
 errors and runs `src/test` on the JVM against the real library (the
 specification's examples answered by a Kotlin `Transport`), and builds the JNI
@@ -677,6 +681,10 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 29 of the API only added to version 28: the accessors of the apps' own backups' documents
+(`lantern_app_backup`, `lantern_app_backups`), read from their JSON by `lantern_read_…()`. The C++ client carries the
+backups; the C API's client and server have no functions for them yet.
+
 Version 28 of the API only added to version 27: the accessors of what those documents say of telemetry
 (`features.telemetry`, what the handshake announces of it and its limits, and an account's total)
 and of a message's new parts (its display, rich text, image, actions and targets, with the handshake's limits of them).
@@ -691,8 +699,7 @@ appended to `lantern_pairing_options`, `lantern_pairing_info` and `lantern_devic
 server offers neither activity nor messages, and a device that renames itself through its own account store gets a 500.
 
 Version 26 of the API only added to version 25: the accessors of what those documents say of the apps' own backups
-(`features.app_backups`, the handshake's three limits of them, and an account's total). The client and the server of
-the C API have no functions for the backups yet.
+(`features.app_backups`, the handshake's three limits of them, and an account's total).
 
 Version 25 of the API only added to version 24: the accounts' and the messages' documents (`lantern_account_details`,
 `lantern_account_devices`, `lantern_account_activity`, `lantern_messages`, `lantern_admin_messages`), read from their
@@ -1113,5 +1120,5 @@ the reference server.
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
 | `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, a page of apps), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

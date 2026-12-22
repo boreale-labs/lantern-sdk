@@ -39,6 +39,8 @@
 namespace lantern
 {
 
+class SaveKey; // encrypted_save.hpp
+
 // § 3.4: a route, a parameter or a schema going away.
 class DeprecationLog
 {
@@ -164,26 +166,6 @@ struct SaveInfo
     std::string_view encryption_key_id;
 };
 
-// Where a resumable upload reads the archive from (§ 9.3). It is read more than
-// once (the digest, the sending, each resumption): of an encrypted backup the
-// bytes must stay the same, byte for byte, through all of them (§ 9.4,
-// L-9.4-10), as a chunk's nonce is its index alone. Give a snapshot, or a
-// file nothing writes; EncryptingSource refuses a chunk that changed.
-class UploadSource
-{
-  public:
-    UploadSource()                               = default;
-    UploadSource(const UploadSource&)            = default;
-    UploadSource(UploadSource&&)                 = default;
-    UploadSource& operator=(const UploadSource&) = default;
-    UploadSource& operator=(UploadSource&&)      = default;
-    virtual ~UploadSource()                      = default;
-
-    // Fills `out` with the bytes from `offset` on; `out` is never past the
-    // archive's end.
-    [[nodiscard]] virtual Result<void> read(std::uint64_t offset, std::span<std::byte> out) = 0;
-};
-
 // An upload in progress: the app keeps it to resume after a restart.
 struct UploadProgress
 {
@@ -278,6 +260,15 @@ struct CheatsQuery
     std::string_view build_id;
 };
 
+// § 9.5's list of an account's own backups of its apps.
+struct AppBackupsQuery
+{
+    std::string_view homebrew; // its id: that homebrew's alone
+    std::string_view platform; // overrides Lantern-Platform
+    std::optional<std::uint32_t> page_size;
+    std::string_view cursor;
+};
+
 // The families of § 4.2, for Client::offers().
 enum class Family : std::uint8_t
 {
@@ -299,6 +290,7 @@ enum class Family : std::uint8_t
     deltas,
     account,
     messages,
+    app_backups,
     telemetry,
 };
 
@@ -422,6 +414,40 @@ class Client
     [[nodiscard]] Read<Save> upload_resumable(std::string_view title_id, const UploadRequest& request,
         UploadSource& source, UploadProgress& progress, std::size_t max_chunk = std::size_t { 1024 } * 1024,
         std::string_view platform = {});
+
+    // § 9.5: what an app holds of its user (a play history, its settings), encrypted on the device
+    // (encrypted_save.hpp, with the homebrew's id) and kept where the server cannot read it. An app asks its
+    // user before the first one, naming the server (L-9.5-12), puts no token and no key in it (L-9.5-13), and
+    // asks again before a restored one replaces what the device holds (L-9.5-18).
+    //
+    // The account's, the newest first.
+    [[nodiscard]] Read<AppBackups> app_backups(const AppBackupsQuery& query = {});
+    // Whether the server takes new ones from this caller: false where it does not offer them, and where it is
+    // closed to new ones (offers(Family::app_backups) is then above 0: those it has are still read and
+    // erased).
+    [[nodiscard]] bool app_backups_open() const noexcept;
+    // Sends one, already encrypted: this never takes the content nor the key. After a cut, send the same
+    // bytes again, never a new encryption: the server answers with the entry it has (L-9.5-9). Nothing leaves
+    // when the server takes none (Category::unsupported), when the bytes are not an app's encrypted backup
+    // (unsupported), or above limits.app_backup_size (Category::limit).
+    [[nodiscard]] Read<AppBackup> send_app_backup(
+        std::string_view homebrew, std::span<const std::byte> sealed, std::string_view platform = {});
+    // The same read a piece at a time, such as from an EncryptingSource made with the homebrew's id: with an
+    // adapter that streams bodies (the three of adapters/ do), neither the content nor its encryption is
+    // whole in memory. To send the same bytes again, make the source again from the header kept and the same
+    // content.
+    [[nodiscard]] Read<AppBackup> send_app_backup(
+        std::string_view homebrew, UploadSource& sealed, std::uint64_t size, std::string_view platform = {});
+    // Downloads a backup of `homebrew` and hands what it holds to `out`, a chunk at a time. A backup of
+    // another homebrew, scheme or key is refused before anything is downloaded (L-9.5-15; Category::refused).
+    // Only a success says that `out` holds the content: on an error, `out` is told to restart() and nothing
+    // of it is to be used (L-9.4-1).
+    [[nodiscard]] Result<void> open_app_backup(
+        std::string_view homebrew, const AppBackup& backup, const SaveKey& key, DownloadSink& out);
+    [[nodiscard]] Result<void> delete_app_backup(const AppBackup& backup);
+    // Erases all the account has of a homebrew, from every device: on `platform` (or the configuration's), or
+    // on all when neither is given. No error when there was none.
+    [[nodiscard]] Result<void> delete_app_backups(std::string_view homebrew, std::string_view platform = {});
 
     // § 11.
     [[nodiscard]] Read<TitleRequests> requests(std::string_view platform = {});
@@ -664,6 +690,12 @@ class Client
     template <class T, class Reader> [[nodiscard]] Read<T> read(const Call& call, Reader reader);
     // A call whose answer is a status alone (204): an error for anything but 2xx.
     [[nodiscard]] Result<Response> expect(const Call& call);
+    // `whole`: the same bytes as `sealed`, when they are in memory already.
+    [[nodiscard]] Read<AppBackup> post_app_backup(std::string_view homebrew, UploadSource& sealed,
+        std::uint64_t size, std::span<const std::byte> whole, std::string_view platform);
+    // One of a homebrew's backups, or all of them.
+    [[nodiscard]] Result<void> erase_app_backups(
+        std::string_view homebrew, std::optional<std::string_view> backup_id, std::string_view platform);
     [[nodiscard]] Result<void> erase_telemetry(
         std::string_view console, std::string_view homebrew, std::string_view choice);
     [[nodiscard]] Result<void> check_message(std::string_view body, std::string_view client_id) const;

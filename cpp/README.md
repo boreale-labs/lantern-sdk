@@ -116,6 +116,10 @@ for peers and the sync: see
   writes; `EncryptingSource` keeps each chunk's 16-byte tag from its first
   sealing and `read` fails with `Category::integrity` when a chunk seals to
   another, L-9.4-11), the recovery phrase and the QR text, and every secret wiped.
+- **An app's own backups** (§ 9.5, `app_backups`, the client): what an app holds of its user (a play history, its
+  settings), sealed on the device under `lantern-app-e2e-1` with a wrapping key of each homebrew's own, listed, sent,
+  opened and erased. Sending and opening keep one 64 KiB chunk in memory, whatever the backup's size. The server core
+  does not offer the family yet.
 - **Static libraries** (§ 21, `static_library.hpp`): a library read as
   files, over HTTP(S) or through the app's own file I/O, its pages
   chained, its files checked, and what a server would answer computed on
@@ -815,7 +819,7 @@ class MyTransport final : public lantern::Transport
   public:
     lantern::Result<void> send(const lantern::Request& request, lantern::ResponseHandler& handler) override
     {
-        // request.method, request.url, request.headers, request.body
+        // request.method, request.url, request.headers, request.body (or request.source, see below)
         // ...then, as the answer comes:
         //   if (!handler.on_status(status)) return {};
         //   if (!handler.on_header(name, value)) return {};
@@ -827,6 +831,10 @@ class MyTransport final : public lantern::Transport
     }
 };
 ```
+
+A transport that can read a body a piece at a time says so with `streams_bodies()`: it is then given `request.source`
+and `request.source_size` instead of `request.body` for an encrypted backup of an app, which is never whole in memory.
+One that does not say so keeps working and gets the whole body. The library's own transports stream.
 
 Two transports come with the library, each an optional target:
 
@@ -1204,6 +1212,33 @@ client->download_save(save, state, opening);
 if (opening.finish())
     restore(file);                                // only now
 ```
+
+### An app's own backups
+
+What an app holds of its user (§ 9.5), under the same `SaveKey` and the same phrase, for the scope `app_backups` (a
+device paired without it pairs again to get it):
+
+```cpp
+constexpr std::string_view self = "org.example.frostline";       // the homebrew's own id
+if (client->app_backups_open() && user_agreed(server_name))       // asked before the first one (L-9.5-12)
+{
+    const auto header = lantern::make_save_header(*key, random, self);   // kept, with the content, until it is sent
+    auto sealed       = lantern::EncryptingSource::create(*key, *header, content, content_size, {}, self);
+    client->send_app_backup(self, *sealed, sealed->size());      // after a cut: the same header and content again
+}
+
+lantern::AppBackupsQuery query;
+query.homebrew   = self;
+const auto page  = client->app_backups(query);                    // the newest first, from every device
+if (client->open_app_backup(self, page.value()->items.front(), *key, file))
+    ask_then_restore(file);                                       // only on success, and once the user agrees (L-9.5-18)
+client->delete_app_backups(self);                                 // all of them, from every device
+```
+
+Put no token and no key in the content (L-9.5-13). `app_backups_open()` is false on a server that takes no new one,
+while `offers(Family::app_backups)` still says that those it has can be read and erased. A backup of another homebrew,
+scheme or key is refused before anything is downloaded, and `open_app_backup()` tells `file` to `restart()` when it
+fails. The C API does not carry these calls yet.
 
 ## Differential updates
 

@@ -20,6 +20,8 @@ from lantern._generated.models import (
     AdminDevice,
     AdminDevices,
     AdminMessageCreate,
+    AdminMessageCreateImage,
+    AdminMessageRecipients,
     AdminMessages,
     AdminPairing,
     AdminPairings,
@@ -44,6 +46,10 @@ from lantern._generated.models import (
     InvitationCreate,
     Invitations,
     Message,
+    MessageAction,
+    MessageBlock,
+    MessageImage,
+    MessageRecipient,
     Messages,
     MessageSubject,
     Package,
@@ -116,7 +122,7 @@ from lantern.client.shared import (
 )
 from lantern.client.stdlib import StdlibTransport
 from lantern.client.streams import EventStream
-from lantern.client.transport import BearerToken, Credentials, RequestSigner, Response, Transport
+from lantern.client.transport import BearerToken, Credentials, Request, RequestSigner, Response, Transport
 from lantern.digest import Sha256, sha256_file
 from lantern.discovery import FoundPeer
 from lantern.errors import (
@@ -131,6 +137,7 @@ from lantern.errors import (
 from lantern.events import ServerEvent
 from lantern.icon import icon_problem
 from lantern.limits import CHEAT_SET
+from lantern.messages import SEEN_AT_ONCE, message_image_problem
 from lantern.peer_trust import MemoryPeerPins, PeerChooser, PeerPins, VettedPeer, vet_peers
 from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
@@ -1463,6 +1470,40 @@ class LanternClient:
         """Marks as read the message `up_to` and all before it, on every device of the account."""
         self._send(self.core.messages_read(up_to))
 
+    def answer_message(self, message_id: str, choice: str) -> None:
+        """Sends the choice its user picked among those of a message's button `answer`, in place of the one before, for
+        the whole account; the message then gives it as `chosen`. Say before the press that the administrators see it,
+        with the account's name. Nothing else tells the server that a button was pressed (L-5.9-47)."""
+        self._send(self.core.message_answer(message_id, choice))
+
+    def message_image(self, image: MessageImage) -> bytes | None:
+        """A message's image, checked before anything decodes it: from this server's origin alone, no redirect followed,
+        its size, its SHA-256, its type and its dimensions as said (L-5.9-38). None when anything differs: show the
+        message without it, and no error."""
+        if self.core.base is None:
+            self.handshake()
+        request = self.core.message_image_request(image)
+        data = self._image(request, image.size) if request is not None else None
+        return data if data is not None and message_image_problem(image, data) is None else None
+
+    def share_views(self, share: bool) -> AccountDetails:
+        """Says whether the account agrees to tell which messages it saw (`views` in account(), `false` at first).
+        Ask its user as for telemetry, naming it, and take no other agreement for it (L-5.9-54, L-5.9-55). `False`
+        erases what the server kept. Forbidden (403) for `True` on a server without `limits.message_views`."""
+        return self._send(self.core.account_update(share))
+
+    def say_seen(self, message_ids: Iterable[str]) -> bool:
+        """Says that these messages were seen: their whole text was on the screen, opened and read to its end, or in a
+        poster; never one that was a notice, a banner, a line of the list, or that was seen before its user agreed
+        (L-5.9-52, L-5.9-56). The account's `views` is read again first: False when it does not share them, and nothing
+        was sent; erase those you kept."""
+        ids = list(dict.fromkeys(message_ids))
+        if ids and not self.account().views:
+            return False
+        for at in range(0, len(ids), SEEN_AT_ONCE):
+            self._send(self.core.messages_read(seen=ids[at : at + SEEN_AT_ONCE]))
+        return True
+
     def remove_message(self, message_id: str) -> None:
         """Removes a message from the account's view, on every device; the administrators keep theirs."""
         self._send(self.core.message_remove(message_id))
@@ -1490,10 +1531,18 @@ class LanternClient:
         level: str | None = None,
         expires: str | None = None,
         author: str | None = None,
+        display: str | None = None,
+        rich: Sequence[MessageBlock] | None = None,
+        image: str | None = None,
+        actions: Sequence[MessageAction] | None = None,
     ) -> Message:
-        """Writes as the administrators (scope admin) to the account `user`, or to `everyone`. `level` is `info` or
-        `important`, `expires` the RFC 3339 time it goes, `author` the name it is signed with. `client_id` as in
-        send_message()."""
+        """Writes as the administrators (scope admin) to the account `user`, or to `everyone`. `level` is `info`,
+        `important` or `quiet`, `expires` the RFC 3339 time it goes, `author` the name it is signed with. `client_id` as
+        in send_message().
+
+        `display` (the most it is shown), `rich` (the same text in blocks, `body` being its plain_rich()), `image` (what
+        keep_message_image() gave) and `actions` (1 to 3 buttons) go only to a server that announces them in `limits`:
+        LanternError otherwise, and nothing is sent (L-5.9-27). `body` says everything: older clients show it alone."""
         doc = AdminMessageCreate(
             schema=1,
             client_id=client_id,
@@ -1506,8 +1555,37 @@ class LanternClient:
             level=level,
             expires=expires,
             author=author,
+            display=display,
+            rich=list(rich) if rich is not None else None,
+            image=AdminMessageCreateImage(sha256=image) if image is not None else None,
+            actions=list(actions) if actions is not None else None,
         )
+        if self.core.hello is None and self.core.more_than_a_text(doc):
+            self.handshake()
         return self._send(self.core.admin_message_send(doc))
+
+    def keep_message_image(self, data: bytes) -> str:
+        """Sends an image for the messages to come (scope admin), and gives its SHA-256, by which send_admin_message()
+        names it: a PNG or a JPEG, not animated, of 64x64 to 1280x720 pixels, `limits.message_image` bytes at most. The
+        server keeps it for a day at least."""
+        if self.core.hello is None:
+            self.handshake()
+        sha256, call = self.core.admin_message_image(data)
+        self._send(call)
+        return sha256
+
+    def admin_message_recipients(
+        self, message_id: str, *, page_size: int | None = None, cursor: str | None = None
+    ) -> AdminMessageRecipients:
+        """Whom a message of the server went to, by name, with their answers (scope admin). `views` false says that the
+        account does not share what it saw, never that it did not see the message (L-5.9-59)."""
+        return self._send(self.core.admin_message_recipients(message_id, page_size, cursor))
+
+    def iter_admin_message_recipients(
+        self, message_id: str, *, page_size: int | None = None
+    ) -> Iterator[MessageRecipient]:
+        call = self.core.admin_message_recipients(message_id, page_size, None)
+        return self._pages(call, lambda p: p.items, lambda p: p.next)
 
     # Administration (SPEC.md § 5.7, scope admin).
 
@@ -1628,6 +1706,11 @@ class LanternClient:
         if asked is None:
             return None
         icon, request = asked
+        data = self._image(request, icon.size)
+        return data if data is not None and icon_problem(icon, data) is None else None
+
+    def _image(self, request: Request, size: int) -> bytes | None:
+        """The bytes of an image a document describes, `size` at most, no redirect followed; None for any failure."""
         try:
             with self.transport.send(request, timeout=self.timeout) as response:
                 if response.status != 200:
@@ -1635,11 +1718,11 @@ class LanternClient:
                 data = bytearray()
                 for chunk in response.iter_bytes():
                     data += chunk
-                    if len(data) > icon.size:
+                    if len(data) > size:
                         return None
         except (TransportError, UnexpectedResponse):
             return None
-        return bytes(data) if icon_problem(icon, bytes(data)) is None else None
+        return bytes(data)
 
     def fetch(self, url: str, *, sha256: str, size: int) -> bytes:
         """A small file, whole in memory, checked against its SHA-256 and size."""

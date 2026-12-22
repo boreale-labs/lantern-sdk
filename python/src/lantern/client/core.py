@@ -25,9 +25,11 @@ from lantern._generated.models import (
     AccountDevice,
     AccountDevices,
     AccountDeviceUpdate,
+    AccountUpdate,
     ActivityItem,
     AdminDevices,
     AdminMessageCreate,
+    AdminMessageRecipients,
     AdminMessages,
     AdminPairingDecision,
     AdminPairings,
@@ -55,8 +57,11 @@ from lantern._generated.models import (
     Invitation,
     InvitationCreate,
     Invitations,
+    Limits,
     Message,
+    MessageAnswer,
     MessageCreate,
+    MessageImage,
     MessageRead,
     Messages,
     MessageSubject,
@@ -109,8 +114,9 @@ from lantern.errors import (
 from lantern.events import ServerEvent, event_of
 from lantern.grants import grant_key, read_grant
 from lantern.http import JSON, PLATFORM_HEADER, Headers, media_type, origin, plain_http_allowed
-from lantern.icon import ICON_LIMIT
+from lantern.icon import ICON_LIMIT, image_shape
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
+from lantern.messages import IMAGE_LIMIT, SEEN_AT_ONCE, plain_rich
 from lantern.pinning import ServerRecord
 from lantern.signatures import SKEW, DeviceKey
 from lantern.vocabulary import (
@@ -956,6 +962,34 @@ class ClientCore:
     def account_erase_activity(self) -> Call[None]:
         return self._deletion("/account/activity", "activity")
 
+    def account_update(self, views: bool) -> Call[AccountDetails]:
+        doc = AccountUpdate(schema=SCHEMA, views=views)
+        return Call("PATCH", "/account", _model(AccountDetails), "account", body=doc.to_json())
+
+    @staticmethod
+    def _empty(
+        method: str,
+        path: str,
+        what: str,
+        *,
+        body: JSONObject | None = None,
+        raw: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Call[None]:
+        """A call answered without a document (204)."""
+        return Call(
+            method,
+            path,
+            _reject,
+            what,
+            body=body,
+            raw=raw,
+            headers=headers or {},
+            statuses=(),
+            empty_statuses=(204,),
+            empty=_none,
+        )
+
     @staticmethod
     def _deletion(path: str, what: str) -> Call[None]:
         return Call("DELETE", path, _reject, what, statuses=(), empty_statuses=(204,), empty=_none)
@@ -1045,13 +1079,15 @@ class ClientCore:
         )
         return Call("POST", "/messages", _model(Message), "message", body=doc.to_json(), statuses=(200, 201))
 
-    def messages_read(self, up_to: str) -> Call[None]:
+    def messages_read(self, up_to: str | None = None, seen: Sequence[str] | None = None) -> Call[None]:
+        if seen is not None and not 1 <= len(seen) <= SEEN_AT_ONCE:
+            raise ValueError(f"1 to {SEEN_AT_ONCE} messages are said seen at once")
         return Call(
             "POST",
             "/messages/read",
             _reject,
             "messages read",
-            body=MessageRead(schema=SCHEMA, up_to=up_to).to_json(),
+            body=MessageRead(schema=SCHEMA, up_to=up_to, seen=list(seen) if seen is not None else None).to_json(),
             statuses=(),
             empty_statuses=(204,),
             empty=_none,
@@ -1062,8 +1098,82 @@ class ClientCore:
             raise ValueError("an id is 1 to 128 characters")
         return self._deletion("/messages/" + quote(message_id, safe=""), "message")
 
+    def message_answer(self, message_id: str, choice: str) -> Call[None]:
+        if not message_id or len(message_id) > 128:
+            raise ValueError("an id is 1 to 128 characters")
+        return self._empty(
+            "PUT",
+            f"/messages/{quote(message_id, safe='')}/answer",
+            "answer",
+            body=MessageAnswer(schema=SCHEMA, choice=choice).to_json(),
+        )
+
+    def message_image_request(self, image: MessageImage) -> Request | None:
+        """The request for a message's image, on the server's origin alone; None for one no client reads (L-5.9-38)."""
+        if not 0 < image.size <= IMAGE_LIMIT:
+            return None
+        try:
+            url = self.on_origin(image.url, "image")
+        except UnexpectedResponse:
+            return None
+        return self.prepare("GET", url, headers={"Accept": image.type})
+
     def admin_messages(self, user: str | None, page_size: int | None, cursor: str | None) -> Call[AdminMessages]:
         return Call("GET", "/admin/messages", _model(AdminMessages), "messages", _listing(page_size, cursor, user=user))
+
+    @staticmethod
+    def more_than_a_text(doc: AdminMessageCreate) -> bool:
+        """Whether an administrator's message holds what only some servers take: their handshake says it."""
+        parts = (doc.display, doc.rich, doc.image, doc.actions)
+        return any(p is not None for p in parts) or doc.level not in (None, "info", "important")
+
+    def _message_parts(self, doc: AdminMessageCreate) -> None:
+        """Refuses what this server does not announce: an older one would drop it in silence, and what is sent to
+        everyone cannot be taken back (L-5.9-27)."""
+        limits = (self.hello.limits if self.hello is not None else None) or Limits()
+
+        def announced(name: str, value: str | None, known: Sequence[str] | None) -> None:
+            if value is not None and value not in (known or ()):
+                raise LanternError(f"this server does not take the {name} {value!r} in a message")
+
+        announced("level", doc.level, limits.message_levels or ("info", "important"))
+        announced("display", doc.display, limits.message_displays)
+        for action in doc.actions or ():
+            announced("button", action.kind, limits.message_actions)
+        if doc.image is not None and not limits.message_image:
+            raise LanternError("this server takes no image in a message")
+        if doc.rich is not None:
+            if not limits.message_rich:
+                raise LanternError("this server takes no text in blocks")
+            if not 1 <= len(doc.rich) <= limits.message_rich:
+                raise ValueError(f"a text is 1 to {limits.message_rich} blocks on this server")
+            if plain_rich(doc.rich) != doc.body:
+                raise ValueError("body is the plain text of rich: see lantern.messages.plain_rich()")
+        if doc.display in ("banner", "poster") and doc.expires is None:
+            raise ValueError("a banner or a poster needs expires")
+
+    def admin_message_image(self, data: bytes) -> tuple[str, Call[None]]:
+        """An image's SHA-256, and the call that sends it."""
+        limits = self.hello.limits if self.hello is not None else None
+        most = limits.message_image if limits is not None else None
+        if not most:
+            raise LanternError("this server takes no image in a message")
+        if len(data) > most:
+            raise ValueError(f"an image is {most} bytes at most on this server")
+        shape = image_shape(data)
+        if shape is None:
+            raise ValueError("an image is a PNG or a JPEG")
+        sha256 = sha256_hex(data)
+        headers = {"Content-Type": shape.type}
+        return sha256, self._empty("PUT", "/admin/messages/images/" + sha256, "image", raw=data, headers=headers)
+
+    def admin_message_recipients(
+        self, message_id: str, page_size: int | None, cursor: str | None
+    ) -> Call[AdminMessageRecipients]:
+        if not message_id or len(message_id) > 128:
+            raise ValueError("an id is 1 to 128 characters")
+        path = f"/admin/messages/{quote(message_id, safe='')}/recipients"
+        return Call("GET", path, _model(AdminMessageRecipients), "recipients", _listing(page_size, cursor))
 
     def admin_message_send(self, doc: AdminMessageCreate) -> Call[Message]:
         if (doc.user is None) == (doc.everyone is None):
@@ -1071,6 +1181,8 @@ class ClientCore:
         if doc.everyone is not None and doc.reply_to is not None:
             raise ValueError("an announcement answers no message")
         self._message_text(doc.body, doc.client_id)
+        if self.more_than_a_text(doc):
+            self._message_parts(doc)
         return Call("POST", "/admin/messages", _model(Message), "message", body=doc.to_json(), statuses=(200, 201))
 
     # Administration (SPEC.md § 5.7).

@@ -55,7 +55,16 @@ from lantern.server.library import (
     make_package,
     zip_manifest,
 )
-from lantern.server.messages import MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject
+from lantern.server.message_parts import MessageParts
+from lantern.server.messages import (
+    MemoryMessages,
+    MessageLimits,
+    MessageStore,
+    Recipient,
+    StoredImage,
+    StoredMessage,
+    Subject,
+)
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page
 from lantern.server.saves import FileSaveStore, MemorySaveStore, SaveLimits, SaveStore, UploadSession
@@ -115,10 +124,12 @@ __all__ = [
     "MemorySaveStore",
     "MemoryTelemetry",
     "MessageLimits",
+    "MessageParts",
     "MessageStore",
     "PairingDesk",
     "Pending",
     "ProblemError",
+    "Recipient",
     "RequestStore",
     "SaveLimits",
     "SaveStore",
@@ -140,6 +151,7 @@ __all__ = [
     "SqliteTelemetry",
     "StoredActivity",
     "StoredAppBackup",
+    "StoredImage",
     "StoredMessage",
     "StoredRequest",
     "StoredTelemetry",

@@ -23,7 +23,23 @@ JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientHandshake(
     JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self,
     jlong handle, jstring platform, jstring type, jstring title_id, jstring q, jstring sort, jint page_size,
-    jstring cursor);
+    jstring cursor, jstring console);
+JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientServerIcon(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientSetToken(
+    JNIEnv* env, jobject self, jlong handle, jstring token);
+JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientAccount(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_clientSignOut(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientMessages(
+    JNIEnv* env, jobject self, jlong handle, jstring cursor);
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_clientNewClientId(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientSendMessage(
+    JNIEnv* env, jobject self, jlong handle, jstring client_id, jbyteArray body, jstring reply_to);
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientMarkMessagesRead(
+    JNIEnv* env, jobject self, jlong handle, jstring up_to);
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientFree(JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_serverCreate(JNIEnv* env, jobject self, jstring uid,
     jstring name, jstring base, jstring scheme, jobjectArray fields, jlongArray version_codes,
@@ -249,12 +265,12 @@ static void release_text(JNIEnv* env, jstring text, const char* chars)
 
 /*
  * § 6.2, one page of apps, flattened for the Kotlin side: [next, then id,
- * app_id, name and version_code (as text) of each app]. `next` is "" on the
- * last page.
+ * app_id, name, version_code and lantern_app_console_check() against
+ * `console` (both as text) of each app]. `next` is "" on the last page.
  */
 JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self,
     jlong handle, jstring platform, jstring type, jstring title_id, jstring q, jstring sort, jint page_size,
-    jstring cursor)
+    jstring cursor, jstring console)
 {
     (void)self;
     native_client* native    = (native_client*)(intptr_t)handle;
@@ -291,8 +307,9 @@ JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv
     }
     const size_t count = lantern_apps_page_get_items_count(page);
     jobjectArray out   = (*env)->NewObjectArray(
-        env, (jsize)(1 + 4 * count), (*env)->FindClass(env, "java/lang/String"), NULL);
+        env, (jsize)(1 + 5 * count), (*env)->FindClass(env, "java/lang/String"), NULL);
     (*env)->SetObjectArrayElement(env, out, 0, new_string(env, lantern_apps_page_get_next(page)));
+    const char* mine = text_of(env, console);
     for (size_t n = 0; n < count; ++n)
     {
         const lantern_app* app = lantern_apps_page_get_items_at(page, n);
@@ -300,14 +317,255 @@ JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv
         (void)lantern_app_get_version_code(app, &version_code);
         char digits[24];
         snprintf(digits, sizeof digits, "%llu", (unsigned long long)version_code);
-        const jsize at = (jsize)(1 + 4 * n);
+        const jsize at = (jsize)(1 + 5 * n);
         (*env)->SetObjectArrayElement(env, out, at, new_string(env, lantern_app_get_id(app)));
         (*env)->SetObjectArrayElement(env, out, at + 1, new_string(env, lantern_app_get_app_id(app)));
         (*env)->SetObjectArrayElement(env, out, at + 2, new_string(env, lantern_app_get_name(app)));
         (*env)->SetObjectArrayElement(env, out, at + 3, (*env)->NewStringUTF(env, digits));
+        snprintf(digits, sizeof digits, "%d", (int)lantern_app_console_check(app, mine, NULL));
+        (*env)->SetObjectArrayElement(env, out, at + 4, (*env)->NewStringUTF(env, digits));
     }
+    release_text(env, console, mine);
     lantern_apps_page_free(page);
     return out;
+}
+
+/* § 4.2: the icon's bytes, checked by the library; NULL without one */
+JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientServerIcon(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native       = (native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    lantern_string* icon        = NULL;
+    const lantern_status status = lantern_client_server_icon(native->client, &icon, &error);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    const lantern_str bytes = lantern_string_view(icon);
+    jbyteArray out          = (*env)->NewByteArray(env, (jsize)bytes.size);
+    if (out != NULL)
+        (*env)->SetByteArrayRegion(env, out, 0, (jsize)bytes.size, (const jbyte*)bytes.data);
+    lantern_string_free(icon);
+    return out;
+}
+
+/* --------------------------------------- The account and its messages */
+
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientSetToken(
+    JNIEnv* env, jobject self, jlong handle, jstring token)
+{
+    (void)self;
+    native_client* native       = (native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    const char* chars           = text_of(env, token);
+    const lantern_status status = lantern_client_set_bearer_token(native->client, chars, &error);
+    release_text(env, token, chars);
+    if (status != LANTERN_OK)
+        throw_error(env, &error);
+}
+
+/* An array of `count` UTF-8 texts (byte[][]): NewStringUTF() takes modified
+ * UTF-8, where an emoji is written another way, and names and messages have some */
+static jobjectArray new_texts(JNIEnv* env, size_t count)
+{
+    return (*env)->NewObjectArray(env, (jsize)count, (*env)->FindClass(env, "[B"), NULL);
+}
+
+static void set_text(JNIEnv* env, jobjectArray texts, size_t index, lantern_str text)
+{
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)text.size);
+    if (bytes == NULL)
+        return; /* an OutOfMemoryError is pending */
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)text.size, (const jbyte*)text.data);
+    (*env)->SetObjectArrayElement(env, texts, (jsize)index, bytes);
+    (*env)->DeleteLocalRef(env, bytes);
+}
+
+static void set_chars(JNIEnv* env, jobjectArray texts, size_t index, const char* chars)
+{
+    const lantern_str text = { chars, strlen(chars) };
+    set_text(env, texts, index, text);
+}
+
+/* A count as text, "" when the document has none */
+static void set_count(JNIEnv* env, jobjectArray texts, size_t index, bool given, uint64_t count)
+{
+    char digits[24] = "";
+    if (given)
+        snprintf(digits, sizeof digits, "%llu", (unsigned long long)count);
+    set_chars(env, texts, index, digits);
+}
+
+/* § 5.8, flattened: [name, state, the device's name, the unread messages, then each scope] */
+JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientAccount(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native            = (native_client*)(intptr_t)handle;
+    lantern_error error              = LANTERN_INIT(lantern_error);
+    lantern_account_details* account = NULL;
+    const lantern_status status      = lantern_client_account(native->client, &account, &error);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    const size_t scopes = lantern_account_details_get_scopes_count(account);
+    jobjectArray out    = new_texts(env, 4 + scopes);
+    if (out != NULL)
+    {
+        uint64_t unread = 0;
+        const bool counted
+            = lantern_account_totals_get_unread(lantern_account_details_get_totals(account), &unread);
+        set_text(env, out, 0, lantern_account_details_get_name(account));
+        set_text(env, out, 1, lantern_account_details_get_state(account));
+        set_text(env, out, 2, lantern_account_device_get_device(lantern_account_details_get_device(account)));
+        set_count(env, out, 3, counted, unread);
+        for (size_t i = 0; i < scopes; ++i)
+            set_text(env, out, 4 + i, lantern_account_details_get_scopes_at(account, i));
+    }
+    lantern_account_details_free(account);
+    return out;
+}
+
+/* No credential store: the app keeps the token itself, and erases it */
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_clientSignOut(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native = (native_client*)(intptr_t)handle;
+    lantern_error error   = LANTERN_INIT(lantern_error);
+    bool revoked          = false;
+    if (lantern_client_sign_out(native->client, NULL, &revoked, &error) != LANTERN_OK)
+        throw_error(env, &error);
+    return revoked ? JNI_TRUE : JNI_FALSE;
+}
+
+/* A message's texts: id, from, author, body, created, announcement and read ("true", "false" or "") */
+#define MESSAGE_FIELDS 7
+
+static void set_message(JNIEnv* env, jobjectArray out, size_t at, const lantern_message* message)
+{
+    bool announcement = false;
+    bool read         = false;
+    (void)lantern_message_get_announcement(message, &announcement);
+    const bool has_read = lantern_message_get_read(message, &read);
+    set_text(env, out, at, lantern_message_get_id(message));
+    set_text(env, out, at + 1, lantern_message_get_from(message));
+    set_text(env, out, at + 2, lantern_message_get_author(message));
+    set_text(env, out, at + 3, lantern_message_get_body(message));
+    set_text(env, out, at + 4, lantern_message_get_created(message));
+    set_chars(env, out, at + 5, announcement ? "true" : "false");
+    set_chars(env, out, at + 6, !has_read ? "" : read ? "true" : "false");
+}
+
+/* § 5.9, a page of messages, flattened: [next, the unread ones, then MESSAGE_FIELDS texts each] */
+JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientMessages(
+    JNIEnv* env, jobject self, jlong handle, jstring cursor)
+{
+    (void)self;
+    native_client* native       = (native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    const char* chars           = text_of(env, cursor);
+    lantern_page_query query    = LANTERN_INIT(lantern_page_query);
+    query.cursor                = chars;
+    lantern_messages* page      = NULL;
+    const lantern_status status = lantern_client_messages(native->client, &query, &page, &error);
+    release_text(env, cursor, chars);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    const size_t count = lantern_messages_get_items_count(page);
+    jobjectArray out   = new_texts(env, 2 + MESSAGE_FIELDS * count);
+    if (out != NULL)
+    {
+        uint64_t unread = 0;
+        (void)lantern_messages_get_unread(page, &unread);
+        set_text(env, out, 0, lantern_messages_get_next(page));
+        set_count(env, out, 1, true, unread);
+        for (size_t i = 0; i < count; ++i)
+            set_message(env, out, 2 + MESSAGE_FIELDS * i, lantern_messages_get_items_at(page, i));
+    }
+    lantern_messages_free(page);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_clientNewClientId(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native = (native_client*)(intptr_t)handle;
+    lantern_error error   = LANTERN_INIT(lantern_error);
+    char id[LANTERN_CLIENT_ID_SIZE];
+    if (lantern_client_new_client_id(native->client, id, &error) != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    return (*env)->NewStringUTF(env, id);
+}
+
+/* `body` is UTF-8, without a NUL. The message as the server keeps it, MESSAGE_FIELDS texts */
+JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientSendMessage(
+    JNIEnv* env, jobject self, jlong handle, jstring client_id, jbyteArray body, jstring reply_to)
+{
+    (void)self;
+    native_client* native = (native_client*)(intptr_t)handle;
+    lantern_error error   = LANTERN_INIT(lantern_error);
+    const jsize size      = (*env)->GetArrayLength(env, body);
+    char* text            = calloc((size_t)size + 1, 1);
+    if (text == NULL)
+    {
+        lantern_error_set(&error, LANTERN_ERROR_MEMORY, "no memory for the message");
+        throw_error(env, &error);
+        return NULL;
+    }
+    (*env)->GetByteArrayRegion(env, body, 0, size, (jbyte*)text);
+    lantern_message_create draft = LANTERN_INIT(lantern_message_create);
+    draft.client_id              = text_of(env, client_id);
+    draft.body                   = text;
+    draft.reply_to               = text_of(env, reply_to);
+    lantern_message* sent        = NULL;
+    const lantern_status status  = lantern_client_send_message(native->client, &draft, &sent, &error);
+    release_text(env, client_id, draft.client_id);
+    release_text(env, reply_to, draft.reply_to);
+    free(text);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    jobjectArray out = new_texts(env, MESSAGE_FIELDS);
+    if (out != NULL)
+        set_message(env, out, 0, sent);
+    lantern_message_free(sent);
+    return out;
+}
+
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientMarkMessagesRead(
+    JNIEnv* env, jobject self, jlong handle, jstring up_to)
+{
+    (void)self;
+    native_client* native       = (native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    const char* chars           = text_of(env, up_to);
+    const lantern_status status = lantern_client_mark_messages_read(native->client, chars, &error);
+    release_text(env, up_to, chars);
+    if (status != LANTERN_OK)
+        throw_error(env, &error);
 }
 
 /* ------------------------------------------------------------ The server */

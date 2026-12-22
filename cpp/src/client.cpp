@@ -116,6 +116,9 @@ std::uint64_t feature(const Handshake& handshake, Family family) noexcept
         case Family::messages:
             value = f.messages;
             break;
+        case Family::app_backups:
+            value = f.app_backups;
+            break;
         case Family::telemetry:
             value = f.telemetry;
             break;
@@ -163,6 +166,8 @@ std::string_view family_name(Family family) noexcept
             return "account";
         case Family::messages:
             return "messages";
+        case Family::app_backups:
+            return "app_backups";
         case Family::telemetry:
             return "telemetry";
     }
@@ -543,10 +548,10 @@ void Client::update_accept_schema()
     accept_schema_.clear();
     if (!handshake_)
         return;
-    for (const Family family :
-        { Family::library, Family::titles, Family::changes, Family::sections, Family::homebrew, Family::saves,
-            Family::cheats, Family::requests, Family::admin, Family::events, Family::peers, Family::sync,
-            Family::encrypted_saves, Family::deltas, Family::account, Family::messages, Family::telemetry })
+    for (const Family family : { Family::library, Family::titles, Family::changes, Family::sections,
+             Family::homebrew, Family::saves, Family::cheats, Family::requests, Family::admin, Family::events,
+             Family::peers, Family::sync, Family::encrypted_saves, Family::deltas, Family::account,
+             Family::messages, Family::app_backups, Family::telemetry })
     {
         if (feature(*handshake_, family) > known_schema)
         {
@@ -673,6 +678,13 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         format_digest_field(*body_digest, digest_field);
         headers.push_back({ "Content-Digest", digest_field });
     }
+    else if (call.source != nullptr)
+    {
+        headers.push_back({ "Content-Type", call.content_type });
+        body_digest = call.source_sha256;
+        format_digest_field(*body_digest, digest_field);
+        headers.push_back({ "Content-Digest", digest_field });
+    }
     for (const Header& header : call.extra)
         headers.push_back(header);
 
@@ -706,10 +718,12 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
     }
 
     Request request;
-    request.method  = call.method;
-    request.url     = call.url;
-    request.headers = headers;
-    request.body    = call.body;
+    request.method      = call.method;
+    request.url         = call.url;
+    request.headers     = headers;
+    request.body        = call.body;
+    request.source      = call.source;
+    request.source_size = call.source_size;
     return transport_->send(request, handler);
 }
 
