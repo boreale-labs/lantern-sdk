@@ -270,10 +270,13 @@ public sealed class ServerAccountTests
     }
 
     // L-5.8-12, L-5.8-13
-    [Fact]
-    public async Task TheActivityGoesInTimeAndWithTheAccount()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheActivityGoesInTimeAndWithTheAccount(bool inFile)
     {
-        var store = new MemoryActivity();
+        using var stores = new Stores(inFile);
+        var store = stores.Activity;
         var desk = await Desk.CreateAsync(Desk.Options() with { Activity = store, ActivityDays = 2 });
         Assert.Equal(2, (int)(await desk.AskAsync("lea", "GET", string.Empty)).Json!["limits"]!["activity_days"]!);
         foreach (var (days, title) in new[] { (3, Game), (1, Unknown) })
@@ -469,10 +472,13 @@ public sealed class ServerAccountTests
     }
 
     // L-5.9-19
-    [Fact]
-    public async Task MessagesAreErasedInTimeAndInNumber()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MessagesAreErasedInTimeAndInNumber(bool inFile)
     {
-        var store = new MemoryMessages();
+        using var stores = new Stores(inFile);
+        var store = stores.Messages;
         var desk = await Desk.CreateAsync(Desk.Options() with { Messages = store, MessageLimits = new MessageLimits { Kept = 2, Days = 1 } });
         foreach (var body in new[] { "one", "two", "three" })
         {
@@ -618,10 +624,13 @@ public sealed class ServerAccountTests
         new("a_" + n.ToString(CultureInfo.InvariantCulture), user, kind, at, "console", "d_1") { Platform = "switch" };
 
     // L-5.8-11
-    [Fact]
-    public async Task ADownloadIsKeptOnceADay()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADownloadIsKeptOnceADay(bool inFile)
     {
-        var store = new MemoryActivity();
+        using var stores = new Stores(inFile);
+        var store = stores.Activity;
         const long Since = Nine - 86400;
         StoredActivity Get(int n) => Deed(n, kind: "download") with { TitleId = Game };
         Assert.True(await store.AddAsync(Get(1), Since));
@@ -634,10 +643,13 @@ public sealed class ServerAccountTests
     }
 
     // L-5.8-12
-    [Fact]
-    public async Task ActivityIsErasedInTimeAndBounded()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActivityIsErasedInTimeAndBounded(bool inFile)
     {
-        var store = new MemoryActivity();
+        using var stores = new Stores(inFile);
+        var store = stores.Activity;
         await store.AddAsync(Deed(1, at: Nine - 172800), 0);
         await store.AddAsync(Deed(2), 0);
         Assert.Equal(["a_2"], (await store.ActivityAsync("lea", Nine - 172800)).Select(i => i.Id));
@@ -664,10 +676,13 @@ public sealed class ServerAccountTests
     private static IEnumerable<string> IdsOf(IReadOnlyList<StoredMessage> found) => found.Select(m => m.Id);
 
     // L-5.9-7, L-5.9-9
-    [Fact]
-    public async Task AMessageIsKeptWholeAndOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessageIsKeptWholeAndOnce(bool inFile)
     {
-        var store = new MemoryMessages();
+        using var stores = new Stores(inFile);
+        var store = stores.Messages;
         var full = Letter(1, from: "server") with
         {
             Language = "fr",
@@ -691,10 +706,13 @@ public sealed class ServerAccountTests
     }
 
     // L-5.9-14, L-5.9-15, L-5.9-17
-    [Fact]
-    public async Task RemovingAndReadingAreTheAccountsOwn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovingAndReadingAreTheAccountsOwn(bool inFile)
     {
-        var store = new MemoryMessages();
+        using var stores = new Stores(inFile);
+        var store = stores.Messages;
         var everyone = await store.AddAsync(Letter(1, null, "server"), ["lea", "ada"]);
         var mine = await store.AddAsync(Letter(2), []);
         Assert.Empty(await store.ViewAsync("bob"));
@@ -713,10 +731,13 @@ public sealed class ServerAccountTests
     }
 
     // L-5.9-19
-    [Fact]
-    public async Task KeptMessagesAreErasedInNumberAndInTime()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KeptMessagesAreErasedInNumberAndInTime(bool inFile)
     {
-        var store = new MemoryMessages();
+        using var stores = new Stores(inFile);
+        var store = stores.Messages;
         for (var n = 1; n < 5; n++)
         {
             await store.AddAsync(Letter(n), []);
@@ -733,6 +754,31 @@ public sealed class ServerAccountTests
         await store.PurgeAsync(Nine, Nine + 100000);
         Assert.Empty(await store.EveryAsync(null));
         Assert.Null(await store.FindAsync("account", "lea", Letter(5).ClientId));
+    }
+
+    // A server started again over the same files goes on where it was
+    [Fact]
+    public async Task ActivityAndMessagesSurviveARestart()
+    {
+        using var folder = new TempFolder();
+        for (var start = 1; start <= 2; start++)
+        {
+            using var activity = new SqliteActivity(folder.File("activity.sqlite3"));
+            using var messages = new SqliteMessages(folder.File("messages.sqlite3"));
+            var desk = await Desk.CreateAsync(Desk.Options() with { Activity = activity, Messages = messages });
+            if (start == 1)
+            {
+                await desk.WriteAsync(body: "Is it coming?");
+                await desk.ReplyAsync("It is.", new JsonObject { ["user"] = "lea" });
+                Assert.True(await desk.Server.RevokeDeviceAsync(desk.Ids["noa"]));
+                continue;
+            }
+
+            var page = await desk.AskAsync("lea", "GET", "/messages");
+            Assert.Equal(["It is.", "Is it coming?"], page.Each("body"));
+            Assert.Equal(1, (int)page.Json!["unread"]!);
+            Assert.Equal(["signed_out"], (await desk.AskAsync("noa", "GET", "/account/activity")).Each("kind"));
+        }
     }
 
     // L-5.8-4

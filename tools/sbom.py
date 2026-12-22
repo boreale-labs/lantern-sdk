@@ -23,10 +23,10 @@ dependencies left out) and `pubspec.lock` (each one's SHA-256). The lock file
 is not committed (a library's consumers resolve for themselves), so this SBOM
 says what the release was built against, the day it was built.
 
-`dotnet` writes the SBOM of one NuGet package of the C# library, `Lantern.Protocol`
-or `Lantern.Server.AspNetCore`, from its committed `packages.lock.json` (what
-NuGet restores, with each package's SHA-512): the packages it needs to run,
-and for the ASP.NET Core one, `Lantern.Protocol` with its own.
+`dotnet` writes the SBOM of one NuGet package of the C# library, `Lantern.Protocol`,
+`Lantern.Server.AspNetCore` or `Lantern.Server.Sqlite`, from its committed
+`packages.lock.json` (what NuGet restores, with each package's SHA-512): the
+packages it needs to run, and for the last two, `Lantern.Protocol` with its own.
 
 `normalize` makes another tool's SBOM reproducible: no random serial number,
 the timestamp of SOURCE_DATE_EPOCH, the package's own name and version on
@@ -250,6 +250,7 @@ def dart(deps_path: Path, lock_path: Path, version: str) -> dict[str, object]:
 DOTNET_PACKAGES = {
     "Lantern.Protocol": "The C# library of the Lantern protocol (dotnet/, NuGet package Lantern.Protocol)",
     "Lantern.Server.AspNetCore": "Serves a Lantern library over ASP.NET Core (dotnet/, NuGet package Lantern.Server.AspNetCore)",
+    "Lantern.Server.Sqlite": "Keeps what a Lantern server holds in SQLite files (dotnet/, NuGet package Lantern.Server.Sqlite)",
 }
 
 
@@ -283,7 +284,7 @@ def dotnet(package: str, version: str) -> dict[str, object]:
             "purl": f"pkg:nuget/{key}@{entry['resolved']}",
             "hashes": [{"alg": "SHA-512", "content": digest}],
         }
-        below[key] = []
+        below[key] = list(entry.get("dependencies", {}))
     main = library(
         package,
         version,

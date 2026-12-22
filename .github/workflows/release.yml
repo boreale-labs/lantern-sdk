@@ -257,6 +257,11 @@ jobs:
         with:
           subject-path: dist/Lantern.Server.AspNetCore.${{ env.VERSION }}.nupkg
           sbom-path: dist/Lantern.Server.AspNetCore.${{ env.VERSION }}.cdx.json
+      - name: SBOM of Lantern.Server.Sqlite (NuGet)
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: dist/Lantern.Server.Sqlite.${{ env.VERSION }}.nupkg
+          sbom-path: dist/Lantern.Server.Sqlite.${{ env.VERSION }}.cdx.json
       - name: SBOM of the C++ library
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
@@ -458,12 +463,12 @@ jobs:
         with:
           # The profile name on nuget.org, not an e-mail address
           user: ${{ vars.NUGET_USER }}
-      # Lantern.Protocol first: the other one depends on it
+      # Lantern.Protocol first: the others depend on it
       - name: dotnet nuget push
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          for package in Lantern.Protocol Lantern.Server.AspNetCore; do
+          for package in Lantern.Protocol Lantern.Server.AspNetCore Lantern.Server.Sqlite; do
             dotnet nuget push "dist/$package.$VERSION.nupkg" --api-key "$NUGET_API_KEY" \
               --source https://api.nuget.org/v3/index.json --skip-duplicate
           done
