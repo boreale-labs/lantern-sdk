@@ -19,6 +19,12 @@ public sealed class StaticInput
     /// <summary>The software that wrote it, when it says.</summary>
     public Software? Software { get; init; }
 
+    /// <summary>
+    /// What the library says of itself (SPEC.md § 4.2), its icon among the files; its
+    /// <see cref="ServerAbout.AccountUrl"/> is left out: a static library has no accounts.
+    /// </summary>
+    public ServerAbout? About { get; init; }
+
     /// <summary>The platforms.</summary>
     public required IReadOnlyList<string> Platforms { get; init; }
 
@@ -49,7 +55,7 @@ public sealed class StaticInput
 
 /// <summary>What a write made.</summary>
 /// <param name="Documents">The JSON documents written, the handshake included.</param>
-/// <param name="Files">The files copied: apps, packages and cheat texts.</param>
+/// <param name="Files">The files written: apps, packages, cheat texts and the icon.</param>
 /// <param name="Indexes">The chunk indexes written.</param>
 /// <param name="Platforms">The platforms, sorted.</param>
 public sealed record StaticSummary(int Documents, int Files, int Indexes, IReadOnlyList<string> Platforms);
@@ -167,6 +173,11 @@ public sealed class StaticWriter
             hello["software"] = software.ToJson();
         }
 
+        if (input.About is { } about)
+        {
+            hello["about"] = (about with { AccountUrl = null }).Document(await IconAsync(about, cancellationToken).ConfigureAwait(false), Language).ToJson();
+        }
+
         hello["base"] = ".";
         hello["versions"] = new JsonArray(1);
         hello["platforms"] = new JsonArray([.. platforms.Select(p => (JsonNode)JsonValue.Create(p))]);
@@ -272,6 +283,31 @@ public sealed class StaticWriter
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         await SafeFiles.WriteAtomicAsync(target, Encoding.UTF8.GetBytes(doc.ToJsonString(Plain)), published: true, cancellationToken).ConfigureAwait(false);
         _documents++;
+    }
+
+    // The icon of about, written among the files (SPEC.md § 4.2).
+    private async Task<ServerIcon?> IconAsync(ServerAbout about, CancellationToken cancellationToken)
+    {
+        if (about.Problem is { } problem)
+        {
+            throw new DocumentException(problem.Name, problem.Rule + " (SPEC.md § 4.2)");
+        }
+
+        if (about.IconDocument(string.Empty) is not { } icon)
+        {
+            return null;
+        }
+
+        var rel = StaticLayout.Blob(icon.Sha256);
+        if (_written.Add(rel))
+        {
+            var target = At(rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await SafeFiles.WriteAtomicAsync(target, about.Icon.ToArray(), published: true, cancellationToken).ConfigureAwait(false);
+            _files++;
+        }
+
+        return about.IconDocument(rel);
     }
 
     private async Task<string> BlobAsync(string file, string sha256, long size, StaticInput input, CancellationToken cancellationToken)
@@ -428,6 +464,7 @@ public static partial class StaticExport
         string name,
         Software? software = null,
         string language = "en",
+        ServerAbout? about = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(library);
@@ -446,6 +483,7 @@ public static partial class StaticExport
             Uid = uid,
             Name = name,
             Software = software,
+            About = about,
             Platforms = [.. platforms],
             Apps = apps,
             Titles = titles,
@@ -491,9 +529,10 @@ public static partial class StaticExport
         Software? software = null,
         string language = "en",
         int pageSize = 100,
+        ServerAbout? about = null,
         CancellationToken cancellationToken = default)
     {
-        var input = await LibraryInputAsync(library, uid, name, software, language, cancellationToken).ConfigureAwait(false);
+        var input = await LibraryInputAsync(library, uid, name, software, language, about, cancellationToken).ConfigureAwait(false);
         return await new StaticWriter(folder, pageSize, language).WriteAsync(input, cancellationToken).ConfigureAwait(false);
     }
 

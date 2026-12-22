@@ -164,7 +164,7 @@ public sealed partial class MemoryLibrary
     /// each package's file under the name the package's <c>file</c> holds (a placeholder); it is checked against the
     /// package's size and SHA-256, and the package's <c>file</c> becomes its path on this server. The entry as served is returned.
     /// </summary>
-    /// <exception cref="ArgumentException">The entry breaks SPEC.md § 8: an id that is not a homebrew's, a manifest with a path that breaks § 8.2 or lies outside the profile's roots, a digest or a signature that does not verify, a package without its file or with another file's size, an <c>arch</c> the platform does not have, a <c>system_id</c> another entry of the platform has.</exception>
+    /// <exception cref="ArgumentException">The entry breaks SPEC.md § 8: an id that is not a homebrew's, a manifest with a path that breaks § 8.2 or lies outside the profile's roots, a digest or a signature that does not verify, <c>consoles</c> the platform does not have or a console in two packages, a package without its file or with another file's size, an <c>arch</c> the platform does not have, a <c>system_id</c> another entry of the platform has.</exception>
     public Homebrew AddHomebrew(Homebrew entry, IReadOnlyDictionary<string, LibraryFile> files)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -195,12 +195,18 @@ public sealed partial class MemoryLibrary
 
         var own = Placed(entry.Package);
         var others = entry.Packages?.Select(Placed).ToList();
+        var consoles = entry.ConsolePackages?.Select(Placed).ToList();
         var json = entry.ToJson();
         json.Remove("schema");
         json["package"] = own.ToJson();
         if (others is not null)
         {
             json["packages"] = new JsonArray([.. others.Select(p => (JsonNode?)p.ToJson())]);
+        }
+
+        if (consoles is not null)
+        {
+            json["console_packages"] = new JsonArray([.. consoles.Select(p => (JsonNode?)p.ToJson())]);
         }
 
         if (entry.Updated is null)
@@ -222,7 +228,7 @@ public sealed partial class MemoryLibrary
             var key = placed.Platform + "/" + placed.Id;
             if (_homebrew.TryGetValue(key, out var old))
             {
-                foreach (var p in PackagesOf(old))
+                foreach (var p in HomebrewRules.PackagesOf(old))
                 {
                     _files.Remove(p.File[(p.File.LastIndexOf('/') + 1)..]);
                 }
@@ -247,7 +253,7 @@ public sealed partial class MemoryLibrary
         {
             if (_homebrew.Remove(platform + "/" + id, out old))
             {
-                foreach (var p in PackagesOf(old))
+                foreach (var p in HomebrewRules.PackagesOf(old))
                 {
                     _files.Remove(p.File[(p.File.LastIndexOf('/') + 1)..]);
                 }
@@ -260,8 +266,6 @@ public sealed partial class MemoryLibrary
         }
     }
 
-    private static IEnumerable<Package> PackagesOf(Homebrew entry) => [entry.Package, .. entry.Packages ?? []];
-
     /// <summary>Every way <paramref name="entry"/> breaks SPEC.md § 8 for the server: manifests, roots, digests, signatures, arches.</summary>
     private static void CheckEntry(Homebrew entry)
     {
@@ -272,8 +276,18 @@ public sealed partial class MemoryLibrary
             throw new ArgumentException("an entry has 16 packages at most", nameof(entry));
         }
 
+        if (HomebrewRules.ConsoleProblems(entry) is { Count: > 0 } problems)
+        {
+            throw new ArgumentException(string.Join("; ", problems) + " (SPEC.md § 8.2)", nameof(entry));
+        }
+
+        if ((entry.ConsolePackages ?? []).Any(p => p.Signature is null && entry.Signature is not null))
+        {
+            throw new ArgumentException("each package of `console_packages` has a signature when the entry is signed", nameof(entry));
+        }
+
         var roots = known is null ? [] : Profiles.Roots(known, entry.Id) is var (free, consent) ? (string[])[.. free, .. consent] : [];
-        foreach (var package in PackagesOf(entry))
+        foreach (var package in HomebrewRules.PackagesOf(entry))
         {
             var listed = HomebrewRules.ManifestOf(package);
             if (known is not null)

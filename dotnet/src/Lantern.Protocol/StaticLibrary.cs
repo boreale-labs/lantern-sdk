@@ -121,6 +121,29 @@ public sealed class StaticLibrary
     }
 
     /// <summary>
+    /// The library's icon (SPEC.md § 4.2, <c>about.icon</c>), checked before anything decodes it (L-4.2-13, L-4.2-15);
+    /// <c>null</c> when it has none, or one that fails: show something of your own, and no error.
+    /// </summary>
+    public async Task<byte[]?> ServerIconAsync(CancellationToken cancellationToken = default)
+    {
+        var icon = Handshake.About?.Icon;
+        if (icon is null || !ServerIcons.Readable(icon) || !StaticLayout.RelativeOk(icon.Url))
+        {
+            return null;
+        }
+
+        try
+        {
+            var data = await Source.ReadAsync(icon.Url, (int)icon.Size, cancellationToken).ConfigureAwait(false);
+            return data is not null && ServerIcons.Check(icon, data) == IconProblem.None ? data : null;
+        }
+        catch (LanternException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// A document of the library: JSON whatever its type, within SPEC.md § 13's limits, of a <c>schema</c> this library
     /// reads. <c>null</c> when the file is not there.
     /// </summary>
@@ -560,8 +583,7 @@ public sealed class StaticLibrary
     private static void CheckEntry(Homebrew entry)
     {
         var what = "homebrew " + Text.Clip(entry.Id, 80);
-        CheckFile(entry.Package.File, what);
-        foreach (var package in (entry.Packages ?? []).Concat(entry.ConsolePackages ?? []))
+        foreach (var package in HomebrewRules.PackagesOf(entry))
         {
             CheckFile(package.File, what);
         }

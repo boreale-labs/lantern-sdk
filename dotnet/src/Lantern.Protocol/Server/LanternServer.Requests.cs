@@ -104,7 +104,8 @@ public sealed partial class LanternServer
         var store = RequestsOf();
         var owner = Owner(caller);
         var q = Query(request);
-        return await _requestsLock.RunAsync(async () =>
+        StoredRequest? asked = null;
+        var reply = await _requestsLock.RunAsync(async () =>
         {
             if (request.Method != "POST")
             {
@@ -156,8 +157,15 @@ public sealed partial class LanternServer
             };
             await store.AddAsync(made, ct).ConfigureAwait(false);
             RequestEvent(made);
+            asked = made;
             return JsonReply(request, 201, made.Document(withUser: false, Documents.Schema).ToJson());
         }).ConfigureAwait(false);
+        if (asked is not null)
+        {
+            await NotedAsync(caller, "request", asked.Platform, asked.TitleId).ConfigureAwait(false);
+        }
+
+        return reply;
     }
 
     /// <summary><c>DELETE &lt;base&gt;/v1/requests/{id}</c>: the account withdraws its own request (L-11-2).</summary>

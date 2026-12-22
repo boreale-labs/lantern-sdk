@@ -305,6 +305,51 @@ public static partial class HomebrewRules
     }
 
     /// <summary>
+    /// Every package of an entry (SPEC.md § 8.2): <c>package</c>, those of other architectures (<c>packages</c>),
+    /// those of other consoles (<c>console_packages</c>).
+    /// </summary>
+    public static IReadOnlyList<Package> PackagesOf(Homebrew entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return [entry.Package, .. entry.Packages ?? [], .. entry.ConsolePackages ?? []];
+    }
+
+    /// <summary>Every way an entry's <c>consoles</c> and <c>console_packages</c> break SPEC.md § 8.2 (L-6.1-11, L-8.2-11); none when they do not.</summary>
+    public static IReadOnlyList<string> ConsoleProblems(Homebrew entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var others = entry.ConsolePackages ?? [];
+        var named = PackagesOf(entry).SelectMany(p => p.Consoles ?? []).ToList();
+        if (named.Count == 0 && others.Count == 0)
+        {
+            return [];
+        }
+
+        List<string> found = [];
+        if (Profiles.Get(entry.Platform) is { Consoles.Count: 0 })
+        {
+            found.Add(Text.Format($"consoles on {entry.Platform}, whose profile names none"));
+        }
+
+        if (others.Count > Limits.MaxConsolePackages)
+        {
+            found.Add(Text.Format($"more than {Limits.MaxConsolePackages} console_packages"));
+        }
+
+        if (others.Any(p => p.Consoles is not { Count: > 0 }))
+        {
+            found.Add("a package of console_packages without consoles");
+        }
+
+        if (others.Count > 0 && named.Distinct(StringComparer.Ordinal).Count() != named.Count)
+        {
+            found.Add("a console in two packages");
+        }
+
+        return found;
+    }
+
+    /// <summary>
     /// The packages of <paramref name="entry"/> a device of <paramref name="arch"/> may take (SPEC.md § 8.2): the
     /// ones whose <c>arch</c> lists it, else the ones with no <c>arch</c>.
     /// </summary>

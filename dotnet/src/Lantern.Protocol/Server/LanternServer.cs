@@ -77,7 +77,8 @@ public sealed partial class LanternServer
     private readonly LanternLibrary _library;
     private readonly string _name;
     private readonly (string Name, string? Version)? _software;
-    private readonly (string Text, string Language)? _motd;
+    private readonly ServerText? _motd;
+    private readonly string _language;
     private readonly int _limit;
     private readonly int _size;
     private readonly string[]? _fixed;
@@ -169,9 +170,25 @@ public sealed partial class LanternServer
             throw new DocumentException("sync_items", "1 to 100000 (SPEC.md § 13)");
         }
 
-        if (options.Auth is null && (options.Saves is not null || options.Requests is not null || options.Sync is not null))
+        if (options.Auth is null
+            && (options.Saves is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null))
         {
-            throw new DocumentException("auth", "backups, requests and sync belong to accounts: give auth");
+            throw new DocumentException("auth", "backups, requests, sync, activity and messages belong to accounts: give auth");
+        }
+
+        if (options.ActivityDays is < 0 or > ActivityDaysLimit)
+        {
+            throw new DocumentException("activity_days", Text.Format($"0 to {ActivityDaysLimit} days (SPEC.md § 5.8)"));
+        }
+
+        if (options.MessageLimits.Problem is { } messagesProblem)
+        {
+            throw new DocumentException(messagesProblem.Name, messagesProblem.Rule);
+        }
+
+        if (options.About?.Problem is { } aboutProblem)
+        {
+            throw new DocumentException(aboutProblem.Name, aboutProblem.Rule + " (SPEC.md § 4.2)");
         }
 
         _bodyMax = BodyLimit;
@@ -234,7 +251,23 @@ public sealed partial class LanternServer
         _software = options.SoftwareName.Length == 0
             ? null
             : (options.SoftwareName, options.SoftwareVersion.Length == 0 ? null : options.SoftwareVersion);
-        _motd = options.Motd.Length == 0 ? null : (options.Motd, options.Language);
+        _motd = options.Motd is { IsEmpty: false } ? options.Motd : null;
+        _language = options.Language;
+        _about = options.About;
+        if (_about?.IconDocument(string.Empty) is { } icon)
+        {
+            _iconName = icon.Sha256 + (icon.Type == "image/png" ? ".png" : ".jpg");
+            _iconDocument = _about.IconDocument(Base + "/v1/server/icon/" + _iconName);
+            _icon = LibraryFile.FromBytes(_about.Icon, icon.Type);
+        }
+
+        // Without a store, or with 0 days, no activity is kept
+        _activity = options.ActivityDays == 0 ? null : options.Activity;
+        _activityDays = options.Activity is null ? 0 : options.ActivityDays;
+        _messages = options.Messages;
+        _messageLimits = options.MessageLimits;
+        _messageMinute = new Limiter(_messageLimits.PerMinute, 60);
+        _messageDay = new Limiter(_messageLimits.PerDay, 86400);
         _limit = options.PageLimit;
         _size = options.DefaultPageSize;
         _clock = options.Clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -413,6 +446,7 @@ public sealed partial class LanternServer
         if (path == WellKnown || path == v1 || path == v1 + "/")
         {
             var caller = await CallerOfAsync(request, ct).ConfigureAwait(false);
+            await DeviceUsedAsync(caller, ct).ConfigureAwait(false);
             if (request.Method is not ("GET" or "HEAD"))
             {
                 throw ServerProblemException.MethodNotAllowed(["GET", "HEAD"]);
@@ -431,6 +465,12 @@ public sealed partial class LanternServer
         foreach (var part in path[(v1.Length + 1)..].Split('/'))
         {
             segments.Add(PercentDecode(part) ?? throw notFound);
+        }
+
+        // The icon is for whoever reaches the server, whatever token it sends (L-4.2-14)
+        if (_icon is not null && segments is ["server", "icon", { Length: > 0 }])
+        {
+            return IconRoute(request, segments[2]);
         }
 
         if (_gate is not null)
@@ -461,6 +501,7 @@ public sealed partial class LanternServer
         }
 
         var who = await CallerOfAsync(request, ct).ConfigureAwait(false);
+        await DeviceUsedAsync(who, ct).ConfigureAwait(false);
         var route = routes.Find(r => r.Methods.Contains(request.Method))
             ?? throw ServerProblemException.MethodNotAllowed(routes.SelectMany(r => r.Methods).Distinct());
         Allow(who, ScopeOfFamily(route.Family));
@@ -471,14 +512,25 @@ public sealed partial class LanternServer
 
     private static void Allow(Caller caller, string family)
     {
-        if (caller.State == CallerState.Anonymous && caller.Scopes.Count == 0)
+        // An account's own families are never anonymous, a public library's callers included (SPEC.md § 5.8, § 5.9)
+        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages"))
         {
             throw ServerProblemException.Unauthorized("This server asks for a token: pair this device first.");
+        }
+
+        if (family == EvenFrozen)
+        {
+            return; // a frozen account's device signs out too (L-5.8-7)
         }
 
         if (caller.State == CallerState.Frozen)
         {
             throw new ServerProblemException(403, "account_frozen", "This account may do nothing for now.");
+        }
+
+        if (family == AnyDevice)
+        {
+            return;
         }
 
         if (family == "events")
@@ -568,6 +620,10 @@ public sealed partial class LanternServer
             features["signatures"] = Documents.Schema;
         }
 
+        // One language for both texts (SPEC.md § 4.2)
+        var text = _motd ?? _about?.Text;
+        var language = text?.LanguageFor(Languages(request), _language) ?? _language;
+        var messaging = May(caller, "messages") || May(caller, "admin.messages") ? _messageLimits : null;
         var hello = new Handshake
         {
             Schema = Documents.Schema,
@@ -577,7 +633,8 @@ public sealed partial class LanternServer
             Base = Base,
             Versions = [1],
             Platforms = await PlatformsOfAsync(apps, ct).ConfigureAwait(false),
-            Motd = _motd?.Text,
+            Motd = _motd?.In(language),
+            About = _about?.Document(_iconDocument, language),
             Account = new Account
             {
                 Name = caller.Name,
@@ -598,16 +655,22 @@ public sealed partial class LanternServer
                 EventStreams = features["events"] == Documents.Schema ? _eventOptions?.Streams : null,
                 Wait = features["events"] == Documents.Schema ? _eventOptions?.Wait : null,
                 SyncItems = features["sync"] == Documents.Schema ? _syncItems : null,
+                ActivityDays = _gate is null ? null : _activityDays, // the same for every caller (L-5.8-12)
+                MessageSize = messaging?.Size,
+                MessagesPerMinute = messaging?.PerMinute,
+                MessagesPerDay = messaging?.PerDay,
+                MessagesKept = messaging?.Kept,
+                MessageDays = messaging?.Days,
             },
             Peers = features["peers"] == Documents.Schema && _grantKey is not null
                 ? new HandshakePeers { Key = _grantKey.PublicKeyBase64, GrantLifetime = _grantLifetime }
                 : null,
-            Language = _motd?.Language,
+            Language = text is null ? null : language,
         };
         var reply = JsonReply(request, 200, hello.ToJson());
-        if (_motd is { } motd)
+        if (text is not null)
         {
-            reply.Headers.Set("Content-Language", motd.Language);
+            reply.Headers.Set("Content-Language", language);
         }
 
         return reply;

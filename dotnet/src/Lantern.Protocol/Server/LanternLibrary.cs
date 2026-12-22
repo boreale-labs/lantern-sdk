@@ -543,6 +543,17 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
             throw new ArgumentException("a name or a version name is 4096 bytes at most", nameof(app));
         }
 
+        if (app.Consoles is { Count: > 0 } consoles)
+        {
+            // What the package itself states, and only where the profile names several (L-6.1-10, L-6.1-11)
+            var known = Profiles.Get(app.Platform)?.Consoles ?? [];
+            if (consoles.Count > Limits.MaxConsoles || !consoles.All(known.Contains))
+            {
+                throw new ArgumentException(
+                    Text.Format($"consoles: {(known.Count == 0 ? "none" : string.Join(", ", known))} on {app.Platform}"), nameof(app));
+            }
+        }
+
         if (app.VersionCode < 0)
         {
             throw new ArgumentException("version_code is not negative", nameof(app));
@@ -579,6 +590,8 @@ internal static class AppCopy
         File = file ?? a.File,
         Atlas = a.Atlas,
         InstalledSize = a.InstalledSize,
+        MinSystem = a.MinSystem,
+        Consoles = a.Consoles,
         Mirrors = a.Mirrors,
         Chunks = chunks ?? a.Chunks,
         Extra = a.Extra,
