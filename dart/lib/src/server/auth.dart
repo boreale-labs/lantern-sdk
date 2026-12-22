@@ -11,7 +11,7 @@ import 'dart:typed_data';
 
 import '../client.dart' show Entropy, secureEntropy;
 import '../digest.dart' show sha256Hex;
-import '../generated/models.dart' show RatingCap;
+import '../generated/models.dart' show ClientApp, RatingCap;
 import '../signatures.dart' show defaultSkew;
 import 'message.dart';
 import 'seal.dart' show sameBytes;
@@ -310,6 +310,13 @@ final class TokenRecord {
   /// someone approved it (SPEC.md § 5.5, § 5.7).
   final String? invitation;
 
+  /// What the device said of its client when it paired, or since (SPEC.md
+  /// § 5.2, § 5.8).
+  final ClientApp? app;
+
+  /// When a request last came with it, Unix seconds, to the minute.
+  final int? lastUsed;
+
   /// A token's record.
   const TokenRecord({
     required this.id,
@@ -321,7 +328,25 @@ final class TokenRecord {
     this.key,
     this.ratingCap,
     this.invitation,
+    this.app,
+    this.lastUsed,
   });
+
+  /// The same record, with what is given changed.
+  TokenRecord updated({String? device, ClientApp? app, int? lastUsed}) =>
+      TokenRecord(
+        id: id,
+        account: account,
+        device: device ?? this.device,
+        scopes: scopes,
+        created: created,
+        expires: expires,
+        key: key,
+        ratingCap: ratingCap,
+        invitation: invitation,
+        app: app ?? this.app,
+        lastUsed: lastUsed ?? this.lastUsed,
+      );
 }
 
 /// The tokens the application keeps, by their hash ([tokenHash]).
@@ -337,6 +362,17 @@ abstract interface class Tokens {
 
   /// Forgets the token under [hash]; whether there was one.
   FutureOr<bool> revoke(String hash);
+
+  /// Changes what is given of the token under [hash] ([TokenRecord.updated]):
+  /// the device's name, its client, when it last came (once a minute at most).
+  /// The record after, or `null` when there is none: a token revoked meanwhile
+  /// must not come back.
+  FutureOr<TokenRecord?> update(
+    String hash, {
+    String? device,
+    ClientApp? app,
+    int? lastUsed,
+  });
 }
 
 /// Tokens held in memory, for tests, demos and small servers.
@@ -359,6 +395,23 @@ final class MemoryTokens implements Tokens {
 
   @override
   bool revoke(String hash) => _table.remove(hash) != null;
+
+  @override
+  TokenRecord? update(
+    String hash, {
+    String? device,
+    ClientApp? app,
+    int? lastUsed,
+  }) {
+    final found = _table[hash];
+    return found == null
+        ? null
+        : _table[hash] = found.updated(
+            device: device,
+            app: app,
+            lastUsed: lastUsed,
+          );
+  }
 }
 
 /// How a token is kept: the SHA-256 of its text, in hex.

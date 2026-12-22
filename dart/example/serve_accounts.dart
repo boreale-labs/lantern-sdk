@@ -1,13 +1,14 @@
 // Serves a shelf for a household: accounts, devices that pair with an
-// invitation, the save backups they send, the games they ask for, and an
-// admin who looks after it all (SPEC.md § 5.5, § 5.7, § 9, § 11).
+// invitation, the save backups they send, the games they ask for, what each
+// account did, the messages it exchanges with the administrators, and an admin
+// who looks after it all (SPEC.md § 5.5, § 5.7 to § 5.9, § 9, § 11).
 //
 //     dart run example/serve_accounts.dart 8090
 //
-// The server keeps accounts, tokens, backups and requests where the
-// application says: `MemoryAccounts`, `MemoryTokens`, `MemorySaves` and
-// `MemoryRequests` keep them in memory, a real application implements the
-// four interfaces over its own database. It prints an invitation to give to a
+// The server keeps accounts, tokens, backups, requests, activity and messages
+// where the application says: `MemoryAccounts`, `MemoryTokens`, `MemorySaves`,
+// `MemoryRequests`, `MemoryActivity` and `MemoryMessages` keep them in memory,
+// a real application implements the six interfaces over its own database. It prints an invitation to give to a
 // device (it pairs without anyone signing in) and an admin's token (an admin
 // app lists accounts, devices, pairings and requests with it).
 
@@ -29,6 +30,8 @@ Future<void> main(List<String> arguments) async {
         'library',
         'saves',
         'requests',
+        'account',
+        'messages',
         'admin',
       ], created: now),
     )
@@ -37,6 +40,8 @@ Future<void> main(List<String> arguments) async {
         'library',
         'saves',
         'requests',
+        'account',
+        'messages',
       ], created: now),
     );
   final tokens = MemoryTokens();
@@ -51,7 +56,14 @@ Future<void> main(List<String> arguments) async {
       id: 'd_admin',
       account: 'admin',
       device: 'Admin app',
-      scopes: const ['library', 'saves', 'requests', 'admin'],
+      scopes: const [
+        'library',
+        'saves',
+        'requests',
+        'account',
+        'messages',
+        'admin',
+      ],
       created: now,
     ),
   );
@@ -63,7 +75,7 @@ Future<void> main(List<String> arguments) async {
       id: 'i_example',
       code: 'KQXM-7FTR-NPHE-4WVD',
       user: 'family',
-      scopes: const ['library', 'saves', 'requests'],
+      scopes: const ['library', 'saves', 'requests', 'account', 'messages'],
       expires: now + 24 * 3600,
       devices: 3,
       note: 'For the living room',
@@ -100,7 +112,24 @@ Future<void> main(List<String> arguments) async {
       // come, the server never holds the key.
       saves: SaveOptions(MemorySaves()),
       requests: MemoryRequests(),
+      // What each account's devices did, for 30 days; the account erases it
+      // when it likes.
+      activity: MemoryActivity(),
+      messages: MemoryMessages(),
+      // Shown to every caller, with or without a token.
+      about: ServerAbout(
+        provider: 'Camille',
+        texts: const {
+          'en': "The household's shelf.",
+          'fr': "L'étagère de la maison.",
+        },
+      ),
     ),
+  );
+  await server.writeMessage(
+    'Welcome! Ask here for a game that is missing.',
+    everyone: true,
+    author: 'Camille',
   );
   final http = await serve(
     server,

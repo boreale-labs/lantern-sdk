@@ -98,6 +98,37 @@ there.
   `adminInvitations`, `adminRequests` with their `all…` forms and the writes.
   The client sends nothing it knows the specification refuses (a slot, a
   note, a scope, a name that does not fit): a `DocumentException` first.
+- **The account, its devices and its messages** (SPEC.md §§ 5.8, 5.9): any
+  active device reads its own `account`; the scope `account` gives
+  `accountDevices` and `accountActivity` (with their `all…` forms) and
+  `eraseActivity`. `updateCurrentDevice` renames this device or says which app
+  it runs (`pair` says it too, `app:`). `signOut` asks the server, forgets the
+  token and the key on this client whatever the answer, and gives `false` when
+  the device may still have access: say so (L-5.8-9), and forget what the app
+  kept. The scope `messages` gives `messages`, `allMessages`, `sendMessage`,
+  `markMessagesRead` (it and every older one, on every device) and
+  `removeMessage` (from the account's view alone); `newClientId` gives the
+  `clientId` to keep with a draft, so that sending it again after a cut makes
+  one message (L-5.9-8). With the scope `admin`, `adminMessages`,
+  `allAdminMessages` and `sendAdminMessage` (`user:`, or `everyone: true`). A
+  message's size is counted in bytes of UTF-8 (`limits.message_size`). Show
+  `body` and `author` as plain text, open no address found in them unless the
+  user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23).
+  The event `message` says when to read again and never holds the text.
+- **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
+  and `serverIcon` (of `Client` and `StaticLibrary`) gives its icon's bytes once
+  checked (size, SHA-256, PNG or JPEG, a square of 64 to 512 pixels, not
+  animated: `iconProblem`, `imageShape`, the vectors of `server-icon.json`), or
+  `null`: then show something of your own. It proves nothing of who the server
+  is.
+- **Which console a package is for** (SPEC.md § 6.1, § 8.2): an app and a
+  homebrew's package may name their `consoles` (`switch1`, `switch2`). Absent, it
+  is not known, never the first one. `consoleCheck(package.consoles, 'switch2')`
+  says `listed`, `unsaid` or `other`, before the download;
+  `pickForConsole(entry, 'switch2')` picks among `package` and
+  `console_packages`; `programConsole(head)` reads what the `.nro` received
+  states, which holds over the field; `preferVariant(variants, console:)` puts
+  first the variants made for this console (the vectors of `consoles.json`).
 - **Events, peers, sync** (SPEC.md §§ 18, 8.4, 15): `events` is a `Stream` of
   `ServerEvent` that reconnects with `Last-Event-ID`, waits for the server's
   `retry`, and ends on `shutdown`; `waitChanges` and `pollEvents` are the long
@@ -203,7 +234,26 @@ there.
   `admin` (§ 5.7: accounts, devices, pairings waiting, invitations and the
   requests of every account) over an `AccountAdmin` (`MemoryAccounts` is one),
   with invitations a device pairs with (§ 5.5) and `deleteAccount`, which
-  erases an account's devices, backups and requests together. CORS for the
+  erases an account's devices, backups, requests, activity and messages
+  together. Every account also sees its own devices (`account`, § 5.8: their
+  names, renaming, signing out, a frozen account's device too; a device's key
+  and address are never shown) and, given an `ActivityStore`
+  (`ServerOptions.activity`, `MemoryActivity`), what they did, for
+  `activityDays` days (0 to 90, 30 by default), which it erases when it likes.
+  Given a `MessageStore` (`ServerOptions.messages`, `MemoryMessages`), it
+  exchanges `messages` with the administrators (§ 5.9), within
+  `MessageLimits`; `writeMessage`, `messagesOf`, `everyMessage` and
+  `messageCounts` are for the server's own pages, `revokeDevice` and
+  `activityOf` too. Give the scopes `account` and `messages` to the accounts
+  that should have them; a device paired before asks for them by pairing again.
+  A `Tokens` of the application's own implements `update` (the device's name,
+  its app, when it last came), which must not bring back a token revoked
+  meanwhile. `ServerOptions.about` (`ServerAbout`: who runs the server, a text in
+  one or several languages, an icon, a site, the account's page) is given to
+  every caller, with or without a token: put in it only what may be public;
+  `motds` gives the message of the day in several languages. A `MemoryLibrary`
+  reads the console each homebrew program states and keeps the `consoles` and
+  `console_packages` given. CORS for the
   origins it is told (SPEC.md
   § 2.5), HSTS, gzip, and, given a `ServerAuth` (the accounts and tokens the
   application keeps, `MemoryAccounts` and `MemoryTokens` for the tests), the way
@@ -219,7 +269,10 @@ there.
   runs the specification's conformance suite against the demo, in the tests and
   as a program (Lantern Core with titles, homebrew and cheats), and, with a
   device paired and the scopes of a household, over the families of accounts
-  (`example/serve_accounts.dart` shows them: an invitation, an admin's token).
+  (`example/serve_accounts.dart` shows them: an invitation, an admin's token,
+  activity and messages). The stores the library brings are in memory: a server
+  that must keep its state across a restart implements the interfaces over its
+  own database.
   Past the library and the accounts, the server also offers `events` (SPEC.md
   § 18: the stream `GET /events` and the long poll `GET /changes?wait=`, each
   event seen only by a caller whose scope and rating cap allow it, from the
