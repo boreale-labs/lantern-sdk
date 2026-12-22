@@ -14,7 +14,8 @@ specification's draft. A security flaw is not an issue: see
 
 - Titles and commits in [Conventional Commits](https://www.conventionalcommits.org/),
   with the language or area as scope: `feat(cpp): …`, `fix(python): …`,
-  `ci(typescript): …`.
+  `ci(typescript): …`. `pr-title.yml` checks the title, which becomes the
+  commit and its line in the changelog.
 - Each language's own checks pass before pushing; its README lists them.
   The CI (`.github/workflows/ci.yml`) runs those of the parts a pull
   request touches, and sums them up in one check, `all green`: the one
