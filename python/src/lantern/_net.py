@@ -4,10 +4,12 @@ By default a discovery socket listens on the machine's LAN interface only (never
 container bridge or a public address of the machine does not hear it). Reaching every interface is an explicit
 choice: the caller names it (`host="0.0.0.0"`).
 
-A datagram sent to a network's broadcast address (what a client's discovery does, SPEC.md § 4.1) is delivered, on
-Linux and macOS, to a socket bound to that broadcast address or to every interface, never to one bound to the
-machine's own address (Windows delivers it to both). So the LAN interface is heard on two addresses, its own and
-its network's broadcast one."""
+A broadcast datagram (what a client's discovery sends, SPEC.md § 4.1) is delivered, on Linux and macOS, to a socket
+bound to the very address it was sent to or to every interface, never to one bound to the machine's own address
+(Windows delivers it to both). A client sends to its network's broadcast address (192.168.1.255) or to the limited one
+(255.255.255.255), two addresses for the system. So the LAN is heard on three: the machine's own, its network's
+broadcast one and the limited one. The limited one belongs to no interface: what comes to it from outside the LAN's
+network is dropped, so it does not open the other interfaces."""
 
 from __future__ import annotations
 
@@ -20,6 +22,8 @@ from collections.abc import Callable
 
 # The LAN's usual size (a home network); a server on another prefix passes its own.
 LAN_PREFIX = 24
+#: The limited broadcast address: every host of the link, whatever its network.
+LIMITED_BROADCAST = "255.255.255.255"
 
 Handler = Callable[[bytes, tuple[str, int], socket.socket], None]
 
@@ -40,8 +44,8 @@ def lan_address() -> str:
 
 class UdpListeners:
     """UDP sockets on one port, served by one thread, reading datagrams of up to `size` bytes. `host` None is
-    the LAN interface (and its network's broadcast address); any other value is bound as given ("0.0.0.0" is
-    every interface, "127.0.0.1" only this machine)."""
+    the LAN interface (its address, its network's broadcast one and the limited broadcast, from that network);
+    any other value is bound as given ("0.0.0.0" is every interface, "127.0.0.1" only this machine)."""
 
     def __init__(
         self,
@@ -58,11 +62,16 @@ class UdpListeners:
         first = self._socket(address, port, reuse_port)
         self.sockets = [first]
         self.port: int = first.getsockname()[1]
+        self._limited: socket.socket | None = None
+        self._network = ipaddress.IPv4Network("0.0.0.0/0")  # what the limited broadcast is heard from
         if host is None and not ipaddress.ip_address(address).is_loopback:
-            broadcast = str(ipaddress.IPv4Network(f"{address}/{prefix}", strict=False).broadcast_address)
-            # a system may refuse it (Windows hears the broadcast on the first socket)
+            self._network = ipaddress.IPv4Network(f"{address}/{prefix}", strict=False)
+            # a system may refuse either (Windows hears both broadcasts on the first socket)
             with contextlib.suppress(OSError):
-                self.sockets.append(self._socket(broadcast, self.port, reuse_port))
+                self.sockets.append(self._socket(str(self._network.broadcast_address), self.port, reuse_port))
+            with contextlib.suppress(OSError):
+                self._limited = self._socket(LIMITED_BROADCAST, self.port, reuse_port)
+                self.sockets.append(self._limited)
         self.address = address
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -99,6 +108,8 @@ class UdpListeners:
                     data, source = sock.recvfrom(self._size)
                 except OSError:
                     continue
+                if sock is self._limited and ipaddress.ip_address(source[0]) not in self._network:
+                    continue  # heard on another interface
                 self._handler(data, source, sock)
 
     def close(self) -> None:

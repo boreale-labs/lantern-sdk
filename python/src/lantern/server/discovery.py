@@ -75,9 +75,9 @@ class DiscoveryResponder:
         host: str | None = None,
         prefix: int = LAN_PREFIX,
     ) -> None:
-        """`host` None (the default): the LAN interface, on its own address and on its network's broadcast one
-        (`prefix`: the network's size, 24 for a home network). Another value is bound as given: "0.0.0.0" to hear
-        every interface, "127.0.0.1" to hear this machine alone."""
+        """`host` None (the default): the LAN interface, on its own address and on the broadcast ones, its
+        network's and 255.255.255.255 (`prefix`: the network's size, 24 for a home network). Another value is
+        bound as given: "0.0.0.0" to hear every interface, "127.0.0.1" to hear this machine alone."""
         self.app, self.https_port = app, https_port
         self.limiter = Limiter(5, 1.0)
         self._listeners = UdpListeners(port, host, self._answer, size=DATAGRAM + 1, prefix=prefix)

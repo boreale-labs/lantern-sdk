@@ -268,8 +268,9 @@ class Peer(ThreadingHTTPServer):
 
     def discovery(self, port: int = PORT, host: str | None = None, *, prefix: int = LAN_PREFIX) -> UdpListeners:
         """Answers, on UDP `port`, the discovery datagrams that ask for peers; the listeners, to close. `host`
-        None (the default) is the LAN interface, on its address and its network's broadcast one (`prefix`: the
-        network's size); another value is bound as given ("0.0.0.0" hears every interface)."""
+        None (the default) is the LAN interface, on its address and the broadcast ones, its network's and
+        255.255.255.255 (`prefix`: the network's size); another value is bound as given ("0.0.0.0" hears every
+        interface)."""
         limiter = Limiter(5, 1.0)
 
         def answer(data: bytes, source: tuple[str, int], sock: socket.socket) -> None:

@@ -26,6 +26,7 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 from lantern._base import SCHEMA, JSONValue
+from lantern._net import LAN_PREFIX, LIMITED_BROADCAST, lan_address
 from lantern.limits import DATAGRAM, NAME, printable
 from lantern.spki import SHA256_HEX
 
@@ -154,6 +155,17 @@ def directed_broadcast(address: str, prefix: int) -> str:
     consoles drop `255.255.255.255`."""
     network = ipaddress.IPv4Network(f"{address}/{prefix}", strict=False)
     return str(network.broadcast_address)
+
+
+def _targets(addresses: Sequence[str] | None) -> Sequence[str]:
+    """Where a search sends its datagram: `addresses` as given; by default the limited broadcast, and the directed one
+    of this machine's LAN (a /24), for a system that delivers only one of the two to the server."""
+    if addresses is not None:
+        return addresses
+    address = lan_address()
+    if ipaddress.ip_address(address).is_loopback:
+        return (LIMITED_BROADCAST,)  # no network
+    return (LIMITED_BROADCAST, directed_broadcast(address, LAN_PREFIX))
 
 
 def _base_ok(base: object) -> bool:
@@ -290,19 +302,25 @@ def _gather(
 
 
 def discover_peers(
-    addresses: Sequence[str] = ("255.255.255.255",),
+    addresses: Sequence[str] | None = None,
     *,
     port: int = PORT,
     timeout: float = 2.0,
     server_uid: str | None = None,
     socket_factory: Callable[[], socket.socket] | None = None,
 ) -> list[FoundPeer]:
-    """Sends the datagram that asks for peers (`"peers": true`) and gathers the peers' replies; with
+    """Sends the datagram that asks for peers (`"peers": true`) to each of `addresses` (by default, as
+    discover() does, the LAN's broadcast addresses) and gathers the peers' replies; with
     `server_uid`, only the peers that take the grants of that server. Look at most once a minute
     (PeerFinder does)."""
     found: dict[tuple[str, str, int], FoundPeer] = {}
     for p in _gather(
-        PEERS_REQUEST, addresses, port=port, timeout=timeout, socket_factory=socket_factory, read=read_peer_reply
+        PEERS_REQUEST,
+        _targets(addresses),
+        port=port,
+        timeout=timeout,
+        socket_factory=socket_factory,
+        read=read_peer_reply,
     ):
         if server_uid is None or server_uid in p.servers:
             found.setdefault((p.uid, p.address, p.port), p)
@@ -334,18 +352,19 @@ class PeerFinder:
 
 
 def discover(
-    addresses: Sequence[str] = ("255.255.255.255",),
+    addresses: Sequence[str] | None = None,
     *,
     port: int = PORT,
     timeout: float = 2.0,
     socket_factory: Callable[[], socket.socket] | None = None,
 ) -> list[Found]:
     """Sends the discovery datagram to each of `addresses` (directed
-    broadcasts, or a server's own address) and gathers the replies for
+    broadcasts, or a server's own address; by default 255.255.255.255 and the
+    directed broadcast of this machine's /24) and gathers the replies for
     `timeout` seconds; each server once, by uid and address."""
     found: dict[tuple[str, str], Found] = {}
     for reply in _gather(
-        REQUEST, addresses, port=port, timeout=timeout, socket_factory=socket_factory, read=read_reply
+        REQUEST, _targets(addresses), port=port, timeout=timeout, socket_factory=socket_factory, read=read_reply
     ):
         found.setdefault((reply.uid, reply.address), reply)
     return list(found.values())
