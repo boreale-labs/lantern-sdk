@@ -198,6 +198,11 @@ const WITH_TOKEN = [
   "messages.refused",
   "messages.write",
   "messages.admin",
+  "messages.parts",
+  "messages.quiet",
+  "messages.image",
+  "messages.answer",
+  "messages.views",
   "messages.event",
   // Draft 0.5.
   "e2e.upload",

@@ -3,10 +3,11 @@
  * started from its command line as any language's CI does: for each scenario,
  * the client refuses what it must, and sends nothing it must not.
  *
- * The scenarios are read from the server's `--list`: each one listed runs its
- * test here, a scenario this file has no test for fails by its name, what it
- * does and what a client must do, and a test of a scenario the server does not
- * list (yet) is not defined.
+ * The scenarios are read from the server's `--list`: a scenario this file has
+ * no test for fails by its name, what it does and what a client must do.
+ * `--list --all` adds those that some language's library has no test for yet: a
+ * test here of one of them runs, and a test of a scenario the server does not
+ * have (yet) is not defined.
  */
 
 import assert from "node:assert/strict";
@@ -55,7 +56,9 @@ interface Scenario {
   expect?: string;
 }
 
-const SCENARIOS = JSON.parse(execFileSync(PYTHON, [TOOL, "--list"], { encoding: "utf8" })) as Scenario[];
+const scenarios = (...more: string[]): Scenario[] =>
+  JSON.parse(execFileSync(PYTHON, [TOOL, "--list", ...more], { encoding: "utf8" })) as Scenario[];
+const SCENARIOS = scenarios();
 const folder = mkdtempSync(join(tmpdir(), "lantern-hostile-"));
 after(() => rmSync(folder, { recursive: true, force: true }));
 
@@ -81,7 +84,7 @@ function client(
 }
 
 const TESTED = new Set<string>();
-const LISTED = new Set(SCENARIOS.map((s) => s.name));
+const LISTED = new Set(scenarios("--all").map((s) => s.name));
 
 function covers(...names: string[]): void {
   for (const n of names) TESTED.add(n);
@@ -469,6 +472,33 @@ describe("the malicious test server", () => {
       await assert.rejects(StaticLibrary.open(new URL("/static/", server.info.url).toString()), Newer);
     });
   });
+
+  when(
+    "message-image",
+    "a message whose image is not the one said: shown without it, and no error (L-5.9-38)",
+    async () => {
+      await scenario("message-image", async (server) => {
+        const c = client(server);
+        const found = (await c.messages()).items;
+        assert.equal(found.length, 6);
+        for (const m of found) {
+          assert.ok(m.body && m.image !== undefined, m.id);
+          const data = await c.messageImage(m.image);
+          if (m.id !== "m_right") assert.equal(data, undefined, m.id);
+          else
+            assert.equal(
+              createHash("sha256")
+                .update(data ?? "")
+                .digest("hex"),
+              m.image.sha256,
+            );
+        }
+        await c.close();
+        assert.ok(found.some((m) => m.id === "m_right"));
+        assert.ok(requestsOf(server.log).every((r) => !r.path.startsWith("/elsewhere/")));
+      });
+    },
+  );
 
   test("every scenario the server lists is tested", () => {
     const untested = SCENARIOS.filter((s) => !TESTED.has(s.name)).map(
