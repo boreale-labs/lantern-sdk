@@ -15,8 +15,10 @@
 #include <utility>
 
 #include <lantern/accounts.hpp>
+#include <lantern/consoles.hpp>
 #include <lantern/hkdf.hpp>
 #include <lantern/homebrew.hpp>
+#include <lantern/profiles.hpp>
 #include <lantern/server.hpp>
 #include <lantern/sha256.hpp>
 
@@ -114,6 +116,26 @@ bool copy_texts(const char* const* from, std::size_t count, lantern::Vector<lant
         return false;
     for (std::size_t i = 0; i < count; ++i)
         out.emplace_back(text(from[i]));
+    return true;
+}
+
+// The consoles a package is made for (§ 6.1, Annex A.1); lantern::console_problem() and app_consoles_ok()
+// judge them
+bool copy_consoles(const lantern_consoles* from, lantern::Vector<lantern::String>& out)
+{
+    return from == nullptr || copy_texts(from->names, from->count, out);
+}
+
+// Each console of the platform's profile, once (L-6.1-11)
+bool app_consoles_ok(const lantern::App& app)
+{
+    const lantern::Profile* profile = lantern::find_profile(app.platform);
+    if (app.consoles.size() > lantern::max_consoles)
+        return false;
+    for (std::size_t i = 0; i < app.consoles.size(); ++i)
+        if (profile == nullptr || !std::ranges::contains(profile->consoles, std::string_view(app.consoles[i]))
+            || std::ranges::contains(std::span(app.consoles).first(i), app.consoles[i]))
+            return false;
     return true;
 }
 
@@ -680,6 +702,12 @@ struct lantern_server_response
     }
 };
 
+// Messages read from the server's store, for the app's own pages.
+struct lantern_kept_messages
+{
+    lantern::Vector<lantern::StoredMessage> items;
+};
+
 // NOLINTBEGIN(readability-identifier-naming,misc-use-internal-linkage)
 LANTERN_API lantern_status lantern_platform_sink_add(lantern_platform_sink* sink, const char* platform)
 {
@@ -731,6 +759,8 @@ LANTERN_API lantern_status lantern_app_sink_add(lantern_app_sink* sink, const la
         return LANTERN_ERROR_USAGE;
     copy_chunks(given.has_chunks, given.chunks_size, given.chunks_sha256, out.sha256, sink->base, allocator,
         out.chunks);
+    if (!copy_texts(given.consoles, given.console_count, out.consoles) || !app_consoles_ok(out))
+        return LANTERN_ERROR_USAGE;
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }
@@ -848,6 +878,8 @@ LANTERN_API lantern_status lantern_homebrew_sink_add(
     if (text(given.id).empty() || text(given.platform).empty() || text(given.name).empty()
         || text(given.version).empty() || text(given.updated).empty() || given.package == nullptr
         || (given.package_count > 0 && given.packages == nullptr)
+        || (given.console_package_count > 0
+            && (given.console_packages == nullptr || given.console_packages_consoles == nullptr))
         || (given.screenshot_count > 0 && given.screenshots == nullptr)
         || (given.rating_count > 0 && given.ratings == nullptr)
         || (given.requires_min_count > 0 && given.requires_min == nullptr)
@@ -916,17 +948,32 @@ LANTERN_API lantern_status lantern_homebrew_sink_add(
         out.requires_ = std::move(needs);
     }
     out.updated.assign(text(given.updated));
-    if (!copy_package(given.package, given.package_extra, sink->base, allocator, out.package))
+    if (!copy_package(given.package, given.package_extra, sink->base, allocator, out.package)
+        || !copy_consoles(given.package_consoles, out.package.consoles))
         return LANTERN_ERROR_USAGE;
     for (std::size_t i = 0; i < given.package_count; ++i)
     {
         lantern::Package other(allocator);
         if (!copy_package(&given.packages[i],
                 given.packages_extra != nullptr ? &given.packages_extra[i] : nullptr, sink->base, allocator,
-                other))
+                other)
+            || !copy_consoles(
+                given.packages_consoles != nullptr ? &given.packages_consoles[i] : nullptr, other.consoles))
             return LANTERN_ERROR_USAGE;
         out.packages.push_back(std::move(other));
     }
+    for (std::size_t i = 0; i < given.console_package_count; ++i)
+    {
+        lantern::Package other(allocator);
+        if (!copy_package(&given.console_packages[i],
+                given.console_packages_extra != nullptr ? &given.console_packages_extra[i] : nullptr,
+                sink->base, allocator, other)
+            || !copy_consoles(&given.console_packages_consoles[i], other.consoles))
+            return LANTERN_ERROR_USAGE;
+        out.console_packages.push_back(std::move(other));
+    }
+    if (!lantern::console_problem(out).empty())
+        return LANTERN_ERROR_USAGE;
     if (given.signature != nullptr)
     {
         lantern::Signature signature(allocator);
@@ -1117,6 +1164,21 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     made.software_version = text(given.software_version);
     made.motd             = text(given.motd);
 
+    // What the server says of itself (§ 4.2): copied by the core
+    lantern::Vector<lantern::LocalizedText> motds { lantern::Allocator(resource.get()) };
+    lantern::Vector<lantern::LocalizedText> texts { lantern::Allocator(resource.get()) };
+    if (!localized(given.motds, given.motd_count, motds))
+        return usage(error, "motds, or a text of it, is NULL");
+    made.motds = motds;
+    if (given.language != nullptr && given.language[0] != '\0')
+        made.language = text(given.language);
+    if (given.about != nullptr)
+    {
+        made.about = about_of(*given.about, texts);
+        if (!made.about)
+            return usage(error, "about has a NULL text or a NULL icon");
+    }
+
     // Tokens, pairing and signatures: the app's store, borrowed
     if (given.accounts == nullptr && (given.require_auth || given.bound_only))
         return usage(error, "require_auth and bound_only need accounts");
@@ -1180,6 +1242,26 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
         return usage(error, "sync needs accounts");
     if (given.sync != nullptr)
         made.sync = given.sync->impl;
+
+    // What the devices did (§ 5.8) and the messages (§ 5.9): the app's stores, borrowed
+    if ((given.activity != nullptr || given.messages != nullptr) && given.accounts == nullptr)
+        return usage(error, "activity and messages need accounts");
+    if (given.activity != nullptr)
+        made.activity = given.activity->impl;
+    if (given.activity_days != 0)
+        made.activity_days = given.activity_days;
+    if (given.messages != nullptr)
+        made.messages = given.messages->impl;
+    if (given.message_size != 0)
+        made.message_limits.size = given.message_size;
+    if (given.messages_per_minute != 0)
+        made.message_limits.per_minute = given.messages_per_minute;
+    if (given.messages_per_day != 0)
+        made.message_limits.per_day = given.messages_per_day;
+    if (given.messages_kept != 0)
+        made.message_limits.kept = given.messages_kept;
+    if (given.message_days != 0)
+        made.message_limits.days = given.message_days;
 
     // Differential updates (§ 22) and peers (§ 19.3)
     made.deltas = given.deltas;
@@ -1582,5 +1664,100 @@ LANTERN_API lantern_status lantern_server_refuse_pairing(
         return fail(error, done.error());
     ok(error);
     return *done ? LANTERN_OK : LANTERN_ABSENT;
+}
+
+LANTERN_API lantern_status lantern_server_revoke_device(
+    const lantern_server* server, const char* id, lantern_error* error)
+{
+    if (server == nullptr || id == nullptr)
+        return usage(error, "server and id are required");
+    auto found = server->server.revoke_device(id);
+    if (!found)
+        return fail(error, found.error());
+    ok(error);
+    return *found ? LANTERN_OK : LANTERN_ABSENT;
+}
+
+LANTERN_API size_t lantern_kept_messages_count(const lantern_kept_messages* messages)
+{
+    return messages == nullptr ? 0 : messages->items.size();
+}
+
+LANTERN_API bool lantern_kept_messages_at(
+    const lantern_kept_messages* messages, size_t index, lantern_message_info* out)
+{
+    if (messages == nullptr || out == nullptr || index >= messages->items.size())
+        return false;
+    give_struct(message_info_of(messages->items[index]), out);
+    return true;
+}
+
+LANTERN_API void lantern_kept_messages_free(lantern_kept_messages* messages)
+{
+    unbox(messages);
+}
+
+LANTERN_API lantern_status lantern_server_write_message(const lantern_server* server,
+    const lantern_server_message* message, const lantern_allocator* allocator, lantern_kept_messages** out,
+    lantern_error* error)
+{
+    if (out != nullptr)
+        *out = nullptr;
+    if (server == nullptr || message == nullptr)
+        return usage(error, "server and message are required");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    const lantern::Allocator memory(resource.get());
+    const lantern_server_message given = copy_struct(message);
+    lantern::ServerMessage made;
+    made.body      = text(given.body);
+    made.user      = text(given.user);
+    made.everyone  = given.everyone;
+    made.by        = text(given.by);
+    made.client_id = text(given.client_id);
+    made.language  = text(given.language);
+    made.reply_to  = text(given.reply_to);
+    if (!text(given.subject_kind).empty())
+    {
+        lantern::StoredSubject subject(memory);
+        subject.kind.assign(text(given.subject_kind));
+        subject.platform.assign(text(given.subject_platform));
+        subject.ident.assign(text(given.subject_ident));
+        made.subject = std::move(subject);
+    }
+    if (!text(given.level).empty())
+        made.level = text(given.level);
+    if (given.has_expires)
+        made.expires = given.expires;
+    made.author = text(given.author);
+    auto kept   = server->server.write_message(made, memory);
+    if (!kept)
+        return fail(error, kept.error());
+    if (out != nullptr)
+    {
+        lantern::Vector<lantern::StoredMessage> items(memory);
+        items.push_back(std::move(*kept));
+        *out = box_new<lantern_kept_messages>(resource.get(), lantern_kept_messages { std::move(items) });
+    }
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_messages(const lantern_server* server, const char* user,
+    const lantern_allocator* allocator, lantern_kept_messages** out, lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    auto read = server->server.messages(text(user), lantern::Allocator(resource.get()));
+    if (!read)
+        return fail(error, read.error());
+    *out = box_new<lantern_kept_messages>(resource.get(), lantern_kept_messages { std::move(*read) });
+    return ok(error);
 }
 // NOLINTEND(readability-identifier-naming,misc-use-internal-linkage)

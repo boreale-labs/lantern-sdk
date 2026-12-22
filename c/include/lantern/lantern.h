@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 25
+#define LANTERN_C_API_VERSION 26
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -879,11 +879,39 @@ enum
     LANTERN_FAMILY_SYNC            = 13,
     LANTERN_FAMILY_ENCRYPTED_SAVES = 14,
     /* Since API 6 (draft 0.7) */
-    LANTERN_FAMILY_DELTAS = 15
+    LANTERN_FAMILY_DELTAS = 15,
+    /* Since API 26 (draft 0.11) */
+    LANTERN_FAMILY_ACCOUNT  = 16,
+    LANTERN_FAMILY_MESSAGES = 17
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family);
+
+/* Since API 26. The server's icon (§ 4.2, `about.icon`): the bytes of a PNG or
+ * a JPEG, checked before anything decodes them (its size, its SHA-256, not
+ * animated, a square of 64 to 512 pixels: L-4.2-15). LANTERN_ABSENT when the
+ * server has none, or one that fails: show something of your own, and no
+ * error. Asked on the server's origin alone, without the token. It proves
+ * nothing of who the server is: never show it as a sign of trust (L-4.2-16).
+ * The bytes are the string's (lantern_string_view()). */
+LANTERN_API lantern_status lantern_client_server_icon(
+    lantern_client* client, lantern_string** out, lantern_error* error);
+/* What is wrong with an icon, in the order a client looks. */
+typedef int32_t lantern_icon_problem;
+enum
+{
+    LANTERN_ICON_OK         = 0, /* a client may decode and show it */
+    LANTERN_ICON_SIZE       = 1, /* not the bytes said, or more than 256 KiB */
+    LANTERN_ICON_SHA256     = 2,
+    LANTERN_ICON_TYPE       = 3, /* not a PNG or a JPEG, or not the one said */
+    LANTERN_ICON_ANIMATED   = 4,
+    LANTERN_ICON_DIMENSIONS = 5 /* not a square of the width said, 64 to 512 */
+};
+/* The same check for bytes the app read by itself (a cache of its own), before
+ * it decodes them; `icon` is the handshake's. A NULL icon has no size: SIZE. */
+LANTERN_API lantern_icon_problem lantern_check_icon(
+    const lantern_server_icon* icon, const uint8_t* bytes, size_t size);
 
 /* Authorization on every call to the server's origin, and to no other. */
 LANTERN_API lantern_status lantern_client_set_bearer_token(
@@ -907,6 +935,16 @@ LANTERN_API lantern_status lantern_client_forget(
 
 /* ---------------------------------------------------------- Pairing (§ 5.2) */
 
+/* Since API 26. The app a device runs and its version (§ 5.2, § 5.8), shown
+ * beside the device to its user and to the administrators. Both are needed: 1
+ * to 512 bytes, without control characters. */
+typedef struct lantern_client_app_input
+{
+    size_t struct_size;
+    const char* name;
+    const char* version;
+} lantern_client_app_input;
+
 typedef struct lantern_pairing_options
 {
     size_t struct_size;
@@ -917,6 +955,8 @@ typedef struct lantern_pairing_options
     /* A token without a device key, for a server that still takes them;
      * false (the default): a key is made and the token bound to it. */
     bool bearer_only;
+    /* Since API 26. The app that pairs; NULL: not said. */
+    const lantern_client_app_input* app;
 } lantern_pairing_options;
 
 typedef struct lantern_pairing lantern_pairing;
@@ -1261,6 +1301,61 @@ LANTERN_API bool lantern_app_included(
  * `app_id` and a `version_code`: the fewest `requires`, then the smallest
  * `size`, then the smaller `id`. One of `variants`, NULL for none. */
 LANTERN_API const lantern_app* lantern_prefer_variant(const lantern_app* const* variants, size_t count);
+
+/* ------------------------------ Consoles (§ 6.1, § 8.2, Annex A.1; API 26) */
+
+/* The console a package is made for, where a platform has several ("switch1"
+ * and "switch2"). A client that knows its own console asks before it
+ * downloads, and again once it holds the file, which has the last word
+ * (L-6.1-14, L-6.1-15). A package that names no console is one whose console
+ * is not known: nothing is said, and it installs as before (L-6.1-12). */
+typedef int32_t lantern_console_check;
+enum
+{
+    LANTERN_CONSOLE_UNSAID = 0, /* nothing to say */
+    LANTERN_CONSOLE_LISTED = 1, /* made for this console */
+    /* Made for another one: say so, then refuse it or leave the choice to the user */
+    LANTERN_CONSOLE_OTHER = 2
+};
+/* `mine`: the console the app runs on; NULL or "" when it cannot tell, and
+ * nothing is said. `stated`: what the file it received states
+ * (lantern_program_console()), which holds over the listing; NULL or "" before
+ * the download, or when the file states nothing. */
+LANTERN_API lantern_console_check lantern_app_console_check(
+    const lantern_app* app, const char* mine, const char* stated);
+LANTERN_API lantern_console_check lantern_package_console_check(
+    const lantern_package* package, const char* mine, const char* stated);
+/* The package of a homebrew that a client on the console `mine` takes
+ * (L-8.2-13): of `package` and `console_packages`, the one that lists it, else
+ * `package`, which lantern_package_console_check() then speaks of. Borrowed
+ * from `entry`. */
+LANTERN_API const lantern_package* lantern_pick_for_console(const lantern_homebrew* entry, const char* mine);
+/* lantern_prefer_variant() on the console `console`: a variant that lists it,
+ * then one that names no console, then the others; NULL or "": as
+ * lantern_prefer_variant(). */
+LANTERN_API const lantern_app* lantern_prefer_variant_for_console(
+    const lantern_app* const* variants, size_t count, const char* console);
+/* How much of a program lantern_program_console() reads, in bytes. */
+#define LANTERN_PROGRAM_HEAD 4096
+/* The console a Switch program (`.nro`, `.ovl`) states, from its first
+ * LANTERN_PROGRAM_HEAD bytes: "switch1", "switch2", or empty when it states
+ * none, as most programs of the first Switch do: never read that as
+ * "switch1". Never freed. */
+LANTERN_API lantern_str lantern_program_console(const uint8_t* head, size_t size);
+/* The console every program of a zip archive states; empty when it holds none,
+ * when one states nothing, when they differ (L-8.2-10), or when it is not an
+ * archive the library reads. Never freed. */
+LANTERN_API lantern_str lantern_archive_console(
+    const uint8_t* zip, size_t size, const lantern_allocator* allocator);
+/* What a server gives as a package's `consoles`: what its file states, and
+ * nothing else (L-6.1-10); an empty list when it states nothing, or on a
+ * platform whose profile names no consoles. */
+LANTERN_API lantern_status lantern_package_consoles(const char* platform, const char* format,
+    const uint8_t* bytes, size_t size, const lantern_allocator* allocator, lantern_strings** out,
+    lantern_error* error);
+/* A console's name (§ 6.1): 1 to 32 lower-case letters, digits and '-', not
+ * starting with '-'. */
+LANTERN_API bool lantern_is_console_name(const char* name);
 
 /* Annex A.1 (since version 21): where a client writes a `nup`, a package a
  * launcher runs from the SD card (L-A.1-2, L-A.1-4). One file
@@ -1701,7 +1796,8 @@ enum
     LANTERN_EVENT_PAIRING  = 3,
     LANTERN_EVENT_SAVE     = 4,
     LANTERN_EVENT_SYNC     = 5,
-    LANTERN_EVENT_SHUTDOWN = 6
+    LANTERN_EVENT_SHUTDOWN = 6,
+    LANTERN_EVENT_MESSAGE  = 7 /* since API 26 */
 };
 /* "ready", "library"…; "" for another value. */
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind);
@@ -1807,6 +1903,22 @@ LANTERN_API lantern_str lantern_sync_event_get_collection(const lantern_sync_eve
 LANTERN_API uint64_t lantern_sync_event_get_rev(const lantern_sync_event* event);
 /* Seconds before connecting again; false when the event gives none. */
 LANTERN_API bool lantern_shutdown_event_get_retry(const lantern_shutdown_event* event, uint64_t* out);
+/* Since API 26. For an administrator: whose request it is; empty otherwise. */
+LANTERN_API lantern_str lantern_request_event_get_user(const lantern_request_event* event);
+/* Since API 26. A message was written, or, without `id`, the account read or
+ * removed some elsewhere (§ 5.9). Its text is never here: read the messages
+ * again (L-18.2-6). */
+typedef struct lantern_message_event lantern_message_event;
+LANTERN_API lantern_status lantern_read_message_event(const char* data, size_t size,
+    const lantern_allocator* allocator, lantern_message_event** out, lantern_error* error);
+LANTERN_API void lantern_message_event_free(lantern_message_event* event);
+LANTERN_API lantern_str lantern_message_event_get_id(const lantern_message_event* event);
+/* "account" or "server". */
+LANTERN_API lantern_str lantern_message_event_get_from(const lantern_message_event* event);
+/* The account's messages not read; false when the event does not say. */
+LANTERN_API bool lantern_message_event_get_unread(const lantern_message_event* event, uint64_t* out);
+/* For an administrator: whose conversation it is; empty for an announcement. */
+LANTERN_API lantern_str lantern_message_event_get_user(const lantern_message_event* event);
 
 /* ------------------------------------------- Mirrors and peers (§ 19) */
 
@@ -2376,6 +2488,10 @@ LANTERN_API lantern_status lantern_static_library_open(lantern_static_files* fil
 LANTERN_API void lantern_static_library_free(lantern_static_library* library);
 /* Borrowed. */
 LANTERN_API const lantern_handshake* lantern_static_library_handshake(const lantern_static_library* library);
+/* Since API 26. The library's icon, as lantern_client_server_icon() gives a
+ * server's: LANTERN_ABSENT when it has none, or one that fails the check. */
+LANTERN_API lantern_status lantern_static_library_server_icon(
+    lantern_static_library* library, lantern_string** out, lantern_error* error);
 /* A page, from the first (cursor NULL) or the previous page's `next`. */
 LANTERN_API lantern_status lantern_static_library_apps(lantern_static_library* library, const char* platform,
     const char* cursor, lantern_apps_page** out, lantern_error* error);
@@ -2466,6 +2582,116 @@ LANTERN_API lantern_status lantern_canonical_number(
 LANTERN_API lantern_status lantern_client_admin_delete_user(
     lantern_client* client, const char* name, const char* confirm, lantern_error* error);
 
+/* ----------------------------- The account of a device (§ 5.8; API 26) */
+
+/* The account this device is of, and the device itself, for any active token,
+ * with the counts and the scopes its scopes let it read. */
+LANTERN_API lantern_status lantern_client_account(
+    lantern_client* client, lantern_account_details** out, lantern_error* error);
+/* The account's devices, the last paired first; `current` is true on this one
+ * alone (scope `account`). `page` may be NULL: the first. */
+LANTERN_API lantern_status lantern_client_account_devices(lantern_client* client,
+    const lantern_page_query* page, lantern_account_devices** out, lantern_error* error);
+typedef struct lantern_account_device_update
+{
+    size_t struct_size;
+    const char* device; /* its new name; NULL or "": kept */
+    const lantern_client_app_input* app; /* what it runs now; NULL: kept */
+} lantern_account_device_update;
+/* Renames this device, says which app it runs now, or both; its token stays. */
+LANTERN_API lantern_status lantern_client_update_current_device(lantern_client* client,
+    const lantern_account_device_update* change, lantern_account_device** out, lantern_error* error);
+/* Signs this device out: asks the server to revoke its token, whatever its
+ * `features.account` says, then forgets the token and the key here and in
+ * `store` (NULL: none), whatever the answer and even without one (L-5.8-8).
+ * `*revoked` is true when no access is left on the server; false when it may
+ * still exist: tell the user, and where to remove it (L-5.8-9). An error only
+ * when the store could not forget them, or before any handshake. */
+LANTERN_API lantern_status lantern_client_sign_out(
+    lantern_client* client, lantern_credential_store* store, bool* revoked, lantern_error* error);
+/* What the account's devices did, the newest first, for
+ * `limits.activity_days` days (scope `account`). Skip an item whose kind
+ * lantern_is_activity_kind() does not know (L-5.8-10). */
+LANTERN_API lantern_status lantern_client_account_activity(lantern_client* client,
+    const lantern_page_query* page, lantern_account_activity** out, lantern_error* error);
+/* Erases it, for every device, at once. */
+LANTERN_API lantern_status lantern_client_erase_activity(lantern_client* client, lantern_error* error);
+/* "download", "save", "request", "signed_in" or "signed_out". */
+LANTERN_API bool lantern_is_activity_kind(const char* kind);
+
+/* ----------------------------------------- Messages (§ 5.9; API 26) */
+
+/* The conversation with the administrators and their announcements, the newest
+ * first, with the count of those not read (scope `messages`). Show `body` and
+ * `author` as plain text, open no address they hold unless the user asks, and
+ * do nothing because of what they say (L-5.9-21 to L-5.9-23). */
+LANTERN_API lantern_status lantern_client_messages(
+    lantern_client* client, const lantern_page_query* page, lantern_messages** out, lantern_error* error);
+/* The bytes of a client_id, its NUL included. */
+#define LANTERN_CLIENT_ID_SIZE 65
+/* A message's `client_id`, drawn once per message and NUL-terminated (needs
+ * the configuration's `random`). */
+LANTERN_API lantern_status lantern_client_new_client_id(
+    lantern_client* client, char out[LANTERN_CLIENT_ID_SIZE], lantern_error* error);
+/* 16 to 64 letters, digits, '_' and '-'. */
+LANTERN_API bool lantern_is_client_id(const char* text);
+/* A message's text: UTF-8, not blank, the line feed its only control character. */
+LANTERN_API bool lantern_is_message_text(const char* text);
+/* What a message is about: a title (`platform` and `title_id`) or a homebrew
+ * (`platform` and `homebrew`, its id). */
+typedef struct lantern_message_subject_input
+{
+    size_t struct_size;
+    const char* kind; /* "title" or "homebrew" */
+    const char* platform;
+    const char* title_id;
+    const char* homebrew;
+} lantern_message_subject_input;
+typedef struct lantern_message_create
+{
+    size_t struct_size;
+    const char* client_id; /* lantern_client_new_client_id() */
+    const char* body;
+    const char* language; /* of the body; may be NULL */
+    const char* reply_to; /* a message's id; may be NULL */
+    const lantern_message_subject_input* subject; /* may be NULL */
+} lantern_message_create;
+/* Writes to the administrators. After a cut, send again with the same
+ * `client_id`: the server keeps one message (L-5.9-8). A 409
+ * (LANTERN_CODE_CONFLICT) when it is another message's, a 429
+ * (LANTERN_CODE_SLOW_DOWN) past the server's limits. */
+LANTERN_API lantern_status lantern_client_send_message(lantern_client* client,
+    const lantern_message_create* message, lantern_message** out, lantern_error* error);
+/* Marks as read the message `up_to` and all before it, on every device of the
+ * account. */
+LANTERN_API lantern_status lantern_client_mark_messages_read(
+    lantern_client* client, const char* up_to, lantern_error* error);
+/* Removes a message from the account's view, on every device; the
+ * administrators keep theirs. */
+LANTERN_API lantern_status lantern_client_remove_message(
+    lantern_client* client, const char* id, lantern_error* error);
+/* Scope `admin`: every conversation and the announcements, the newest first,
+ * or that of `user` alone (NULL or "": all). */
+LANTERN_API lantern_status lantern_client_admin_messages(lantern_client* client, const char* user,
+    const lantern_page_query* page, lantern_admin_messages** out, lantern_error* error);
+typedef struct lantern_admin_message_create
+{
+    size_t struct_size;
+    const char* client_id;
+    const char* body;
+    const char* language;
+    const char* reply_to;
+    const lantern_message_subject_input* subject;
+    const char* user; /* the account written to, or … */
+    bool everyone; /* … every account there is now */
+    const char* level; /* "info" (NULL or "") or "important" */
+    const char* expires; /* a UTC time; NULL or "": never */
+    const char* author; /* the name to sign with; may be NULL */
+} lantern_admin_message_create;
+/* Writes as the administrators, to one account or to everyone. */
+LANTERN_API lantern_status lantern_client_send_admin_message(lantern_client* client,
+    const lantern_admin_message_create* message, lantern_message** out, lantern_error* error);
+
 /* ------------------------------------------------------ The server (§ 17) */
 
 /* Lantern Core, served: the server core of the C++ library, no HTTP framework
@@ -2544,6 +2770,12 @@ typedef struct lantern_app_entry
     bool has_chunks;
     uint64_t chunks_size;
     uint8_t chunks_sha256[32];
+    /* Since API 26. The consoles the package is made for (§ 6.1), 8 at most,
+     * each once: "switch1", "switch2", those of the platform's profile. Only
+     * what the file states (lantern_package_consoles()), never a guess; none:
+     * not known. */
+    const char* const* consoles;
+    size_t console_count;
 } lantern_app_entry;
 
 /* Where a library's callbacks put what they answer (copied at once). */
@@ -2730,6 +2962,13 @@ typedef struct lantern_package_extra
     uint64_t chunks_size;
     uint8_t chunks_sha256[32];
 } lantern_package_extra;
+/* Since API 26. The consoles a package is made for (§ 8.2), as
+ * `lantern_app_entry` has them; frozen. */
+typedef struct lantern_consoles
+{
+    const char* const* names;
+    size_t count;
+} lantern_consoles;
 /* One member of `requires.min` (§ 8.7): its key and its value as JSON text
  * ("\"1.7.0\"", "512"). */
 typedef struct lantern_requires_pair
@@ -2832,6 +3071,18 @@ typedef struct lantern_homebrew_entry
      * none for any; `package_count` of them otherwise). */
     const lantern_package_extra* package_extra;
     const lantern_package_extra* packages_extra;
+    /* Since API 26. The consoles of `package` (NULL: not known) and of
+     * `packages`, one per package of it and in its order (NULL: not known for
+     * any). */
+    const lantern_consoles* package_consoles;
+    const lantern_consoles* packages_consoles;
+    /* Since API 26. The same program built for other consoles than
+     * `package`'s (§ 8.2, L-8.2-11), 8 at most, with their mirrors and chunk
+     * index (NULL: none for any) and the consoles of each (required). */
+    const lantern_package_entry* console_packages;
+    size_t console_package_count;
+    const lantern_package_extra* console_packages_extra;
+    const lantern_consoles* console_packages_consoles;
 } lantern_homebrew_entry;
 typedef struct lantern_homebrew_sink lantern_homebrew_sink;
 /* One entry, copied at once, with its manifests. USAGE (a missing required
@@ -3041,6 +3292,11 @@ typedef struct lantern_device_info
     int64_t expires; /* Unix seconds */
     const lantern_rating_cap_input* rating_cap; /* NULL: none (§ 5.6) */
     const char* invitation; /* the invitation ("i_…") it came by; NULL or "": none */
+    /* Since API 26 (§ 5.8). What it runs, when it says so (NULL: it did not),
+     * and when its token last came, to the minute. */
+    const lantern_client_app_input* app;
+    bool has_last_used;
+    int64_t last_used; /* Unix seconds */
 } lantern_device_info;
 
 typedef int32_t lantern_pairing_state;
@@ -3077,6 +3333,8 @@ typedef struct lantern_pairing_info
     int64_t token_lifetime; /* seconds */
     bool has_polled;
     int64_t polled; /* Unix seconds of the last poll answered 202 or 200 (L-5.2-15) */
+    /* Since API 26. What the device runs, when it says so; NULL: it did not. */
+    const lantern_client_app_input* app;
 } lantern_pairing_info;
 
 /* An invitation (§ 5.5), as kept: the code is a secret while it can be redeemed. */
@@ -3229,6 +3487,16 @@ typedef struct lantern_account_callbacks
     lantern_status (*redeem_invitation)(
         void* user, lantern_str code, int64_t now, lantern_invitation_sink* sink, lantern_error* error);
     void (*release)(void* user);
+    /* Since API 26. Changes a device's name (`name`, not NULL) and the app it
+     * says it runs (`app`, not NULL), and adds the device as it is then;
+     * nothing when there is none. NULL: a device that renames itself (§ 5.8)
+     * gets a 500. */
+    lantern_status (*update_device)(void* user, lantern_str id, const char* name,
+        const lantern_client_app_input* app, lantern_device_sink* sink, lantern_error* error);
+    /* Since API 26. Notes when the device's token last came (Unix seconds, to
+     * the minute): called once a minute at most per device. An unknown device
+     * is nothing to say. NULL: no such time is kept. */
+    lantern_status (*used)(void* user, lantern_str id, int64_t when, lantern_error* error);
 } lantern_account_callbacks;
 typedef struct lantern_account_store lantern_account_store;
 LANTERN_API lantern_status lantern_account_store_create(const lantern_account_callbacks* callbacks,
@@ -3321,6 +3589,205 @@ LANTERN_API lantern_status lantern_request_store_create(const lantern_request_ca
 LANTERN_API lantern_status lantern_request_store_create_memory(
     const lantern_allocator* allocator, lantern_request_store** out, lantern_error* error);
 LANTERN_API void lantern_request_store_free(lantern_request_store* store);
+
+/* ------------------------------ Stores kept across a restart (API 26) */
+
+/* Named blobs: where the library's own activity and message stores keep a
+ * snapshot, written after every change. A name is 1 to 96 letters, digits,
+ * '.', '_' and '-', not starting with '.': it may be a file's. A store makes
+ * its calls one at a time, but two stores over one lantern_blob_store call
+ * from two threads. */
+typedef struct lantern_blob_sink lantern_blob_sink;
+/* The blob's bytes, copied at once. LANTERN_ERROR_LIMIT when there are more
+ * than the reader takes (the read then fails), USAGE when set twice. */
+LANTERN_API lantern_status lantern_blob_sink_set(lantern_blob_sink* sink, const uint8_t* bytes, size_t size);
+typedef struct lantern_blob_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* The blob's bytes; one that is not there: LANTERN_OK and nothing set. */
+    lantern_status (*read)(
+        void* user, lantern_str name, size_t max_bytes, lantern_blob_sink* sink, lantern_error* error);
+    /* Replaces the blob whole, all or nothing: a reader (after a crash too)
+     * sees the old bytes or the new ones, never a mix (write another file, then
+     * rename it). It holds people's messages: keep it readable by the server
+     * alone. */
+    lantern_status (*write)(
+        void* user, lantern_str name, const uint8_t* bytes, size_t size, lantern_error* error);
+    /* Called once, when the store is freed; may be NULL. */
+    void (*release)(void* user);
+} lantern_blob_callbacks;
+typedef struct lantern_blob_store lantern_blob_store;
+LANTERN_API lantern_status lantern_blob_store_create(const lantern_blob_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_blob_store** out, lantern_error* error);
+LANTERN_API void lantern_blob_store_free(lantern_blob_store* store);
+/* What a store found where it keeps its data. */
+typedef int32_t lantern_durable_state;
+enum
+{
+    LANTERN_DURABLE_NOTHING = 0, /* no blob yet, or a store that is not kept */
+    LANTERN_DURABLE_LOADED  = 1,
+    /* Written by a later version of the format: treated as absent, and never
+     * written over; every change fails (STORAGE). */
+    LANTERN_DURABLE_NEWER = 2
+};
+
+/* --------------------- What an account's devices did (§ 5.8; API 26) */
+
+/* An item, as kept: `user`, `device_id` and `seq` beside what clients read. It
+ * holds no address, key or token. A text it has not is "" (NULL is taken as
+ * ""). */
+typedef struct lantern_activity_info
+{
+    size_t struct_size;
+    const char* id; /* "a_" and letters, digits, '_' and '-' */
+    const char* user; /* the account's name */
+    const char* kind; /* "download", "save", "request", "signed_in" or "signed_out" */
+    int64_t time; /* Unix seconds */
+    const char* device; /* the device's name, as it was then */
+    const char* device_id;
+    const char* platform;
+    const char* title_id;
+    const char* homebrew; /* the homebrew's id */
+    const char* name; /* of the title or of the homebrew, when the library knew it */
+    uint64_t seq; /* its order, which the store gives (0 in `add`) */
+} lantern_activity_info;
+typedef struct lantern_activity_sink lantern_activity_sink;
+/* USAGE for an item without its id, its account or its kind. */
+LANTERN_API lantern_status lantern_activity_sink_add(
+    lantern_activity_sink* sink, const lantern_activity_info* item);
+
+/* Where a server keeps the accounts' activity: the library's own, in memory or
+ * over blobs, or the app's callbacks over its database. The server notes the
+ * items as they happen, says what is too old and answers the clients. Every
+ * call is atomic, and several threads make them. A callback that fails makes
+ * the request that reads or erases the activity a 500; an item that could not
+ * be kept fails nothing. */
+typedef struct lantern_activity_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* Keeps an item as its account's newest (the store gives its `seq`);
+     * `*kept` false, and nothing kept, for a "download" the account already has
+     * after `since` of the same `device_id`, `platform`, `title_id` and
+     * `homebrew` (L-5.8-11). Beyond 1000 items, the account's oldest go. */
+    lantern_status (*add)(
+        void* user, const lantern_activity_info* item, int64_t since, bool* kept, lantern_error* error);
+    /* An account's items of after `since`, the newest first. */
+    lantern_status (*activity)(
+        void* user, lantern_str account, int64_t since, lantern_activity_sink* sink, lantern_error* error);
+    /* Erases every account's items of `until` or before (L-5.8-12). */
+    lantern_status (*purge)(void* user, int64_t until, lantern_error* error);
+    /* Erases an account's items (it asked, or it is deleted). */
+    lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
+    /* Called once, when the store is freed; may be NULL. */
+    void (*release)(void* user);
+} lantern_activity_callbacks;
+typedef struct lantern_activity_store lantern_activity_store;
+LANTERN_API lantern_status lantern_activity_store_create(const lantern_activity_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_activity_store** out, lantern_error* error);
+/* In memory, behind a mutex: lost with the store. */
+LANTERN_API lantern_status lantern_activity_store_create_memory(
+    const lantern_allocator* allocator, lantern_activity_store** out, lantern_error* error);
+/* In memory, with a snapshot written to the blob `name` (NULL: "activity")
+ * before the change that made it returns, and read back here. `blobs` is
+ * borrowed: it outlives the store. STORAGE when the blob cannot be read, or is
+ * not one of the library's. */
+LANTERN_API lantern_status lantern_activity_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_activity_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_activity_store_state(const lantern_activity_store* store);
+LANTERN_API void lantern_activity_store_free(lantern_activity_store* store);
+
+/* ------------------ Messages with the administrators (§ 5.9; API 26) */
+
+/* A message, as kept. A text it has not is "" (NULL is taken as ""). */
+typedef struct lantern_message_info
+{
+    size_t struct_size;
+    const char* id; /* "m_" and letters, digits, '_' and '-' */
+    bool from_server; /* written by the administrators, not by the account */
+    const char* by; /* the account that wrote it; never shown for the server's */
+    const char* user; /* the account whose conversation it is in; "": an announcement */
+    const char* client_id;
+    int64_t created; /* Unix seconds */
+    const char* body;
+    const char* language;
+    const char* reply_to;
+    const char* subject_kind; /* "title" or "homebrew"; "": about nothing */
+    const char* subject_platform;
+    const char* subject_ident; /* the title's id, or the homebrew's */
+    const char* level; /* the server's: "info" or "important" */
+    bool has_expires;
+    int64_t expires; /* Unix seconds */
+    const char* author; /* the name the administrators sign with */
+    const char* device; /* the name of the device that sent it */
+    uint64_t seq; /* its order, 1 or more, which the store gives (0 in `add`) */
+} lantern_message_info;
+typedef struct lantern_message_sink lantern_message_sink;
+/* USAGE for a message without its id, its body or its `seq`, or a second one
+ * where one is expected. */
+LANTERN_API lantern_status lantern_message_sink_add(
+    lantern_message_sink* sink, const lantern_message_info* message);
+
+/* Where a server keeps the messages: the library's own, in memory or over
+ * blobs, or the app's callbacks over its database. The server does the
+ * protocol's work (the text's form, the limits, the events, what is too old);
+ * a store keeps the messages, what each account removed from its view and up
+ * to where it read. Every call is atomic, and several threads make them. A
+ * callback that fails makes the request a 500. */
+typedef struct lantern_message_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* Keeps a message as the newest, and adds it with its `seq`. `to`: the
+     * accounts an announcement reaches, those that exist now (L-5.9-17). When
+     * the same writer (`from_server` and `by`) already has one with this
+     * `client_id`, adds that one and keeps nothing. */
+    lantern_status (*add)(void* user, const lantern_message_info* message, const char* const* to,
+        size_t to_count, lantern_message_sink* sink, lantern_error* error);
+    /* The message a writer wrote with this `client_id`; none: nothing added. */
+    lantern_status (*find)(void* user, bool from_server, lantern_str by, lantern_str client_id,
+        lantern_message_sink* sink, lantern_error* error);
+    /* What an account sees, the oldest first: its conversation without what it
+     * removed, and the announcements that reached it. */
+    lantern_status (*view)(void* user, lantern_str account, lantern_message_sink* sink, lantern_error* error);
+    /* What the administrators see, the oldest first: everything when `account`
+     * is empty, or that account's conversation (without the announcements),
+     * with what it removed from its own view. */
+    lantern_status (*every)(
+        void* user, lantern_str account, lantern_message_sink* sink, lantern_error* error);
+    /* The `seq` up to which an account has read; 0 at first. */
+    lantern_status (*read_up_to)(void* user, lantern_str account, uint64_t* seq, lantern_error* error);
+    /* Read up to `seq`; `*moved` false, and nothing changed, when the account
+     * had read as far (L-5.9-14). */
+    lantern_status (*mark_read)(
+        void* user, lantern_str account, uint64_t seq, bool* moved, lantern_error* error);
+    /* Removes a message from the account's view alone (L-5.9-15). */
+    lantern_status (*hide)(void* user, lantern_str account, lantern_str id, lantern_error* error);
+    /* Erases the oldest beyond `kept` of an account's conversation, or of the
+     * announcements (`account` empty). */
+    lantern_status (*trim)(void* user, lantern_str account, size_t kept, lantern_error* error);
+    /* Erases what was created at `until` or before, and what expired at `now`
+     * or before (L-5.9-19). */
+    lantern_status (*purge)(void* user, int64_t until, int64_t now, lantern_error* error);
+    /* Erases an account's conversation, what it read and its place among an
+     * announcement's accounts: one made later with its name sees none of it. */
+    lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
+    /* Called once, when the store is freed; may be NULL. */
+    void (*release)(void* user);
+} lantern_message_callbacks;
+typedef struct lantern_message_store lantern_message_store;
+LANTERN_API lantern_status lantern_message_store_create(const lantern_message_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_message_store** out, lantern_error* error);
+/* In memory, behind a mutex: lost with the store. */
+LANTERN_API lantern_status lantern_message_store_create_memory(
+    const lantern_allocator* allocator, lantern_message_store** out, lantern_error* error);
+/* As lantern_activity_store_create_durable(), in the blob `name` (NULL:
+ * "messages"). */
+LANTERN_API lantern_status lantern_message_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_message_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_message_store_state(const lantern_message_store* store);
+LANTERN_API void lantern_message_store_free(lantern_message_store* store);
 
 /* ------------------------------------------------ Save backups (§ 9) */
 
@@ -3533,6 +4000,34 @@ LANTERN_API lantern_status lantern_sync_store_create_memory(lantern_random* rand
     const lantern_allocator* allocator, lantern_sync_store** out, lantern_error* error);
 LANTERN_API void lantern_sync_store_free(lantern_sync_store* store);
 
+/* Since API 26. A text in one of the languages it is written in ("fr",
+ * "pt-BR"). Frozen. */
+typedef struct lantern_localized_text
+{
+    const char* language;
+    const char* text;
+} lantern_localized_text;
+/* Since API 26. What a server says of itself in its handshake (§ 4.2,
+ * `about`); every member may be left empty. It is public, with or without a
+ * token (L-4.2-11): put in it only what the server's owner chose to publish
+ * (L-4.2-12). Copied when the server is made. */
+typedef struct lantern_server_about
+{
+    size_t struct_size;
+    const char* provider; /* who provides the server: 512 bytes at most, one line */
+    /* A text of 4096 bytes at most, in the options' `language`; or, when
+     * `texts` holds some, one per language. */
+    const char* text;
+    const lantern_localized_text* texts;
+    size_t text_count;
+    /* The bytes of a PNG or a JPEG, not animated, square, of 64 to 512 pixels a
+     * side and 256 KiB at most (L-4.2-13), which the server serves. */
+    const uint8_t* icon;
+    size_t icon_size;
+    const char* website; /* HTTPS addresses: the server's website, … */
+    const char* account_url; /* … and where a person signs in to their account */
+} lantern_server_about;
+
 /* What a server is: zero (or NULL) members keep the defaults. */
 typedef struct lantern_server_options
 {
@@ -3569,7 +4064,7 @@ typedef struct lantern_server_options
     uint32_t default_page_size;
     /* How long a cursor lives, in seconds (0: an hour); then 410. */
     uint32_t cursor_lifetime;
-    /* The handshake's `software` and `motd` (whose language is English). */
+    /* The handshake's `software` and `motd` (whose language is `language`). */
     const char* software_name;
     const char* software_version;
     const char* motd;
@@ -3684,6 +4179,31 @@ typedef struct lantern_server_options
      * a change tells the account's devices with the event `sync` when
      * `events` is on. Borrowed: it outlives the server. */
     lantern_sync_store* sync;
+    /* Since API 26. What the server says of itself (§ 4.2); NULL: nothing. */
+    const lantern_server_about* about;
+    /* Since API 26. The message of the day in several languages, instead of
+     * `motd`: the caller gets the best for its Accept-Language. */
+    const lantern_localized_text* motds;
+    size_t motd_count;
+    /* Since API 26. The language of `motd` and of `about->text`; NULL: "en". */
+    const char* language;
+    /* Since API 26. What the accounts' devices did (§ 5.8), for each account to
+     * read and erase: where it is kept (NULL: nothing is noted), and for how
+     * many days, 1 to 90 (0: 30). It needs `accounts`. Borrowed: it outlives
+     * the server. */
+    lantern_activity_store* activity;
+    uint32_t activity_days;
+    /* Since API 26. Messages between an account and the administrators (§ 5.9),
+     * for the accounts with the scope `messages`: where they are kept (NULL:
+     * the server offers none). It needs `accounts`. Borrowed: it outlives the
+     * server. */
+    lantern_message_store* messages;
+    uint32_t message_size; /* bytes of a body, 512 to 4096 (0: 2048) */
+    /* What one account may write, all its devices together (0: 10 and 100). */
+    uint32_t messages_per_minute;
+    uint32_t messages_per_day;
+    uint32_t messages_kept; /* per conversation, and as many announcements (0: 500) */
+    uint32_t message_days; /* 1 to 365 (0: 90) */
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -3816,6 +4336,52 @@ LANTERN_API lantern_status lantern_server_approve_pairing(const lantern_server* 
 LANTERN_API lantern_status lantern_server_refuse_pairing(
     const lantern_server* server, lantern_str code, lantern_error* error);
 
+/* Since API 26. Revokes a device's token at once (§ 5.8), for the app's own
+ * pages: its next request is a 401, its streams end, and its account's activity
+ * says it signed out. LANTERN_ABSENT when there is no such device. */
+LANTERN_API lantern_status lantern_server_revoke_device(
+    const lantern_server* server, const char* id, lantern_error* error);
+/* Since API 26. A message the administrators write from the app's own pages: to
+ * one account, `user`, or to `everyone` there is now. */
+typedef struct lantern_server_message
+{
+    size_t struct_size;
+    const char* body; /* plain text, not blank, of `message_size` bytes at most */
+    const char* user;
+    bool everyone;
+    const char* by; /* the administrator's account, when there is one: never shown */
+    const char* client_id; /* lantern_is_client_id(); NULL or "": one is drawn */
+    const char* language;
+    const char* reply_to; /* a message of that account's conversation */
+    const char* subject_kind; /* "title" or "homebrew"; NULL or "": about nothing */
+    const char* subject_platform;
+    const char* subject_ident; /* the title's id, or the homebrew's */
+    const char* level; /* "info" (NULL or "") or "important" */
+    bool has_expires;
+    int64_t expires; /* Unix seconds, in the future */
+    const char* author; /* the name to sign with */
+} lantern_server_message;
+/* Messages as the server's store keeps them. */
+typedef struct lantern_kept_messages lantern_kept_messages;
+LANTERN_API size_t lantern_kept_messages_count(const lantern_kept_messages* messages);
+/* Fills `*out` (its struct_size set) with the message at `index`, its texts
+ * borrowed from `messages`; false beyond the end. */
+LANTERN_API bool lantern_kept_messages_at(
+    const lantern_kept_messages* messages, size_t index, lantern_message_info* out);
+LANTERN_API void lantern_kept_messages_free(lantern_kept_messages* messages);
+/* Writes it (§ 5.9): the account's devices and the administrators' get the
+ * event `message`. The same `client_id` again gives the message already kept.
+ * `out` (may be NULL) gets the one message. USAGE for what POST
+ * /admin/messages refuses, and without `messages`. */
+LANTERN_API lantern_status lantern_server_write_message(const lantern_server* server,
+    const lantern_server_message* message, const lantern_allocator* allocator, lantern_kept_messages** out,
+    lantern_error* error);
+/* What the administrators see, the oldest first: every conversation and the
+ * announcements (`user` NULL or ""), or that account's conversation. USAGE
+ * without `messages`. */
+LANTERN_API lantern_status lantern_server_messages(const lantern_server* server, const char* user,
+    const lantern_allocator* allocator, lantern_kept_messages** out, lantern_error* error);
+
 /* ------------------------------------------ Writing a static library (§ 21) */
 
 /* A library of callbacks (lantern_library_create()) written as a static
@@ -3890,6 +4456,9 @@ typedef struct lantern_static_export_options
     size_t platform_count;
     /* Items per page, 1 to 1000; 0: 100 (§ 21.2). */
     uint32_t page_size;
+    /* Since API 26. What the library says of itself (§ 4.2), its icon among its
+     * files; `account_url` is a server's, and left out. NULL: nothing. */
+    const lantern_server_about* about;
 } lantern_static_export_options;
 
 /* What was written. */
