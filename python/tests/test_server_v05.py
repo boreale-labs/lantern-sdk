@@ -97,6 +97,8 @@ def test_the_handshake_of_0_5(app: LanternApp) -> None:
         "messages_per_day": 100,
         "messages_kept": 500,
         "message_days": 90,
+        "app_backup_size": 8 << 20,
+        "app_backups_kept": 10,
     }
     assert base64.b64decode(hello["peers"]["key"]) == ed25519.public_key(GRANT_SEED)
     anon = doc(call(app, "GET", "/.well-known/lantern"))

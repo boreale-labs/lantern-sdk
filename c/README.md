@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 26).
+specification's **draft 0.11** (C API version 27).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -30,7 +30,7 @@ nothing in the C API (still version 7): `lantern_transport_create_curl()` and
 (below): so far Lantern Core, the library of apps and their files, and, since
 version 10, the accounts of § 5: tokens, pairing, invitations and signed
 requests, and, since version 11, the titles (§ 7) with their images, and the
-sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 26, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console).
+sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console).
 
 ## Building
 
@@ -469,7 +469,7 @@ collection read, items written with the collection's new revision, an erasure th
 forgotten) over the app's disk or database, each answering through a `lantern_sync_sink`. The server does the
 protocol's work; the store keeps each account's items, deletions included. Deleting an account erases its sync data.
 The demo serves it in memory with `--accounts`.
-Since version 26, `lantern_server_options.activity` and `.messages` offer what an account's devices did and its messages
+Since version 27, `lantern_server_options.activity` and `.messages` offer what an account's devices did and its messages
 with the administrators, `.about` and `.motds` what the server says of itself, and an app or a homebrew's package says the
 consoles it is made for: [below](#on-the-server).
 
@@ -677,13 +677,17 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
-Version 26 of the API only added to version 25: the client's and the server's functions for the account, the
+Version 27 of the API only added to version 26: the client's and the server's functions for the account, the
 messages, the server's icon and the consoles ([below](#the-account-its-messages-and-the-console)), and members
 appended to `lantern_pairing_options`, `lantern_pairing_info` and `lantern_device_info` (`app`; `last_used` for the last),
 `lantern_account_callbacks` (`update_device`, `used`), `lantern_app_entry` (`consoles`), `lantern_homebrew_entry`
 (`package_consoles`, `packages_consoles`, `console_packages`…), `lantern_server_options` (`about`, `motds`, `activity`,
-`messages`…) and `lantern_static_export_options` (`about`). A program built for version 25 has none of them: its
+`messages`…) and `lantern_static_export_options` (`about`). A program built for version 26 has none of them: its
 server offers neither activity nor messages, and a device that renames itself through its own account store gets a 500.
+
+Version 26 of the API only added to version 25: the accessors of what those documents say of the apps' own backups
+(`features.app_backups`, the handshake's three limits of them, and an account's total). The client and the server of
+the C API have no functions for the backups yet.
 
 Version 25 of the API only added to version 24: the accounts' and the messages' documents (`lantern_account_details`,
 `lantern_account_devices`, `lantern_account_activity`, `lantern_messages`, `lantern_admin_messages`), read from their
@@ -790,7 +794,7 @@ on the terminal.
 
 ## The account, its messages and the console
 
-Since version 26.
+Since version 27.
 
 ### On the client
 

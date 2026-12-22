@@ -37,6 +37,8 @@ from lantern._generated.models import (
     AdminUsers,
     AdminUserUpdate,
     App,
+    AppBackup,
+    AppBackups,
     AppsPage,
     Changes,
     CheatSet,
@@ -123,6 +125,8 @@ ERROR_BODY = 1 << 16
 USER_AGENT = f"LanternPython/{__version__}"
 #: The `schema` this library reads, per family (sent as Accept-Schema, SPEC.md § 3.2).
 KNOWN: Mapping[str, int] = dict.fromkeys(FAMILIES, SCHEMA)
+#: The largest backup of an app that a server may take (SPEC.md § 9.5).
+APP_BACKUP_MOST = 64 << 20
 MISSING_WANTS = ("base", "update", "dlc")
 
 
@@ -784,6 +788,85 @@ class ClientCore:
     def delete(self, url: str, what: str) -> Call[None]:
         return Call(
             "DELETE", "", _reject, what, url=self.on_origin(url, what), statuses=(), empty_statuses=(204,), empty=_none
+        )
+
+    # An app's own backups (SPEC.md § 9.5).
+
+    def app_backups(
+        self, homebrew: str | None, platform: str | None, page_size: int | None, cursor: str | None
+    ) -> Call[AppBackups]:
+        if homebrew is not None:
+            self.app_backup_path(homebrew)
+        query = _platform(platform) + _listing(page_size, cursor, homebrew=homebrew)
+        return Call("GET", "/app-backups", _model(AppBackups), "app backups", query)
+
+    @staticmethod
+    def app_backup_path(homebrew: str, backup_id: str | None = None) -> str:
+        if not HOMEBREW_ID.match(homebrew) or (backup_id is not None and not CORE_ID.match(backup_id)):
+            raise ValueError("an app's backup is named by its homebrew's id and a backup id")
+        return "/app-backups/" + quote(homebrew, safe="") + ("" if backup_id is None else "/" + quote(backup_id))
+
+    def app_backups_open(self) -> bool:
+        """Whether the server takes new backups of an app from this caller (SPEC.md § 9.5)."""
+        if not self.offers("app_backups"):
+            return False
+        limits = self.hello.limits if self.hello is not None else None
+        return limits is None or limits.app_backups_new is not False
+
+    def app_backup_post(self, homebrew: str, sealed: bytes, platform: str | None) -> Call[AppBackup]:
+        """Bytes already encrypted, and nothing else about them but the scheme and the key's id (L-9.5-3)."""
+        path = self.app_backup_path(homebrew)
+        self._needs_platform(platform, "an app's backup")
+        if not self.offers("app_backups"):  # L-9.5-2
+            raise LanternError("the server does not offer this account the apps' own backups")
+        if not self.app_backups_open():  # L-9.5-23
+            raise LanternError("the server takes no new backup of an app; those it has can be read and erased")
+        key_id = e2e.key_id_of(sealed, app=True)  # refuses what is not encrypted, before anything leaves
+        if len(sealed) < e2e.HEADER + e2e.TAG:
+            raise e2e.RefusedBackup("not a whole encrypted backup")
+        limits = self.hello.limits if self.hello is not None else None
+        most = limits.app_backup_size if limits is not None else None
+        if most is not None and len(sealed) > most:
+            raise ValueError(f"an app's backup is {most} bytes at most on this server")
+        return Call(
+            "POST",
+            path,
+            _model(AppBackup),
+            "app backup",
+            _platform(platform),
+            raw=sealed,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "Content-Digest": format_digest(sha256_hex(sealed)),
+                "Lantern-Save-Encryption": e2e.encryption_header(key_id, app=True),
+            },
+            statuses=(200, 201),
+        )
+
+    @staticmethod
+    def check_app_backup(homebrew: str, backup: AppBackup, key: e2e.SaveKey) -> None:
+        """Refuses, before anything is downloaded, an entry that this key cannot open for this homebrew
+        (L-9.5-15)."""
+        if backup.homebrew != homebrew:
+            raise e2e.RefusedBackup("a backup of another homebrew")
+        if backup.encryption.scheme != e2e.APP_SCHEME:
+            raise e2e.RefusedBackup(f"not a backup encrypted with {e2e.APP_SCHEME}")
+        if backup.encryption.key_id != key.key_id:
+            raise e2e.RefusedBackup(f"a backup of the key {backup.encryption.key_id}, not of {key.key_id}")
+        if backup.size > APP_BACKUP_MOST:
+            raise e2e.RefusedBackup(f"an app's backup is {APP_BACKUP_MOST} bytes at most")
+
+    def app_backups_erase(self, homebrew: str, backup_id: str | None, platform: str | None) -> Call[None]:
+        """One backup of a homebrew, or all of them."""
+        return Call(
+            "DELETE",
+            self.app_backup_path(homebrew, backup_id),
+            _reject,
+            "app backups",
+            _platform(platform),
+            statuses=(),
+            empty_statuses=(204,),
+            empty=_none,
         )
 
     # Cheats, written (SPEC.md § 10).

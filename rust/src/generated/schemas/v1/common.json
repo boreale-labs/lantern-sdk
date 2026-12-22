@@ -153,7 +153,8 @@
         "sync.read",
         "sync.write",
         "account",
-        "messages"
+        "messages",
+        "app_backups"
       ]
     },
     "app": {
@@ -2379,6 +2380,72 @@
       "required": [
         "scheme",
         "key_id"
+      ]
+    },
+    "app_encryption": {
+      "description": "An app's own backup's metadata (SPEC.md § 9.5): its scheme and the save key's id, in clear.",
+      "type": "object",
+      "properties": {
+        "scheme": {
+          "const": "lantern-app-e2e-1"
+        },
+        "key_id": {
+          "$ref": "common.json#/$defs/key_id"
+        }
+      },
+      "required": [
+        "scheme",
+        "key_id"
+      ]
+    },
+    "app_backup": {
+      "description": "An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.",
+      "type": "object",
+      "properties": {
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "homebrew": {
+          "$ref": "common.json#/$defs/homebrew_id"
+        },
+        "backup_id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "created": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 104,
+          "maximum": 67108864,
+          "description": "Of the encrypted bytes."
+        },
+        "sha256": {
+          "$ref": "common.json#/$defs/sha256"
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "device_id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "encryption": {
+          "$ref": "common.json#/$defs/app_encryption"
+        },
+        "title_id": false,
+        "profile": false,
+        "note": false
+      },
+      "required": [
+        "platform",
+        "homebrew",
+        "backup_id",
+        "created",
+        "size",
+        "sha256",
+        "device",
+        "device_id",
+        "encryption"
       ]
     },
     "sync_time": {

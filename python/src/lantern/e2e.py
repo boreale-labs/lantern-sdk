@@ -1,5 +1,6 @@
-"""End-to-end encrypted save backups (SPEC.md § 9.4), scheme
-`lantern-save-e2e-1`: a backup encrypted on the device with a key its
+"""End-to-end encrypted backups: of saves (SPEC.md § 9.4), scheme
+`lantern-save-e2e-1`, and of an app's own data (§ 9.5), scheme
+`lantern-app-e2e-1`. A backup is encrypted on the device with a key its
 user's devices alone hold, so that the server keeps bytes it cannot read.
 
     from lantern.e2e import SaveKey, encrypt_file, decrypt_file
@@ -19,6 +20,13 @@ user's devices alone hold, so that the server keeps bytes it cannot read.
 - The key travels as a **recovery phrase** in the pairing alphabet (56
   symbols with a 24-bit check, `7KQ2-MZ4P-…`) or a **QR code**'s text
   (`LANTERN-SAVE-KEY-1:` and the 56 symbols).
+- An **app's own backup** is the same construction under the same key and
+  phrase, but for its first bytes (`LTNAPP01`) and a wrapping key of each
+  homebrew's own: give `homebrew`, its id, to the functions below. One made
+  for a homebrew opens neither for another nor as a save's.
+
+        sealed = encrypt(key, content, homebrew="org.example.frostline")
+        content = decrypt(key, sealed, homebrew="org.example.frostline")
 
 The AEAD is RFC 8439's ChaCha20-Poly1305 of the `cryptography` package (the
 `crypto` extra), after HChaCha20 (draft-irtf-cfrg-xchacha-03 § 2.2), which is
@@ -29,7 +37,7 @@ HKDF, the key id, the phrases and the QR text need nothing but the standard
 library; sealing and opening need the extra, and say so when it is missing.
 
 Every function is checked byte for byte against the specification's
-vectors (vectors/encrypted-saves.json).
+vectors (vectors/encrypted-saves.json, vectors/app-backups.json).
 """
 
 from __future__ import annotations
@@ -44,9 +52,13 @@ from pathlib import Path
 from typing import BinaryIO
 
 from lantern._base import LanternError
+from lantern.vocabulary import HOMEBREW_ID
 
 SCHEME = "lantern-save-e2e-1"
 MAGIC = b"LTNE2E01"
+#: An app's own backups (SPEC.md § 9.5): their scheme and their first 8 bytes.
+APP_SCHEME = "lantern-app-e2e-1"
+APP_MAGIC = b"LTNAPP01"
 #: The header: magic 8, key id 8, wrap nonce 24, the wrapped file key 32 + its tag 16.
 HEADER = 88
 CHUNK = 65536
@@ -59,6 +71,7 @@ QR_PREFIX = "LANTERN-SAVE-KEY-1:"
 SYMBOLS = 56
 _INFO_ID = b"lantern-save-e2e-1 key id"
 _INFO_WRAP = b"lantern-save-e2e-1 wrap"
+_INFO_WRAP_APP = b"lantern-app-e2e-1 wrap "
 _CHECK = b"lantern-save-key"
 
 
@@ -231,7 +244,14 @@ class SaveKey:
 
     @property
     def wrapping_key(self) -> bytes:
+        """What wraps the file keys of the backups of saves."""
         return hkdf_sha256(self._raw, _INFO_WRAP)
+
+    def app_wrapping_key(self, homebrew: str) -> bytes:
+        """What wraps the file keys of the own backups of the homebrew of that id (SPEC.md § 9.5)."""
+        if not HOMEBREW_ID.match(homebrew):
+            raise ValueError(f"{homebrew[:80]!r} is not a homebrew id")
+        return hkdf_sha256(self._raw, _INFO_WRAP_APP + homebrew.encode("ascii"))
 
     def phrase(self) -> str:
         """The recovery phrase: the key and 3 bytes of check, 56 symbols in 14 groups of 4. Show it only
@@ -290,34 +310,44 @@ def chunk_nonce(index: int, last: bool) -> bytes:
     return bytes(16) + index.to_bytes(7, "big") + (b"\x01" if last else b"\x00")
 
 
-def make_header(key: SaveKey, file_key: bytes | None = None, wrap_nonce: bytes | None = None) -> bytes:
+def _wrapping(key: SaveKey, homebrew: str | None) -> _Aead:
+    return _Aead(key.wrapping_key if homebrew is None else key.app_wrapping_key(homebrew))
+
+
+def make_header(
+    key: SaveKey, file_key: bytes | None = None, wrap_nonce: bytes | None = None, *, homebrew: str | None = None
+) -> bytes:
     """A new backup's header: a new file key and wrap nonce from the secure random source for each backup
-    (L-9.4-3); given here only by the vectors' tests."""
+    (L-9.4-3); given here only by the vectors' tests. `homebrew`: the id of the homebrew whose own backup it is
+    (SPEC.md § 9.5); None for a save's."""
     file_key = file_key if file_key is not None else secrets.token_bytes(KEY)
     wrap_nonce = wrap_nonce if wrap_nonce is not None else secrets.token_bytes(NONCE)
     if len(file_key) != KEY or len(wrap_nonce) != NONCE:
         raise ValueError("a file key is 32 bytes, a wrap nonce 24")
-    start = MAGIC + bytes.fromhex(key.key_id)
-    return start + wrap_nonce + _Aead(key.wrapping_key).seal(wrap_nonce, file_key, start)
+    start = (MAGIC if homebrew is None else APP_MAGIC) + bytes.fromhex(key.key_id)
+    return start + wrap_nonce + _wrapping(key, homebrew).seal(wrap_nonce, file_key, start)
 
 
-def key_id_of(header: bytes) -> str:
-    """The key id a backup names; RefusedBackup when its bytes do not begin as one's."""
-    if len(header) < 16 or header[:8] != MAGIC:
-        raise RefusedBackup("not a lantern-save-e2e-1 backup: no LTNE2E01 header")
+def key_id_of(header: bytes, *, app: bool = False) -> str:
+    """The key id a backup names; RefusedBackup when its bytes do not begin as one's: a save's, or with `app` an
+    app's own."""
+    scheme, magic = (APP_SCHEME, APP_MAGIC) if app else (SCHEME, MAGIC)
+    if len(header) < 16 or header[:8] != magic:
+        raise RefusedBackup(f"not a {scheme} backup: no {magic.decode()} header")
     return header[8:16].hex()
 
 
-def open_header(key: SaveKey, header: bytes) -> bytes:
-    """The file key a header wraps; RefusedBackup for another key's backup or a header changed."""
+def open_header(key: SaveKey, header: bytes, *, homebrew: str | None = None) -> bytes:
+    """The file key a header wraps; RefusedBackup for another key's backup, another homebrew's or a header
+    changed."""
     if len(header) < HEADER:
         raise RefusedBackup("the header is cut")
-    found = key_id_of(header)
+    found = key_id_of(header, app=homebrew is not None)
     if found != key.key_id:
         raise RefusedBackup(f"a backup of the key {found}, not of {key.key_id}")
-    file_key = _Aead(key.wrapping_key).open(header[16:40], header[40:HEADER], header[:16])
+    file_key = _wrapping(key, homebrew).open(header[16:40], header[40:HEADER], header[:16])
     if file_key is None:
-        raise RefusedBackup("the file key does not open: another key, or a header changed")
+        raise RefusedBackup("the file key does not open: another key, another homebrew's backup, or a header changed")
     return file_key
 
 
@@ -337,11 +367,13 @@ def encrypt_stream(
     write: Callable[[bytes], object],
     *,
     header: bytes | None = None,
+    homebrew: str | None = None,
 ) -> bytes:
     """Encrypts what `source` holds, chunk by chunk, into `write`; the header it made (or `header`, a header
-    made before, to encrypt again to the same bytes: a resumed upload, SPEC.md § 9.4)."""
-    head = header if header is not None else make_header(key)
-    aead = _Aead(open_header(key, head))
+    made before, to encrypt again to the same bytes: a resumed upload, SPEC.md § 9.4). `homebrew`: the id of
+    the homebrew whose own backup it is (§ 9.5); None for a save's."""
+    head = header if header is not None else make_header(key, homebrew=homebrew)
+    aead = _Aead(open_header(key, head, homebrew=homebrew))
     write(head)
     index = 0
     piece = _read_full(source, CHUNK)
@@ -354,12 +386,12 @@ def encrypt_stream(
         piece, index = following, index + 1
 
 
-def encrypt(key: SaveKey, archive: bytes, *, header: bytes | None = None) -> bytes:
-    """The encrypted backup of `archive`, in memory."""
+def encrypt(key: SaveKey, archive: bytes, *, header: bytes | None = None, homebrew: str | None = None) -> bytes:
+    """The encrypted backup of `archive`, in memory; with `homebrew`, that homebrew's own (SPEC.md § 9.5)."""
     import io
 
     out = bytearray()
-    encrypt_stream(key, io.BytesIO(archive), out.extend, header=header)
+    encrypt_stream(key, io.BytesIO(archive), out.extend, header=header, homebrew=homebrew)
     return bytes(out)
 
 
@@ -400,15 +432,18 @@ def iter_encrypted(
             skip, index = 0, index + 1
 
 
-def decrypt_stream(key: SaveKey, source: BinaryIO, write: Callable[[bytes], object]) -> int:
-    """Decrypts an encrypted backup from `source` into `write`, chunk by chunk; the archive's size.
+def decrypt_stream(
+    key: SaveKey, source: BinaryIO, write: Callable[[bytes], object], *, homebrew: str | None = None
+) -> int:
+    """Decrypts an encrypted backup from `source` into `write`, chunk by chunk; the archive's size. `homebrew`: the
+    id of the homebrew whose own backup it must be (SPEC.md § 9.5); None for a save's.
     RefusedBackup for anything § 9.4 refuses: what was written is then not the archive, and the caller
     restores nothing of it (decrypt_file() writes through a part file for that)."""
     head = _read_full(source, HEADER)
     if len(head) < HEADER:
-        key_id_of(head)
+        key_id_of(head, app=homebrew is not None)
         raise RefusedBackup("the header is cut")
-    aead = _Aead(open_header(key, head))
+    aead = _Aead(open_header(key, head, homebrew=homebrew))
     index, total = 0, 0
     sealed = _read_full(source, CHUNK + TAG)
     while True:
@@ -430,12 +465,12 @@ def decrypt_stream(key: SaveKey, source: BinaryIO, write: Callable[[bytes], obje
         sealed, index = following, index + 1
 
 
-def decrypt(key: SaveKey, data: bytes) -> bytes:
-    """The archive of an encrypted backup held in memory; RefusedBackup as decrypt_stream() says."""
+def decrypt(key: SaveKey, data: bytes, *, homebrew: str | None = None) -> bytes:
+    """What an encrypted backup held in memory holds; RefusedBackup as decrypt_stream() says."""
     import io
 
     out = bytearray()
-    decrypt_stream(key, io.BytesIO(data), out.extend)
+    decrypt_stream(key, io.BytesIO(data), out.extend, homebrew=homebrew)
     return bytes(out)
 
 
@@ -460,13 +495,16 @@ def decrypt_file(key: SaveKey, backup: str | Path, dest: str | Path) -> Path:
     return target
 
 
-def encryption_header(key_id: str) -> str:
-    """`Lantern-Save-Encryption` of a backup sent in one request (SPEC.md § 9.4)."""
-    return f"{SCHEME}; key_id={key_id}"
+def encryption_header(key_id: str, *, app: bool = False) -> str:
+    """`Lantern-Save-Encryption` of a backup sent in one request (SPEC.md § 9.4), or with `app` of an app's own
+    (§ 9.5)."""
+    return f"{APP_SCHEME if app else SCHEME}; key_id={key_id}"
 
 
 __all__ = [
     "ALPHABET",
+    "APP_MAGIC",
+    "APP_SCHEME",
     "CHUNK",
     "HEADER",
     "MAGIC",

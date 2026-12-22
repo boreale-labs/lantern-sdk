@@ -49,6 +49,23 @@ pub struct StoredRequest {
 }
 
 impl StoredRequest {
+    /// An open request: for a [`RequestStore`] of the application's own to build
+    /// again what it kept, its other fields then set one by one.
+    #[must_use]
+    pub fn new(id: &str, user: &str, platform: &str, title_id: &str, created: i64) -> Self {
+        Self {
+            id: id.to_owned(),
+            user: user.to_owned(),
+            platform: platform.to_owned(),
+            title_id: title_id.to_owned(),
+            name: None,
+            status: "open".to_owned(),
+            created,
+            updated: None,
+            reason: None,
+        }
+    }
+
     fn doc(&self, with_user: bool) -> TitleRequest {
         TitleRequest {
             schema: None,

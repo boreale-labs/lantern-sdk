@@ -8,7 +8,8 @@
 //
 // With -accounts it is a private server that pairs (SPEC.md § 5): the library is for devices that paired,
 // and -token-file and -key-file get the token and the key of one the demo made, for the suite's --token and
-// --key (add -public to give the library to everyone too).
+// --key (add -public to give the library to everyone too). -store names a folder where what the devices did and the
+// messages are kept in SQLite files (package sqlitestore), in place of memory.
 //
 // It speaks plain HTTP on a loopback address only (SPEC.md § 2); on any other address it needs a
 // certificate and a key (-cert, -key), TLS 1.2 or later.
@@ -25,6 +26,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -32,6 +34,7 @@ import (
 	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/internal/demo"
 	"github.com/boreale-labs/lantern-sdk/go/server"
+	"github.com/boreale-labs/lantern-sdk/go/server/sqlitestore"
 )
 
 func main() {
@@ -45,17 +48,18 @@ func main() {
 	public := flag.Bool("public", false, "with -accounts, give the library to callers without a token too")
 	tokenFile := flag.String("token-file", "", "with -accounts, write the token of a device the demo made here")
 	keyFile := flag.String("key-file", "", "with -accounts, write that device's key here (its 32-byte seed, base64)")
+	store := flag.String("store", "", "with -accounts, a folder to keep the activity and the messages in, in SQLite files; without it, in memory")
 	mirror := flag.String("mirror", "", "an address to serve a mirror of the files on, plain HTTP on loopback (127.0.0.1:8092): the Android app names it (SPEC.md § 19.2)")
 	flag.Parse()
-	if err := run(*addr, *cert, *key, *discovery, *dnssd, *mirror, *multicast, accountsOptions{*accounts, *public, *tokenFile, *keyFile}); err != nil {
+	if err := run(*addr, *cert, *key, *discovery, *dnssd, *mirror, *multicast, accountsOptions{*accounts, *public, *tokenFile, *keyFile, *store}); err != nil {
 		fmt.Fprintln(os.Stderr, "lantern-demo:", err)
 		os.Exit(1)
 	}
 }
 
 type accountsOptions struct {
-	on, public         bool
-	tokenFile, keyFile string
+	on, public                bool
+	tokenFile, keyFile, store string
 }
 
 func run(addr, cert, key, discovery, dnssd, mirror string, multicast bool, acc accountsOptions) error {
@@ -107,6 +111,19 @@ func run(addr, cert, key, discovery, dnssd, mirror string, multicast bool, acc a
 		}
 		opts.Accounts, opts.Public, opts.CheatWrites = accounts, acc.public, true
 		opts.Saves, opts.EncryptedSaves, opts.Requests = server.NewMemorySaves(), true, server.NewMemoryRequests()
+		if acc.store != "" {
+			activity, err := sqlitestore.OpenActivity(filepath.Join(acc.store, "activity.sqlite3"))
+			if err != nil {
+				return err
+			}
+			defer activity.Close()
+			messages, err := sqlitestore.OpenMessages(filepath.Join(acc.store, "messages.sqlite3"))
+			if err != nil {
+				return err
+			}
+			defer messages.Close()
+			opts.Activity, opts.Messages = activity, messages
+		}
 		if acc.tokenFile != "" {
 			if err := os.WriteFile(acc.tokenFile, []byte(creds.Token), 0o600); err != nil {
 				return err
@@ -122,8 +139,8 @@ func run(addr, cert, key, discovery, dnssd, mirror string, multicast bool, acc a
 				return err
 			}
 		}
-	} else if acc.public || acc.tokenFile != "" || acc.keyFile != "" {
-		return fmt.Errorf("-public, -token-file and -key-file need -accounts")
+	} else if acc.public || acc.tokenFile != "" || acc.keyFile != "" || acc.store != "" {
+		return fmt.Errorf("-public, -token-file, -key-file and -store need -accounts")
 	}
 	s, err := server.New(lib, opts)
 	if err != nil {

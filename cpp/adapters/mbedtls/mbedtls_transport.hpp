@@ -4,7 +4,25 @@
 // mbedTLS (LANTERN_MBEDTLS), linked as Lantern::mbedtls; the library itself
 // needs none of it.
 //
-// HTTP/1.1, one request per connection (Connection: close). The server's
+// HTTP/1.1. A connection is kept after an answer read to its end, so that
+// the next request needs no TLS handshake (Options::kept_connections and
+// idle_timeout bound them). It is taken again only for:
+// - the same host and port, and the same Authorization;
+// - the same decision on the key: the ServerTrust has not changed since
+//   (generation()), and is asked again about the key the connection showed;
+//   a ConnectionCheck (a peer's connection) is asked too, and a peer's
+//   connection never serves the server, nor the reverse;
+// - a GET or a HEAD, the requests that may be sent twice: when the server
+//   had closed the connection, the request goes once more, on a new one.
+//   Any other method always has a new connection.
+// A console going to sleep loses its connections: call close_idle() then.
+// Without it, one kept longer than idle_timeout, on the wall clock too, is
+// not taken.
+//
+// send() may be called from several threads if the RandomSource may: each
+// request has a connection to itself.
+//
+// The server's
 // key (SPEC.md § 5.3) goes through a ServerTrust (tls.hpp): mbedTLS's
 // verification callback hands the adapter each certificate of the chain;
 // the leaf's SPKI goes to ServerTrust::accept(), which decides with a pin,
@@ -18,6 +36,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string_view>
 
@@ -40,6 +59,13 @@ struct Options
     std::string_view ca_pem;
     // Annex B.1: the connection, the TLS handshake, and each read after.
     std::chrono::milliseconds timeout { 10000 };
+    // The connections kept open between requests, at most, all servers
+    // together (each holds a socket and mbedTLS's two record buffers, about
+    // 40 KB); 0: none, each request says Connection: close.
+    std::size_t kept_connections = 2;
+    // How long one may wait for its next request. No timer closes it: that
+    // is looked at when a request is sent.
+    std::chrono::milliseconds idle_timeout { 15000 };
 };
 
 class MbedTlsTransport final : public Transport
@@ -54,6 +80,11 @@ class MbedTlsTransport final : public Transport
     ~MbedTlsTransport() override;
 
     [[nodiscard]] Result<void> send(const Request& request, ResponseHandler& handler) override;
+
+    // Closes the connections kept: before the console sleeps, when the
+    // network changes, or when the app is done with the server for a while.
+    // A request under way is not touched.
+    void close_idle() noexcept;
 
     // The lowest TLS version the handshake accepts (the configuration's
     // minimum: TLS 1.2, SPEC.md § 2, L-2-9); the maximum is mbedTLS's.

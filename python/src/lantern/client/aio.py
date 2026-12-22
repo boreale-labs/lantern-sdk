@@ -30,6 +30,8 @@ from lantern._generated.models import (
     AdminUser,
     AdminUsers,
     App,
+    AppBackup,
+    AppBackups,
     AppsPage,
     Changes,
     CheatSet,
@@ -842,6 +844,54 @@ class AsyncLanternClient:
         if self.core.base is None:
             await self.handshake()
         await self._send(self.core.delete(self.core.v1(self.core.save_path(save.title_id, save.save_id)), "save"))
+
+    # An app's own backups (SPEC.md § 9.5).
+
+    async def app_backups(
+        self,
+        homebrew: str | None = None,
+        *,
+        platform: str | None = None,
+        page_size: int | None = None,
+        cursor: str | None = None,
+    ) -> AppBackups:
+        """LanternClient.app_backups(), awaited."""
+        return await self._send(self.core.app_backups(homebrew, platform, page_size, cursor))
+
+    def iter_app_backups(
+        self, homebrew: str | None = None, *, platform: str | None = None, page_size: int | None = None
+    ) -> AsyncIterator[AppBackup]:
+        return self._pages(
+            self.core.app_backups(homebrew, platform, page_size, None), lambda p: p.items, lambda p: p.next
+        )
+
+    async def app_backups_open(self) -> bool:
+        """LanternClient.app_backups_open(), awaited."""
+        if self.core.hello is None:
+            await self.handshake()
+        return self.core.app_backups_open()
+
+    async def send_app_backup(self, homebrew: str, sealed: bytes, *, platform: str | None = None) -> AppBackup:
+        """LanternClient.send_app_backup(), awaited."""
+        if self.core.hello is None:
+            await self.handshake()
+        return await self._send(self.core.app_backup_post(homebrew, sealed, platform))
+
+    async def open_app_backup(self, homebrew: str, backup: AppBackup, key: e2e.SaveKey) -> bytes:
+        """LanternClient.open_app_backup(), awaited; decrypted in a worker thread."""
+        self.core.check_app_backup(homebrew, backup, key)
+        if self.core.base is None:
+            await self.handshake()
+        url = self.core.v1(self.core.app_backup_path(homebrew, backup.backup_id))
+        sealed = await self.fetch(url, sha256=backup.sha256, size=backup.size)
+        return await asyncio.to_thread(e2e.decrypt, key, sealed, homebrew=homebrew)
+
+    async def delete_app_backup(self, backup: AppBackup) -> None:
+        await self._send(self.core.app_backups_erase(backup.homebrew, backup.backup_id, backup.platform))
+
+    async def delete_app_backups(self, homebrew: str, *, platform: str | None = None) -> None:
+        """LanternClient.delete_app_backups(), awaited."""
+        await self._send(self.core.app_backups_erase(homebrew, None, platform))
 
     # Cheats, written (SPEC.md § 10).
 

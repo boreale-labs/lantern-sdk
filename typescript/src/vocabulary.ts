@@ -33,6 +33,7 @@ export const FAMILIES = [
   "deltas",
   "account",
   "messages",
+  "app_backups",
 ] as const;
 export type Family = (typeof FAMILIES)[number];
 /** A platform's name (SPEC.md § 4.3). */

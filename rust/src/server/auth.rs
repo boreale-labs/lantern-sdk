@@ -138,6 +138,29 @@ pub struct TokenRecord {
     pub last_used: Option<i64>,
 }
 
+impl TokenRecord {
+    /// The record of the device `id` of `account`: for a [`Tokens`] of the
+    /// application's own to build again what it kept, its other fields then set
+    /// one by one. All of them count: a `key`, an `expires` or a `rating_cap`
+    /// left out gives the token more than was approved.
+    #[must_use]
+    pub fn new(id: &str, account: &str, device: &str, scopes: Vec<String>, created: i64) -> Self {
+        Self {
+            id: id.to_owned(),
+            account: account.to_owned(),
+            device: device.to_owned(),
+            scopes,
+            created,
+            expires: None,
+            key: None,
+            rating_cap: None,
+            invitation: None,
+            app: None,
+            last_used: None,
+        }
+    }
+}
+
 /// The tokens of a server, kept by the SHA-256 (lower-case hex) of the token
 /// (SPEC.md § 5.1: the server keeps only a hash). The application's to
 /// persist; [`MemoryTokens`] keeps them in memory.

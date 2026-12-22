@@ -106,6 +106,21 @@ pub struct UploadSession {
     pub offset: u64,
 }
 
+impl UploadSession {
+    /// An upload that holds no byte yet: for a [`SaveStore`] of the application's
+    /// own to build again what it kept, its `offset` then set.
+    #[must_use]
+    pub fn new(id: &str, user: &str, save: Save, expires: i64) -> Self {
+        Self {
+            id: id.to_owned(),
+            user: user.to_owned(),
+            save,
+            expires,
+            offset: 0,
+        }
+    }
+}
+
 /// Where a server keeps save backups and the uploads under way. It keeps
 /// bytes and documents: the server does the protocol's work (the fields, the
 /// digests, the limits, the pruning beyond [`SaveLimits::kept`], the zip or

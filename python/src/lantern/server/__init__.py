@@ -6,7 +6,8 @@ checks signed requests, redeems invitations, applies rating caps and answers the
 (MemorySaveStore, FileSaveStore) it keeps save backups, encrypted ones
 among them, with a RequestStore (MemoryRequests) requests for games, with an ActivityStore (MemoryActivity,
 SqliteActivity) what each account's devices did, and with a MessageStore (MemoryMessages, SqliteMessages) the
-messages between the accounts and the administrators. The pieces it is made of
+messages between the accounts and the administrators, and with an AppBackupStore (MemoryAppBackups,
+FileAppBackups) the apps' own backups, which it cannot read. The pieces it is made of
 (problem+json, cursors, files with ranges and digests, the platform filter,
 the handshake, the pairing desk, LAN discovery) are usable on their own.
 Flask and FastAPI adapters are in lantern.server.flask and
@@ -17,6 +18,13 @@ from lantern.server.about import ServerAbout
 from lantern.server.accounts import UNSET, AccountError, Accounts, Device, Invitation, MemoryAccounts, User
 from lantern.server.activity import ActivityStore, MemoryActivity, StoredActivity
 from lantern.server.app import LanternApp, check_content_digest
+from lantern.server.app_backups import (
+    AppBackupLimits,
+    AppBackupStore,
+    FileAppBackups,
+    MemoryAppBackups,
+    StoredAppBackup,
+)
 from lantern.server.deprecation import Deprecated
 from lantern.server.discovery import DiscoveryResponder, advertise_dnssd, discovery_reply
 from lantern.server.files import FileRef, file_response, parse_range
@@ -69,6 +77,8 @@ __all__ = [
     "Accounts",
     "AccountsSchemaError",
     "ActivityStore",
+    "AppBackupLimits",
+    "AppBackupStore",
     "Authenticate",
     "ChangeLog",
     "CheatWriter",
@@ -77,6 +87,7 @@ __all__ = [
     "Deprecated",
     "Device",
     "DiscoveryResponder",
+    "FileAppBackups",
     "FileRef",
     "FileSaveStore",
     "Invitation",
@@ -87,6 +98,7 @@ __all__ = [
     "MediaSource",
     "MemoryAccounts",
     "MemoryActivity",
+    "MemoryAppBackups",
     "MemoryLibrary",
     "MemoryMessages",
     "MemoryRequests",
@@ -115,6 +127,7 @@ __all__ = [
     "SqliteRequests",
     "SqliteSync",
     "StoredActivity",
+    "StoredAppBackup",
     "StoredMessage",
     "StoredRequest",
     "Subject",

@@ -20,12 +20,15 @@ import dataclasses
 import functools
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TypeVar
 
 from lantern import sync as syncing
-from lantern.models import ClientApp, RatingCap
+from lantern.digest import sha256_hex
+from lantern.models import AppBackup, AppEncryption, ClientApp, RatingCap
 from lantern.server.accounts import AccountError, Accounts, token_hash, typed_code
 from lantern.server.activity import ACTIVITY_LIMIT, ActivityStore, StoredActivity
+from lantern.server.app_backups import AppBackupStore
 from lantern.server.file_index import Entry, IndexStore
 from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
@@ -606,9 +609,82 @@ MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
 )
 
 
+# An app's own backups (SPEC.md § 9.5).
+
+
+def _backup(n: int, homebrew: str = "org.example.frostline") -> tuple[AppBackup, bytes]:
+    data = b"LTNAPP01" + bytes([n]) * 120
+    return AppBackup(
+        platform="switch",
+        homebrew=homebrew,
+        backup_id=f"b_{n}",
+        created="2026-12-22T09:00:00Z",
+        size=len(data),
+        sha256=sha256_hex(data),
+        device="Living room Switch",
+        device_id="d_1",
+        encryption=AppEncryption(scheme="lantern-app-e2e-1", key_id="0a1b2c3d4e5f6071"),
+    ), data
+
+
+def _kept(store: AppBackupStore, user: str) -> list[str]:
+    return [b.entry.backup_id for b in store.backups(user)]
+
+
+def _bytes(store: AppBackupStore, user: str, backup_id: str) -> bytes | None:
+    file = store.archive(user, backup_id)
+    if file is None:
+        return None
+    return file.data if file.data is not None else Path(file.path).read_bytes()
+
+
+def a_backup_is_kept_as_sent(store: AppBackupStore) -> None:
+    """L-9.5-4, L-9.5-8"""
+    assert list(store.backups("lea")) == [] and store.archive("lea", "b_1") is None
+    for n in (2, 1, 3):
+        store.keep("lea", *_backup(n))
+    entry, data = _backup(2)
+    first = store.backups("lea")[0]
+    assert first.entry == entry and _bytes(store, "lea", "b_2") == data
+    assert _kept(store, "lea") == ["b_2", "b_1", "b_3"]  # the order they came in
+    orders = [b.seq for b in store.backups("lea")]
+    assert orders == sorted(set(orders))
+    assert list(store.backups("noa")) == [] and store.archive("noa", "b_2") is None
+
+
+def a_backup_erased_is_gone(store: AppBackupStore) -> None:
+    """L-9.5-11"""
+    for n in (1, 2, 3):
+        store.keep("lea", *_backup(n))
+    store.keep("noa", *_backup(4))
+    last = store.backups("lea")[-1].seq
+    store.drop("lea", {"b_1", "b_3", "b_4", "b_none"})  # b_4 is another's: nothing
+    assert _kept(store, "lea") == ["b_2"] and _kept(store, "noa") == ["b_4"]
+    assert store.archive("lea", "b_1") is None and store.archive("noa", "b_4") is not None
+    store.keep("lea", *_backup(5))
+    assert store.backups("lea")[-1].seq > last  # an order is never given again
+
+
+def an_account_deleted_leaves_no_backup(store: AppBackupStore) -> None:
+    store.keep("lea", *_backup(1))
+    store.keep("lea", *_backup(2, "org.example.lamp"))
+    store.keep("noa", *_backup(3))
+    store.forget("lea")
+    store.forget("lea")
+    assert _kept(store, "lea") == [] and store.archive("lea", "b_1") is None and _kept(store, "noa") == ["b_3"]
+
+
+APP_BACKUPS_CONTRACT: tuple[Callable[[AppBackupStore], None], ...] = (
+    a_backup_is_kept_as_sent,
+    a_backup_erased_is_gone,
+    an_account_deleted_leaves_no_backup,
+)
+
+
 __all__ = [
     "ACCOUNTS_CONTRACT",
     "ACTIVITY_CONTRACT",
+    "APP_BACKUPS_CONTRACT",
     "CHANGELOG_CONTRACT",
     "INDEX_CONTRACT",
     "MESSAGES_CONTRACT",

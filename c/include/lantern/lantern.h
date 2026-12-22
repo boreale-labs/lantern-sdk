@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 26
+#define LANTERN_C_API_VERSION 27
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -880,7 +880,7 @@ enum
     LANTERN_FAMILY_ENCRYPTED_SAVES = 14,
     /* Since API 6 (draft 0.7) */
     LANTERN_FAMILY_DELTAS = 15,
-    /* Since API 26 (draft 0.11) */
+    /* Since API 27 (draft 0.11) */
     LANTERN_FAMILY_ACCOUNT  = 16,
     LANTERN_FAMILY_MESSAGES = 17
 };
@@ -888,7 +888,7 @@ enum
  * to this caller. */
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family);
 
-/* Since API 26. The server's icon (§ 4.2, `about.icon`): the bytes of a PNG or
+/* Since API 27. The server's icon (§ 4.2, `about.icon`): the bytes of a PNG or
  * a JPEG, checked before anything decodes them (its size, its SHA-256, not
  * animated, a square of 64 to 512 pixels: L-4.2-15). LANTERN_ABSENT when the
  * server has none, or one that fails: show something of your own, and no
@@ -935,7 +935,7 @@ LANTERN_API lantern_status lantern_client_forget(
 
 /* ---------------------------------------------------------- Pairing (§ 5.2) */
 
-/* Since API 26. The app a device runs and its version (§ 5.2, § 5.8), shown
+/* Since API 27. The app a device runs and its version (§ 5.2, § 5.8), shown
  * beside the device to its user and to the administrators. Both are needed: 1
  * to 512 bytes, without control characters. */
 typedef struct lantern_client_app_input
@@ -955,7 +955,7 @@ typedef struct lantern_pairing_options
     /* A token without a device key, for a server that still takes them;
      * false (the default): a key is made and the token bound to it. */
     bool bearer_only;
-    /* Since API 26. The app that pairs; NULL: not said. */
+    /* Since API 27. The app that pairs; NULL: not said. */
     const lantern_client_app_input* app;
 } lantern_pairing_options;
 
@@ -1302,7 +1302,7 @@ LANTERN_API bool lantern_app_included(
  * `size`, then the smaller `id`. One of `variants`, NULL for none. */
 LANTERN_API const lantern_app* lantern_prefer_variant(const lantern_app* const* variants, size_t count);
 
-/* ------------------------------ Consoles (§ 6.1, § 8.2, Annex A.1; API 26) */
+/* ------------------------------ Consoles (§ 6.1, § 8.2, Annex A.1; API 27) */
 
 /* The console a package is made for, where a platform has several ("switch1"
  * and "switch2"). A client that knows its own console asks before it
@@ -1797,7 +1797,7 @@ enum
     LANTERN_EVENT_SAVE     = 4,
     LANTERN_EVENT_SYNC     = 5,
     LANTERN_EVENT_SHUTDOWN = 6,
-    LANTERN_EVENT_MESSAGE  = 7 /* since API 26 */
+    LANTERN_EVENT_MESSAGE  = 7 /* since API 27 */
 };
 /* "ready", "library"…; "" for another value. */
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind);
@@ -1903,9 +1903,9 @@ LANTERN_API lantern_str lantern_sync_event_get_collection(const lantern_sync_eve
 LANTERN_API uint64_t lantern_sync_event_get_rev(const lantern_sync_event* event);
 /* Seconds before connecting again; false when the event gives none. */
 LANTERN_API bool lantern_shutdown_event_get_retry(const lantern_shutdown_event* event, uint64_t* out);
-/* Since API 26. For an administrator: whose request it is; empty otherwise. */
+/* Since API 27. For an administrator: whose request it is; empty otherwise. */
 LANTERN_API lantern_str lantern_request_event_get_user(const lantern_request_event* event);
-/* Since API 26. A message was written, or, without `id`, the account read or
+/* Since API 27. A message was written, or, without `id`, the account read or
  * removed some elsewhere (§ 5.9). Its text is never here: read the messages
  * again (L-18.2-6). */
 typedef struct lantern_message_event lantern_message_event;
@@ -2488,7 +2488,7 @@ LANTERN_API lantern_status lantern_static_library_open(lantern_static_files* fil
 LANTERN_API void lantern_static_library_free(lantern_static_library* library);
 /* Borrowed. */
 LANTERN_API const lantern_handshake* lantern_static_library_handshake(const lantern_static_library* library);
-/* Since API 26. The library's icon, as lantern_client_server_icon() gives a
+/* Since API 27. The library's icon, as lantern_client_server_icon() gives a
  * server's: LANTERN_ABSENT when it has none, or one that fails the check. */
 LANTERN_API lantern_status lantern_static_library_server_icon(
     lantern_static_library* library, lantern_string** out, lantern_error* error);
@@ -2582,7 +2582,7 @@ LANTERN_API lantern_status lantern_canonical_number(
 LANTERN_API lantern_status lantern_client_admin_delete_user(
     lantern_client* client, const char* name, const char* confirm, lantern_error* error);
 
-/* ----------------------------- The account of a device (§ 5.8; API 26) */
+/* ----------------------------- The account of a device (§ 5.8; API 27) */
 
 /* The account this device is of, and the device itself, for any active token,
  * with the counts and the scopes its scopes let it read. */
@@ -2619,7 +2619,7 @@ LANTERN_API lantern_status lantern_client_erase_activity(lantern_client* client,
 /* "download", "save", "request", "signed_in" or "signed_out". */
 LANTERN_API bool lantern_is_activity_kind(const char* kind);
 
-/* ----------------------------------------- Messages (§ 5.9; API 26) */
+/* ----------------------------------------- Messages (§ 5.9; API 27) */
 
 /* The conversation with the administrators and their announcements, the newest
  * first, with the count of those not read (scope `messages`). Show `body` and
@@ -2770,7 +2770,7 @@ typedef struct lantern_app_entry
     bool has_chunks;
     uint64_t chunks_size;
     uint8_t chunks_sha256[32];
-    /* Since API 26. The consoles the package is made for (§ 6.1), 8 at most,
+    /* Since API 27. The consoles the package is made for (§ 6.1), 8 at most,
      * each once: "switch1", "switch2", those of the platform's profile. Only
      * what the file states (lantern_package_consoles()), never a guess; none:
      * not known. */
@@ -2962,7 +2962,7 @@ typedef struct lantern_package_extra
     uint64_t chunks_size;
     uint8_t chunks_sha256[32];
 } lantern_package_extra;
-/* Since API 26. The consoles a package is made for (§ 8.2), as
+/* Since API 27. The consoles a package is made for (§ 8.2), as
  * `lantern_app_entry` has them; frozen. */
 typedef struct lantern_consoles
 {
@@ -3071,12 +3071,12 @@ typedef struct lantern_homebrew_entry
      * none for any; `package_count` of them otherwise). */
     const lantern_package_extra* package_extra;
     const lantern_package_extra* packages_extra;
-    /* Since API 26. The consoles of `package` (NULL: not known) and of
+    /* Since API 27. The consoles of `package` (NULL: not known) and of
      * `packages`, one per package of it and in its order (NULL: not known for
      * any). */
     const lantern_consoles* package_consoles;
     const lantern_consoles* packages_consoles;
-    /* Since API 26. The same program built for other consoles than
+    /* Since API 27. The same program built for other consoles than
      * `package`'s (§ 8.2, L-8.2-11), 8 at most, with their mirrors and chunk
      * index (NULL: none for any) and the consoles of each (required). */
     const lantern_package_entry* console_packages;
@@ -3292,7 +3292,7 @@ typedef struct lantern_device_info
     int64_t expires; /* Unix seconds */
     const lantern_rating_cap_input* rating_cap; /* NULL: none (§ 5.6) */
     const char* invitation; /* the invitation ("i_…") it came by; NULL or "": none */
-    /* Since API 26 (§ 5.8). What it runs, when it says so (NULL: it did not),
+    /* Since API 27 (§ 5.8). What it runs, when it says so (NULL: it did not),
      * and when its token last came, to the minute. */
     const lantern_client_app_input* app;
     bool has_last_used;
@@ -3333,7 +3333,7 @@ typedef struct lantern_pairing_info
     int64_t token_lifetime; /* seconds */
     bool has_polled;
     int64_t polled; /* Unix seconds of the last poll answered 202 or 200 (L-5.2-15) */
-    /* Since API 26. What the device runs, when it says so; NULL: it did not. */
+    /* Since API 27. What the device runs, when it says so; NULL: it did not. */
     const lantern_client_app_input* app;
 } lantern_pairing_info;
 
@@ -3487,13 +3487,13 @@ typedef struct lantern_account_callbacks
     lantern_status (*redeem_invitation)(
         void* user, lantern_str code, int64_t now, lantern_invitation_sink* sink, lantern_error* error);
     void (*release)(void* user);
-    /* Since API 26. Changes a device's name (`name`, not NULL) and the app it
+    /* Since API 27. Changes a device's name (`name`, not NULL) and the app it
      * says it runs (`app`, not NULL), and adds the device as it is then;
      * nothing when there is none. NULL: a device that renames itself (§ 5.8)
      * gets a 500. */
     lantern_status (*update_device)(void* user, lantern_str id, const char* name,
         const lantern_client_app_input* app, lantern_device_sink* sink, lantern_error* error);
-    /* Since API 26. Notes when the device's token last came (Unix seconds, to
+    /* Since API 27. Notes when the device's token last came (Unix seconds, to
      * the minute): called once a minute at most per device. An unknown device
      * is nothing to say. NULL: no such time is kept. */
     lantern_status (*used)(void* user, lantern_str id, int64_t when, lantern_error* error);
@@ -3590,7 +3590,7 @@ LANTERN_API lantern_status lantern_request_store_create_memory(
     const lantern_allocator* allocator, lantern_request_store** out, lantern_error* error);
 LANTERN_API void lantern_request_store_free(lantern_request_store* store);
 
-/* ------------------------------ Stores kept across a restart (API 26) */
+/* ------------------------------ Stores kept across a restart (API 27) */
 
 /* Named blobs: where the library's own activity and message stores keep a
  * snapshot, written after every change. A name is 1 to 96 letters, digits,
@@ -3632,7 +3632,7 @@ enum
     LANTERN_DURABLE_NEWER = 2
 };
 
-/* --------------------- What an account's devices did (§ 5.8; API 26) */
+/* --------------------- What an account's devices did (§ 5.8; API 27) */
 
 /* An item, as kept: `user`, `device_id` and `seq` beside what clients read. It
  * holds no address, key or token. A text it has not is "" (NULL is taken as
@@ -3698,7 +3698,7 @@ LANTERN_API lantern_status lantern_activity_store_create_durable(lantern_blob_st
 LANTERN_API lantern_durable_state lantern_activity_store_state(const lantern_activity_store* store);
 LANTERN_API void lantern_activity_store_free(lantern_activity_store* store);
 
-/* ------------------ Messages with the administrators (§ 5.9; API 26) */
+/* ------------------ Messages with the administrators (§ 5.9; API 27) */
 
 /* A message, as kept. A text it has not is "" (NULL is taken as ""). */
 typedef struct lantern_message_info
@@ -4000,14 +4000,14 @@ LANTERN_API lantern_status lantern_sync_store_create_memory(lantern_random* rand
     const lantern_allocator* allocator, lantern_sync_store** out, lantern_error* error);
 LANTERN_API void lantern_sync_store_free(lantern_sync_store* store);
 
-/* Since API 26. A text in one of the languages it is written in ("fr",
+/* Since API 27. A text in one of the languages it is written in ("fr",
  * "pt-BR"). Frozen. */
 typedef struct lantern_localized_text
 {
     const char* language;
     const char* text;
 } lantern_localized_text;
-/* Since API 26. What a server says of itself in its handshake (§ 4.2,
+/* Since API 27. What a server says of itself in its handshake (§ 4.2,
  * `about`); every member may be left empty. It is public, with or without a
  * token (L-4.2-11): put in it only what the server's owner chose to publish
  * (L-4.2-12). Copied when the server is made. */
@@ -4179,21 +4179,21 @@ typedef struct lantern_server_options
      * a change tells the account's devices with the event `sync` when
      * `events` is on. Borrowed: it outlives the server. */
     lantern_sync_store* sync;
-    /* Since API 26. What the server says of itself (§ 4.2); NULL: nothing. */
+    /* Since API 27. What the server says of itself (§ 4.2); NULL: nothing. */
     const lantern_server_about* about;
-    /* Since API 26. The message of the day in several languages, instead of
+    /* Since API 27. The message of the day in several languages, instead of
      * `motd`: the caller gets the best for its Accept-Language. */
     const lantern_localized_text* motds;
     size_t motd_count;
-    /* Since API 26. The language of `motd` and of `about->text`; NULL: "en". */
+    /* Since API 27. The language of `motd` and of `about->text`; NULL: "en". */
     const char* language;
-    /* Since API 26. What the accounts' devices did (§ 5.8), for each account to
+    /* Since API 27. What the accounts' devices did (§ 5.8), for each account to
      * read and erase: where it is kept (NULL: nothing is noted), and for how
      * many days, 1 to 90 (0: 30). It needs `accounts`. Borrowed: it outlives
      * the server. */
     lantern_activity_store* activity;
     uint32_t activity_days;
-    /* Since API 26. Messages between an account and the administrators (§ 5.9),
+    /* Since API 27. Messages between an account and the administrators (§ 5.9),
      * for the accounts with the scope `messages`: where they are kept (NULL:
      * the server offers none). It needs `accounts`. Borrowed: it outlives the
      * server. */
@@ -4336,12 +4336,12 @@ LANTERN_API lantern_status lantern_server_approve_pairing(const lantern_server* 
 LANTERN_API lantern_status lantern_server_refuse_pairing(
     const lantern_server* server, lantern_str code, lantern_error* error);
 
-/* Since API 26. Revokes a device's token at once (§ 5.8), for the app's own
+/* Since API 27. Revokes a device's token at once (§ 5.8), for the app's own
  * pages: its next request is a 401, its streams end, and its account's activity
  * says it signed out. LANTERN_ABSENT when there is no such device. */
 LANTERN_API lantern_status lantern_server_revoke_device(
     const lantern_server* server, const char* id, lantern_error* error);
-/* Since API 26. A message the administrators write from the app's own pages: to
+/* Since API 27. A message the administrators write from the app's own pages: to
  * one account, `user`, or to `everyone` there is now. */
 typedef struct lantern_server_message
 {
@@ -4456,7 +4456,7 @@ typedef struct lantern_static_export_options
     size_t platform_count;
     /* Items per page, 1 to 1000; 0: 100 (§ 21.2). */
     uint32_t page_size;
-    /* Since API 26. What the library says of itself (§ 4.2), its icon among its
+    /* Since API 27. What the library says of itself (§ 4.2), its icon among its
      * files; `account_url` is a server's, and left out. NULL: nothing. */
     const lantern_server_about* about;
 } lantern_static_export_options;

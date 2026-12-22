@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/app-backup.json",
+  "title": "An app's backup",
+  "description": "The answer to POST <base>/v1/app-backups/{homebrew} (SPEC.md § 9.5).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/app_backup"
+    }
+  ]
+}
