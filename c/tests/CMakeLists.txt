@@ -15,6 +15,7 @@ add_custom_command(OUTPUT ${LANTERN_C_VECTORS}
         ${LANTERN_SPEC_DIR}/vectors/signatures.json ${LANTERN_SPEC_DIR}/vectors/spki.json
         ${LANTERN_SPEC_DIR}/vectors/paths.json ${LANTERN_SPEC_DIR}/vectors/canonical-json.json
         ${LANTERN_SPEC_DIR}/vectors/chunks.json ${LANTERN_SPEC_DIR}/vectors/app-requires.json
+        ${LANTERN_SPEC_DIR}/vectors/app-backups.json
         ${LANTERN_SPEC_DIR}/vectors/nup-placement.json ${LANTERN_SPEC_DIR}/vectors/peer-pinning.json
         ${LANTERN_SPEC_DIR}/vectors/min-system.json
         ${LANTERN_SPEC_DIR}/vectors/consoles.json ${LANTERN_SPEC_DIR}/vectors/server-icon.json
@@ -48,6 +49,7 @@ set(LANTERN_C_UNIT_SOURCES
     unit/accounts_tests.c
     unit/account_messages_tests.c
     unit/consoles_icon_tests.c
+    unit/app_backups_tests.c
     unit/catalog_tests.c
     unit/homebrew_server_tests.c
     unit/cheats_server_tests.c

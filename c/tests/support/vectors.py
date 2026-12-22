@@ -309,6 +309,38 @@ def main():
                      f"{c_string(r['save_key'])}, {c_string(r['sha256'])} }},")
         assert r["opens"] is False
     lines.append("};")
+    # An app's own backups (§ 9.5): the same, each under its homebrew's id
+    app_backups = json.loads((vectors / "app-backups.json").read_text(encoding="utf-8"))
+    lines.append("typedef struct app_backup_case")
+    lines.append("{")
+    lines.append("    const char* homebrew;")
+    lines.append("    backup_case sealed; /* archive: the content */")
+    lines.append("} app_backup_case;")
+    lines.append("static const app_backup_case app_backup_cases[] = {")
+    for b in app_backups["backups"]:
+        content = b["content"]
+        if isinstance(content, str):
+            text, size = c_string(content), len(content) // 2
+        else:
+            text, size = "NULL", content["size"]
+        lines.append(f"    {{ {c_string(b['homebrew'])}, {{ {c_string(b['name'])}, {c_string(b['save_key'])}, "
+                     f"{c_string(b['file_key'])}, {c_string(b['wrap_nonce'])}, {text}, {size}U, "
+                     f"{c_string(b['header'])}, {b['size']}U, {c_string(b['sha256'])}, "
+                     f"{c_string(b.get('encrypted', ''))} }} }},")
+    lines.append("};")
+    lines.append("typedef struct refused_app_backup")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* save_key;")
+    lines.append("    const char* homebrew;")
+    lines.append("    const char* data;")
+    lines.append("} refused_app_backup;")
+    lines.append("static const refused_app_backup refused_app_backups[] = {")
+    for r in app_backups["refused"]:
+        lines.append(f"    {{ {c_string(r['name'])}, {c_string(r['save_key'])}, {c_string(r['homebrew'])}, "
+                     f"{c_string(r['data'])} }},")
+        assert r["opens"] is False
+    lines.append("};")
     lines.append("typedef struct phrase_case")
     lines.append("{")
     lines.append("    const char* name;")

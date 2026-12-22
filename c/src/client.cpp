@@ -206,7 +206,7 @@ LANTERN_API const lantern_handshake* lantern_client_server(const lantern_client*
 
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family)
 {
-    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_MESSAGES)
+    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_APP_BACKUPS)
         return 0;
     return client->client.offers(static_cast<lantern::Family>(family));
 }
@@ -666,6 +666,65 @@ LANTERN_API lantern_status lantern_client_upload_resumable(lantern_client* clien
         client->client.upload_resumable(text(title_id), settings, *source->impl, progress->progress,
             max_chunk == 0 ? std::size_t { 1024 } * 1024 : max_chunk, text(platform)),
         out, error);
+}
+
+LANTERN_API lantern_status lantern_client_app_backups(lantern_client* client,
+    const lantern_app_backups_query* query, lantern_app_backups** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out                              = nullptr;
+    const lantern_app_backups_query q = copy_struct(query);
+    lantern::AppBackupsQuery asked;
+    asked.homebrew = text(q.homebrew);
+    asked.platform = text(q.platform);
+    asked.cursor   = text(q.cursor);
+    if (q.page_size != 0)
+        asked.page_size = q.page_size;
+    return give(client, client->client.app_backups(asked), out, error);
+}
+
+LANTERN_API bool lantern_client_app_backups_open(const lantern_client* client)
+{
+    return client != nullptr && client->client.app_backups_open();
+}
+
+LANTERN_API lantern_status lantern_client_send_app_backup(lantern_client* client, const char* homebrew,
+    lantern_upload_source* sealed, uint64_t size, const char* platform, lantern_app_backup** out,
+    lantern_error* error)
+{
+    if (client == nullptr || sealed == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.send_app_backup(text(homebrew), *sealed->impl, size, text(platform)),
+        out, error);
+}
+
+LANTERN_API lantern_status lantern_client_open_app_backup(lantern_client* client, const char* homebrew,
+    const lantern_app_backup* backup, const lantern_save_key* key, lantern_download_sink* out,
+    lantern_error* error)
+{
+    if (client == nullptr || homebrew == nullptr || backup == nullptr || key == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    return done(client->client.open_app_backup(
+                    text(homebrew), *as(backup), *reinterpret_cast<const lantern::SaveKey*>(key), *out->impl),
+        error);
+}
+
+LANTERN_API lantern_status lantern_client_delete_app_backup(
+    lantern_client* client, const lantern_app_backup* backup, lantern_error* error)
+{
+    if (client == nullptr || backup == nullptr)
+        return usage(error, "a NULL argument");
+    return done(client->client.delete_app_backup(*as(backup)), error);
+}
+
+LANTERN_API lantern_status lantern_client_delete_app_backups(
+    lantern_client* client, const char* homebrew, const char* platform, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.delete_app_backups(text(homebrew), text(platform)), error);
 }
 
 LANTERN_API lantern_status lantern_client_requests(
