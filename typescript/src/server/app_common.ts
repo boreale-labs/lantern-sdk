@@ -466,6 +466,7 @@ export interface LanternAppOptions {
   /**
    * Messages between the accounts and the administrators (SPEC.md § 5.9): where they are kept (true:
    * MemoryMessageStore; `SqliteMessageStore` of `lantern-protocol/node` in a file). Without it, the family is off.
+   * With `telemetry`, `writeToConsoles()` writes to the accounts of the consoles chosen by it.
    */
   messages?: MessageStore | true;
   messageLimits?: Partial<MessageLimits>;

@@ -292,6 +292,11 @@ export interface TelemetryAccounts {
   devices: (user?: string) => Maybe<ReadonlySet<string>>;
   /** Whether there is such an account. */
   exists: (user: string) => Maybe<boolean>;
+  /**
+   * Called when the use `messages` of an entry stops, by whatever way, before anything of it is erased: the messages
+   * chosen by it name its console no more (L-5.9-51). It must not wait for a method of TelemetryRecords.
+   */
+  unchosen?: (entry: StoredTelemetry) => Maybe<void>;
   now?: () => Date;
 }
 
@@ -408,6 +413,16 @@ export class TelemetryRecords {
       await this.#sweep();
   }
 
+  /**
+   * Erases what is to go of an account's telemetry, or, once a minute at most, of everyone's: for what depends on it.
+   */
+  async settle(user?: string): Promise<void> {
+    await this.#alone(async () => {
+      if (user === undefined) await this.#sweepWhenDue();
+      else await this.#of(user);
+    });
+  }
+
   /** The account's entries as they stand now, the last received first. */
   async #of(user: string): Promise<StoredTelemetry[]> {
     await this.#sweepWhenDue();
@@ -429,7 +444,7 @@ export class TelemetryRecords {
     const s = this.#settings;
     if (!known.has(e.deviceId)) {
       // Signed out or revoked: as if all was stopped (L-5.10-33).
-      if (await this.#accounts.exists(e.user)) await this.store.drop(e, e.consent);
+      if (await this.#accounts.exists(e.user)) await this.#drop(e, e.consent);
       else await this.store.forget(e.user);
       return undefined;
     }
@@ -437,7 +452,7 @@ export class TelemetryRecords {
     const days = shorter(e.historyDays, s.historyDays);
     const endless = uses.includes("history") && e.since !== undefined && days === null;
     if (e.received < this.#minute(s.days) && !endless) {
-      await this.store.drop(e); // L-5.10-34
+      await this.#drop(e); // L-5.10-34
       return undefined;
     }
     // A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the document; the
@@ -450,10 +465,10 @@ export class TelemetryRecords {
     const document = (await this.store.document(e)) ?? {};
     for (const section of unwanted) delete document[section];
     const { since, ...rest } = e;
-    if (since === undefined || !uses.includes("history")) return this.#save({ ...rest, uses }, document);
+    if (since === undefined || !uses.includes("history")) return this.#save({ ...rest, uses }, document, undefined, e);
     const held = (await this.store.history(e)) ?? historyOf(undefined);
     const [history, from] = this.#trimmed(historyWithout(held, unwanted), since, days);
-    return this.#save({ ...rest, uses, since: from }, document, history);
+    return this.#save({ ...rest, uses, since: from }, document, history, e);
   }
 
   /** A time, `days` ago, to the minute. */
@@ -477,7 +492,19 @@ export class TelemetryRecords {
     ];
   }
 
-  async #save(entry: StoredTelemetry, document: Doc, history?: TelemetryHistory): Promise<StoredTelemetry> {
+  async #drop(e: StoredTelemetry, ended?: string): Promise<void> {
+    if (e.uses.includes("messages")) await this.#accounts.unchosen?.(e);
+    await this.store.drop(e, ended);
+  }
+
+  /** Keeps an entry in place of `was`. */
+  async #save(
+    entry: StoredTelemetry,
+    document: Doc,
+    history: TelemetryHistory | undefined,
+    was: StoredTelemetry | undefined,
+  ): Promise<StoredTelemetry> {
+    if (was?.uses.includes("messages") && !entry.uses.includes("messages")) await this.#accounts.unchosen?.(was);
     const measured = {
       ...entry,
       sections: SECTIONS.filter((s) => Object.hasOwn(document, s)),
@@ -531,6 +558,25 @@ export class TelemetryRecords {
       const e = await this.#find(key);
       if (e?.since === undefined || (of.use !== undefined && !e.uses.includes(of.use))) return undefined;
       return this.store.history(e);
+    });
+  }
+
+  /**
+   * Gives to `write` those of an account's `entries` that a message may still be chosen by, as they stand now: the use
+   * `messages` is in effect, under the agreement they were read with. None stops until `write` settles, so that a
+   * message is written whole before, or not for it (L-5.9-51). `write` must not wait for another method of this class,
+   * which would wait for it.
+   */
+  async chosen<T>(
+    user: string,
+    entries: readonly StoredTelemetry[],
+    write: (chosen: StoredTelemetry[]) => Promise<T>,
+  ): Promise<T> {
+    return this.#alone(async () => {
+      const now = await this.#of(user);
+      return write(
+        now.filter((e) => e.uses.includes("messages") && entries.some((a) => sameKey(a, e) && a.consent === e.consent)),
+      );
     });
   }
 
@@ -616,9 +662,9 @@ export class TelemetryRecords {
         historySize: 0,
         seq: 0,
       };
-      if (!uses.includes("history")) return [await this.#save(entry, document), old === undefined];
+      if (!uses.includes("history")) return [await this.#save(entry, document, undefined, old), old === undefined];
       const [history, since] = await this.#historyWith(old, entry, document);
-      return [await this.#save({ ...entry, since }, document, history), old === undefined];
+      return [await this.#save({ ...entry, since }, document, history, old), old === undefined];
     });
   }
 
@@ -670,7 +716,7 @@ export class TelemetryRecords {
   async stop(user: string, only?: Omit<TelemetryKey, "user">): Promise<void> {
     await this.#alone(async () => {
       for (const e of await this.#of(user))
-        if (only === undefined || sameKey(e, { ...only, user })) await this.store.drop(e, e.consent);
+        if (only === undefined || sameKey(e, { ...only, user })) await this.#drop(e, e.consent);
     });
   }
 
@@ -684,7 +730,7 @@ export class TelemetryRecords {
         this.#settings.uses,
       );
       if (e.uses.includes(choice) && uses.length === 0) {
-        await this.store.drop(e, e.consent);
+        await this.#drop(e, e.consent);
         return true;
       }
       const document = (await this.store.document(e)) ?? {};
@@ -699,6 +745,7 @@ export class TelemetryRecords {
         { ...rest, uses, stopped, ...(history !== undefined && since !== undefined ? { since } : {}) },
         document,
         history,
+        e,
       );
       return true;
     });
@@ -707,7 +754,7 @@ export class TelemetryRecords {
   /** A device signed out or was revoked: what it sent last goes, as if all was stopped (L-5.10-33). */
   async deviceGone(user: string, deviceId: string): Promise<void> {
     await this.#alone(async () => {
-      for (const e of await this.store.entries(user)) if (e.deviceId === deviceId) await this.store.drop(e, e.consent);
+      for (const e of await this.store.entries(user)) if (e.deviceId === deviceId) await this.#drop(e, e.consent);
     });
   }
 
