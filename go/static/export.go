@@ -24,6 +24,7 @@ import (
 	"github.com/boreale-labs/lantern-sdk/go/internal/fold"
 	"github.com/boreale-labs/lantern-sdk/go/internal/fsx"
 	"github.com/boreale-labs/lantern-sdk/go/schema"
+	"github.com/boreale-labs/lantern-sdk/go/server"
 )
 
 // File is a file the library holds, which an export copies: its size and SHA-256 are known beforehand
@@ -90,6 +91,9 @@ type ExportOptions struct {
 	Platforms []string
 	// Generated is when its files were written (SPEC.md § 21.2); now when zero.
 	Generated time.Time
+	// About is what the handshake says of the library (SPEC.md § 4.2): its text in Language, its icon among the files.
+	// Its AccountURL is left out: a static library has no accounts.
+	About *server.ServerAbout
 }
 
 // Summary is what an export wrote.
@@ -144,7 +148,12 @@ func Export(out string, src Source, opts ExportOptions) (*Summary, error) {
 	if when.IsZero() {
 		when = time.Now()
 	}
+	about, err := w.about(opts.About, language)
+	if err != nil {
+		return nil, err
+	}
 	hello := w.handshake(opts, platforms, language, when.UTC().Format("2006-01-02T15:04:05Z"), previous)
+	hello.About = about
 	rawHello, err := w.dump("handshake", hello)
 	if err != nil {
 		return nil, err
@@ -718,6 +727,25 @@ func (w *writer) cheatSets(platforms []string) error {
 
 func ptr[T any](v T) *T { return &v }
 
+// about is the handshake's `about`, its icon among the files to copy.
+func (w *writer) about(about *server.ServerAbout, language string) (*lantern.About, error) {
+	if about == nil {
+		return nil, nil
+	}
+	if err := about.Check(); err != nil {
+		return nil, err
+	}
+	address := ""
+	if len(about.Icon) > 0 {
+		icon := FileOfBytes(about.Icon)
+		w.blobs[icon.SHA256] = icon
+		address, _ = Layout(KindBlob, "", icon.SHA256, 0)
+	}
+	doc := about.Document(address, language)
+	doc.AccountURL = nil
+	return doc, nil
+}
+
 // handshake is lantern.json (SPEC.md § 21.2): anonymous, with the scopes the files allow, 0 in `features`
 // for every family a static library cannot offer, and the keys an earlier file had that this SDK does not
 // know.
@@ -759,7 +787,7 @@ func (w *writer) handshake(opts ExportOptions, platforms []string, language, whe
 // roots), its signatures, its port's data and its requirements' shapes, as a server checks them.
 func homebrewProblems(e *lantern.Homebrew) []string {
 	var out []string
-	for _, p := range slices.Concat([]lantern.Package{e.Package}, e.Packages, e.ConsolePackages) {
+	for _, p := range lantern.PackagesOf(e) {
 		manifest := lantern.ManifestOf(p)
 		out = append(out, lantern.ManifestProblems(manifest)...)
 		if lantern.ManifestSHA256(manifest) != p.ManifestSHA256 {
@@ -776,6 +804,7 @@ func homebrewProblems(e *lantern.Homebrew) []string {
 			}
 		}
 	}
+	out = append(out, lantern.ConsoleProblems(e)...)
 	out = append(out, lantern.PortProblems(e)...)
 	return append(out, lantern.RequiresProblems(e)...)
 }

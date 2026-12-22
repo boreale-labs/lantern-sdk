@@ -393,6 +393,28 @@ func (l *Library) CheatText(ctx context.Context, cheat *lantern.CheatSet) (strin
 	return string(data), nil
 }
 
+// ServerIcon is the library's icon (SPEC.md § 4.2, `about.icon`), checked before anything decodes it (L-4.2-13,
+// L-4.2-15); nil when it has none, or one that fails: show something of your own, and no error. The error is the
+// handshake's.
+func (l *Library) ServerIcon(ctx context.Context) ([]byte, error) {
+	hello, err := l.handshake(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if hello.About == nil || hello.About.Icon == nil {
+		return nil, nil
+	}
+	icon := *hello.About.Icon
+	if icon.Size <= 0 || icon.Size > lantern.MaxIcon || !RelativeOK(icon.URL) {
+		return nil, nil
+	}
+	data, found, err := l.readBytes(ctx, icon.URL, icon.Size)
+	if err != nil || !found || lantern.IconProblem(icon, data) != "" {
+		return nil, nil //nolint:nilerr // an icon that fails is no icon
+	}
+	return data, nil
+}
+
 // Missing is what a device is missing (SPEC.md § 6.3), computed from the platform's whole listing by the
 // rules a server follows (L-21.3-2); want, formats and satisfies as in § 6.3 (nil formats and satisfies
 // are no filter).

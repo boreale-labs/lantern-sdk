@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/boreale-labs/lantern-sdk/go/server"
 	"io"
 	"os"
 	"path"
@@ -28,7 +29,7 @@ const MaxZipFile = 1 << 30
 // archive's manifest read from it (each of its files at "/" + its name), a single file's path given by
 // the platform's profile (Annex A), none for a format the platform's installer installs (whose
 // manifest is empty). Only an archive carries `manifest`. Its `file` is the file's SHA-256: the id a
-// Source's File finds it by.
+// Source's File finds it by. Its `consoles` is what its programs state, when they do (§ 6.1, Annex A.1).
 func MakePackage(data []byte, format, platform, homebrewID, fileName string, arch []string) (lantern.Package, File, error) {
 	f := FileOfBytes(data)
 	p := lantern.Package{Format: format, File: f.SHA256, Size: f.Size, SHA256: f.SHA256, Arch: arch}
@@ -38,7 +39,8 @@ func MakePackage(data []byte, format, platform, homebrewID, fileName string, arc
 			return p, f, err
 		}
 		p.Manifest, p.ManifestSHA256 = manifest, lantern.ManifestSHA256(manifest)
-		return p, f, nil
+		p.Consoles, err = lantern.PackageConsoles(platform, format, data)
+		return p, f, err
 	}
 	var manifest []lantern.ManifestEntry
 	if prof := lantern.ProfileOf(platform); prof != nil {
@@ -49,7 +51,9 @@ func MakePackage(data []byte, format, platform, homebrewID, fileName string, arc
 		}
 	}
 	p.ManifestSHA256 = lantern.ManifestSHA256(manifest)
-	return p, f, nil
+	consoles, err := lantern.PackageConsoles(platform, format, data)
+	p.Consoles = consoles
+	return p, f, err
 }
 
 // ZipManifest is an archive's manifest (SPEC.md § 8.2): each of its files at "/" + its name, in the
@@ -95,10 +99,12 @@ var ErrMetadata = errors.New("static: a metadata file the generator cannot build
 // command:
 //
 //	{"schema": 1, "name": "Lea's library", "uid": "…", "language": "en",
+//	 "about": {"provider": "Lea", "text": "The games I lend.", "icon": "shelf.png", "website": "https://…"},
 //	 "apps": [{"path": "games/frostline.nsz", "platform": "switch", "title_id": "0100ABCD00010000",
 //	           "app_id": "0100ABCD00010000", "type": "base", "version_code": 0, "name": "Frostline Tales",
 //	           "format": "nsz", "mirrors": ["https://…"], "requires": ["fs-compression"],
-//	           "includes": [{"app_id": "0100ABCD00010800", "version_code": 65536}]}],
+//	           "includes": [{"app_id": "0100ABCD00010800", "version_code": 65536}],
+//	           "consoles": ["switch1", "switch2"]}],
 //	 "titles": [{…a title, as SPEC.md § 7.1 gives it…}],
 //	 "homebrew": [{"path": "homebrew/paperlamp.zip", "format": "zip", "arch": ["aarch64"],
 //	               "entry": {…a homebrew entry, § 8.1, without its package…}}],
@@ -107,15 +113,24 @@ var ErrMetadata = errors.New("static: a metadata file the generator cannot build
 //
 // The fields it does not know are skipped. Every `path` is relative to the folder.
 type Metadata struct {
-	Schema   int64  `json:"schema"`
-	Name     string `json:"name"`
-	UID      string `json:"uid"`
-	Language string `json:"language"`
+	Schema   int64      `json:"schema"`
+	Name     string     `json:"name"`
+	UID      string     `json:"uid"`
+	Language string     `json:"language"`
+	About    *AboutMeta `json:"about"`
 
 	Apps     []AppMeta       `json:"apps"`
 	Titles   []lantern.Title `json:"titles"`
 	Homebrew []HomebrewMeta  `json:"homebrew"`
 	Cheats   []CheatMeta     `json:"cheats"`
+}
+
+// AboutMeta is what the library says of itself (SPEC.md § 4.2); Icon is the path of a file of the folder.
+type AboutMeta struct {
+	Provider string `json:"provider"`
+	Text     string `json:"text"`
+	Icon     string `json:"icon"`
+	Website  string `json:"website"`
 }
 
 // AppMeta is an app of the folder.
@@ -133,6 +148,7 @@ type AppMeta struct {
 	Mirrors     []string              `json:"mirrors"`
 	Requires    []string              `json:"requires"`
 	Includes    []lantern.AppIncludes `json:"includes"`
+	Consoles    []string              `json:"consoles"` // the consoles the package itself states it is made for (§ 6.1)
 }
 
 // HomebrewMeta is a homebrew package of the folder, and the entry it belongs to (without its package).
@@ -184,6 +200,36 @@ func ReadMetadata(file string) (*Metadata, error) {
 	return &m, nil
 }
 
+// AboutFrom is ExportOptions.About as the metadata of folder describes it; nil when it says nothing.
+func AboutFrom(folder string, m *Metadata) (*server.ServerAbout, error) {
+	if m.About == nil {
+		return nil, nil
+	}
+	about := &server.ServerAbout{Provider: m.About.Provider, Text: m.About.Text, Website: m.About.Website}
+	if rel := m.About.Icon; rel != "" {
+		if !RelativeOK(rel) {
+			return nil, fmt.Errorf("%w: about.icon: %q is not a path relative to %s", ErrMetadata, clip(rel, 80), folder)
+		}
+		root, err := os.OpenRoot(folder)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		file, err := root.Open(filepath.FromSlash(rel))
+		if err != nil {
+			return nil, fmt.Errorf("%w: about.icon: %w", ErrMetadata, err)
+		}
+		defer file.Close()
+		if about.Icon, err = io.ReadAll(io.LimitReader(file, lantern.MaxIcon+1)); err != nil {
+			return nil, fmt.Errorf("%w: about.icon: %w", ErrMetadata, err)
+		}
+	}
+	if err := about.Check(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrMetadata, err)
+	}
+	return about, nil
+}
+
 // FromFolder is the Source of the files of folder that m describes. Every file is hashed; an app's or a
 // cheat set's id comes from what it is (the same files give the same ids, so the same pages), and an
 // app has no `added` unless the metadata gives one. Homebrew is read whole into memory, for its manifest.
@@ -231,8 +277,11 @@ func FromFolder(folder string, m *Metadata) (Source, error) {
 		}
 		app := lantern.App{
 			Platform: a.Platform, TitleID: a.TitleID, AppID: a.AppID, Type: a.Type, VersionCode: a.VersionCode,
-			Format: a.Format, VersionName: a.VersionName, Added: a.Added, Requires: a.Requires, Includes: a.Includes,
+			Format: a.Format, VersionName: a.VersionName, Added: a.Added, Requires: a.Requires, Includes: a.Includes, Consoles: a.Consoles,
 			Size: f.Size, SHA256: f.SHA256, File: f.SHA256,
+		}
+		if err := lantern.CheckConsoles(a.Platform, a.Consoles); err != nil {
+			return fail("%s: %v", where, err)
 		}
 		if a.Name != "" {
 			app.Name = &a.Name

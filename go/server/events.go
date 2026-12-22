@@ -85,6 +85,7 @@ type ChangeSource interface {
 // eventScopes are the scopes each event asks for (SPEC.md § 18.2); `ready` and `shutdown` go to every stream.
 var eventScopes = map[string]string{
 	"library": "library", "request": "requests", "save": "saves", "pairing": "admin", "sync": "sync.read",
+	"message": "messages",
 }
 
 // recorded is an event as kept: its sequence number and id, its type and data, and who may see it.
@@ -267,6 +268,9 @@ func canSee(c *caller, platform string, hide func(platform, titleID string) bool
 		return rec.data, true
 	}
 	admin := slices.Contains(c.scopes, "admin")
+	if rec.event == "message" {
+		return seenMessage(c, admin, rec)
+	}
 	adminSees := rec.event == "request" && admin // every account's requests (SPEC.md § 11, L-11-6)
 	if rec.scope == "" || (!slices.Contains(c.scopes, rec.scope) && !adminSees) {
 		return nil, false
