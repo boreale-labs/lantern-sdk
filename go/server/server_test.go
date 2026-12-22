@@ -199,6 +199,7 @@ func TestHandshake(t *testing.T) {
 	}
 }
 
+// L-14-1
 func TestHandshakeCaching(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	r := f.do("GET", "/.well-known/lantern", nil)
@@ -220,6 +221,7 @@ func TestHandshakeCaching(t *testing.T) {
 }
 
 // L-2.1-3
+// L-2.1-1, L-14-4
 func TestCompression(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	plain := f.get("/apps")
@@ -298,6 +300,7 @@ func TestTokensAreRefused(t *testing.T) {
 }
 
 // L-2.4-1
+// L-4.2-7, L-12-3
 func TestRoutes(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	f.get("/apps/").problem(t, 404, "not_found")

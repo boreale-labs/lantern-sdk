@@ -185,6 +185,7 @@ def test_key_change_and_fingerprint() -> None:
 # Install plans (SPEC.md § 8.3, Annex A).
 
 
+# L-8.3-4
 def test_install_plan_free_and_consent() -> None:
     hid = "org.example.frostline"
     e = entry(
@@ -226,6 +227,7 @@ def test_install_plan_on_linux_and_3ds() -> None:
         hb.install_plan(entry("3ds", manifest=[ManifestEntry(path="/boot.firmware", size=1, sha256=SHA)]))
 
 
+# L-4.3-7
 def test_install_plan_refuses() -> None:
     with pytest.raises(hb.Refused, match="no profile"):
         hb.install_plan(entry("windows"))
@@ -256,6 +258,7 @@ def test_install_plan_refuses() -> None:
 # Architectures (SPEC.md § 8.2).
 
 
+# L-8.2-6
 def test_arch_and_pick_package() -> None:
     e = entry("linux", "org.example.harbor", manifest=[], arch=["aarch64", "armhf"])
     x86 = Package(format="zip", file="/g", size=1, sha256=SHA, manifest_sha256=SHA, arch=["x86_64"], manifest=[])

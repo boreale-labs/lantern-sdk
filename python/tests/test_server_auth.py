@@ -214,6 +214,7 @@ def test_a_body_is_checked_against_its_digest() -> None:
     assert code(app.handle(request)) == "digest_mismatch"
 
 
+# L-5.1-4
 def test_the_administration_api() -> None:
     app = lantern()
     assert code(call(app, "GET", BASE + "/admin/users")) == "unauthorized"

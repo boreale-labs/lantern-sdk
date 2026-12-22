@@ -135,6 +135,7 @@ describe("the validator (src/schema.ts)", () => {
 });
 
 describe("the limits of SPEC.md § 13", () => {
+  // L-13-1
   test("a document too large, too deep, or with a string too long", () => {
     assert.throws(() => limits.loadJson("[1]", { limit: 2 }), /above 2/);
     assert.throws(() => limits.loadJson(`${"[".repeat(17)}${"]".repeat(17)}`), /deeper than 16/);
@@ -164,6 +165,7 @@ describe("files kept by the schema rule", () => {
     assert.deepEqual(await loadDocument(path), { schema: 1, pins: {} });
   });
 
+  // L-3.2-4
   test("a newer file is absent, and never written over", async () => {
     const path = join(folder, "newer.json");
     writeFileSync(path, '{"schema": 2, "pins": {"switch/org.example.a": "k"}}');

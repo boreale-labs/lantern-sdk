@@ -22,6 +22,7 @@ def test_load_and_save(tmp_path: Path) -> None:
     assert json.loads(path.read_text(encoding="utf-8")) == {"x-later": [1], "pins": {"c": "d"}, "schema": 1}
 
 
+# L-3.2-4
 def test_a_newer_file_is_absent_and_never_written_over(tmp_path: Path) -> None:
     path = tmp_path / "state.json"
     path.write_text('{"schema": 2, "pins": {"secret": "kept"}}', encoding="utf-8")

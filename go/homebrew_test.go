@@ -169,6 +169,7 @@ func file(path string) lantern.ManifestEntry {
 }
 
 // L-8.3-2
+// L-4.3-7, L-8.3-4
 func TestPlanInstallKeepsToTheProfilesRoots(t *testing.T) {
 	good := archive(file("/switch/org.example.frostline/a.nro"), file("/config/org.example.frostline/s.ini"), file("/atmosphere/x"))
 	plan, err := lantern.PlanInstall(hb(t, "switch", good), good)
@@ -200,6 +201,7 @@ func TestPlanInstallKeepsToTheProfilesRoots(t *testing.T) {
 }
 
 // L-8.2-8
+// L-8.2-6
 func TestPickPackageByArchitecture(t *testing.T) {
 	e := hb(t, "linux", lantern.Package{Format: "zip", File: "any"})
 	e.Packages = []lantern.Package{{File: "arm", Arch: []string{"aarch64"}}, {File: "x64", Arch: []string{"x86_64"}}}

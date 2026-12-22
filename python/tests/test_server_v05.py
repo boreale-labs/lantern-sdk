@@ -513,6 +513,7 @@ def ask(peer: Peer, path: str, remote: str = "192.168.1.30", method: str = "GET"
         return lantern.server.problem_response(ServerRequest(method, path, {}, h), e)
 
 
+# L-19.4-2, L-19.4-3, L-19.4-4, L-19.5-1
 def test_the_peer(app: LanternApp) -> None:
     peer = peer_of(app, rate=(100, 1.0), slots=1)
     try:
@@ -585,6 +586,7 @@ def test_held_files(tmp_path: Path) -> None:
 # Static libraries (SPEC.md § 21): the generator, and the reader.
 
 
+# L-21.2-1
 def test_export_and_read_back(tmp_path: Path) -> None:
     lib = build_library()
     out = tmp_path / "library"

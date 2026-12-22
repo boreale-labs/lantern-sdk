@@ -161,6 +161,7 @@ fn a_package_is_checked_against_its_manifest_and_its_signature() {
     assert!(check_package(&entry, &package).is_err());
 }
 
+// L-8.2-6
 #[test]
 fn only_the_packages_for_this_architecture_are_taken() {
     let mut entry = Homebrew::default();
@@ -196,6 +197,7 @@ fn a_key_is_pinned_at_the_first_install_and_a_change_is_shown() {
     ));
 }
 
+// L-4.3-7
 #[test]
 fn an_install_plan_keeps_to_the_roots_of_the_platform() {
     let package_of = |paths: &[&str]| {

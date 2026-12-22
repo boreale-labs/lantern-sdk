@@ -118,6 +118,7 @@ fn a_grant_is_read_only_in_its_canonical_bytes() {
     assert!(make_grant_payload("u", sha, 1, 1 << 53).is_err());
 }
 
+// L-19.2-1
 #[test]
 fn private_addresses_and_mirrors() {
     for host in [

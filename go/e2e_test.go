@@ -47,6 +47,7 @@ type e2eVectors struct {
 	} `json:"phrases"`
 }
 
+// L-9.4-7
 func TestSaveKeysVectors(t *testing.T) {
 	var v e2eVectors
 	testutil.Vectors(t, "encrypted-saves", &v)

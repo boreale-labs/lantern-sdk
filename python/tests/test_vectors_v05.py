@@ -106,6 +106,7 @@ def test_save_keys(case: dict[str, Any]) -> None:
     assert case["save_key"] not in repr(key) and case["key_id"] in repr(key)
 
 
+# L-9.4-7
 @pytest.mark.parametrize("case", E2E["phrases"], ids=lambda c: c["name"])
 def test_phrases(case: dict[str, Any]) -> None:
     if case["accepted"]:

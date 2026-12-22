@@ -690,6 +690,13 @@ TEST_CASE("server: a missing request that is not a document of the protocol is r
     problem_of(post(f, target, good, { { "Content-Type", "text/plain" } }), 400, "bad_request");
     problem_of(post(f, target, good, {}), 400, "bad_request");
     CHECK(post(f, target, good, { { "content-type", "Application/JSON; charset=utf-8" } }).status == 200);
+    // L-2.4-7: a document is JSON in UTF-8, and says no other charset
+    CHECK(post(f, target, good, { { "Content-Type", "application/json; Charset=\"UTF-8\"" } }).status == 200);
+    problem_of(post(f, target, good, { { "Content-Type", "application/json; charset=iso-8859-1" } }), 400,
+        "bad_request");
+    problem_of(post(f, target, good, { { "Content-Type", "application/json; v=1; charset=utf-16" } }), 400,
+        "bad_request");
+    problem_of(post(f, target, good, { { "Content-Type", "application/jsonp" } }), 400, "bad_request");
     // Too large
     problem_of(post(f, target, std::string(2 << 20, ' ')), 413, "too_large");
     // want and installed

@@ -112,6 +112,7 @@ fn the_keys_match_the_vectors() {
     assert!(SaveKey::from_bytes(&[0; 31]).is_err());
 }
 
+// L-9.4-7
 #[test]
 fn the_phrases_are_accepted_or_refused_as_the_vectors_say() {
     for v in vectors()["phrases"].as_array().unwrap() {
@@ -379,6 +380,27 @@ fn an_encrypted_save_goes_in_one_request_with_its_key_id() {
         sent.headers.get("Content-Digest").unwrap(),
         lantern_protocol::digest::content_digest(&sent.body)
     );
+    // L-9.4-2: of the key, only its id leaves the device.
+    let phrase = key.phrase();
+    let headers: Vec<_> = sent.headers.iter().collect();
+    let headers = format!("{headers:?} {}", sent.url);
+    for secret in [
+        to_hex(key.raw()),
+        to_hex(&key.wrapping_key()),
+        phrase.replace('-', ""),
+        phrase,
+    ] {
+        assert!(!headers.contains(&secret));
+        assert!(
+            !sent
+                .body
+                .windows(secret.len())
+                .any(|w| w == secret.as_bytes())
+        );
+    }
+    for secret in [key.raw(), &key.wrapping_key()] {
+        assert!(!sent.body.windows(secret.len()).any(|w| w == secret));
+    }
 }
 
 #[test]

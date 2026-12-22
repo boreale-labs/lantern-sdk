@@ -72,6 +72,7 @@ func TestCanonicalRefusesWhatIsNotJSON(t *testing.T) {
 	}
 }
 
+// L-13-1
 func TestLoadJSONKeepsToTheLimits(t *testing.T) {
 	deep := strings.Repeat("[", 17) + strings.Repeat("]", 17)
 	cases := map[string]string{
@@ -227,6 +228,7 @@ func TestProblemDetailIsBoundedAndPrintable(t *testing.T) {
 	}
 }
 
+// L-12-4
 func TestAnUnknownCodeIsReadByItsStatus(t *testing.T) {
 	p := lantern.NewProblemError(404, []byte(`{"schema":1,"status":404,"code":"a_later_code"}`), nil)
 	if p.Code != "" || !errors.Is(p, lantern.ErrNotFound) || p.Problem == nil || p.Problem.Code != "a_later_code" {

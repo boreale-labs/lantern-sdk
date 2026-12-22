@@ -458,6 +458,7 @@ def test_save_events(app: LanternApp) -> None:
         r.close()
 
 
+# L-10-3
 def test_cheats_written(app: LanternApp) -> None:
     text = "[Moon jump]\n04000000 00ABC010 0000FFFF\n"
     body = {

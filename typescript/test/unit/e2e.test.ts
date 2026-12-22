@@ -219,6 +219,7 @@ describe("encrypted-saves.json (SPEC.md § 9.4)", async () => {
   }
 
   for (const p of v.phrases) {
+    // L-9.4-7
     test(`a phrase: ${p.name}`, () => {
       if (p.accepted) assert.equal(toHex(e2e.SaveKey.fromPhrase(p.phrase).bytes()), v.keys[0]?.save_key);
       else assert.throws(() => e2e.SaveKey.fromPhrase(p.phrase), e2e.KeyPhraseError);

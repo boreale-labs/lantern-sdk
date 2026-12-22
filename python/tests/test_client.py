@@ -47,6 +47,7 @@ def query(request: Request) -> dict[str, list[str]]:
     return parse_qs(urlsplit(request.url).query)
 
 
+# L-2-5, L-2-6, L-2-7
 def test_the_handshake_gives_the_base_and_features() -> None:
     def answer(r: Request) -> Any:
         if r.url.endswith("/.well-known/lantern"):
@@ -68,6 +69,7 @@ def test_the_handshake_gives_the_base_and_features() -> None:
     assert not c.offers("homebrew")  # a newer schema than this library reads
 
 
+# L-2-8, L-7.1-4
 def test_bearer_token_only_to_the_server() -> None:
     c, t = client(lambda r: doc(body=hello()) if "well-known" in r.url else (200, {}, b"abc"), token="et_secret")
     c.handshake()

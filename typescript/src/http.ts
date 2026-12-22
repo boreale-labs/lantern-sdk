@@ -75,6 +75,17 @@ export function mediaType(contentType: string | null | undefined): string {
   return (contentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
 }
 
+/** Whether a request's body is a JSON document: application/json, in UTF-8 when it names a charset (SPEC.md § 2.4). */
+export function isJson(contentType: string | null | undefined): boolean {
+  const charsets = (contentType ?? "")
+    .split(";")
+    .slice(1)
+    .map((param) => param.split("="))
+    .filter(([name]) => name?.trim().toLowerCase() === "charset")
+    .map(([, value]) => value?.trim().replaceAll('"', "").toLowerCase());
+  return mediaType(contentType) === JSON_TYPE && charsets.every((c) => c === "utf-8");
+}
+
 /** The languages of an Accept-Language header, best first (q=0 left out). */
 export function acceptLanguages(header: string | null | undefined): string[] {
   const out: [number, number, string][] = [];
