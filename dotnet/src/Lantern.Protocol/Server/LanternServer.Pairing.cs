@@ -26,6 +26,9 @@ public sealed record PendingPairing(
     long Created,
     long Expires)
 {
+    /// <summary>The client's name and version, as it says them (SPEC.md § 5.2): to show, trusted for nothing.</summary>
+    public ClientApp? App { get; init; }
+
     // The code is what a person approves a device by: it is kept out of logs and debugger output.
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -151,7 +154,7 @@ public sealed partial class LanternServer
                 throw ServerProblemException.BadRequest("The account holds none of the scopes this device asks for.");
             }
 
-            (token, record) = NewToken(gate, holder.Name, entry.Device, granted, entry.Key, ratingCap, null);
+            (token, record) = NewToken(gate, holder.Name, entry.Device, granted, entry.Key, ratingCap, null, entry.App);
 
             // The phase changes before anything is awaited: a second approval of the same pairing finds it no
             // longer waiting.
@@ -180,6 +183,7 @@ public sealed partial class LanternServer
             throw Failed(new ServerRequest(string.Empty, string.Empty), error);
         }
 
+        await NotedAsync(record.Account, record.Id, record.Device, "signed_in").ConfigureAwait(false);
         return granted;
     }
 
@@ -215,7 +219,8 @@ public sealed partial class LanternServer
         IReadOnlyList<string> granted,
         byte[]? key,
         RatingCap? ratingCap,
-        string? invitation)
+        string? invitation,
+        ClientApp? app)
     {
         var now = Now();
         var token = "et_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 32));
@@ -231,6 +236,7 @@ public sealed partial class LanternServer
             Key = key,
             RatingCap = ratingCap,
             Invitation = invitation,
+            App = app,
         };
         return (token, record);
     }
@@ -310,13 +316,10 @@ public sealed partial class LanternServer
         var gate = PairingGate();
         Query(request);
         var raw = DocumentOf(request, AnonymousBodyLimit);
-        var device = raw.TryGetProperty("device", out var named) && named.ValueKind == JsonValueKind.String
-            ? named.GetString()!.Trim()
-            : string.Empty;
-        if (device.Length == 0 || Encoding.UTF8.GetByteCount(device) > 512 || device.Any(char.IsControl))
-        {
-            throw ServerProblemException.BadRequest("device is the device's name, 512 bytes at most, without control characters.");
-        }
+        var device = DeviceNameOf(raw.TryGetProperty("device", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString()! : string.Empty);
+        var app = raw.TryGetProperty("app", out var client) && client.ValueKind != JsonValueKind.Null
+            ? ClientAppOf(Model("app is {name, version}.", () => ClientApp.FromJson(client)))
+            : null;
 
         if (!raw.TryGetProperty("scopes", out var asked) || asked.ValueKind != JsonValueKind.Array ||
             asked.EnumerateArray().Any(s => s.ValueKind != JsonValueKind.String))
@@ -408,8 +411,9 @@ public sealed partial class LanternServer
         if (invited is not null)
         {
             // An invitation approves at once (SPEC.md § 5.5): the first poll gives the token.
-            var (token, record) = NewToken(gate, invited.Account, device, invited.Scopes, key, invited.RatingCap, invited.Invitation);
+            var (token, record) = NewToken(gate, invited.Account, device, invited.Scopes, key, invited.RatingCap, invited.Invitation, app);
             await gate.Auth.Tokens.InsertAsync(TokenStore.Hash(token), record, ct).ConfigureAwait(false);
+            await NotedAsync(record.Account, record.Id, record.Device, "signed_in").ConfigureAwait(false);
             phase = new Approved(token, invited.Scopes, invited.RatingCap, Task.CompletedTask);
         }
 
@@ -428,7 +432,7 @@ public sealed partial class LanternServer
 
             poll = "p_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 24));
             id = "pr_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 9));
-            table.Entries[poll] = new Entry(id, code, device, wanted, key, phase, now, now + table.Expires);
+            table.Entries[poll] = new Entry(id, code, device, wanted, key, phase, now, now + table.Expires, app);
         }
 
         if (invited is null)
@@ -664,6 +668,11 @@ public sealed partial class LanternServer
         if (found is not null)
         {
             body.Append(CultureInfo.InvariantCulture, $"<dl><dt>Code</dt><dd>{HtmlEscape(found.Code)}</dd><dt>Device</dt><dd>{HtmlEscape(found.Device)}</dd><dt>Asks for</dt><dd>{HtmlEscape(string.Join(", ", found.Scopes))}</dd>");
+            if (found.App is { } app)
+            {
+                body.Append(CultureInfo.InvariantCulture, $"<dt>App, as it says</dt><dd>{HtmlEscape(app.Name)} {HtmlEscape(app.Version)}</dd>");
+            }
+
             if (found.KeyFingerprint is { } fingerprint)
             {
                 body.Append(CultureInfo.InvariantCulture, $"<dt>Device key</dt><dd>{HtmlEscape(fingerprint)}</dd>");
@@ -840,7 +849,7 @@ public sealed partial class LanternServer
         public static Refused Instance { get; } = new();
     }
 
-    private sealed class Entry(string id, string code, string device, IReadOnlyList<string> scopes, byte[]? key, Phase phase, long created, long until)
+    private sealed class Entry(string id, string code, string device, IReadOnlyList<string> scopes, byte[]? key, Phase phase, long created, long until, ClientApp? app)
     {
         public string Id { get; } = id;
 
@@ -851,6 +860,8 @@ public sealed partial class LanternServer
         public IReadOnlyList<string> Scopes { get; } = scopes;
 
         public byte[]? Key { get; } = key;
+
+        public ClientApp? App { get; } = app;
 
         public Phase Phase { get; set; } = phase;
 
@@ -867,7 +878,10 @@ public sealed partial class LanternServer
             Scopes,
             Key is { } k ? Signatures.ShortKeyFingerprint(k) : null,
             Created,
-            Until);
+            Until)
+        {
+            App = App,
+        };
     }
 
     /// <summary>Counts what an address does in a window of time (SPEC.md § 5.2).</summary>

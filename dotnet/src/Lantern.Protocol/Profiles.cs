@@ -57,6 +57,9 @@ public sealed class Profile
     /// <summary>The architectures of <c>arch</c>; <c>null</c> on a platform of one architecture, where a package has none.</summary>
     public IReadOnlyList<string>? Arches { get; init; }
 
+    /// <summary>The consoles <c>consoles</c> may name (SPEC.md § 6.1), the first one first; none where the platform has one.</summary>
+    public IReadOnlyList<string> Consoles { get; init; } = [];
+
     /// <summary>The platform's own keys of <c>requires.min</c> (SPEC.md § 8.7).</summary>
     public IReadOnlyList<string> RequiresMin { get; init; } = [];
 
@@ -133,6 +136,7 @@ public static class Profiles
             FreeRoots = ["/switch/{id}/", "/config/{id}/"],
             ConsentRoots = ["/atmosphere/", "/switch/.overlays/"],
             DataAreas = ["/switch/", "/config/"],
+            Consoles = ["switch1", "switch2"],
             RequiresMin = ["firmware", "atmosphere"],
             SaveKinds = ["account", "device", "bcat", "cache", "other"],
             Cheats = new CheatsProfile

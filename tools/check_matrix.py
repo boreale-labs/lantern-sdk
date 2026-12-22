@@ -121,6 +121,8 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "saves": ["SavesAsync", "SaveDownloadAsync", "SaveUploadAsync"],
         "cheats": ["CheatSetsAsync", "CheatTextAsync", "CheatAddAsync"],
         "requests": ["RequestsAsync", "RequestTitleAsync"],
+        "account": ["AccountAsync", "AccountDevicesAsync", "UpdateCurrentDeviceAsync", "SignOutAsync", "AccountActivityAsync"],
+        "messages": ["MessagesAsync", "SendMessageAsync", "MarkMessagesReadAsync", "RemoveMessageAsync", "SendAdminMessageAsync"],
         "pairing": ["PairAsync", "PollPairingAsync"],
         "signatures": ["SignRequest"],
         "admin": ["AdminUsersAsync", "AdminDevicesAsync", "AdminPairingsAsync", "AdminInvitationsAsync", "AdminRequestsAsync"],
