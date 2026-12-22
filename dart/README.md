@@ -273,7 +273,9 @@ dart format . && dart analyze --fatal-infos && dart test
 The tests that need a server (the reference server, the malicious one in
 `python/tools/hostile_server.py`) run when `LANTERN_PYTHON` names a Python with
 the `cryptography` package, and are skipped without it:
-`LANTERN_PYTHON=python3 dart test --concurrency=1`.
+`LANTERN_PYTHON=python3 dart test --concurrency=1`. Add
+`--coverage-path=lantern.lcov` to see what they cover; CI writes it in the
+summary of its newest SDK's tests.
 
 Dart 3.10 or newer. Three runtime dependencies, all pure Dart: [`cryptography`](https://pub.dev/packages/cryptography) (the SHA-256 and ed25519, and the encrypted saves later), [`unorm_dart`](https://pub.dev/packages/unorm_dart) (Unicode normalization, for the paths of a manifest) and [`shelf`](https://pub.dev/packages/shelf) (only `shelf.dart` uses it); `lints` and `test` for development.
 

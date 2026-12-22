@@ -229,6 +229,7 @@ void main() {
       expect(shelf.ranges, isEmpty);
     });
 
+    // L-22.3-4
     test('falls back to the whole file when the index is not usable', () async {
       Future<void> check(Uint8List index) async {
         final s = Shelf()..indexOverride = index;

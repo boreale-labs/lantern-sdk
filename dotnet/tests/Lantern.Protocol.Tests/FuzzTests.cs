@@ -1,22 +1,31 @@
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
+using Lantern.Demo;
+using Lantern.Server;
 using Xunit;
 
 namespace Lantern.Tests;
 
 /// <summary>
-/// Seeded fuzzing of what reads bytes from a peer: a JSON document and a relative path. The same targets as the
-/// Go library's Fuzz* tests, without a fuzzing engine: a fixed seed and a mutation of known inputs, so a failure
+/// Seeded fuzzing of what reads bytes from a peer: a JSON document, a <c>Range</c> header and a relative path. The
+/// same targets as the Go library's Fuzz* tests, without a fuzzing engine: a fixed seed and a mutation of known inputs, so a failure
 /// repeats.
 /// </summary>
-public sealed class FuzzTests
+public sealed partial class FuzzTests
 {
     private const int Rounds = 4000;
 
     private static readonly string[] JsonSeeds =
     [
         "{}", "[1,2.5,\"x\",null,true]", "{\"a\":{\"b\":[{}]}}", "{\"a\":\"\U0001F600\"}", "9007199254740991", "\"\\ud800\"",
+    ];
+
+    private static readonly string[] RangeSeeds =
+    [
+        "bytes=0-0", "bytes=5-", "bytes=-5", "bytes=0-9,20-29", "bytes=9-0", "items=1-2", "bytes=", "bytes=-0", "bytes=0-99999999999999999999",
     ];
 
     private static readonly string[] PathSeeds =
@@ -66,6 +75,78 @@ public sealed class FuzzTests
     [InlineData("{\"a\":[1e999]}")]
     public void ANumberBeyondADoubleIsNotADocument(string text) =>
         Assert.Throws<DocumentException>(() => LanternJson.Load(Encoding.UTF8.GetBytes(text)));
+
+    // The whole way, from the header to the bytes: the parser is private.
+    private static async Task<(int Status, string? ContentRange, byte[] Body)> Ask(LanternServer server, string path, string? range)
+    {
+        var headers = new Headers();
+        if (range is not null)
+        {
+            headers.Set("Range", range);
+        }
+
+        var reply = await server.HandleAsync(new ServerRequest("GET", path) { Headers = headers });
+        return (reply.Status, reply.Headers["Content-Range"], await reply.BytesAsync());
+    }
+
+    private static async Task<(LanternServer Server, string Path, byte[] Data)> AFileOf600Bytes()
+    {
+        var library = DemoLibrary.Create();
+        var server = new LanternServer(library, new ServerOptions { Uid = DemoLibrary.Uid, Name = "Fuzzed shelf", Base = DemoLibrary.Base });
+        var app = (await library.AppsAsync()).First(a => a.Size == 600);
+        var data = (await Ask(server, app.File, null)).Body;
+        Assert.Equal(app.Sha256, Digests.Sha256Hex(data));
+        return (server, app.File, data);
+    }
+
+    [Fact]
+    public async Task ARangeIsTheBytesItSaysTheWholeFileOrA416()
+    {
+        var (server, path, data) = await AFileOf600Bytes();
+        var next = Prng(7);
+        var seen = new HashSet<int>();
+        for (var i = 0; i < Rounds; i++)
+        {
+            var range = Mutate(next, RangeSeeds[(int)(next() % (uint)RangeSeeds.Length)]);
+            var (status, contentRange, body) = await Ask(server, path, range);
+            seen.Add(status);
+            switch (status)
+            {
+                case 200:
+                    Assert.Null(contentRange);
+                    Assert.Equal(data, body);
+                    break;
+                case 206:
+                    var said = ContentRange().Match(contentRange ?? string.Empty);
+                    Assert.True(said.Success, $"{range}: {contentRange}");
+                    var first = int.Parse(said.Groups[1].Value, CultureInfo.InvariantCulture);
+                    var last = int.Parse(said.Groups[2].Value, CultureInfo.InvariantCulture);
+                    Assert.True(first <= last && last < data.Length, $"{range}: {contentRange}");
+                    Assert.Equal(data[first..(last + 1)], body);
+                    break;
+                default:
+                    Assert.True(status == 416, $"{range}: {status}");
+                    Assert.Equal("bytes */600", contentRange);
+                    break;
+            }
+        }
+
+        Assert.Equal([200, 206, 416], seen.Order());
+    }
+
+    // `\d` is every Unicode digit in .NET: such a Range read as a number past the end, a 416.
+    [Theory]
+    [InlineData("bytes=\u0663-")]
+    [InlineData("bytes=-\uff15")]
+    [InlineData("bytes=0-\u0663")]
+    public async Task ARangeOfDigitsThatAreNotAsciiIsNoRange(string range)
+    {
+        var (server, path, _) = await AFileOf600Bytes();
+        Assert.Equal(200, (await Ask(server, path, range)).Status);
+    }
+
+    [GeneratedRegex(@"^bytes ([0-9]+)-([0-9]+)/600\z")]
+    private static partial Regex ContentRange();
 
     [Fact]
     public void RelativeOkNeverNamesAnotherAddress()

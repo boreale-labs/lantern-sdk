@@ -199,6 +199,7 @@ void main() {
       },
     };
 
+    // L-3.2-3
     test('a newer schema is absent, not an error', () {
       expect(readDocument(page(2), AppsPage.fromJson), isNull);
       expect(readDocument(page(1), AppsPage.fromJson), isNotNull);
@@ -210,6 +211,7 @@ void main() {
       );
     });
 
+    // L-3.2-2
     test('a field it does not know is kept, and written back', () {
       final read = readDocument(page(1), AppsPage.fromJson)!;
       expect(read.toJson(), page(1));

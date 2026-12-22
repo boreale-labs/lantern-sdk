@@ -159,6 +159,7 @@ void main() {
       },
     );
 
+    // L-18.4-2
     test('too many streams at once is 429', () async {
       final running = await serving(events: const EventOptions(streams: 1));
       addTearDown(running.stop);
@@ -356,6 +357,7 @@ void main() {
       expect(list(whole.json['items']), isEmpty);
     });
 
+    // L-20.3-1
     test('a deletion is kept 30 days, then a read from before it is 410 '
         '(L-20.5-2, X8)', () async {
       var now = 1800000000;

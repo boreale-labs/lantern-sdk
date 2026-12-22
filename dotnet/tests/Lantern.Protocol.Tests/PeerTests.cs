@@ -270,6 +270,7 @@ public sealed class PeerTests
 
     private static Headers WithDigest() => new Headers().Set("Content-Type", "application/octet-stream").Set("Repr-Digest", Digests.FormatDigest(FileSha));
 
+    // L-19.1-2
     [Fact]
     public async Task TheFileComesFromThePeerWithTheGrantAndNoCredential()
     {
@@ -300,6 +301,7 @@ public sealed class PeerTests
     private static Peer PeerAt(string address, params string[] servers) =>
         new(address, 8080, "/lantern", false, "p", "Lea's Switch", 2, servers, "http://" + address + ":8080/lantern");
 
+    // L-19.4-6
     [Fact]
     public async Task OnlyThePeersOfThisServerAreAskedAndTheGrantGoesToNoPublicAddress()
     {
@@ -337,6 +339,7 @@ public sealed class PeerTests
         Assert.DoesNotContain(transport.Requests, r => r.Url.Contains("/grants/", StringComparison.Ordinal));
     }
 
+    // L-19.5-2
     [Fact]
     public async Task AtMostTwoPeersAreAsked()
     {
@@ -356,6 +359,7 @@ public sealed class PeerTests
         Assert.Equal(2, peerTransport.Requests.Count);
     }
 
+    // L-19.1-1, L-19.1-3
     [Fact]
     public async Task AMirrorWithOtherBytesIsPassedByAndTheServerGivesTheFile()
     {

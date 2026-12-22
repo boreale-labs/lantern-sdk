@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 JigSawFr
 // SPDX-License-Identifier: MIT
 
-// Seeded fuzzing of what reads bytes from a peer: a JSON document and a
-// relative path. The same targets as the Go library's Fuzz* tests, without a
+// Seeded fuzzing of what reads bytes from a peer: a JSON document, a `Range`
+// header and a relative path. The same targets as the Go library's Fuzz* tests, without a
 // fuzzing engine: a fixed seed and a mutation of known inputs, so a failure
 // repeats.
 
@@ -11,7 +11,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:lantern_protocol/lantern_protocol.dart';
+import 'package:lantern_protocol/server.dart';
 import 'package:test/test.dart';
+
+import '../example/_demo_library.dart';
 
 const _rounds = 4000;
 const _jsonSeeds = [
@@ -21,6 +24,17 @@ const _jsonSeeds = [
   '{"a":"\u{1F600}"}',
   '9007199254740991',
   r'"\ud800"',
+];
+const _rangeSeeds = [
+  'bytes=0-0',
+  'bytes=5-',
+  'bytes=-5',
+  'bytes=0-9,20-29',
+  'bytes=9-0',
+  'items=1-2',
+  'bytes=',
+  'bytes=-0',
+  'bytes=0-99999999999999999999',
 ];
 const _pathSeeds = [
   'v1/blobs/sha256/ab',
@@ -118,6 +132,79 @@ void main() {
         reason: text,
       );
     }
+  });
+
+  group('a Range', () {
+    late Uint8List data;
+    late LanternServer server;
+    late String path;
+
+    // The whole way, from the header to the bytes: the parser is private.
+    Future<(int, String?, Uint8List)> ask(String range) async {
+      final reply = await server.handle(
+        ServerRequest(
+          method: 'GET',
+          path: path,
+          headers: Headers.of({'Range': range}),
+        ),
+      );
+      return (
+        reply.status,
+        reply.headers['Content-Range'],
+        await reply.bytes(),
+      );
+    }
+
+    setUp(() async {
+      final library = await demoLibrary();
+      final app = (await library.apps()).firstWhere((a) => a.size == 600);
+      server = LanternServer(
+        library,
+        ServerOptions(uid: demoUid, name: 'Fuzzed shelf', base: demoBase),
+      );
+      path = app.file;
+      final whole = await server.handle(
+        ServerRequest(method: 'GET', path: path),
+      );
+      data = await whole.bytes();
+      expect(sha256Hex(data), app.sha256);
+    });
+
+    test('is the bytes it says, the whole file, or a 416', () async {
+      final rng = Random(7);
+      final said = RegExp(r'^bytes ([0-9]+)-([0-9]+)/600$');
+      final seen = <int>{};
+      for (var i = 0; i < _rounds; i++) {
+        final range = _mutate(
+          rng,
+          _rangeSeeds[rng.nextInt(_rangeSeeds.length)],
+        );
+        final (status, contentRange, body) = await ask(range);
+        seen.add(status);
+        switch (status) {
+          case 200:
+            expect(contentRange, isNull, reason: range);
+            expect(body, data, reason: range);
+          case 206:
+            final m = said.firstMatch(contentRange ?? '');
+            expect(m, isNotNull, reason: '$range: $contentRange');
+            final (first, last) = (int.parse(m![1]!), int.parse(m[2]!));
+            expect(first, lessThanOrEqualTo(last), reason: range);
+            expect(last, lessThan(600), reason: range);
+            expect(body, data.sublist(first, last + 1), reason: range);
+          case 416:
+            expect(contentRange, 'bytes */600', reason: range);
+          default:
+            fail('$range: $status');
+        }
+      }
+      expect(seen, {200, 206, 416});
+    });
+
+    test('of digits that are not ASCII is no range', () async {
+      expect((await ask('bytes=\u0663-')).$1, 200);
+      expect((await ask('bytes=-\uff15')).$1, 200);
+    });
   });
 
   test('relativeOk never names another address', () {

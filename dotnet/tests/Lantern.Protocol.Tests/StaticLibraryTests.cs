@@ -229,6 +229,7 @@ public sealed partial class StaticLibraryTests : IClassFixture<StaticLibraryTest
         Assert.Equal(by.Keys.Order(StringComparer.Ordinal), routes.Select(r => r.GetProperty("name").GetString()!).Order(StringComparer.Ordinal));
     }
 
+    // L-21.1-2
     [Fact]
     public void TheLayoutSaysWhichPathsADocumentMayHold()
     {
@@ -368,6 +369,7 @@ public sealed partial class StaticLibraryTests : IClassFixture<StaticLibraryTest
         await Assert.ThrowsAsync<DocumentException>(() => library.DownloadAsync("../x", new Expected(Sha, 1), wrong));
     }
 
+    // L-21.3-2
     [Fact]
     public async Task WhatIsMissingIsWhatAServerWouldSay()
     {
@@ -414,6 +416,7 @@ public sealed partial class StaticLibraryTests : IClassFixture<StaticLibraryTest
         Assert.Equal(newer.Sha256, Digests.Sha256Hex(other.Bytes));
     }
 
+    // L-21.3-1
     [Fact]
     public async Task ALibraryIsReadOverAWebHostWhateverTheContentType()
     {

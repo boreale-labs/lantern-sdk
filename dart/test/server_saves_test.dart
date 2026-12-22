@@ -102,6 +102,7 @@ void main() {
       },
     );
 
+    // L-9.4-5
     test('leaves out encrypted backups when the server keeps none', () async {
       await running.stop();
       running = await start(pairs: true, backups: true, encrypted: false);
@@ -124,6 +125,7 @@ void main() {
   });
 
   group('a backup in one request', () {
+    // L-9.1-3
     test('is kept, listed, read back and deleted', () async {
       final data = zip(1);
       final made = await post(
@@ -278,6 +280,7 @@ void main() {
       );
     });
 
+    // L-9.2-1
     test('is refused for what is wrong with it', () async {
       Future<void> refused(int status, Raw answer, [String? code]) async {
         expect(answer.status, status, reason: answer.text);
@@ -464,6 +467,7 @@ void main() {
       body: data,
     );
 
+    // L-9.3-3
     test('survives a lost connection and ends as a backup', () async {
       final data = zip(9, size: 1500);
       final upload = await open(data);
@@ -514,6 +518,7 @@ void main() {
       );
     });
 
+    // L-9.3-4
     test('is discarded when the archive is not the one announced', () async {
       final data = zip(7, size: 600);
       final upload = await open(data);

@@ -109,6 +109,7 @@ public sealed class PeerPinningTests
         }
     }
 
+    // L-19.6-4, L-19.6-5, L-19.6-6
     [Fact]
     public async Task AStateThatAsksRefusesByDefaultAndTheUserChoosesTheRest()
     {
@@ -149,6 +150,7 @@ public sealed class PeerPinningTests
         Assert.Equal(PeerState.Unprotected, (await PeerPinning.DecideAsync(peer, null, store, null)).State);
     }
 
+    // L-19.6-3
     [Fact]
     public async Task ACertificateThatChangedIsAskedAboutAndPinnedInPlaceOfTheFormerOne()
     {
@@ -305,6 +307,7 @@ public sealed class PeerPinningTests
         Assert.Equal(PeerState.Known, again.Decisions.Single().State);
     }
 
+    // L-19.6-1
     [Fact]
     public async Task NothingGoesToAPeerThatIsRefusedAndTheGrantNeverLeaves()
     {
@@ -414,6 +417,7 @@ public sealed class PeerPinningTests
 
     private static string? Opt(JsonElement e, string name) => e.GetProperty(name).ValueKind == JsonValueKind.Null ? null : e.GetProperty(name).GetString();
 
+    // L-19.5-5
     [Fact]
     public void ThePeersUidIsTheRecordsOrTheRepliesAndNeverTheInstanceName()
     {
@@ -468,6 +472,7 @@ public sealed class PeerPinningTests
         }
     }
 
+    // L-19.5-6
     [Fact]
     public async Task APeerWithNoUidIsNeverPinnedAndNoPinIsLookedUpForIt()
     {

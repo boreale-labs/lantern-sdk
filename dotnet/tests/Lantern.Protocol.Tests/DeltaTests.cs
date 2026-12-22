@@ -164,6 +164,7 @@ public sealed partial class DeltaTests
         return Canonical.Serialize(o);
     }
 
+    // L-22.3-4
     [Fact]
     public async Task ItFallsBackToTheWholeFileWhenTheIndexIsNotUsable()
     {

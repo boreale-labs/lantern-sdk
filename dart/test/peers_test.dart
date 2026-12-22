@@ -430,6 +430,7 @@ void main() {
       );
     }
 
+    // L-19.1-2
     test(
       'the file comes from the peer, with the grant and no credential',
       () async {
@@ -569,6 +570,7 @@ void main() {
         expect(asked, isEmpty);
       });
 
+      // L-19.5-6
       test(
         'a peer with no uid has no pin looked up or kept (L-19.6-10)',
         () async {
@@ -599,6 +601,7 @@ void main() {
         },
       );
 
+      // L-19.6-1, L-19.6-3
       test('a changed certificate asks, and refuses by default', () async {
         final pins = MemoryPeerPins()..write('p', PeerPin.tls(keyA));
         final (from, peers, asked) = await fetch(
@@ -613,6 +616,7 @@ void main() {
         expect(pins.read('p'), PeerPin.tls(keyA), reason: 'nothing kept');
       });
 
+      // L-19.6-5
       test('with no one to ask, a state that asks is refused', () async {
         final (from, peers, _) = await fetch(
           tlsPeer(spki: null),
@@ -623,6 +627,7 @@ void main() {
         expect(peers.sent, isEmpty);
       });
 
+      // L-19.6-4
       test('trust once uses the peer and keeps nothing', () async {
         final pins = MemoryPeerPins();
         final (from, _, asked) = await fetch(
@@ -636,6 +641,7 @@ void main() {
         expect(pins.read('p'), isNull);
       });
 
+      // L-19.6-4
       test('pin keeps what the peer shows, in place of the old pin', () async {
         final pins = MemoryPeerPins()..write('p', PeerPin.tls(keyA));
         final (from, peers, _) = await fetch(
@@ -649,6 +655,7 @@ void main() {
         expect(peers.allowed, [keyB]);
       });
 
+      // L-19.6-6
       test('a peer of another uid has no pin of this one', () async {
         final pins = MemoryPeerPins()..write('other', PeerPin.tls(keyA));
         final (_, _, asked) = await fetch(
@@ -705,6 +712,7 @@ void main() {
       });
     });
 
+    // L-19.1-1, L-19.1-3
     test(
       'a mirror with other bytes is passed by, and the server gives the file',
       () async {

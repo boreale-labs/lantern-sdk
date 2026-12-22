@@ -186,6 +186,7 @@ public sealed class ServerEventsTests
         Assert.Equal(200, (await rig.AskAsync(token, "GET", Api + "/changes", "since=" + since + "&wait=0")).Reply.Status);
     }
 
+    // L-18.3-3
     [Fact]
     public async Task TheLongPollNeedsASinceAndAWaitThatIsANumber()
     {
@@ -237,6 +238,7 @@ public sealed class ServerEventsTests
         Assert.Contains("event: ready", await ReadAsync(again, l => l.Contains("event: ready")));
     }
 
+    // L-18.4-2
     [Fact]
     public async Task TooManyStreamsAtOnceIs429WithARetryAfter()
     {
@@ -333,6 +335,7 @@ public sealed class ServerEventsTests
         Assert.Equal(400, (await rig.AskAsync(token, "GET", Api + "/events", "since=" + Uri.EscapeDataString(foreign))).Reply.Status);
     }
 
+    // L-18.1-3
     [Fact]
     public async Task TheStreamResumesAfterTheLastIdItGave()
     {
@@ -364,6 +367,7 @@ public sealed class ServerEventsTests
         Assert.Contains(lines, l => l.StartsWith("data: ", StringComparison.Ordinal) && l.Contains("\"retry\":7", StringComparison.Ordinal));
     }
 
+    // L-18.1-8
     [Fact]
     public async Task TheStreamOfARevokedDeviceEndsByItsNextHeartbeat()
     {

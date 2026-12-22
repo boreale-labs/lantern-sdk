@@ -15,7 +15,7 @@ use crate::transport::Headers;
 use crate::vocabulary::pattern;
 
 static BYTE_RANGE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$"));
+    LazyLock::new(|| pattern(r"^\s*bytes\s*=\s*([0-9]*)\s*-\s*([0-9]*)\s*$"));
 
 /// What a `Range` header asks, within a file of `size` bytes.
 #[derive(Debug, PartialEq, Eq)]
@@ -152,5 +152,8 @@ mod tests {
         assert_eq!(parse_range("bytes=0-1,5-6", 100), Asked::Ignored);
         assert_eq!(parse_range("items=0-1", 100), Asked::Ignored);
         assert_eq!(parse_range("bytes=-", 100), Asked::Ignored);
+        // `\d` is every Unicode digit for the regex crate: these read as numbers past the end
+        assert_eq!(parse_range("bytes=\u{663}-", 100), Asked::Ignored);
+        assert_eq!(parse_range("bytes=-\u{ff15}", 100), Asked::Ignored);
     }
 }

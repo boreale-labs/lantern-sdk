@@ -42,6 +42,7 @@ public sealed class AnnounceTests
     [InlineData("")]
     public void WhatIsNotAnAskIsNotAnswered(string request) => Assert.Null(Reply(request));
 
+    // L-4.1-2
     [Theory]
     [InlineData("8.8.8.8")]
     [InlineData("2001:db8::1")]
@@ -64,6 +65,7 @@ public sealed class AnnounceTests
     [InlineData("::ffff:192.168.1.5")]
     public void ALocalAddressIsOne(string address) => Assert.True(DnsSd.IsLocalAddress(address));
 
+    // L-4.1-3
     [Fact]
     public void AnAddressIsAnsweredOnlySoOften()
     {

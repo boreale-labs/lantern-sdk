@@ -3,9 +3,9 @@
 # warning an error, dotnet format, the tests (the specification's vectors
 # among them, the client against the malicious test server, and the server
 # against the specification's conformance suite, in the tests and as a
-# program) on Linux, macOS and Windows, the packages checked for known
-# vulnerabilities, and the NuGet packages built (not published: a release is
-# one version for every language, RELEASING.md).
+# program) on Linux, macOS and Windows, with their coverage on Linux, the
+# packages checked for known vulnerabilities, and the NuGet packages built (not
+# published: a release is one version for every language, RELEASING.md).
 name: dotnet
 
 # Called by ci.yml when the C# library's files change: its folder, the
@@ -93,9 +93,29 @@ jobs:
         if: runner.os == 'Linux'
         run: ../tools/pq-tls-server.sh
       - name: dotnet test (the client against every scenario of the malicious test server, python/tools/hostile_server.py)
+        if: runner.os != 'Linux'
         env:
           LANTERN_PYTHON: python
         run: dotnet test -c Release --output Detailed
+      # What the tests run of the two libraries (not the demo, nor the tests),
+      # in the job's summary; the LCOV file as an artifact
+      - name: The same tests, with coverage
+        if: runner.os == 'Linux'
+        env:
+          LANTERN_PYTHON: python
+        run: |
+          dotnet test -c Release --output Detailed --results-directory "$RUNNER_TEMP/coverage" \
+            --coverlet --coverlet-output-format lcov \
+            --coverlet-include '[Lantern.Protocol]*' --coverlet-include '[Lantern.Server.AspNetCore]*'
+          mv "$RUNNER_TEMP"/coverage/coverage.*info "$RUNNER_TEMP/lantern.lcov"
+          python3 ../.github/scripts/lcov_summary.py "C# coverage" \
+            "$RUNNER_TEMP/lantern.lcov" --strip "$PWD/" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: dotnet-coverage
+          path: ${{ runner.temp }}/lantern.lcov
+          retention-days: 14
 
   conformance:
     name: the conformance suite against the demo server, as a program

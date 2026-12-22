@@ -157,6 +157,7 @@ void main() {
       expect(by.keys, routes.map((r) => r['name']));
     });
 
+    // L-21.1-2
     test('says which paths a document may hold', () {
       final paths = (vectors()['paths']! as List<Object?>)
           .cast<Map<String, Object?>>();
@@ -310,6 +311,7 @@ void main() {
       );
     });
 
+    // L-21.3-2
     test('says what is missing, as a server would', () async {
       final missing = await library.missing(
         'switch',
@@ -370,6 +372,7 @@ void main() {
       expect(sha256Hex(other.bytes), newer.sha256);
     });
 
+    // L-21.3-1
     test('is read over a web host, whatever the Content-Type', () async {
       final host = Host();
       for (final file in dir.listSync(recursive: true).whereType<File>()) {

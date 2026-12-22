@@ -184,6 +184,7 @@ public sealed class ChunkTests
         Assert.Equal(u.Vector.GetProperty("ranges").EnumerateArray().Select(e => e.GetString()), asked);
     }
 
+    // L-22.3-2
     [Fact]
     public async Task ARangeThatIsNotTheBytesOfTheIndexIsRefused()
     {
@@ -222,6 +223,7 @@ public sealed class ChunkTests
             u.Base.Length));
     }
 
+    // L-22.3-3
     [Fact]
     public async Task NothingPastTheFilesSizeGoesToTheSink()
     {
@@ -239,9 +241,10 @@ public sealed class ChunkTests
             },
             Digests.Sha256Hex(u.Data),
             u.Data.Length - 1));
-        Assert.True(written <= u.Data.Length);
+        Assert.True(written <= u.Data.Length - 1);
     }
 
+    // L-22.3-1
     [Fact]
     public void TheIndexesTheVectorsNameAreRefusedAndTheWholeFileIsRead()
     {

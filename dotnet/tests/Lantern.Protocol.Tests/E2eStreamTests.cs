@@ -79,6 +79,7 @@ public sealed class E2eStreamTests
         }
     }
 
+    // L-9.4-10, L-9.4-11
     [Fact]
     public void AnArchiveThatChangesBetweenTwoPassesIsRefused()
     {
