@@ -30,6 +30,7 @@
 #include <lantern/peers.hpp>
 #include <lantern/sync.hpp>
 #include <lantern/system.hpp>
+#include <lantern/telemetry.hpp>
 #include <lantern/tls.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>
@@ -298,6 +299,7 @@ enum class Family : std::uint8_t
     deltas,
     account,
     messages,
+    telemetry,
 };
 
 // What Client::events() and Client::wait_changes() take.
@@ -462,6 +464,36 @@ class Client
     // writing as the administrators, to the account `user` or to `everyone`.
     [[nodiscard]] Read<AdminMessages> admin_messages(std::string_view user = {}, const PageQuery& page = {});
     [[nodiscard]] Read<Message> send_admin_message(const AdminMessageCreate& message);
+
+    // § 5.10: what this console tells the server of itself, once its user agreed (telemetry.hpp says what to
+    // ask them and prepares the document). Scope account.
+    //
+    // What to ask the user and what may be sent, by what the server announced and the agreement the app kept.
+    // Neither where it does not offer the family. Needs the handshake.
+    [[nodiscard]] Result<TelemetryPlan> plan_telemetry(const TelemetryAgreement& agreed = {}) const;
+    // Sends a document that prepare_telemetry() completed, in place of the last one: once a day at most,
+    // unless the user changed a choice (L-5.10-24). Nothing leaves where the server does not announce
+    // telemetry (Category::unsupported), for more than `agreed` holds (refused), of another form than
+    // § 5.10's (usage), or above limits.telemetry_size (limit).
+    //
+    // Then keep `agreed` after agreed.take(entry): what the user stopped elsewhere is their choice here too.
+    // An error whose effective_code() is Code::gone says that they stopped it all: agreed.stop_all(), and
+    // nothing asks again (L-5.10-32).
+    [[nodiscard]] Read<TelemetryEntry> send_telemetry(std::string_view console, std::string_view homebrew,
+        const Telemetry& document, const TelemetryAgreement& agreed, std::string_view platform = {});
+    // What the server keeps of the account's consoles, the last received first, without the documents; and
+    // one of them with its document (404 not_found when there is none).
+    [[nodiscard]] Read<TelemetryEntries> telemetry(const PageQuery& page = {});
+    [[nodiscard]] Read<TelemetryEntry> telemetry_entry(std::string_view console, std::string_view homebrew);
+    // Stops one use or one section of a console for an app (404 without such an entry), or all of it, and
+    // erases what the server kept. Send nothing before the server was told (L-5.10-12).
+    [[nodiscard]] Result<void> stop_telemetry(
+        std::string_view console, std::string_view homebrew, TelemetryUse use);
+    [[nodiscard]] Result<void> stop_telemetry(
+        std::string_view console, std::string_view homebrew, TelemetrySection section);
+    [[nodiscard]] Result<void> stop_telemetry(std::string_view console, std::string_view homebrew);
+    // The same for every console and every app of the account.
+    [[nodiscard]] Result<void> stop_all_telemetry();
 
     // § 5.7, scope admin.
     [[nodiscard]] Read<AdminUsers> admin_users(const PageQuery& page = {});
@@ -632,6 +664,8 @@ class Client
     template <class T, class Reader> [[nodiscard]] Read<T> read(const Call& call, Reader reader);
     // A call whose answer is a status alone (204): an error for anything but 2xx.
     [[nodiscard]] Result<Response> expect(const Call& call);
+    [[nodiscard]] Result<void> erase_telemetry(
+        std::string_view console, std::string_view homebrew, std::string_view choice);
     [[nodiscard]] Result<void> check_message(std::string_view body, std::string_view client_id) const;
     [[nodiscard]] Error problem(const Response& response) const;
     [[nodiscard]] Error problem(

@@ -838,7 +838,7 @@
       "family": "telemetry",
       "support": {
         "cpp": {
-          "client": "no",
+          "client": "yes",
           "server": "no"
         },
         "c": {
