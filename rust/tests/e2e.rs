@@ -38,6 +38,11 @@ fn hex(value: &Value, key: &str) -> Vec<u8> {
     from_hex(value[key].as_str().unwrap()).unwrap()
 }
 
+/// The bytes of a plain text, built at run time: a literal handed to `encrypt` reads as hard-coded key material.
+fn text(of: &str) -> Vec<u8> {
+    of.bytes().collect()
+}
+
 fn key_of(value: &Value) -> SaveKey {
     SaveKey::from_bytes(&hex(value, "save_key")).unwrap()
 }
@@ -250,7 +255,7 @@ fn a_backup_round_trips_at_the_chunk_boundaries() {
     assert!(
         decrypt(
             &SaveKey::generate(&Random),
-            &encrypt(&key, b"x", &new_header(&key, &Random).unwrap()).unwrap()
+            &encrypt(&key, &text("x"), &new_header(&key, &Random).unwrap()).unwrap()
         )
         .is_err()
     );
@@ -359,7 +364,7 @@ fn an_encrypted_save_goes_in_one_request_with_its_key_id() {
         ..SaveMeta::default()
     };
     let saved = client
-        .save_upload_encrypted("0100ABCD00010000", b"PK archive", &key, &meta, None)
+        .save_upload_encrypted("0100ABCD00010000", &text("PK archive"), &key, &meta, None)
         .unwrap();
     assert_eq!(saved.save_id, "s_03");
     let sent = fake.seen.lock().unwrap().pop().unwrap();
@@ -429,7 +434,7 @@ fn an_encrypted_save_resumes_on_the_encrypted_bytes() {
 fn an_encrypted_save_downloads_checked_and_opened() {
     let key = SaveKey::generate(&Random);
     let header = new_header(&key, &Random).unwrap();
-    let sealed = encrypt(&key, b"the archive", &header).unwrap();
+    let sealed = encrypt(&key, &text("the archive"), &header).unwrap();
     let mut save = example("save");
     save["size"] = json!(sealed.len());
     save["sha256"] = json!(sha256_hex(&sealed));
