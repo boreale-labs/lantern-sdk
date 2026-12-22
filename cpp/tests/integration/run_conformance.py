@@ -28,9 +28,9 @@ sync, pairing, signatures) is not a pass, when an unexpected
 warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests, +admin,
 +events, +peers and +sync are not among the levels reached (without one the suite cannot check signed requests, nor
 the saves, which need the scope `saves`, and says so).
-Warnings allowed: plain HTTP on loopback, and JSON that is not compressed with zstd or br unless the build links
-libzstd or libbrotli (`--compressed`: compression.json must then pass). Standard
-library only; the suite's schema checks need jsonschema and referencing
+Warnings allowed: plain HTTP on loopback, the family `account` (§ 5.8), which this server does not offer yet, and
+JSON that is not compressed with zstd or br unless the build links libzstd or libbrotli (`--compressed`:
+compression.json must then pass). Standard library only; the suite's schema checks need jsonschema and referencing
 (spec/tools/requirements.txt), and are left out without them.
 """
 import argparse
@@ -136,8 +136,9 @@ PRIVATE = ["auth.missing"]
 NO_ENCRYPTED = ["e2e.not-offered"]
 # Anonymous callers: writing a cheat set is refused
 ANONYMOUS = ["cheats.write"]
-# Plain HTTP on loopback, and JSON that the server does not compress (§ 2.1).
-WARNINGS = ["transport.https", "compression.json"]
+# Plain HTTP on loopback, and JSON that the server does not compress (§ 2.1). account.offered is pending: this
+# server issues tokens and does not offer the family `account` yet (§ 5.8); it goes from here once it does.
+WARNINGS = ["transport.https", "compression.json", "account.offered"]
 
 BASE = LIBRARY + CATALOG + HOMEBREW + CHEATS + DELTAS + PAIRING
 CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+requests", "+admin", "+events",

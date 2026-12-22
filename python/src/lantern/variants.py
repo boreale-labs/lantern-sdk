@@ -5,7 +5,7 @@ An app lists the package `format` it is in, the `requires` tokens a device
 must provide to use it (Annex A names those of each platform: on the Switch
 `fs-compression`, `sigpatch`, `ncz-sparse` and `ncz-lz4`), and the versions it
 `includes`. The same game may be listed in several *variants*: the same
-`app_id` and `version_code`, differing in format or `requires`.
+`app_id` and `version_code`, differing in format, in `requires` or in `consoles`.
 
 A client keeps three rules (the conformance suite cannot see them):
 
@@ -16,8 +16,8 @@ A client keeps three rules (the conformance suite cannot see them):
 - **L-6.1-5**: it MUST NOT install an update that an installed app already
   `includes`, at its version or above. `included` and `install_decision` apply it.
 - Which variant to install by default is the client's choice; `prefer_variant`
-  is the one Annex B.15 recommends (the fewest `requires`, then the smallest
-  file).
+  is the one Annex B.15 recommends (one made for the device's console, then one
+  that names none; the fewest `requires`, then the smallest file).
 
     from lantern.variants import install_decision, prefer_variant
 
@@ -32,6 +32,7 @@ import re
 from collections.abc import Collection, Iterable
 
 from lantern._generated.models import App
+from lantern.consoles import console_check
 
 INSTALL = "install"
 UNAVAILABLE = "unavailable"
@@ -70,10 +71,15 @@ def install_decision(
     return (UNAVAILABLE, why) if why else (INSTALL, [])
 
 
-def prefer_variant(variants: Iterable[App]) -> App:
+_BY_CONSOLE = {"listed": 0, "unsaid": 1, "other": 2}
+
+
+def prefer_variant(variants: Iterable[App], console: str | None = None) -> App:
     """The variant a client installs by default among apps that share an `app_id` and a `version_code`
-    (Annex B.15): the fewest `requires`, then the smallest `size`, then the smaller `id`, so that two clients agree."""
-    return min(variants, key=lambda a: (len(a.requires or []), a.size, a.id))
+    (Annex B.15): on the device's `console` (`switch2`; None when the client cannot tell), one whose `consoles` lists
+    it, then one without `consoles`, then the others (which console_check() warns of); among those, the fewest
+    `requires`, then the smallest `size`, then the smaller `id`, so that two clients agree."""
+    return min(variants, key=lambda a: (_BY_CONSOLE[console_check(a, console)], len(a.requires or []), a.size, a.id))
 
 
 def nup_files(title: str, app_id: str, version_code: int, size: int, fat32: bool) -> list[tuple[str, int]]:

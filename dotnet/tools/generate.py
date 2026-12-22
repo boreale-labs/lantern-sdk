@@ -290,6 +290,8 @@ class CSharpGenerator(py.Generator):  # type: ignore[misc]
             name = pascal(f.attr.rstrip("_") if f.attr.endswith("_") else f.attr)
             if name in RESERVED or name == model.name:
                 name += "Value"
+            elif name == "Read":  # the class these models read themselves with
+                name = "IsRead"
             names.append((f, name))
         return names
 
@@ -334,7 +336,7 @@ class CSharpGenerator(py.Generator):  # type: ignore[misc]
         for f, name in params:
             if f.required:
                 fn = "Read.Required"
-            elif f.key == "min_system":
+            elif (model.name, f.key) in py.IGNORED:
                 fn = "Read.Lenient"  # SPEC.md § 6.1: a min_system that is not of its form says nothing
             elif is_value(str(f.type.annotation)):
                 fn = "Read.OptionalValue"

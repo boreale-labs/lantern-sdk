@@ -64,6 +64,7 @@ public sealed class StaticWriter
 {
     private static readonly JsonSerializerOptions Plain = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    private static readonly string[] PackageLists = ["packages", "console_packages"];
     private readonly string _out;
     private readonly HashSet<string> _written = new(StringComparer.Ordinal);
     private readonly HashSet<string> _indexes = new(StringComparer.Ordinal);
@@ -372,23 +373,26 @@ public sealed class StaticWriter
         {
             var full = Bare(e.ToJson());
             full["package"] = await FileAsync((JsonObject)full["package"]!, input, cancellationToken).ConfigureAwait(false);
-            if (full["packages"] is JsonArray more)
+            foreach (var key in PackageLists)
             {
-                var files = new List<JsonNode>();
-                foreach (var package in more)
+                if (full[key] is JsonArray more)
                 {
-                    files.Add(await FileAsync((JsonObject)package!, input, cancellationToken).ConfigureAwait(false));
-                }
+                    var files = new List<JsonNode>();
+                    foreach (var package in more)
+                    {
+                        files.Add(await FileAsync((JsonObject)package!, input, cancellationToken).ConfigureAwait(false));
+                    }
 
-                full["packages"] = new JsonArray([.. files]);
+                    full[key] = new JsonArray([.. files]);
+                }
             }
 
             await PutAsync(StaticLayout.Homebrew(p, e.Id), Schema1(full), cancellationToken).ConfigureAwait(false);
             var shortEntry = (JsonObject)full.DeepClone();
             ((JsonObject)shortEntry["package"]!).Remove("manifest");
-            if (shortEntry["packages"] is JsonArray all)
+            foreach (var key in PackageLists)
             {
-                foreach (var package in all)
+                foreach (var package in shortEntry[key] as JsonArray ?? [])
                 {
                     ((JsonObject)package!).Remove("manifest");
                 }

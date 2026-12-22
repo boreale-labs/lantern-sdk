@@ -34,10 +34,12 @@ builds OUT/lantern.json and OUT/v1/ from the files of DIR and a metadata
 file (DIR/lantern-static.json by default, `schema` 1):
 
     {"schema": 1, "name": "Lea's library", "uid": "…", "language": "en",
+     "about": {"provider": "Lea", "text": "The games I lend.", "icon": "shelf.png", "website": "https://…"},
      "apps": [{"path": "games/frostline.nsz", "platform": "switch", "title_id": "0100ABCD00010000",
                "app_id": "0100ABCD00010000", "type": "base", "version_code": 0,
                "name": "Frostline Tales", "format": "nsz", "mirrors": ["https://…"],
-               "requires": ["fs-compression"], "includes": [{"app_id": "0100ABCD00010800", "version_code": 65536}]}],
+               "requires": ["fs-compression"], "includes": [{"app_id": "0100ABCD00010800", "version_code": 65536}],
+               "consoles": ["switch1", "switch2"]}],
      "titles": [{…a title, as SPEC.md § 7.1 gives it…}],
      "homebrew": [{"path": "homebrew/paperlamp.zip", "format": "zip", "arch": ["aarch64"],
                    "entry": {…a homebrew entry, § 8.1, without its package…}}],
@@ -65,10 +67,10 @@ import shutil
 import sys
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import quote, urljoin, urlsplit
 from urllib.request import url2pathname
 
@@ -94,13 +96,18 @@ from lantern.client.transport import Request, Transport
 from lantern.digest import Sha256
 from lantern.documents import schema_of
 from lantern.errors import InsecureTransport, IntegrityError, NewerSchema, NotFound, UnexpectedResponse
+from lantern.homebrew import packages_of
 from lantern.http import Headers, plain_http_allowed
+from lantern.icon import ICON_LIMIT, icon_problem
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, load_json
 from lantern.missing import homebrew_updates, missing
 from lantern.store import NewerOnDisk
 from lantern.text import caseless
 from lantern.uid import check_uid
 from lantern.vocabulary import FAMILIES, HOMEBREW_ID, PLATFORM
+
+if TYPE_CHECKING:
+    from lantern.server.about import ServerAbout
 
 T = TypeVar("T")
 HANDSHAKE = "lantern.json"
@@ -117,6 +124,8 @@ NOT_STATIC = (
     "events",
     "peers",
     "sync",
+    "account",
+    "messages",
 )
 #: A path relative to the root (SPEC.md § 21.1): no scheme, no leading /, no .. part, no backslash, no control
 #: character, no query.
@@ -286,6 +295,19 @@ class StaticLibrary:
 
     def _hello(self) -> Handshake:
         return self.hello or self.handshake()
+
+    def server_icon(self) -> bytes | None:
+        """The library's icon (SPEC.md § 4.2, `about.icon`), checked before anything decodes it (L-4.2-13,
+        L-4.2-15); None when it has none, or one that fails: show something of your own, and no error."""
+        about = self._hello().about
+        icon = about.icon if about is not None else None
+        if icon is None or not 0 < icon.size <= ICON_LIMIT or not relative_ok(icon.url):
+            return None
+        try:
+            data = self.read_bytes(icon.url, icon.size)
+        except LanternError:
+            return None
+        return data if data is not None and icon_problem(icon, data) is None else None
 
     def _pages(self, family: str, platform: str, read: Callable[[JSONValue], T]) -> Iterator[T]:
         if not PLATFORM.match(platform):
@@ -469,6 +491,15 @@ def find_library(
             shared.close()
 
 
+def _package_docs(entry: JSONObject) -> list[JSONObject]:
+    """The packages of an entry's document, in the order of packages_of()."""
+    found: list[JSONValue] = [entry["package"]]
+    for key in ("packages", "console_packages"):
+        more = entry.get(key)
+        found += more if isinstance(more, list) else []
+    return [p for p in found if isinstance(p, dict)]
+
+
 def _dump(doc: JSONObject) -> bytes:
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
 
@@ -524,10 +555,13 @@ def export(
     software: tuple[str, str] | None = None,
     platforms: Sequence[str] | None = None,
     generated: datetime | None = None,
+    about: ServerAbout | None = None,
 ) -> dict[str, JSONValue]:
     """Writes a toolkit Library (lantern.server.Library: apps, titles, homebrew, cheats and their files) as a
     static library into `out` (SPEC.md § 21); a summary of what it wrote. Files are taken by the id their
-    `file` ends with (library.file(), library.cheat_file()). NewerOnDisk, and nothing written, when `out`
+    `file` ends with (library.file(), library.cheat_file()). `about` is what its handshake says of it (§ 4.2), its
+    text in `language`, its icon among the files; its `account_url` is left out: a static library has no accounts.
+    NewerOnDisk, and nothing written, when `out`
     holds a lantern.json of a newer schema; ValueError when it holds a v1/ that is not an earlier export's."""
     from lantern.server.files import FileRef
 
@@ -617,16 +651,13 @@ def export(
             full = e.to_json()
             full.pop("schema", None)
             _images(full)
-            extra = full.get("packages")
-            packages = [full["package"], *(extra if isinstance(extra, list) else [])]
-            for pdoc, model in zip(packages, [e.package, *(e.packages or [])], strict=True):
+            for pdoc, model in zip(_package_docs(full), packages_of(e), strict=True):
                 assert isinstance(pdoc, dict)
                 pdoc["file"] = blob(model.file, model.sha256, model.size)
                 chunked(pdoc, model.sha256)
             docs[layout_path("entry", p, e.id)] = _dump({"schema": SCHEMA, **full})
             short = json.loads(json.dumps(full))
-            short["package"].pop("manifest", None)
-            for x in short.get("packages") or []:
+            for x in _package_docs(short):
                 x.pop("manifest", None)
             listed.append(short)
         for n, page in enumerate(
@@ -675,6 +706,12 @@ def export(
         "limits": {"page_size": page_size},
         "static": {"generated": when, "page_size": page_size},
     }
+    icon = about.icon_file if about is not None else None
+    if icon is not None:
+        blobs[icon.sha256] = icon
+    if about is not None:
+        said = about.document(layout_path("blob", ident=icon.sha256) if icon is not None else "", language)
+        hello["about"] = replace(said, account_url=None).to_json()
     known = set(Handshake.KEYS)
     if previous is not None:  # a rewritten file keeps the keys it does not know
         hello = {**{k: v for k, v in previous.items() if k not in known}, **hello}
@@ -765,6 +802,36 @@ def read_metadata(path: Path) -> JSONObject:
     return doc
 
 
+def read_about(folder: Path, meta: JSONObject) -> ServerAbout | None:
+    """The metadata's `about`: {provider?, text?, icon?, website?}, `icon` the path of a file of `folder`."""
+    from lantern.server.about import ServerAbout
+
+    doc = meta.get("about")
+    if doc is None:
+        return None
+    if not isinstance(doc, dict):
+        raise MetadataError("about is an object")
+
+    def text(key: str) -> str | None:
+        value = doc.get(key)
+        if value is not None and not isinstance(value, str):
+            raise MetadataError(f"about.{key} is a text")
+        return value
+
+    icon = text("icon")
+    if icon is not None and not (relative_ok(icon) and (folder / icon).is_file()):
+        raise MetadataError(f"about.icon: {icon[:80]!r} is not a file of {folder}")
+    try:
+        return ServerAbout(
+            provider=text("provider"),
+            text=text("text"),
+            icon=(folder / icon).read_bytes() if icon is not None else None,
+            website=text("website"),
+        )
+    except ValueError as e:
+        raise MetadataError(str(e)) from None
+
+
 def build_library(folder: Path, meta: JSONObject) -> object:
     """A MemoryLibrary of the files of `folder` the metadata describes."""
     from lantern.server.library import MemoryLibrary, make_package
@@ -791,6 +858,12 @@ def build_library(folder: Path, meta: JSONObject) -> object:
         if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
             raise MetadataError(f"{where}: requires is a list of tokens")
         return [t for t in value if isinstance(t, str)]
+
+    def _consoles(a: JSONObject, where: str) -> list[str]:
+        value = a.get("consoles", [])
+        if not isinstance(value, list) or not all(isinstance(c, str) for c in value):
+            raise MetadataError(f"{where}: consoles is a list of consoles")
+        return [c for c in value if isinstance(c, str)]
 
     def _includes(a: JSONObject, where: str) -> list[tuple[str, int]]:
         value = a.get("includes", [])
@@ -820,6 +893,7 @@ def build_library(folder: Path, meta: JSONObject) -> object:
                 mirrors=[str(m) for m in mirrors] if isinstance(mirrors, list) else [],
                 requires=_requires(a, f"apps[{i}]"),
                 includes=_includes(a, f"apps[{i}]"),
+                consoles=_consoles(a, f"apps[{i}]"),
             )
         for t in items("titles"):
             lib.add_title(Title.from_json(t, "titles[]"))
@@ -876,7 +950,15 @@ def main(argv: list[str] | None = None) -> int:
         uid = args.uid or meta.get("uid") or _earlier_uid(args.out) or str(uuid.uuid4())
         name = args.name or meta.get("name") or "Lantern library"
         language = args.language or meta.get("language") or "en"
-        done = export(lib, args.out, uid=str(uid), name=str(name), page_size=args.page_size, language=str(language))
+        done = export(
+            lib,
+            args.out,
+            uid=str(uid),
+            name=str(name),
+            page_size=args.page_size,
+            language=str(language),
+            about=read_about(args.folder, meta),
+        )
     except (MetadataError, NewerOnDisk, ValueError, OSError) as e:
         print(f"lantern-static: {e}", file=sys.stderr)
         return 2
@@ -910,6 +992,7 @@ __all__ = [
     "find_library",
     "layout_path",
     "main",
+    "read_about",
     "read_metadata",
     "relative_ok",
 ]

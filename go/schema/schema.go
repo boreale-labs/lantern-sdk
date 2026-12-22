@@ -3,7 +3,7 @@
 // Package schema checks documents against the specification's JSON Schemas, without a dependency:
 // the subset of JSON Schema 2020-12 that spec/schemas/v1 uses ($ref, allOf, anyOf, oneOf, not,
 // if/then/else, properties, required, additionalProperties, propertyNames, items, enum, const,
-// pattern, lengths, bounds, prefixItems, uniqueItems, and the formats date-time, date and uuid).
+// pattern, lengths, bounds, prefixItems, uniqueItems, contains, and the formats date-time, date and uuid).
 //
 //	problems, err := schema.Validate("homebrew", document) // none when valid
 //
@@ -358,6 +358,23 @@ func (v *validator) array(value []any, s object, p, base string) []string {
 				break
 			}
 			seen[c] = true
+		}
+	}
+	if sub, ok := s["contains"]; ok {
+		found, least, most := 0, 1, len(value)
+		for _, e := range value {
+			if len(v.errors(e, sub, p, base)) == 0 {
+				found++
+			}
+		}
+		if m, ok := intOf(s["minContains"]); ok {
+			least = m
+		}
+		if m, ok := intOf(s["maxContains"]); ok {
+			most = m
+		}
+		if found < least || found > most {
+			out = append(out, fmt.Sprintf("%s: %d items of the form it counts", p, found))
 		}
 	}
 	prefix, _ := s["prefixItems"].([]any)

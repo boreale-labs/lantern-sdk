@@ -623,13 +623,15 @@ impl Exporter<'_> {
             segment_ok(&entry.id, "a homebrew id")?;
             keep_images(&mut entry.icon, None, &mut entry.screenshots);
             self.package_file(&mut entry.package)?;
-            for extra in entry.packages.iter_mut().flatten() {
+            let others = [&mut entry.packages, &mut entry.console_packages];
+            for extra in others.into_iter().flatten().flatten() {
                 self.package_file(extra)?;
             }
             let mut listed = entry.clone();
             listed.schema = None;
             listed.package.manifest = None;
-            for extra in listed.packages.iter_mut().flatten() {
+            let others = [&mut listed.packages, &mut listed.console_packages];
+            for extra in others.into_iter().flatten().flatten() {
                 extra.manifest = None;
             }
             items.push(value_of(&listed)?);

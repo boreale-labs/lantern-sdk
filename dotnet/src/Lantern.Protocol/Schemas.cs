@@ -12,7 +12,7 @@ namespace Lantern;
 /// 2020-12 that <c>spec/schemas/v1</c> uses (<c>$ref</c>, <c>allOf</c>, <c>anyOf</c>, <c>oneOf</c>, <c>not</c>,
 /// <c>if</c>/<c>then</c>/<c>else</c>, <c>properties</c>, <c>required</c>, <c>additionalProperties</c>,
 /// <c>propertyNames</c>, <c>items</c>, <c>enum</c>, <c>const</c>, <c>pattern</c>, lengths, bounds,
-/// <c>prefixItems</c>, <c>uniqueItems</c>, and the formats <c>date-time</c>, <c>date</c> and <c>uuid</c>).
+/// <c>prefixItems</c>, <c>uniqueItems</c>, <c>contains</c>, and the formats <c>date-time</c>, <c>date</c> and <c>uuid</c>).
 /// <code>
 /// var problems = Schemas.Validate("homebrew", document); // none when valid
 /// </code>
@@ -296,6 +296,17 @@ public static partial class Schemas
             if (items.Any(e => !seen.Add(Canon(e))))
             {
                 errors.Add(p + ": an item twice");
+            }
+        }
+
+        if (s.TryGetProperty("contains", out var counted))
+        {
+            var found = items.Count(e => Check(e, counted, p, baseName).Count == 0);
+            var least = Int(s, "minContains", out var low) ? low : 1;
+            var most = Int(s, "maxContains", out var high) ? high : items.Length;
+            if (found < least || found > most)
+            {
+                errors.Add(Text.Format($"{p}: {found} items of the form it counts"));
             }
         }
 

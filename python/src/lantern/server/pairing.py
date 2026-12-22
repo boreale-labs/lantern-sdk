@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from lantern._base import JSONObject
-from lantern._generated.models import RatingCap
-from lantern.server.accounts import Accounts, new_code, ordered_scopes, same_code, typed_code, utc
+from lantern._generated.models import ClientApp, RatingCap
+from lantern.server.accounts import Accounts, Device, new_code, ordered_scopes, same_code, typed_code, utc
 from lantern.server.http import ProblemError
 
 CODE_SYMBOLS = 8  # 40 bits (SPEC.md § 5.2)
@@ -105,6 +105,8 @@ class Pending:
     rating_cap: RatingCap | None = None
     lifetime: float | None = None
     user: str | None = None
+    #: The client's name and version, as it says them (SPEC.md § 5.2): shown to who approves, trusted for nothing.
+    app: ClientApp | None = None
 
 
 class PairingDesk:
@@ -119,6 +121,7 @@ class PairingDesk:
         lifetime: float | None = None,
         clock: Callable[[], float] = time.monotonic,
         announce: Callable[[Pending], object] | None = None,
+        paired: Callable[[Device], object] | None = None,
     ) -> None:
         if not 1 <= expires <= 600:
             raise ValueError("a code expires within 10 minutes (SPEC.md § 5.2)")
@@ -126,6 +129,8 @@ class PairingDesk:
         self.clock = clock
         #: Told of each pairing that waits for its user (the event `pairing`, SPEC.md § 18.2).
         self.announce = announce
+        #: Told of each device paired (the activity `signed_in`, SPEC.md § 5.8).
+        self.paired = paired
         self._pending: dict[str, Pending] = {}
         self._lock = threading.Lock()
 
@@ -134,14 +139,22 @@ class PairingDesk:
         for poll in [p for p, e in self._pending.items() if e.until <= now]:
             del self._pending[poll]
 
-    def start(self, device: str, scopes: Sequence[str], key: bytes | None, *, waiting: bool = True) -> Pending:
+    def start(
+        self,
+        device: str,
+        scopes: Sequence[str],
+        key: bytes | None,
+        *,
+        waiting: bool = True,
+        app: ClientApp | None = None,
+    ) -> Pending:
         """A pairing waiting for its user; `waiting` False for one an invitation approves at once."""
-        entry = self._start(device, scopes, key)
+        entry = self._start(device, scopes, key, app)
         if waiting and self.announce is not None:
             self.announce(entry)
         return entry
 
-    def _start(self, device: str, scopes: Sequence[str], key: bytes | None) -> Pending:
+    def _start(self, device: str, scopes: Sequence[str], key: bytes | None, app: ClientApp | None) -> Pending:
         with self._lock:
             self._purge()
             if len(self._pending) >= PENDING_LIMIT:
@@ -160,6 +173,7 @@ class PairingDesk:
                 created=utc(),
                 expires=utc_in(self.expires),
                 interval=self.interval,
+                app=app,
             )
             self._pending[entry.poll] = entry
             return entry
@@ -205,7 +219,7 @@ class PairingDesk:
             raise ValueError(f"no account named {user}")
         wanted = entry.scopes if scopes is None else tuple(s for s in entry.scopes if s in scopes)
         granted = tuple(s for s in wanted if s in account.scopes)
-        token, _ = self.accounts.issue(
+        token, device = self.accounts.issue(
             user,
             entry.device,
             granted,
@@ -213,10 +227,13 @@ class PairingDesk:
             rating_cap=rating_cap,
             invitation=invitation,
             lifetime=self.lifetime,
+            app=entry.app,
         )
         with self._lock:
             entry.state, entry.token, entry.granted, entry.rating_cap = "approved", token, granted, rating_cap
             entry.lifetime, entry.user = self.lifetime, user
+        if self.paired is not None:
+            self.paired(device)
         return granted
 
     def forget_user(self, user: str) -> None:

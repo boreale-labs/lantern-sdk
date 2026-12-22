@@ -54,6 +54,8 @@ export const NOT_STATIC = [
   "events",
   "peers",
   "sync",
+  "account",
+  "messages",
 ] as const;
 
 /** The routes a static library has a file for. */
@@ -405,7 +407,8 @@ export class StaticLibrary {
       (p) => p.items,
       (p) => p.next,
     )) {
-      for (const p of [entry.package, ...(entry.packages ?? [])]) this.#checkFile(p.file, `homebrew ${entry.id}`);
+      for (const p of [entry.package, ...(entry.packages ?? []), ...(entry.console_packages ?? [])])
+        this.#checkFile(p.file, `homebrew ${entry.id}`);
       yield entry;
     }
   }
@@ -418,7 +421,8 @@ export class StaticLibrary {
       models.readHomebrew,
     );
     if (entry !== undefined)
-      for (const p of [entry.package, ...(entry.packages ?? [])]) this.#checkFile(p.file, `homebrew ${entry.id}`);
+      for (const p of [entry.package, ...(entry.packages ?? []), ...(entry.console_packages ?? [])])
+        this.#checkFile(p.file, `homebrew ${entry.id}`);
     return entry;
   }
 

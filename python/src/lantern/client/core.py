@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
@@ -17,7 +19,15 @@ from lantern import e2e
 from lantern import sync as syncing
 from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
 from lantern._generated.models import (
+    AccountActivity,
+    AccountDetails,
+    AccountDevice,
+    AccountDevices,
+    AccountDeviceUpdate,
+    ActivityItem,
     AdminDevices,
+    AdminMessageCreate,
+    AdminMessages,
     AdminPairingDecision,
     AdminPairings,
     AdminRequestDecision,
@@ -32,6 +42,7 @@ from lantern._generated.models import (
     CheatSet,
     CheatSets,
     CheatWrite,
+    ClientApp,
     Grant,
     Handshake,
     HomebrewPage,
@@ -41,6 +52,11 @@ from lantern._generated.models import (
     Invitation,
     InvitationCreate,
     Invitations,
+    Message,
+    MessageCreate,
+    MessageRead,
+    Messages,
+    MessageSubject,
     MissingRequest,
     PairingCode,
     PairingRequest,
@@ -50,6 +66,7 @@ from lantern._generated.models import (
     Save,
     Saves,
     Sections,
+    ServerIcon,
     Sync,
     SyncCollection,
     SyncItem,
@@ -77,14 +94,17 @@ from lantern.errors import (
     LanternError,
     NewerSchema,
     SignatureExpired,
+    SignatureRefused,
     SignatureReplayed,
+    Unauthorized,
     UnexpectedResponse,
     problem_error,
 )
 from lantern.events import ServerEvent, event_of
 from lantern.grants import grant_key, read_grant
 from lantern.http import JSON, PLATFORM_HEADER, Headers, media_type, origin, plain_http_allowed
-from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
+from lantern.icon import ICON_LIMIT
+from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
 from lantern.pinning import ServerRecord
 from lantern.signatures import SKEW, DeviceKey
 from lantern.vocabulary import (
@@ -254,6 +274,29 @@ def _words(name: str, words: Iterable[str] | None, pattern: re.Pattern[str]) -> 
     if len(out) > WORDS or not all(isinstance(w, str) and pattern.fullmatch(w) for w in out):
         raise ValueError(f"{name} is at most {WORDS} words of the form {pattern.pattern}")
     return out
+
+
+#: The form of a message's `client_id` (SPEC.md § 5.9).
+_CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
+
+
+def new_client_id() -> str:
+    """The `client_id` of a message to write (SPEC.md § 5.9): draw it once, keep it with the draft, and give it
+    again when the message is sent again after a cut, so that the server keeps one message (L-5.9-8)."""
+    return secrets.token_urlsafe(18)
+
+
+def _device_text(value: str, what: str) -> str:
+    """A device's name (L-5.8-5): not blank, 512 bytes at most, no control character."""
+    if not value.strip() or len(value.encode()) > NAME or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(f"{what} is a name of {NAME} bytes at most, without control characters")
+    return value
+
+
+def signed_out_by(error: Exception) -> bool:
+    """Whether a sign-out that failed with `error` still leaves no access on the server: its 401 says that the
+    token was already dead (L-5.8-9). One about the signature (a wrong clock) says nothing of the token."""
+    return isinstance(error, Unauthorized) and not isinstance(error, SignatureRefused)
 
 
 class ClientCore:
@@ -601,10 +644,14 @@ class ClientCore:
     # Pairing (SPEC.md § 5.2, § 5.4, § 5.5).
 
     def pairing(
-        self, device: str, scopes: Sequence[str], key: DeviceKey | None, invitation: str | None
+        self,
+        device: str,
+        scopes: Sequence[str],
+        key: DeviceKey | None,
+        invitation: str | None,
+        app: ClientApp | None = None,
     ) -> Call[PairingCode]:
-        if not device.strip() or len(device.encode()) > 512:
-            raise ValueError("device is the device's name, 512 bytes at most")
+        _device_text(device, "device")
         if not scopes:
             raise ValueError("ask for one scope at least")
         doc = PairingRequest(
@@ -613,6 +660,7 @@ class ClientCore:
             scopes=list(dict.fromkeys(scopes)),
             key=DeviceKeyDocument(alg="ed25519", public_key=key.public_b64) if key is not None else None,
             invitation=invitation,
+            app=app,
         ).to_json()
         return Call("POST", "/pairing", _model(PairingCode), "pairing", body=doc, anonymous=True)
 
@@ -782,6 +830,102 @@ class ClientCore:
             raise ValueError(f"{platform!r} is not a platform's name")
         doc = RequestCreate(schema=SCHEMA, platform=platform, title_id=title_id).to_json()
         return Call("POST", "/requests", _model(TitleRequest), "request", body=doc, statuses=(200, 201))
+
+    def icon_request(self) -> tuple[ServerIcon, Request] | None:
+        """The server's icon and the request for it, on its origin and without credentials; None without an icon,
+        or with one no client reads (above 256 KiB, L-4.2-13)."""
+        about = self.hello.about if self.hello is not None else None
+        icon = about.icon if about is not None else None
+        if icon is None or not 0 < icon.size <= ICON_LIMIT:
+            return None
+        try:
+            url = self.on_origin(icon.url, "icon")
+        except UnexpectedResponse:
+            return None
+        return icon, self.prepare("GET", url, headers={"Accept": icon.type}, anonymous=True)
+
+    # One's own account (SPEC.md § 5.8).
+
+    def account(self) -> Call[AccountDetails]:
+        return Call("GET", "/account", _model(AccountDetails), "account")
+
+    def account_devices(self, page_size: int | None, cursor: str | None) -> Call[AccountDevices]:
+        return Call("GET", "/account/devices", _model(AccountDevices), "devices", _listing(page_size, cursor))
+
+    def account_update_device(self, device: str | None, app: ClientApp | None) -> Call[AccountDevice]:
+        if device is None and app is None:
+            raise ValueError("give the device's new name, the app, or both")
+        doc = AccountDeviceUpdate(
+            schema=SCHEMA, device=_device_text(device, "device") if device is not None else None, app=app
+        )
+        return Call("PATCH", "/account/devices/current", _model(AccountDevice), "device", body=doc.to_json())
+
+    def account_sign_out(self) -> Call[None]:
+        return self._deletion("/account/devices/current", "sign-out")
+
+    def account_activity(self, page_size: int | None, cursor: str | None) -> Call[AccountActivity]:
+        return Call("GET", "/account/activity", _model(AccountActivity), "activity", _listing(page_size, cursor))
+
+    def account_erase_activity(self) -> Call[None]:
+        return self._deletion("/account/activity", "activity")
+
+    @staticmethod
+    def _deletion(path: str, what: str) -> Call[None]:
+        return Call("DELETE", path, _reject, what, statuses=(), empty_statuses=(204,), empty=_none)
+
+    # Messages (SPEC.md § 5.9).
+
+    def _message_text(self, body: str, client_id: str) -> None:
+        """What a server would refuse is refused before it is sent (L-5.9-6); the size is counted in bytes of
+        UTF-8, against the server's own limit once its handshake is read."""
+        if not body.strip() or any(unicodedata.category(ch) == "Cc" and ch != "\n" for ch in body):
+            raise ValueError("a message is a plain text, not blank, its only control character the line feed")
+        limits = self.hello.limits if self.hello is not None else None
+        size = limits.message_size if limits is not None else None
+        if size is not None and len(body.encode()) > size:
+            raise ValueError(f"a message is {size} bytes of UTF-8 at most on this server")
+        if not _CLIENT_ID.fullmatch(client_id):
+            raise ValueError("client_id is 16 to 64 letters, digits, '_' and '-': see new_client_id()")
+
+    def messages(self, page_size: int | None, cursor: str | None) -> Call[Messages]:
+        return Call("GET", "/messages", _model(Messages), "messages", _listing(page_size, cursor))
+
+    def message_send(
+        self, body: str, client_id: str, language: str | None, reply_to: str | None, subject: MessageSubject | None
+    ) -> Call[Message]:
+        self._message_text(body, client_id)
+        doc = MessageCreate(
+            schema=SCHEMA, client_id=client_id, body=body, language=language, reply_to=reply_to, subject=subject
+        )
+        return Call("POST", "/messages", _model(Message), "message", body=doc.to_json(), statuses=(200, 201))
+
+    def messages_read(self, up_to: str) -> Call[None]:
+        return Call(
+            "POST",
+            "/messages/read",
+            _reject,
+            "messages read",
+            body=MessageRead(schema=SCHEMA, up_to=up_to).to_json(),
+            statuses=(),
+            empty_statuses=(204,),
+            empty=_none,
+        )
+
+    def message_remove(self, message_id: str) -> Call[None]:
+        if not message_id or len(message_id) > 128:
+            raise ValueError("an id is 1 to 128 characters")
+        return self._deletion("/messages/" + quote(message_id, safe=""), "message")
+
+    def admin_messages(self, user: str | None, page_size: int | None, cursor: str | None) -> Call[AdminMessages]:
+        return Call("GET", "/admin/messages", _model(AdminMessages), "messages", _listing(page_size, cursor, user=user))
+
+    def admin_message_send(self, doc: AdminMessageCreate) -> Call[Message]:
+        if (doc.user is None) == (doc.everyone is None):
+            raise ValueError("a message goes to one account (user) or to everyone, not both")
+        if doc.everyone is not None and doc.reply_to is not None:
+            raise ValueError("an announcement answers no message")
+        self._message_text(doc.body, doc.client_id)
+        return Call("POST", "/admin/messages", _model(Message), "message", body=doc.to_json(), statuses=(200, 201))
 
     # Administration (SPEC.md § 5.7).
 
@@ -1009,6 +1153,15 @@ def token_record(core: ClientCore, pairing: Pairing, token: PairingToken) -> Ser
 def item_of(doc: SyncItem) -> syncing.Item:
     """A sync item as read (SPEC.md § 20.2)."""
     return syncing.Item(doc.key, doc.updated, doc.value, bool(doc.deleted), doc.rev)
+
+
+#: The kinds of activity of this version (SPEC.md § 5.8); a later one may add others, which a reader skips.
+ACTIVITY_KINDS = ("download", "save", "request", "signed_in", "signed_out")
+
+
+def known_activity(page: AccountActivity) -> list[ActivityItem]:
+    """The items of a page of a kind this library knows (L-5.8-10)."""
+    return [i for i in page.items if i.kind in ACTIVITY_KINDS]
 
 
 def events_of(changes: Changes) -> list[ServerEvent]:

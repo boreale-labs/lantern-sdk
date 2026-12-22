@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-devices.json",
+  "title": "Account devices",
+  "description": "GET <base>/v1/account/devices: the account's devices, the last paired first (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/account_device"
+      },
+      "contains": {
+        "required": [
+          "current"
+        ]
+      },
+      "minContains": 0,
+      "maxContains": 1
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}

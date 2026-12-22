@@ -20,6 +20,8 @@ MANIFEST_FILES = 4096  #: the files of a manifest
 PATH = 1024  #: a manifest's path, in bytes
 PATH_PART = 255  #: a part of a path, in bytes
 PACKAGES = 16  #: a homebrew's `packages`
+CONSOLES = 8  #: the `consoles` of an app or a package (SPEC.md § 6.1)
+CONSOLE_PACKAGES = 8  #: a homebrew's `console_packages`
 TAGS = 32  #: the tags of a title or a homebrew
 TAG = 64  #: a tag, in bytes
 REQUIRED_DATA = 256  #: the files of a port's requires_data, alternatives included
@@ -61,6 +63,7 @@ def problems(document: JSONValue, caps: Mapping[str, int] = STRING_CAPS) -> list
                 "items": PAGE_ITEMS,
                 "manifest": MANIFEST_FILES,
                 "packages": PACKAGES,
+                "console_packages": CONSOLE_PACKAGES,
                 "tags": TAGS,
                 "accept": ACCEPT,
             }.get(key or "")

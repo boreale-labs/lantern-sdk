@@ -4,14 +4,18 @@ implements (MemoryLibrary is one) and, with an Accounts store (MemoryAccounts
 is one; SqliteAccounts keeps its pairings across a restart), pairs devices,
 checks signed requests, redeems invitations, applies rating caps and answers the administration API; with a SaveStore
 (MemorySaveStore, FileSaveStore) it keeps save backups, encrypted ones
-among them, and with a RequestStore (MemoryRequests) requests for games. The pieces it is made of
+among them, with a RequestStore (MemoryRequests) requests for games, with an ActivityStore (MemoryActivity,
+SqliteActivity) what each account's devices did, and with a MessageStore (MemoryMessages, SqliteMessages) the
+messages between the accounts and the administrators. The pieces it is made of
 (problem+json, cursors, files with ranges and digests, the platform filter,
 the handshake, the pairing desk, LAN discovery) are usable on their own.
 Flask and FastAPI adapters are in lantern.server.flask and
 lantern.server.fastapi (their extras)."""
 
 from lantern.missing import missing
+from lantern.server.about import ServerAbout
 from lantern.server.accounts import UNSET, AccountError, Accounts, Device, Invitation, MemoryAccounts, User
+from lantern.server.activity import ActivityStore, MemoryActivity, StoredActivity
 from lantern.server.app import LanternApp, check_content_digest
 from lantern.server.deprecation import Deprecated
 from lantern.server.discovery import DiscoveryResponder, advertise_dnssd, discovery_reply
@@ -42,13 +46,16 @@ from lantern.server.library import (
     make_package,
     zip_manifest,
 )
+from lantern.server.messages import MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page
 from lantern.server.saves import FileSaveStore, MemorySaveStore, SaveLimits, SaveStore, UploadSession
 from lantern.server.secrets_file import SecretsFile, SecretsSchemaError
 from lantern.server.sqlite_accounts import AccountsSchemaError, SqliteAccounts
+from lantern.server.sqlite_activity import SqliteActivity
 from lantern.server.sqlite_events import SqliteEventHub
 from lantern.server.sqlite_journal import SqliteJournal
+from lantern.server.sqlite_messages import SqliteMessages
 from lantern.server.sqlite_requests import SqliteRequests
 from lantern.server.sqlite_sync import SqliteSync
 from lantern.server.title_requests import MemoryRequests, RequestStore, StoredRequest
@@ -61,6 +68,7 @@ __all__ = [
     "AccountError",
     "Accounts",
     "AccountsSchemaError",
+    "ActivityStore",
     "Authenticate",
     "ChangeLog",
     "CheatWriter",
@@ -78,9 +86,13 @@ __all__ = [
     "Limiter",
     "MediaSource",
     "MemoryAccounts",
+    "MemoryActivity",
     "MemoryLibrary",
+    "MemoryMessages",
     "MemoryRequests",
     "MemorySaveStore",
+    "MessageLimits",
+    "MessageStore",
     "PairingDesk",
     "Pending",
     "ProblemError",
@@ -91,15 +103,21 @@ __all__ = [
     "SecretsFile",
     "SecretsSchemaError",
     "SectionSource",
+    "ServerAbout",
     "ServerRequest",
     "ServerResponse",
     "SinceTokens",
     "SqliteAccounts",
+    "SqliteActivity",
     "SqliteEventHub",
     "SqliteJournal",
+    "SqliteMessages",
     "SqliteRequests",
     "SqliteSync",
+    "StoredActivity",
+    "StoredMessage",
     "StoredRequest",
+    "Subject",
     "UploadSession",
     "User",
     "advertise_dnssd",

@@ -3,7 +3,7 @@
  * dependency: the subset of JSON Schema 2020-12 that spec/schemas/v1 uses
  * ($ref, allOf, anyOf, oneOf, not, if/then/else, properties, required,
  * additionalProperties, propertyNames, items, prefixItems, enum, const, pattern, lengths,
- * bounds, uniqueItems, and the formats date-time, date and uuid).
+ * bounds, uniqueItems, contains, and the formats date-time, date and uuid).
  *
  *     import { validate } from "lantern-protocol";
  *     const problems = validate("homebrew", document);   // [] when valid
@@ -170,6 +170,12 @@ class Validator {
       out.push(`${path}: more than ${s["maxItems"]} items`);
     if (s["uniqueItems"] === true && new Set(value.map(canonical)).size !== value.length)
       out.push(`${path}: an item twice`);
+    if (s["contains"] !== undefined) {
+      const found = value.filter((v) => this.errors(v, s["contains"] as Schema, path, base).length === 0).length;
+      const least = typeof s["minContains"] === "number" ? s["minContains"] : 1;
+      const most = typeof s["maxContains"] === "number" ? s["maxContains"] : value.length;
+      if (found < least || found > most) out.push(`${path}: ${found} items of the form it counts`);
+    }
     const prefix = Array.isArray(s["prefixItems"]) ? (s["prefixItems"] as Schema[]) : [];
     prefix.forEach((one, i) => {
       if (i < value.length) out.push(...this.errors(value[i], one, `${path}[${i}]`, base));

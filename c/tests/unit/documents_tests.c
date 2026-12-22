@@ -199,7 +199,8 @@ static void handshake_accessors(void)
     const lantern_handshake_account* account = lantern_handshake_get_account(shake);
     REQUIRE(account != NULL);
     CHECK(STR_EQ(lantern_handshake_account_get_name(account), "lea"));
-    CHECK(lantern_handshake_account_get_scopes_count(account) == 2);
+    CHECK(lantern_handshake_account_get_scopes_count(account) == 4);
+    CHECK(STR_EQ(lantern_handshake_account_get_scopes_at(account, 3), "messages"));
     bool bound = false;
     CHECK(lantern_handshake_account_get_bound(account, &bound) && bound);
     uint64_t age = 0;
@@ -212,6 +213,14 @@ static void handshake_accessors(void)
     uint64_t page_size = 0;
     CHECK(lantern_handshake_limits_get_page_size(lantern_handshake_get_limits(shake), &page_size)
         && page_size == 500);
+    uint64_t message_size = 0;
+    CHECK(lantern_handshake_limits_get_message_size(lantern_handshake_get_limits(shake), &message_size)
+        && message_size == 2048);
+    const lantern_about* about = lantern_handshake_get_about(shake);
+    CHECK(STR_EQ(lantern_about_get_provider(about), "Camille"));
+    CHECK(STR_EQ(lantern_server_icon_get_type(lantern_about_get_icon(about)), "image/png"));
+    bool external = false;
+    CHECK(lantern_website_get_external(lantern_about_get_website(about), &external) && external);
     uint64_t skew = 0;
     CHECK(lantern_handshake_auth_get_skew(lantern_handshake_get_auth(shake), &skew) && skew == 300);
     lantern_handshake_free(shake);

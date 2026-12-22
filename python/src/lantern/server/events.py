@@ -33,7 +33,14 @@ from lantern._base import JSONObject
 from lantern._generated.models import Rating
 
 #: The scope each event needs (SPEC.md § 18.2); ready and shutdown go to every stream.
-EVENT_SCOPES = {"library": "library", "request": "requests", "save": "saves", "pairing": "admin", "sync": "sync.read"}
+EVENT_SCOPES = {
+    "library": "library",
+    "request": "requests",
+    "save": "saves",
+    "pairing": "admin",
+    "sync": "sync.read",
+    "message": "messages",
+}
 
 
 @dataclass(frozen=True)
@@ -49,7 +56,8 @@ class LibraryChange:
 
 @dataclass
 class Recorded:
-    """An event as kept: its sequence number and id, its type and data, and who may see it."""
+    """An event as kept: its sequence number and id, its type and data, and who may see it. The `unread` of a
+    `message` holds each account's own count, by its name: whoever reads it is given theirs alone (SPEC.md § 18.2)."""
 
     seq: int
     id: str

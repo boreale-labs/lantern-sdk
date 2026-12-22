@@ -37,18 +37,6 @@ class RequestRoutes(AppBase):
 
     # Requests (SPEC.md § 11).
 
-    def _title_name(self, platform: str, title_id: str) -> str | None:
-        """A title's name, from the library's titles, else its apps."""
-        if "titles" in self.library.families:
-            for t in self.library.titles(()):
-                if (t.platform, t.title_id) == (platform, title_id):
-                    return t.name
-        if "library" in self.library.families:
-            for a in self.library.apps():
-                if (a.platform, a.title_id) == (platform, title_id) and a.name:
-                    return a.name
-        return None
-
     def h_requests(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         owner = self.owner(account)
         if request.method != "POST":
@@ -85,10 +73,11 @@ class RequestRoutes(AppBase):
                 title_id=doc.title_id,
                 status="open",
                 created=utc(),
-                name=self._title_name(platform, doc.title_id),
+                name=self.title_name(platform, doc.title_id),
             )
             store.add(made)
         self._request_event(made)
+        self._note(account, "request", platform, title_id=doc.title_id)
         return json_response(request, {"schema": SCHEMA, **made.to_json()}, 201)
 
     def h_request_delete(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:

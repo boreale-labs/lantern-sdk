@@ -39,7 +39,7 @@ bool segment(std::string_view id) noexcept
 bool offers_none_it_cannot(const HandshakeFeatures& f) noexcept
 {
     const std::array families { &f.changes, &f.sections, &f.saves, &f.encrypted_saves, &f.requests,
-        &f.pairing, &f.signatures, &f.admin, &f.events, &f.peers, &f.sync };
+        &f.pairing, &f.signatures, &f.admin, &f.events, &f.peers, &f.sync, &f.account, &f.messages };
     return std::ranges::all_of(
         families, [](const std::optional<std::uint64_t>* value) { return value->value_or(0) == 0; });
 }
@@ -515,7 +515,9 @@ Read<HomebrewPage> StaticLibrary::homebrew(std::string_view platform, std::strin
     for (const Homebrew& entry : (*read)->items)
     {
         if (!is_static_path(entry.package.file)
-            || std::ranges::any_of(entry.packages, [](const Package& p) { return !is_static_path(p.file); }))
+            || std::ranges::any_of(entry.packages, [](const Package& p) { return !is_static_path(p.file); })
+            || std::ranges::any_of(
+                entry.console_packages, [](const Package& p) { return !is_static_path(p.file); }))
             return fail(
                 Category::invalid_response, "a package's file that is not relative to the root (L-21.1-2)");
     }

@@ -59,6 +59,8 @@ class Profile:
     data_areas: tuple[str, ...] | None = ()
     #: The architectures of `arch`; None on a platform of one architecture, where a package has none.
     arches: tuple[str, ...] | None = None
+    #: The consoles `consoles` may name (SPEC.md § 6.1), the first one first; none where the platform has one.
+    consoles: tuple[str, ...] = ()
     #: The platform's own keys of requires.min (SPEC.md § 8.7).
     requires_min: tuple[str, ...] = ()
     #: The platform's own id of installed software (SPEC.md § 8.1).
@@ -128,6 +130,7 @@ SWITCH = Profile(
     free_roots=("/switch/{id}/", "/config/{id}/"),
     consent_roots=("/atmosphere/", "/switch/.overlays/"),
     data_areas=("/switch/", "/config/"),
+    consoles=("switch1", "switch2"),
     requires_min=("firmware", "atmosphere"),
     save_kinds=("account", "device", "bcat", "cache", "other"),
     cheats=Cheats("atmosphere", "/atmosphere/contents/{title_id}/cheats/{build_id}.txt", _re(r"^[0-9A-F]{1,64}\Z")),

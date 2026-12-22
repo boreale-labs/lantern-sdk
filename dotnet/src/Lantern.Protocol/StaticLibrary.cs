@@ -561,7 +561,7 @@ public sealed class StaticLibrary
     {
         var what = "homebrew " + Text.Clip(entry.Id, 80);
         CheckFile(entry.Package.File, what);
-        foreach (var package in entry.Packages ?? [])
+        foreach (var package in (entry.Packages ?? []).Concat(entry.ConsolePackages ?? []))
         {
             CheckFile(package.File, what);
         }

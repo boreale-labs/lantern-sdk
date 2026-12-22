@@ -9,18 +9,31 @@ from pathlib import Path
 
 import pytest
 
-from lantern.server import MemoryAccounts, MemoryRequests, SqliteJournal, SqliteSync
+from lantern.server import (
+    MemoryAccounts,
+    MemoryActivity,
+    MemoryMessages,
+    MemoryRequests,
+    SqliteActivity,
+    SqliteJournal,
+    SqliteMessages,
+    SqliteSync,
+)
 from lantern.server.accounts import Accounts
+from lantern.server.activity import ActivityStore
 from lantern.server.contracts import (
     ACCOUNTS_CONTRACT,
+    ACTIVITY_CONTRACT,
     CHANGELOG_CONTRACT,
     INDEX_CONTRACT,
+    MESSAGES_CONTRACT,
     REQUESTS_CONTRACT,
     SYNC_CONTRACT,
     run_contract,
 )
 from lantern.server.file_index import IndexStore, SqliteIndex
 from lantern.server.library import ChangeLog, MemoryJournal
+from lantern.server.messages import MessageStore
 from lantern.server.sync import MemorySync, SyncStore
 from lantern.server.title_requests import RequestStore, StoredRequest
 
@@ -97,3 +110,23 @@ class StubbornAccounts(MemoryAccounts):
 def test_accounts_that_keep_a_revoked_token_fail_the_contract() -> None:
     with pytest.raises(AssertionError):
         run_contract(ACCOUNTS_CONTRACT, StubbornAccounts)
+
+
+@pytest.mark.parametrize("check", ACTIVITY_CONTRACT, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_activity(check: Callable[[ActivityStore], None], kind: str, tmp_path: Path) -> None:
+    if kind == "memory":
+        check(MemoryActivity())
+    else:
+        with SqliteActivity(tmp_path / "activity.db") as store:
+            check(store)
+
+
+@pytest.mark.parametrize("check", MESSAGES_CONTRACT, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_messages(check: Callable[[MessageStore], None], kind: str, tmp_path: Path) -> None:
+    if kind == "memory":
+        check(MemoryMessages())
+    else:
+        with SqliteMessages(tmp_path / "messages.db") as store:
+            check(store)

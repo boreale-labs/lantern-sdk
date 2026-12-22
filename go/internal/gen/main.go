@@ -54,6 +54,10 @@ var names = map[string]string{
 	"sync/collections{}":                   "SyncSummary",
 	"handshake/peers":                      "HandshakePeers",
 	"handshake/static":                     "HandshakeStatic",
+	"account":                              "AccountDetails",
+	"account/totals":                       "AccountTotals",
+	"account-activity/items[]":             "ActivityItem",
+	"common#about/website":                 "Website",
 }
 
 // lenient fields are taken by a reader even when a writer must give them.
@@ -61,7 +65,14 @@ var lenient = map[[2]string]bool{{"Homebrew", "kind"}: true}
 
 // tolerant fields are left out, and kept in Extra, when their value cannot be read, so that a reader
 // never rejects a document for a field it may ignore.
-var tolerant = map[[2]string]bool{{"App", "min_system"}: true}
+var tolerant = map[[2]string]bool{
+	{"App", "min_system"}:            true,
+	{"App", "consoles"}:              true,
+	{"Package", "consoles"}:          true,
+	{"Homebrew", "console_packages"}: true,
+	{"Handshake", "about"}:           true,
+	{"Message", "subject"}:           true,
+}
 
 type effective struct{ method, vocab, def, section, why string }
 
@@ -387,6 +398,9 @@ func (g *generator) model(where string, node object) string {
 	props, _ := node["properties"].(object)
 	for _, key := range orderedKeys(props) {
 		prop := props[key]
+		if prop == false {
+			continue // a field that must not be there
+		}
 		if p, ok := prop.(object); ok {
 			if not, ok := p["not"].(object); ok && len(not) == 0 {
 				continue // a field that must not be there
@@ -411,6 +425,17 @@ func orderedKeys(props object) []string {
 	return keyOrder[reflect.ValueOf(props).Pointer()]
 }
 
+// onlySchema says whether a document has no property of its own but its `schema`: the rest is in its allOf.
+func onlySchema(properties any) bool {
+	props, _ := properties.(object)
+	for key := range props {
+		if key != "schema" {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *generator) run() {
 	var docs []string
 	for name := range g.schemas {
@@ -426,7 +451,7 @@ func (g *generator) run() {
 		case node["$ref"] != nil:
 			where, target := g.ref(node["$ref"].(string))
 			model = g.model(where, target)
-		case node["allOf"] != nil && node["properties"] == nil:
+		case node["allOf"] != nil && onlySchema(node["properties"]):
 			var parts []object
 			for _, p := range anyList(node["allOf"]) {
 				if o, ok := p.(object); ok {

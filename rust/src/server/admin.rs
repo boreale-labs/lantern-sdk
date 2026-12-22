@@ -705,6 +705,7 @@ impl Server {
             .pairings()
             .into_iter()
             .map(|p| AdminPairing {
+                app: None,
                 id: p.id,
                 code: p.code,
                 device: p.device,

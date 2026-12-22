@@ -38,6 +38,7 @@ from lantern._generated.models import (
     Section,
     Title,
 )
+from lantern.consoles import package_consoles
 from lantern.grants import MIRRORS_LIMIT, mirror_ok
 from lantern.limits import CHEAT_SET
 from lantern.profiles import profile, served
@@ -245,7 +246,7 @@ def check_homebrew(entry: Homebrew) -> list[str]:
     manifests (paths, digest, the profile's roots), its signatures, its port's
     data and its requirements' shapes."""
     problems = [f"schema: {p}" for p in schema.definition("homebrew", entry.to_json())]
-    packages = [entry.package, *(entry.packages or [])]
+    packages = hb.packages_of(entry)
     for p in packages:
         problems += hb.manifest_problems(hb.manifest_of(p))
         if hb.manifest_sha256(hb.manifest_of(p)) != p.manifest_sha256:
@@ -259,6 +260,7 @@ def check_homebrew(entry: Homebrew) -> list[str]:
                 problems.append(str(e))
         if entry.signature is not None and hb.verify_signature(entry, p) is not True:
             problems.append("a signature that does not verify")
+    problems += hb.console_problems(entry)
     problems += hb.port_problems(entry)
     problems += hb.requires_problems(entry)
     return problems
@@ -417,13 +419,24 @@ class MemoryLibrary:
         mirrors: Sequence[str] = (),
         requires: Sequence[str] = (),
         includes: Sequence[tuple[str, int]] = (),
+        consoles: Sequence[str] = (),
     ) -> App:
         """An app from a file (hashed now) or bytes, given its identity (SPEC.md § 6.1), and the other
         addresses of its exact bytes, `mirrors` (§ 19.2: HTTPS, or HTTP at a private network's address).
 
         `requires`: the tokens a device must provide to use the package (at most 8, a-z, 0-9 and -, listed once
         each), `includes`: the (app_id, version_code) of the versions it contains (at most 16). The same game may
-        be added several times, as variants: the same app_id and version_code, another format or requires."""
+        be added several times, as variants: the same app_id and version_code, another format, requires or consoles.
+
+        `consoles`: the consoles of the platform the package itself states it is made for (`switch2` when its content
+        meta says so, Annex A.1): never guessed from a name or a missing mark (L-6.1-10), and only where the profile
+        names several (L-6.1-11)."""
+        named = list(dict.fromkeys(consoles))
+        prof = profile(platform)
+        if named and (prof is None or not set(named) <= set(prof.consoles)):
+            raise ValueError(
+                f"consoles: {', '.join(prof.consoles) if prof and prof.consoles else 'none'} on {platform}"
+            )
         tokens = list(dict.fromkeys(requires))
         if len(mirrors) > MIRRORS_LIMIT or not all(mirror_ok(m) for m in mirrors):
             raise ValueError(f"mirrors: {MIRRORS_LIMIT} at most, HTTPS or HTTP on a private network (SPEC.md § 19.2)")
@@ -447,6 +460,7 @@ class MemoryLibrary:
             mirrors=[Mirror(url=m) for m in mirrors] or None,
             requires=tokens or None,
             includes=[AppIncludes(app_id=a, version_code=v) for a, v in includes] or None,
+            consoles=named or None,
         )
         return self.add_app(app, file)
 
@@ -457,7 +471,7 @@ class MemoryLibrary:
                 self._journal.record("removed", app_id, app.platform)
             if app is not None:
                 live = {a.sha256 for a in self._apps.values()} | {
-                    p.sha256 for e in self._homebrew.values() for p in [e.package, *(e.packages or [])]
+                    p.sha256 for e in self._homebrew.values() for p in hb.packages_of(e)
                 }
                 self._indexes = {k: v for k, v in self._indexes.items() if k in live}
                 self._changed(LibraryChange("apps", app.platform, app.title_id))
@@ -488,7 +502,7 @@ class MemoryLibrary:
         URL of this library. Refused (ValueError) when check_homebrew() finds
         a reason, or a file is not its package's."""
         self._served(entry.platform, f"homebrew {entry.id}")
-        for p in [entry.package, *(entry.packages or [])]:
+        for p in hb.packages_of(entry):
             file = (files or {}).get(p.file)
             if file is not None:
                 if (file.size, file.sha256) != (p.size, p.sha256):
@@ -701,7 +715,9 @@ def make_package(
     profile (Annex A), none for a format the platform's installer installs
     (whose manifest is empty). Only an archive carries `manifest`.
     Its `file` is a placeholder that MemoryLibrary.add_homebrew() replaces:
-    pass {package.file: file} as its `files`."""
+    pass {package.file: file} as its `files`.
+    `consoles` is what its programs state, when they do (SPEC.md § 6.1, Annex A.1)."""
+    consoles = package_consoles(platform, fmt, data)
     ref = FileRef.of_bytes(data)
     placeholder = f"sha256:{ref.sha256}"
     if fmt == "zip":
@@ -714,6 +730,7 @@ def make_package(
             manifest_sha256=hb.manifest_sha256(manifest),
             manifest=manifest,
             arch=arch,
+            consoles=consoles,
         ), ref
     prof = profile(platform)
     path = prof.single_file_path(fmt, homebrew_id, file_name) if prof is not None else None
@@ -726,4 +743,5 @@ def make_package(
         manifest_sha256=hb.manifest_sha256(entries),
         path=path,
         arch=arch,
+        consoles=consoles,
     ), ref

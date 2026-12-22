@@ -11,6 +11,7 @@ sections (with a library that curates them), titles, homebrew and cheats
 (reading them, and writing them with the scope cheats.write); save backups
 (with a save store, § 9: in one request and by resumable upload), and
 encrypted ones kept as sent (§ 9.4); requests (with a request store, § 11);
+messages (with a message store, § 5.9);
 events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
@@ -22,7 +23,7 @@ Who calls is decided one of two ways:
   issues the tokens itself: pairing (§ 5.2) with or without a device key,
   signed requests checked with a replay cache and a skew (§ 5.4),
   invitations (§ 5.5), rating caps (§ 5.6) and the administration API
-  (§ 5.7). The server's approval page is its own (`approval_page()` is a
+  (§ 5.7), and one's own account (§ 5.8). The server's approval page is its own (`approval_page()` is a
   start): it calls `desk.by_code()` and `desk.approve()`;
 - with an `authenticate` hook, the server resolves its own tokens to an
   Account; one with a `key` is still checked for its signature.
@@ -30,10 +31,12 @@ Who calls is decided one of two ways:
 
 from __future__ import annotations
 
+from lantern.server.app_account import AccountRoutes
 from lantern.server.app_admin import AdminRoutes
 from lantern.server.app_base import AppBase
 from lantern.server.app_cheats import CheatRoutes
 from lantern.server.app_common import ROUTES, SCOPE_OF, Route, check_content_digest
+from lantern.server.app_messages import MessageRoutes
 from lantern.server.app_requests import RequestRoutes
 from lantern.server.app_saves import SaveRoutes
 from lantern.server.app_sync import SyncRoutes
@@ -42,7 +45,17 @@ from lantern.server.app_titles import TitleRoutes
 __all__ = ["ROUTES", "SCOPE_OF", "LanternApp", "Route", "check_content_digest"]
 
 
-class LanternApp(TitleRoutes, CheatRoutes, SaveRoutes, SyncRoutes, RequestRoutes, AdminRoutes, AppBase):
+class LanternApp(
+    TitleRoutes,
+    CheatRoutes,
+    SaveRoutes,
+    SyncRoutes,
+    RequestRoutes,
+    AccountRoutes,
+    MessageRoutes,
+    AdminRoutes,
+    AppBase,
+):
     """Lantern's read routes over a `library`.
 
     - `uid`: the server's UUID, which never changes; `name`: what clients show.
@@ -89,6 +102,15 @@ class LanternApp(TitleRoutes, CheatRoutes, SaveRoutes, SyncRoutes, RequestRoutes
     - `requests`: a RequestStore (MemoryRequests), which offers requests
       (SPEC.md § 11) to the accounts with the scope requests;
       `answer_request()` decides one: done or declined.
+    - `motd`: a line for the users of the server, and `about`: what it says of itself (a ServerAbout, SPEC.md
+      § 4.2), its icon served without a token. Both are given in `language`, or in the best the caller accepts of
+      those they have when they are given by language (`{"en": …, "fr": …}`).
+    - `activity`: an ActivityStore (MemoryActivity, SqliteActivity), where each account's devices leave what they did
+      (SPEC.md § 5.8) for `activity_days` days, 0 to 90. Without one nothing is kept, and the account's own list is
+      empty: the family account comes with `accounts` anyway. `revoke_device()` signs a device out.
+    - `messages`: a MessageStore (MemoryMessages, SqliteMessages), which offers messages (SPEC.md § 5.9) between the
+      accounts with the scope messages and those with the scope admin, within `message_limits`; `write_message()`
+      writes as the administrators do, from a server's own pages.
     - `cheat_writes`: with a library that writes cheat sets (a CheatWriter,
       as MemoryLibrary is), take them from the accounts with cheats.write
       (SPEC.md § 10); without, writing answers 405.

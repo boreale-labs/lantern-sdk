@@ -13,9 +13,11 @@ from typing import TypeVar
 from lantern import ed25519, ratings
 from lantern._generated.models import (
     CheatSet,
+    ClientApp,
     RatingCap,
 )
 from lantern.digest import digest_sha256, sha256_hex
+from lantern.limits import NAME, printable
 from lantern.server.http import (
     ProblemError,
     ServerRequest,
@@ -39,10 +41,13 @@ SCOPE_OF = {
     "encrypted_saves": "saves",
     "requests": "requests",
     "admin": "admin",
+    "admin.messages": "admin",
     "peers": "library",
     "deltas": "library",
     "sync": "sync.read",
     "sync.write": "sync.write",
+    "account.read": "account",
+    "messages": "messages",
 }
 #: How long an invitation may live (SPEC.md § 5.5), and how many may wait at once.
 INVITATION_DAYS = 30
@@ -106,7 +111,19 @@ CHEAT_HEX_FORMATS = ("atmosphere", "gateshark")
 KEY_ID = re.compile(r"^[0-9a-f]{16}\Z")
 T = TypeVar("T")
 #: The families that keep an account's own data: never offered without a token.
-ACCOUNT_FAMILIES = ("admin", "sync", "sync.write", "saves", "encrypted_saves", "requests")
+ACCOUNT_FAMILIES = (
+    "admin",
+    "admin.messages",
+    "sign_out",
+    "sync",
+    "sync.write",
+    "saves",
+    "encrypted_saves",
+    "requests",
+    "account",
+    "account.read",
+    "messages",
+)
 Handler = Callable[[ServerRequest, Account, Sequence[str]], ServerResponse]
 
 
@@ -149,6 +166,16 @@ ROUTES = (
     Route(("uploads", "{}"), ("HEAD", "PATCH", "DELETE"), "saves", "upload"),
     Route(("requests",), ("GET", "HEAD", "POST"), "requests", "requests"),
     Route(("requests", "{}"), ("DELETE",), "requests", "request_delete"),
+    Route(("server", "icon", "{}"), ("GET", "HEAD"), "icon", "server_icon"),
+    Route(("account",), ("GET", "HEAD"), "account", "account"),
+    Route(("account", "devices"), ("GET", "HEAD"), "account.read", "account_devices"),
+    Route(("account", "devices", "current"), ("PATCH",), "account", "account_device_update"),
+    Route(("account", "devices", "current"), ("DELETE",), "sign_out", "account_sign_out"),
+    Route(("account", "activity"), ("GET", "HEAD", "DELETE"), "account.read", "account_activity"),
+    Route(("messages",), ("GET", "HEAD", "POST"), "messages", "messages"),
+    Route(("messages", "read"), ("POST",), "messages", "messages_read"),
+    Route(("messages", "{}"), ("DELETE",), "messages", "message_delete"),
+    Route(("admin", "messages"), ("GET", "HEAD", "POST"), "admin.messages", "admin_messages"),
     Route(("pairing",), ("POST",), "pairing", "pair_start"),
     Route(("pairing", "{}"), ("GET",), "pairing", "pair_poll"),
     Route(("admin", "users"), ("GET", "HEAD", "POST"), "admin", "admin_users"),
@@ -190,6 +217,24 @@ def _cheat_key(c: CheatSet) -> tuple[str, str, str | None, str | None]:
 def _no_content(request: ServerRequest) -> ServerResponse:
     headers = caching_headers(request)
     return ServerResponse(204, headers)
+
+
+def _device_name(value: str) -> str:
+    """A device's name as its user gives it (SPEC.md § 5.2, § 5.8), or 400."""
+    name = value.strip()
+    if not name or "\n" in name or printable(name, NAME) != name or len(value.encode()) > NAME:
+        raise bad_request("device is the device's name, 512 bytes at most, without control characters.")
+    return name
+
+
+def _client_app(app: ClientApp | None) -> ClientApp | None:
+    """What a client says of itself (SPEC.md § 5.2), or 400."""
+    if app is None:
+        return None
+    for text in (app.name, app.version):
+        if not text.strip() or "\n" in text or printable(text, NAME) != text:
+            raise bad_request("app is {name, version}, two texts of 512 bytes at most, without control characters.")
+    return ClientApp(name=app.name.strip(), version=app.version.strip())
 
 
 def _cap(cap: RatingCap | None) -> RatingCap | None:

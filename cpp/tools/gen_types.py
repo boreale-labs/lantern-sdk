@@ -120,6 +120,9 @@ NAMED = {
     "sync_item": "SyncItem",
     "wish": "Wish",
     "installed": "Installed",
+    "about": "About",
+    "server_icon": "ServerIcon",
+    "client_app": "ClientApp",
 }
 
 # Inline objects whose place-made name reads badly.
@@ -132,6 +135,7 @@ RENAME = {
     "MissingRequestInstalled": "InstalledApp",
     "HomebrewUpdatesRequestInstalled": "InstalledHomebrew",
     "RequiresHomebrew": "Dependency",
+    "AboutWebsite": "Website",
 }
 
 # common.json's $defs that are no document of their own, but a value the

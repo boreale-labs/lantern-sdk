@@ -15,8 +15,15 @@ from lantern import _files, e2e
 from lantern import sync as syncing
 from lantern._base import LanternError
 from lantern._generated.models import (
+    AccountActivity,
+    AccountDetails,
+    AccountDevice,
+    AccountDevices,
+    ActivityItem,
     AdminDevice,
     AdminDevices,
+    AdminMessageCreate,
+    AdminMessages,
     AdminPairing,
     AdminPairings,
     AdminRequests,
@@ -27,6 +34,7 @@ from lantern._generated.models import (
     Changes,
     CheatSet,
     CheatSets,
+    ClientApp,
     Encryption,
     Grant,
     Handshake,
@@ -36,6 +44,9 @@ from lantern._generated.models import (
     Invitation,
     InvitationCreate,
     Invitations,
+    Message,
+    Messages,
+    MessageSubject,
     Package,
     PairingToken,
     RatingCap,
@@ -64,9 +75,11 @@ from lantern.client.core import (
     chunked,
     events_of,
     item_of,
+    known_activity,
     merge_titles,
     next_cursor,
     retry_signature,
+    signed_out_by,
     token_record,
 )
 from lantern.client.delta import (
@@ -119,6 +132,7 @@ from lantern.errors import (
     UnexpectedResponse,
 )
 from lantern.events import ServerEvent
+from lantern.icon import icon_problem
 from lantern.limits import CHEAT_SET
 from lantern.peer_trust import (
     MemoryPeerPins,
@@ -585,12 +599,13 @@ class AsyncLanternClient:
         *,
         key: DeviceKey | None | bool = True,
         invitation: str | None = None,
+        app: ClientApp | None = None,
     ) -> Pairing:
         """LanternClient.pair(), awaited."""
         if self.core.hello is None:
             await self.handshake()
         device_key = DeviceKey.generate() if key is True else key if isinstance(key, DeviceKey) else None
-        doc = await self._send(self.core.pairing(device, scopes, device_key, invitation))
+        doc = await self._send(self.core.pairing(device, scopes, device_key, invitation, app))
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki
         transport = self.transport
@@ -875,6 +890,114 @@ class AsyncLanternClient:
             await self.handshake()
         await self._send(self.core.delete(self.core.v1("/requests/" + _segment(request_id)), "request"))
 
+    # One's own account (SPEC.md § 5.8).
+
+    async def account(self) -> AccountDetails:
+        """LanternClient.account(), awaited."""
+        return await self._send(self.core.account())
+
+    async def account_devices(self, *, page_size: int | None = None, cursor: str | None = None) -> AccountDevices:
+        """LanternClient.account_devices(), awaited."""
+        return await self._send(self.core.account_devices(page_size, cursor))
+
+    def iter_account_devices(self, *, page_size: int | None = None) -> AsyncIterator[AccountDevice]:
+        return self._pages(self.core.account_devices(page_size, None), lambda p: p.items, lambda p: p.next)
+
+    async def update_current_device(self, *, device: str | None = None, app: ClientApp | None = None) -> AccountDevice:
+        """LanternClient.update_current_device(), awaited."""
+        return await self._send(self.core.account_update_device(device, app))
+
+    async def sign_out(self) -> bool:
+        """LanternClient.sign_out(), awaited."""
+        try:
+            await self._send(self.core.account_sign_out())
+        except LanternError as e:
+            return signed_out_by(e)
+        finally:
+            self.set_token(None)
+        return True
+
+    async def account_activity(self, *, page_size: int | None = None, cursor: str | None = None) -> AccountActivity:
+        """LanternClient.account_activity(), awaited."""
+        return await self._send(self.core.account_activity(page_size, cursor))
+
+    def iter_account_activity(self, *, page_size: int | None = None) -> AsyncIterator[ActivityItem]:
+        """Every item of the activity of a kind this library knows (L-5.8-10)."""
+        return self._pages(self.core.account_activity(page_size, None), known_activity, lambda p: p.next)
+
+    async def erase_activity(self) -> None:
+        """LanternClient.erase_activity(), awaited."""
+        await self._send(self.core.account_erase_activity())
+
+    # Messages (SPEC.md § 5.9). Show `body` and `author` as plain text, open no address they hold unless the user
+    # asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23).
+
+    async def messages(self, *, page_size: int | None = None, cursor: str | None = None) -> Messages:
+        """LanternClient.messages(), awaited."""
+        return await self._send(self.core.messages(page_size, cursor))
+
+    def iter_messages(self, *, page_size: int | None = None) -> AsyncIterator[Message]:
+        return self._pages(self.core.messages(page_size, None), lambda p: p.items, lambda p: p.next)
+
+    async def send_message(
+        self,
+        body: str,
+        *,
+        client_id: str,
+        language: str | None = None,
+        reply_to: str | None = None,
+        subject: MessageSubject | None = None,
+    ) -> Message:
+        """LanternClient.send_message(), awaited."""
+        return await self._send(self.core.message_send(body, client_id, language, reply_to, subject))
+
+    async def mark_messages_read(self, up_to: str) -> None:
+        """LanternClient.mark_messages_read(), awaited."""
+        await self._send(self.core.messages_read(up_to))
+
+    async def remove_message(self, message_id: str) -> None:
+        """LanternClient.remove_message(), awaited."""
+        await self._send(self.core.message_remove(message_id))
+
+    async def admin_messages(
+        self, *, user: str | None = None, page_size: int | None = None, cursor: str | None = None
+    ) -> AdminMessages:
+        """LanternClient.admin_messages(), awaited."""
+        return await self._send(self.core.admin_messages(user, page_size, cursor))
+
+    def iter_admin_messages(self, *, user: str | None = None, page_size: int | None = None) -> AsyncIterator[Message]:
+        return self._pages(self.core.admin_messages(user, page_size, None), lambda p: p.items, lambda p: p.next)
+
+    async def send_admin_message(
+        self,
+        body: str,
+        *,
+        client_id: str,
+        user: str | None = None,
+        everyone: bool = False,
+        language: str | None = None,
+        reply_to: str | None = None,
+        subject: MessageSubject | None = None,
+        level: str | None = None,
+        expires: str | None = None,
+        author: str | None = None,
+    ) -> Message:
+        """LanternClient.send_admin_message(), awaited."""
+        doc = AdminMessageCreate(
+            schema=1,
+            client_id=client_id,
+            body=body,
+            user=user,
+            everyone=True if everyone else None,
+            language=language,
+            reply_to=reply_to,
+            subject=subject,
+            level=level,
+            expires=expires,
+            author=author,
+        )
+        return await self._send(self.core.admin_message_send(doc))
+
     # Administration (SPEC.md § 5.7, scope admin).
 
     async def admin_users(self, *, page_size: int | None = None, cursor: str | None = None) -> AdminUsers:
@@ -974,6 +1097,27 @@ class AsyncLanternClient:
         if self.core.base is None:
             await self.handshake()
         await self._send(self.core.delete(self.core.v1("/admin/invitations/" + _segment(invitation_id)), "invitation"))
+
+    async def server_icon(self) -> bytes | None:
+        """LanternClient.server_icon(), awaited."""
+        if self.core.hello is None:
+            await self.handshake()
+        asked = self.core.icon_request()
+        if asked is None:
+            return None
+        icon, request = asked
+        try:
+            async with await self.transport.send(request, timeout=self.timeout) as response:
+                if response.status != 200:
+                    return None
+                data = bytearray()
+                async for chunk in response.iter_bytes():
+                    data += chunk
+                    if len(data) > icon.size:
+                        return None
+        except (TransportError, UnexpectedResponse):
+            return None
+        return bytes(data) if icon_problem(icon, bytes(data)) is None else None
 
     async def fetch(self, url: str, *, sha256: str, size: int) -> bytes:
         verifier = Verifier(sha256, size, url)

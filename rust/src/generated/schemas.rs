@@ -3,7 +3,14 @@
 
 /// Each schema of `spec/schemas/v1`: its file's name (without `.json`) and its text.
 pub const SCHEMAS: &[(&str, &str)] = &[
+    ("account-activity", include_str!("schemas/v1/account-activity.json")),
+    ("account-device-update", include_str!("schemas/v1/account-device-update.json")),
+    ("account-device", include_str!("schemas/v1/account-device.json")),
+    ("account-devices", include_str!("schemas/v1/account-devices.json")),
+    ("account", include_str!("schemas/v1/account.json")),
     ("admin-devices", include_str!("schemas/v1/admin-devices.json")),
+    ("admin-message-create", include_str!("schemas/v1/admin-message-create.json")),
+    ("admin-messages", include_str!("schemas/v1/admin-messages.json")),
     ("admin-pairing-decision", include_str!("schemas/v1/admin-pairing-decision.json")),
     ("admin-pairings", include_str!("schemas/v1/admin-pairings.json")),
     ("admin-request-decision", include_str!("schemas/v1/admin-request-decision.json")),
@@ -31,6 +38,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("invitation-create", include_str!("schemas/v1/invitation-create.json")),
     ("invitation", include_str!("schemas/v1/invitation.json")),
     ("invitations", include_str!("schemas/v1/invitations.json")),
+    ("message-create", include_str!("schemas/v1/message-create.json")),
+    ("message-read", include_str!("schemas/v1/message-read.json")),
+    ("message", include_str!("schemas/v1/message.json")),
+    ("messages", include_str!("schemas/v1/messages.json")),
     ("missing-request", include_str!("schemas/v1/missing-request.json")),
     ("pairing-code", include_str!("schemas/v1/pairing-code.json")),
     ("pairing-request", include_str!("schemas/v1/pairing-request.json")),

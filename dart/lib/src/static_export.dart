@@ -296,12 +296,13 @@ final class StaticWriter {
           full['package']! as Map<String, Object?>,
           input,
         );
-        final more = full['packages'];
-        if (more is List) {
-          full['packages'] = [
-            for (final pkg in more)
-              await _file(pkg as Map<String, Object?>, input),
-          ];
+        for (final key in const ['packages', 'console_packages']) {
+          if (full[key] case final List<Object?> more) {
+            full[key] = [
+              for (final pkg in more)
+                await _file(pkg as Map<String, Object?>, input),
+            ];
+          }
         }
         await _put(Layout.homebrew(p, e.id), {...full, 'schema': 1});
         Map<String, Object?> strip(Object? pkg) =>
@@ -309,10 +310,10 @@ final class StaticWriter {
               ..remove('manifest');
         final short = Map<String, Object?>.of(full)
           ..['package'] = strip(full['package']);
-        if (more is List) {
-          short['packages'] = [
-            for (final pkg in full['packages']! as List) strip(pkg),
-          ];
+        for (final key in const ['packages', 'console_packages']) {
+          if (full[key] case final List<Object?> more) {
+            short[key] = [for (final pkg in more) strip(pkg)];
+          }
         }
         listed.add(short);
       }

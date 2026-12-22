@@ -54,8 +54,8 @@ OBJECT = "Map<String, Object?>"
 
 # Fields a reader ignores when they are not of their form, rather than refusing the document: an app
 # whose `min_system` it does not understand is installed as it would be without the field
-# (SPEC.md § 6.1, vectors/min-system.json).
-LENIENT = {("App", "min_system")}
+# (SPEC.md § 6.1, vectors/min-system.json), and so for the others: the Python generator's list.
+LENIENT = py.IGNORED
 
 
 def w(t: Any, v: str) -> str:

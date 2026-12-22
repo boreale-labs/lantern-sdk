@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/admin-messages.json",
+  "title": "Every account's messages",
+  "description": "GET <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7): the newest first, each with its user, or an announcement. Whether a person read one is theirs.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "common.json#/$defs/message"
+          },
+          {
+            "properties": {
+              "read": false
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "user"
+                ]
+              },
+              {
+                "required": [
+                  "announcement"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}

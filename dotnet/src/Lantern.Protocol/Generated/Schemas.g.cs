@@ -12,6 +12,298 @@ internal static class GeneratedSchemas
     /// <summary>Each schema of <c>spec/schemas/v1</c>: its file's name (without <c>.json</c>) and its text.</summary>
     internal static IReadOnlyDictionary<string, string> Texts { get; } = new Dictionary<string, string>
     {
+        ["account-activity"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-activity.json",
+  "title": "Account activity",
+  "description": "GET <base>/v1/account/activity: what the server remembers of the account's devices, newest first (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "common.json#/$defs/opaque"
+          },
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "description": "signed_in, signed_out, download, save or request; a reader skips one it does not know."
+          },
+          "time": {
+            "$ref": "common.json#/$defs/time"
+          },
+          "device": {
+            "$ref": "common.json#/$defs/name"
+          },
+          "platform": {
+            "$ref": "common.json#/$defs/platform"
+          },
+          "title_id": {
+            "$ref": "common.json#/$defs/id"
+          },
+          "homebrew": {
+            "$ref": "common.json#/$defs/id"
+          },
+          "name": {
+            "$ref": "common.json#/$defs/name"
+          },
+          "address": false,
+          "ip": false
+        },
+        "required": [
+          "id",
+          "kind",
+          "time",
+          "device"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "save",
+                    "request"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "platform",
+                "title_id"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "download"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "platform"
+              ],
+              "oneOf": [
+                {
+                  "required": [
+                    "title_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "homebrew"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}
+""",
+        ["account-device-update"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-device-update.json",
+  "title": "Account device update",
+  "description": "PATCH <base>/v1/account/devices/current: a new name for the device, its client's version, or both (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "device": {
+      "$ref": "common.json#/$defs/name",
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*[^\\u0000-\\u0020\\u007f][^\\u0000-\\u001f\\u007f]*$"
+    },
+    "app": {
+      "$ref": "common.json#/$defs/client_app"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "device"
+      ]
+    },
+    {
+      "required": [
+        "app"
+      ]
+    }
+  ]
+}
+""",
+        ["account-device"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-device.json",
+  "title": "Account device",
+  "description": "The calling device, as PATCH <base>/v1/account/devices/current answers it (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/account_device"
+    }
+  ]
+}
+""",
+        ["account-devices"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-devices.json",
+  "title": "Account devices",
+  "description": "GET <base>/v1/account/devices: the account's devices, the last paired first (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/account_device"
+      },
+      "contains": {
+        "required": [
+          "current"
+        ]
+      },
+      "minContains": 0,
+      "maxContains": 1
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}
+""",
+        ["account"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account.json",
+  "title": "Account",
+  "description": "GET <base>/v1/account: the caller's own account and device (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "name": {
+      "$ref": "common.json#/$defs/name"
+    },
+    "state": {
+      "const": "active"
+    },
+    "created": {
+      "$ref": "common.json#/$defs/time"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "$ref": "common.json#/$defs/scope"
+      },
+      "uniqueItems": true,
+      "description": "The account's, for a token that holds the scope account."
+    },
+    "device": {
+      "$ref": "common.json#/$defs/account_device",
+      "required": [
+        "current"
+      ]
+    },
+    "totals": {
+      "type": "object",
+      "description": "What the token may list, counted.",
+      "properties": {
+        "devices": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "saves": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "requests": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "messages": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "unread": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "Messages of the server not read yet (SPEC.md § 5.9)."
+        }
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "state",
+    "device",
+    "totals"
+  ]
+}
+""",
         ["admin-devices"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -59,6 +351,134 @@ internal static class GeneratedSchemas
         "schema"
       ]
     }
+  ]
+}
+""",
+        ["admin-message-create"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/admin-message-create.json",
+  "title": "A message to an account, or to everyone",
+  "description": "POST <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "client_id": {
+      "$ref": "common.json#/$defs/client_id"
+    },
+    "body": {
+      "$ref": "common.json#/$defs/message_body"
+    },
+    "language": {
+      "$ref": "common.json#/$defs/language"
+    },
+    "reply_to": {
+      "$ref": "common.json#/$defs/opaque"
+    },
+    "subject": {
+      "$ref": "common.json#/$defs/message_subject"
+    },
+    "user": {
+      "$ref": "common.json#/$defs/account_name"
+    },
+    "everyone": {
+      "const": true
+    },
+    "level": {
+      "enum": [
+        "info",
+        "important"
+      ]
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    },
+    "author": {
+      "$ref": "common.json#/$defs/name",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "schema",
+    "client_id",
+    "body"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "user"
+      ]
+    },
+    {
+      "required": [
+        "everyone"
+      ],
+      "properties": {
+        "reply_to": false
+      }
+    }
+  ]
+}
+""",
+        ["admin-messages"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/admin-messages.json",
+  "title": "Every account's messages",
+  "description": "GET <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7): the newest first, each with its user, or an announcement. Whether a person read one is theirs.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "common.json#/$defs/message"
+          },
+          {
+            "properties": {
+              "read": false
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "user"
+                ]
+              },
+              {
+                "required": [
+                  "announcement"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
   ]
 }
 """,
@@ -1051,7 +1471,9 @@ internal static class GeneratedSchemas
         "requests",
         "admin",
         "sync.read",
-        "sync.write"
+        "sync.write",
+        "account",
+        "messages"
       ]
     },
     "app": {
@@ -1121,6 +1543,9 @@ internal static class GeneratedSchemas
         "chunks": {
           "$ref": "common.json#/$defs/chunks_ref",
           "description": "Its chunk index, for a differential update (SPEC.md § 22), when the server cut the file."
+        },
+        "consoles": {
+          "$ref": "common.json#/$defs/consoles"
         }
       },
       "required": [
@@ -1244,6 +1669,26 @@ internal static class GeneratedSchemas
         },
         {
           "$ref": "common.json#/$defs/profile_ids"
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "not": {
+                  "const": "switch"
+                }
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "consoles": false
+            }
+          },
+          "description": "Only the Switch's profile names consoles (SPEC.md § 6.1, L-6.1-11)."
         }
       ]
     },
@@ -1619,6 +2064,10 @@ internal static class GeneratedSchemas
         "chunks": {
           "$ref": "common.json#/$defs/chunks_ref",
           "description": "Its chunk index, for a differential update (SPEC.md § 22), when the server cut the file."
+        },
+        "consoles": {
+          "$ref": "common.json#/$defs/consoles",
+          "description": "The consoles it is made for (SPEC.md § 8.2), under the rules of an app's."
         }
       },
       "required": [
@@ -1768,6 +2217,23 @@ internal static class GeneratedSchemas
             ]
           }
         },
+        "console_packages": {
+          "description": "More packages of the same build, each for its consoles (SPEC.md § 8.2). Not in packages, which older clients refuse on a platform of one architecture.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "common.json#/$defs/package"
+              },
+              {
+                "required": [
+                  "consoles"
+                ]
+              }
+            ]
+          }
+        },
         "signature": {
           "$ref": "common.json#/$defs/signature"
         },
@@ -1817,6 +2283,19 @@ internal static class GeneratedSchemas
               },
               "packages": {
                 "maxItems": 0
+              },
+              "console_packages": {
+                "items": {
+                  "properties": {
+                    "format": {
+                      "enum": [
+                        "nro",
+                        "ovl",
+                        "zip"
+                      ]
+                    }
+                  }
+                }
               }
             }
           }
@@ -1878,6 +2357,30 @@ internal static class GeneratedSchemas
         },
         {
           "$ref": "common.json#/$defs/system_ids"
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "not": {
+                  "const": "switch"
+                }
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "console_packages": false,
+              "package": {
+                "properties": {
+                  "consoles": false
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -2692,7 +3195,10 @@ internal static class GeneratedSchemas
     "min_system": {
       "description": "The oldest system version the package asks of the device (SPEC.md § 6.1, Annex A): a warning before the download, never a requires token. exact is true when the package states it, false for a floor the server worked out.",
       "type": "object",
-      "required": ["version", "exact"],
+      "required": [
+        "version",
+        "exact"
+      ],
       "properties": {
         "version": {
           "$ref": "common.json#/$defs/dotted"
@@ -3004,7 +3510,10 @@ internal static class GeneratedSchemas
           "$ref": "common.json#/$defs/opaque"
         },
         "last_used": {
-          "$ref": "common.json#/$defs/time"
+          "$ref": "common.json#/$defs/minute"
+        },
+        "app": {
+          "$ref": "common.json#/$defs/client_app"
         }
       },
       "not": {
@@ -3055,6 +3564,9 @@ internal static class GeneratedSchemas
         },
         "expires": {
           "$ref": "common.json#/$defs/time"
+        },
+        "app": {
+          "$ref": "common.json#/$defs/client_app"
         }
       },
       "not": {
@@ -3598,6 +4110,61 @@ internal static class GeneratedSchemas
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "message"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "description": "Never the text (SPEC.md § 18.2, L-18.2-3). Without an id, only what is read or removed changed.",
+                "properties": {
+                  "id": {
+                    "$ref": "common.json#/$defs/opaque"
+                  },
+                  "from": {
+                    "enum": [
+                      "account",
+                      "server"
+                    ]
+                  },
+                  "unread": {
+                    "$ref": "common.json#/$defs/uint53"
+                  },
+                  "user": {
+                    "$ref": "common.json#/$defs/account_name"
+                  },
+                  "body": false,
+                  "author": false,
+                  "subject": false
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "id",
+                      "from"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "unread"
+                    ],
+                    "properties": {
+                      "id": false
+                    }
+                  }
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -3702,6 +4269,339 @@ internal static class GeneratedSchemas
           }
         }
       ]
+    },
+    "asked_scope": {
+      "description": "A scope a device asks for (SPEC.md § 5.2): one of a later version is ignored by a server that does not know it.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+    },
+    "https_url": {
+      "description": "An absolute HTTPS address.",
+      "type": "string",
+      "pattern": "^https://[^\\s]+$",
+      "maxLength": 4096
+    },
+    "client_app": {
+      "description": "What a client says of itself (SPEC.md § 5.2): for people, never a proof.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "minute": {
+      "description": "A UTC time to the minute (SPEC.md § 5.8): its seconds are 00.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$"
+    },
+    "server_icon": {
+      "description": "A server's logo (SPEC.md § 4.2): a square PNG or JPEG on the server's origin, which a client checks before it decodes it.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "$ref": "common.json#/$defs/url"
+        },
+        "sha256": {
+          "$ref": "common.json#/$defs/sha256"
+        },
+        "type": {
+          "enum": [
+            "image/png",
+            "image/jpeg"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512,
+          "description": "The side of the square, in pixels."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144
+        }
+      },
+      "required": [
+        "url",
+        "sha256",
+        "type",
+        "width",
+        "size"
+      ]
+    },
+    "about": {
+      "description": "How a server presents itself (SPEC.md § 4.2): the same for every caller; it proves nothing.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        },
+        "text": {
+          "$ref": "common.json#/$defs/text"
+        },
+        "icon": {
+          "$ref": "common.json#/$defs/server_icon"
+        },
+        "website": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "$ref": "common.json#/$defs/https_url"
+            },
+            "external": {
+              "const": true
+            }
+          },
+          "required": [
+            "url",
+            "external"
+          ]
+        },
+        "account_url": {
+          "$ref": "common.json#/$defs/https_url"
+        }
+      }
+    },
+    "account_device": {
+      "description": "A device of the caller's account (SPEC.md § 5.8): never an address, a token or a key.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "current": {
+          "const": true,
+          "description": "On the calling device only."
+        },
+        "app": {
+          "$ref": "common.json#/$defs/client_app"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "common.json#/$defs/scope"
+          },
+          "uniqueItems": true
+        },
+        "bound": {
+          "type": "boolean"
+        },
+        "created": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "last_used": {
+          "$ref": "common.json#/$defs/minute"
+        },
+        "expires": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "rating_cap": {
+          "$ref": "common.json#/$defs/rating_cap"
+        },
+        "address": false,
+        "ip": false,
+        "token": false,
+        "key": false
+      },
+      "required": [
+        "id",
+        "device",
+        "scopes",
+        "bound",
+        "created"
+      ]
+    },
+    "consoles": {
+      "description": "The consoles of its platform a package is made for (SPEC.md § 6.1, Annex A), given only when the package states it: a warning before the download. Absent: not known.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+      }
+    },
+    "message_body": {
+      "description": "A message's text (SPEC.md § 5.9): plain, not blank, LF its only control character. Its limit, limits.message_size, is in bytes of UTF-8, 4 KiB at most.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "allOf": [
+        {
+          "pattern": "^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"
+        },
+        {
+          "pattern": "\\S"
+        }
+      ]
+    },
+    "client_id": {
+      "description": "Drawn at random by the client for one message, and sent again with it (SPEC.md § 5.9).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{16,64}$"
+    },
+    "message_subject": {
+      "description": "What a message is about (SPEC.md § 5.9). A reader shows the message without a subject of a kind it does not know.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "platform": {
+          "$ref": "common.json#/$defs/platform"
+        },
+        "title_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "homebrew": {
+          "$ref": "common.json#/$defs/homebrew_id"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "title"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "platform",
+              "title_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "homebrew"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "platform",
+              "homebrew"
+            ]
+          }
+        }
+      ]
+    },
+    "message": {
+      "description": "A message between an account and the server's administrators, or from them to everyone (SPEC.md § 5.9).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "from": {
+          "enum": [
+            "account",
+            "server"
+          ]
+        },
+        "announcement": {
+          "const": true,
+          "description": "To everyone: only from the server."
+        },
+        "author": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1,
+          "description": "The name an administrator signs with, as given; never filled by the server."
+        },
+        "body": {
+          "$ref": "common.json#/$defs/message_body"
+        },
+        "language": {
+          "$ref": "common.json#/$defs/language"
+        },
+        "created": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "level": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "description": "info or important, on a message of the server; a reader reads another, or none, as info."
+        },
+        "expires": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "reply_to": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "subject": {
+          "$ref": "common.json#/$defs/message_subject"
+        },
+        "read": {
+          "type": "boolean",
+          "description": "On the server's messages, for the account alone."
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name",
+          "description": "The name of the device that sent it, on the account's messages."
+        },
+        "user": {
+          "$ref": "common.json#/$defs/account_name",
+          "description": "Whose conversation: in the administration API only (SPEC.md § 5.7)."
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "body",
+        "created"
+      ],
+      "if": {
+        "properties": {
+          "from": {
+            "const": "account"
+          }
+        },
+        "required": [
+          "from"
+        ]
+      },
+      "then": {
+        "properties": {
+          "announcement": false,
+          "author": false,
+          "level": false,
+          "expires": false,
+          "read": false
+        }
+      },
+      "else": {
+        "properties": {
+          "device": false
+        }
+      }
     }
   }
 }
@@ -4055,6 +4955,14 @@ internal static class GeneratedSchemas
         "deltas": {
           "type": "integer",
           "minimum": 0
+        },
+        "account": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "messages": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -4105,12 +5013,45 @@ internal static class GeneratedSchemas
           "minimum": 1,
           "maximum": 100000,
           "description": "Items a sync collection holds at most (SPEC.md § 20.5)."
+        },
+        "activity_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 90,
+          "description": "Days an account's activity is kept, 0 for none (SPEC.md § 5.8)."
+        },
+        "message_size": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 4096,
+          "description": "The largest body of a message, in bytes of UTF-8 (SPEC.md § 5.9)."
+        },
+        "messages_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Messages an account writes in a minute (SPEC.md § 5.9)."
+        },
+        "messages_per_day": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Messages an account writes in a day (SPEC.md § 5.9)."
+        },
+        "messages_kept": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Messages kept per conversation, and announcements (SPEC.md § 5.9)."
+        },
+        "message_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "description": "Days a message is kept (SPEC.md § 5.9)."
         }
       }
     },
     "language": {
       "$ref": "common.json#/$defs/language",
-      "description": "The language of motd (SPEC.md § 2.2)."
+      "description": "The language of motd and of about's text (SPEC.md § 2.2)."
     },
     "auth": {
       "type": "object",
@@ -4168,6 +5109,9 @@ internal static class GeneratedSchemas
         "generated",
         "page_size"
       ]
+    },
+    "about": {
+      "$ref": "common.json#/$defs/about"
     }
   },
   "required": [
@@ -4206,6 +5150,72 @@ internal static class GeneratedSchemas
               "heartbeat",
               "event_streams",
               "wait"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "account": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "account"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "activity_days"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "messages": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "messages"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "message_size",
+              "messages_per_minute",
+              "messages_per_day",
+              "messages_kept",
+              "message_days"
             ]
           }
         },
@@ -4287,7 +5297,18 @@ internal static class GeneratedSchemas
               },
               "sync": {
                 "const": 0
+              },
+              "account": {
+                "const": 0
+              },
+              "messages": {
+                "const": 0
               }
+            }
+          },
+          "about": {
+            "properties": {
+              "account_url": false
             }
           }
         }
@@ -4556,6 +5577,148 @@ internal static class GeneratedSchemas
   ]
 }
 """,
+        ["message-create"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/message-create.json",
+  "title": "A message to the administrators",
+  "description": "POST <base>/v1/messages (SPEC.md § 5.9). The server takes the device from the token.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "client_id": {
+      "$ref": "common.json#/$defs/client_id"
+    },
+    "body": {
+      "$ref": "common.json#/$defs/message_body"
+    },
+    "language": {
+      "$ref": "common.json#/$defs/language"
+    },
+    "reply_to": {
+      "$ref": "common.json#/$defs/opaque"
+    },
+    "subject": {
+      "$ref": "common.json#/$defs/message_subject"
+    }
+  },
+  "required": [
+    "schema",
+    "client_id",
+    "body"
+  ]
+}
+""",
+        ["message-read"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/message-read.json",
+  "title": "Read up to a message",
+  "description": "POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "up_to": {
+      "$ref": "common.json#/$defs/opaque"
+    }
+  },
+  "required": [
+    "schema",
+    "up_to"
+  ]
+}
+""",
+        ["message"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/message.json",
+  "title": "A message",
+  "description": "The answer to POST <base>/v1/messages, and to POST <base>/v1/admin/messages, with its user (SPEC.md § 5.9).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/message"
+    }
+  ]
+}
+""",
+        ["messages"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/messages.json",
+  "title": "Messages",
+  "description": "GET <base>/v1/messages: the account's conversation and the announcements, the newest first (SPEC.md § 5.9).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "common.json#/$defs/message"
+          },
+          {
+            "properties": {
+              "user": false
+            },
+            "if": {
+              "properties": {
+                "from": {
+                  "const": "server"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "read"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "unread": {
+      "$ref": "common.json#/$defs/uint53",
+      "description": "Of the whole view, not of the page."
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "unread",
+    "next"
+  ]
+}
+""",
         ["missing-request"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4689,7 +5852,7 @@ internal static class GeneratedSchemas
     "scopes": {
       "type": "array",
       "items": {
-        "$ref": "common.json#/$defs/scope"
+        "$ref": "common.json#/$defs/asked_scope"
       },
       "minItems": 1,
       "uniqueItems": true
@@ -4701,6 +5864,9 @@ internal static class GeneratedSchemas
     "invitation": {
       "$ref": "common.json#/$defs/invitation_code",
       "description": "An invitation's code (SPEC.md § 5.5)."
+    },
+    "app": {
+      "$ref": "common.json#/$defs/client_app"
     }
   },
   "required": [

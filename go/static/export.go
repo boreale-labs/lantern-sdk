@@ -615,6 +615,9 @@ func (w *writer) homebrew(p string) error {
 		for i := range full.Packages {
 			packages = append(packages, &full.Packages[i])
 		}
+		for i := range full.ConsolePackages {
+			packages = append(packages, &full.ConsolePackages[i])
+		}
 		for _, pkg := range packages {
 			if pkg.File, err = w.blob(pkg.File, pkg.SHA256, pkg.Size); err != nil {
 				return err
@@ -642,6 +645,9 @@ func (w *writer) homebrew(p string) error {
 		short.Package.Manifest = nil
 		for i := range short.Packages {
 			short.Packages[i].Manifest = nil
+		}
+		for i := range short.ConsolePackages {
+			short.ConsolePackages[i].Manifest = nil
 		}
 		items = append(items, short)
 	}
@@ -753,7 +759,7 @@ func (w *writer) handshake(opts ExportOptions, platforms []string, language, whe
 // roots), its signatures, its port's data and its requirements' shapes, as a server checks them.
 func homebrewProblems(e *lantern.Homebrew) []string {
 	var out []string
-	for _, p := range append([]lantern.Package{e.Package}, e.Packages...) {
+	for _, p := range slices.Concat([]lantern.Package{e.Package}, e.Packages, e.ConsolePackages) {
 		manifest := lantern.ManifestOf(p)
 		out = append(out, lantern.ManifestProblems(manifest)...)
 		if lantern.ManifestSHA256(manifest) != p.ManifestSHA256 {

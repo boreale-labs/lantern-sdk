@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/message-create.json",
+  "title": "A message to the administrators",
+  "description": "POST <base>/v1/messages (SPEC.md § 5.9). The server takes the device from the token.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "client_id": {
+      "$ref": "common.json#/$defs/client_id"
+    },
+    "body": {
+      "$ref": "common.json#/$defs/message_body"
+    },
+    "language": {
+      "$ref": "common.json#/$defs/language"
+    },
+    "reply_to": {
+      "$ref": "common.json#/$defs/opaque"
+    },
+    "subject": {
+      "$ref": "common.json#/$defs/message_subject"
+    }
+  },
+  "required": [
+    "schema",
+    "client_id",
+    "body"
+  ]
+}

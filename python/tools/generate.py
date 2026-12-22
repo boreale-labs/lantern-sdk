@@ -59,16 +59,29 @@ NAMES = {
     "sync/collections{}": "SyncSummary",
     "handshake/peers": "HandshakePeers",
     "handshake/static": "HandshakeStatic",
+    # The handshake's Account is what every caller is told of theirs; this one, what its owner reads (§ 5.8).
+    "account": "AccountDetails",
+    "account/totals": "AccountTotals",
+    "account-activity/items[]": "ActivityItem",
+    "common#about/website": "Website",
 }
 # Fields a reader takes even when a writer must give them (SPEC.md § 8.1: a
 # kind it does not know, or none, is an app).
 LENIENT = {("Homebrew", "kind")}
+# Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
+# `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1,
+# vectors/min-system.json), a server is shown without what it says of itself (§ 4.2), and a message without a
+# subject of a later kind (§ 5.9, L-5.9-3). The other generators have the same list.
+IGNORED = {
+    ("App", "min_system"),
+    ("App", "consoles"),
+    ("Package", "consoles"),
+    ("Homebrew", "console_packages"),
+    ("Handshake", "about"),
+    ("Message", "subject"),
+}
 # Fields of an open vocabulary, read through a property that maps what the
 # reader does not know to the value the specification says.
-# Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
-# `min_system` it does not understand is installed as it would be without the field (SPEC.md § 6.1,
-# vectors/min-system.json).
-IGNORED = {("App", "min_system")}
 EFFECTIVE = {
     ("Homebrew", "kind"): ("effective_kind", "KINDS", '"app"', "8.1", "a kind it does not know, or none, is an app"),
     ("Port", "assets"): ("effective_assets", "ASSETS", '"user_owned"', "8.6", "a value it does not know is user_owned"),
@@ -235,7 +248,7 @@ class Generator:
         self.models[name] = model
         required = set(node.get("required", []))
         for key, prop in node.get("properties", {}).items():
-            if isinstance(prop, dict) and prop.get("not") == {}:  # a field that must not be there
+            if prop is False or (isinstance(prop, dict) and prop.get("not") == {}):  # a field that must not be there
                 continue
             attr = key + "_" if keyword.iskeyword(key) else key
             t = self.type_of(prop, f"{where}/{key}")
@@ -251,9 +264,9 @@ class Generator:
             if "$ref" in node:
                 _, target = self.ref(node["$ref"])
                 self.documents[name] = self.model(self.ref(node["$ref"])[0], target)
-            elif "allOf" in node and "properties" not in node:
+            elif "allOf" in node and set(node.get("properties", {})) <= {"schema"}:
                 # A document is a definition of common.json (a $ref) or an object of its own, and then the
-                # part that adds its `schema`.
+                # part that adds its `schema` (a part of the allOf, or beside it).
                 parts = [p for p in node["allOf"] if isinstance(p, dict)]
                 ref = next((p["$ref"] for p in parts if "$ref" in p), None)
                 if ref is not None:

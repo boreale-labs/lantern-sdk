@@ -137,7 +137,7 @@ class TitleRoutes(AppBase):
     def listed(entry: Homebrew) -> JSONObject:
         """An entry as a listing shows it: without its manifests (SPEC.md § 8.2)."""
         doc = entry.to_json()
-        for key in ("package", "packages"):
+        for key in ("package", "packages", "console_packages"):
             value = doc.get(key)
             if isinstance(value, dict):
                 value.pop("manifest", None)

@@ -26,6 +26,9 @@ typedef struct lantern_handshake_limits lantern_handshake_limits;
 typedef struct lantern_handshake_auth lantern_handshake_auth;
 typedef struct lantern_handshake_peers lantern_handshake_peers;
 typedef struct lantern_handshake_static lantern_handshake_static;
+typedef struct lantern_server_icon lantern_server_icon;
+typedef struct lantern_website lantern_website;
+typedef struct lantern_about lantern_about;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
@@ -75,6 +78,7 @@ typedef struct lantern_title_request lantern_title_request;
 typedef struct lantern_title_requests lantern_title_requests;
 typedef struct lantern_admin_user lantern_admin_user;
 typedef struct lantern_admin_users lantern_admin_users;
+typedef struct lantern_client_app lantern_client_app;
 typedef struct lantern_admin_device lantern_admin_device;
 typedef struct lantern_admin_devices lantern_admin_devices;
 typedef struct lantern_admin_pairing lantern_admin_pairing;
@@ -125,6 +129,8 @@ LANTERN_API bool lantern_handshake_features_get_peers(const lantern_handshake_fe
 LANTERN_API bool lantern_handshake_features_get_sync(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_encrypted_saves(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_deltas(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_account(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_messages(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value);
 LANTERN_API bool lantern_handshake_features_get_extra_at(const lantern_handshake_features* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -137,6 +143,12 @@ LANTERN_API bool lantern_handshake_limits_get_heartbeat(const lantern_handshake_
 LANTERN_API bool lantern_handshake_limits_get_event_streams(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_wait(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_sync_items(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_activity_days(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_message_size(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_messages_per_minute(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_messages_per_day(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_messages_kept(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_message_days(const lantern_handshake_limits* value, uint64_t* out);
 
 /* HandshakeAuth: Signed requests. */
 LANTERN_API bool lantern_handshake_auth_get_bearer_only(const lantern_handshake_auth* value, bool* out);
@@ -149,6 +161,24 @@ LANTERN_API bool lantern_handshake_peers_get_grant_lifetime(const lantern_handsh
 /* HandshakeStatic: A static library's. */
 LANTERN_API lantern_str lantern_handshake_static_get_generated(const lantern_handshake_static* value);
 LANTERN_API bool lantern_handshake_static_get_page_size(const lantern_handshake_static* value, uint64_t* out);
+
+/* ServerIcon: A server's logo. */
+LANTERN_API lantern_str lantern_server_icon_get_url(const lantern_server_icon* value);
+LANTERN_API bool lantern_server_icon_get_sha256(const lantern_server_icon* value, uint8_t out[32]);
+LANTERN_API lantern_str lantern_server_icon_get_type(const lantern_server_icon* value);
+LANTERN_API bool lantern_server_icon_get_width(const lantern_server_icon* value, uint64_t* out);
+LANTERN_API bool lantern_server_icon_get_size(const lantern_server_icon* value, uint64_t* out);
+
+/* Website. */
+LANTERN_API lantern_str lantern_website_get_url(const lantern_website* value);
+LANTERN_API bool lantern_website_get_external(const lantern_website* value, bool* out);
+
+/* About: How a server presents itself. */
+LANTERN_API lantern_str lantern_about_get_provider(const lantern_about* value);
+LANTERN_API lantern_str lantern_about_get_text(const lantern_about* value);
+LANTERN_API const lantern_server_icon* lantern_about_get_icon(const lantern_about* value);
+LANTERN_API const lantern_website* lantern_about_get_website(const lantern_about* value);
+LANTERN_API lantern_str lantern_about_get_account_url(const lantern_about* value);
 
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
@@ -167,6 +197,7 @@ LANTERN_API lantern_str lantern_handshake_get_language(const lantern_handshake* 
 LANTERN_API const lantern_handshake_auth* lantern_handshake_get_auth(const lantern_handshake* value);
 LANTERN_API const lantern_handshake_peers* lantern_handshake_get_peers(const lantern_handshake* value);
 LANTERN_API const lantern_handshake_static* lantern_handshake_get_static(const lantern_handshake* value);
+LANTERN_API const lantern_about* lantern_handshake_get_about(const lantern_handshake* value);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);
@@ -217,6 +248,8 @@ LANTERN_API const lantern_app_min_system* lantern_app_get_min_system(const lante
 LANTERN_API size_t lantern_app_get_mirrors_count(const lantern_app* value);
 LANTERN_API const lantern_mirror* lantern_app_get_mirrors_at(const lantern_app* value, size_t index);
 LANTERN_API const lantern_app_chunks* lantern_app_get_chunks(const lantern_app* value);
+LANTERN_API size_t lantern_app_get_consoles_count(const lantern_app* value);
+LANTERN_API lantern_str lantern_app_get_consoles_at(const lantern_app* value, size_t index);
 
 /* AppsPage: A page of apps. */
 LANTERN_API size_t lantern_apps_page_get_items_count(const lantern_apps_page* value);
@@ -360,6 +393,8 @@ LANTERN_API bool lantern_package_get_installed_size(const lantern_package* value
 LANTERN_API size_t lantern_package_get_mirrors_count(const lantern_package* value);
 LANTERN_API const lantern_mirror* lantern_package_get_mirrors_at(const lantern_package* value, size_t index);
 LANTERN_API const lantern_app_chunks* lantern_package_get_chunks(const lantern_package* value);
+LANTERN_API size_t lantern_package_get_consoles_count(const lantern_package* value);
+LANTERN_API lantern_str lantern_package_get_consoles_at(const lantern_package* value, size_t index);
 
 /* Store. */
 LANTERN_API lantern_str lantern_store_get_store(const lantern_store* value);
@@ -444,6 +479,8 @@ LANTERN_API lantern_str lantern_homebrew_get_updated(const lantern_homebrew* val
 LANTERN_API const lantern_package* lantern_homebrew_get_package(const lantern_homebrew* value);
 LANTERN_API size_t lantern_homebrew_get_packages_count(const lantern_homebrew* value);
 LANTERN_API const lantern_package* lantern_homebrew_get_packages_at(const lantern_homebrew* value, size_t index);
+LANTERN_API size_t lantern_homebrew_get_console_packages_count(const lantern_homebrew* value);
+LANTERN_API const lantern_package* lantern_homebrew_get_console_packages_at(const lantern_homebrew* value, size_t index);
 LANTERN_API const lantern_signature* lantern_homebrew_get_signature(const lantern_homebrew* value);
 LANTERN_API const lantern_port* lantern_homebrew_get_port(const lantern_homebrew* value);
 LANTERN_API lantern_str lantern_homebrew_get_atlas(const lantern_homebrew* value);
@@ -553,6 +590,10 @@ LANTERN_API const lantern_admin_user* lantern_admin_users_get_items_at(const lan
 LANTERN_API bool lantern_admin_users_get_total(const lantern_admin_users* value, uint64_t* out);
 LANTERN_API lantern_str lantern_admin_users_get_next(const lantern_admin_users* value);
 
+/* ClientApp: What a client says of itself. */
+LANTERN_API lantern_str lantern_client_app_get_name(const lantern_client_app* value);
+LANTERN_API lantern_str lantern_client_app_get_version(const lantern_client_app* value);
+
 /* AdminDevice: A paired device and its token, as the administration API shows it. */
 LANTERN_API lantern_str lantern_admin_device_get_id(const lantern_admin_device* value);
 LANTERN_API lantern_str lantern_admin_device_get_user(const lantern_admin_device* value);
@@ -566,6 +607,7 @@ LANTERN_API lantern_str lantern_admin_device_get_key(const lantern_admin_device*
 LANTERN_API const lantern_rating_cap* lantern_admin_device_get_rating_cap(const lantern_admin_device* value);
 LANTERN_API lantern_str lantern_admin_device_get_invitation(const lantern_admin_device* value);
 LANTERN_API lantern_str lantern_admin_device_get_last_used(const lantern_admin_device* value);
+LANTERN_API const lantern_client_app* lantern_admin_device_get_app(const lantern_admin_device* value);
 
 /* AdminDevices: GET <base>/v1/admin/devices. */
 LANTERN_API size_t lantern_admin_devices_get_items_count(const lantern_admin_devices* value);
@@ -582,6 +624,7 @@ LANTERN_API lantern_str lantern_admin_pairing_get_scopes_at(const lantern_admin_
 LANTERN_API lantern_str lantern_admin_pairing_get_key(const lantern_admin_pairing* value);
 LANTERN_API lantern_str lantern_admin_pairing_get_created(const lantern_admin_pairing* value);
 LANTERN_API lantern_str lantern_admin_pairing_get_expires(const lantern_admin_pairing* value);
+LANTERN_API const lantern_client_app* lantern_admin_pairing_get_app(const lantern_admin_pairing* value);
 
 /* AdminPairings: GET <base>/v1/admin/pairings. */
 LANTERN_API size_t lantern_admin_pairings_get_items_count(const lantern_admin_pairings* value);

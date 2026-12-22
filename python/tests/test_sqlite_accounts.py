@@ -14,7 +14,7 @@ import pytest
 
 from demo import DEMO_KEY, DEMO_TOKEN, EVERY_SCOPE, build_library, make_lantern
 from lantern import schema
-from lantern.models import RatingCap
+from lantern.models import ClientApp, RatingCap
 from lantern.server import Accounts, AccountsSchemaError, MemoryAccounts, SqliteAccounts
 from lantern.server.contracts import ACCOUNTS_CONTRACT
 from test_server_auth import BASE, call, doc, mira
@@ -145,6 +145,26 @@ def test_a_schema_1_file_is_taken_up(tmp_path: Path) -> None:
     lea = again.user("lea")
     assert lea is not None and lea.rating_cap == RatingCap(age=12) and again.devices("lea")[0].suspended is True
     again.close()
+    check = sqlite3.connect(path)
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+    check.close()
+
+
+def test_a_file_without_the_apps_gets_their_column_and_keeps_its_schema(tmp_path: Path) -> None:
+    """Another language's toolkit, which knows schema 2 without `app`, still opens the file."""
+    path = tmp_path / "accounts.sqlite3"
+    with SqliteAccounts(path) as store:
+        store.create_user("lea", ["library"])
+        token, _ = store.issue("lea", "console", ["library"])
+    raw = sqlite3.connect(path)
+    raw.execute("ALTER TABLE devices DROP COLUMN app")
+    raw.commit()
+    raw.close()
+    with SqliteAccounts(path) as again:
+        device = again.device_of(token)
+        assert device is not None and device.app is None
+        app = ClientApp(name="Paper Shelf", version="2")
+        assert again.update_device(device.id, app=app).app == app
     check = sqlite3.connect(path)
     assert check.execute("PRAGMA user_version").fetchone()[0] == 2
     check.close()

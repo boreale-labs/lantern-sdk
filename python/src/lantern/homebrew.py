@@ -8,7 +8,8 @@
 - install_plan(): where a manifest writes, by the profile's roots (Annex A):
   the paths written without asking, and those shown to the user first; a
   manifest with a path outside every root is refused whole;
-- arch_ok() and pick_package(): the package of the device's architecture;
+- arch_ok() and pick_package(): the package of the device's architecture (of its console:
+  lantern.consoles); packages_of(): all of them;
 - port_problems() and launch_check(): a port's data (§ 8.6);
 - requires_problems() and offer(): the requirements of § 8.7, and whether a
   device offers a package, warns, or refuses it.
@@ -278,6 +279,31 @@ def arch_ok(package: Package, platform: str, mine: str | None = None) -> bool:
     return mine is None or (mine in ARCH_NAMES and mine in arch)
 
 
+def packages_of(entry: Homebrew) -> list[Package]:
+    """Every package of an entry (SPEC.md § 8.2): `package`, those of other architectures (`packages`), those of
+    other consoles (`console_packages`)."""
+    return [entry.package, *(entry.packages or []), *(entry.console_packages or [])]
+
+
+def console_problems(entry: Homebrew) -> list[str]:
+    """Every way an entry's `consoles` and `console_packages` break SPEC.md § 8.2 (L-6.1-11, L-8.2-11)."""
+    others = entry.console_packages or []
+    named = [c for p in packages_of(entry) for c in p.consoles or []]
+    if not named and not others:
+        return []
+    out = []
+    prof = profile(entry.platform)
+    if prof is not None and not prof.consoles:
+        out.append(f"consoles on {entry.platform}, whose profile names none")
+    if len(others) > limits.CONSOLE_PACKAGES:
+        out.append(f"more than {limits.CONSOLE_PACKAGES} console_packages")
+    if any(not p.consoles for p in others):
+        out.append("a package of console_packages without consoles")
+    if others and len(set(named)) != len(named):
+        out.append("a console in two packages")
+    return out
+
+
 def pick_package(entry: Homebrew, mine: str | None) -> Package | None:
     """The package a device of architecture `mine` installs (SPEC.md § 8.2):
     one whose arch lists it, or else one without arch; None when none fits."""
@@ -340,7 +366,7 @@ def port_problems(entry: Homebrew) -> list[str]:
     ]
     if any(len(set(g)) != len(g) for g in [single, *groups]):
         out.append("a data path twice")
-    served: list[Package] = [entry.package, *(entry.packages or [])]
+    served = packages_of(entry)
     shipped = {m.path for p in served for m in manifest_of(p)}
     hashes = {p.sha256 for p in served} | {m.sha256 for p in served for m in manifest_of(p)}
     for f in files:

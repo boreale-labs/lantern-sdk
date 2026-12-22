@@ -42,6 +42,8 @@ SCOPES: tuple[str, ...] = (
     "admin",
     "sync.read",
     "sync.write",
+    "account",
+    "messages",
 )
 
 #: A save's kinds (SPEC.md § 9.1).
@@ -100,6 +102,391 @@ REQUEST_STATUSES: tuple[str, ...] = (
 
 
 @dataclass(kw_only=True, slots=True)
+class AccountDetails:
+    """GET <base>/v1/account: the caller's own account and device (SPEC.md § 5.8).
+
+    From account.
+    """
+
+    schema: int
+    name: str
+    state: str
+    created: str | None = None
+    scopes: list[str] | None = None
+    device: AccountDevice
+    totals: AccountTotals
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "name", "state", "created", "scopes", "device", "totals"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AccountDetails") -> AccountDetails:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            name=_m.req(o, "name", where, _m.as_str),
+            state=_m.req(o, "state", where, _m.as_str),
+            created=_m.opt(o, "created", where, _m.as_str),
+            scopes=_m.opt(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            device=_m.req(o, "device", where, AccountDevice.from_json),
+            totals=_m.req(o, "totals", where, AccountTotals.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["name"] = self.name
+        out["state"] = self.state
+        if self.created is not None:
+            out["created"] = self.created
+        if self.scopes is not None:
+            out["scopes"] = _m.json_list(self.scopes)
+        out["device"] = self.device.to_json()
+        out["totals"] = self.totals.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AccountDevice:
+    """A device of the caller's account (SPEC.md § 5.8): never an address, a token or a key.
+
+    From common.json#/$defs/account_device.
+    """
+
+    schema: int | None = None
+    id: str
+    device: str
+    current: bool | None = None
+    app: ClientApp | None = None
+    scopes: list[str]
+    bound: bool
+    created: str
+    last_used: str | None = None
+    expires: str | None = None
+    rating_cap: RatingCap | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "device", "current", "app", "scopes", "bound", "created", "last_used", "expires", "rating_cap"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AccountDevice") -> AccountDevice:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            id=_m.req(o, "id", where, _m.as_str),
+            device=_m.req(o, "device", where, _m.as_str),
+            current=_m.opt(o, "current", where, _m.as_bool),
+            app=_m.opt(o, "app", where, ClientApp.from_json),
+            scopes=_m.req(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            bound=_m.req(o, "bound", where, _m.as_bool),
+            created=_m.req(o, "created", where, _m.as_str),
+            last_used=_m.opt(o, "last_used", where, _m.as_str),
+            expires=_m.opt(o, "expires", where, _m.as_str),
+            rating_cap=_m.opt(o, "rating_cap", where, RatingCap.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["id"] = self.id
+        out["device"] = self.device
+        if self.current is not None:
+            out["current"] = self.current
+        if self.app is not None:
+            out["app"] = self.app.to_json()
+        out["scopes"] = _m.json_list(self.scopes)
+        out["bound"] = self.bound
+        out["created"] = self.created
+        if self.last_used is not None:
+            out["last_used"] = self.last_used
+        if self.expires is not None:
+            out["expires"] = self.expires
+        if self.rating_cap is not None:
+            out["rating_cap"] = self.rating_cap.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class ClientApp:
+    """What a client says of itself (SPEC.md § 5.2): for people, never a proof.
+
+    From common.json#/$defs/client_app.
+    """
+
+    name: str
+    version: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"name", "version"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "ClientApp") -> ClientApp:
+        o = _m.obj(data, where)
+        return cls(
+            name=_m.req(o, "name", where, _m.as_str),
+            version=_m.req(o, "version", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["name"] = self.name
+        out["version"] = self.version
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class RatingCap:
+    """A rating cap a token carries (SPEC.md § 5.6): an age, or a rating of one system; unrated says what becomes of what has no rating the table reads.
+
+    From common.json#/$defs/rating_cap.
+    """
+
+    age: int | None = None
+    system: str | None = None
+    rating: str | None = None
+    unrated: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"age", "system", "rating", "unrated"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "RatingCap") -> RatingCap:
+        o = _m.obj(data, where)
+        return cls(
+            age=_m.opt(o, "age", where, _m.as_int),
+            system=_m.opt(o, "system", where, _m.as_str),
+            rating=_m.opt(o, "rating", where, _m.as_str),
+            unrated=_m.opt(o, "unrated", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.age is not None:
+            out["age"] = self.age
+        if self.system is not None:
+            out["system"] = self.system
+        if self.rating is not None:
+            out["rating"] = self.rating
+        if self.unrated is not None:
+            out["unrated"] = self.unrated
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AccountTotals:
+    """What the token may list, counted.
+
+    From account/totals.
+    """
+
+    devices: int | None = None
+    saves: int | None = None
+    requests: int | None = None
+    messages: int | None = None
+    unread: int | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"devices", "saves", "requests", "messages", "unread"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AccountTotals") -> AccountTotals:
+        o = _m.obj(data, where)
+        return cls(
+            devices=_m.opt(o, "devices", where, _m.as_int),
+            saves=_m.opt(o, "saves", where, _m.as_int),
+            requests=_m.opt(o, "requests", where, _m.as_int),
+            messages=_m.opt(o, "messages", where, _m.as_int),
+            unread=_m.opt(o, "unread", where, _m.as_int),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.devices is not None:
+            out["devices"] = self.devices
+        if self.saves is not None:
+            out["saves"] = self.saves
+        if self.requests is not None:
+            out["requests"] = self.requests
+        if self.messages is not None:
+            out["messages"] = self.messages
+        if self.unread is not None:
+            out["unread"] = self.unread
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AccountActivity:
+    """GET <base>/v1/account/activity: what the server remembers of the account's devices, newest first (SPEC.md § 5.8).
+
+    From account-activity.
+    """
+
+    schema: int
+    items: list[ActivityItem]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AccountActivity") -> AccountActivity:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, ActivityItem.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class ActivityItem:
+    """ActivityItem..
+
+    From account-activity/items[].
+    """
+
+    id: str
+    kind: str
+    time: str
+    device: str
+    platform: str | None = None
+    title_id: str | None = None
+    homebrew: str | None = None
+    name: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "kind", "time", "device", "platform", "title_id", "homebrew", "name"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "ActivityItem") -> ActivityItem:
+        o = _m.obj(data, where)
+        return cls(
+            id=_m.req(o, "id", where, _m.as_str),
+            kind=_m.req(o, "kind", where, _m.as_str),
+            time=_m.req(o, "time", where, _m.as_str),
+            device=_m.req(o, "device", where, _m.as_str),
+            platform=_m.opt(o, "platform", where, _m.as_str),
+            title_id=_m.opt(o, "title_id", where, _m.as_str),
+            homebrew=_m.opt(o, "homebrew", where, _m.as_str),
+            name=_m.opt(o, "name", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["id"] = self.id
+        out["kind"] = self.kind
+        out["time"] = self.time
+        out["device"] = self.device
+        if self.platform is not None:
+            out["platform"] = self.platform
+        if self.title_id is not None:
+            out["title_id"] = self.title_id
+        if self.homebrew is not None:
+            out["homebrew"] = self.homebrew
+        if self.name is not None:
+            out["name"] = self.name
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AccountDeviceUpdate:
+    """PATCH <base>/v1/account/devices/current: a new name for the device, its client's version, or both (SPEC.md § 5.8).
+
+    From account-device-update.
+    """
+
+    schema: int
+    device: str | None = None
+    app: ClientApp | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "device", "app"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AccountDeviceUpdate") -> AccountDeviceUpdate:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            device=_m.opt(o, "device", where, _m.as_str),
+            app=_m.opt(o, "app", where, ClientApp.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        if self.device is not None:
+            out["device"] = self.device
+        if self.app is not None:
+            out["app"] = self.app.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AccountDevices:
+    """GET <base>/v1/account/devices: the account's devices, the last paired first (SPEC.md § 5.8).
+
+    From account-devices.
+    """
+
+    schema: int
+    items: list[AccountDevice]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AccountDevices") -> AccountDevices:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, AccountDevice.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class AdminDevices:
     """GET <base>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
 
@@ -155,9 +542,10 @@ class AdminDevice:
     rating_cap: RatingCap | None = None
     invitation: str | None = None
     last_used: str | None = None
+    app: ClientApp | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "user", "device", "scopes", "created", "expires", "bound", "key", "rating_cap", "invitation", "last_used"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "user", "device", "scopes", "created", "expires", "bound", "key", "rating_cap", "invitation", "last_used", "app"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AdminDevice") -> AdminDevice:
@@ -174,6 +562,7 @@ class AdminDevice:
             rating_cap=_m.opt(o, "rating_cap", where, RatingCap.from_json),
             invitation=_m.opt(o, "invitation", where, _m.as_str),
             last_used=_m.opt(o, "last_used", where, _m.as_str),
+            app=_m.opt(o, "app", where, ClientApp.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -195,46 +584,233 @@ class AdminDevice:
             out["invitation"] = self.invitation
         if self.last_used is not None:
             out["last_used"] = self.last_used
+        if self.app is not None:
+            out["app"] = self.app.to_json()
         out.update(self.extra)
         return out
 
 
 @dataclass(kw_only=True, slots=True)
-class RatingCap:
-    """A rating cap a token carries (SPEC.md § 5.6): an age, or a rating of one system; unrated says what becomes of what has no rating the table reads.
+class AdminMessageCreate:
+    """POST <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7).
 
-    From common.json#/$defs/rating_cap.
+    From admin-message-create.
     """
 
-    age: int | None = None
-    system: str | None = None
-    rating: str | None = None
-    unrated: str | None = None
+    schema: int
+    client_id: str
+    body: str
+    language: str | None = None
+    reply_to: str | None = None
+    subject: MessageSubject | None = None
+    user: str | None = None
+    everyone: bool | None = None
+    level: str | None = None
+    expires: str | None = None
+    author: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"age", "system", "rating", "unrated"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "client_id", "body", "language", "reply_to", "subject", "user", "everyone", "level", "expires", "author"})
 
     @classmethod
-    def from_json(cls, data: JSONValue, where: str = "RatingCap") -> RatingCap:
+    def from_json(cls, data: JSONValue, where: str = "AdminMessageCreate") -> AdminMessageCreate:
         o = _m.obj(data, where)
         return cls(
-            age=_m.opt(o, "age", where, _m.as_int),
-            system=_m.opt(o, "system", where, _m.as_str),
-            rating=_m.opt(o, "rating", where, _m.as_str),
-            unrated=_m.opt(o, "unrated", where, _m.as_str),
+            schema=_m.req(o, "schema", where, _m.as_int),
+            client_id=_m.req(o, "client_id", where, _m.as_str),
+            body=_m.req(o, "body", where, _m.as_str),
+            language=_m.opt(o, "language", where, _m.as_str),
+            reply_to=_m.opt(o, "reply_to", where, _m.as_str),
+            subject=_m.opt(o, "subject", where, MessageSubject.from_json),
+            user=_m.opt(o, "user", where, _m.as_str),
+            everyone=_m.opt(o, "everyone", where, _m.as_bool),
+            level=_m.opt(o, "level", where, _m.as_str),
+            expires=_m.opt(o, "expires", where, _m.as_str),
+            author=_m.opt(o, "author", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
 
     def to_json(self) -> JSONObject:
         out: JSONObject = {}
-        if self.age is not None:
-            out["age"] = self.age
-        if self.system is not None:
-            out["system"] = self.system
-        if self.rating is not None:
-            out["rating"] = self.rating
-        if self.unrated is not None:
-            out["unrated"] = self.unrated
+        out["schema"] = self.schema
+        out["client_id"] = self.client_id
+        out["body"] = self.body
+        if self.language is not None:
+            out["language"] = self.language
+        if self.reply_to is not None:
+            out["reply_to"] = self.reply_to
+        if self.subject is not None:
+            out["subject"] = self.subject.to_json()
+        if self.user is not None:
+            out["user"] = self.user
+        if self.everyone is not None:
+            out["everyone"] = self.everyone
+        if self.level is not None:
+            out["level"] = self.level
+        if self.expires is not None:
+            out["expires"] = self.expires
+        if self.author is not None:
+            out["author"] = self.author
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageSubject:
+    """What a message is about (SPEC.md § 5.9).
+
+    From common.json#/$defs/message_subject.
+    """
+
+    kind: str
+    platform: str | None = None
+    title_id: str | None = None
+    homebrew: str | None = None
+    name: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"kind", "platform", "title_id", "homebrew", "name"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageSubject") -> MessageSubject:
+        o = _m.obj(data, where)
+        return cls(
+            kind=_m.req(o, "kind", where, _m.as_str),
+            platform=_m.opt(o, "platform", where, _m.as_str),
+            title_id=_m.opt(o, "title_id", where, _m.as_str),
+            homebrew=_m.opt(o, "homebrew", where, _m.as_str),
+            name=_m.opt(o, "name", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["kind"] = self.kind
+        if self.platform is not None:
+            out["platform"] = self.platform
+        if self.title_id is not None:
+            out["title_id"] = self.title_id
+        if self.homebrew is not None:
+            out["homebrew"] = self.homebrew
+        if self.name is not None:
+            out["name"] = self.name
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AdminMessages:
+    """GET <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7): the newest first, each with its user, or an announcement.
+
+    From admin-messages.
+    """
+
+    schema: int
+    items: list[Message]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AdminMessages") -> AdminMessages:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, Message.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Message:
+    """A message between an account and the server's administrators, or from them to everyone (SPEC.md § 5.9).
+
+    From common.json#/$defs/message.
+    """
+
+    schema: int | None = None
+    id: str
+    from_: str
+    announcement: bool | None = None
+    author: str | None = None
+    body: str
+    language: str | None = None
+    created: str
+    level: str | None = None
+    expires: str | None = None
+    reply_to: str | None = None
+    subject: MessageSubject | None = None
+    read: bool | None = None
+    device: str | None = None
+    user: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "from", "announcement", "author", "body", "language", "created", "level", "expires", "reply_to", "subject", "read", "device", "user"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Message") -> Message:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            id=_m.req(o, "id", where, _m.as_str),
+            from_=_m.req(o, "from", where, _m.as_str),
+            announcement=_m.opt(o, "announcement", where, _m.as_bool),
+            author=_m.opt(o, "author", where, _m.as_str),
+            body=_m.req(o, "body", where, _m.as_str),
+            language=_m.opt(o, "language", where, _m.as_str),
+            created=_m.req(o, "created", where, _m.as_str),
+            level=_m.opt(o, "level", where, _m.as_str),
+            expires=_m.opt(o, "expires", where, _m.as_str),
+            reply_to=_m.opt(o, "reply_to", where, _m.as_str),
+            subject=_m.opt(o, "subject", where, _m.ignoring(MessageSubject.from_json)),
+            read=_m.opt(o, "read", where, _m.as_bool),
+            device=_m.opt(o, "device", where, _m.as_str),
+            user=_m.opt(o, "user", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["id"] = self.id
+        out["from"] = self.from_
+        if self.announcement is not None:
+            out["announcement"] = self.announcement
+        if self.author is not None:
+            out["author"] = self.author
+        out["body"] = self.body
+        if self.language is not None:
+            out["language"] = self.language
+        out["created"] = self.created
+        if self.level is not None:
+            out["level"] = self.level
+        if self.expires is not None:
+            out["expires"] = self.expires
+        if self.reply_to is not None:
+            out["reply_to"] = self.reply_to
+        if self.subject is not None:
+            out["subject"] = self.subject.to_json()
+        if self.read is not None:
+            out["read"] = self.read
+        if self.device is not None:
+            out["device"] = self.device
+        if self.user is not None:
+            out["user"] = self.user
         out.update(self.extra)
         return out
 
@@ -334,9 +910,10 @@ class AdminPairing:
     key: str | None = None
     created: str | None = None
     expires: str
+    app: ClientApp | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "code", "device", "scopes", "key", "created", "expires"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "code", "device", "scopes", "key", "created", "expires", "app"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AdminPairing") -> AdminPairing:
@@ -349,6 +926,7 @@ class AdminPairing:
             key=_m.opt(o, "key", where, _m.as_str),
             created=_m.opt(o, "created", where, _m.as_str),
             expires=_m.req(o, "expires", where, _m.as_str),
+            app=_m.opt(o, "app", where, ClientApp.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -363,6 +941,8 @@ class AdminPairing:
         if self.created is not None:
             out["created"] = self.created
         out["expires"] = self.expires
+        if self.app is not None:
+            out["app"] = self.app.to_json()
         out.update(self.extra)
         return out
 
@@ -720,9 +1300,10 @@ class App:
     min_system: MinSystem | None = None
     mirrors: list[Mirror] | None = None
     chunks: ChunksRef | None = None
+    consoles: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "platform", "title_id", "app_id", "type", "version_code", "version_name", "name", "size", "format", "requires", "includes", "sha256", "added", "file", "atlas", "installed_size", "min_system", "mirrors", "chunks"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "platform", "title_id", "app_id", "type", "version_code", "version_name", "name", "size", "format", "requires", "includes", "sha256", "added", "file", "atlas", "installed_size", "min_system", "mirrors", "chunks", "consoles"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "App") -> App:
@@ -748,6 +1329,7 @@ class App:
             min_system=_m.opt(o, "min_system", where, _m.ignoring(MinSystem.from_json)),
             mirrors=_m.opt(o, "mirrors", where, lambda v, w: _m.as_list(v, w, Mirror.from_json)),
             chunks=_m.opt(o, "chunks", where, ChunksRef.from_json),
+            consoles=_m.opt(o, "consoles", where, _m.ignoring(lambda v, w: _m.as_list(v, w, _m.as_str))),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -783,6 +1365,8 @@ class App:
             out["mirrors"] = _m.json_list(x.to_json() for x in self.mirrors)
         if self.chunks is not None:
             out["chunks"] = self.chunks.to_json()
+        if self.consoles is not None:
+            out["consoles"] = _m.json_list(self.consoles)
         out.update(self.extra)
         return out
 
@@ -1408,9 +1992,10 @@ class Handshake:
     auth: HandshakeAuth | None = None
     peers: HandshakePeers | None = None
     static: HandshakeStatic | None = None
+    about: About | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Handshake") -> Handshake:
@@ -1431,6 +2016,7 @@ class Handshake:
             auth=_m.opt(o, "auth", where, HandshakeAuth.from_json),
             peers=_m.opt(o, "peers", where, HandshakePeers.from_json),
             static=_m.opt(o, "static", where, HandshakeStatic.from_json),
+            about=_m.opt(o, "about", where, _m.ignoring(About.from_json)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -1458,6 +2044,8 @@ class Handshake:
             out["peers"] = self.peers.to_json()
         if self.static is not None:
             out["static"] = self.static.to_json()
+        if self.about is not None:
+            out["about"] = self.about.to_json()
         out.update(self.extra)
         return out
 
@@ -1551,9 +2139,15 @@ class Limits:
     event_streams: int | None = None
     wait: int | None = None
     sync_items: int | None = None
+    activity_days: int | None = None
+    message_size: int | None = None
+    messages_per_minute: int | None = None
+    messages_per_day: int | None = None
+    messages_kept: int | None = None
+    message_days: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -1567,6 +2161,12 @@ class Limits:
             event_streams=_m.opt(o, "event_streams", where, _m.as_int),
             wait=_m.opt(o, "wait", where, _m.as_int),
             sync_items=_m.opt(o, "sync_items", where, _m.as_int),
+            activity_days=_m.opt(o, "activity_days", where, _m.as_int),
+            message_size=_m.opt(o, "message_size", where, _m.as_int),
+            messages_per_minute=_m.opt(o, "messages_per_minute", where, _m.as_int),
+            messages_per_day=_m.opt(o, "messages_per_day", where, _m.as_int),
+            messages_kept=_m.opt(o, "messages_kept", where, _m.as_int),
+            message_days=_m.opt(o, "message_days", where, _m.as_int),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -1588,6 +2188,18 @@ class Limits:
             out["wait"] = self.wait
         if self.sync_items is not None:
             out["sync_items"] = self.sync_items
+        if self.activity_days is not None:
+            out["activity_days"] = self.activity_days
+        if self.message_size is not None:
+            out["message_size"] = self.message_size
+        if self.messages_per_minute is not None:
+            out["messages_per_minute"] = self.messages_per_minute
+        if self.messages_per_day is not None:
+            out["messages_per_day"] = self.messages_per_day
+        if self.messages_kept is not None:
+            out["messages_kept"] = self.messages_kept
+        if self.message_days is not None:
+            out["message_days"] = self.message_days
         out.update(self.extra)
         return out
 
@@ -1683,6 +2295,119 @@ class HandshakeStatic:
 
 
 @dataclass(kw_only=True, slots=True)
+class About:
+    """How a server presents itself (SPEC.md § 4.2): the same for every caller; it proves nothing.
+
+    From common.json#/$defs/about.
+    """
+
+    provider: str | None = None
+    text: str | None = None
+    icon: ServerIcon | None = None
+    website: Website | None = None
+    account_url: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"provider", "text", "icon", "website", "account_url"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "About") -> About:
+        o = _m.obj(data, where)
+        return cls(
+            provider=_m.opt(o, "provider", where, _m.as_str),
+            text=_m.opt(o, "text", where, _m.as_str),
+            icon=_m.opt(o, "icon", where, ServerIcon.from_json),
+            website=_m.opt(o, "website", where, Website.from_json),
+            account_url=_m.opt(o, "account_url", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.provider is not None:
+            out["provider"] = self.provider
+        if self.text is not None:
+            out["text"] = self.text
+        if self.icon is not None:
+            out["icon"] = self.icon.to_json()
+        if self.website is not None:
+            out["website"] = self.website.to_json()
+        if self.account_url is not None:
+            out["account_url"] = self.account_url
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class ServerIcon:
+    """A server's logo (SPEC.md § 4.2): a square PNG or JPEG on the server's origin, which a client checks before it decodes it.
+
+    From common.json#/$defs/server_icon.
+    """
+
+    url: str
+    sha256: str
+    type: str
+    width: int
+    size: int
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"url", "sha256", "type", "width", "size"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "ServerIcon") -> ServerIcon:
+        o = _m.obj(data, where)
+        return cls(
+            url=_m.req(o, "url", where, _m.as_str),
+            sha256=_m.req(o, "sha256", where, _m.as_str),
+            type=_m.req(o, "type", where, _m.as_str),
+            width=_m.req(o, "width", where, _m.as_int),
+            size=_m.req(o, "size", where, _m.as_int),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["url"] = self.url
+        out["sha256"] = self.sha256
+        out["type"] = self.type
+        out["width"] = self.width
+        out["size"] = self.size
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Website:
+    """Website..
+
+    From common.json#/$defs/about/website.
+    """
+
+    url: str
+    external: bool
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"url", "external"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Website") -> Website:
+        o = _m.obj(data, where)
+        return cls(
+            url=_m.req(o, "url", where, _m.as_str),
+            external=_m.req(o, "external", where, _m.as_bool),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["url"] = self.url
+        out["external"] = self.external
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class Homebrew:
     """A homebrew (SPEC.md § 8.1).
 
@@ -1712,13 +2437,14 @@ class Homebrew:
     updated: str | None = None
     package: Package
     packages: list[Package] | None = None
+    console_packages: list[Package] | None = None
     signature: Signature | None = None
     port: Port | None = None
     atlas: str | None = None
     ratings: list[Rating] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "system_id", "platform", "kind", "name", "author", "genres", "tags", "version", "build", "license", "assets_license", "source", "language", "summary", "description", "icon", "screenshots", "requires", "updated", "package", "packages", "signature", "port", "atlas", "ratings"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "system_id", "platform", "kind", "name", "author", "genres", "tags", "version", "build", "license", "assets_license", "source", "language", "summary", "description", "icon", "screenshots", "requires", "updated", "package", "packages", "console_packages", "signature", "port", "atlas", "ratings"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Homebrew") -> Homebrew:
@@ -1747,6 +2473,7 @@ class Homebrew:
             updated=_m.opt(o, "updated", where, _m.as_str),
             package=_m.req(o, "package", where, Package.from_json),
             packages=_m.opt(o, "packages", where, lambda v, w: _m.as_list(v, w, Package.from_json)),
+            console_packages=_m.opt(o, "console_packages", where, _m.ignoring(lambda v, w: _m.as_list(v, w, Package.from_json))),
             signature=_m.opt(o, "signature", where, Signature.from_json),
             port=_m.opt(o, "port", where, Port.from_json),
             atlas=_m.opt(o, "atlas", where, _m.as_str),
@@ -1796,6 +2523,8 @@ class Homebrew:
         out["package"] = self.package.to_json()
         if self.packages is not None:
             out["packages"] = _m.json_list(x.to_json() for x in self.packages)
+        if self.console_packages is not None:
+            out["console_packages"] = _m.json_list(x.to_json() for x in self.console_packages)
         if self.signature is not None:
             out["signature"] = self.signature.to_json()
         if self.port is not None:
@@ -1950,9 +2679,10 @@ class Package:
     installed_size: int | None = None
     mirrors: list[Mirror] | None = None
     chunks: ChunksRef | None = None
+    consoles: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"format", "file", "size", "sha256", "manifest_sha256", "path", "manifest", "arch", "signature", "signer_sha256", "installed_size", "mirrors", "chunks"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"format", "file", "size", "sha256", "manifest_sha256", "path", "manifest", "arch", "signature", "signer_sha256", "installed_size", "mirrors", "chunks", "consoles"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Package") -> Package:
@@ -1971,6 +2701,7 @@ class Package:
             installed_size=_m.opt(o, "installed_size", where, _m.as_int),
             mirrors=_m.opt(o, "mirrors", where, lambda v, w: _m.as_list(v, w, Mirror.from_json)),
             chunks=_m.opt(o, "chunks", where, ChunksRef.from_json),
+            consoles=_m.opt(o, "consoles", where, _m.ignoring(lambda v, w: _m.as_list(v, w, _m.as_str))),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -1997,6 +2728,8 @@ class Package:
             out["mirrors"] = _m.json_list(x.to_json() for x in self.mirrors)
         if self.chunks is not None:
             out["chunks"] = self.chunks.to_json()
+        if self.consoles is not None:
+            out["consoles"] = _m.json_list(self.consoles)
         out.update(self.extra)
         return out
 
@@ -2647,6 +3380,121 @@ class Invitations:
 
 
 @dataclass(kw_only=True, slots=True)
+class MessageCreate:
+    """POST <base>/v1/messages (SPEC.md § 5.9).
+
+    From message-create.
+    """
+
+    schema: int
+    client_id: str
+    body: str
+    language: str | None = None
+    reply_to: str | None = None
+    subject: MessageSubject | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "client_id", "body", "language", "reply_to", "subject"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageCreate") -> MessageCreate:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            client_id=_m.req(o, "client_id", where, _m.as_str),
+            body=_m.req(o, "body", where, _m.as_str),
+            language=_m.opt(o, "language", where, _m.as_str),
+            reply_to=_m.opt(o, "reply_to", where, _m.as_str),
+            subject=_m.opt(o, "subject", where, MessageSubject.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["client_id"] = self.client_id
+        out["body"] = self.body
+        if self.language is not None:
+            out["language"] = self.language
+        if self.reply_to is not None:
+            out["reply_to"] = self.reply_to
+        if self.subject is not None:
+            out["subject"] = self.subject.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageRead:
+    """POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.
+
+    From message-read.
+    """
+
+    schema: int
+    up_to: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "up_to"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageRead") -> MessageRead:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            up_to=_m.req(o, "up_to", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["up_to"] = self.up_to
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Messages:
+    """GET <base>/v1/messages: the account's conversation and the announcements, the newest first (SPEC.md § 5.9).
+
+    From messages.
+    """
+
+    schema: int
+    items: list[Message]
+    total: int | None = None
+    unread: int
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "unread", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Messages") -> Messages:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, Message.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            unread=_m.req(o, "unread", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["unread"] = self.unread
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class MissingRequest:
     """POST <base>/v1/apps/missing, with a platform (SPEC.md § 6.3).
 
@@ -2774,9 +3622,10 @@ class PairingRequest:
     scopes: list[str]
     key: DeviceKey | None = None
     invitation: str | None = None
+    app: ClientApp | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "device", "scopes", "key", "invitation"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "device", "scopes", "key", "invitation", "app"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "PairingRequest") -> PairingRequest:
@@ -2787,6 +3636,7 @@ class PairingRequest:
             scopes=_m.req(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             key=_m.opt(o, "key", where, DeviceKey.from_json),
             invitation=_m.opt(o, "invitation", where, _m.as_str),
+            app=_m.opt(o, "app", where, ClientApp.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2799,6 +3649,8 @@ class PairingRequest:
             out["key"] = self.key.to_json()
         if self.invitation is not None:
             out["invitation"] = self.invitation
+        if self.app is not None:
+            out["app"] = self.app.to_json()
         out.update(self.extra)
         return out
 
@@ -3771,7 +4623,14 @@ def read_required_data(data: JSONValue, where: str) -> RequiredData:
 
 #: Each document of spec/schemas/v1, by its file's name, and its model.
 DOCUMENTS: dict[str, type[Any]] = {
+    "account": AccountDetails,
+    "account-activity": AccountActivity,
+    "account-device": AccountDevice,
+    "account-device-update": AccountDeviceUpdate,
+    "account-devices": AccountDevices,
     "admin-devices": AdminDevices,
+    "admin-message-create": AdminMessageCreate,
+    "admin-messages": AdminMessages,
     "admin-pairing-decision": AdminPairingDecision,
     "admin-pairings": AdminPairings,
     "admin-request-decision": AdminRequestDecision,
@@ -3798,6 +4657,10 @@ DOCUMENTS: dict[str, type[Any]] = {
     "invitation": Invitation,
     "invitation-create": InvitationCreate,
     "invitations": Invitations,
+    "message": Message,
+    "message-create": MessageCreate,
+    "message-read": MessageRead,
+    "messages": Messages,
     "missing-request": MissingRequest,
     "pairing-code": PairingCode,
     "pairing-request": PairingRequest,
@@ -3821,10 +4684,20 @@ DOCUMENTS: dict[str, type[Any]] = {
 
 __all__ = [
     "ACCOUNT_STATES",
+    "About",
     "AcceptedVersion",
     "Account",
+    "AccountActivity",
+    "AccountDetails",
+    "AccountDevice",
+    "AccountDeviceUpdate",
+    "AccountDevices",
+    "AccountTotals",
+    "ActivityItem",
     "AdminDevice",
     "AdminDevices",
+    "AdminMessageCreate",
+    "AdminMessages",
     "AdminPairing",
     "AdminPairingDecision",
     "AdminPairings",
@@ -3844,6 +4717,7 @@ __all__ = [
     "ChunkIndex",
     "ChunkIndexChunker",
     "ChunksRef",
+    "ClientApp",
     "DOCUMENTS",
     "DeviceKey",
     "Discovery",
@@ -3871,6 +4745,11 @@ __all__ = [
     "Invitations",
     "Limits",
     "ManifestEntry",
+    "Message",
+    "MessageCreate",
+    "MessageRead",
+    "MessageSubject",
+    "Messages",
     "MinSystem",
     "Mirror",
     "MissingRequest",
@@ -3901,6 +4780,7 @@ __all__ = [
     "Saves",
     "Section",
     "Sections",
+    "ServerIcon",
     "Signature",
     "Software",
     "Sync",
@@ -3916,5 +4796,6 @@ __all__ = [
     "Upload",
     "UploadRequest",
     "Video",
+    "Website",
     "read_required_data",
 ]
