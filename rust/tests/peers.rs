@@ -1202,9 +1202,15 @@ fn a_peers_uid_comes_from_its_record_or_its_reply_never_its_name() {
 fn a_peers_reply_with_a_uid_that_is_not_a_uuid_is_passed_by() {
     let lan: IpAddr = "192.168.1.30".parse().unwrap();
     let uid = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
-    for bad in ["p1", "", &uid.to_uppercase(), &uid[..35]] {
+    for (case, bad) in ["p1", "", &uid.to_uppercase(), &uid[..35]]
+        .into_iter()
+        .enumerate()
+    {
         let doc = PEER_REPLY.replace(uid, bad);
-        assert!(read_peer_reply(doc.as_bytes(), lan).is_none(), "{bad:?}");
+        assert!(
+            read_peer_reply(doc.as_bytes(), lan).is_none(),
+            "case {case}"
+        );
     }
     assert!(read_peer_reply(PEER_REPLY.as_bytes(), lan).is_some());
 }

@@ -163,8 +163,10 @@ class Peer(ThreadingHTTPServer):
         super().__init__(address, _Handler)
         if tls is not None:
             # SPEC.md § 2, L-2-10: never below TLS 1.2; a context that asks for TLS 1.3 keeps it
-            if tls.minimum_version != ssl.TLSVersion.TLSv1_3:
-                tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            only_tls13 = tls.minimum_version == ssl.TLSVersion.TLSv1_3
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            if only_tls13:
+                tls.minimum_version = ssl.TLSVersion.TLSv1_3
             self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
         self.files, self.keys = dict(files), dict(keys)
         self.slots, self.name, self.base, self.tls = slots, name, base.rstrip("/"), tls is not None
