@@ -548,6 +548,66 @@ fn a_homebrew_that_breaks_the_rules_is_not_served() {
 }
 
 #[test]
+fn a_package_for_each_console() {
+    // L-8.2-10, L-8.2-11, L-6.1-11
+    use lantern_protocol::consoles::pick_for_console;
+    use lantern_protocol::generated::models::Homebrew;
+    use lantern_protocol::server::File;
+    let r = rig(false);
+    let all = r.library.homebrew(&[]).unwrap();
+    let mut entry = all.into_iter().find(|h| h.package.path.is_some()).unwrap();
+    entry.id = "org.example.lumentwin".to_owned();
+    entry.system_id = None;
+    let made = |label: &str, console: &str, entry: &Homebrew| {
+        let file = File::from_bytes(demo::blob(label, 700));
+        let mut package = entry.package.clone();
+        package.file = label.to_owned();
+        package.size = 700;
+        package.sha256 = file.sha256.clone();
+        package.consoles = Some(vec![console.to_owned()]);
+        package.path = Some("/switch/org.example.lumentwin/twin.nro".to_owned());
+        let mut manifest = lantern_protocol::generated::models::ManifestEntry::default();
+        manifest.path = "/switch/org.example.lumentwin/twin.nro".to_owned();
+        manifest.size = 700;
+        manifest.sha256 = file.sha256.clone();
+        package.manifest_sha256 =
+            lantern_protocol::homebrew::manifest_digest(std::slice::from_ref(&manifest));
+        package.manifest = Some(vec![manifest]);
+        (package, (label.to_owned(), file))
+    };
+    let (first, one) = made("one", "switch1", &entry);
+    let (second, two) = made("two", "switch2", &entry);
+    entry.package = first;
+    entry.console_packages = Some(vec![second]);
+    let files = [one, two];
+    r.library.add_homebrew(entry.clone(), &files).unwrap();
+    let served: Homebrew =
+        serde_json::from_value(r.json("/api/lantern/v1/homebrew/org.example.lumentwin")).unwrap();
+    for (console, label) in [("switch1", "one"), ("switch2", "two")] {
+        let package = pick_for_console(&served, Some(console));
+        assert_eq!(
+            package.sha256,
+            files.iter().find(|f| f.0 == label).unwrap().1.sha256
+        );
+        let body = r.get(&package.file).into_bytes().unwrap();
+        assert_eq!(body, demo::blob(label, 700));
+    }
+    // The list has no manifest of either; the entry has both.
+    let list = r.json("/api/lantern/v1/homebrew");
+    let items = list["items"].as_array().unwrap();
+    let item = items.iter().find(|i| i["id"] == served.id).unwrap();
+    assert!(item["console_packages"][0].get("manifest").is_none());
+    assert!(served.console_packages.unwrap()[0].manifest.is_some());
+
+    // One console in two packages, or a package that names none.
+    for consoles in [Some(vec!["switch1".to_owned()]), None] {
+        let mut bad = entry.clone();
+        bad.console_packages.as_mut().unwrap()[0].consoles = consoles;
+        assert!(r.library.add_homebrew(bad, &files).is_err());
+    }
+}
+
+#[test]
 fn cheat_sets_are_listed_filtered_and_read_as_files() {
     let r = rig(false);
     let all = r.json("/api/lantern/v1/cheats");

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::client::Entropy;
 use crate::digest::{digest_sha256, sha256_hex};
-use crate::generated::models::{RatingCap, SCOPES};
+use crate::generated::models::{ClientApp, RatingCap, SCOPES};
 use crate::ratings::stricter_cap;
 use crate::signatures::{
     NonceCache, RequestHeaders, SKEW, SKEW_RANGE, VerifyOptions, accept_signature, keyid,
@@ -132,6 +132,10 @@ pub struct TokenRecord {
     pub rating_cap: Option<RatingCap>,
     /// The id of the invitation (SPEC.md § 5.5) its device paired with, if any.
     pub invitation: Option<String>,
+    /// The client's name and version, as it says them (SPEC.md § 5.2): shown, trusted for nothing.
+    pub app: Option<ClientApp>,
+    /// When a request last came with the token, Unix seconds, to the minute (SPEC.md § 5.8).
+    pub last_used: Option<i64>,
 }
 
 /// The tokens of a server, kept by the SHA-256 (lower-case hex) of the token
@@ -158,6 +162,28 @@ pub trait Tokens: Send + Sync {
             .find(|(_, record)| record.id == id)
             .is_some_and(|(hash, _)| self.revoke(&hash))
     }
+    /// Changes the device `id`'s name, the app it says it runs, or both (SPEC.md § 5.8):
+    /// what is `None` stays as it is. The record after it; `None` when there is no such
+    /// device. In one step: a token revoked meanwhile must not come back.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the server then answers 500.
+    fn update_device(
+        &self,
+        id: &str,
+        device: Option<&str>,
+        app: Option<&ClientApp>,
+    ) -> Result<Option<TokenRecord>, StoreError>;
+    /// A request came with the token of the device `id` at `when` (Unix seconds, to the
+    /// minute): its `last_used`. Called once a minute per device at most; nothing to do for a
+    /// device revoked meanwhile, whose token must not come back.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the server tells
+    /// [`Options::on_error`](super::Options::on_error) and answers the request all the same.
+    fn used(&self, id: &str, when: i64) -> Result<(), StoreError>;
 }
 
 /// Tokens in memory, for tests, demos and small servers.
@@ -206,6 +232,32 @@ impl Tokens for MemoryTokens {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(hash)
             .is_some()
+    }
+
+    fn update_device(
+        &self,
+        id: &str,
+        device: Option<&str>,
+        app: Option<&ClientApp>,
+    ) -> Result<Option<TokenRecord>, StoreError> {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(table.values_mut().find(|r| r.id == id).map(|record| {
+            if let Some(device) = device {
+                device.clone_into(&mut record.device);
+            }
+            if let Some(app) = app {
+                record.app = Some(app.clone());
+            }
+            record.clone()
+        }))
+    }
+
+    fn used(&self, id: &str, when: i64) -> Result<(), StoreError> {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(record) = table.values_mut().find(|r| r.id == id) {
+            record.last_used = Some(when);
+        }
+        Ok(())
     }
 }
 
@@ -638,6 +690,13 @@ impl Server {
     /// anonymous call to a server that asks for a token, 403 `account_frozen`
     /// for a frozen account, 403 `forbidden` without the scope.
     pub(crate) fn allow(caller: &Caller, family: &str) -> Result<(), Problem> {
+        // What belongs to an account asks for a token on a public server too (SPEC.md § 5.8, § 5.9).
+        if caller.state == State::Anonymous && matches!(family, "account" | "messages") {
+            return Err(Problem::unauthorized(
+                "This asks for a token: pair this device first.",
+                false,
+            ));
+        }
         match caller.state {
             State::Anonymous if caller.scopes.is_empty() => Err(Problem::unauthorized(
                 "This server asks for a token: pair this device first.",

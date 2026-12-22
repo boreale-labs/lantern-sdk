@@ -16,7 +16,7 @@ use crate::bytes::{to_base64, to_hex};
 use crate::client::Entropy;
 use crate::digest::sha256_hex;
 use crate::generated::models::{App, CheatSet, ChunksRef, Homebrew, RemovedTitle, Section, Title};
-use crate::homebrew::check_package;
+use crate::homebrew::{check_package, console_problems, packages_of, packages_of_mut};
 use crate::limits::{CHEAT_SET, PATH_PART, STRING};
 use crate::profiles::{profile, roots, title_id_ok};
 use crate::variants::{INCLUDES_MAX, REQUIRES_MAX};
@@ -413,7 +413,7 @@ impl State {
             .map(|a| a.sha256.as_str())
             .collect();
         for entry in self.homebrew.values() {
-            for package in std::iter::once(&entry.package).chain(entry.packages.iter().flatten()) {
+            for package in packages_of(entry) {
                 if package.chunks.is_some() {
                     kept.insert(package.sha256.as_str());
                 }
@@ -602,6 +602,7 @@ impl MemoryLibrary {
                 app.title_id, app.platform
             ));
         }
+        app.consoles = app.consoles.filter(|named| !named.is_empty());
         check_app(&app)?;
         let file_id = random_id(self.entropy.as_ref(), "f_", 12);
         if app.id.is_empty() {
@@ -759,9 +760,7 @@ impl MemoryLibrary {
         let mut stored: Vec<(String, File)> = Vec::new();
         let mut indexes: Vec<(String, File)> = Vec::new();
         let platform = entry.platform.clone();
-        let packages =
-            std::iter::once(&mut entry.package).chain(entry.packages.iter_mut().flatten());
-        for package in packages {
+        for package in packages_of_mut(&mut entry) {
             let file = files
                 .iter()
                 .find(|(name, _)| *name == package.file)
@@ -804,7 +803,7 @@ impl MemoryLibrary {
             .homebrew
             .insert((entry.platform.clone(), entry.id.clone()), entry.clone())
         {
-            for package in std::iter::once(&old.package).chain(old.packages.iter().flatten()) {
+            for package in packages_of(&old) {
                 let id = package.file.rsplit('/').next().unwrap_or("");
                 state.files.remove(id);
             }
@@ -823,7 +822,7 @@ impl MemoryLibrary {
         if let Ok(mut state) = self.state.write()
             && let Some(old) = state.homebrew.remove(&(platform.to_owned(), id.to_owned()))
         {
-            for package in std::iter::once(&old.package).chain(old.packages.iter().flatten()) {
+            for package in packages_of(&old) {
                 let file = package.file.rsplit('/').next().unwrap_or("");
                 state.files.remove(file);
             }
@@ -954,8 +953,10 @@ fn check_entry(entry: &Homebrew, platform: &str) -> Result<(), String> {
         return Err("an entry has 16 packages at most".to_owned());
     }
     let (free, consent) = profile.map_or_else(|| (Vec::new(), Vec::new()), |p| roots(p, &entry.id));
-    let packages = std::iter::once(&entry.package).chain(entry.packages.iter().flatten());
-    for package in packages {
+    if let Some(problem) = console_problems(entry).into_iter().next() {
+        return Err(problem);
+    }
+    for package in packages_of(entry) {
         let listed: Vec<crate::generated::models::ManifestEntry> =
             match (&package.manifest, &package.path) {
                 (Some(manifest), _) => manifest.clone(),
@@ -1032,6 +1033,20 @@ fn check_app(app: &App) -> Result<(), String> {
         .any(|text| text.len() > STRING);
     if long || app.format.len() > PATH_PART {
         return Err("a name or a version name is 4096 bytes at most".to_owned());
+    }
+    if let Some(named) = &app.consoles {
+        let known = profile(&app.platform).map_or(&[][..], |p| p.consoles);
+        if !named.iter().all(|c| known.contains(&c.as_str())) {
+            return Err(format!(
+                "consoles: {} on {}",
+                if known.is_empty() {
+                    "none".to_owned()
+                } else {
+                    known.join(", ")
+                },
+                app.platform
+            ));
+        }
     }
     if app.version_code < 0 {
         return Err("version_code is not negative".to_owned());

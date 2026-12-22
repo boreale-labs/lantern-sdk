@@ -34,8 +34,9 @@ use lantern_protocol::server::static_export::{
     FolderSink, StaticExportOptions, export_static_library,
 };
 use lantern_protocol::server::{
-    AccountInfo, Auth, Discovery, EventOptions, MemoryAccounts, MemoryRequests, MemorySaves,
-    MemorySync, MemoryTokens, Options, PeersOptions, SaveOptions, Server,
+    AccountInfo, Auth, Discovery, EventOptions, MemoryAccounts, MemoryActivity, MemoryMessages,
+    MemoryRequests, MemorySaves, MemorySync, MemoryTokens, Options, PeersOptions, SaveOptions,
+    Server,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use regex::Regex;
@@ -44,7 +45,7 @@ use regex::Regex;
 /// token that may use saves, requests and the administration: `tools/site_data.py` reads
 /// them from here for the site. Anonymously, it reaches [`ANONYMOUS_LEVELS`].
 #[rustfmt::skip]
-const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +admin +events +peers +sync +encrypted_saves +deltas";
+const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas";
 
 /// The levels reached without a token.
 const ANONYMOUS_LEVELS: &str = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -55,6 +56,7 @@ const REQUIRED: &[&str] = &[
     "handshake.v1",
     "handshake.anonymous",
     "handshake.platforms",
+    "handshake.about",
     "auth.unknown-token",
     "auth.unknown-handshake",
     "auth.basic-refused",
@@ -185,6 +187,23 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "admin.requests",
     "admin.users-write",
     "admin.users-delete",
+    "handshake.about",
+    "account.offered",
+    "account.view",
+    "account.devices",
+    "account.activity",
+    "account.device",
+    "account.download",
+    "account.sign-out",
+    "account.own",
+    "messages.limits",
+    "messages.list",
+    "messages.refused",
+    "messages.write",
+    "messages.admin",
+    "messages.event",
+    "messages.rate-limit",
+    "pairing.unknown-scope",
     "sync.overview",
     "sync.write",
     "sync.future",
@@ -218,7 +237,8 @@ fn tail(text: &str, lines: usize) -> String {
 fn options() -> Options {
     let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
     options.base = demo::BASE.to_owned();
-    options.motd = "A fictional library, for tests.".to_owned();
+    options.motd = "A fictional library, for tests.".into();
+    options.about = Some(demo::about());
     options.cors_origins = vec![demo::ORIGIN.to_owned()];
     // The grant key is one of its own, never a device's.
     let mut seed = [0u8; 32];
@@ -383,17 +403,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
         return;
     }
     let accounts = Arc::new(MemoryAccounts::new());
-    accounts.insert(AccountInfo::new(
-        "lea",
-        &[
-            "library",
-            "saves",
-            "requests",
-            "admin",
-            "sync.read",
-            "sync.write",
-        ],
-    ));
+    accounts.insert(AccountInfo::new("lea", &demo::SCOPES));
     let mut auth = Auth::new(
         Arc::clone(&accounts) as _,
         Arc::new(MemoryTokens::new()),
@@ -407,6 +417,8 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
+    options.activity = Some(Arc::new(MemoryActivity::new()));
+    options.messages = Some(Arc::new(MemoryMessages::new()));
     let server = demo_server(options);
     let port = serve(&server);
     let udp = discover(&server, port);
@@ -416,7 +428,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     Counter.fill(&mut seed);
     let key = DeviceKey::from_seed(seed);
     let body = serde_json::to_vec(&serde_json::json!({
-        "schema": 1, "device": "Conformance", "scopes": ["library", "saves", "requests", "admin", "sync.read", "sync.write"], "key": key.document()
+        "schema": 1, "device": "Conformance", "scopes": demo::SCOPES, "key": key.document()
     }))
     .unwrap();
     let (status, answer) = http(
@@ -509,6 +521,7 @@ fn the_suite_passes_over_the_static_library_the_generator_writes() {
         let mut sink = FolderSink::new(&root).unwrap();
         let mut options = StaticExportOptions::new(demo::UID, "Demo shelf", "2026-12-04T10:00:00Z");
         options.page_size = page_size;
+        options.about = Some(demo::about());
         export_static_library(&library, &mut sink, &options).unwrap();
         let python = std::env::var("LANTERN_PYTHON").unwrap();
         let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/conformance/run.py");

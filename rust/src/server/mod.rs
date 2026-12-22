@@ -64,12 +64,15 @@ use crate::generated::models::{
     Account, App, AppsPage, Handshake, HandshakeAuth, Limits, MissingRequest, Software,
 };
 use crate::homebrew::caseless_key;
-use crate::limits::{NAME, PAGE_ITEMS, clip, load_json};
+use crate::limits::{NAME, PAGE_ITEMS, clip, load_json_but};
 use crate::missing::missing;
 use crate::transport::Headers;
 use crate::variants::{FORMAT_WORD, REQUIRES_TOKEN, WORDS_MAX};
 use crate::vocabulary::{CORE_ID, FAMILIES, WORD, is_platform};
 
+mod about;
+mod account;
+mod activity;
 mod admin;
 mod auth;
 #[cfg(feature = "axum")]
@@ -84,6 +87,7 @@ mod families;
 mod files;
 mod library;
 pub mod mdns;
+mod messages;
 mod paging;
 mod pairing;
 mod peers;
@@ -95,6 +99,10 @@ pub mod static_export;
 mod sync;
 mod time;
 
+pub use about::{ServerAbout, Text};
+pub use activity::{
+    ACTIVITY_DAYS_LIMIT, ACTIVITY_LIMIT, ActivityStore, MemoryActivity, StoredActivity,
+};
 pub use admin::{AccountAdmin, AdminError, Invitation};
 pub use auth::{
     AccountInfo, Accounts, Approver, Auth, MemoryAccounts, MemoryTokens, StoreError, TokenRecord,
@@ -105,6 +113,7 @@ pub use events::{ChangeListener, EventOptions, LibraryChange};
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
 };
+pub use messages::{MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject};
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
 pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
@@ -267,10 +276,14 @@ pub struct Options {
     pub software_name: String,
     /// Its version; empty is left out.
     pub software_version: String,
-    /// A message for people (SPEC.md § 4.2), in `language`; empty is none.
-    pub motd: String,
-    /// The language of `motd` (`en` by default).
+    /// A message for people (SPEC.md § 4.2), one in `language` or one for each
+    /// language; empty is none.
+    pub motd: Text,
+    /// The language of the texts that name none (`en` by default).
     pub language: String,
+    /// What the server says of itself (SPEC.md § 4.2): who runs it, a text, an icon, its
+    /// website, the page of the accounts. Everyone reads it, with or without a token.
+    pub about: Option<ServerAbout>,
     /// The most items on a page, 1 to 1000 (500 by default).
     pub page_limit: usize,
     /// What a request without `page_size` gets (100 by default).
@@ -315,6 +328,19 @@ pub struct Options {
     /// `installed`, with the scopes `sync.read` and `sync.write`; `None`, the default,
     /// serves none. It needs [`Options::auth`]; [`MemorySync`] keeps it in memory.
     pub sync: Option<Arc<dyn SyncStore>>,
+    /// Where what the accounts' devices did is kept (SPEC.md § 5.8), for each account to read
+    /// and erase; `None`, the default, keeps nothing, and the list is empty. It needs
+    /// [`Options::auth`]; [`MemoryActivity`] keeps it in memory.
+    pub activity: Option<Arc<dyn ActivityStore>>,
+    /// How many days the activity is kept, 0 to 90 (30 by default); 0 keeps none.
+    pub activity_days: u32,
+    /// Where the messages between the accounts and the administrators are kept (SPEC.md
+    /// § 5.9): the scope `messages`, and the scope `admin` on the other side; `None`, the
+    /// default, serves none. They need [`Options::auth`]; [`MemoryMessages`] keeps them in
+    /// memory, and [`Server::write_message`] writes from the application's own pages.
+    pub messages: Option<Arc<dyn MessageStore>>,
+    /// The limits of the messages.
+    pub message_limits: MessageLimits,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -333,8 +359,9 @@ impl Options {
             base: "/api/lantern".to_owned(),
             software_name: String::new(),
             software_version: String::new(),
-            motd: String::new(),
+            motd: Text::default(),
             language: "en".to_owned(),
+            about: None,
             page_limit: 500,
             default_page_size: 100,
             secret,
@@ -350,6 +377,10 @@ impl Options {
             events: None,
             peers: None,
             sync: None,
+            activity: None,
+            activity_days: 30,
+            messages: None,
+            message_limits: MessageLimits::default(),
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -375,7 +406,11 @@ pub struct Server {
     name: String,
     pub(crate) base: String,
     software: Option<(String, Option<String>)>,
-    motd: Option<(String, String)>,
+    motd: Text,
+    language: String,
+    about: Option<about::Presented>,
+    activity: activity::Activity,
+    messages: Option<messages::Mailbox>,
     limit: usize,
     size: usize,
     fixed: Option<Vec<String>>,
@@ -442,13 +477,31 @@ impl Server {
             return Err(Error::field(expected, field));
         }
         if options.auth.is_none()
-            && (options.saves.is_some() || options.requests.is_some() || options.sync.is_some())
+            && (options.saves.is_some()
+                || options.requests.is_some()
+                || options.sync.is_some()
+                || options.activity.is_some()
+                || options.messages.is_some())
         {
             return Err(Error::field(
-                "backups, requests and sync data belong to accounts: give auth",
+                "backups, requests, sync data, activity and messages belong to accounts: give auth",
                 "auth",
             ));
         }
+        if options.activity_days > ACTIVITY_DAYS_LIMIT {
+            return Err(Error::field(
+                "0 to 90 days (SPEC.md § 5.8)",
+                "activity_days",
+            ));
+        }
+        if let Err((field, expected)) = options.message_limits.valid() {
+            return Err(Error::field(expected, field));
+        }
+        let about = options
+            .about
+            .map(about::Presented::new)
+            .transpose()
+            .map_err(|(field, expected)| Error::field(expected, field))?;
         if let Some(peers) = &options.peers {
             peers.valid()?;
         }
@@ -522,8 +575,13 @@ impl Server {
                         .then(|| options.software_version.clone()),
                 )
             }),
-            motd: (!options.motd.is_empty())
-                .then(|| (options.motd.clone(), options.language.clone())),
+            motd: options.motd,
+            language: options.language,
+            about,
+            activity: activity::Activity::new(options.activity, options.activity_days),
+            messages: options
+                .messages
+                .map(|store| messages::Mailbox::new(store, options.message_limits)),
             limit: options.page_limit,
             size: options.default_page_size,
             fixed,
@@ -642,6 +700,7 @@ impl Server {
                 return Err(Problem::method_not_allowed(&["GET", "HEAD"]));
             }
             query(request)?;
+            self.device_used(request, &caller);
             return self.handle_handshake(request, &caller);
         }
         let rest = path.strip_prefix(&format!("{v1}/")).ok_or_else(not_found)?;
@@ -651,6 +710,16 @@ impl Server {
             .collect::<Option<_>>()
             .ok_or_else(not_found)?;
         let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+        if let ["server", "icon", name] = segments.as_slice()
+            && !name.is_empty()
+            && self.about.as_ref().is_some_and(|a| a.icon().is_some())
+        {
+            // The icon is for whoever reaches the server, whatever token comes with the request (L-4.2-14).
+            if request.method != "GET" && request.method != "HEAD" {
+                return Err(Problem::method_not_allowed(&["GET", "HEAD"]));
+            }
+            return self.handle_server_icon(request, name);
+        }
         if self.gate.is_some() {
             // Pairing is for whoever reaches the server (SPEC.md § 4.2): it takes no token.
             match segments.as_slice() {
@@ -696,6 +765,7 @@ impl Server {
             return Err(not_found());
         }
         let caller = self.caller(request)?;
+        self.device_used(request, &caller);
         let Some((family, _, handler)) = routes
             .iter()
             .find(|(_, methods, _)| methods.contains(&request.method.as_str()))
@@ -704,11 +774,7 @@ impl Server {
             allowed.dedup();
             return Err(Problem::method_not_allowed(&allowed));
         };
-        if *family == "events" {
-            Self::allow_events(&caller)?;
-        } else {
-            Self::allow(&caller, families::scope_of(family))?;
-        }
+        Self::permit(&caller, family)?;
         handler(self, request, &caller, &segments)
     }
 
@@ -778,6 +844,7 @@ impl Server {
 
     /// The handshake (SPEC.md § 4.2): the same at `/.well-known/lantern` and at
     /// `<base>/v1/`, for every caller.
+    #[allow(clippy::too_many_lines)]
     fn handle_handshake(
         &self,
         request: &Request,
@@ -796,12 +863,14 @@ impl Server {
             "saves",
             "encrypted_saves",
             "requests",
+            "account",
+            "messages",
             "admin",
             "peers",
             "sync",
         ] {
             // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
-            if self.offers(family) && Self::allow(caller, families::scope_of(family)).is_ok() {
+            if self.offers(family) && Self::permit(caller, family).is_ok() {
                 features.insert(family.to_owned(), SCHEMA);
             }
         }
@@ -817,6 +886,17 @@ impl Server {
             features.insert("pairing".to_owned(), SCHEMA);
             features.insert("signatures".to_owned(), SCHEMA);
         }
+        // One language for both texts (SPEC.md § 4.2).
+        let text = Some(&self.motd)
+            .filter(|motd| !motd.is_empty())
+            .or_else(|| self.about.as_ref().map(about::Presented::text))
+            .filter(|text| !text.is_empty());
+        let language = text.map(|t| t.language_for(&Self::languages(request), &self.language));
+        let spoken = language.as_deref().unwrap_or(&self.language);
+        let mail = self.messages.as_ref().map(|m| m.limits).filter(|_| {
+            Self::permit(caller, "messages").is_ok() || Self::permit(caller, "admin").is_ok()
+        });
+        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
         let hello = Handshake {
             schema: SCHEMA,
             uid: self.uid.clone(),
@@ -829,7 +909,12 @@ impl Server {
             base: self.base.clone(),
             versions: vec![1],
             platforms: self.platforms(request, &apps)?,
-            motd: self.motd.as_ref().map(|(motd, _)| motd.clone()),
+            motd: (!self.motd.is_empty()).then(|| self.motd.in_language(spoken).to_owned()),
+            about: self.about.as_ref().map(|about| {
+                about.document(spoken, |icon| {
+                    format!("{}/v1/server/icon/{}", self.base, icon.name)
+                })
+            }),
             account: Account {
                 name: caller.name.clone(),
                 state: caller.state.word().to_owned(),
@@ -868,15 +953,22 @@ impl Server {
                     .sync
                     .as_ref()
                     .map(|s| i64::try_from(s.limit()).unwrap_or(i64::MAX)),
+                // The same for every caller (L-5.8-12).
+                activity_days: self.gate.as_ref().map(|_| i64::from(self.activity.days)),
+                message_size: mail.map(|m| count(m.size)),
+                messages_per_minute: mail.map(|m| count(m.per_minute)),
+                messages_per_day: mail.map(|m| count(m.per_day)),
+                messages_kept: mail.map(|m| count(m.kept)),
+                message_days: mail.map(|m| i64::from(m.days)),
                 ..Limits::default()
             }),
             peers: self.peers_document(),
-            language: self.motd.as_ref().map(|(_, language)| language.clone()),
+            language: language.clone(),
             ..Handshake::default()
         };
         let mut reply = json_reply(request, 200, &hello)?;
-        if let Some((_, language)) = &self.motd {
-            reply.headers.set("Content-Language", language.as_str());
+        if let Some(language) = language {
+            reply.headers.set("Content-Language", language);
         }
         Ok(reply)
     }
@@ -1032,7 +1124,11 @@ impl Server {
             return Err(Problem::not_found("No such file."));
         }
         let file = self.lib.file(id).map_err(|e| self.fail(request, e))?;
-        self.serve_file(request, &file)
+        let reply = self.serve_file(request, &file)?;
+        if request.method == "GET" {
+            self.note_download(request, caller, id);
+        }
+        Ok(reply)
     }
 }
 
@@ -1102,6 +1198,15 @@ fn document_within(
     request: &Request,
     limit: usize,
 ) -> std::result::Result<Map<String, Value>, Problem> {
+    document_but(request, limit, None)
+}
+
+/// As [`document_within`], but for the texts of the field `free`, whose size the route checks itself.
+fn document_but(
+    request: &Request,
+    limit: usize,
+    free: Option<&str>,
+) -> std::result::Result<Map<String, Value>, Problem> {
     let content_type = request.headers.get("Content-Type").unwrap_or("");
     let mut parts = content_type.split(';');
     let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
@@ -1121,7 +1226,7 @@ fn document_within(
             &format!("At most {limit} bytes here."),
         ));
     }
-    let value = load_json(&request.body, limit, "the body").map_err(|error| {
+    let value = load_json_but(&request.body, limit, "the body", free).map_err(|error| {
         let reason = match &error {
             Error::Document { message, .. } => format!(" {message}"),
             _ => String::new(),

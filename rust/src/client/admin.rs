@@ -16,7 +16,8 @@ use crate::generated::models::{
 };
 use crate::transport::Transport;
 
-/// The pages of an administration list (SPEC.md § 6.2).
+/// The pages of a list of the administration, of one's own account or of
+/// messages (SPEC.md § 6.2).
 #[derive(Debug, Clone, Default)]
 pub struct AdminList {
     /// Items per page.
@@ -95,12 +96,16 @@ fn check_state(state: &str) -> Result<()> {
     }
 }
 
-fn json<S: serde::Serialize>(value: &S) -> Result<Vec<u8>> {
+pub(super) fn json<S: serde::Serialize>(value: &S) -> Result<Vec<u8>> {
     to_vec(value).map_err(|e| Error::document(e.to_string()))
 }
 
 impl<T: Transport> Client<T> {
-    fn admin_list(what: &'static str, path: &'static str, list: &AdminList) -> Call<'static> {
+    pub(super) fn admin_list(
+        what: &'static str,
+        path: &'static str,
+        list: &AdminList,
+    ) -> Call<'static> {
         let mut call = Call::get(what, path);
         call.query = Self::listing(list.page_size, list.cursor.as_deref());
         call
@@ -108,7 +113,7 @@ impl<T: Transport> Client<T> {
 
     /// Reads every page of an administration list, as [`Client::all_apps`]
     /// does: a cursor given twice, or too many pages, is an error.
-    fn admin_pages<P, I>(
+    pub(super) fn admin_pages<P, I>(
         &mut self,
         what: &str,
         mut list: AdminList,
@@ -139,7 +144,7 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    fn admin_delete(
+    pub(super) fn admin_delete(
         &mut self,
         what: &'static str,
         path: &str,
@@ -153,7 +158,7 @@ impl<T: Transport> Client<T> {
         self.send(&call).map(|_| ())
     }
 
-    fn admin_post(
+    pub(super) fn admin_post(
         &mut self,
         what: &'static str,
         path: &str,

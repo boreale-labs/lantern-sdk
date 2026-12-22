@@ -131,7 +131,7 @@ fn choose_coding(header: &str) -> Option<Coding> {
 }
 
 /// `If-None-Match` as HTTP says (SPEC.md § 14): `*`, or a tag compared weakly.
-fn etag_matches(header: &str, etag: &str) -> bool {
+pub(super) fn etag_matches(header: &str, etag: &str) -> bool {
     header.split(',').any(|tag| {
         let tag = tag.trim();
         let tag = tag.strip_prefix("W/").unwrap_or(tag);

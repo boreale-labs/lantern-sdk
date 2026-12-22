@@ -222,10 +222,10 @@ fn app_install_vectors() {
         .map(app_of)
         .collect();
     assert_eq!(
-        prefer_variant(&variants).unwrap().id,
+        prefer_variant(&variants, None).unwrap().id,
         text(&file["variants"], "preferred")
     );
-    assert!(prefer_variant(&[]).is_none());
+    assert!(prefer_variant(&[], None).is_none());
 }
 
 #[test]
@@ -401,5 +401,127 @@ fn min_system_vectors() {
         };
         assert_eq!(check.decision, want, "{name}");
         assert_eq!(check.says, text(case, "says"), "{name}");
+    }
+}
+
+/// The consoles a package is made for (SPEC.md § 6.1, § 8.2, Annex A.1).
+#[test]
+fn console_vectors() {
+    use lantern_protocol::consoles::{
+        ConsoleCheck, console_check, consoles_of, pick_for_console, program_console,
+    };
+    use lantern_protocol::generated::models::{Homebrew, Package};
+
+    fn package(given: &Value) -> Value {
+        let mut whole = serde_json::json!({"file": "/f", "format": "zip", "sha256": "0".repeat(64),
+            "size": 1, "manifest_sha256": "0".repeat(64)});
+        for (name, value) in given.as_object().unwrap() {
+            whole[name] = value.clone();
+        }
+        whole
+    }
+    let word = |check: ConsoleCheck| match check {
+        ConsoleCheck::Unsaid => "unsaid",
+        ConsoleCheck::Listed => "listed",
+        ConsoleCheck::Other => "other",
+    };
+    let file = vectors("consoles");
+    // L-6.1-10: what a program states
+    for case in file["programs"].as_array().unwrap() {
+        let head = from_base64(text(case, "head")).unwrap();
+        assert_eq!(
+            program_console(&head),
+            case["console"].as_str(),
+            "{}",
+            text(case, "name")
+        );
+    }
+    // L-6.1-12, L-6.1-15: before and after the download
+    for case in file["cases"].as_array().unwrap() {
+        let given: Package = serde_json::from_value(package(&case["package"])).unwrap();
+        let (mine, stated) = (case["device"].as_str(), case["file"].as_str());
+        let name = text(case, "name");
+        assert_eq!(
+            word(console_check(&given, mine, None)),
+            text(case, "before"),
+            "{name}"
+        );
+        assert_eq!(
+            word(console_check(&given, mine, stated)),
+            text(case, "after"),
+            "{name}"
+        );
+    }
+    // L-8.2-13: the package a client takes
+    for case in file["picks"].as_array().unwrap() {
+        let mut entry = serde_json::json!({"platform": "switch", "id": "org.example.a", "name": "A",
+            "version": "1", "build": 1, "package": package(&case["entry"]["package"])});
+        if let Some(others) = case["entry"]["console_packages"].as_array() {
+            entry["console_packages"] = others.iter().map(package).collect();
+        }
+        let entry: Homebrew = serde_json::from_value(entry).unwrap();
+        let mine = case["device"].as_str();
+        let picked = pick_for_console(&entry, mine);
+        let name = text(case, "name");
+        assert_eq!(picked.sha256, text(case, "takes"), "{name}");
+        assert_eq!(
+            word(console_check(picked, mine, None)),
+            text(case, "says"),
+            "{name}"
+        );
+    }
+    // L-6.1-12: a name not of its form is not known, and never the first console
+    let odd = package(&serde_json::json!({"consoles": ["Switch 2!"]}));
+    let odd: Package = serde_json::from_value(odd).unwrap();
+    assert_eq!(consoles_of(&odd), None);
+    assert_eq!(
+        console_check(&odd, Some("switch1"), None),
+        ConsoleCheck::Unsaid
+    );
+}
+
+/// On the device's console, a variant made for it comes first, then one that
+/// names none (Annex B.15).
+#[test]
+fn a_variant_for_the_console_comes_first() {
+    use lantern_protocol::generated::models::App;
+    use lantern_protocol::variants::prefer_variant;
+
+    let variant = |id: &str, size: i64, consoles: Option<&str>| {
+        let mut app = App::default();
+        app.id = id.to_owned();
+        app.size = size;
+        app.consoles = consoles.map(|c| vec![c.to_owned()]);
+        app
+    };
+    let variants = [
+        variant("a_one", 1, Some("switch1")),
+        variant("a_any", 2, None),
+        variant("a_two", 3, Some("switch2")),
+    ];
+    let taken = |of: &[App], mine| prefer_variant(of, mine).unwrap().id.clone();
+    assert_eq!(taken(&variants, Some("switch2")), "a_two");
+    assert_eq!(taken(&variants[..2], Some("switch2")), "a_any");
+    assert_eq!(taken(&variants, None), "a_one");
+}
+
+/// L-4.2-13, L-4.2-15: an icon is checked before anything decodes it.
+#[test]
+fn server_icon_vectors() {
+    use lantern_protocol::generated::models::ServerIcon;
+    use lantern_protocol::icon::icon_problem;
+
+    let file = vectors("server-icon");
+    for case in file["cases"].as_array().unwrap() {
+        let mut icon = case["icon"].clone();
+        icon["url"] = Value::from("/i");
+        let icon: ServerIcon = serde_json::from_value(icon).unwrap();
+        let data = from_base64(text(case, "data")).unwrap();
+        assert_eq!(
+            icon_problem(&icon, &data).map(lantern_protocol::icon::IconProblem::as_str),
+            case["problem"].as_str(),
+            "{}",
+            text(case, "name")
+        );
     }
 }
