@@ -105,7 +105,8 @@ impl StoredActivity {
     }
 }
 
-/// What a server keeps of the accounts' activity. [`MemoryActivity`] holds it in memory.
+/// What a server keeps of the accounts' activity. [`MemoryActivity`] holds it in memory,
+/// `SqliteActivity` (feature `sqlite`) in a file.
 pub trait ActivityStore: Send + Sync {
     /// Keeps an item as its account's newest; false, and nothing kept, for a
     /// download already kept after `since` ([`StoredActivity::same_download`]).

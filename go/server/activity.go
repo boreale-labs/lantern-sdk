@@ -57,8 +57,8 @@ func (a StoredActivity) doc() lantern.ActivityItem {
 }
 
 // ActivityStore is where a server keeps the activity of its accounts (Options.Activity): it keeps items and applies
-// none of the protocol's rules but the two its methods say. MemoryActivity holds them in memory. Every method is
-// called from several goroutines.
+// none of the protocol's rules but the two its methods say. MemoryActivity holds them in memory,
+// sqlitestore.Activity in a file. Every method is called from several goroutines.
 type ActivityStore interface {
 	// Add keeps an item as its account's newest, with its Seq; false, and nothing kept, for a download already kept
 	// after since (SameDownload). Beyond ActivityLimit items, the account's oldest go.

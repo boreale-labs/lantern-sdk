@@ -366,6 +366,14 @@ README says what is there.
     number and in time and with the account. `Server::write_message` writes
     from the application's own pages. Announcements need `Auth::with_admin`,
     which lists the accounts.
+  - **What survives a restart** (feature `sqlite`): `SqliteActivity::open` and
+    `SqliteMessages::open` keep the activity and the messages in a file each,
+    readable by its owner alone, the same files as the Python and TypeScript
+    stores. One written by a newer version is refused (`StoreSchemaError`) and
+    left as it is. SQLite is built with the crate, so a C compiler is needed.
+    Accounts, tokens, requests, saves and sync are kept in memory or by the
+    application: `TokenRecord::new`, `StoredRequest::new`, `UploadSession::new`
+    and `Invitation::new` build again what a store of its own reads.
   - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`; SPEC.md § 9): one
     request, or a resumable upload with the offset and the final digest, the
     most recent backups kept per title, and encrypted ones (§ 9.4) kept as

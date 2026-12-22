@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/client"
 	"github.com/boreale-labs/lantern-sdk/go/internal/demo"
+	"github.com/boreale-labs/lantern-sdk/go/internal/storetest"
 	"github.com/boreale-labs/lantern-sdk/go/server"
 )
 
@@ -793,153 +795,44 @@ func TestAServersOwnPagesWrite(t *testing.T) {
 	}
 }
 
-// What an ActivityStore does, whatever keeps it.
-func TestActivityStoreContract(t *testing.T) {
-	ctx, at := context.Background(), time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	var store server.ActivityStore = server.NewMemoryActivity()
-	add := func(item server.StoredActivity, since time.Time) bool {
-		t.Helper()
-		kept, err := store.Add(ctx, item, since)
-		if err != nil {
-			t.Fatal(err)
+func TestActivityStoreContract(t *testing.T) { storetest.Activity(t, server.NewMemoryActivity()) }
+
+func TestMessageStoreContract(t *testing.T) { storetest.Messages(t, server.NewMemoryMessages()) }
+
+// again is a record as an application's own store has it after a restart: every field it holds can be read, written to
+// disk and set again from outside the package.
+func again[T any](t *testing.T, record T) {
+	t.Helper()
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back T
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, record) {
+		t.Errorf("%T: %+v, not %+v (%v)", record, back, record, err)
+	}
+	for i, of := 0, reflect.TypeFor[T](); i < of.NumField(); i++ {
+		if f := of.Field(i); !f.IsExported() {
+			t.Errorf("%s.%s cannot be set by an application", of, f.Name)
+		} else if reflect.ValueOf(record).Field(i).IsZero() {
+			t.Errorf("%s.%s is not tried", of, f.Name)
 		}
-		return kept
-	}
-	count := func(user string) int {
-		items, err := store.Activity(ctx, user, time.Time{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(items)
-	}
-	item := server.StoredActivity{ID: "a_1", User: "lea", Kind: "download", Time: at, DeviceID: "d_1", Platform: "switch", TitleID: lumen}
-	if !add(item, at.Add(-time.Hour)) || add(item, at.Add(-time.Hour)) || !add(item, at) {
-		t.Error("the same download within since is one")
-	}
-	other := item
-	other.DeviceID = "d_2"
-	save := item
-	save.Kind = "save"
-	if !add(other, time.Time{}) || !add(save, time.Time{}) || !add(save, time.Time{}) {
-		t.Error("another device's, and another kind")
-	}
-	items, _ := store.Activity(ctx, "lea", at.Add(-time.Second))
-	if !slices.IsSortedFunc(items, func(a, b server.StoredActivity) int { return int(b.Seq - a.Seq) }) || len(items) != 5 {
-		t.Errorf("not the newest first: %+v", items)
-	}
-	if items, _ = store.Activity(ctx, "lea", at); len(items) != 0 {
-		t.Error("items of since itself")
-	}
-	for i := range server.ActivityLimit + 5 {
-		add(server.StoredActivity{ID: fmt.Sprint(i), User: "noa", Kind: "save", Time: at.Add(time.Hour)}, at)
-	}
-	if n := count("noa"); n != server.ActivityLimit {
-		t.Errorf("%d items kept", n)
-	}
-	if err := store.Purge(ctx, at); err != nil || count("lea") != 0 || count("noa") != server.ActivityLimit {
-		t.Error("purged", err)
-	}
-	if err := store.Forget(ctx, "noa"); err != nil || count("noa") != 0 {
-		t.Error("forgotten", err)
 	}
 }
 
-// What a MessageStore does, whatever keeps it.
-func TestMessageStoreContract(t *testing.T) {
-	ctx, at := context.Background(), time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	var store server.MessageStore = server.NewMemoryMessages()
-	add := func(id, user string, to ...string) server.StoredMessage {
-		t.Helper()
-		m, err := store.Add(ctx, server.StoredMessage{ID: id, Sender: "server", By: "ada", User: user, ClientID: "c" + id, Created: at, Body: id}, to)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
-	list := func(messages []server.StoredMessage, err error) string {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := ""
-		for _, m := range messages {
-			out += m.ID
-		}
-		return out
-	}
-	expect := func(what, got, want string) {
-		t.Helper()
-		if got != want {
-			t.Errorf("%s: %q, not %q", what, got, want)
-		}
-	}
-	a := add("a", "lea")
-	b := add("b", "", "lea", "noa")
-	add("c", "noa")
-	add("d", "lea")
-	if a.Seq <= 0 || b.Seq <= a.Seq {
-		t.Errorf("the order: %d, %d", a.Seq, b.Seq)
-	}
-	again, err := store.Add(ctx, server.StoredMessage{ID: "z", Sender: "server", By: "ada", ClientID: "ca", User: "lea"}, nil)
-	if err != nil || again.ID != "a" {
-		t.Errorf("the same client id: %+v %v", again, err)
-	}
-	if m, err := store.Find(ctx, "server", "ada", "ca"); err != nil || m == nil || m.ID != "a" {
-		t.Errorf("found: %+v %v", m, err)
-	}
-	if m, err := store.Find(ctx, "account", "ada", "ca"); err != nil || m != nil {
-		t.Errorf("another sender's: %+v %v", m, err)
-	}
-	expect("lea's view", list(store.View(ctx, "lea")), "abd")
-	expect("noa's view", list(store.View(ctx, "noa")), "bc")
-	expect("everything", list(store.Every(ctx, "")), "abcd")
-	expect("lea's conversation", list(store.Every(ctx, "lea")), "ad")
-	for _, step := range []struct {
-		seq  int64
-		want bool
-	}{{b.Seq, true}, {a.Seq, false}, {b.Seq, false}} {
-		if changed, err := store.MarkRead(ctx, "lea", step.seq); err != nil || changed != step.want {
-			t.Errorf("read up to %d: %v %v", step.seq, changed, err)
-		}
-	}
-	if seq, _ := store.ReadUpTo(ctx, "lea"); seq != b.Seq {
-		t.Errorf("read up to %d", seq)
-	}
-	for _, id := range []string{"a", "b", "c"} { // c is noa's: nothing of it changes
-		if err := store.Hide(ctx, "lea", id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	expect("lea's view, some removed", list(store.View(ctx, "lea")), "d")
-	expect("noa's view", list(store.View(ctx, "noa")), "bc")
-	expect("everything", list(store.Every(ctx, "")), "abcd")
-	add("e", "", "lea")
-	if err := store.Trim(ctx, "", 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Trim(ctx, "lea", 5); err != nil {
-		t.Fatal(err)
-	}
-	expect("one announcement kept", list(store.Every(ctx, "")), "acde")
-	if _, err := store.Add(ctx, server.StoredMessage{ID: "f", ClientID: "cf", User: "noa", Created: at.Add(time.Hour), Expires: at.Add(2 * time.Hour)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Forget(ctx, "lea"); err != nil {
-		t.Fatal(err)
-	}
-	expect("lea forgotten", list(store.Every(ctx, "")), "cef")
-	expect("and out of the announcement", list(store.View(ctx, "lea")), "")
-	if seq, _ := store.ReadUpTo(ctx, "lea"); seq != 0 {
-		t.Errorf("what lea read: %d", seq)
-	}
-	if err := store.Purge(ctx, at, at); err != nil {
-		t.Fatal(err)
-	}
-	expect("created until then purged", list(store.Every(ctx, "")), "f")
-	if err := store.Purge(ctx, at, at.Add(2*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	expect("expired purged", list(store.Every(ctx, "")), "")
+func TestStoredRecordsAreMadeAgain(t *testing.T) {
+	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	later, app := at.Add(time.Hour), &lantern.ClientApp{Name: "Paper Shelf", Version: "2.1.0"}
+	again(t, server.User{Name: "lea", Scopes: everyday, State: "active", Created: at, RatingCap: strict(12)})
+	again(t, server.Device{ID: server.NewDeviceID(), TokenHash: server.TokenHash("et_lea"), User: "lea", Name: "console", Scopes: everyday,
+		Created: at, Key: []byte(strings.Repeat("k", 32)), RatingCap: strict(7), Expires: later, Suspended: true, Invitation: "i_1",
+		LastUsed: at, App: app})
+	again(t, server.Invitation{ID: "i_1", Code: server.NewCode(16), User: "lea", Scopes: everyday, Expires: later, Devices: 2, Used: 1,
+		RatingCap: strict(7), Note: "for Noor", Created: at})
+	again(t, server.StoredRequest{ID: "r_1", User: "lea", Platform: "switch", TitleID: lumen, Name: "Lumen", Status: "declined",
+		Created: at, Updated: later, Reason: "Not this year."})
+	again(t, server.UploadSession{ID: "u_1", User: "lea", Save: lantern.Save{SaveID: "s_1", Platform: "switch", TitleID: lumen, Size: 9},
+		Expires: later, Offset: 4})
 }
 
 // L-4.2-11

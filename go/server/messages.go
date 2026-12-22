@@ -84,7 +84,8 @@ func (m StoredMessage) SameContent(o StoredMessage) bool {
 }
 
 // MessageStore is where a server keeps its messages (Options.Messages): it keeps them and applies none of the
-// protocol's rules, which the server does under its own lock. MemoryMessages holds them in memory.
+// protocol's rules, which the server does under its own lock. MemoryMessages holds them in memory,
+// sqlitestore.Messages in a file.
 type MessageStore interface {
 	// Add keeps a message as the newest, and gives it with its Seq; to: the accounts an announcement reaches, those
 	// that exist now (L-5.9-17). When the same Sender and By already have one with this ClientID, it gives that one

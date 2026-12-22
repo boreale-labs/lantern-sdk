@@ -2,7 +2,8 @@
 # schemas, gofmt, go vet, staticcheck, govulncheck and golangci-lint, the tests (with the race
 # detector and coverage) on Linux, macOS and Windows with the oldest Go the
 # module supports (go.mod) and the latest, a short fuzzing run, the client against
-# the specification's reference server, the specification's conformance suite
+# the specification's reference server, the SQLite files of the stores read by
+# the Python library's and the other way round, the specification's conformance suite
 # against the Go server and against the static library the generator writes,
 # and the cross compilation to the platforms servers run
 # on. Nothing is published here: a Go module is its tag (RELEASING.md).
@@ -161,6 +162,10 @@ jobs:
         run: |
           python ../python/tools/hostile_server.py --list >/dev/null
           go test -race -count=1 -run '^TestReference' -v ./client
+      - name: The SQLite files of the stores, written by one side and read by the other (Go and Python)
+        env:
+          LANTERN_PYTHON: python
+        run: go test -race -count=1 -run '^TestTheFilesOfThePythonStores$' -v ./server/sqlitestore
 
   conformance:
     name: the conformance suite against the Go server
@@ -208,7 +213,7 @@ jobs:
             --discover 127.0.0.1 --dns-sd 127.0.0.1:5353 | tee "$RUNNER_TEMP/demo.txt"
           kill "$pid"
           grep -q '^Levels reached .*: Lantern Core +titles +homebrew +peers +deltas$' "$RUNNER_TEMP/demo.txt"
-      - name: The demo server with accounts, as a program, answers the suite with a token bound to its key
+      - name: The demo server with accounts, as a program, answers the suite with a token bound to its key, what the devices did and the messages kept in files
         env:
           LANTERN_PYTHON: python
         run: |
@@ -217,7 +222,8 @@ jobs:
           for mode in private public; do
             extra=""
             [ "$mode" = public ] && extra="-public"
-            "$RUNNER_TEMP/lantern-demo" -addr 127.0.0.1:8091 -accounts $extra -token-file "$RUNNER_TEMP/token" -key-file "$RUNNER_TEMP/key" &
+            mkdir "$RUNNER_TEMP/store-$mode"
+            "$RUNNER_TEMP/lantern-demo" -addr 127.0.0.1:8091 -accounts $extra -store "$RUNNER_TEMP/store-$mode" -token-file "$RUNNER_TEMP/token" -key-file "$RUNNER_TEMP/key" &
             pid=$!
             for _ in $(seq 50); do
               curl -fsS http://127.0.0.1:8091/.well-known/lantern >/dev/null && break
