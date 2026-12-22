@@ -16,8 +16,10 @@
 /// token: pairing (SPEC.md § 5.2), invitations (§ 5.5) and signed requests
 /// (§ 5.4), and what belongs to accounts: save backups (`saves`,
 /// `encrypted_saves`, § 9, in [ServerOptions.saves]), `requests` (§ 11, in
-/// [ServerOptions.requests]) and the administration (`admin`, § 5.7, given
-/// [ServerAuth.admin]). Given no
+/// [ServerOptions.requests]), the account itself (`account`, § 5.8, its
+/// activity in [ServerOptions.activity]), its messages with the administrators
+/// (`messages`, § 5.9, in [ServerOptions.messages]) and the administration
+/// (`admin`, § 5.7, given [ServerAuth.admin]). Given no
 /// [ServerOptions.auth], it serves the library to everyone, the scope `library`
 /// for each, and refuses a request that carries a token with 401, as § 4.2
 /// says of a token the server does not know. Given a [ServerAuth] (the accounts
@@ -42,7 +44,7 @@ import '../documents.dart' as docs show schema, schemaOf;
 import '../error.dart';
 import '../generated/models.dart' hide scopes;
 import '../generated/models.dart' as gen show scopes;
-import '../homebrew.dart' show caselessKey;
+import '../homebrew.dart' show caselessKey, packagesOf;
 import '../limits.dart' as limits;
 import '../missing.dart' show missingApps;
 import '../peers.dart' show signGrant;
@@ -53,11 +55,14 @@ import '../sync.dart' show parseSyncTime, syncCollections, syncWriteLimit;
 import '../transport.dart' show Headers;
 import '../variants.dart' show formatWord, requiresToken, wordsMax;
 import '../vocabulary.dart' as vocabulary;
+import 'about.dart';
+import 'activity.dart';
 import 'auth.dart';
 import 'compression_cache.dart';
 import 'events.dart';
 import 'library.dart';
 import 'message.dart';
+import 'messages.dart';
 import 'problem.dart';
 import 'requests.dart';
 import 'saves.dart';
@@ -65,8 +70,10 @@ import 'seal.dart';
 import 'sync.dart';
 import 'time.dart';
 
+part 'account_routes.dart';
 part 'cors.dart';
 part 'events_routes.dart';
+part 'messages_routes.dart';
 part 'peers_routes.dart';
 part 'sync_routes.dart';
 part 'families.dart';
@@ -112,7 +119,15 @@ final class ServerOptions {
   /// A message for people (SPEC.md § 4.2), in [language]; empty is none.
   final String motd;
 
-  /// The language of [motd] (`en` by default).
+  /// The message by language (`{'en': …, 'fr': …}`), instead of [motd]: each
+  /// caller gets the one its `Accept-Language` asks for.
+  final Map<String, String>? motds;
+
+  /// What the server says of itself (SPEC.md § 4.2, `about`); `null` says
+  /// nothing.
+  final ServerAbout? about;
+
+  /// The language of [motd] and of [ServerAbout.text] (`en` by default).
   final String language;
 
   /// The most items on a page, 1 to 1000 (500 by default).
@@ -168,6 +183,20 @@ final class ServerOptions {
   /// none. They belong to accounts: it needs [auth].
   final RequestStore? requests;
 
+  /// Where what the accounts' devices did is kept, for each account to read
+  /// (SPEC.md § 5.8); `null` keeps none. It needs [auth].
+  final ActivityStore? activity;
+
+  /// How many days it is kept, 0 (none is) to 90; 30 by default.
+  final int activityDays;
+
+  /// Where the messages between the accounts and the administrators are kept
+  /// (SPEC.md § 5.9); `null` offers none. They need [auth].
+  final MessageStore? messages;
+
+  /// What is allowed of messages.
+  final MessageLimits messageLimits;
+
   /// Where the random bytes of the server's own come from: the cursors' secret
   /// when none is given, the epoch of the events.
   final Entropy entropy;
@@ -201,6 +230,8 @@ final class ServerOptions {
     this.softwareName = '',
     this.softwareVersion = '',
     this.motd = '',
+    this.motds,
+    this.about,
     this.language = 'en',
     this.pageLimit = 500,
     this.defaultPageSize = 100,
@@ -216,6 +247,10 @@ final class ServerOptions {
     this.auth,
     this.saves,
     this.requests,
+    this.activity,
+    this.activityDays = 30,
+    this.messages,
+    this.messageLimits = const MessageLimits(),
     this.events,
     this.sync,
     this.syncItems = 10000,
@@ -316,6 +351,9 @@ abstract class _Core {
   int get _bodyMax;
   int _now();
   ServerProblem _failed(ServerRequest request, Object error);
+
+  /// A device got its token: its account's activity says so.
+  Future<void> _signedIn(String user, String deviceId, String device);
   void _record(
     String event,
     Map<String, Object?> data, [
@@ -341,7 +379,10 @@ final class LanternServer extends _Core
   @override
   final String base;
   final (String, String?)? _software;
-  final (String, String)? _motd;
+  final String? _motd;
+  final Map<String, String>? _motds;
+  final String _language;
+  final ServerAbout? _about;
   final int _limit;
   final int _size;
   final List<String>? _fixed;
@@ -373,6 +414,16 @@ final class LanternServer extends _Core
   final Map<String, int> _openStreams = <String, int>{};
   final _Serial _savesLock = _Serial();
   final _Serial _requestsLock = _Serial();
+  final ActivityStore? _activity;
+  final int _activityDays;
+  int? _activityPurged;
+  final Map<String, _FileOf> _fileOf = <String, _FileOf>{};
+  final MessageStore? _messages;
+  final MessageLimits _messageLimits;
+  final _Limiter _messageMinute;
+  final _Limiter _messageDay;
+  final _Serial _messagesLock = _Serial();
+  int? _messagesPurged;
 
   LanternServer._(this._lib, ServerOptions o, this._fixed, this._origins)
     : _uid = o.uid,
@@ -384,7 +435,10 @@ final class LanternServer extends _Core
               o.softwareName,
               o.softwareVersion.isEmpty ? null : o.softwareVersion,
             ),
-      _motd = o.motd.isEmpty ? null : (o.motd, o.language),
+      _motd = o.motd.isEmpty ? null : o.motd,
+      _motds = o.motds,
+      _language = o.language,
+      _about = o.about,
       _limit = o.pageLimit,
       _size = o.defaultPageSize,
       _cursors = Cursors(Sealer(o.secret), o.cursorLifetime, o.clock),
@@ -397,6 +451,12 @@ final class LanternServer extends _Core
       _gate = o.auth == null ? null : _Gate(o.auth!),
       _saves = o.saves,
       _requests = o.requests,
+      _activity = o.activityDays > 0 ? o.activity : null,
+      _activityDays = o.activity == null ? 0 : o.activityDays,
+      _messages = o.messages,
+      _messageLimits = o.messageLimits,
+      _messageMinute = _Limiter(o.messageLimits.perMinute, 60),
+      _messageDay = _Limiter(o.messageLimits.perDay, 86400),
       _sync = o.sync,
       _syncItems = o.syncItems,
       _grantKey = o.peers == null
@@ -497,10 +557,35 @@ final class LanternServer extends _Core
     }
     final saves = options.saves;
     if (auth == null &&
-        (saves != null || options.requests != null || options.sync != null)) {
+        (saves != null ||
+            options.requests != null ||
+            options.sync != null ||
+            options.activity != null ||
+            options.messages != null)) {
       throw const DocumentException(
-        'backups, requests and sync belong to accounts: give auth',
+        'backups, requests, sync, activity and messages belong to accounts: '
+            'give auth',
         'auth',
+      );
+    }
+    if (options.activityDays < 0 || options.activityDays > activityDaysLimit) {
+      throw const DocumentException(
+        '0 to $activityDaysLimit (SPEC.md § 5.8)',
+        'activity_days',
+      );
+    }
+    final messageProblem = options.messageLimits.problem;
+    if (messageProblem != null) {
+      throw DocumentException(messageProblem.$2, messageProblem.$1);
+    }
+    final motds = options.motds;
+    if (motds != null &&
+        (motds.isEmpty ||
+            options.motd.isNotEmpty ||
+            motds.values.any((t) => t.isEmpty))) {
+      throw const DocumentException(
+        'motds is a text by language, instead of motd',
+        'motds',
       );
     }
     if (saves != null) {
@@ -598,6 +683,10 @@ final class LanternServer extends _Core
   @override
   int _now() => _clock();
 
+  @override
+  Future<void> _signedIn(String user, String deviceId, String device) =>
+      _noteActivity(user, deviceId, device, 'signed_in');
+
   /// The answer to [request]. It never throws: a failure of the server answers
   /// 500 `internal` (SPEC.md § 12).
   Future<ServerReply> handle(ServerRequest request) async {
@@ -675,6 +764,11 @@ final class LanternServer extends _Core
         throw notFound;
       }
       segments.add(decoded);
+    }
+    if (segments.length == 3 &&
+        segments[0] == 'server' &&
+        segments[1] == 'icon') {
+      return _serverIcon(request, segments[2]);
     }
     if (gate != null) {
       // Pairing is for whoever reaches the server (SPEC.md § 4.2): it takes no token.
@@ -756,6 +850,8 @@ final class LanternServer extends _Core
       size: app.size,
       format: app.format,
       requires: app.requires,
+      minSystem: app.minSystem,
+      consoles: app.consoles,
       includes: app.includes,
       sha256: app.sha256,
       added: app.added,
@@ -790,6 +886,8 @@ final class LanternServer extends _Core
       'encrypted_saves',
       'requests',
       'admin',
+      'account',
+      'messages',
       'events',
       'sync',
       'peers',
@@ -805,6 +903,21 @@ final class LanternServer extends _Core
       features['signatures'] = docs.schema;
     }
     final gate = _gate;
+    final about = _about;
+    final texts = _motds ?? (_motd == null ? about?.texts : null);
+    final chosen = texts == null
+        ? _language
+        : languageOf(texts, _languages(request), _language);
+    final motd = _motds?[chosen] ?? _motd;
+    // One language for both texts (SPEC.md § 4.2)
+    final language = motd != null || about?.text != null || about?.texts != null
+        ? chosen
+        : null;
+    final messages =
+        _messages != null &&
+            (_allows(caller, 'messages') || _allows(caller, 'admin'))
+        ? _messageLimits
+        : null;
     final hello = Handshake(
       schema: docs.schema,
       uid: _uid,
@@ -815,7 +928,8 @@ final class LanternServer extends _Core
       base: base,
       versions: const [1],
       platforms: await _platforms(apps),
-      motd: _motd?.$1,
+      motd: motd,
+      about: about?.document('$base/v1/server/icon/${about.iconName}', chosen),
       account: Account(
         name: caller.name,
         state: caller.state.word,
@@ -843,6 +957,13 @@ final class LanternServer extends _Core
             : null,
         wait: features['events'] == docs.schema ? _eventOptions?.wait : null,
         syncItems: features['sync'] == docs.schema ? _syncItems : null,
+        // The same for every caller (L-5.8-12)
+        activityDays: gate == null ? null : _activityDays,
+        messageSize: messages?.size,
+        messagesPerMinute: messages?.perMinute,
+        messagesPerDay: messages?.perDay,
+        messagesKept: messages?.kept,
+        messageDays: messages?.days,
       ),
       peers: features['peers'] == docs.schema
           ? HandshakePeers(
@@ -850,12 +971,11 @@ final class LanternServer extends _Core
               grantLifetime: _grantLifetime,
             )
           : null,
-      language: _motd?.$2,
+      language: language,
     );
     final reply = await _jsonReply(request, 200, hello.toJson());
-    final motd = _motd;
-    if (motd != null) {
-      reply.headers.set('Content-Language', motd.$2);
+    if (language != null) {
+      reply.headers.set('Content-Language', language);
     }
     return reply;
   }
@@ -1007,7 +1127,11 @@ final class LanternServer extends _Core
       throw ServerProblem.notFound('No such file.');
     }
     final file = await _lib.file(id);
-    return _serveFile(request, file);
+    final reply = _serveFile(request, file);
+    if (request.method == 'GET' && reply.status < 300) {
+      await _noteDownload(caller, id);
+    }
+    return reply;
   }
 
   Future<bool> _fileHidden(Caller caller, String id) async {
@@ -1024,7 +1148,7 @@ final class LanternServer extends _Core
     if (_lib.offers('homebrew')) {
       for (final e in await _lib.homebrew(const [])) {
         if (hider.hidesHomebrew(e) &&
-            [e.package, ...?e.packages].any((p) => p.file.endsWith(tail))) {
+            packagesOf(e).any((p) => p.file.endsWith(tail))) {
           return true;
         }
       }

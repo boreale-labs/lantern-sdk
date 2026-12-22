@@ -11,6 +11,7 @@
 library;
 
 import 'dart:convert';
+
 import 'package:unorm_dart/unorm_dart.dart' as unorm;
 
 import 'bytes.dart';
@@ -210,8 +211,8 @@ Future<bool> signatureOk(
 /// package says (an archive or a single file; a package the platform installs
 /// itself has an empty manifest), and the signature, where there is one,
 /// verifies. The signature is the package's own, else the entry's when
-/// [package] is the entry's own; a package of `packages` is signed by the
-/// entry's key, or by none when the entry has none.
+/// [package] is the entry's own; a package of `packages` or of `console_packages`
+/// is signed by the entry's key, or by none when the entry has none.
 ///
 /// Throws a [DocumentException] for a manifest that breaks the rules, an
 /// [IntegrityException] for a digest or a signature that does not verify.
@@ -255,6 +256,35 @@ List<Package> packagesFor(Homebrew entry, String arch) => [
   entry.package,
   ...?entry.packages,
 ].where((p) => p.arch == null || p.arch!.contains(arch)).toList();
+
+/// Every package of [entry] (SPEC.md § 8.2): its own, those of other
+/// architectures (`packages`), those of other consoles (`console_packages`).
+List<Package> packagesOf(Homebrew entry) => [
+  entry.package,
+  ...?entry.packages,
+  ...?entry.consolePackages,
+];
+
+/// Every way the `consoles` and `console_packages` of [entry] break SPEC.md
+/// § 8.2 (L-6.1-11, L-8.2-11); empty when they do not.
+List<String> consoleProblems(Homebrew entry) {
+  final others = entry.consolePackages ?? const <Package>[];
+  final named = [for (final p in packagesOf(entry)) ...?p.consoles];
+  if (named.isEmpty && others.isEmpty) {
+    return const [];
+  }
+  final prof = profile(entry.platform);
+  return [
+    if (prof != null && prof.consoles.isEmpty)
+      'consoles on ${entry.platform}, whose profile names none',
+    if (others.length > consolePackages)
+      'more than $consolePackages console_packages',
+    if (others.any((p) => p.consoles?.isEmpty ?? true))
+      'a package of console_packages without consoles',
+    if (others.isNotEmpty && named.toSet().length != named.length)
+      'a console in two packages',
+  ];
+}
 
 /// What pinning says about the key an entry offers (SPEC.md § 8.4).
 sealed class PinCheck {

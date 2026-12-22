@@ -77,6 +77,16 @@ extension _EventRoutes on LanternServer {
       if (e.event == 'shutdown' || e.event == 'ready') {
         continue;
       }
+      if (e.event == 'message') {
+        // To the account, with its own count, and to the administration
+        final data = caller.state == CallerState.frozen
+            ? null
+            : _visibleMessage(caller, e);
+        if (data != null) {
+          out.add((e, data));
+        }
+        continue;
+      }
       final scope = e.audience.scope ?? eventScopes[e.event];
       // The event `request` also goes to the scope admin, whoever's request it
       // is (SPEC.md § 11, L-11-6)
@@ -137,7 +147,10 @@ extension _EventRoutes on LanternServer {
         ));
         continue;
       }
-      out.add((e, e.data));
+      out.add((
+        e,
+        adminSees && user != null ? {...e.data, 'user': user} : e.data,
+      ));
     }
     return out;
   }

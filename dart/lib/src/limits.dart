@@ -46,6 +46,12 @@ const int pathPartBytes = 255;
 /// Packages in a homebrew.
 const int packages = 16;
 
+/// The `consoles` of an app or a package (SPEC.md § 6.1).
+const int consoles = 8;
+
+/// A homebrew's `console_packages` (SPEC.md § 8.2).
+const int consolePackages = 8;
+
 /// Tags on a title.
 const int tags = 32;
 
@@ -98,6 +104,7 @@ const Map<String, int> _listBounds = {
   'items': pageItems,
   'manifest': manifestFiles,
   'packages': packages,
+  'console_packages': consolePackages,
   'tags': tags,
   'accept': accept,
 };
@@ -128,10 +135,14 @@ int utf8Length(String text) {
 
 /// Every way [document] (what `jsonDecode` gives) goes beyond SPEC.md § 13
 /// (empty when it does not): its depth, its strings (by their key's bound),
-/// and the lists the section bounds.
-List<String> problems(Object? document) {
+/// and the lists the section bounds. [caps] are bounds of strings, by name,
+/// that stand for the section's.
+List<String> problems(
+  Object? document, {
+  Map<String, int> caps = const <String, int>{},
+}) {
   final out = <String>[];
-  _walk(document, 1, null, r'$', out);
+  _walk(document, 1, null, r'$', out, caps);
   return out;
 }
 
@@ -141,6 +152,7 @@ void _walk(
   String? key,
   String path,
   List<String> out,
+  Map<String, int> caps,
 ) {
   if (out.length > 20) {
     return;
@@ -155,12 +167,12 @@ void _walk(
       }
       final inner = key == 'tags' ? 'tag' : key;
       for (var i = 0; i < value.length; i++) {
-        _walk(value[i], level + 1, inner, '$path[$i]', out);
+        _walk(value[i], level + 1, inner, '$path[$i]', out, caps);
       }
     case Map<Object?, Object?>():
       for (final entry in value.entries) {
         final name = '${entry.key}';
-        _walk(entry.value, level + 1, name, '$path.$name', out);
+        _walk(entry.value, level + 1, name, '$path.$name', out, caps);
       }
       final data = value['requires_data'];
       if (key == 'port' && data is List<Object?>) {
@@ -182,7 +194,9 @@ void _walk(
         }
       }
     case String():
-      final cap = key == 'tag' ? tagBytes : (_stringCaps[key] ?? stringBytes);
+      final cap = key == 'tag'
+          ? tagBytes
+          : (caps[key] ?? _stringCaps[key] ?? stringBytes);
       final size = utf8Length(value);
       if (size > cap) {
         out.add('$path: $size bytes, above $cap');
@@ -350,10 +364,17 @@ bool _anyLoneSurrogate(Object? value) => switch (value) {
 };
 
 /// A JSON document read within SPEC.md § 13: at most [limit] bytes, UTF-8,
-/// nested 16 deep at most, I-JSON, its strings within their bounds.
+/// nested 16 deep at most, I-JSON, its strings within their bounds ([caps]
+/// stands for the section's own, by a field's name, where the caller checks the
+/// field itself).
 ///
 /// Throws a [DocumentException] for anything else.
-Object? loadJson(Uint8List raw, int limit, [String location = 'document']) {
+Object? loadJson(
+  Uint8List raw,
+  int limit, [
+  String location = 'document',
+  Map<String, int> caps = const <String, int>{},
+]) {
   if (raw.length > limit) {
     throw DocumentException('${raw.length} bytes, above $limit', location);
   }
@@ -385,7 +406,7 @@ Object? loadJson(Uint8List raw, int limit, [String location = 'document']) {
   if (_anyLoneSurrogate(document)) {
     throw DocumentException('not I-JSON (a lone surrogate)', location);
   }
-  final found = problems(document);
+  final found = problems(document, caps: caps);
   if (found.isNotEmpty) {
     throw DocumentException(
       'beyond SPEC.md § 13: ${found.take(3).join('; ')}',
@@ -427,3 +448,9 @@ String printable(String text, int limit) {
   }
   return clip(kept.toString(), limit);
 }
+
+/// Whether [text] is a message's body (SPEC.md § 5.9): not blank, its only
+/// control character the line feed. Its size is the server's to bound.
+bool messageTextOk(String text) =>
+    text.trim().isNotEmpty &&
+    !text.runes.any((c) => (c < 0x20 && c != 0x0a) || (c >= 0x7f && c < 0xa0));
