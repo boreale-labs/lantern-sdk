@@ -139,12 +139,13 @@ jobs:
       - uses: ./.github/actions/llvm
         with:
           version: ${{ env.CLANG }}
-      # As the gcc job's
+      # As the gcc job's, but for the JDK: the runner has one, and Ubuntu's is
+      # 150 MB that a slow mirror does not bring within the job's time
       - name: Install the compilers
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ccache "clang-$CLANG" "libclang-rt-$CLANG-dev" \
-            libcurl4-openssl-dev libmbedtls-dev openssl default-jdk-headless binutils
+            libcurl4-openssl-dev libmbedtls-dev openssl binutils
       - uses: ./.github/actions/cmake
         with:
           ccache: c-clang-${{ matrix.preset }}
@@ -152,7 +153,7 @@ jobs:
         working-directory: c
         run: |
           export CC="clang-$CLANG" CXX="clang++-$CLANG"
-          cmake --preset "$PRESET" -DLANTERN_WERROR=ON
+          cmake --preset "$PRESET" -DLANTERN_WERROR=ON -DCMAKE_REQUIRE_FIND_PACKAGE_JNI=ON
           cmake --build --preset "$PRESET"
           ccache --show-stats
         env:
