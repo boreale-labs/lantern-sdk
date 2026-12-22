@@ -1282,7 +1282,9 @@ mod sqlite {
             open(&path).unwrap();
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("../python/src/lantern/server/sqlite_{what}.py"));
-            let source = std::fs::read_to_string(source).unwrap();
+            let source = std::fs::read_to_string(source)
+                .unwrap()
+                .replace("\r\n", "\n"); // as Git may check it out on Windows
             assert!(source.contains("\nSCHEMA = 1\n"));
             let tables = source.split("_TABLES = \"\"\"").nth(1).unwrap();
             let theirs = Connection::open_in_memory().unwrap();
