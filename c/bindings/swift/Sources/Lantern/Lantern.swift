@@ -1,7 +1,8 @@
 // A sketch of a Swift binding over the C API: the app's HTTP stack as the
 // transport (URLSession, called synchronously from the client's thread),
 // errors as Swift errors, a client freed with its object. The rest of the
-// API follows the same pattern: the handshake and a page of apps are
+// API follows the same pattern: the handshake with the server's icon, a page
+// of apps with the console each is for, the account and the messages are
 // written, and the CI builds the package and runs its tests.
 import CLantern
 import Foundation
@@ -131,12 +132,23 @@ public struct Server {
     public let base: String
 }
 
+/// Whether a package is made for the console that asks (SPEC.md 6.1).
+public enum ConsoleCheck: Int32 {
+    /// Nothing to say: it names no console, or the app does not know its own.
+    case unsaid = 0
+    /// Made for this console.
+    case listed = 1
+    /// Made for another one: say so before downloading it, then refuse it or leave the choice to the user.
+    case other = 2
+}
+
 /// One app of the library (SPEC.md 6.2); the rest of its fields follow the same pattern.
 public struct App: Equatable {
     public let id: String
     public let appId: String
     public let name: String
     public let versionCode: UInt64
+    public var console = ConsoleCheck.unsaid
 }
 
 /// A page of apps; pass `next` as the next query's cursor, nil on the last page.
@@ -154,8 +166,50 @@ public struct AppsQuery {
     public var sort: String?
     public var pageSize: UInt32 = 0
     public var cursor: String?
+    /// No filter, and not sent: the console the app runs on ("switch1", "switch2"), which `App.console` is
+    /// checked against.
+    public var console: String?
 
     public init() {}
+}
+
+/// The account this device is of (SPEC.md 5.8); `unread` is nil when the server does not count them.
+public struct Account {
+    public let name: String
+    public let state: String
+    public let device: String
+    public let unread: UInt64?
+    public let scopes: [String]
+}
+
+/// A message with the administrators (SPEC.md 5.9): `from` is "account" or "server", and `read` is nil for
+/// the account's own. Show `body` and `author` as plain text, and open no address they hold unless the user asks.
+public struct Message {
+    public let id: String
+    public let from: String
+    public let author: String
+    public let body: String
+    public let created: String
+    public let announcement: Bool
+    public let read: Bool?
+
+    init(_ message: OpaquePointer?) {
+        var flag = false
+        id = string(lantern_message_get_id(message))
+        from = string(lantern_message_get_from(message))
+        author = string(lantern_message_get_author(message))
+        body = string(lantern_message_get_body(message))
+        created = string(lantern_message_get_created(message))
+        announcement = lantern_message_get_announcement(message, &flag) && flag
+        read = lantern_message_get_read(message, &flag) ? flag : nil
+    }
+}
+
+/// A page of messages, the newest first; pass `next` as the next call's cursor, nil on the last page.
+public struct MessagesPage {
+    public let items: [Message]
+    public let unread: UInt64
+    public let next: String?
 }
 
 /// `body` with each string as a C string (nil stays NULL), all alive during the call.
@@ -174,6 +228,7 @@ func withCStrings<R>(_ strings: [String?], _ body: ([UnsafePointer<CChar>?]) -> 
 public final class Client {
     private let box: TransportBox
     private var transport: OpaquePointer?
+    private var random: OpaquePointer?
     private var client: OpaquePointer?
 
     public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport) throws {
@@ -187,9 +242,11 @@ public final class Client {
         }
         var error = newError()
         try check(lantern_transport_create(&callbacks, nil, &self.transport, &error), error)
+        try check(lantern_random_create_system(nil, &random, &error), error)
         var config = lantern_client_config()
         config.struct_size = MemoryLayout<lantern_client_config>.size
         config.transport = self.transport
+        config.random = random
         // The client copies the strings
         let status: lantern_status = origin.withCString { o in
             userAgent.withCString { u in
@@ -203,7 +260,7 @@ public final class Client {
         }
         if status < 0 {
             // Every stored property is set, so deinit runs after this throw:
-            // it frees the transport (and a null client), once
+            // it frees the transport and the random (and a null client), once
             throw LanternError(error)
         }
     }
@@ -211,6 +268,7 @@ public final class Client {
     deinit {
         lantern_client_free(client)
         lantern_transport_free(transport)
+        lantern_random_free(random)
     }
 
     /// GET /.well-known/lantern; nil for a handshake of a newer schema (SPEC.md 3.2).
@@ -256,7 +314,10 @@ public final class Client {
             var code: UInt64 = 0
             _ = lantern_app_get_version_code(app, &code)
             items.append(App(id: string(lantern_app_get_id(app)), appId: string(lantern_app_get_app_id(app)),
-                             name: string(lantern_app_get_name(app)), versionCode: code))
+                             name: string(lantern_app_get_name(app)), versionCode: code,
+                             console: ConsoleCheck(rawValue: withCStrings([query.console]) { mine in
+                                 lantern_app_console_check(app, mine[0], nil)
+                             }) ?? .unsaid))
         }
         let next = string(lantern_apps_page_get_next(page))
         return AppsPage(items: items, next: next.isEmpty ? nil : next)
@@ -265,5 +326,116 @@ public final class Client {
     /// The schema the server writes for a family, 0 when it does not offer it.
     public func offers(_ family: lantern_family) -> UInt64 {
         lantern_client_offers(client, family)
+    }
+
+    /// The server's icon, a PNG or a JPEG checked before anything decodes it (SPEC.md 4.2); nil when there is
+    /// none, or a bad one: show your own. It proves nothing of who the server is.
+    public func serverIcon() throws -> Data? {
+        var error = newError()
+        var icon: OpaquePointer?
+        let status = lantern_client_server_icon(client, &icon, &error)
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_string_free(icon) }
+        let bytes = lantern_string_view(icon)
+        return Data(bytes: bytes.data, count: bytes.size)
+    }
+
+    /// The token of this device, sent to the server's origin alone.
+    public func setToken(_ token: String) throws {
+        var error = newError()
+        try check(lantern_client_set_bearer_token(client, token, &error), error)
+    }
+
+    /// The account of the token (SPEC.md 5.8); nil for a document of a newer schema.
+    public func account() throws -> Account? {
+        var error = newError()
+        var account: OpaquePointer?
+        let status = lantern_client_account(client, &account, &error)
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_account_details_free(account) }
+        var unread: UInt64 = 0
+        let counted = lantern_account_totals_get_unread(lantern_account_details_get_totals(account), &unread)
+        return Account(name: string(lantern_account_details_get_name(account)),
+                       state: string(lantern_account_details_get_state(account)),
+                       device: string(lantern_account_device_get_device(lantern_account_details_get_device(account))),
+                       unread: counted ? unread : nil,
+                       scopes: (0..<lantern_account_details_get_scopes_count(account)).map {
+                           string(lantern_account_details_get_scopes_at(account, $0))
+                       })
+    }
+
+    /// Signs this device out. The client forgets the token whatever the server answers; false when the server
+    /// did not confirm: tell the user that the access may still exist there. An app that keeps the token
+    /// itself (the keychain) erases it too.
+    public func signOut() throws -> Bool {
+        var error = newError()
+        var revoked = false
+        try check(lantern_client_sign_out(client, nil, &revoked, &error), error)
+        return revoked
+    }
+
+    /// A page of the conversation with the administrators; nil for a document of a newer schema.
+    public func messages(cursor: String? = nil) throws -> MessagesPage? {
+        var error = newError()
+        var page: OpaquePointer?
+        let status: lantern_status = withCStrings([cursor]) { texts in
+            var query = lantern_page_query()
+            query.struct_size = MemoryLayout<lantern_page_query>.size
+            query.cursor = texts[0]
+            return lantern_client_messages(client, &query, &page, &error)
+        }
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_messages_free(page) }
+        var unread: UInt64 = 0
+        _ = lantern_messages_get_unread(page, &unread)
+        let next = string(lantern_messages_get_next(page))
+        return MessagesPage(items: (0..<lantern_messages_get_items_count(page)).map {
+            Message(lantern_messages_get_items_at(page, $0))
+        }, unread: unread, next: next.isEmpty ? nil : next)
+    }
+
+    /// What `sendMessage` sends with a message: draw it once per message, and keep it with the draft.
+    public func newClientId() throws -> String {
+        var error = newError()
+        var id = [CChar](repeating: 0, count: Int(LANTERN_CLIENT_ID_SIZE))
+        try check(lantern_client_new_client_id(client, &id, &error), error)
+        return String(cString: id)
+    }
+
+    /// Writes to the administrators. After a cut, call again with the same `clientId`: the server keeps one
+    /// message. Nil when it was sent but the answer is of a newer schema.
+    public func sendMessage(clientId: String, body: String, replyTo: String? = nil) throws -> Message? {
+        precondition(!body.utf8.contains(0), "a message holds no NUL")
+        var error = newError()
+        var sent: OpaquePointer?
+        let status: lantern_status = withCStrings([clientId, body, replyTo]) { texts in
+            var draft = lantern_message_create()
+            draft.struct_size = MemoryLayout<lantern_message_create>.size
+            draft.client_id = texts[0]
+            draft.body = texts[1]
+            draft.reply_to = texts[2]
+            return lantern_client_send_message(client, &draft, &sent, &error)
+        }
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_message_free(sent) }
+        return Message(sent)
+    }
+
+    /// Marks as read the message `upTo` and all before it, on every device of the account.
+    public func markMessagesRead(upTo: String) throws {
+        var error = newError()
+        try check(lantern_client_mark_messages_read(client, upTo, &error), error)
     }
 }
