@@ -9,6 +9,7 @@ library;
 
 import 'dart:convert' show utf8;
 
+import 'consoles.dart' show ConsoleCheck, consoleCheck;
 import 'generated/models.dart' show App;
 
 /// At most this many tokens in an app's `requires` (§ 6.1).
@@ -89,19 +90,34 @@ InstallDecision installDecision(
 }
 
 /// The variant a client installs by default among apps that share an `app_id`
-/// and a `version_code` (Annex B.15): the fewest `requires`, then the smallest
-/// `size`, then the smaller `id`, so that two clients agree. `null` for no variant.
-App? preferVariant(List<App> variants) {
+/// and a `version_code` (Annex B.15): on the device's [console] (`switch2`;
+/// `null` when the client cannot tell), one whose `consoles` lists it, then one
+/// without `consoles`, then the others (which [consoleCheck] warns of); among
+/// those, the fewest `requires`, then the smallest `size`, then the smaller
+/// `id`, so that two clients agree. `null` for no variant.
+App? preferVariant(List<App> variants, {String? console}) {
   App? best;
   for (final app in variants) {
-    if (best == null || _before(app, best)) {
+    if (best == null || _before(app, best, console)) {
       best = app;
     }
   }
   return best;
 }
 
-bool _before(App a, App b) {
+int _consoleRank(App app, String? console) =>
+    switch (consoleCheck(app.consoles, console)) {
+      ConsoleCheck.listed => 0,
+      ConsoleCheck.unsaid => 1,
+      ConsoleCheck.other => 2,
+    };
+
+bool _before(App a, App b, String? console) {
+  final byConsole = _consoleRank(
+    a,
+    console,
+  ).compareTo(_consoleRank(b, console));
+  if (byConsole != 0) return byConsole < 0;
   final byRequires = (a.requires?.length ?? 0).compareTo(
     b.requires?.length ?? 0,
   );

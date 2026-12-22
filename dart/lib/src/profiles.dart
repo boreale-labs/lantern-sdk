@@ -84,6 +84,10 @@ final class Profile {
   /// Where cheats go, when the platform has them.
   final Cheats? cheats;
 
+  /// The consoles `consoles` may name (SPEC.md § 6.1), the first one first;
+  /// none where the platform has one.
+  final List<String> consoles;
+
   /// Whether a client may install apps of it (Linux: homebrew only, Annex A.6).
   final bool installsApps;
 
@@ -105,6 +109,7 @@ final class Profile {
     this.systemId = false,
     this.saveKinds = const [],
     this.cheats,
+    this.consoles = const [],
     this.installsApps = true,
   });
 }
@@ -150,6 +155,7 @@ final Profile _switch = Profile(
     path: '/atmosphere/contents/{title_id}/cheats/{build_id}.txt',
     buildId: _re(r'^[0-9A-F]{1,64}$'),
   ),
+  consoles: const ['switch1', 'switch2'],
 );
 
 final Profile _n3ds = Profile(

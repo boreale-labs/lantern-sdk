@@ -62,6 +62,11 @@ Future<Running> start({
   EventOptions? events,
   bool sync = false,
   PeersOptions? peers,
+  ServerAbout? about,
+  ActivityStore? activity,
+  int activityDays = 30,
+  MessageStore? messages,
+  MessageLimits messageLimits = const MessageLimits(),
 }) async {
   final accounts = MemoryAccounts()
     ..insert(
@@ -74,6 +79,8 @@ Future<Running> start({
           'admin',
           'sync.read',
           'sync.write',
+          'account',
+          'messages',
         ],
       ]),
     );
@@ -104,6 +111,11 @@ Future<Running> start({
       saves: backups && pairs
           ? SaveOptions(MemorySaves(), limits: saveLimits, encrypted: encrypted)
           : null,
+      about: about ?? demoAbout(),
+      activity: activity ?? (backups && pairs ? MemoryActivity() : null),
+      activityDays: activityDays,
+      messages: messages ?? (backups && pairs ? MemoryMessages() : null),
+      messageLimits: messageLimits,
       requests: backups && pairs ? MemoryRequests() : null,
       sync: sync && backups && pairs
           ? MemorySyncStore(clock: clock == null ? null : () => clock() * 1000)

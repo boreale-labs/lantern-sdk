@@ -23,6 +23,7 @@ import 'events.dart';
 import 'generated/models.dart';
 import 'homebrew.dart';
 import 'http.dart';
+import 'icon.dart';
 import 'limits.dart';
 import 'pairing.dart';
 import 'peers.dart';
@@ -34,6 +35,7 @@ import 'system.dart';
 import 'transport.dart';
 import 'vocabulary.dart' show families;
 
+part 'client_account.dart';
 part 'client_admin.dart';
 part 'client_delta.dart';
 part 'client_encrypted.dart';

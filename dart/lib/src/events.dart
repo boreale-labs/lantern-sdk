@@ -36,6 +36,7 @@ const List<String> knownEvents = <String>[
   'pairing',
   'save',
   'sync',
+  'message',
   'shutdown',
 ];
 
@@ -86,7 +87,8 @@ final class ServerEvent {
   /// A token of `/v1/changes` to resume from.
   final String? id;
 
-  /// `ready`, `library`, `request`, `pairing`, `save`, `sync` or `shutdown`.
+  /// `ready`, `library`, `request`, `pairing`, `save`, `sync`,
+  /// `message` or `shutdown`.
   final String event;
 
   /// The document, with its `schema`; the fields this version does not know

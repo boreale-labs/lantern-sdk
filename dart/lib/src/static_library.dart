@@ -29,8 +29,9 @@ import 'documents.dart';
 import 'download.dart';
 import 'error.dart';
 import 'generated/models.dart';
-import 'homebrew.dart' show checkPackage;
+import 'homebrew.dart' show checkPackage, packagesOf;
 import 'http.dart' show contentRange, originOf, plainHttpAllowed;
+import 'icon.dart';
 import 'limits.dart'
     show cheatSet, chunkIndex, clip, jsonDocument, loadJson, pages;
 import 'missing.dart';
@@ -456,6 +457,25 @@ final class StaticLibrary<S extends StaticSource> {
   /// The platforms it holds.
   List<String> get platforms => handshake.platforms;
 
+  /// The library's icon (`about.icon`, SPEC.md § 4.2), checked before anything
+  /// decodes it (L-4.2-13, L-4.2-15); `null` when it has none, or one that
+  /// fails: show something of your own, and no error.
+  Future<Uint8List?> serverIcon() async {
+    final icon = handshake.about?.icon;
+    if (icon == null ||
+        icon.size < 1 ||
+        icon.size > iconLimit ||
+        !relativeOk(icon.url)) {
+      return null;
+    }
+    try {
+      final data = await source.read(icon.url, icon.size);
+      return data != null && iconProblem(icon, data) == null ? data : null;
+    } on LanternException {
+      return null;
+    }
+  }
+
   static String _platform(String platform) {
     if (!isPlatform(platform)) {
       throw DocumentException(
@@ -571,11 +591,7 @@ final class StaticLibrary<S extends StaticSource> {
 
   static void _checkEntry(Homebrew entry) {
     final what = 'homebrew ${clip(entry.id, 80)}';
-    for (final package in [
-      entry.package,
-      ...?entry.packages,
-      ...?entry.consolePackages,
-    ]) {
+    for (final package in packagesOf(entry)) {
       _checkFile(package.file, what);
     }
   }
