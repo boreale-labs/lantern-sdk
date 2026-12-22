@@ -72,7 +72,7 @@ extension _Requests on LanternServer {
       'platform': r.platform,
       'title_id': r.titleId,
       if (deleted) 'deleted': true else 'status': r.status,
-    }, EventAudience(user: r.user, platform: r.platform));
+    }, EventAudience(user: r.user, platform: r.platform, titleId: r.titleId));
   }
 
   /// Marks done the open requests of a title that has arrived in the library

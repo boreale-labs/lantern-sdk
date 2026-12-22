@@ -796,6 +796,44 @@ void main() {
       expect(await saved('child'), [absent]);
     });
 
+    test('a request of a title above the rating cap gives no event', () async {
+      // L-11-6, L-18.2-1: to an administrator either
+      final s = await Shelf.start(events: const EventOptions());
+      const cap = RatingCap(age: 3);
+      s.pair('lea', 'child', cap: cap);
+      s.pair('ada', 'boss', scopes: const ['library', 'admin'], cap: cap);
+      final since = (await s.call('lea', 'GET', '/changes')).json['since'];
+      for (final title in [game, absent]) {
+        final made = await s.call('lea', 'POST', '/requests', {
+          'schema': 1,
+          'platform': 'switch',
+          'title_id': title,
+        });
+        expect(made.status, 201);
+        final gone = await s.call(
+          'lea',
+          'DELETE',
+          '/requests/${made.json['id']}',
+        );
+        expect(gone.status, 204);
+      }
+      Future<List<Object?>> asked(String who) async {
+        final from = Uri.encodeQueryComponent(since! as String);
+        final r = await s.call(who, 'GET', '/changes?wait=0&since=$from');
+        return [
+          for (final e in r.json['events']! as List<Object?>)
+            map(map(e)['data'])['title_id'],
+        ];
+      }
+
+      for (final who in ['lea', 'ada']) {
+        expect(await asked(who), [game, game, absent, absent]);
+      }
+      for (final who in ['child', 'boss']) {
+        expect(await asked(who), [absent, absent]);
+      }
+    });
+
     test("a server's own pages write", () async {
       final s = await Shelf.start();
       final made = await s.server.writeMessage(
