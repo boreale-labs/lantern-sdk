@@ -8,8 +8,8 @@
  *     python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --token et_demo-… --key /tmp/demo.key
  *
  * It offers events (a heartbeat every 5 seconds), grants of a fixed key,
- * sync, save backups (encrypted ones too), requests, the accounts' activity and
- * their messages in memory (with all they may hold), cheat writes and two shelves (sections). It says
+ * sync, save backups (encrypted ones too), requests, the accounts' activity,
+ * their messages (with all they may hold) and their consoles' telemetry (for every use) in memory, cheat writes and two shelves (sections). It says
  * who it is (a provider, a text in two languages, an icon drawn here). Its accounts are the toolkit's own: mira holds every scope it serves, and
  * DEMO_TOKEN, her console's, is bound to the device key DEMO_KEY: every
  * request it carries is signed. `--key-file` writes DEMO_KEY's seed (base64)
@@ -34,6 +34,7 @@ import {
   ServerAbout,
   writeZip,
 } from "../src/server/index.ts";
+import { USES } from "../src/telemetry.ts";
 
 export const UID = "3d5c7e1a-0b2f-4c6d-9e8a-1f2b3c4d5e6f";
 export const DEMO_TOKEN = "et_demo-0123456789abcdef0123456789abcdef";
@@ -526,8 +527,8 @@ export async function makeLantern(
     base: BASE,
     software: ["lantern-protocol demo (TypeScript)", "0.1"],
     accounts: await demoAccounts(),
-    // Events with the shortest heartbeat (the suite waits for one), grants, and in memory sync, saves, requests, activity and
-    // messages.
+    // Events with the shortest heartbeat (the suite waits for one), grants, and in memory sync, saves, requests, activity,
+    // messages and telemetry.
     events: { heartbeat: 5 },
     peers: { seed: GRANT_SEED },
     sync: true,
@@ -537,6 +538,7 @@ export async function makeLantern(
     activity: true,
     messages: true,
     messageParts: true,
+    ...(options.telemetry === undefined ? { telemetry: true, telemetrySettings: { uses: USES } } : {}),
     corsOrigins: [DEMO_ORIGIN],
     ...options,
   });

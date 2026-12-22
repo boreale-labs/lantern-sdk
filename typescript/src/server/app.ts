@@ -15,7 +15,9 @@ export { CHEAT_BODY, checkContentDigest, type LanternAppOptions };
  * sections, titles, homebrew, cheats (reading, and writing over a Library
  * that writes), save backups (§ 9, over a SaveStore: in one request and
  * resumable, encrypted ones kept as sent), requests (§ 11, over a
- * RequestStore), messages (§ 5.9, over a MessageStore), events (a stream and long polls, § 18), peers (grants
+ * RequestStore), messages (§ 5.9, over a MessageStore), what the
+ * consoles say of themselves once their user agreed (telemetry, § 5.10, over a
+ * TelemetryStore), events (a stream and long polls, § 18), peers (grants
  * signed by the server's own key, § 19.3), sync (§ 20, over a SyncStore) and
  * deltas (chunk indexes, § 22, over a Library that gives `chunks()`). For a
  * browser's page (§ 2.5) it answers preflights and adds the CORS headers for

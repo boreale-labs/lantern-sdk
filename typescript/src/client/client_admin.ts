@@ -15,10 +15,10 @@ import type {
 import * as models from "../generated/models.ts";
 import { quote } from "../http.ts";
 import { type Call, type ListOptions, listing, segment } from "./client_common.ts";
-import { ClientMessages } from "./client_messages.ts";
+import { ClientTelemetry } from "./client_telemetry.ts";
 
 /** Administration (SPEC.md § 5.7, scope admin). */
-export abstract class ClientAdmin extends ClientMessages {
+export abstract class ClientAdmin extends ClientTelemetry {
   // Administration (SPEC.md § 5.7, scope admin).
 
   protected _adminUsers(o: ListOptions): Call<AdminUsers> {
