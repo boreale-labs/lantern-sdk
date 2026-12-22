@@ -78,36 +78,6 @@ detail::SortKey newest_first(const StoredRequest& item, std::size_t position, co
     return key;
 }
 
-// A title's name, from the library's titles, else its apps; empty when it knows none.
-std::expected<String, ProblemError> title_name(
-    const ServerState& state, std::string_view platform, std::string_view title_id)
-{
-    String name(state.allocator);
-    if (state.library->offers_titles())
-    {
-        auto titles = state.library->titles({}, state.allocator);
-        if (!titles)
-            return std::unexpected(detail::internal_error(state));
-        for (const Title& title : *titles)
-        {
-            if (title.platform == platform && title.title_id == title_id)
-                return String(title.name, state.allocator);
-        }
-    }
-    AppsFilter filter;
-    filter.platform = platform;
-    filter.title_id = title_id;
-    auto apps       = state.library->apps(filter, state.allocator);
-    if (!apps)
-        return std::unexpected(detail::internal_error(state));
-    for (const App& app : *apps)
-    {
-        if (app.platform == platform && app.title_id == title_id && !app.name.empty())
-            return String(app.name, state.allocator);
-    }
-    return name;
-}
-
 ProblemError limit_reached(const ServerState& state)
 {
     ProblemError error
@@ -120,6 +90,34 @@ ProblemError limit_reached(const ServerState& state)
 
 namespace detail
 {
+
+Result<String> title_name(const ServerState& state, std::string_view platform, std::string_view title_id)
+{
+    String name(state.allocator);
+    if (state.library->offers_titles())
+    {
+        auto titles = state.library->titles({}, state.allocator);
+        if (!titles)
+            return std::unexpected(titles.error());
+        for (const Title& title : *titles)
+        {
+            if (title.platform == platform && title.title_id == title_id)
+                return String(title.name, state.allocator);
+        }
+    }
+    AppsFilter filter;
+    filter.platform = platform;
+    filter.title_id = title_id;
+    auto apps       = state.library->apps(filter, state.allocator);
+    if (!apps)
+        return std::unexpected(apps.error());
+    for (const App& app : *apps)
+    {
+        if (app.platform == platform && app.title_id == title_id && !app.name.empty())
+            return String(app.name, state.allocator);
+    }
+    return name;
+}
 
 Answer requests_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
 {
@@ -196,7 +194,7 @@ Answer requests_route(const ServerState& state, const ServerRequest& request, co
     }
     auto name = title_name(state, platform, doc.title_id);
     if (!name)
-        return std::unexpected(std::move(name.error()));
+        return std::unexpected(internal_error(state));
 
     std::array<std::uint8_t, id_bytes> raw {};
     if (!state.random->fill(raw))
@@ -240,6 +238,7 @@ Answer requests_route(const ServerState& state, const ServerRequest& request, co
     if (auto added = state.requests->add(made); !added)
         return std::unexpected(internal_error(state));
     record_request_event(state, made, false);
+    note_title(state, caller, "request", made.platform, made.title_id);
     String out(state.allocator);
     json::Writer w(out);
     w.begin_object();

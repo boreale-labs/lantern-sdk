@@ -44,6 +44,8 @@ CPP_CONFORMANCE = {
     "saves": "features.saves",
     "cheats": "features.cheats",
     "requests": "features.requests",
+    "account": "features.account",
+    "messages": "features.messages",
     "pairing": "features.pairing",
     "signatures": "signatures.accept-signature",
     "admin": "features.admin",

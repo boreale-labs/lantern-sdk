@@ -132,6 +132,7 @@ void write_package(json::Writer& w, const Homebrew& entry, const Package& packag
         }
     }
     write_words_member(w, "arch", package.arch);
+    write_words_member(w, "consoles", package.consoles);
     if (package.signature)
     {
         w.key("signature");
@@ -391,6 +392,14 @@ void write_homebrew_members(json::Writer& w, const Homebrew& entry, bool with_ma
         w.key("packages");
         w.begin_array();
         for (const Package& package : entry.packages)
+            write_package(w, entry, package, with_manifest);
+        w.end_array();
+    }
+    if (!entry.console_packages.empty())
+    {
+        w.key("console_packages");
+        w.begin_array();
+        for (const Package& package : entry.console_packages)
             write_package(w, entry, package, with_manifest);
         w.end_array();
     }

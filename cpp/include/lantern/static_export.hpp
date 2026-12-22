@@ -71,6 +71,9 @@ struct StaticExportOptions
     std::string_view name;
     // The language of its texts, asked of Library::titles() and Library::homebrew().
     std::string_view language = "en";
+    // What it says of itself (§ 4.2, `about`), its icon among its files; `account_url` is a server's, and
+    // left out.
+    std::optional<ServerAbout> about;
     // When it was generated, UTC: "2026-12-04T10:00:00Z". The core has no clock: the app gives the time.
     std::string_view generated;
     // The software that wrote it; the SDK's own when empty.

@@ -1,5 +1,7 @@
 #include <lantern/inflate.hpp>
 
+#include "inflate_internal.hpp"
+
 #include <array>
 #include <cstdint>
 #include <utility>
@@ -188,7 +190,11 @@ class Inflater
         if (in_.size() - pos_ < len)
             return Fail::cut;
         if (out_.size() - base_ + len > max_)
+        {
+            // What fits, for inflate_head()
+            out_.append(reinterpret_cast<const char*>(in_.data() + pos_), max_ - (out_.size() - base_));
             return Fail::large;
+        }
         out_.append(reinterpret_cast<const char*>(in_.data() + pos_), len);
         pos_ += len;
         return Fail::none;
@@ -340,6 +346,15 @@ Result<void> refused(Fail failure)
 }
 
 } // namespace
+
+bool detail::inflate_head(std::span<const std::byte> deflate, std::size_t size, String& output)
+{
+    // A match is copied whole or not at all: 258 bytes at most
+    Inflater inflater(deflate, size + 258, output, output.size());
+    std::size_t used   = 0;
+    const Fail outcome = inflater.run(used);
+    return outcome == Fail::none || outcome == Fail::large;
+}
 
 Result<void> gunzip(std::span<const std::byte> gzip, std::size_t max_output, String& output)
 {

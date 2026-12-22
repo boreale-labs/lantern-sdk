@@ -486,9 +486,10 @@ std::optional<ProblemError> admission_problem(
 
 // A backup was kept: the oldest beyond saves_kept_per_title dropped (§ 9.1), then its event (§ 18.2).
 // Under the lock of saves.
-bool prune(const ServerState& state, std::string_view user, const Save& kept)
+bool prune(const ServerState& state, const Caller& caller, const Save& kept)
 {
-    auto all = state.saves->saves(user, state.allocator);
+    const std::string_view user = caller.name;
+    auto all                    = state.saves->saves(user, state.allocator);
     if (!all)
         return false;
     Vector<const Save*> same(state.allocator);
@@ -504,6 +505,7 @@ bool prune(const ServerState& state, std::string_view user, const Save& kept)
             return false;
     }
     record_save_event(state, user, kept);
+    note_title(state, caller, "save", kept.platform, kept.title_id);
     return true;
 }
 
@@ -783,7 +785,7 @@ Answer save_post_route(
         return std::unexpected(std::move(*refused));
     }
     const std::scoped_lock lock(state.saves_mutex);
-    if (!state.saves->keep_upload(*id, *save) || !prune(state, caller.name, *save))
+    if (!state.saves->keep_upload(*id, *save) || !prune(state, caller, *save))
         return std::unexpected(internal_error(state));
     return created_answer(state, request, *save);
 }
@@ -964,7 +966,7 @@ Answer write_chunk(
     save.created = utc_text(state.clock->unix_seconds(), state.allocator);
     {
         const std::scoped_lock lock(state.saves_mutex);
-        if (!state.saves->keep_upload(session.id, save) || !prune(state, caller.name, save))
+        if (!state.saves->keep_upload(session.id, save) || !prune(state, caller, save))
             return std::unexpected(internal_error(state));
     }
     auto answer = created_answer(state, request, save);

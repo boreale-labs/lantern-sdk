@@ -72,11 +72,16 @@ struct InstallDecision
 [[nodiscard]] bool included(const App& app, std::span<const App* const> installed) noexcept;
 
 // Annex B.15: the variant to install by default among apps that share an
-// `app_id` and a `version_code`: the fewest `requires`, then the smallest
-// `size`, then the smaller `id`, so that two clients agree. Nothing for no
-// variant. The pointer is into `variants`.
-[[nodiscard]] const App* prefer_variant(std::span<const App> variants) noexcept;
-[[nodiscard]] const App* prefer_variant(std::span<const App* const> variants) noexcept;
+// `app_id` and a `version_code`: on the device's `console` ("switch2"; empty
+// when the client cannot tell), one whose `consoles` lists it, then one
+// without `consoles`, then the others (which console_check() warns of); among
+// those, the fewest `requires`, then the smallest `size`, then the smaller
+// `id`, so that two clients agree. Nothing for no variant. The pointer is
+// into `variants`.
+[[nodiscard]] const App* prefer_variant(
+    std::span<const App> variants, std::string_view console = {}) noexcept;
+[[nodiscard]] const App* prefer_variant(
+    std::span<const App* const> variants, std::string_view console = {}) noexcept;
 
 // Annex A.1, L-A.1-4: a file on FAT32 holds 4 GiB - 1 bytes at most.
 inline constexpr std::uint64_t nup_part = 4294967295ULL;

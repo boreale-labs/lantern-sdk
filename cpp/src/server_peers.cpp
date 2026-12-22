@@ -1,5 +1,6 @@
 // Grants for peers (SPEC.md § 19.3): the server signs, with its grant key, that
 // the caller may read one file, and a peer checks it without asking anyone.
+#include <lantern/consoles.hpp>
 #include <lantern/ed25519.hpp>
 #include <lantern/peers.hpp>
 #include <lantern/sha256.hpp>
@@ -37,12 +38,10 @@ std::expected<std::optional<std::uint64_t>, ProblemError> readable_size(const Se
     {
         if ((platform && entry.platform != *platform) || cap.hides(entry.ratings))
             continue;
-        if (same_digest(entry.package.sha256, sha256))
-            return std::optional<std::uint64_t>(entry.package.size);
-        for (const Package& package : entry.packages)
+        for (const Package* package : packages_of(entry, state.allocator))
         {
-            if (same_digest(package.sha256, sha256))
-                return std::optional<std::uint64_t>(package.size);
+            if (same_digest(package->sha256, sha256))
+                return std::optional<std::uint64_t>(package->size);
         }
     }
     return std::optional<std::uint64_t> {};

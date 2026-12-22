@@ -221,6 +221,7 @@ constexpr std::array<HomebrewFormat, 3> switch_homebrew { {
 constexpr std::array<std::string_view, 2> switch_free { "/switch/<id>/", "/config/<id>/" };
 constexpr std::array<std::string_view, 2> switch_consent { "/atmosphere/", "/switch/.overlays/" };
 constexpr std::array<std::string_view, 2> switch_areas { "/switch/", "/config/" };
+constexpr std::array<std::string_view, 2> switch_consoles { "switch1", "switch2" };
 constexpr std::array<std::string_view, 2> switch_min { "firmware", "atmosphere" };
 
 constexpr std::array<std::string_view, 1> ds_formats { "cia" };
@@ -265,17 +266,18 @@ constexpr std::array<std::string_view, 1> linux_areas { "/" };
 
 constexpr std::array<Profile, 6> table { {
     { "switch", false, true, false, base_update_dlc, switch_formats, none, switch_homebrew, switch_free,
-        switch_consent, switch_areas, switch_min, false, switch_title_id, switch_app_id, switch_version },
+        switch_consent, switch_areas, switch_min, false, switch_title_id, switch_app_id, switch_version,
+        switch_consoles },
     { "3ds", true, true, false, base_update_dlc, ds_formats, none, ds_homebrew, ds_free, ds_consent, ds_areas,
-        ds_min, true, ds_title_id, ds_app_id, ds_version },
+        ds_min, true, ds_title_id, ds_app_id, ds_version, none },
     { "vita", true, true, false, base_update_dlc, vita_formats, none, vita_homebrew, vita_free, vita_consent,
-        vita_areas, none, true, vita_title_id, vita_app_id, app_ver },
+        vita_areas, none, true, vita_title_id, vita_app_id, app_ver, none },
     { "ps4", true, true, false, base_update_dlc, ps4_formats, none, ps4_homebrew, ps4_free, ps4_consent,
-        ps4_areas, ps4_min, true, ps4_title_id, ps4_app_id, app_ver },
+        ps4_areas, ps4_min, true, ps4_title_id, ps4_app_id, app_ver, none },
     { "android", true, true, true, base_only, android_formats, android_arches, android_homebrew, none, none,
-        none, android_min, true, android_package, android_app_id, android_version },
+        none, android_min, true, android_package, android_app_id, android_version, none },
     { "linux", true, false, false, none, none, linux_arches, linux_homebrew, linux_free, linux_consent,
-        linux_areas, none, false, no_title_id, no_app_id, no_version },
+        linux_areas, none, false, no_title_id, no_app_id, no_version, none },
 } };
 
 } // namespace

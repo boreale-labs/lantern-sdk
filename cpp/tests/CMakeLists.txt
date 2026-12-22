@@ -33,7 +33,9 @@ endif ()
 if (LANTERN_BUILD_TESTS)
     add_executable(lantern_unit_tests
         unit/main.cpp
+        unit/account_messages_tests.cpp
         unit/announce_tests.cpp
+        unit/consoles_icon_tests.cpp
         unit/caseless_tests.cpp
         unit/client_tests.cpp
         unit/coding_tests.cpp

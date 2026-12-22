@@ -3,6 +3,7 @@
 #include <lantern/client.hpp>
 
 #include "client_internal.hpp"
+#include "text_internal.hpp"
 
 #include <algorithm>
 
@@ -35,12 +36,19 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
     if (!options.invitation.empty() && !is_invitation_code(options.invitation))
         return fail(Category::usage, "not an invitation's code (SPEC.md 5.5)");
 
+    if (options.app != nullptr
+        && (!detail::is_name_text(options.app->name) || !detail::is_name_text(options.app->version)))
+        return fail(
+            Category::usage, "an app's name and version are 1 to 512 bytes without control characters");
+
     Pairing pairing(allocator_);
     PairingRequest request(allocator_);
     request.device.assign(options.device);
     for (const std::string_view scope : options.scopes)
         request.scopes.emplace_back(scope);
     request.invitation.assign(options.invitation);
+    if (options.app != nullptr)
+        request.app.emplace(*options.app, allocator_);
     if (options.bind_key)
     {
         if (random_ == nullptr)

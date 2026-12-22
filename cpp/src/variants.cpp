@@ -1,5 +1,7 @@
 #include <lantern/variants.hpp>
 
+#include <lantern/consoles.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -67,11 +69,28 @@ InstallDecision decide(const App& app, std::span<const std::string_view> formats
     return decision;
 }
 
-template <class Apps> const App* preferred(Apps variants) noexcept
+int console_rank(const App& app, std::string_view console) noexcept
+{
+    switch (console_check(app, console))
+    {
+        case ConsoleCheck::listed:
+            return 0;
+        case ConsoleCheck::unsaid:
+            return 1;
+        case ConsoleCheck::other:
+            break;
+    }
+    return 2;
+}
+
+template <class Apps> const App* preferred(Apps variants, std::string_view console) noexcept
 {
     const App* best = nullptr;
-    const auto key  = [](const App& a)
-    { return std::tuple<std::size_t, std::uint64_t, std::string_view>(a.requires_.size(), a.size, a.id); };
+    const auto key  = [&](const App& a)
+    {
+        return std::tuple<int, std::size_t, std::uint64_t, std::string_view>(
+            console_rank(a, console), a.requires_.size(), a.size, a.id);
+    };
     for (const auto& item : variants)
     {
         const App& app = *address(item);
@@ -106,14 +125,14 @@ InstallDecision install_decision(const App& app, std::span<const std::string_vie
     return decide(app, formats, satisfies, installed, allocator);
 }
 
-const App* prefer_variant(std::span<const App> variants) noexcept
+const App* prefer_variant(std::span<const App> variants, std::string_view console) noexcept
 {
-    return preferred(variants);
+    return preferred(variants, console);
 }
 
-const App* prefer_variant(std::span<const App* const> variants) noexcept
+const App* prefer_variant(std::span<const App* const> variants, std::string_view console) noexcept
 {
-    return preferred(variants);
+    return preferred(variants, console);
 }
 
 Vector<NupFile> nup_files(std::string_view title, std::string_view app_id, std::int64_t version_code,

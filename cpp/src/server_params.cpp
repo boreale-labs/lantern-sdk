@@ -152,7 +152,7 @@ String number_text(std::uint64_t value, const Allocator& allocator)
 }
 
 std::expected<RequestDocument, ProblemError> request_document(
-    const ServerState& state, const ServerRequest& request, std::size_t limit)
+    const ServerState& state, const ServerRequest& request, std::size_t limit, bool long_texts)
 {
     if (limit == 0)
         limit = body_limit;
@@ -168,7 +168,7 @@ std::expected<RequestDocument, ProblemError> request_document(
     RequestDocument out;
     out.text = std::string_view(reinterpret_cast<const char*>(request.body.data()), request.body.size());
     out.options.limits.max_document = limit;
-    if (limit > body_limit)
+    if (limit > body_limit || long_texts)
         out.options.limits.max_string = limit;
     out.options.memory  = state.allocator.resource();
     const auto document = json::parse(out.text, out.options.limits, state.allocator.resource());

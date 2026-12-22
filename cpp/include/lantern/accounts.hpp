@@ -30,8 +30,8 @@ namespace lantern
 {
 
 // The scopes of § 4.2, in the order the handshake and the stores list them.
-inline constexpr std::array<std::string_view, 8> known_scopes { "library", "saves", "cheats", "cheats.write",
-    "requests", "admin", "sync.read", "sync.write" };
+inline constexpr std::array<std::string_view, 10> known_scopes { "library", "saves", "cheats", "cheats.write",
+    "requests", "admin", "sync.read", "sync.write", "account", "messages" };
 
 [[nodiscard]] bool is_known_scope(std::string_view scope) noexcept;
 // The known scopes among `scopes`, in their order, each once.
@@ -101,6 +101,8 @@ struct PairedDevice
     std::optional<std::int64_t> expires; // Unix seconds; none: until revoked
     std::optional<RatingCap> rating_cap; // the token's parental control (§ 5.6)
     String invitation; // the invitation (`i_…`) it came by, if it did
+    std::optional<ClientApp> app; // what it runs, when it says so (§ 5.8)
+    std::optional<std::int64_t> last_used; // Unix seconds, to the minute: when its token last came
 
     PairedDevice()
         : PairedDevice(allocator_type {})
@@ -124,6 +126,8 @@ struct PairedDevice
         , expires(other.expires)
         , rating_cap(with_allocator(other.rating_cap, allocator))
         , invitation(other.invitation, allocator)
+        , app(with_allocator(other.app, allocator))
+        , last_used(other.last_used)
     {
     }
     PairedDevice(PairedDevice&& other, const allocator_type& allocator)
@@ -136,6 +140,8 @@ struct PairedDevice
         , expires(other.expires)
         , rating_cap(with_allocator(std::move(other.rating_cap), allocator))
         , invitation(std::move(other.invitation), allocator)
+        , app(with_allocator(std::move(other.app), allocator))
+        , last_used(other.last_used)
     {
     }
     PairedDevice(const PairedDevice&)            = default;
@@ -175,6 +181,7 @@ struct PendingPairing
     std::optional<std::int64_t> token_lifetime; // seconds
     // Unix seconds of the last poll answered 202 or 200 (L-5.2-15).
     std::optional<std::int64_t> polled;
+    std::optional<ClientApp> app; // what the device runs, when it says so (§ 5.8)
 
     PendingPairing()
         : PendingPairing(allocator_type {})
@@ -207,6 +214,7 @@ struct PendingPairing
         , token(other.token, allocator)
         , token_lifetime(other.token_lifetime)
         , polled(other.polled)
+        , app(with_allocator(other.app, allocator))
     {
     }
     PendingPairing(PendingPairing&& other, const allocator_type& allocator)
@@ -225,6 +233,7 @@ struct PendingPairing
         , token(std::move(other.token), allocator)
         , token_lifetime(other.token_lifetime)
         , polled(other.polled)
+        , app(with_allocator(std::move(other.app), allocator))
     {
     }
     PendingPairing(const PendingPairing&)            = default;
@@ -375,6 +384,17 @@ class AccountStore
         = 0;
     // Revokes a device's token at once (§ 5.1); false when there is none.
     [[nodiscard]] virtual Result<bool> revoke_device(std::string_view id) = 0;
+    // Changes a device's name and the app it says it runs (§ 5.8), each only when it is given, and gives the
+    // device as it is then; nothing when there is none. A store that keeps neither answers
+    // Category::unsupported, and the device's change is a 500: a store of an app's own must have it.
+    [[nodiscard]] virtual Result<std::optional<PairedDevice>> update_device(std::string_view /*id*/,
+        const String* /*name*/, const ClientApp* /*app*/, const Allocator& /*allocator*/)
+    {
+        return fail(Category::unsupported, "this store changes no device");
+    }
+    // Notes when the device's token last came, to the minute (Unix seconds): called once a minute at most
+    // per device. An unknown device is nothing to say; a store that keeps no such time does nothing.
+    [[nodiscard]] virtual Result<void> used(std::string_view /*id*/, std::int64_t /*when*/) { return {}; }
 
     // Keeps a pairing that waits. The store also forgets those past `expires`.
     [[nodiscard]] virtual Result<PairingAdded> add_pairing(const PendingPairing& entry, std::int64_t now) = 0;
@@ -507,6 +527,9 @@ class MemoryAccountStore : public AccountStore
     [[nodiscard]] Result<Vector<PairedDevice>> devices(
         std::string_view user, std::int64_t now, const Allocator& allocator) override;
     [[nodiscard]] Result<bool> revoke_device(std::string_view id) override;
+    [[nodiscard]] Result<std::optional<PairedDevice>> update_device(
+        std::string_view id, const String* name, const ClientApp* app, const Allocator& allocator) override;
+    [[nodiscard]] Result<void> used(std::string_view id, std::int64_t when) override;
     [[nodiscard]] Result<PairingAdded> add_pairing(const PendingPairing& entry, std::int64_t now) override;
     [[nodiscard]] Result<std::optional<PendingPairing>> pairing(
         std::string_view poll, std::int64_t now, const Allocator& allocator) override;

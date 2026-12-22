@@ -14,14 +14,15 @@ draft 0.7, differential updates (a newer package put together from the
 chunks of an older one) and canonical JSON as RFC 8785 writes it, and, since
 draft 0.9, variants of one game and packages a device cannot use (`requires`,
 `includes`, the `format` filter, `formats` and `satisfies`), and, since
-draft 0.11, a TLS floor of 1.2 in both transports and `is_valid_server_uid()`
-(a `uid` is a lower case UUID, version 4 or 7). Of a
+draft 0.11, a TLS floor of 1.2 in both transports, `is_valid_server_uid()`
+(a `uid` is a lower case UUID, version 4 or 7), one's own account and its messages
+with the administrators, what a server says of itself, and the consoles a package is made for. Of a
 server, a peer's side, and the first slices of a server core
 (Lantern Core, read-only, with its changes, sections, titles, homebrew and
 cheat sets, the
 tokens, pairing, invitations and signed requests that give a device its access,
-the save backups, encrypted ones included, the requests for games and the
-administration API with the rating caps, the events, a stream and the long poll of `changes`, and the grants
+the save backups, encrypted ones included, the requests for games, each account's devices, activity and
+messages, and the administration API with the rating caps, the events, a stream and the long poll of `changes`, and the grants
 for peers and the sync: see
 [Server core](#server-core); the other families come in later steps); the C API is in [`../c/`](../c/README.md).
 
@@ -70,6 +71,16 @@ for peers and the sync: see
 - **The administration API** (§ 5.7): accounts, devices, the pairings
   waiting (each with its code and key, to compare with the console's
   screen), invitations, and deleting an account, its name typed again.
+- **One's own account** (§ 5.8): what the account is, its devices, the name and
+  the app of this one, signing out, and what its devices did, erased at once.
+- **Messages** (§ 5.9) with those who run the server, sent once however many
+  times a cut makes the app send them, and an administrator's answers and
+  announcements; the event `message` says when to read again.
+- **What a server says of itself** (§ 4.2, `icon.hpp`): `about` in the
+  handshake, and its icon, checked before anything decodes it.
+- **The consoles a package is made for** (§ 6.1, § 8.2, `consoles.hpp`): said
+  before the download and read from the file after it, and the build of a
+  homebrew for this console.
 - **Events** (§ 18, `events.hpp`): the stream of Server-Sent Events, read
   as the transport hands the body over by a parser of our own (lines and
   events bounded, `retry`, `id`, heartbeats, fuzzed), resumed with
@@ -119,7 +130,8 @@ for peers and the sync: see
   again by its SHA-256, and never left in the library when it fails. An
   export replaces an earlier one and nothing else of the folder, keeps the
   members of its `lantern.json` it does not know, and writes nothing over a
-  `lantern.json` of a newer schema. The same library gives the same
+  `lantern.json` of a newer schema. `StaticExportOptions::about` says who
+  runs the shelf, its icon among the files. The same library gives the same
   files each time, in the order and the pages of the Python and Go
   generators.
 - **Variants and packages a device cannot use** (§ 6.1 to § 6.3,
@@ -478,12 +490,43 @@ app now). `RequestStore` (`lantern/requests.hpp`) keeps the documents;
 restart (below). At most 1000 requests are open
 per account (`429`).
 
+**What the server says of itself** (§ 4.2; `options.about`, a `ServerAbout`). Who runs it, a text, its icon (a
+square PNG or JPEG, not animated, 64 to 512 pixels, 256 KiB at most: `Server::create()` refuses another), its site
+and the account's page, in the handshake of every caller, with or without a token: put in it only what may be
+public. The icon is served without a token at an address that holds its SHA-256. `motd` and `text` are one text, in
+`options.language`, or one per language (`motds`, `texts`), given in the best the caller accepts.
+
+**Each account's devices and activity** (§ 5.8, the scope `account`). The family comes with `accounts`: `GET
+<base>/v1/account` for any active token, `GET .../account/devices`, `PATCH` and `DELETE .../account/devices/current`
+(the device's new name and its app; signing out, a frozen account's device too). When each device last came is kept to
+the minute; its key and its address are never shown. Activity is kept only with `options.activity`: pairings, sign-outs,
+files read (once a day per device and title), backups and requests, for `activity_days` days (0 to 90, 30 by default),
+erased by its account at any time (`DELETE .../account/activity`). Without a store the list is empty and
+`limits.activity_days` is 0. `ActivityStore` (`lantern/activity.hpp`) keeps them: `MemoryActivityStore`, or
+`DurableActivityStore` (below). `Server::revoke_device()` signs a device out from the server's side and notes it.
+
+An `AccountStore` of the app's own implements two more methods for it, `update_device()` (the name and the app) and
+`used()` (when a device last came), and keeps `app` and `last_used` with a device and `app` with a pairing.
+A store that does not still works: renaming a device is then a `500`, and `last_used` is not said.
+
+**Messages** (§ 5.9; `options.messages`, which needs accounts), between the accounts with the scope `messages` and
+those with the scope `admin`: `GET`/`POST <base>/v1/messages`, `POST .../messages/read`, `DELETE .../messages/{id}`,
+and `GET`/`POST <base>/v1/admin/messages`. The same `client_id` sent again gives the message already kept; past
+`options.message_limits` (`MessageLimits`: a text's size in bytes, a minute, a day, how many are kept and for how
+long) an account gets `429`; what is old or expired is erased; an announcement is seen by the accounts there are when it
+is written. The event `message` gives each account its own count of unread ones, and never the text.
+`Server::write_message()` and `Server::messages()` are for the server's own pages. `MessageStore`
+(`lantern/messages.hpp`) keeps them: `MemoryMessageStore`, or `DurableMessageStore` (below). Give the scopes `account`
+and `messages` to the accounts that should have them: a device paired before asks for them by pairing again. Deleting an
+account erases its activity and its messages with the rest. `unit/account_messages_tests.cpp` plays both families, and
+the contract of the stores.
+
 **Administration, invitations and rating caps** (§ 5.5-5.7, the scope `admin`). They
 are offered when the `AccountStore` administers (`administers()`; `MemoryAccountStore`
 does) and `options.admin` is not false. `GET`/`POST <base>/v1/admin/users`,
 `PATCH`/`DELETE <base>/v1/admin/users/{name}` (a frozen account loses its access at
 once; deleting asks `?confirm=<name>`, refuses the caller's own account, and erases
-the account's devices, invitations, pairings waiting, save backups, requests and sync data),
+the account's devices, invitations, pairings waiting, save backups, requests, activity, messages and sync data),
 `GET <base>/v1/admin/devices?user=` and `DELETE .../devices/{id}`, the pairings waiting
 and their approval or refusal (`POST .../pairings/{id}`: the scopes granted are at
 most those asked and the account's, with an optional `rating_cap`), the invitations
@@ -578,6 +621,8 @@ server keeps across a restart, each its own blob:
   is the app's to protect). Not the pairings: they live ten minutes at most and hold the
   token they are about to hand over, so a restart cuts them and the device starts again.
 - `DurableRequestStore`: the requests.
+- `DurableActivityStore` and `DurableMessageStore`: what each account's devices did; the messages, who
+  sees each, and how far each account read.
 - `DurableSyncStore`: per account, the generation, the collections, their items and
   deletions (`<name>.<account>`), read the first time the account is asked for.
 - `options.secret` (`durable_secret()` draws one and keeps it): what cursors and `since`
@@ -607,9 +652,9 @@ and the conformance run: a thread for each connection (`ListenOptions::max_conne
 429), a whole-request `deadline` (30 s) on top of the `timeout` of each read, `Connection: close`, a body
 of `Content-Length` bytes, plain HTTP on loopback by default; the connections the
 server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--state DIR]`
-(`examples/`) serves a small fictional library through it, keeps backups
-(`MemorySaveStore`), requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
-memory (`--state DIR`: the accounts, requests, sync data, journal of events and secret in
+(`examples/`) serves a small fictional library through it, says who runs it (`examples/demo_about.hpp`), keeps backups
+(`MemorySaveStore`), activity and messages, requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
+memory (`--state DIR`: the accounts, their activity and messages, requests, sync data, journal of events and secret in
 files of DIR, so that a restart finds them), gives grants for peers (a fixed demo key), with the accounts of
 `examples/demo_accounts.hpp` (mira, noor and the token of mira's console,
 bound to a key made from a fixed phrase), and prints its URL; the conformance
@@ -628,7 +673,9 @@ the token against `--private`, with the token against
 the folder the first left: a restart). No check fails; the two warnings are plain HTTP on
 loopback and JSON that is not compressed; with the token the run reaches
 **Lantern Core**, +titles, +homebrew, +saves, +cheats (a set written, replaced
-and deleted), +requests, +admin (accounts, pairings approved with a rating cap
+and deleted), +requests, +account (its devices and activity, its own alone, a download
+noted once, signing out), +messages (kept once, refused beyond the limits, answered, the
+event), +admin (accounts, pairings approved with a rating cap
 that hides what is above it, devices revoked, an invitation redeemed, requests
 decided, an account deleted), +events (the stream and its resuming, the
 heartbeat, the streams a token holds, a revoked device's stream ended, the
@@ -861,6 +908,62 @@ if (link->spki)
     trust.pin(*link->spki);                   // pinned without asking the user to compare
 options.invitation = link->code;              // approved at once: the first poll gives the token
 ```
+
+## The account, its devices and its messages
+
+Any active device reads its own account (§ 5.8); the devices of the account and what they did ask for the
+scope `account`, messages with the administrators (§ 5.9) for the scope `messages`.
+
+```cpp
+lantern::ClientApp app;
+app.name    = "Paper Shelf";
+app.version = "2.1.0";
+options.app = &app;                           // of PairingOptions: shown next to the device's name
+
+const auto me = client->account();            // its name, its state, this device, the counts its scopes let it read
+lantern::AccountDeviceUpdate change;
+change.device = "Living room";
+client->update_current_device(change);
+client->account_devices();                    // a page; `current` is true on this one
+client->account_activity();                   // downloads, backups, requests, sign-ins; client->erase_activity()
+if (!client->sign_out(&store).value_or(false))   // the token and the key are forgotten here whatever the answer
+    warn("This device may still have access: remove it from the server's page");   // L-5.8-9
+
+lantern::MessageCreate draft;
+draft.client_id = *client->new_client_id();   // kept with the draft: after a cut, the same one again gives
+draft.body      = "Is it coming?";            // one message (L-5.9-8)
+client->send_message(draft);
+const auto page = client->messages();         // the newest first, with `unread`
+client->mark_messages_read(page.value()->items.front().id);   // it and every older one, on every device
+client->remove_message(id);                   // from the account's view alone
+```
+
+`new_client_id()` draws from `ClientConfig::random`. A message's size is counted in bytes of UTF-8
+(`limits.message_size`), not in characters. Show `body` and `author` as plain text, open no address found in them
+unless the user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23). With the scope `admin`,
+`admin_messages(user)` reads the conversations and `send_admin_message()` answers one account (`user`) or tells
+all of them (`everyone`). The event `message` (`read_message_event()`) says when to read again, and never holds
+the text.
+
+What a server says of itself is the handshake's `about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
+`client->server_icon()` gives its icon's bytes once checked (size, SHA-256, PNG or JPEG, a square of 64 to 512
+pixels, not animated), or nothing: then show something of your own. It proves nothing of who the server is.
+
+## Which console a package is for
+
+An app, and a homebrew's package, may say the consoles they are made for (`consoles`, § 6.1: `switch1`,
+`switch2`). Absent, it is not known, never the first one; a name the client does not know is another console. What
+the file itself states holds over the field.
+
+```cpp
+const lantern::Package& package = lantern::pick_for_console(entry, "switch2");   // of `package` and `console_packages`
+if (lantern::console_check(package, "switch2") == lantern::ConsoleCheck::other)  // `listed`, or `unsaid`: nothing to say
+    ask_first();                              // say so before the download, then refuse or let the user choose
+const auto stated = lantern::program_console(head);   // the first bytes of the .nro received (program_head of them)
+lantern::console_check(package, "switch2", stated);   // again, after it
+```
+
+`prefer_variant(variants, "switch2")` puts first the variants of an app made for this console.
 
 ## Events
 

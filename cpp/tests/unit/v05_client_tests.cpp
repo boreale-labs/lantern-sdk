@@ -273,7 +273,8 @@ TEST_CASE("events: the documents of § 18.2's events, and their schema rule")
     REQUIRE(*shutdown);
     CHECK((*shutdown)->retry == 30U);
     CHECK(event_kind("library") == EventKind::library);
-    CHECK_FALSE(event_kind("message"));
+    CHECK(event_kind("message") == EventKind::message);
+    CHECK_FALSE(event_kind("later"));
     CHECK(event_kind_name(EventKind::shutdown) == "shutdown");
 }
 

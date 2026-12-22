@@ -29,8 +29,8 @@ the homebrew's and the cheat sets' (written, with the console's token) included.
 
 The checks that must pass are the C++ demo's for the library (cpp/tests/integration/run_conformance.py, which this
 script reads) and those of the apps' listing and of what is missing that this server also answers.
-Warnings allowed: plain HTTP on loopback, the family `account` (§ 5.8), which this server does not offer yet, and
-JSON that is not compressed as zstd or br ask (§ 2.1) unless the build links libzstd or libbrotli (`--compressed`: compression.json must then pass).
+Warnings allowed: plain HTTP on loopback, and JSON that is not compressed as zstd or br ask (§ 2.1) unless the build
+links libzstd or libbrotli (`--compressed`: compression.json must then pass).
 """
 import argparse
 import base64
