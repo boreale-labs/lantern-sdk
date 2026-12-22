@@ -8,8 +8,8 @@
  *     await desk.approve(entry, "lea");              // the scopes asked for that the account has
  */
 
-import type { RatingCap } from "../generated/models.ts";
-import { type Accounts, newCode, newId, orderedScopes, sameCode, typedCode, utc } from "./accounts.ts";
+import type { ClientApp, RatingCap } from "../generated/models.ts";
+import { type Accounts, type Device, newCode, newId, orderedScopes, sameCode, typedCode, utc } from "./accounts.ts";
 import { HttpProblem } from "./http.ts";
 
 const CODE_SYMBOLS = 8; // 40 bits (SPEC.md § 5.2)
@@ -120,6 +120,8 @@ export interface Pending {
   granted: string[];
   ratingCap: RatingCap | undefined;
   lifetime: number | undefined;
+  /** The client's name and version, as it says them (SPEC.md § 5.2): shown to who approves, trusted for nothing. */
+  app: ClientApp | undefined;
 }
 
 /** The pairings waiting, and their approval. `accounts` issues the tokens. */
@@ -129,11 +131,19 @@ export class PairingDesk {
   readonly expires: number;
   readonly lifetime: number | undefined;
   readonly clock: () => number;
+  /** Told of each device paired (the activity `signed_in`, SPEC.md § 5.8). */
+  readonly paired: ((device: Device) => unknown) | undefined;
   #pending = new Map<string, Pending>();
 
   constructor(
     accounts: Accounts,
-    options: { interval?: number; expires?: number; lifetime?: number; clock?: () => number } = {},
+    options: {
+      interval?: number;
+      expires?: number;
+      lifetime?: number;
+      clock?: () => number;
+      paired?: (device: Device) => unknown;
+    } = {},
   ) {
     const expires = options.expires ?? 600;
     if (expires < 1 || expires > 600) throw new RangeError("a code expires within 10 minutes (SPEC.md § 5.2)");
@@ -142,6 +152,7 @@ export class PairingDesk {
     this.expires = expires;
     this.lifetime = options.lifetime;
     this.clock = options.clock ?? (() => performance.now() / 1000);
+    this.paired = options.paired;
   }
 
   #purge(): void {
@@ -149,7 +160,7 @@ export class PairingDesk {
     for (const [poll, e] of this.#pending) if (e.until <= now) this.#pending.delete(poll);
   }
 
-  start(device: string, scopes: readonly string[], key: Uint8Array | undefined): Pending {
+  start(device: string, scopes: readonly string[], key: Uint8Array | undefined, app?: ClientApp): Pending {
     this.#purge();
     if (this.#pending.size >= PENDING_LIMIT)
       throw slowDown(this.interval, "Too many pairings are waiting; try again later.");
@@ -173,6 +184,7 @@ export class PairingDesk {
       granted: [],
       ratingCap: undefined,
       lifetime: undefined,
+      app,
     };
     this.#pending.set(entry.poll, entry);
     return entry;
@@ -222,12 +234,14 @@ export class PairingDesk {
     if (ratingCap !== undefined) options.ratingCap = ratingCap;
     if (invitation !== undefined) options.invitation = invitation;
     if (this.lifetime !== undefined) options.lifetime = this.lifetime;
-    const [token] = await this.accounts.issue(user, entry.device, granted, options);
+    if (entry.app !== undefined) options.app = entry.app;
+    const [token, device] = await this.accounts.issue(user, entry.device, granted, options);
     entry.state = "approved";
     entry.token = token;
     entry.granted = granted;
     entry.ratingCap = ratingCap;
     entry.lifetime = this.lifetime;
+    await this.paired?.(device);
     return granted;
   }
 

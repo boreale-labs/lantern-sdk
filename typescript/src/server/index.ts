@@ -7,7 +7,9 @@
  * answers the administration API (deleting accounts included), streams
  * events, signs grants, serves chunk indexes (differential updates, § 22),
  * answers a browser's page (CORS, § 2.5), and keeps sync data, save backups (encrypted ones as
- * sent; MemorySaveStore, FileSaveStore) and requests (MemoryRequestStore);
+ * sent; MemorySaveStore, FileSaveStore), requests (MemoryRequestStore), each
+ * account's activity (MemoryActivityStore) and its messages with the
+ * administrators (MemoryMessageStore);
  * PeerServer is a console's sharing (§ 19.4). The
  * pieces it is made of (problem+json, cursors, files with ranges and digests,
  * the platform filter, the pairing desk, LAN discovery) are usable on their own.
@@ -15,6 +17,7 @@
 
 export { type MissingFilters, missing } from "../missing.ts";
 export * from "../variants.ts";
+export { type AboutInit, type LocalText, ServerAbout } from "./about.ts";
 export {
   ACCOUNT_NAME,
   AccountError,
@@ -33,8 +36,21 @@ export {
   type User,
   utc,
 } from "./accounts.ts";
+export {
+  ACTIVITY_DAYS,
+  ACTIVITY_DAYS_LIMIT,
+  ACTIVITY_LIMIT,
+  type ActivityStore,
+  MemoryActivityStore,
+  type NewActivity,
+  newActivityId,
+  type StoredActivity,
+  sameDownload,
+} from "./activity.ts";
 export { type AdapterOptions, fetchHandler, listen, nodeHandler } from "./adapters.ts";
 export { CHEAT_BODY, checkContentDigest, LanternApp, type LanternAppOptions } from "./app.ts";
+export type { WriteMessageOptions } from "./app_messages.ts";
+export { archiveConsole, packageConsoles } from "./consoles.ts";
 export { Deprecated, type DeprecatedOptions } from "./deprecation.ts";
 export { DiscoveryResponder, discoveryReply, isLocalAddress } from "./discovery.ts";
 export { advertiseDnssd, DnssdAdvertiser, type DnssdOptions, instanceLabel, localAddresses } from "./dnssd.ts";
@@ -82,6 +98,17 @@ export {
   makePackage,
   zipManifest,
 } from "./library.ts";
+export {
+  MemoryMessageStore,
+  type MessageLimits,
+  type MessageStore,
+  messageLimits,
+  type NewMessage,
+  newMessageId,
+  type StoredMessage,
+  type Subject,
+  sameContent,
+} from "./messages.ts";
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";
 export { type PeerOptions, PeerServer, peerFiles } from "./peer.ts";

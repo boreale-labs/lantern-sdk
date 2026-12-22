@@ -15,7 +15,7 @@ export { CHEAT_BODY, checkContentDigest, type LanternAppOptions };
  * sections, titles, homebrew, cheats (reading, and writing over a Library
  * that writes), save backups (§ 9, over a SaveStore: in one request and
  * resumable, encrypted ones kept as sent), requests (§ 11, over a
- * RequestStore), events (a stream and long polls, § 18), peers (grants
+ * RequestStore), messages (§ 5.9, over a MessageStore), events (a stream and long polls, § 18), peers (grants
  * signed by the server's own key, § 19.3), sync (§ 20, over a SyncStore) and
  * deltas (chunk indexes, § 22, over a Library that gives `chunks()`). For a
  * browser's page (§ 2.5) it answers preflights and adds the CORS headers for
@@ -27,7 +27,7 @@ export { CHEAT_BODY, checkContentDigest, type LanternAppOptions };
  *   LanternApp issues the tokens itself: pairing (§ 5.2) with or without a
  *   device key, signed requests checked with a replay cache and a skew (§ 5.4),
  *   invitations (§ 5.5), rating caps (§ 5.6) and the administration API (§ 5.7),
- *   deleting accounts included;
+ *   deleting accounts included, and one's own account (§ 5.8);
  * - with an `authenticate` hook, the server resolves its own tokens to an
  *   Account; one with a `key` is still checked for its signature.
  *

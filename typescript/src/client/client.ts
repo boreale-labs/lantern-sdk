@@ -1,5 +1,6 @@
 import { ClientSync } from "./client_sync.ts";
 
+export { ACTIVITY_KINDS } from "./client_account.ts";
 export {
   type AppsOptions,
   type ClientOptions,
@@ -17,6 +18,7 @@ export {
   VERSION,
   whatFits,
 } from "./client_common.ts";
+export { type AdminMessageOptions, type MessageOptions, newClientId } from "./client_messages.ts";
 
 /**
  * The client of one Lantern server: every route of draft 0.11, in a browser and

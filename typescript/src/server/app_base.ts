@@ -2,12 +2,23 @@ import { createHash } from "node:crypto";
 import { SCHEMA } from "../base.ts";
 import { toBase64 } from "../bytes.ts";
 import * as ed25519 from "../ed25519.ts";
-import type { Rating } from "../generated/models.ts";
+import type { Homebrew, Rating } from "../generated/models.ts";
+import { packagesOf } from "../homebrew.ts";
 import * as ratings from "../ratings.ts";
 import * as sig from "../signatures.ts";
 import { short } from "../spki.ts";
 import { FAMILIES } from "../vocabulary.ts";
-import type { Accounts } from "./accounts.ts";
+import { inLanguage, type LocalText, languageOf, type ServerAbout } from "./about.ts";
+import { type Accounts, type Device, utc } from "./accounts.ts";
+import {
+  ACTIVITY_DAYS,
+  ACTIVITY_DAYS_LIMIT,
+  type ActivityStore,
+  MemoryActivityStore,
+  type NewActivity,
+  newActivityId,
+  type StoredActivity,
+} from "./activity.ts";
 import {
   ACCOUNT_FAMILIES,
   CHEAT_BODY,
@@ -46,11 +57,21 @@ import {
   unauthorized,
 } from "./http.ts";
 import type { Account, Authenticate, Library } from "./library.ts";
+import {
+  MemoryMessageStore,
+  type MessageLimits,
+  type MessageStore,
+  messageLimits,
+  type StoredMessage,
+} from "./messages.ts";
 import { Cursors, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 import { approvalPage, Limiter, PairingDesk, slowDown } from "./pairing.ts";
 import { MemoryRequestStore, type RequestStore } from "./requests.ts";
 import { MemorySaveStore, type SaveStore } from "./saves.ts";
 import { MemorySyncStore, type SyncStore } from "./sync.ts";
+
+/** What a file is of: an app's title, or a homebrew. */
+type Downloaded = Pick<NewActivity, "platform" | "titleId" | "homebrew" | "name">;
 
 /** The core of the server's routes: the state, events, dispatch, who calls and the handshake. Composed with the other families into LanternApp (app.ts). */
 export abstract class AppBase {
@@ -59,7 +80,9 @@ export abstract class AppBase {
   readonly name: string;
   readonly base: string;
   readonly software: [string, string] | undefined;
-  readonly motd: string | undefined;
+  readonly motd: LocalText | undefined;
+  readonly language: string;
+  readonly about: ServerAbout | undefined;
   readonly authenticate: Authenticate | undefined;
   readonly public: boolean;
   readonly anonymousScopes: ReadonlySet<string>;
@@ -95,6 +118,18 @@ export abstract class AppBase {
   readonly savesKept: number;
   readonly encryptedSaves: boolean;
   readonly requestStore: RequestStore | undefined;
+  /** Undefined when no activity is kept: `limits.activity_days` is then 0. */
+  readonly activityStore: ActivityStore | undefined;
+  readonly activityDays: number;
+  readonly messageStore: MessageStore | undefined;
+  readonly messageLimits: MessageLimits;
+  protected readonly messageMinute: Limiter;
+  protected readonly messageDay: Limiter;
+  /** The devices whose `lastUsed` is this minute already. */
+  #used: { minute: string; devices: Set<string> } = { minute: "", devices: new Set() };
+  readonly #purged = new Map<string, number>();
+  readonly #fileOf = new Map<string, Downloaded>();
+  #messageWrites: Promise<unknown> = Promise.resolve();
   /** The origins whose pages may read this server (SPEC.md § 2.5), `*` for every one. */
   readonly corsOrigins: ReadonlySet<string>;
   /** The routes going away (SPEC.md § 3.4), by path below the base. */
@@ -119,6 +154,8 @@ export abstract class AppBase {
     this.base = trimSlashes(base);
     this.software = options.software;
     this.motd = options.motd;
+    this.language = options.language ?? "en";
+    this.about = options.about;
     this.authenticate = options.authenticate;
     this.public = options.public ?? true;
     this.anonymousScopes = new Set(options.anonymousScopes ?? ["library", "cheats"]);
@@ -139,10 +176,16 @@ export abstract class AppBase {
     this.nonces = new sig.NonceCache(2 * skew, 200_000, undefined, 20_000);
     this.desk =
       options.accounts !== undefined
-        ? new PairingDesk(
-            options.accounts,
-            options.tokenLifetime !== undefined ? { lifetime: options.tokenLifetime } : {},
-          )
+        ? new PairingDesk(options.accounts, {
+            paired: (device) =>
+              this.noteActivity({
+                user: device.user,
+                deviceId: device.id,
+                device: device.device,
+                kind: "signed_in",
+              }),
+            ...(options.tokenLifetime !== undefined ? { lifetime: options.tokenLifetime } : {}),
+          })
         : undefined;
     this.onError = options.onError ?? ((e) => console.error(e));
     const ev = options.events === false ? undefined : (options.events ?? {});
@@ -187,6 +230,17 @@ export abstract class AppBase {
     if (this.saveBody > this.saveSize) throw new RangeError("saveBody is at most saveSize (SPEC.md § 9.2)");
     this.encryptedSaves = options.encryptedSaves ?? true;
     this.requestStore = options.requests === true ? new MemoryRequestStore() : options.requests;
+    if (options.accounts === undefined && (options.activity !== undefined || options.messages !== undefined))
+      throw new TypeError("activity and messages are an account's: give accounts too");
+    const days = options.activityDays ?? ACTIVITY_DAYS;
+    if (!Number.isInteger(days) || days < 0 || days > ACTIVITY_DAYS_LIMIT)
+      throw new RangeError(`activityDays is 0 to ${ACTIVITY_DAYS_LIMIT} (SPEC.md § 5.8)`);
+    if (days > 0) this.activityStore = options.activity === true ? new MemoryActivityStore() : options.activity;
+    this.activityDays = this.activityStore !== undefined ? days : 0;
+    this.messageStore = options.messages === true ? new MemoryMessageStore() : options.messages;
+    this.messageLimits = messageLimits(options.messageLimits);
+    this.messageMinute = new Limiter(this.messageLimits.perMinute, 60);
+    this.messageDay = new Limiter(this.messageLimits.perDay, 86400);
     for (const origin of options.corsOrigins ?? []) {
       if (origin !== "*" && !ORIGIN.test(origin))
         throw new RangeError(
@@ -280,6 +334,11 @@ export abstract class AppBase {
     let hide: ((platform: string, titleId: string) => boolean) | undefined;
     for (const e of hub.after(after)) {
       if (e.event === "shutdown" || e.event === "ready") continue;
+      if (e.event === "message") {
+        const data = this.visibleMessage(account, e);
+        if (data !== undefined) out.push([e, data]);
+        continue;
+      }
       const scope = e.audience.scope ?? EVENT_SCOPES[e.event];
       // The event `request` also goes to the scope admin, whoever's request it is (SPEC.md § 11, L-11-6).
       const adminSees = e.event === "request" && account.scopes.has("admin");
@@ -307,9 +366,28 @@ export abstract class AppBase {
         out.push([e, { schema: SCHEMA, families: [...families].sort(), platforms: [...platforms].sort() }]);
         continue;
       }
-      out.push([e, e.data]);
+      out.push([e, adminSees && e.audience.user !== undefined ? { ...e.data, user: e.audience.user } : e.data]);
     }
     return out;
+  }
+
+  /**
+   * The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an admin,
+   * with whose conversation it is, when a message was written.
+   */
+  private visibleMessage(account: Account, e: HubEvent): Record<string, unknown> | undefined {
+    if (account.state === "frozen") return undefined;
+    const { unread: counts, ...data } = e.data;
+    const unread =
+      typeof counts === "object" && counts !== null && account.name !== undefined && Object.hasOwn(counts, account.name)
+        ? (counts as Record<string, unknown>)[account.name]
+        : undefined;
+    const mine = unread !== undefined && account.scopes.has("messages");
+    const admin = data["id"] !== undefined && account.scopes.has("admin");
+    if (!mine && !admin) return undefined;
+    if (admin && e.audience.user !== undefined) data["user"] = e.audience.user;
+    if (mine) data["unread"] = unread;
+    return data;
   }
 
   /** Whether a stream's caller may still read events (§ 18.1, L-18.1-8): its token not revoked, its account not frozen nor gone. */
@@ -570,7 +648,8 @@ export abstract class AppBase {
       const account = await this.account(request);
       await this.checkSignature(request, account);
       if (request.method !== "GET" && request.method !== "HEAD") throw methodNotAllowed(["GET", "HEAD"]);
-      return jsonResponse(request, await this.handshake(account));
+      await this.deviceUsed(account);
+      return jsonResponse(request, await this.handshake(account, request.languages));
     }
     const prefix = `${this.base}/v1/`;
     if (!path.startsWith(prefix)) throw notFound("No such route on this server.");
@@ -588,8 +667,15 @@ export abstract class AppBase {
     const literal = (m: { route: Route }) => m.route.pattern.filter((p) => p !== "{}").length;
     const best = Math.max(...matched.map(literal));
     matched = matched.filter((m) => literal(m) === best);
+    const icon = matched.find((m) => m.route.family === "icon");
+    if (icon !== undefined) {
+      // Whoever reaches the server reads it, whatever token it sends (L-4.2-14).
+      if (!icon.route.methods.includes(request.method)) throw methodNotAllowed([...icon.route.methods]);
+      return this.hServerIcon(request, icon.args[0] ?? "");
+    }
     const account = await this.account(request);
     await this.checkSignature(request, account);
+    await this.deviceUsed(account);
     const chosen = matched.find((m) => m.route.methods.includes(request.method));
     if (chosen === undefined) throw methodNotAllowed([...new Set(matched.flatMap((m) => m.route.methods))]);
     this.allow(account, chosen.route.family);
@@ -707,7 +793,10 @@ export abstract class AppBase {
     if (family === "requests") return this.requestStore !== undefined;
     if (family === "deltas") return this.library.families.has("deltas") && this.library.chunks !== undefined;
     if (family === "sections") return this.library.families.has("sections") && this.library.sections !== undefined;
-    if (family === "pairing" || family === "signatures" || family === "admin") return this.accounts !== undefined;
+    if (["pairing", "signatures", "admin", "account", "account.read", "sign_out"].includes(family))
+      return this.accounts !== undefined;
+    if (family === "messages" || family === "admin.messages") return this.messageStore !== undefined;
+    if (family === "icon") return this.about?.iconFile !== undefined;
     if (family === "changes") return this.library.families.has("library") && this.library.journal() !== undefined;
     return this.library.families.has(family);
   }
@@ -726,6 +815,7 @@ export abstract class AppBase {
     if (family === "pairing") return; // whoever reaches the server may ask to pair (SPEC.md § 4.2, § 5.2)
     if (account.state === "anonymous" && (!this.public || ACCOUNT_FAMILIES.has(family)))
       throw unauthorized("This server asks for a token.");
+    if (family === "sign_out") return; // a frozen account's device too (L-5.8-7)
     if (account.state === "frozen")
       throw new HttpProblem(403, "account_frozen", "This account may do nothing for now.", { title: "Account frozen" });
     if (family === "events") {
@@ -734,22 +824,28 @@ export abstract class AppBase {
         throw new HttpProblem(403, "forbidden", "This account may read no event.");
       return;
     }
+    if (family === "account") return; // whatever the token's scopes (SPEC.md § 5.8)
     const scope = SCOPE_OF[family];
     if (scope === undefined || !account.scopes.has(scope))
       throw new HttpProblem(403, "forbidden", `This account lacks the scope ${scope}.`);
   }
 
+  /** Whether `account` may use `family`. */
+  protected may(account: Account, family: string): boolean {
+    try {
+      this.allow(account, family);
+      return true;
+    } catch (e) {
+      if (!(e instanceof HttpProblem)) throw e;
+      return false;
+    }
+  }
+
   features(account: Account): Record<string, number> {
     const out: Record<string, number> = {};
     for (const family of FAMILIES) {
-      try {
-        if (!(family in SCOPE_OF) && family !== "events") throw notFound();
-        this.allow(account, family);
-        out[family] = SCHEMA;
-      } catch (e) {
-        if (!(e instanceof HttpProblem)) throw e;
-        out[family] = 0;
-      }
+      const known = family in SCOPE_OF || family === "events" || family === "account";
+      out[family] = known && this.may(account, family) ? SCHEMA : 0;
     }
     // The same for every caller (SPEC.md § 4.2): whoever reaches the server may pair, with a key.
     out["pairing"] = out["signatures"] = this.accounts !== undefined ? SCHEMA : 0;
@@ -769,8 +865,8 @@ export abstract class AppBase {
     return [...found].sort();
   }
 
-  /** The handshake document (SPEC.md § 4.2) for `account`. */
-  async handshake(account: Account): Promise<Record<string, unknown>> {
+  /** The handshake document (SPEC.md § 4.2) for `account`, its texts in the best of `languages` they have. */
+  async handshake(account: Account, languages: readonly string[] = []): Promise<Record<string, unknown>> {
     const acc: Record<string, unknown> = { state: account.state, scopes: [...account.scopes].sort() };
     if (account.name) acc["name"] = account.name;
     if (account.state !== "anonymous") acc["bound"] = account.key !== undefined;
@@ -780,10 +876,12 @@ export abstract class AppBase {
     doc["base"] = this.base;
     doc["versions"] = [1];
     doc["platforms"] = await this.platforms();
-    if (this.motd) {
-      doc["motd"] = this.motd;
-      doc["language"] = "en";
-    }
+    const text = this.motd || this.about?.text;
+    const language = text ? languageOf(text, languages, this.language) : this.language;
+    if (this.motd) doc["motd"] = inLanguage(this.motd, language);
+    if (text) doc["language"] = language; // one language for both (SPEC.md § 4.2)
+    if (this.about !== undefined)
+      doc["about"] = this.about.document(`${this.base}/v1/server/icon/${this.about.iconName}`, language);
     const features = this.features(account);
     doc["account"] = acc;
     doc["features"] = features;
@@ -803,8 +901,194 @@ export abstract class AppBase {
       limits["save_size"] = this.saveSize;
       limits["saves_kept_per_title"] = this.savesKept;
     }
+    if (this.accounts !== undefined) limits["activity_days"] = this.activityDays; // the same for all (L-5.8-12)
+    if (this.may(account, "messages") || this.may(account, "admin.messages")) {
+      const m = this.messageLimits;
+      limits["message_size"] = m.size;
+      limits["messages_per_minute"] = m.perMinute;
+      limits["messages_per_day"] = m.perDay;
+      limits["messages_kept"] = m.kept;
+      limits["message_days"] = m.days;
+    }
     doc["limits"] = limits;
     return doc;
+  }
+
+  /** The server's icon (L-4.2-14), without a token. */
+  protected abstract hServerIcon(request: ServerRequest, name: string): ServerResponse;
+
+  // What an account's devices did (SPEC.md § 5.8).
+
+  /** Notes when the device's token last came, to the minute (L-5.8-4): written once a minute at most. */
+  private async deviceUsed(account: Account): Promise<void> {
+    if (this.accounts?.used === undefined || account.device === undefined) return;
+    const minute = `${utc().slice(0, 17)}00Z`;
+    if (this.#used.minute !== minute) this.#used = { minute, devices: new Set() };
+    if (this.#used.devices.has(account.device)) return;
+    this.#used.devices.add(account.device);
+    await this.accounts.used(account.device, minute);
+  }
+
+  /** Whether to erase what is old in `what`: once a minute at most, unless asked `now`. */
+  private due(what: string, now = false): boolean {
+    const at = performance.now();
+    if (!now && at - (this.#purged.get(what) ?? Number.NEGATIVE_INFINITY) < 60_000) return false;
+    this.#purged.set(what, at);
+    return true;
+  }
+
+  private static ago(seconds: number): string {
+    return utc(new Date(Date.now() - seconds * 1000));
+  }
+
+  /**
+   * Keeps an item of an account's activity, now; a download already noted within a day for this device and title is
+   * the same one, however many requests it takes (L-5.8-11).
+   */
+  async noteActivity(item: Omit<NewActivity, "id" | "time">): Promise<void> {
+    if (this.activityStore === undefined) return;
+    await this.activityOf(item.user);
+    await this.activityStore.add({ ...item, id: newActivityId(), time: utc() }, AppBase.ago(86400));
+  }
+
+  /** Notes what the caller's device did with a title. */
+  protected async note(account: Account, kind: string, platform: string, titleId: string): Promise<void> {
+    if (this.activityStore === undefined || account.device === undefined) return;
+    const name = await this.titleName(platform, titleId);
+    await this.noteActivity({
+      user: AppBase.owner(account),
+      deviceId: account.device,
+      device: account.deviceName ?? "?",
+      kind,
+      platform,
+      titleId,
+      ...(name !== undefined ? { name } : {}),
+    });
+  }
+
+  /** An account's activity, the newest first; what is older than `activityDays` is erased (L-5.8-12). */
+  async activityOf(user: string): Promise<readonly StoredActivity[]> {
+    if (this.activityStore === undefined) return [];
+    const since = AppBase.ago(this.activityDays * 86400);
+    if (this.due("activity")) await this.activityStore.purge(since);
+    return this.activityStore.activity(user, since);
+  }
+
+  /**
+   * Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6). Notes it in its
+   * account's activity. For a server's own pages too; false when there is no such device.
+   */
+  async revokeDevice(deviceId: string): Promise<boolean> {
+    if (this.accounts === undefined) throw new TypeError("this server keeps no accounts");
+    const device: Device | undefined = (await this.accounts.devices()).find((d) => d.id === deviceId);
+    if (!(await this.accounts.revoke(deviceId))) return false;
+    if (device !== undefined)
+      await this.noteActivity({
+        user: device.user,
+        deviceId: device.id,
+        device: device.device,
+        kind: "signed_out",
+      });
+    this.hub?.wake(); // its streams end (SPEC.md § 18.1)
+    return true;
+  }
+
+  /** A title's name, from the library's titles, else its apps. */
+  protected async titleName(platform: string, titleId: string): Promise<string | undefined> {
+    const same = (t: { platform: string; title_id: string }): boolean =>
+      t.platform === platform && t.title_id === titleId;
+    if (this.library.families.has("titles")) {
+      const title = (await this.library.titles([])).find(same);
+      if (title !== undefined) return title.name;
+    }
+    if (!this.library.families.has("library")) return undefined;
+    return (await this.library.apps()).find((a) => same(a) && a.name)?.name;
+  }
+
+  protected async homebrewNamed(platform: string, id: string): Promise<Homebrew | undefined> {
+    if (!this.library.families.has("homebrew")) return undefined;
+    return (await this.library.homebrew([])).find((e) => e.platform === platform && e.id === id);
+  }
+
+  /**
+   * A device read a file of an app or of a homebrew: what it is is looked up once per file, whose id never names
+   * another.
+   */
+  protected async noteDownload(account: Account, fileId: string): Promise<void> {
+    if (this.activityStore === undefined || account.device === undefined) return;
+    let what = this.#fileOf.get(fileId);
+    if (what === undefined) {
+      what = await this.whatIs(fileId);
+      if (what === undefined) return;
+      if (this.#fileOf.size >= 1024) this.#fileOf.clear();
+      this.#fileOf.set(fileId, what);
+    }
+    await this.noteActivity({
+      user: AppBase.owner(account),
+      deviceId: account.device,
+      device: account.deviceName ?? "?",
+      kind: "download",
+      ...what,
+    });
+  }
+
+  private async whatIs(fileId: string): Promise<Downloaded | undefined> {
+    const tail = `/files/${fileId}`;
+    const app = (await this.library.apps()).find((a) => a.file.endsWith(tail));
+    if (app !== undefined) {
+      const name = await this.titleName(app.platform, app.title_id);
+      return { platform: app.platform, titleId: app.title_id, ...(name !== undefined ? { name } : {}) };
+    }
+    if (!this.library.families.has("homebrew")) return undefined;
+    const entry = (await this.library.homebrew([])).find((e) => packagesOf(e).some((p) => p.file.endsWith(tail)));
+    return entry !== undefined ? { platform: entry.platform, homebrew: entry.id, name: entry.name } : undefined;
+  }
+
+  // Messages (SPEC.md § 5.9), as the other families count them.
+
+  protected get messages(): MessageStore {
+    return this.messageStore as MessageStore;
+  }
+
+  /** Runs `write` once the writes of messages before it are done: a store may be async. */
+  protected writingMessages<T>(write: () => Promise<T>): Promise<T> {
+    const done = this.#messageWrites.then(write);
+    this.#messageWrites = done.catch(() => undefined);
+    return done;
+  }
+
+  /** Erases what is older than `message_days` or past its `expires` (L-5.9-19). */
+  protected async purgeMessages(now = false): Promise<void> {
+    if (this.due("messages", now)) await this.messages.purge(AppBase.ago(this.messageLimits.days * 86400), utc());
+  }
+
+  /** Those not yet to be erased: none is shown past its time, whenever it is erased. */
+  private live(found: readonly StoredMessage[]): StoredMessage[] {
+    const until = AppBase.ago(this.messageLimits.days * 86400);
+    const now = utc();
+    return found.filter((m) => m.created > until && (m.expires === undefined || m.expires > now));
+  }
+
+  /** What an account sees, the oldest first. */
+  async messagesOf(user: string): Promise<StoredMessage[]> {
+    await this.purgeMessages();
+    return this.live(await this.messages.view(user));
+  }
+
+  /**
+   * What the administrators see, the oldest first: every conversation and the announcements, or one account's
+   * conversation. For a server's own pages too.
+   */
+  async everyMessage(user?: string): Promise<StoredMessage[]> {
+    await this.purgeMessages();
+    return this.live(await this.messages.every(user));
+  }
+
+  /** The messages an account sees, and those of the server it has not read. */
+  async messageCounts(user: string): Promise<{ messages: number; unread: number }> {
+    const seen = await this.messagesOf(user);
+    const read = await this.messages.readUpTo(user);
+    return { messages: seen.length, unread: seen.filter((m) => m.sender === "server" && m.seq > read).length };
   }
 
   // Rating caps (SPEC.md § 5.6).
@@ -828,8 +1112,8 @@ export abstract class AppBase {
     for (const a of await this.library.apps()) if (a.file.endsWith(tail) && hide(a.platform, a.title_id)) return true;
     if (this.library.families.has("homebrew")) {
       for (const e of await this.library.homebrew([])) {
-        const files = [e.package, ...(e.packages ?? [])].map((p) => p.file);
-        if (files.some((f) => f.endsWith(tail)) && ratings.hidden(e.ratings, account.ratingCap)) return true;
+        if (packagesOf(e).some((p) => p.file.endsWith(tail)) && ratings.hidden(e.ratings, account.ratingCap))
+          return true;
       }
     }
     return false;

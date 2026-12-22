@@ -2,6 +2,7 @@ import { SCHEMA } from "../base.ts";
 import type * as ed25519 from "../ed25519.ts";
 import type { App } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
+import { packagesOf } from "../homebrew.ts";
 import { missing } from "../missing.ts";
 import { signGrant } from "../peers.ts";
 import * as ratings from "../ratings.ts";
@@ -130,7 +131,9 @@ export abstract class AppLibrary extends AppBase {
     const id = args[0] ?? "";
     const file = await this.library.file(id);
     if (file === undefined || (await this.fileHidden(account, id))) throw notFound("No such file; read the app again.");
-    return fileResponse(request, file);
+    const response = fileResponse(request, file);
+    if (request.method === "GET") await this.noteDownload(account, id);
+    return response;
   }
 
   async hChanges(request: ServerRequest, account: Account): Promise<ServerResponse> {
@@ -227,7 +230,7 @@ export abstract class AppLibrary extends AppBase {
       for (const e of await this.library.homebrew(request.languages)) {
         if ((platform !== undefined && e.platform !== platform) || ratings.hidden(e.ratings, account.ratingCap))
           continue;
-        const p = [e.package, ...(e.packages ?? [])].find((x) => x.sha256 === sha);
+        const p = packagesOf(e).find((x) => x.sha256 === sha);
         if (p !== undefined) return p.size;
       }
     }
