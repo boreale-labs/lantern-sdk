@@ -96,6 +96,9 @@ typedef struct lantern_message_subject lantern_message_subject;
 typedef struct lantern_message lantern_message;
 typedef struct lantern_messages lantern_messages;
 typedef struct lantern_admin_messages lantern_admin_messages;
+typedef struct lantern_app_backup_encryption lantern_app_backup_encryption;
+typedef struct lantern_app_backup lantern_app_backup;
+typedef struct lantern_app_backups lantern_app_backups;
 typedef struct lantern_peer_reply lantern_peer_reply;
 typedef struct lantern_grant lantern_grant;
 typedef struct lantern_sync_state_collections lantern_sync_state_collections;
@@ -760,6 +763,27 @@ LANTERN_API const lantern_message* lantern_admin_messages_get_items_at(const lan
 LANTERN_API bool lantern_admin_messages_get_total(const lantern_admin_messages* value, uint64_t* out);
 LANTERN_API lantern_str lantern_admin_messages_get_next(const lantern_admin_messages* value);
 
+/* AppBackupEncryption: An app's own backup's metadata. */
+LANTERN_API lantern_str lantern_app_backup_encryption_get_scheme(const lantern_app_backup_encryption* value);
+LANTERN_API lantern_str lantern_app_backup_encryption_get_key_id(const lantern_app_backup_encryption* value);
+
+/* AppBackup: An app's own backup. */
+LANTERN_API lantern_str lantern_app_backup_get_platform(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_homebrew(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_backup_id(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_created(const lantern_app_backup* value);
+LANTERN_API bool lantern_app_backup_get_size(const lantern_app_backup* value, uint64_t* out);
+LANTERN_API bool lantern_app_backup_get_sha256(const lantern_app_backup* value, uint8_t out[32]);
+LANTERN_API lantern_str lantern_app_backup_get_device(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_device_id(const lantern_app_backup* value);
+LANTERN_API const lantern_app_backup_encryption* lantern_app_backup_get_encryption(const lantern_app_backup* value);
+
+/* AppBackups: GET <base>/v1/app-backups: the account's, newest first. */
+LANTERN_API size_t lantern_app_backups_get_items_count(const lantern_app_backups* value);
+LANTERN_API const lantern_app_backup* lantern_app_backups_get_items_at(const lantern_app_backups* value, size_t index);
+LANTERN_API bool lantern_app_backups_get_total(const lantern_app_backups* value, uint64_t* out);
+LANTERN_API lantern_str lantern_app_backups_get_next(const lantern_app_backups* value);
+
 /* PeerReply: A peer's answer, unicast, to a discovery request that asks for peers. */
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value);
 LANTERN_API lantern_str lantern_peer_reply_get_uid(const lantern_peer_reply* value);
@@ -914,6 +938,12 @@ LANTERN_API lantern_status lantern_read_message(const char* text, size_t size, c
 /* admin-messages.json */
 LANTERN_API lantern_status lantern_read_admin_messages(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_admin_messages** out, lantern_error* error);
+/* app-backups.json */
+LANTERN_API lantern_status lantern_read_app_backups(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_app_backups** out, lantern_error* error);
+/* app-backup.json */
+LANTERN_API lantern_status lantern_read_app_backup(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_app_backup** out, lantern_error* error);
 /* discovery-peer.json */
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error);
@@ -962,6 +992,8 @@ LANTERN_API void lantern_account_activity_free(lantern_account_activity* value);
 LANTERN_API void lantern_messages_free(lantern_messages* value);
 LANTERN_API void lantern_message_free(lantern_message* value);
 LANTERN_API void lantern_admin_messages_free(lantern_admin_messages* value);
+LANTERN_API void lantern_app_backups_free(lantern_app_backups* value);
+LANTERN_API void lantern_app_backup_free(lantern_app_backup* value);
 LANTERN_API void lantern_peer_reply_free(lantern_peer_reply* value);
 LANTERN_API void lantern_grant_free(lantern_grant* value);
 LANTERN_API void lantern_sync_state_free(lantern_sync_state* value);

@@ -32,7 +32,11 @@ LANTERN_TEST_DISCOVERY_PORT, LANTERN_TEST_PEER (the peer's origin),
 LANTERN_TEST_PEER_DISCOVERY_PORT, LANTERN_TEST_STATIC (the static
 library's root URL) and LANTERN_TEST_STATIC_DIR (its folder), and with
 --tls LANTERN_TEST_TLS, LANTERN_TEST_TLS_SPKI (the SHA-256 of the
-certificate's SPKI, hex). The test binary runs in a folder made for the
+certificate's SPKI, hex) and LANTERN_TEST_TLS_ECHO (a server of that
+certificate that answers a POST with its body's length and SHA-256).
+LANTERN_TEST_SWAP, when Python's `cryptography` is there, is a folder of
+backups of an app (§ 9.5) sealed by python/src/lantern; the test binary
+leaves its own there, which that library then opens. The test binary runs in a folder made for the
 run, where it finds tls-cert.pem (the certificate, PEM). A hostile run
 reads LANTERN_TEST_HOSTILE (the scenario's JSON line) and, in the folder
 made for that scenario, hostile.log (where the server logs each request it
@@ -41,6 +45,8 @@ happens. Standard library only, openssl for --tls, and the `cryptography`
 package for the hostile TLS scenarios.
 """
 import argparse
+import hashlib
+import http.server
 import json
 import os
 import random
@@ -50,6 +56,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -139,6 +146,81 @@ def self_signed(folder):
     return cert, key
 
 
+class Echo(http.server.BaseHTTPRequestHandler):
+    """Answers a POST with its body's length and SHA-256: "<length> <hex>"."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        left = length = int(self.headers["Content-Length"])
+        digest = hashlib.sha256()
+        while left:
+            got = self.rfile.read(min(left, 65536))
+            if not got:  # the client stopped
+                self.close_connection = True
+                return
+            digest.update(got)
+            left -= len(got)
+        body = f"{length} {digest.hexdigest()}".encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def echo_over_tls(cert, key):
+    """Serves Echo with that certificate, until this script ends; its origin."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), Echo)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    server.handle_error = lambda *_: None  # a client that goes away is part of the test
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"https://127.0.0.1:{server.server_address[1]}"
+
+
+# What each language seals for the other (SPEC.md § 9.5): fictional, as everywhere.
+SWAP_HOMEBREW = "org.example.frostline"
+SWAP_KEY = bytes(range(32))
+
+
+def swap_content(seed, size):
+    return bytes((i * 31 + seed) % 253 for i in range(size))
+
+
+def python_sdk():
+    """lantern.e2e of this repository's Python library; None when it cannot seal here (no `cryptography`)."""
+    source = Path(__file__).resolve().parents[3] / "python" / "src"
+    try:
+        import cryptography  # noqa: F401
+    except ImportError:
+        return None
+    if not source.is_dir():
+        return None
+    sys.path.insert(0, str(source))
+    from lantern import e2e
+    return e2e
+
+
+def read_swapped(e2e, folder):
+    """Opens with the Python library what the tests sealed with the C++ one: 0, or 1 when one does not open."""
+    for name, size in (("small", 120), ("large", 200000)):
+        path = folder / f"cpp-{name}.bin"
+        try:
+            opened = e2e.decrypt(e2e.SaveKey(SWAP_KEY), path.read_bytes(), homebrew=SWAP_HOMEBREW)
+        except (OSError, e2e.RefusedBackup) as error:
+            sys.stderr.write(f"run_server: the Python library does not open {path.name}: {error}\n")
+            return 1
+        if opened != swap_content(11, size):
+            sys.stderr.write(f"run_server: {path.name} opens to something else\n")
+            return 1
+    print("run_server: the Python library opened the C++ library's backups")
+    return 0
+
+
 def stop(pid):
     try:
         os.killpg(pid, signal.SIGTERM)
@@ -198,6 +280,7 @@ def main(argv=None):
                 sys.path.insert(0, str(spec))
                 from server import lantern_server
                 env["LANTERN_TEST_TLS"] = f"https://127.0.0.1:{tls_port}"
+                env["LANTERN_TEST_TLS_ECHO"] = echo_over_tls(cert, key)
                 env["LANTERN_TEST_TLS_SPKI"] = lantern_server.spki_sha256(cert.read_text(encoding="ascii"))
             # A peer of the public server, holding the library's files (§ 19.4)
             peer_port, peer_discovery = free_port(), free_port(socket.SOCK_DGRAM)
@@ -242,7 +325,20 @@ def main(argv=None):
             env["LANTERN_TEST_KEY"] = (private_dir / "device.key").read_text(encoding="ascii").strip()
             env["LANTERN_TEST_DISCOVERY_PORT"] = str(discovery_port)
             env["LANTERN_TEST_DNSSD_PORT"] = str(dnssd_port)
+            # Backups of an app sealed by the Python library for the C++ one, then the other way round
+            e2e = None if args.tls else python_sdk()
+            if e2e is not None:
+                swap = tmp / "swap"
+                swap.mkdir()
+                for name, size in (("small", 120), ("large", 200000)):
+                    (swap / f"python-{name}.bin").write_bytes(
+                        e2e.encrypt(e2e.SaveKey(SWAP_KEY), swap_content(7, size), homebrew=SWAP_HOMEBREW))
+                env["LANTERN_TEST_SWAP"] = str(swap)
+            elif not args.tls:
+                sys.stderr.write("run_server: no Python library to swap backups with (`cryptography` is missing)\n")
             code = subprocess.run(command, env=env, cwd=tmp).returncode
+            if e2e is not None and not code and not any(o.startswith(("-tc", "--test-case")) for o in command[1:]):
+                code = read_swapped(e2e, swap)
             if args.hostile_server:
                 code = code or hostile_runs(args.hostile_server, command, env, args.tls, tmp)
             return code

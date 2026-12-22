@@ -58,6 +58,26 @@ class ConnectionCheck
     [[nodiscard]] virtual bool accept(std::span<const std::uint8_t> spki_der) = 0;
 };
 
+// Where an upload reads its bytes from (a resumable one, § 9.3; a request's body,
+// Request::source). It is read more than once (the digest, the sending, each resumption): of an encrypted
+// backup the bytes must stay the same, byte for byte, through all of them (§ 9.4, L-9.4-10), as a chunk's
+// nonce is its index alone. Give a snapshot, or a file nothing writes; EncryptingSource refuses a chunk that
+// changed.
+class UploadSource
+{
+  public:
+    UploadSource()                               = default;
+    UploadSource(const UploadSource&)            = default;
+    UploadSource(UploadSource&&)                 = default;
+    UploadSource& operator=(const UploadSource&) = default;
+    UploadSource& operator=(UploadSource&&)      = default;
+    virtual ~UploadSource()                      = default;
+
+    // Fills `out` with the bytes from `offset` on; `out` is never past their
+    // end.
+    [[nodiscard]] virtual Result<void> read(std::uint64_t offset, std::span<std::byte> out) = 0;
+};
+
 struct Request
 {
     Method method = Method::get;
@@ -65,6 +85,13 @@ struct Request
     std::string_view url;
     std::span<const Header> headers;
     std::span<const std::byte> body;
+    // A body of `source_size` bytes read a piece at a time, instead of `body`
+    // (which is then empty), so that a large one is never whole in memory. Set
+    // only for a transport whose streams_bodies() says true. An error of the
+    // source's ends the exchange, whose connection is closed, and is what
+    // send() returns.
+    UploadSource* source      = nullptr;
+    std::uint64_t source_size = 0;
     // A peer's connection (§ 19.6): when set, the transport does not ask its
     // ServerTrust or the CA store about the certificate, whose dates, names
     // and chain it ignores (no one vouches for them), and gives the check
@@ -107,6 +134,9 @@ class Transport
     // Category::transport when it could not, or when the answer was cut
     // (what the handler got so far stays valid: a download resumes from it).
     [[nodiscard]] virtual Result<void> send(const Request& request, ResponseHandler& handler) = 0;
+    // Whether send() reads Request::source. False unless a transport says so:
+    // the client then gives it the whole body, in memory.
+    [[nodiscard]] virtual bool streams_bodies() const noexcept { return false; }
 };
 
 // Where a request signer adds its headers.

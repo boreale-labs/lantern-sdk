@@ -25,7 +25,15 @@ class CannedStream final : public http1::Stream
     {
     }
 
-    Result<void> write(std::span<const char>) override { return {}; }
+    std::string sent;
+    std::size_t largest_write = 0;
+
+    Result<void> write(std::span<const char> bytes) override
+    {
+        sent.append(bytes.data(), bytes.size());
+        largest_write = std::max(largest_write, bytes.size());
+        return {};
+    }
 
     Result<std::size_t> read(std::span<char> buffer) override
     {
@@ -65,7 +73,55 @@ Result<void> run(std::string answer, Collect& out, http1::Persistence* keep = nu
 
 constexpr std::string_view head = "HTTP/1.1 200 OK\r\n";
 
+// Bytes i % 251, until `fails_at`.
+class Counting final : public UploadSource
+{
+  public:
+    std::uint64_t fails_at = UINT64_MAX;
+    Result<void> read(std::uint64_t offset, std::span<std::byte> out) override
+    {
+        if (offset + out.size() > fails_at)
+            return fail(Category::storage, "the card was taken out");
+        for (std::size_t i = 0; i < out.size(); ++i)
+            out[i] = static_cast<std::byte>((offset + i) % 251);
+        return {};
+    }
+};
+
 } // namespace
+
+TEST_CASE("http1: a body read a piece at a time is sent whole, its length first; a source's error ends it")
+{
+    constexpr std::size_t size = 100000;
+    const auto url             = split_url("http://127.0.0.1:1/x");
+    REQUIRE(url);
+    Counting source;
+    Request request;
+    request.method      = Method::post;
+    request.url         = "http://127.0.0.1:1/x";
+    request.source      = &source;
+    request.source_size = size;
+    CannedStream stream("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+    Collect out;
+    http1::Persistence keep;
+    REQUIRE(http1::exchange(stream, *url, request, out, &keep));
+    CHECK(keep.reusable);
+    CHECK(stream.sent.contains("\r\nContent-Length: 100000\r\n"));
+    const std::size_t body = stream.sent.find("\r\n\r\n") + 4;
+    REQUIRE(stream.sent.size() - body == size);
+    bool same = true;
+    for (std::size_t i = 0; i < size; ++i)
+        same = same && static_cast<unsigned char>(stream.sent[body + i]) == i % 251;
+    CHECK(same);
+    CHECK(stream.largest_write <= 16384);
+
+    source.fails_at = 50000;
+    CannedStream cut("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+    const auto failed = http1::exchange(cut, *url, request, out, &keep);
+    REQUIRE_FALSE(failed);
+    CHECK(failed.error().category() == Category::storage);
+    CHECK_FALSE(keep.reusable); // the connection has half a body
+}
 
 TEST_CASE("http1: chunked as the last coding of a list is chunked")
 {

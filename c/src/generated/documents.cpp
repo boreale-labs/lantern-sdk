@@ -3516,6 +3516,107 @@ LANTERN_API lantern_str lantern_admin_messages_get_next(const lantern_admin_mess
     return v ? view(v->next) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_app_backup_encryption_get_scheme(const lantern_app_backup_encryption* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->scheme) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_app_backup_encryption_get_key_id(const lantern_app_backup_encryption* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->key_id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_platform(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->platform) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_homebrew(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->homebrew) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_backup_id(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->backup_id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_created(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->created) : empty_str();
+}
+
+LANTERN_API bool lantern_app_backup_get_size(const lantern_app_backup* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->size;
+    return true;
+}
+
+LANTERN_API bool lantern_app_backup_get_sha256(const lantern_app_backup* value, uint8_t out[32])
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    copy_digest(v->sha256, out);
+    return true;
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_device(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->device) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_device_id(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->device_id) : empty_str();
+}
+
+LANTERN_API const lantern_app_backup_encryption* lantern_app_backup_get_encryption(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? wrap(&v->encryption) : nullptr;
+}
+
+LANTERN_API size_t lantern_app_backups_get_items_count(const lantern_app_backups* value)
+{
+    const auto* v = as(value);
+    return v ? v->items.size() : 0;
+}
+
+LANTERN_API const lantern_app_backup* lantern_app_backups_get_items_at(const lantern_app_backups* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->items.size())
+        return nullptr;
+    return wrap(&v->items[index]);
+}
+
+LANTERN_API bool lantern_app_backups_get_total(const lantern_app_backups* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->total)
+        return false;
+    *out = *v->total;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_app_backups_get_next(const lantern_app_backups* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->next) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value)
 {
     const auto* v = as(value);
@@ -3995,6 +4096,20 @@ LANTERN_API lantern_status lantern_read_admin_messages(const char* text, size_t 
         [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_admin_messages(input, options); });
 }
 
+LANTERN_API lantern_status lantern_read_app_backups(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_app_backups** out, lantern_error* error)
+{
+    return read_text<lantern::AppBackups>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_app_backups(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_app_backup(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_app_backup** out, lantern_error* error)
+{
+    return read_text<lantern::AppBackup>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_app_backup(input, options); });
+}
+
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error)
 {
@@ -4189,6 +4304,16 @@ LANTERN_API void lantern_message_free(lantern_message* value)
 }
 
 LANTERN_API void lantern_admin_messages_free(lantern_admin_messages* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_app_backups_free(lantern_app_backups* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_app_backup_free(lantern_app_backup* value)
 {
     unbox(as_mutable(value));
 }

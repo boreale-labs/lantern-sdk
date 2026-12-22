@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 26).
+specification's **draft 0.11** (C API version 27).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -673,9 +673,12 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 27 of the API only added to version 26: the accessors of the apps' own backups' documents
+(`lantern_app_backup`, `lantern_app_backups`), read from their JSON by `lantern_read_…()`. The C++ client carries the
+backups; the C API's client and server have no functions for them yet.
+
 Version 26 of the API only added to version 25: the accessors of what those documents say of the apps' own backups
-(`features.app_backups`, the handshake's three limits of them, and an account's total). The client and the server of
-the C API have no functions for the backups yet.
+(`features.app_backups`, the handshake's three limits of them, and an account's total).
 
 Version 25 of the API only added to version 24: the accounts' and the messages' documents (`lantern_account_details`,
 `lantern_account_devices`, `lantern_account_activity`, `lantern_messages`, `lantern_admin_messages`), read from their
