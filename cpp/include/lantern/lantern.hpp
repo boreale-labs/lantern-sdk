@@ -4,6 +4,7 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/announce.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/canonical.hpp>
 #include <lantern/caseless.hpp>
 #include <lantern/chunks.hpp>

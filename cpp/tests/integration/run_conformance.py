@@ -3,7 +3,7 @@
 
     python3 run_conformance.py --demo lantern_demo_server --suite spec/conformance/run.py [--origin ORIGIN]
 
-The suite runs four times, each against a demo server of its own (the
+The suite runs seven times, each against a demo server of its own (the
 pairing and invitation checks leave their address rate limited for a while):
 
 - anonymously, against the public demo;
@@ -13,8 +13,10 @@ pairing and invitation checks leave their address rate limited for a while):
   (--admin-writes: the suite makes an account of its own and deletes it);
 - with the same token against the private demo (`--private`), which asks for
   a token on the library;
-- with the same token against a demo that keeps no encrypted backup
-  (`--no-encrypted-saves`), which must refuse one (L-9.4-5);
+- with the same token against a demo that keeps no encrypted save (`--no-encrypted-saves`), which must refuse one
+  (L-9.4-5), nor any app's own backup (`--app-backups off`), a family it must then not offer (L-9.5-1);
+- with the same token against a demo closed to new backups of an app (`--app-backups closed`), which must refuse one
+  and still list those it has (L-9.5-22);
 - twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores,
   persist.hpp): once on a folder that is empty, once on the folder the first left, as after a restart (the
   accounts, their messages, the requests and the sync data of the first are there, and the checks still pass).
@@ -22,11 +24,11 @@ pairing and invitation checks leave their address rate limited for a while):
 Each run starts the demo (examples/demo_server.cpp, on a free loopback port,
 which the demo prints as its URL), runs `run.py URL --origin ORIGIN`, and stops
 the demo. It fails when a check fails, when a check of the families the demo
-serves (the library with its titles, changes and sections, homebrew, cheats, saves with the encrypted ones,
-requests, the account, messages, administration with its invitations and rating caps, events with their long poll,
+serves (the library with its titles, changes and sections, homebrew, cheats, saves with the encrypted ones, the
+apps' own backups, requests, the account, messages, administration with its invitations and rating caps, events with their long poll,
 grants for peers, sync, pairing, signatures) is not a pass, when an unexpected
 warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests,
-+account, +messages, +admin, +events, +peers and +sync are not among the levels reached (without one the suite cannot
++account, +messages, +admin, +events, +peers and +sync (+app_backups where the demo takes them) are not among the levels reached (without one the suite cannot
 check signed requests, nor the saves, which need the scope `saves`, and says so).
 Warnings allowed: plain HTTP on loopback, and JSON that is not compressed with zstd or br unless the build links
 libzstd or libbrotli (`--compressed`: compression.json must then pass). Standard library only; the suite's schema checks need jsonschema and referencing
@@ -86,6 +88,14 @@ SAVES = [
     "saves.upload-digest", "saves.upload-too-large", "saves.single", "saves.cleanup", "schema.refused.saves",
 ]
 ENCRYPTED_SAVES = ["e2e.upload"]
+# An app's own backups, encrypted on the device (§ 9.5), for a token with the scope app_backups: the limits, what is
+# refused, one sent, listed, read back and opened, the oldest dropped, those of a homebrew erased.
+APP_BACKUPS = [
+    "features.app_backups", "app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle",
+    "app-backups.kept", "app-backups.erase",
+]
+# A server that takes no new one says so, and still lists those it has (L-9.5-22).
+CLOSED_APP_BACKUPS = ["features.app_backups", "app-backups.limits", "app-backups.list", "app-backups.closed"]
 # Requests for games (§ 11), for a token with the scope requests.
 REQUESTS = ["features.requests", "requests.list", "requests.create", "requests.delete"]
 # One's own account (§ 5.8), for a token with the scope account: what it says, its devices, its activity, the
@@ -160,17 +170,20 @@ CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+re
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)
 RUNS = [
     ("anonymous", [], False, (), BASE + ANONYMOUS),
-    ("token", [], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
-    ("private, with a token", ["--private"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC
+    ("token", [], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
+    ("private, with a token", ["--private"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC
      + PRIVATE),
-    ("without encrypted saves", ["--no-encrypted-saves"], True, CORE_LEVELS,
+    ("without encrypted saves nor app backups", ["--no-encrypted-saves", "--app-backups", "off"], True, CORE_LEVELS,
      BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
-    ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
-    ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
+    ("closed to new app backups", ["--app-backups", "closed"], True, CORE_LEVELS + ("+encrypted_saves",),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN
+     + EVENTS + PEERS + SYNC),
+    ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
+    ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
 ]
 
 
@@ -208,6 +221,8 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
         problems.append(f"levels reached: {levels.group(1)}")
     if token and "+encrypted_saves" not in levels_needed and "+encrypted_saves" in levels.group(1):
         problems.append(f"levels reached: {levels.group(1)}, but this server keeps no encrypted backup")
+    if "off" in flags and "+app_backups" in levels.group(1):
+        problems.append(f"levels reached: {levels.group(1)}, but this server does not offer the apps' own backups")
     problems += [f"{check}: {status.get(check, 'absent')}, expected PASS" for check in required
                  if status.get(check) != "PASS"]
     if args.compressed and status.get("compression.json") != "PASS":

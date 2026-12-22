@@ -1,7 +1,8 @@
 // The server core over a small fictional library, for a look and for the
 // conformance run:
 //
-//     lantern_demo_server [port] [--private] [--no-encrypted-saves] [--state DIR]
+//     lantern_demo_server [port] [--private] [--no-encrypted-saves]
+//                         [--app-backups open|closed|off] [--state DIR]
 //                         [--discovery-port N] [--dnssd-port N] [--mdns]
 //     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
 //
@@ -9,7 +10,8 @@
 // device is missing, the files, with its changes and sections, its titles
 // with their images, its homebrew and its cheat sets) to anyone, takes cheat
 // sets from a token with the scope cheats.write, keeps save backups (also
-// encrypted ones) in memory for the accounts with the scope saves, keeps the
+// encrypted ones) in memory for the accounts with the scope saves, keeps what
+// their apps hold, encrypted on the device, for the scope app_backups (§ 9.5), keeps the
 // requests for games of the accounts with the scope requests, keeps their
 // sync data (wishes and what a console has installed, § 20) in memory for the
 // scopes sync.read and sync.write, gives grants for peers (§ 19.3), tells what
@@ -20,16 +22,19 @@
 // writes to those who run the server, who answer (§ 5.9): both kept in memory. An account with the scope
 // admin runs the administration API: accounts, devices, pairings, invitations, requests, messages.
 // `--private` asks for a token on the library; `--no-encrypted-saves` keeps
-// no backup encrypted on the device (a 400, § 9.4). `--state DIR` keeps the accounts, their activity and
-// their messages, the requests, the sync data, the journal of events and the secret of the cursors in files
-// of DIR, so that a restart finds them (persist.hpp): the demo accounts are made the first time only. Plain
-// HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a free one.
+// no save encrypted on the device (a 400, § 9.4); `--app-backups closed` takes no new backup of an app, `off`
+// does not offer them. `--state DIR` keeps the accounts, their activity,
+// their messages and their apps' backups, the requests, the sync data, the journal of events and the secret
+// of the cursors in files of DIR, so that a restart finds them (persist.hpp): the demo accounts are made the
+// first time only. Plain HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0:
+// a free one.
 //
 // It announces itself (announce.hpp) when asked: `--discovery-port N` answers the datagram of § 4.1 on UDP N
 // (47115 is the protocol's), `--dnssd-port N` answers DNS-SD questions on UDP N, on loopback, advertising
 // 127.0.0.1 (a test asks it by its own address), and `--mdns` joins the multicast group on port 5353 and
 // advertises the device's local IPv4 and IPv6 addresses (on ff02::fb too, when the host has IPv6), as a
 // server on a LAN does (which needs a network).
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -78,9 +83,10 @@ int main(int argc, char** argv)
     bool is_private = false;
     bool encrypted  = true;
     std::string state_dir;
-    long discovery_port = -1;
-    long dnssd_port     = -1;
-    bool mdns           = false;
+    long discovery_port   = -1;
+    long dnssd_port       = -1;
+    bool mdns             = false;
+    auto app_backups_mode = lantern::AppBackupsMode::open;
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view flag(argv[i]);
@@ -108,6 +114,19 @@ int main(int argc, char** argv)
             state_dir = argv[++i];
             continue;
         }
+        if (std::string_view(argv[i]) == "--app-backups" && i + 1 < argc)
+        {
+            const std::string_view mode(argv[++i]);
+            if (mode != "open" && mode != "closed" && mode != "off")
+            {
+                std::fprintf(stderr, "--app-backups is open, closed or off\n");
+                return 2;
+            }
+            app_backups_mode = mode == "open" ? lantern::AppBackupsMode::open
+                : mode == "closed"            ? lantern::AppBackupsMode::closed
+                                              : lantern::AppBackupsMode::off;
+            continue;
+        }
         if (std::string_view(argv[i]) == "--private")
         {
             is_private = true;
@@ -123,7 +142,8 @@ int main(int argc, char** argv)
         if (end == argv[i] || *end != '\0' || n < 0 || n > 65535)
         {
             std::fprintf(stderr,
-                "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] [--state DIR] "
+                "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] "
+                "[--app-backups open|closed|off] [--state DIR] "
                 "[--discovery-port N] [--dnssd-port N] [--mdns]\n");
             return 2;
         }
@@ -173,17 +193,20 @@ int main(int argc, char** argv)
     std::unique_ptr<lantern::DurableSyncStore> durable_sync;
     std::unique_ptr<lantern::DurableActivityStore> durable_activity;
     std::unique_ptr<lantern::DurableMessageStore> durable_messages;
+    std::unique_ptr<lantern::DurableAppBackupStore> durable_app_backups;
     std::unique_ptr<lantern::DurableEventLog> event_log;
     lantern::MemoryAccountStore memory_accounts;
     lantern::MemoryRequestStore memory_requests;
     lantern::MemorySyncStore memory_sync(random);
     lantern::MemoryActivityStore memory_activity;
     lantern::MemoryMessageStore memory_messages;
+    lantern::MemoryAppBackupStore memory_app_backups;
     lantern::AccountStore* account_store   = &memory_accounts;
     lantern::RequestStore* request_store   = &memory_requests;
     lantern::SyncStore* sync_store         = &memory_sync;
     lantern::ActivityStore* activity_store = &memory_activity;
     lantern::MessageStore* message_store   = &memory_messages;
+    lantern::AppBackupStore* app_backups   = &memory_app_backups;
     std::optional<std::array<std::uint8_t, 32>> secret;
     bool fresh_accounts = true;
     if (!state_dir.empty())
@@ -197,27 +220,32 @@ int main(int argc, char** argv)
         auto sync_open     = lantern::DurableSyncStore::open(*blobs, random);
         auto activity_open = lantern::DurableActivityStore::open(*blobs);
         auto messages_open = lantern::DurableMessageStore::open(*blobs);
+        auto apps_open     = lantern::DurableAppBackupStore::open(*blobs);
         auto kept_secret   = lantern::durable_secret(*blobs, "secret", random);
         if (!activity_open || !messages_open)
             return report(!activity_open ? activity_open.error() : messages_open.error());
+        if (!apps_open)
+            return report(apps_open.error());
         if (!accounts_open || !requests_open || !sync_open || !kept_secret)
             return report(!accounts_open ? accounts_open.error()
                     : !requests_open     ? requests_open.error()
                     : !sync_open         ? sync_open.error()
                                          : kept_secret.error());
-        durable_accounts = std::move(*accounts_open);
-        durable_requests = std::move(*requests_open);
-        durable_sync     = std::move(*sync_open);
-        durable_activity = std::move(*activity_open);
-        durable_messages = std::move(*messages_open);
-        event_log        = std::make_unique<lantern::DurableEventLog>(*blobs);
-        account_store    = durable_accounts.get();
-        request_store    = durable_requests.get();
-        sync_store       = durable_sync.get();
-        activity_store   = durable_activity.get();
-        message_store    = durable_messages.get();
-        secret           = kept_secret->secret;
-        fresh_accounts   = durable_accounts->state() != lantern::DurableState::loaded;
+        durable_accounts    = std::move(*accounts_open);
+        durable_requests    = std::move(*requests_open);
+        durable_sync        = std::move(*sync_open);
+        durable_activity    = std::move(*activity_open);
+        durable_messages    = std::move(*messages_open);
+        durable_app_backups = std::move(*apps_open);
+        event_log           = std::make_unique<lantern::DurableEventLog>(*blobs);
+        account_store       = durable_accounts.get();
+        request_store       = durable_requests.get();
+        sync_store          = durable_sync.get();
+        activity_store      = durable_activity.get();
+        message_store       = durable_messages.get();
+        app_backups         = durable_app_backups.get();
+        secret              = kept_secret->secret;
+        fresh_accounts      = durable_accounts->state() != lantern::DurableState::loaded;
     }
     if (fresh_accounts)
     {
@@ -241,6 +269,8 @@ int main(int argc, char** argv)
     options.accounts         = account_store;
     options.require_auth     = is_private;
     options.saves            = &saves;
+    options.app_backups      = app_backups;
+    options.app_backups_mode = app_backups_mode;
     options.requests         = request_store;
     options.sync             = sync_store;
     options.activity         = activity_store;
@@ -264,7 +294,7 @@ int main(int argc, char** argv)
     // A cheat set is 1 MiB of text at most (§ 13), escaped in its JSON body
     listen.max_body = std::size_t { 3 } << 20U;
     // A save of up to save_limits.size is streamed to the store, never buffered
-    listen.max_stream = options.save_limits.size;
+    listen.max_stream = std::max(options.save_limits.size, options.app_backup_limits.size);
     auto listener     = lantern::posix::HttpListener::listen(*server, listen);
     if (!listener)
         return report(listener.error());

@@ -111,10 +111,10 @@ for peers and the sync: see
   writes; `EncryptingSource` keeps each chunk's 16-byte tag from its first
   sealing and `read` fails with `Category::integrity` when a chunk seals to
   another, L-9.4-11), the recovery phrase and the QR text, and every secret wiped.
-- **An app's own backups** (§ 9.5, `app_backups`, the client): what an app holds of its user (a play history, its
+- **An app's own backups** (§ 9.5, `app_backups`): what an app holds of its user (a play history, its
   settings), sealed on the device under `lantern-app-e2e-1` with a wrapping key of each homebrew's own, listed, sent,
   opened and erased. Sending and opening keep one 64 KiB chunk in memory, whatever the backup's size. The server core
-  does not offer the family yet.
+  keeps them once its owner turned them on, without ever being able to read one ([below](#server-core)).
 - **Static libraries** (§ 21, `static_library.hpp`): a library read as
   files, over HTTP(S) or through the app's own file I/O, its pages
   chained, its files checked, and what a server would answer computed on
@@ -215,10 +215,10 @@ for peers and the sync: see
 ## Server core
 
 `lantern/server.hpp`: what answers the protocol's routes, with no HTTP
-framework and no socket of its own, as `PeerGate` is for a peer. Ten slices so
+framework and no socket of its own, as `PeerGate` is for a peer. Eleven slices so
 far: **Lantern Core, read-only**, **tokens, pairing and signatures**, the
 library's **changes, sections, titles, homebrew and cheat sets**, the
-**save backups**, the **requests and the administration**, the **events**, and the
+**save backups**, the **apps' own backups**, the **requests and the administration**, the **events**, and the
 **peers and sync**, the **chunk indexes** of differential updates, and the
 **compression** of JSON answers.
 
@@ -251,13 +251,15 @@ library's **changes, sections, titles, homebrew and cheat sets**, the
   `sections`, `homebrew` and `cheats` when the library offers them (the last for
   a caller with the scope `cheats`, which anonymous callers hold on a public
   server), `saves` and `encrypted_saves` for a caller with the scope `saves`
-  when the server has a `SaveStore`, `requests` for a caller with that scope
+  when the server has a `SaveStore`, `app_backups` for a caller with that scope
+  once they are turned on, `requests` for a caller with that scope
   when the server has a `RequestStore`, `admin` for a caller with that scope
   when the account store administers, and `pairing` and `signatures`
   when the server has accounts, and nothing else; the account is
   the caller's (`anonymous`, `active` or `frozen`, its scopes, whether its
   token is bound), `limits.page_size` is the largest page, and, with saves,
-  `save_body`, `save_size` and `saves_kept_per_title`;
+  `save_body`, `save_size` and `saves_kept_per_title`, with the apps' own backups,
+  `app_backup_size` and `app_backups_kept`;
 - the platforms (§ 4.3), the listing of apps (§ 6.2) with `platform`, `type`,
   `format`, `title_id`, `q`, the sorts `name`, `added` and `release`,
   `page_size` and cursors that are sealed (HMAC-SHA-256, a secret drawn from
@@ -525,12 +527,36 @@ and `messages` to the accounts that should have them: a device paired before ask
 account erases its activity and its messages with the rest. `unit/account_messages_tests.cpp` plays both families, and
 the contract of the stores.
 
+**The apps' own backups** (§ 9.5; `options.app_backups`, an `AppBackupStore`, which needs accounts), for the scope
+`app_backups`, which `saves` does not give. A server does not take them until its owner says so:
+`options.app_backups_mode` is `AppBackupsMode::off` by default, `open`, or `closed` (those kept are still listed, given
+and erased, a new one is a `403`), and `Server::set_app_backups_mode()` changes it while the server runs.
+
+```cpp
+lantern::MemoryAppBackupStore kept;                      // or a DurableAppBackupStore, below
+options.accounts          = &accounts;
+options.app_backups       = &kept;
+options.app_backups_mode  = lantern::AppBackupsMode::open;
+options.app_backup_limits = {.size = 8U << 20U, .kept = 10, .total = 256U << 20U};   // the defaults
+```
+
+`POST <base>/v1/app-backups/{homebrew}` keeps what the device encrypted, byte for byte. Its size, its digest, the first
+bytes and key id of `lantern-app-e2e-1` are checked, and what is not encrypted is refused (`400`), not kept, and never
+repeated in the error. The same bytes from the same device are answered with the backup already there (`200`). Past
+`kept` for one homebrew, platform and device, the oldest goes; past `total` for the account, the new one is a `413` and
+nothing goes. `GET <base>/v1/app-backups` lists the account's own (`?homebrew=`, the platform, in pages), `GET` and
+`DELETE .../{homebrew}/{id}` give and erase one, `DELETE .../{homebrew}` all of a homebrew's. Another account's is a
+`404`, for an administrator too, and nothing in the administration API names them. Deleting an account erases them in
+any mode, `off` included. A body is at most `app_backup_limits.size` (64 MiB at most) and is held in memory while it is
+checked: an adapter that streams bodies (`ServerRequest::stream`) must let that size through.
+`unit/server_app_backups_tests.cpp` plays the routes, both stores, and this library's client against the server.
+
 **Administration, invitations and rating caps** (§ 5.5-5.7, the scope `admin`). They
 are offered when the `AccountStore` administers (`administers()`; `MemoryAccountStore`
 does) and `options.admin` is not false. `GET`/`POST <base>/v1/admin/users`,
 `PATCH`/`DELETE <base>/v1/admin/users/{name}` (a frozen account loses its access at
 once; deleting asks `?confirm=<name>`, refuses the caller's own account, and erases
-the account's devices, invitations, pairings waiting, save backups, requests, activity, messages and sync data),
+the account's devices, invitations, pairings waiting, save backups, the apps' own ones, requests, activity, messages and sync data),
 `GET <base>/v1/admin/devices?user=` and `DELETE .../devices/{id}`, the pairings waiting
 and their approval or refusal (`POST .../pairings/{id}`: the scopes granted are at
 most those asked and the account's, with an optional `rating_cap`), the invitations
@@ -629,6 +655,8 @@ server keeps across a restart, each its own blob:
   sees each, and how far each account read.
 - `DurableSyncStore`: per account, the generation, the collections, their items and
   deletions (`<name>.<account>`), read the first time the account is asked for.
+- `DurableAppBackupStore`: the list of the apps' own backups (`<name>`), and the bytes of each in a blob of its own
+  (`<name>.<backup id>`), written before the list names them and removed before it stops naming them.
 - `options.secret` (`durable_secret()` draws one and keeps it): what cursors and `since`
   tokens are sealed with. Without one the server draws its own, and every cursor and token it
   gave dies with it.
@@ -655,10 +683,10 @@ signature's window (`auth.skew`).
 and the conformance run: a thread for each connection (`ListenOptions::max_connections`, 64, then a
 429), a whole-request `deadline` (30 s) on top of the `timeout` of each read, `Connection: close`, a body
 of `Content-Length` bytes, plain HTTP on loopback by default; the connections the
-server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--state DIR]`
+server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--app-backups open|closed|off] [--state DIR]`
 (`examples/`) serves a small fictional library through it, says who runs it (`examples/demo_about.hpp`), keeps backups
-(`MemorySaveStore`), activity and messages, requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
-memory (`--state DIR`: the accounts, their activity and messages, requests, sync data, journal of events and secret in
+(`MemorySaveStore`), the apps' own ones (`MemoryAppBackupStore`), activity and messages, requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
+memory (`--state DIR`: the accounts, their activity, messages and apps' backups, requests, sync data, journal of events and secret in
 files of DIR, so that a restart finds them), gives grants for peers (a fixed demo key), with the accounts of
 `examples/demo_accounts.hpp` (mira, noor and the token of mira's console,
 bound to a key made from a fixed phrase), and prints its URL; the conformance
@@ -669,11 +697,11 @@ build/dev/examples/lantern_demo_server 8080 &
 python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --origin https://app.example.org
 ```
 
-`ctest -R conformance` plays the suite six times, each against a demo of its
+`ctest -R conformance` plays the suite seven times, each against a demo of its
 own: anonymously, with the console's token and its device key (and
 `--admin-writes`: the suite makes an account of its own and deletes it), with
 the token against `--private`, with the token against
-`--no-encrypted-saves`, and twice with it against `--state` (on an empty folder, then on
+`--no-encrypted-saves --app-backups off`, with the token against `--app-backups closed`, and twice with it against `--state` (on an empty folder, then on
 the folder the first left: a restart). No check fails; the two warnings are plain HTTP on
 loopback and JSON that is not compressed; with the token the run reaches
 **Lantern Core**, +titles, +homebrew, +saves, +cheats (a set written, replaced
@@ -686,8 +714,9 @@ heartbeat, the streams a token holds, a revoked device's stream ended, the
 long poll), +peers (the grant key, grants that verify, the mirrors announced and their bytes; the checks of a peer program
 need `--peer` and are left out), +sync (the overview, the merge rule, a date far ahead,
 If-Match, another generation, another device's item, malformed items), +deltas (the demo's two updates of one game carry chunk indexes: their bytes, their cut
-again, the route, a newer version put together from the older) and +encrypted_saves (except without it, where a backup with an
-encryption must be a 400); anonymously the suite leaves out the signed requests it has no key
+again, the route, a newer version put together from the older), +encrypted_saves (except without it, where a backup with an
+encryption must be a 400) and +app_backups (sent, sent again, listed, opened, the oldest dropped, erased; closed, a new
+one is a 403); anonymously the suite leaves out the signed requests it has no key
 for and the writing of a set. `ctest -R server` plays the library read by this library's own
 client over the listener, `ctest -R unit` (five tests, one per group of source files, run side by side) the server's cases in memory.
 

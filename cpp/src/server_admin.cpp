@@ -100,7 +100,7 @@ std::expected<Vector<String>, ProblemError> checked_scopes(
             String why(what, state.allocator);
             why.append(
                 " is a list of scopes: library, saves, cheats, cheats.write, requests, admin, sync.read, "
-                "sync.write, account, messages.");
+                "sync.write, account, messages, app_backups.");
             return std::unexpected(detail::bad_request(state, why));
         }
     }
@@ -183,12 +183,18 @@ Answer user_route(
             return std::unexpected(detail::internal_error(state));
         if (!*deleted)
             return std::unexpected(detail::not_found(state, "No such account."));
-        // Its save backups, requests, activity, messages and sync data go with it, at once and whole
-        // (L-5.7-7, L-20.5-3)
+        // Its save backups, its apps' own (whatever their mode), requests, activity, messages and sync data
+        // go with it, at once and whole (L-5.7-7, L-20.5-3)
         if (state.saves != nullptr)
         {
             const std::scoped_lock lock(state.saves_mutex);
             if (auto erased = state.saves->forget(name); !erased)
+                return std::unexpected(detail::internal_error(state));
+        }
+        if (state.app_backups != nullptr)
+        {
+            const std::scoped_lock lock(state.app_backups_mutex);
+            if (auto erased = state.app_backups->forget(name); !erased)
                 return std::unexpected(detail::internal_error(state));
         }
         if (state.requests != nullptr)
