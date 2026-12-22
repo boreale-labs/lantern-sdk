@@ -39,6 +39,7 @@ var Scopes = []string{
 	"sync.write",
 	"account",
 	"messages",
+	"app_backups",
 }
 
 // SaveKinds A save's kinds (SPEC.md § 9.1).
@@ -179,11 +180,12 @@ func (m RatingCap) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From account/totals.
 type AccountTotals struct {
-	Devices  *int64 `json:"devices"`
-	Saves    *int64 `json:"saves"`
-	Requests *int64 `json:"requests"`
-	Messages *int64 `json:"messages"`
-	Unread   *int64 `json:"unread"`
+	Devices    *int64 `json:"devices"`
+	Saves      *int64 `json:"saves"`
+	Requests   *int64 `json:"requests"`
+	Messages   *int64 `json:"messages"`
+	Unread     *int64 `json:"unread"`
+	AppBackups *int64 `json:"app_backups"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -594,6 +596,64 @@ func (m *AdminUsers) UnmarshalJSON(data []byte) error { return model.Decode(data
 
 // MarshalJSON writes AdminUsers with the fields it kept.
 func (m AdminUsers) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// AppBackup is an app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+//
+// From common.json#/$defs/app_backup.
+type AppBackup struct {
+	Schema     *int64        `json:"schema"`
+	Platform   string        `json:"platform" lantern:"required"`
+	Homebrew   string        `json:"homebrew" lantern:"required"`
+	BackupID   string        `json:"backup_id" lantern:"required"`
+	Created    string        `json:"created" lantern:"required"`
+	Size       int64         `json:"size" lantern:"required"`
+	SHA256     string        `json:"sha256" lantern:"required"`
+	Device     string        `json:"device" lantern:"required"`
+	DeviceID   string        `json:"device_id" lantern:"required"`
+	Encryption AppEncryption `json:"encryption" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads AppBackup, keeping the fields it does not know.
+func (m *AppBackup) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes AppBackup with the fields it kept.
+func (m AppBackup) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// AppEncryption is an app's own backup's metadata (SPEC.md § 9.5): its scheme and the save key's id, in clear.
+//
+// From common.json#/$defs/app_encryption.
+type AppEncryption struct {
+	Scheme string `json:"scheme" lantern:"required"`
+	KeyID  string `json:"key_id" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads AppEncryption, keeping the fields it does not know.
+func (m *AppEncryption) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes AppEncryption with the fields it kept.
+func (m AppEncryption) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// AppBackups is GET <base>/v1/app-backups: the account's, newest first (SPEC.md § 9.5).
+//
+// From app-backups.
+type AppBackups struct {
+	Schema int64       `json:"schema" lantern:"required"`
+	Items  []AppBackup `json:"items" lantern:"required"`
+	Total  *int64      `json:"total"`
+	Next   *string     `json:"next" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads AppBackups, keeping the fields it does not know.
+func (m *AppBackups) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes AppBackups with the fields it kept.
+func (m AppBackups) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // AppsPage is A page of apps (SPEC.md § 6.2).
 //
@@ -1023,6 +1083,9 @@ type Limits struct {
 	MessagesPerDay    *int64 `json:"messages_per_day"`
 	MessagesKept      *int64 `json:"messages_kept"`
 	MessageDays       *int64 `json:"message_days"`
+	AppBackupSize     *int64 `json:"app_backup_size"`
+	AppBackupsKept    *int64 `json:"app_backups_kept"`
+	AppBackupsNew     *bool  `json:"app_backups_new"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2250,6 +2313,8 @@ var DocumentNames = []string{
 	"admin-user-create",
 	"admin-user-update",
 	"admin-users",
+	"app-backup",
+	"app-backups",
 	"apps",
 	"changes",
 	"cheat",
@@ -2328,6 +2393,10 @@ func NewDocument(name string) any {
 		return new(AdminUserUpdate)
 	case "admin-users":
 		return new(AdminUsers)
+	case "app-backup":
+		return new(AppBackup)
+	case "app-backups":
+		return new(AppBackups)
 	case "apps":
 		return new(AppsPage)
 	case "changes":

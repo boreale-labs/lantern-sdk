@@ -59,6 +59,7 @@ const List<String> notStatic = <String>[
   'sync',
   'account',
   'messages',
+  'app_backups',
 ];
 
 /// The most a path may hold (SPEC.md § 21.1, L-21.1-2).

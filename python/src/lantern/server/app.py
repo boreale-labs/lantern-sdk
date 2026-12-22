@@ -11,7 +11,8 @@ sections (with a library that curates them), titles, homebrew and cheats
 (reading them, and writing them with the scope cheats.write); save backups
 (with a save store, § 9: in one request and by resumable upload), and
 encrypted ones kept as sent (§ 9.4); requests (with a request store, § 11);
-messages (with a message store, § 5.9);
+messages (with a message store, § 5.9); the apps' own backups, always encrypted
+on the device (with their store, once the server's owner turns them on, § 9.5);
 events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 from lantern.server.app_account import AccountRoutes
 from lantern.server.app_admin import AdminRoutes
+from lantern.server.app_app_backups import AppBackupRoutes
 from lantern.server.app_base import AppBase
 from lantern.server.app_cheats import CheatRoutes
 from lantern.server.app_common import ROUTES, SCOPE_OF, Route, check_content_digest
@@ -53,6 +55,7 @@ class LanternApp(
     RequestRoutes,
     AccountRoutes,
     MessageRoutes,
+    AppBackupRoutes,
     AdminRoutes,
     AppBase,
 ):
@@ -111,6 +114,11 @@ class LanternApp(
     - `messages`: a MessageStore (MemoryMessages, SqliteMessages), which offers messages (SPEC.md § 5.9) between the
       accounts with the scope messages and those with the scope admin, within `message_limits`; `write_message()`
       writes as the administrators do, from a server's own pages.
+    - `app_backups`: an AppBackupStore (MemoryAppBackups, FileAppBackups) for the apps' own backups (SPEC.md § 9.5),
+      which this server cannot read: it takes none in clear, and asks for no key. They are offered to the accounts
+      with the scope app_backups only once the server's owner says so: `app_backups_mode` is "off" by default,
+      "open", or "closed" (no new one; those kept are still given and erased), and may be set while the server
+      runs. `app_backup_limits`: their size, how many are kept, and an account's bytes in all.
     - `cheat_writes`: with a library that writes cheat sets (a CheatWriter,
       as MemoryLibrary is), take them from the accounts with cheats.write
       (SPEC.md § 10); without, writing answers 405.

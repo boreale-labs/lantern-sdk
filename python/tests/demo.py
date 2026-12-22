@@ -66,6 +66,7 @@ from lantern.server import (
     Account,
     LanternApp,
     MemoryActivity,
+    MemoryAppBackups,
     MemoryLibrary,
     MemoryMessages,
     ServerAbout,
@@ -535,6 +536,8 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
     if options.get("accounts") is not None:
         options.setdefault("activity", MemoryActivity())
         options.setdefault("messages", MemoryMessages())
+        options.setdefault("app_backups", MemoryAppBackups())
+        options.setdefault("app_backups_mode", "open")
     return LanternApp(
         library or build_library(),
         uid=UID,

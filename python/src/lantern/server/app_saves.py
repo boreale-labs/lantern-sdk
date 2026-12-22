@@ -14,7 +14,7 @@ from lantern._generated.models import (
     Save,
     UploadRequest,
 )
-from lantern.digest import digest_sha256, sha256_hex
+from lantern.digest import sha256_hex
 from lantern.http import media_type
 from lantern.limits import NOTE, PROFILE
 from lantern.profiles import title_id_ok
@@ -23,7 +23,7 @@ from lantern.server.accounts import (
     utc,
 )
 from lantern.server.app_base import AppBase
-from lantern.server.app_common import KEY_ID, _no_content, check_content_digest
+from lantern.server.app_common import KEY_ID, _no_content, announced_digest, check_content_digest, encryption_field
 from lantern.server.files import file_response
 from lantern.server.http import (
     ProblemError,
@@ -189,23 +189,15 @@ class SaveRoutes(AppBase):
     def h_save_post(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         title_id = args[0]
         platform = self._save_target(request, title_id)
-        header = request.header("Content-Digest")
-        if header is None:
-            raise bad_request("Content-Digest: sha-256=:<base64>: is required (SPEC.md § 9.2).")
-        announced = digest_sha256(header)
-        if announced is None:
-            raise bad_request("Content-Digest gives no sha-256 this server reads.")
+        announced = announced_digest(request, "§ 9.2")
         version = request.header("Lantern-Game-Version")
         if version is not None and not decimal_text(version.strip()):
             raise bad_request("Lantern-Game-Version is an integer.")
         text = request.header("Lantern-Save-Encryption")
         encryption = None
         if text is not None:
-            scheme, _, params = text.partition(";")
-            fields = dict(p.strip().partition("=")[::2] for p in params.split(";") if p.strip())
-            encryption = self._encryption(
-                account, Encryption(scheme=scheme.strip(), key_id=fields.get("key_id", "").strip())
-            )
+            scheme, key_id = encryption_field(text)
+            encryption = self._encryption(account, Encryption(scheme=scheme, key_id=key_id))
         save = self._backup(
             account,
             platform,

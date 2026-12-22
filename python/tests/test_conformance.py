@@ -220,7 +220,7 @@ WITH_TOKEN = [
     "pairing.rate-limit",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
-LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas"  # noqa: E501
+LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +deltas"  # noqa: E501
 
 
 def suite() -> ModuleType:

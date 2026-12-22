@@ -89,6 +89,9 @@ class AccountRoutes(AppBase):
         if self.requests is not None and self._may(account, "requests"):
             with self._requests_lock:
                 totals["requests"] = len(self.requests.requests(owner))
+        if self.app_backups is not None and self._may(account, "app_backups"):
+            with self._app_backups_lock:
+                totals["app_backups"] = len(self.app_backups.backups(owner))
         if self._may(account, "messages"):
             totals["messages"], totals["unread"] = self.message_counts(user.name)
         doc["device"] = self._own_device(account, user, device)

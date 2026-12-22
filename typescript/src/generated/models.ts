@@ -39,6 +39,7 @@ export const SCOPES = [
   "sync.write",
   "account",
   "messages",
+  "app_backups",
 ] as const;
 
 /** A save's kinds (SPEC.md § 9.1). */
@@ -206,6 +207,7 @@ export interface AccountTotals {
   requests?: number;
   messages?: number;
   unread?: number;
+  app_backups?: number;
 }
 
 export function readAccountTotals(value: unknown, where = "AccountTotals"): AccountTotals {
@@ -215,6 +217,7 @@ export function readAccountTotals(value: unknown, where = "AccountTotals"): Acco
   m.opt(o, "requests", where, m.int);
   m.opt(o, "messages", where, m.int);
   m.opt(o, "unread", where, m.int);
+  m.opt(o, "app_backups", where, m.int);
   return o as unknown as AccountTotals;
 }
 
@@ -718,6 +721,77 @@ export function readAdminUsers(value: unknown, where = "AdminUsers"): AdminUsers
   m.opt(o, "total", where, m.int);
   m.req(o, "next", where, m.nullable(m.str));
   return o as unknown as AdminUsers;
+}
+
+/**
+ * An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+ *
+ * From common.json#/$defs/app_backup.
+ */
+export interface AppBackup {
+  schema?: number;
+  platform: string;
+  homebrew: string;
+  backup_id: string;
+  created: string;
+  size: number;
+  sha256: string;
+  device: string;
+  device_id: string;
+  encryption: AppEncryption;
+}
+
+export function readAppBackup(value: unknown, where = "AppBackup"): AppBackup {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "homebrew", where, m.str);
+  m.req(o, "backup_id", where, m.str);
+  m.req(o, "created", where, m.str);
+  m.req(o, "size", where, m.int);
+  m.req(o, "sha256", where, m.str);
+  m.req(o, "device", where, m.str);
+  m.req(o, "device_id", where, m.str);
+  m.req(o, "encryption", where, readAppEncryption);
+  return o as unknown as AppBackup;
+}
+
+/**
+ * An app's own backup's metadata (SPEC.md § 9.5): its scheme and the save key's id, in clear.
+ *
+ * From common.json#/$defs/app_encryption.
+ */
+export interface AppEncryption {
+  scheme: string;
+  key_id: string;
+}
+
+export function readAppEncryption(value: unknown, where = "AppEncryption"): AppEncryption {
+  const o = m.obj(value, where);
+  m.req(o, "scheme", where, m.str);
+  m.req(o, "key_id", where, m.str);
+  return o as unknown as AppEncryption;
+}
+
+/**
+ * GET <base>/v1/app-backups: the account's, newest first (SPEC.md § 9.5).
+ *
+ * From app-backups.
+ */
+export interface AppBackups {
+  schema: number;
+  items: AppBackup[];
+  total?: number;
+  next: string | null;
+}
+
+export function readAppBackups(value: unknown, where = "AppBackups"): AppBackups {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readAppBackup));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as AppBackups;
 }
 
 /**
@@ -1245,6 +1319,9 @@ export interface Limits {
   messages_per_day?: number;
   messages_kept?: number;
   message_days?: number;
+  app_backup_size?: number;
+  app_backups_kept?: number;
+  app_backups_new?: boolean;
 }
 
 export function readLimits(value: unknown, where = "Limits"): Limits {
@@ -1263,6 +1340,9 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "messages_per_day", where, m.int);
   m.opt(o, "messages_kept", where, m.int);
   m.opt(o, "message_days", where, m.int);
+  m.opt(o, "app_backup_size", where, m.int);
+  m.opt(o, "app_backups_kept", where, m.int);
+  m.opt(o, "app_backups_new", where, m.bool);
   return o as unknown as Limits;
 }
 
@@ -2622,6 +2702,8 @@ export interface Documents {
   "admin-user-create": AdminUserCreate;
   "admin-user-update": AdminUserUpdate;
   "admin-users": AdminUsers;
+  "app-backup": AppBackup;
+  "app-backups": AppBackups;
   "apps": AppsPage;
   "changes": Changes;
   "cheat": CheatSet;
@@ -2683,6 +2765,8 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "admin-user-create": readAdminUserCreate,
   "admin-user-update": readAdminUserUpdate,
   "admin-users": readAdminUsers,
+  "app-backup": readAppBackup,
+  "app-backups": readAppBackups,
   "apps": readAppsPage,
   "changes": readChanges,
   "cheat": readCheatSet,

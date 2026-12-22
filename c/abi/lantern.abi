@@ -143,7 +143,7 @@ constant LANTERN_TRUST_UNVERIFIED: 2
 constant LANTERN_UNAVAILABLE: 1
 constant LANTERN_WARN: 1
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 25
+define LANTERN_C_API_VERSION: 26
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_NUP_PART: 4294967295ULL
 define LANTERN_SAVE_CHUNK_SIZE: 65536
@@ -196,6 +196,7 @@ function lantern_account_store_add_token: lantern_status lantern_account_store_a
 function lantern_account_store_create: lantern_status lantern_account_store_create(const lantern_account_callbacks*callbacks, const lantern_allocator*allocator, lantern_account_store**out, lantern_error*error)
 function lantern_account_store_create_memory: lantern_status lantern_account_store_create_memory(const lantern_allocator*allocator, lantern_account_store**out, lantern_error*error)
 function lantern_account_store_free: void lantern_account_store_free(lantern_account_store*store)
+function lantern_account_totals_get_app_backups: bool lantern_account_totals_get_app_backups(const lantern_account_totals*value, uint64_t*out)
 function lantern_account_totals_get_devices: bool lantern_account_totals_get_devices(const lantern_account_totals*value, uint64_t*out)
 function lantern_account_totals_get_messages: bool lantern_account_totals_get_messages(const lantern_account_totals*value, uint64_t*out)
 function lantern_account_totals_get_requests: bool lantern_account_totals_get_requests(const lantern_account_totals*value, uint64_t*out)
@@ -530,6 +531,7 @@ function lantern_handshake_auth_get_bearer_only: bool lantern_handshake_auth_get
 function lantern_handshake_auth_get_skew: bool lantern_handshake_auth_get_skew(const lantern_handshake_auth*value, uint64_t*out)
 function lantern_handshake_features_get_account: bool lantern_handshake_features_get_account(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_admin: bool lantern_handshake_features_get_admin(const lantern_handshake_features*value, uint64_t*out)
+function lantern_handshake_features_get_app_backups: bool lantern_handshake_features_get_app_backups(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_changes: bool lantern_handshake_features_get_changes(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_cheats: bool lantern_handshake_features_get_cheats(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_deltas: bool lantern_handshake_features_get_deltas(const lantern_handshake_features*value, uint64_t*out)
@@ -567,6 +569,9 @@ function lantern_handshake_get_uid: lantern_str lantern_handshake_get_uid(const 
 function lantern_handshake_get_versions_at: bool lantern_handshake_get_versions_at(const lantern_handshake*value, size_t index, uint64_t*out)
 function lantern_handshake_get_versions_count: size_t lantern_handshake_get_versions_count(const lantern_handshake*value)
 function lantern_handshake_limits_get_activity_days: bool lantern_handshake_limits_get_activity_days(const lantern_handshake_limits*value, uint64_t*out)
+function lantern_handshake_limits_get_app_backup_size: bool lantern_handshake_limits_get_app_backup_size(const lantern_handshake_limits*value, uint64_t*out)
+function lantern_handshake_limits_get_app_backups_kept: bool lantern_handshake_limits_get_app_backups_kept(const lantern_handshake_limits*value, uint64_t*out)
+function lantern_handshake_limits_get_app_backups_new: bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits*value, bool*out)
 function lantern_handshake_limits_get_event_streams: bool lantern_handshake_limits_get_event_streams(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_heartbeat: bool lantern_handshake_limits_get_heartbeat(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_message_days: bool lantern_handshake_limits_get_message_days(const lantern_handshake_limits*value, uint64_t*out)

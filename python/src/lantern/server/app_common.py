@@ -48,6 +48,7 @@ SCOPE_OF = {
     "sync.write": "sync.write",
     "account.read": "account",
     "messages": "messages",
+    "app_backups": "app_backups",
 }
 #: How long an invitation may live (SPEC.md § 5.5), and how many may wait at once.
 INVITATION_DAYS = 30
@@ -107,7 +108,7 @@ CHEAT_SOURCE = re.compile(r"^[^\W_](?:[^\W_]|[ .'()-]){0,63}(?<! )\Z")
 #: A line of a cheat set in Atmosphère's or Luma3DS's format: a [name], a {master}, or hex words (Annex A).
 CHEAT_LINE = re.compile(r"^\s*(?:(?:\[[^\]]{0,255}\]|\{[^}]{0,255}\}|[0-9A-Fa-f]{8}(?:\s+[0-9A-Fa-f]{8})*)\s*)?\Z")
 CHEAT_HEX_FORMATS = ("atmosphere", "gateshark")
-#: A key id of lantern-save-e2e-1 (SPEC.md § 9.4).
+#: A save key's id (SPEC.md § 9.4, § 9.5).
 KEY_ID = re.compile(r"^[0-9a-f]{16}\Z")
 T = TypeVar("T")
 #: The families that keep an account's own data: never offered without a token.
@@ -123,6 +124,7 @@ ACCOUNT_FAMILIES = (
     "account",
     "account.read",
     "messages",
+    "app_backups",
 )
 Handler = Callable[[ServerRequest, Account, Sequence[str]], ServerResponse]
 
@@ -164,6 +166,10 @@ ROUTES = (
     Route(("saves", "{}", "uploads"), ("POST",), "saves", "upload_open"),
     Route(("saves", "{}", "{}"), ("GET", "HEAD", "DELETE"), "saves", "save_one"),
     Route(("uploads", "{}"), ("HEAD", "PATCH", "DELETE"), "saves", "upload"),
+    Route(("app-backups",), ("GET", "HEAD"), "app_backups", "app_backups"),
+    Route(("app-backups", "{}"), ("POST",), "app_backups", "app_backup_post"),
+    Route(("app-backups", "{}"), ("DELETE",), "app_backups", "app_backups_erase"),
+    Route(("app-backups", "{}", "{}"), ("GET", "HEAD", "DELETE"), "app_backups", "app_backup_one"),
     Route(("requests",), ("GET", "HEAD", "POST"), "requests", "requests"),
     Route(("requests", "{}"), ("DELETE",), "requests", "request_delete"),
     Route(("server", "icon", "{}"), ("GET", "HEAD"), "icon", "server_icon"),
@@ -256,6 +262,24 @@ def _device_key(alg: str, public_key: str) -> bytes:
     if alg != "ed25519" or not ed25519.is_public_key(public):
         raise bad_request("key is {alg: ed25519, public_key: the 32 bytes of an Ed25519 key, base64}.")
     return public
+
+
+def encryption_field(text: str) -> tuple[str, str]:
+    """(the scheme, the key id) a `Lantern-Save-Encryption` header gives (SPEC.md § 9.4), not checked yet."""
+    scheme, _, params = text.partition(";")
+    fields = dict(p.strip().partition("=")[::2] for p in params.split(";") if p.strip())
+    return scheme.strip(), fields.get("key_id", "").strip()
+
+
+def announced_digest(request: ServerRequest, section: str) -> str:
+    """The SHA-256 the Content-Digest of a backup gives, lower-case hex: 400 without one this server reads."""
+    header = request.header("Content-Digest")
+    if header is None:
+        raise bad_request(f"Content-Digest: sha-256=:<base64>: is required (SPEC.md {section}).")
+    announced = digest_sha256(header)
+    if announced is None:
+        raise bad_request("Content-Digest gives no sha-256 this server reads.")
+    return announced
 
 
 def check_content_digest(request: ServerRequest) -> None:

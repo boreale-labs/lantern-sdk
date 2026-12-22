@@ -156,6 +156,10 @@
         "messages": {
           "type": "integer",
           "minimum": 0
+        },
+        "app_backups": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -239,6 +243,21 @@
           "minimum": 1,
           "maximum": 365,
           "description": "Days a message is kept (SPEC.md § 5.9)."
+        },
+        "app_backup_size": {
+          "type": "integer",
+          "minimum": 1048576,
+          "maximum": 67108864,
+          "description": "The largest backup of an app, in bytes (SPEC.md § 9.5)."
+        },
+        "app_backups_kept": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "An app's backups kept per homebrew, platform and device (SPEC.md § 9.5)."
+        },
+        "app_backups_new": {
+          "type": "boolean",
+          "description": "Whether the server takes new backups of apps; absent, true. At false, those it has are still read and erased (SPEC.md § 9.5)."
         }
       }
     },
@@ -422,6 +441,38 @@
         "properties": {
           "features": {
             "properties": {
+              "app_backups": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "app_backups"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "app_backup_size",
+              "app_backups_kept"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
               "peers": {
                 "minimum": 1
               }
@@ -495,6 +546,9 @@
                 "const": 0
               },
               "messages": {
+                "const": 0
+              },
+              "app_backups": {
                 "const": 0
               }
             }

@@ -19,6 +19,8 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("admin-user-update", include_str!("schemas/v1/admin-user-update.json")),
     ("admin-user", include_str!("schemas/v1/admin-user.json")),
     ("admin-users", include_str!("schemas/v1/admin-users.json")),
+    ("app-backup", include_str!("schemas/v1/app-backup.json")),
+    ("app-backups", include_str!("schemas/v1/app-backups.json")),
     ("apps", include_str!("schemas/v1/apps.json")),
     ("changes", include_str!("schemas/v1/changes.json")),
     ("cheat-write", include_str!("schemas/v1/cheat-write.json")),

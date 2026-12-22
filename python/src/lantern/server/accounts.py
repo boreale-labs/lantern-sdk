@@ -43,6 +43,7 @@ SCOPES = (
     "sync.write",
     "account",
     "messages",
+    "app_backups",
 )
 INVITATION_SYMBOLS = 16  # 80 bits (SPEC.md § 5.5)
 

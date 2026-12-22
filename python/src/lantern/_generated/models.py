@@ -44,6 +44,7 @@ SCOPES: tuple[str, ...] = (
     "sync.write",
     "account",
     "messages",
+    "app_backups",
 )
 
 #: A save's kinds (SPEC.md § 9.1).
@@ -293,9 +294,10 @@ class AccountTotals:
     requests: int | None = None
     messages: int | None = None
     unread: int | None = None
+    app_backups: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"devices", "saves", "requests", "messages", "unread"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"devices", "saves", "requests", "messages", "unread", "app_backups"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AccountTotals") -> AccountTotals:
@@ -306,6 +308,7 @@ class AccountTotals:
             requests=_m.opt(o, "requests", where, _m.as_int),
             messages=_m.opt(o, "messages", where, _m.as_int),
             unread=_m.opt(o, "unread", where, _m.as_int),
+            app_backups=_m.opt(o, "app_backups", where, _m.as_int),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -321,6 +324,8 @@ class AccountTotals:
             out["messages"] = self.messages
         if self.unread is not None:
             out["unread"] = self.unread
+        if self.app_backups is not None:
+            out["app_backups"] = self.app_backups
         out.update(self.extra)
         return out
 
@@ -1228,6 +1233,128 @@ class AdminUsers:
         out: JSONObject = {}
         if self.schema is not None:
             out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AppBackup:
+    """An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+
+    From common.json#/$defs/app_backup.
+    """
+
+    schema: int | None = None
+    platform: str
+    homebrew: str
+    backup_id: str
+    created: str
+    size: int
+    sha256: str
+    device: str
+    device_id: str
+    encryption: AppEncryption
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "homebrew", "backup_id", "created", "size", "sha256", "device", "device_id", "encryption"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AppBackup") -> AppBackup:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            platform=_m.req(o, "platform", where, _m.as_str),
+            homebrew=_m.req(o, "homebrew", where, _m.as_str),
+            backup_id=_m.req(o, "backup_id", where, _m.as_str),
+            created=_m.req(o, "created", where, _m.as_str),
+            size=_m.req(o, "size", where, _m.as_int),
+            sha256=_m.req(o, "sha256", where, _m.as_str),
+            device=_m.req(o, "device", where, _m.as_str),
+            device_id=_m.req(o, "device_id", where, _m.as_str),
+            encryption=_m.req(o, "encryption", where, AppEncryption.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["platform"] = self.platform
+        out["homebrew"] = self.homebrew
+        out["backup_id"] = self.backup_id
+        out["created"] = self.created
+        out["size"] = self.size
+        out["sha256"] = self.sha256
+        out["device"] = self.device
+        out["device_id"] = self.device_id
+        out["encryption"] = self.encryption.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AppEncryption:
+    """An app's own backup's metadata (SPEC.md § 9.5): its scheme and the save key's id, in clear.
+
+    From common.json#/$defs/app_encryption.
+    """
+
+    scheme: str
+    key_id: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"scheme", "key_id"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AppEncryption") -> AppEncryption:
+        o = _m.obj(data, where)
+        return cls(
+            scheme=_m.req(o, "scheme", where, _m.as_str),
+            key_id=_m.req(o, "key_id", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["scheme"] = self.scheme
+        out["key_id"] = self.key_id
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AppBackups:
+    """GET <base>/v1/app-backups: the account's, newest first (SPEC.md § 9.5).
+
+    From app-backups.
+    """
+
+    schema: int
+    items: list[AppBackup]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AppBackups") -> AppBackups:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, AppBackup.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
         out["items"] = _m.json_list(x.to_json() for x in self.items)
         if self.total is not None:
             out["total"] = self.total
@@ -2145,9 +2272,12 @@ class Limits:
     messages_per_day: int | None = None
     messages_kept: int | None = None
     message_days: int | None = None
+    app_backup_size: int | None = None
+    app_backups_kept: int | None = None
+    app_backups_new: bool | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "app_backup_size", "app_backups_kept", "app_backups_new"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2167,6 +2297,9 @@ class Limits:
             messages_per_day=_m.opt(o, "messages_per_day", where, _m.as_int),
             messages_kept=_m.opt(o, "messages_kept", where, _m.as_int),
             message_days=_m.opt(o, "message_days", where, _m.as_int),
+            app_backup_size=_m.opt(o, "app_backup_size", where, _m.as_int),
+            app_backups_kept=_m.opt(o, "app_backups_kept", where, _m.as_int),
+            app_backups_new=_m.opt(o, "app_backups_new", where, _m.as_bool),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2200,6 +2333,12 @@ class Limits:
             out["messages_kept"] = self.messages_kept
         if self.message_days is not None:
             out["message_days"] = self.message_days
+        if self.app_backup_size is not None:
+            out["app_backup_size"] = self.app_backup_size
+        if self.app_backups_kept is not None:
+            out["app_backups_kept"] = self.app_backups_kept
+        if self.app_backups_new is not None:
+            out["app_backups_new"] = self.app_backups_new
         out.update(self.extra)
         return out
 
@@ -4639,6 +4778,8 @@ DOCUMENTS: dict[str, type[Any]] = {
     "admin-user-create": AdminUserCreate,
     "admin-user-update": AdminUserUpdate,
     "admin-users": AdminUsers,
+    "app-backup": AppBackup,
+    "app-backups": AppBackups,
     "apps": AppsPage,
     "changes": Changes,
     "cheat": CheatSet,
@@ -4708,6 +4849,9 @@ __all__ = [
     "AdminUserUpdate",
     "AdminUsers",
     "App",
+    "AppBackup",
+    "AppBackups",
+    "AppEncryption",
     "AppIncludes",
     "AppsPage",
     "Changes",

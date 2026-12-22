@@ -256,6 +256,15 @@ LANTERN_API bool lantern_handshake_features_get_messages(const lantern_handshake
     return true;
 }
 
+LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handshake_features* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->app_backups)
+        return false;
+    *out = *v->app_backups;
+    return true;
+}
+
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value)
 {
     const auto* v = as(value);
@@ -397,6 +406,33 @@ LANTERN_API bool lantern_handshake_limits_get_message_days(const lantern_handsha
     if (v == nullptr || out == nullptr || !v->message_days)
         return false;
     *out = *v->message_days;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_app_backup_size(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->app_backup_size)
+        return false;
+    *out = *v->app_backup_size;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_app_backups_kept(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->app_backups_kept)
+        return false;
+    *out = *v->app_backups_kept;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->app_backups_new)
+        return false;
+    *out = *v->app_backups_new;
     return true;
 }
 
@@ -3131,6 +3167,15 @@ LANTERN_API bool lantern_account_totals_get_unread(const lantern_account_totals*
     if (v == nullptr || out == nullptr || !v->unread)
         return false;
     *out = *v->unread;
+    return true;
+}
+
+LANTERN_API bool lantern_account_totals_get_app_backups(const lantern_account_totals* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->app_backups)
+        return false;
+    *out = *v->app_backups;
     return true;
 }
 

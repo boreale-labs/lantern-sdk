@@ -165,6 +165,7 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> deltas;
     std::optional<std::uint64_t> account;
     std::optional<std::uint64_t> messages;
+    std::optional<std::uint64_t> app_backups;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -191,6 +192,7 @@ struct HandshakeFeatures
           deltas(other.deltas),
           account(other.account),
           messages(other.messages),
+          app_backups(other.app_backups),
           extra(other.extra, allocator)
     {
     }
@@ -213,6 +215,7 @@ struct HandshakeFeatures
           deltas(other.deltas),
           account(other.account),
           messages(other.messages),
+          app_backups(other.app_backups),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -241,6 +244,9 @@ struct HandshakeLimits
     std::optional<std::uint64_t> messages_per_day;
     std::optional<std::uint64_t> messages_kept;
     std::optional<std::uint64_t> message_days;
+    std::optional<std::uint64_t> app_backup_size;
+    std::optional<std::uint64_t> app_backups_kept;
+    std::optional<bool> app_backups_new;
 
     HandshakeLimits() : HandshakeLimits(allocator_type{}) {}
     explicit HandshakeLimits(const allocator_type& /*allocator*/) {}
@@ -258,7 +264,10 @@ struct HandshakeLimits
           messages_per_minute(other.messages_per_minute),
           messages_per_day(other.messages_per_day),
           messages_kept(other.messages_kept),
-          message_days(other.message_days)
+          message_days(other.message_days),
+          app_backup_size(other.app_backup_size),
+          app_backups_kept(other.app_backups_kept),
+          app_backups_new(other.app_backups_new)
     {
     }
     HandshakeLimits(const HandshakeLimits&)            = default;
@@ -2968,6 +2977,7 @@ struct AccountTotals
     std::optional<std::uint64_t> requests;
     std::optional<std::uint64_t> messages;
     std::optional<std::uint64_t> unread;
+    std::optional<std::uint64_t> app_backups;
 
     AccountTotals() : AccountTotals(allocator_type{}) {}
     explicit AccountTotals(const allocator_type& /*allocator*/) {}
@@ -2976,7 +2986,8 @@ struct AccountTotals
           saves(other.saves),
           requests(other.requests),
           messages(other.messages),
-          unread(other.unread)
+          unread(other.unread),
+          app_backups(other.app_backups)
     {
     }
     AccountTotals(const AccountTotals&)            = default;
