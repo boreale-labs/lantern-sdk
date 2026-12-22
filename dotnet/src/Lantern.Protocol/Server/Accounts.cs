@@ -322,6 +322,12 @@ public sealed record TokenRecord
     /// <summary>The most it may see of what is rated; the account's may be stricter.</summary>
     public RatingCap? RatingCap { get; init; }
 
+    /// <summary>The client's name and version, as it says them (SPEC.md § 5.2): shown to people, trusted for nothing.</summary>
+    public ClientApp? App { get; init; }
+
+    /// <summary>When a request last came with it, Unix seconds, to the minute (SPEC.md § 5.8, L-5.8-4); <c>null</c> before the first.</summary>
+    public long? LastUsed { get; init; }
+
     /// <summary>The id of the invitation (<c>i_…</c>) the device paired with, or <c>null</c> when someone approved it (SPEC.md § 5.5, § 5.7).</summary>
     public string? Invitation { get; init; }
 }
@@ -340,6 +346,19 @@ public interface ITokens
 
     /// <summary>Forgets the token under <paramref name="hash"/>; whether there was one.</summary>
     ValueTask<bool> RevokeAsync(string hash, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gives the device <paramref name="id"/> (<see cref="TokenRecord.Id"/>) another name, another
+    /// <see cref="TokenRecord.App"/>, or both: what is <c>null</c> stays. The record as changed; <c>null</c> for an unknown
+    /// device.
+    /// </summary>
+    ValueTask<TokenRecord?> UpdateAsync(string id, string? device = null, ClientApp? app = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A request came with the token of the device <paramref name="id"/> at <paramref name="usedAt"/>, to the minute: its
+    /// <see cref="TokenRecord.LastUsed"/>. Called once a minute per device at most; nothing for a device that is not there.
+    /// </summary>
+    ValueTask UsedAsync(string id, long usedAt, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Tokens held in memory, for tests, demos and small servers.</summary>
@@ -384,6 +403,33 @@ public sealed class MemoryTokens : ITokens
         lock (_lock)
         {
             return ValueTask.FromResult(_table.Remove(hash));
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<TokenRecord?> UpdateAsync(string id, string? device = null, ClientApp? app = null, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(Change(id, r => r with { Device = device ?? r.Device, App = app ?? r.App }));
+
+    /// <inheritdoc />
+    public ValueTask UsedAsync(string id, long usedAt, CancellationToken cancellationToken = default)
+    {
+        Change(id, r => r with { LastUsed = usedAt });
+        return ValueTask.CompletedTask;
+    }
+
+    private TokenRecord? Change(string id, Func<TokenRecord, TokenRecord> change)
+    {
+        lock (_lock)
+        {
+            foreach (var (hash, record) in _table)
+            {
+                if (record.Id == id)
+                {
+                    return _table[hash] = change(record);
+                }
+            }
+
+            return null;
         }
     }
 }

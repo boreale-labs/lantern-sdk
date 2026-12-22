@@ -83,16 +83,18 @@ public static class Variants
 
     /// <summary>
     /// The variant a client installs by default among apps that share an <c>app_id</c> and a <c>version_code</c>
-    /// (Annex B.15): the fewest <c>requires</c>, then the smallest <c>size</c>, then the smaller <c>id</c>, so
-    /// that two clients agree. <c>null</c> for no variant.
+    /// (Annex B.15): on the device's <paramref name="console"/> (<c>switch2</c>; <c>null</c> when the client cannot
+    /// tell), one whose <c>consoles</c> lists it, then one without <c>consoles</c>, then the others (which
+    /// <see cref="Consoles.Check(App, string?, string?)"/> warns of); among those, the fewest <c>requires</c>, then the
+    /// smallest <c>size</c>, then the smaller <c>id</c>, so that two clients agree. <c>null</c> for no variant.
     /// </summary>
-    public static App? Prefer(IEnumerable<App> variants)
+    public static App? Prefer(IEnumerable<App> variants, string? console = null)
     {
         ArgumentNullException.ThrowIfNull(variants);
         App? best = null;
         foreach (var app in variants)
         {
-            if (best is null || Before(app, best))
+            if (best is null || Before(app, best, console))
             {
                 best = app;
             }
@@ -177,8 +179,21 @@ public static class Variants
         return [.. tokens.Where(seen.Add)];
     }
 
-    private static bool Before(App a, App b)
+    private static int ByConsole(App app, string? console) => Consoles.Check(app, console) switch
     {
+        ConsoleCheck.Listed => 0,
+        ConsoleCheck.Unsaid => 1,
+        _ => 2,
+    };
+
+    private static bool Before(App a, App b, string? console)
+    {
+        var byConsole = ByConsole(a, console).CompareTo(ByConsole(b, console));
+        if (byConsole != 0)
+        {
+            return byConsole < 0;
+        }
+
         var byRequires = (a.Requires?.Count ?? 0).CompareTo(b.Requires?.Count ?? 0);
         if (byRequires != 0)
         {

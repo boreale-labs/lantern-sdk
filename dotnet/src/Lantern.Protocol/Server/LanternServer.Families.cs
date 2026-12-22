@@ -21,7 +21,7 @@ public sealed partial class LanternServer
     private static readonly string[] OfferedFamilies =
     [
         "library", "titles", "changes", "sections", "homebrew", "cheats", "saves", "encrypted_saves", "requests", "admin",
-        "events", "sync", "peers", "deltas",
+        "events", "sync", "peers", "deltas", "account", "messages",
     ];
 
     // One run of blanks is read by one \s* only: two that share it cost O(N^2) on a line of N blanks then a stray character.
@@ -37,7 +37,11 @@ public sealed partial class LanternServer
         "cheats.write" => "cheats.write",
         "saves" or "encrypted_saves" => "saves",
         "requests" => "requests",
-        "admin" or "admin.requests" => "admin",
+        "admin" or "admin.requests" or "admin.messages" => "admin",
+        "account" => AnyDevice,
+        "account.read" => "account",
+        "sign_out" => EvenFrozen,
+        "messages" => "messages",
         "events" => "events",
         "sync" => "sync.read",
         _ => "library",
@@ -55,6 +59,8 @@ public sealed partial class LanternServer
         "saves" => _gate is not null && _saves is not null,
         "encrypted_saves" => _gate is not null && _saves is { Encrypted: true },
         "requests" => _gate is not null && _requests is not null,
+        "account" or "account.read" or "sign_out" => _gate is not null,
+        "messages" or "admin.messages" => _gate is not null && _messages is not null,
         "events" => _hub is not null,
         "sync" => _gate is not null && _sync is not null,
         "peers" => _grantKey is not null,
@@ -216,6 +222,12 @@ public sealed partial class LanternServer
                 case "saves":
                     Add("saves", Read, (r, c, _, t) => SaveListAsync(r, c, t));
                     break;
+                case "account":
+                    Add("account", Read, (r, c, _, t) => AccountRouteAsync(r, c, t));
+                    break;
+                case "messages":
+                    Add("messages", ["GET", "HEAD", "POST"], (r, c, _, t) => MessagesRouteAsync(r, c, t));
+                    break;
                 case "requests":
                     Add("requests", ["GET", "HEAD", "POST"], (r, c, _, t) => RequestsRouteAsync(r, c, t));
                     break;
@@ -263,11 +275,32 @@ public sealed partial class LanternServer
                 case "uploads":
                     Add("saves", ["HEAD", "PATCH", "DELETE"], (r, c, _, t) => UploadRouteAsync(r, c, second, t));
                     break;
+                case "account" when second == "devices":
+                    Add("account.read", Read, (r, c, _, t) => AccountDevicesAsync(r, c, t));
+                    break;
+                case "account" when second == "activity":
+                    Add("account.read", ["GET", "HEAD", "DELETE"], (r, c, _, t) => AccountActivityAsync(r, c, t));
+                    break;
+                case "messages":
+                    if (second == "read")
+                    {
+                        Add("messages", ["POST"], (r, c, _, t) => MessagesReadAsync(r, c, t));
+                    }
+
+                    Add("messages", ["DELETE"], (r, c, _, t) => MessageDeleteAsync(r, c, second, t));
+                    break;
                 case "requests":
                     Add("requests", ["DELETE"], (r, c, _, t) => RequestDeleteAsync(r, c, second, t));
                     break;
             }
 
+            return routes;
+        }
+
+        if (n == 3 && first == "account" && segments[1] == "devices" && segments[2] == "current")
+        {
+            Add("account", ["PATCH"], (r, c, _, t) => AccountDeviceUpdateAsync(r, c, t));
+            Add("sign_out", ["DELETE"], (r, c, _, t) => SignOutAsync(r, c, t));
             return routes;
         }
 
@@ -530,9 +563,9 @@ public sealed partial class LanternServer
             package.Remove("manifest");
         }
 
-        if (json["packages"] is JsonArray packages)
+        foreach (var key in new[] { "packages", "console_packages" })
         {
-            foreach (var p in packages.OfType<JsonObject>())
+            foreach (var p in (json[key] as JsonArray ?? []).OfType<JsonObject>())
             {
                 p.Remove("manifest");
             }

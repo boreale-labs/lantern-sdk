@@ -55,6 +55,12 @@ public static class Limits
     /// <summary>A homebrew's packages.</summary>
     public const int MaxPackages = 16;
 
+    /// <summary>The <c>consoles</c> of an app or a package (SPEC.md § 6.1).</summary>
+    public const int MaxConsoles = 8;
+
+    /// <summary>A homebrew's <c>console_packages</c>.</summary>
+    public const int MaxConsolePackages = 8;
+
     /// <summary>The tags of a title or a homebrew.</summary>
     public const int MaxTags = 32;
 
