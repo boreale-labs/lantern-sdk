@@ -40,7 +40,7 @@ endif ()
 
 option(LANTERN_C_BUILD_TESTS "The C API's tests (C11), the reference server's included" ${LANTERN_C_TESTS_DEFAULT})
 option(LANTERN_C_BUILD_FUZZERS "The C API's libFuzzer targets (clang only)" OFF)
-option(LANTERN_C_BUILD_EXAMPLES "The example in C (examples/read_library.c)" ${LANTERN_C_TESTS_DEFAULT})
+option(LANTERN_C_BUILD_EXAMPLES "The examples in C (examples/)" ${LANTERN_C_TESTS_DEFAULT})
 option(LANTERN_C_SHARED "Lantern::c, the shared library" ${LANTERN_C_SHARED_DEFAULT})
 option(LANTERN_C_INSTALL "Install rules and the CMake package LanternC" ${PROJECT_IS_TOP_LEVEL})
 option(LANTERN_HARDENING "Hardening flags for every target, the C++ library's and the tests included (the presets set it)" OFF)
@@ -119,6 +119,7 @@ set(LANTERN_C_SOURCES
     src/requests.cpp
     src/save_store.cpp
     src/sync_store.cpp
+    src/system.cpp
     src/saves.cpp
     src/server.cpp
     src/state.cpp
@@ -222,15 +223,17 @@ if (LANTERN_C_SHARED)
     endif ()
 endif ()
 
-# The example, README.md's, built to keep it true
+# The examples, README.md's among them, built to keep them true
 if (LANTERN_C_BUILD_EXAMPLES)
-    add_executable(lantern_c_read_library examples/read_library.c)
-    set_target_properties(lantern_c_read_library PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
-        LINKER_LANGUAGE CXX)
-    target_link_libraries(lantern_c_read_library PRIVATE Lantern::c_static)
-    # Plain fopen, as README.md shows it; Microsoft's CRT calls it unsafe
-    target_compile_definitions(lantern_c_read_library PRIVATE $<$<BOOL:${WIN32}>:_CRT_SECURE_NO_WARNINGS>)
-    lantern_c_warnings(lantern_c_read_library)
+    foreach (example read_library download_from_peer)
+        add_executable(lantern_c_${example} examples/${example}.c)
+        set_target_properties(lantern_c_${example} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
+            LINKER_LANGUAGE CXX)
+        target_link_libraries(lantern_c_${example} PRIVATE Lantern::c_static)
+        # Plain fopen, as README.md shows it; Microsoft's CRT calls it unsafe
+        target_compile_definitions(lantern_c_${example} PRIVATE $<$<BOOL:${WIN32}>:_CRT_SECURE_NO_WARNINGS>)
+        lantern_c_warnings(lantern_c_${example})
+    endforeach ()
 endif ()
 
 # The server's demo, for the conformance run (tests/conformance/run_conformance.py): plain POSIX sockets

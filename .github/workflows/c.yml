@@ -472,6 +472,9 @@ jobs:
           }
           build "$RUNNER_TEMP/base" "$RUNNER_TEMP/build-old"
           build "$GITHUB_WORKSPACE" "$RUNNER_TEMP/build-new"
+      # What the comparison lets pass and refuses, on two small libraries
+      - name: test_abi_compare.py
+        run: python3 -m unittest discover -s c/tools
       - name: Compare
         if: steps.base.outputs.found == 'true'
         run: |

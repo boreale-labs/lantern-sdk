@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 22).
+specification's **draft 0.11** (C API version 23).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -30,7 +30,7 @@ nothing in the C API (still version 7): `lantern_transport_create_curl()` and
 (below): so far Lantern Core, the library of apps and their files, and, since
 version 10, the accounts of § 5: tokens, pairing, invitations and signed
 requests, and, since version 11, the titles (§ 7) with their images, and the
-sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library.
+sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system).
 
 ## Building
 
@@ -85,6 +85,7 @@ python3 tools/abi_dump.py --check       # the ABI is the one kept in abi/lantern
 # the compiled library against another build's (RelWithDebInfo, libabigail's abidiff):
 python3 tools/abi_compare.py --old-library OLD/liblantern_c.so --old-include OLD/c/include \
   --new-library build/liblantern_c.so --new-include include
+python3 -m unittest discover -s tools   # what that comparison lets pass and refuses
 git ls-files '*.c' '*.h' '*.cpp' '*.hpp' ':!:src/generated/**' ':!:include/lantern/lantern_documents.h' \
   | xargs clang-format --dry-run --Werror      # clang-format 18, with .clang-format
 run-clang-tidy -config-file .clang-tidy -p build/dev 'c/src/[^g].*\.cpp$'   # clang-tidy 22
@@ -327,6 +328,8 @@ where it is given a `lantern_error`.
 | `lantern_request_signer` | The app's own signer of requests (§ 5.4), for a key the library cannot read: `sign()` sees each request and adds its headers with `lantern_header_sink_add()`; given as `signer` in the client's configuration (rarely needed: the client signs with the device key by itself) |
 | `lantern_credential_store` | The token, the device key's seed and the pinned server key, by server uid: the keychain, the keystore |
 | `lantern_pin_store` | Homebrew authors' keys (§ 8.4) |
+| `lantern_peer_trust` | The peers' pins, by peer uid, and the user's choice for a peer that is not known (§ 19.6); without one, every peer is refused |
+| `lantern_system_decider` | Told that the device's system is older than an app's `min_system` (§ 6.1), before its download |
 | `lantern_deprecation_log` | Each `Deprecation` a server sends (§ 3.4) |
 | `lantern_download_sink`, `lantern_upload_source` | Where a download goes, where an upload reads |
 | `lantern_data_probe` | What a port finds of its data on the device (§ 8.6) |
@@ -577,14 +580,15 @@ Each family maps onto the C++ client's, with the rules above:
   event's document is read with `lantern_read_<kind>_event()` and the schema
   rule (`LANTERN_ABSENT`: ignore it).
 - **Grants, mirrors and peers (§ 19).** `lantern_client_grant()`, then
-  `lantern_client_peer_holds()` and `_download_from_peer()` with the grant
-  alone; `_download_from_mirror()` and `_download_with_mirrors()`, nothing
+  `lantern_client_peer_holds_with_trust()` and
+  `_download_from_peer_with_trust()` with the grant alone, once the peer's
+  connection is trusted ([below](#peers-and-the-devices-system)); `_download_from_mirror()` and `_download_with_mirrors()`, nothing
   of the server's sent, every byte checked by the server's document. A
   peer's own check is `lantern_verify_grant()`; a console that shares runs
   a `lantern_peer_gate` (synchronous, no networking of its own: the app's
   HTTP server asks it, then streams the file it names, and gives the slot
   back). Discovery finds peers with `lantern_discovery_options.peers` and
-  `on_peer`.
+  `on_peer`, which gives each one's `uid` and `spki`.
 - **Sync (§ 20).** Nothing before `lantern_client_set_sync_consent()`, which
   the app keeps per profile and server with `lantern_client_sync_generation()`;
   `installed` only with its own consent; a generation that changed turns
@@ -614,7 +618,8 @@ Each family maps onto the C++ client's, with the rules above:
   (`LANTERN_ABSENT` for a schema or a chunker this version does not know);
   `lantern_client_download_with_seeds()` takes `lantern_seed`s (bytes of an
   older version, borrowed) and reads the other chunks as ranges from the
-  `lantern_delta_options`' peers and mirrors, then the server, each chunk
+  `lantern_delta_options`' peers (with `peer_trust`; none is asked without
+  it) and mirrors, then the server, each chunk
   and the file checked; any failure empties the sink and reads the file
   whole (`lantern_delta_report.whole_file`). To resume an interrupted run,
   keep the bytes already written (a verified prefix) and pass them as one
@@ -664,6 +669,17 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 23 of the API only added to version 22: `lantern_peer_trust`,
+`lantern_peer_identity`, the two `_with_trust()` functions,
+`lantern_connection_check` and `lantern_system_decider` with what goes with
+them, and members appended to `lantern_discovered_peer` (`uid`, `has_spki`,
+`spki`), `lantern_delta_options` (`peer_trust`, `peer_identities`),
+`lantern_download_target` (`min_system`), `lantern_client_config` (`system`,
+`system_decide`), `lantern_request` (`check`) and
+`lantern_transport_callbacks` (`checks_peers`). A program built for version 22
+has none of them: every peer is refused, and no `min_system` is looked at
+(`abi/lantern.abi` shows each).
+
 Version 7 of the API (draft 0.9) only added to version 6: the variant
 functions above (`lantern_app_install_decision()`, `lantern_app_included()`,
 `lantern_prefer_variant()`, `lantern_install_decision_*`, `lantern_install`)
@@ -682,6 +698,71 @@ Version 2 of the API only added to version 1: functions, the families
 (20: the C++ library put it among its codes, the C API's values do not
 move), and members appended to `lantern_save_info`, `lantern_upload_request`
 and `lantern_discovery_options` (`abi/lantern.abi` shows each).
+
+## Peers and the device's system
+
+A peer's certificate is its own, so no authority vouches for it (§ 19.6). The
+library decides, before it sends the peer a grant or anything but the TLS
+handshake; the app keeps the pins and asks its user:
+
+```c
+lantern_peer_trust_callbacks callbacks = LANTERN_INIT(lantern_peer_trust_callbacks);
+callbacks.user   = app;
+callbacks.load   = load_pin;   /* the pin kept for a peer's uid, or *found = false */
+callbacks.store  = store_pin;  /* replaces it */
+callbacks.choose = ask_user;   /* LANTERN_PEER_TRUST_ONCE, _PIN or _REFUSE; NULL: nobody to ask */
+lantern_peer_trust* trust = NULL;
+lantern_peer_trust_create(&callbacks, NULL, &trust, &error);
+
+/* In on_peer: what the peer says it is, copied (it is borrowed for the call) */
+lantern_peer_identity identity = LANTERN_INIT(lantern_peer_identity);
+identity.uid                   = kept_uid;   /* found->uid */
+identity.has_spki              = found->has_spki;
+memcpy(identity.spki, found->spki, 32);
+
+lantern_client_download_from_peer_with_trust(
+    client, &endpoint, &identity, grant, &target, state, sink, trust, &error);
+```
+
+- **Refused unless the app says otherwise.** Without a `lantern_peer_trust`,
+  without `choose`, or for an answer that is not one of the choices, a peer
+  that is not known is refused (`LANTERN_ERROR_REFUSED`) and nothing is sent
+  to it. `lantern_client_peer_holds()` and `_download_from_peer()`, which take
+  no trust, refuse every peer.
+- **What is asked.** A peer whose key is the pinned one goes on; one seen for
+  the first time that shows the key it announces is pinned and goes on. The
+  other states (*unpinnable*, *changed*, *downgraded*, *unprotected*) call
+  `choose` with the state, what is wrong in words, the choices to show and the
+  fingerprints to compare (`lantern_short_form()`). `choose` runs while the
+  connection waits. "Trust once" lasts for the transfer; after a question
+  alone, `lantern_peer_trust_end_transfer()` ends it. To forget a peer, the
+  app deletes the pin it keeps.
+- **By uid.** A pin belongs to the peer's `uid`, never to its name or its
+  address. A peer with none (an older one) is asked about each time, without
+  the choice to pin. An app that browses DNS-SD by itself (Bonjour,
+  `NsdManager`) gets it from the record with `lantern_peer_identity_uid()`.
+- **The app's own transport.** The library's transports check a peer's key by
+  themselves. One of callbacks says it does with `checks_peers`, and then, when
+  `lantern_request.check` is not NULL, accepts any certificate in the TLS
+  handshake, gives it to `lantern_connection_check_accept_certificate()` (or
+  its key to `lantern_connection_check_accept()`) before it sends the request,
+  and closes the connection on false. A transport that does not say so never
+  gets the request of a peer over HTTPS (`LANTERN_ERROR_UNSUPPORTED`), and an
+  answer given before the key was accepted is not read.
+
+An app's `min_system` (§ 6.1) is said before its download, never after. With
+the device's version in `lantern_client_config.system`
+(`lantern_system_version_from_packed()` reads a Switch's
+`RequiredSystemVersion`) and the app's in
+`lantern_download_target.min_system` (`lantern_app_get_min_system()`), every
+download of the client compares them once. When the device is too old it calls
+the `lantern_system_decider`, whose false stops it; with none, an exact version
+is refused and a floor goes on. A `min_system` that is malformed is ignored.
+`lantern_check_min_system()` is the decision alone, which an app also needs for
+a static library's downloads: nothing checks those.
+
+`examples/download_from_peer.c` does all of it: pins in files, the user asked
+on the terminal.
 
 ## An example
 
@@ -866,7 +947,8 @@ the reference server.
   (absent, newer, an unknown member); `spec/vectors` (signatures byte for
   byte, refused requests with their codes, SPKI fingerprints, paths, and
   draft 0.5's grants, sync-merge, static-layout and encrypted-saves, and
-  draft 0.7's canonical-json and chunks, draft 0.9's app-requires) written
+  draft 0.7's canonical-json and chunks, draft 0.9's app-requires, the
+  peers' peer-pinning and min-system) written
   as a C header by `tests/support/vectors.py`; an allocator that counts,
   back to zero; structs of an older header. Linked once against the shared
   library (what it exports is enough) and once against the static one.
@@ -876,7 +958,7 @@ the reference server.
   pairing approved by an admin, signed requests and the clock's
   correction, invitations, saves whole and resumable, cheat sets, requests,
   downloads cut and resumed, homebrew, discovery; and draft 0.5's events and
-  long polling, a grant and the reference peer's file, a mirror, the peer's
+  long polling, a grant and the reference peer's file (refused, then pinned), a mirror, the peer's
   discovery, sync, an encrypted backup sent resumably and opened back, an
   account deleted, and the library as a static library over HTTP and from
   its folder; and draft 0.7's differential update of the reference library
@@ -929,7 +1011,7 @@ the reference server.
 | `include/lantern/lantern.h` | The API; it includes `lantern_documents.h`, generated |
 | `src/` | The library, C++ over `cpp/`; `src/generated/` from `tools/gen_c.py` |
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
-| `examples/` | The example above, and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) |
+| `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
 | `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, a page of apps), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

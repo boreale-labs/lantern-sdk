@@ -16,7 +16,10 @@ parameter or return type changed a mere ABI change, so the script reads the
 report as well: it fails on a removed function, variable or enumerator, a
 changed or deleted data member, a changed return type or parameter, a changed
 enumerator value, when LANTERN_C_ABI_VERSION is the same in both headers, and
-when abidiff itself fails. A compatible change (a function, an enumerator or
+when abidiff itself fails. A callback member whose own type stays, when only a
+struct one of its parameters points to grew, is reported by abidiff as a
+changed member: it is none, and what changed in that struct is judged where the
+report shows it. A compatible change (a function, an enumerator or
 a member appended) passes, its report printed.
 
 Standard library only; abidiff (apt install abigail-tools).
@@ -37,7 +40,7 @@ ERROR, USAGE_ERROR, ABI_CHANGE, INCOMPATIBLE_CHANGE = 1, 2, 4, 8
 BREAKING = [
     re.compile(r"^\s*[1-9]\d* Removed", re.M),  # "N Removed, M Changed, K Added functions"
     re.compile(r"\[D\]"),  # a removed function, variable or symbol
-    re.compile(r"^\s*\d+ data members? (deletion|change)", re.M),
+    re.compile(r"^\s*\d+ data members? deletion", re.M),
     re.compile(r"^\s*'.*' (was|were) removed", re.M),
     re.compile(r"return type changed"),
     re.compile(r"^\s*parameter \d+ of type '[^']*' changed", re.M),
@@ -46,8 +49,51 @@ BREAKING = [
 ]
 
 
+# "int (void*)*" in libabigail 2.4, "int (*)(void*)" in 2.9
+FUNCTION_POINTER = re.compile(r"\s*underlying type '(.*\)\*|.*\(\*\)\(.*\))' changed:")
+MEMBER_CHANGE = re.compile(r"^\s*\d+ data members? changes?:")
+
+
+def indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def children(lines: list[str], at: int) -> list[int]:
+    """The lines directly under line `at` of the report, by their indentation."""
+    under = []
+    for i in range(at + 1, len(lines)):
+        if lines[i].strip() and indent(lines[i]) <= indent(lines[at]):
+            break
+        if lines[i].strip():
+            under.append(i)
+    return [i for i in under if indent(lines[i]) == indent(lines[under[0]])]
+
+
+def only_reaches_a_function(lines: list[str], member: int) -> bool:
+    """Whether the member at that line is a function pointer that stays one,
+    at its offset: only something its function's parameters point to changed."""
+    if not re.fullmatch(r"\s*type of '.*' changed:", lines[member]):
+        return False
+    under = children(lines, member)
+    if len(under) == 1 and re.fullmatch(FUNCTION_POINTER, lines[under[0]]):
+        under = children(lines, under[0])
+    if len(under) != 1 or not re.match(r"\s*in pointed to type 'function type ", lines[under[0]]):
+        return False
+    inside = children(lines, under[0])
+    return bool(inside) and all(
+        re.fullmatch(r"\s*parameter \d+ of type '.*\*' has sub-type changes:", lines[i]) for i in inside
+    )
+
+
 def breaks(report: str) -> list[str]:
-    return [line.strip() for pattern in BREAKING for line in report.splitlines() if pattern.search(line)]
+    lines = report.splitlines()
+    found = [line.strip() for pattern in BREAKING for line in lines if pattern.search(line)]
+    for at, line in enumerate(lines):
+        if MEMBER_CHANGE.match(line):
+            members = children(lines, at)
+            if not members or not all(only_reaches_a_function(lines, i) for i in members):
+                found.append(line.strip())
+    return found
 
 
 def abi_version(include: Path) -> int:

@@ -50,6 +50,7 @@ class Handler final : public lantern::DiscoveryHandler
         const lantern::String address(peer.address, allocator);
         const lantern::String host(peer.endpoint.host, allocator);
         const lantern::String base(peer.endpoint.base, allocator);
+        const lantern::String uid(peer.endpoint.uid, allocator);
         lantern_discovered_peer out {};
         out.struct_size          = sizeof(out);
         out.address              = view(address);
@@ -59,6 +60,10 @@ class Handler final : public lantern::DiscoveryHandler
         out.endpoint.port        = peer.endpoint.port;
         out.endpoint.base        = base.c_str();
         out.endpoint.tls         = peer.endpoint.tls;
+        out.uid                  = view(uid);
+        out.has_spki             = peer.endpoint.spki.has_value();
+        if (peer.endpoint.spki)
+            copy_digest(*peer.endpoint.spki, out.spki);
         return peers_(user_, &out);
     }
 
