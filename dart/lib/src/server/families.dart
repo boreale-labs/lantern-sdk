@@ -36,6 +36,11 @@ final RegExp _cheatLine = RegExp(
 /// `{master}`, or words of 8 hex digits (Annex A).
 bool _cheatLineOk(String line) => _cheatLine.hasMatch(line);
 
+/// What stands for a scope on the routes that ask for none (SPEC.md § 5.8): any
+/// token of an active account, or any token at all, a frozen account's too.
+const String _anyToken = '(a token)';
+const String _ownToken = '(its own token)';
+
 /// The scope a family is read or written with.
 String _scopeOfFamily(String family) => switch (family) {
   'cheats.write' => 'cheats.write',
@@ -44,6 +49,11 @@ String _scopeOfFamily(String family) => switch (family) {
   'admin' || 'admin.requests' => 'admin',
   'events' => 'events',
   'sync' => 'sync.read',
+  'account' => _anyToken,
+  'sign_out' => _ownToken,
+  'account.read' => 'account',
+  'messages' => 'messages',
+  'admin.messages' => 'admin',
   _ => 'library',
 };
 
@@ -118,6 +128,9 @@ extension _Families on LanternServer {
     'requests' => _gate != null && _requests != null,
     'admin' => _gate?.auth.admin != null,
     'admin.requests' => _gate?.auth.admin != null && _requests != null,
+    'account' || 'account.read' || 'sign_out' => _gate != null,
+    'messages' => _messages != null,
+    'admin.messages' => _gate?.auth.admin != null && _messages != null,
     final other => _lib.offers(other),
   };
 
@@ -163,6 +176,12 @@ extension _Families on LanternServer {
     final first = n > 0 ? segments[0] : '';
     if (first == 'admin') {
       return _adminRoutes(segments);
+    }
+    if (first == 'account') {
+      return _accountRoutes(segments.sublist(1));
+    }
+    if (first == 'messages') {
+      return _messageRoutes(segments.sublist(1));
     }
     if (n == 1) {
       return switch (first) {
@@ -582,9 +601,11 @@ extension _Families on LanternServer {
     Map<String, Object?> bare(Object? package) =>
         (package! as Map<String, Object?>)..remove('manifest');
     bare(json['package']);
-    final packages = json['packages'];
-    if (packages is List<Object?>) {
-      packages.forEach(bare);
+    for (final name in ['packages', 'console_packages']) {
+      final packages = json[name];
+      if (packages is List<Object?>) {
+        packages.forEach(bare);
+      }
     }
     return Homebrew.fromJson(json);
   }

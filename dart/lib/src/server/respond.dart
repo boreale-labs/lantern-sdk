@@ -202,9 +202,11 @@ String? _platformOf(
 /// A request document read as SPEC.md § 3.2 and § 12 say: 413 above the limit,
 /// 400 when it is not JSON, beyond SPEC.md § 13 or without an integer
 /// `schema`, 422 `unsupported_schema` for a schema this server cannot read.
+/// [caps]: the strings whose bound the route checks itself.
 Map<String, Object?> _document(
   ServerRequest request, [
   int limit = _documentLimit,
+  Map<String, int> caps = const <String, int>{},
 ]) {
   final contentType = request.headers['Content-Type'] ?? '';
   final parts = contentType.split(';');
@@ -228,7 +230,7 @@ Map<String, Object?> _document(
   }
   final Object? value;
   try {
-    value = limits.loadJson(request.body, limit, 'the body');
+    value = limits.loadJson(request.body, limit, 'the body', caps);
   } on DocumentException catch (error) {
     throw ServerProblem.badRequest(
       'The body is not a document this server can read. ${error.message}',

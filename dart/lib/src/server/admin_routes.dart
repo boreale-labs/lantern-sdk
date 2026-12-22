@@ -82,6 +82,13 @@ extension _Admin on LanternServer {
         'requests' => [
           route('admin.requests', _read, (r, c, s) => _adminRequests(r)),
         ],
+        'messages' => [
+          route('admin.messages', [
+            'GET',
+            'HEAD',
+            'POST',
+          ], (r, c, s) => _adminMessages(r, c)),
+        ],
         _ => const [],
       };
     }
@@ -340,6 +347,8 @@ extension _Admin on LanternServer {
             key: r.key == null ? null : shortKeyFingerprint(r.key!),
             ratingCap: r.ratingCap,
             invitation: r.invitation,
+            lastUsed: r.lastUsed == null ? null : formatRfc3339(r.lastUsed!),
+            app: r.app,
           ),
     ];
     final page = await _adminPage(
@@ -364,15 +373,8 @@ extension _Admin on LanternServer {
   /// `DELETE <base>/v1/admin/devices/{id}`: the device's token stops working
   /// at once (L-5.7-3).
   Future<ServerReply> _adminDevice(ServerRequest request, String id) async {
-    final gate = _pairingGate();
     _query(request);
-    var found = false;
-    for (final (hash, record) in await gate.auth.tokens.list()) {
-      if (record.id == id) {
-        found = await gate.auth.tokens.revoke(hash) || found;
-      }
-    }
-    if (!found) {
+    if (!await revokeDevice(id)) {
       throw ServerProblem.notFound('No such device.');
     }
     return _noContent(request);
@@ -391,6 +393,7 @@ extension _Admin on LanternServer {
           device: p.device,
           scopes: p.scopes,
           key: p.keyFingerprint,
+          app: p.app,
           created: formatRfc3339(p.created),
           expires: formatRfc3339(p.expires),
         ),
@@ -664,7 +667,7 @@ Future<_Redeemed?> _redeem(
 extension AccountAdministration on LanternServer {
   /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
   /// devices, invitations, pairings approved and not yet collected, save
-  /// backups and requests. For an application's own pages; the administration
+  /// backups, requests, activity and messages. For an application's own pages; the administration
   /// API's `DELETE` does the same after its checks.
   ///
   /// Throws a [ServerProblem] of 404 for an unknown account, of 409 for one
@@ -704,5 +707,41 @@ extension AccountAdministration on LanternServer {
     await _forgetSaves(name);
     await _forgetRequests(name);
     await _forgetSync(name);
+    await _activity?.forget(name);
+    final messages = _messages;
+    if (messages != null) {
+      await _messagesLock.run(() async => messages.forget(name));
+    }
+    _hub?.wake(); // its streams end
+  }
+
+  /// Revokes a device's token, at once: its next request gets 401 and its
+  /// streams end (SPEC.md § 5.8, L-5.8-6). Notes it in its account's activity.
+  /// `false` when there is no such device.
+  Future<bool> revokeDevice(String id) async {
+    final gate = _pairingGate();
+    TokenRecord? gone;
+    for (final (hash, record) in await gate.auth.tokens.list()) {
+      if (record.id == id && await gate.auth.tokens.revoke(hash)) {
+        gone = record;
+      }
+    }
+    if (gone == null) {
+      return false;
+    }
+    _hub?.wake();
+    await _noteActivity(gone.account, gone.id, gone.device, 'signed_out');
+    return true;
+  }
+
+  /// What the account [user]'s devices did, the newest first: what is older
+  /// than [ServerOptions.activityDays] is erased (SPEC.md § 5.8, L-5.8-12).
+  Future<List<StoredActivity>> activityOf(String user) async {
+    final store = _activity;
+    if (store == null) {
+      return const <StoredActivity>[];
+    }
+    await _purgeActivity(store);
+    return store.activity(user, _now() - _activityDays * 86400);
   }
 }

@@ -46,6 +46,14 @@ final class _SlowTokens implements Tokens {
 
   @override
   Future<bool> revoke(String hash) async => inner.revoke(hash);
+
+  @override
+  Future<TokenRecord?> update(
+    String hash, {
+    String? device,
+    ClientApp? app,
+    int? lastUsed,
+  }) async => inner.update(hash, device: device, app: app, lastUsed: lastUsed);
 }
 
 Future<(LanternServer, MemoryAccounts, _SlowTokens)> _server({
