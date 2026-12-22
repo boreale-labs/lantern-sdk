@@ -42,6 +42,8 @@ export interface Profile {
   dataAreas: readonly string[] | undefined;
   /** The architectures of `arch`; undefined on a platform of one architecture, where a package has none. */
   arches: readonly string[] | undefined;
+  /** The consoles `consoles` may name (SPEC.md § 6.1), the first one first; none where the platform has one. */
+  consoles: readonly string[];
   /** The platform's own keys of requires.min (SPEC.md § 8.7). */
   requiresMin: readonly string[];
   /** The platform's own id of installed software (SPEC.md § 8.1). */
@@ -74,6 +76,7 @@ const DEFAULTS = {
   consentRoots: [],
   dataAreas: [],
   arches: undefined,
+  consoles: [],
   requiresMin: [],
   systemId: false,
   saveKinds: [],
@@ -93,6 +96,7 @@ export const SWITCH: Profile = {
   freeRoots: ["/switch/{id}/", "/config/{id}/"],
   consentRoots: ["/atmosphere/", "/switch/.overlays/"],
   dataAreas: ["/switch/", "/config/"],
+  consoles: ["switch1", "switch2"],
   requiresMin: ["firmware", "atmosphere"],
   saveKinds: ["account", "device", "bcat", "cache", "other"],
   cheats: {

@@ -17,10 +17,11 @@ saves, static libraries and differential updates (a newer version put
 together from the bytes of an older one, § 22). The server toolkit pairs devices, checks signed
 requests, and serves the read routes, sections, save backups (encrypted ones
 kept as sent), cheat writes, requests, invitations, rating caps, the
-administration API (deleting accounts included), events, grants and sync,
+administration API (deleting accounts included), each account's devices and
+what they did, messages between accounts and administrators, events, grants and sync,
 chunk indexes and the answers a browser's page needs (CORS), with a peer server and a static library generator beside it; it reaches
 every level of draft 0.11, **Lantern Core +titles +homebrew +saves +cheats
-+requests +admin +events +peers +sync +encrypted_saves +deltas**, in the
++requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas**, in the
 specification's conformance suite, through `node:http` and through web
 Requests, and its static libraries reach **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). Nothing is published on npm
@@ -164,12 +165,51 @@ administration API (§ 5.7): `iterAdminUsers()`, `createUser()`,
 whose `confirm` is the name as the user typed it again (§ 5.7: at once and
 whole, its devices, invitations, backups, requests and sync data with it).
 
+### The account, its devices and its messages
+
+Any active device reads its own account (§ 5.8); the devices of the account and what they did ask for the scope
+`account`, messages with the administrators (§ 5.9) for the scope `messages`.
+
+```ts
+import { newClientId } from "lantern-protocol";
+
+const app = { name: "Paper Shelf", version: "2.1.0" };
+const pairing = await client.pair("Lea's console", ["library", "account", "messages"], { app });
+// …
+const me = await client.account(); // its name, its state, this device, and the counts its scopes let it read
+await client.updateCurrentDevice({ device: "Living room", app });
+for await (const device of client.iterAccountDevices()) show(device); // `current` is true on this one
+for await (const item of client.iterAccountActivity()) show(item); // downloads, backups…; client.eraseActivity()
+if (!(await client.signOut()))
+  // the token and the key are forgotten here whatever the answer (L-5.8-8)
+  warn("This device may still have access: remove it from the server's page"); // L-5.8-9
+
+const clientId = newClientId(); // kept with the draft: after a cut, the same one again gives one message (L-5.9-8)
+await client.sendMessage("Is it coming?", {
+  clientId,
+  subject: { kind: "title", platform: "switch", title_id: "0100ABCD00010000" },
+});
+const page = await client.messages(); // the newest first, with `unread`; client.iterMessages() for all of them
+await client.markMessagesRead(page.items[0].id); // it and every older one, on every device
+await client.removeMessage(messageId); // from the account's view alone
+```
+
+A message's size is counted in bytes of UTF-8 (`hello.limits.message_size`), not in characters. Show `body` and
+`author` as plain text, open no address found in them unless the user asks, and do nothing because of what they
+say (L-5.9-21 to L-5.9-23). With the scope `admin`, `iterAdminMessages({ user })` reads the conversations and
+`sendAdminMessage(body, { clientId, user: "lea" })` (or `everyone: true`) answers; the event `message` says when to
+read again, and never holds the text. After `signOut()`, forget the server's record in your `ServerStore` too.
+
+What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
+`client.serverIcon()` gives its icon's bytes once checked, or `undefined`: then show something of your own. It
+proves nothing of who the server is.
+
 ### Events
 
 ```ts
 const stream = await client.events({ since: kept.lastId }); // Last-Event-ID, when the app kept one
 for await (const e of stream) {
-  if (e.event === "request") notify(e.data); // ready, library, request, pairing, save, sync, shutdown
+  if (e.event === "request") notify(e.data); // ready, library, request, message, pairing, save…
   kept.lastId = stream.lastId;
 }
 const later = await client.poll(kept.lastId, 60); // long polling: the changes, and the events after it
@@ -394,6 +434,26 @@ tokens or 16 `includes`; a static export keeps both fields, and
 a Switch `.nsp` named with `[LZ4]` takes (`fs-compression`, `sigpatch`, Annex A.1)
 for a library that scans files.
 
+### Which console a package is for
+
+An app, and a homebrew's package, may say the consoles they are made for (`consoles`, § 6.1: `switch1`, `switch2`).
+Absent, it is not known, never the first one; a name the client does not know is another console. What the file
+itself states holds over the field.
+
+```ts
+import { consoleCheck, pickForConsole, programConsole } from "lantern-protocol";
+
+const pack = pickForConsole(entry, "switch2"); // of `package` and `console_packages`, the one for this console
+if (consoleCheck(pack, "switch2") === "other") {
+  // "listed", or "unsaid": nothing to say; else say so before the download, then refuse or let the user choose
+}
+const stated = programConsole(head); // the first bytes of the .nro received: a console, or undefined
+consoleCheck(pack, "switch2", stated); // again, after it
+```
+
+`preferVariant(variants, "switch2")` puts first the variants of an app made for this console. On the server,
+`makePackage()` gives the console the file states, and `addAppFile({ consoles })` an app's.
+
 ### Differential updates
 
 A newer version of a package holds much of the version a device has
@@ -568,7 +628,7 @@ the device's free space (§ 6.3).
   compares by; `chunks`: differential updates (§ 22, below); `e2e` and `chacha`: encrypted saves (§ 9.4); `staticLibrary`:
   the layout (§ 21.1). The specification's vectors (`signatures`,
   `ed25519-refused`, `spki`, `rating-caps`, `paths`, `homebrew-signatures`,
-  `version-codes`, `requires`, `min-system`, `peer-pinning`, `encrypted-saves`, `grants`, `sync-merge`,
+  `version-codes`, `requires`, `min-system`, `consoles`, `server-icon`, `peer-pinning`, `encrypted-saves`, `grants`, `sync-merge`,
   `canonical-json`, `chunks`, `static-layout`) pass byte for byte.
 - Stores (`lantern-protocol/node`): `FileServerStore` and `FileKeyPins` keep
   their files by the `schema` rule (a newer file is never written over,
@@ -627,7 +687,7 @@ until it is lifted. Without `accounts`, an
 `authenticate(request)` hook resolves the server's own tokens to an
 `Account` (one with a `key` is still checked for its signature).
 
-A server that must remember its pairings, requests, sync data and library
+A server that must remember its pairings, requests, messages, activity, sync data and library
 changes across a restart takes the stores that keep them in SQLite files
 (`node:sqlite`, Node 22.20 or later; nothing to install) from
 `lantern-protocol/node`:
@@ -635,14 +695,18 @@ changes across a restart takes the stores that keep them in SQLite files
 ```ts
 import {
   SqliteAccounts,
+  SqliteActivityStore,
   SqliteEventHub,
   SqliteJournal,
+  SqliteMessageStore,
   SqliteRequestStore,
   SqliteSyncStore,
 } from "lantern-protocol/node";
 
 const app = new LanternApp(new MemoryLibrary({ journal: new SqliteJournal("journal.db") }), {
   accounts: new SqliteAccounts("accounts.db"), // tokens' hashes, devices, invitations
+  activity: new SqliteActivityStore("activity.db"),
+  messages: new SqliteMessageStore("messages.db"),
   requests: new SqliteRequestStore("requests.db"),
   sync: new SqliteSyncStore("sync.db"),
   events: { hub: new SqliteEventHub("events.db") }, // one hub for the processes of a server
@@ -731,8 +795,21 @@ What `LanternApp` serves, with `accounts`:
   (`app.setRequestStatus(id, "declined")`);
 - deleting an account (§ 5.7): `?confirm=` repeating its name, never the
   caller's own, its devices, invitations, save backups, uploads, requests
-  and sync data with it, at once (`Accounts.deleteUser`; a store without it
+  activity, messages and sync data with it, at once (`Accounts.deleteUser`; a store without it
   answers 409);
+- the account (§ 5.8): `GET /account` for any active token, its devices and its activity for the scope `account`,
+  the device's new name, and signing out, a frozen account's device too. When each device last came is kept to
+  the minute; its key and its address are never shown. Activity is kept only with `activity` (`true`, or an
+  `ActivityStore`): pairings, sign-outs, files read (once a day per device and title), backups and requests, for
+  `activityDays` days (30; 0 to 90), erased by its account at any time. Without a store the list is empty and
+  `limits.activity_days` is 0. `app.revokeDevice(id)` signs a device out from the server's side and notes it;
+- messages (§ 5.9, with `messages: true` or a `MessageStore`), between the accounts with the scope `messages` and
+  those with the scope `admin`, within `messageLimits` (`size` 2048, `perMinute` 10, `perDay` 100, `kept` 500, `days`
+  90): the same `client_id` sent again gives the message already kept, `429 slow_down` past the limits, what is old
+  or expired erased, an announcement seen by the accounts there are when it is written. The event `message` gives
+  each account its own count of unread ones, and never the text. `app.writeMessage(body, { user, author })`,
+  `app.everyMessage()` and `app.messageCounts()` are for the server's own pages. Give both scopes to the accounts
+  that should have them (`updateUser(name, { scopes })`); a device paired before asks for them by pairing again;
 - events (§ 18, on by default; `events: false` turns them off): a stream of
   Server-Sent Events, never compressed, `retry` then `ready`, every event
   after `Last-Event-ID` or `?since=` (400 for an id never given, 410 for
@@ -755,7 +832,7 @@ What `LanternApp` serves, with `accounts`:
   form (400), `limits.sync_items` (413), deletions kept 30 days, `DELETE`
   giving a new generation; `MemorySyncStore` keeps it in memory.
 
-A family it is not given (no `saves`, no `requests`, a Library without
+A family it is not given (no `saves`, no `requests`, no `messages`, a Library without
 `sections()`) is at 0 in the handshake, and its routes answer `404`. The
 adapters read a body up to `app.bodyLimit` (a backup in one request, an
 upload's chunk, a cheat set), and answer `413` beyond it. Each piece is usable on its own:
@@ -771,6 +848,25 @@ its SHA-256 to the holder of a grant that verifies by its server's
 requests a second per address (429 beyond), problem+json without
 `WWW-Authenticate`; `peerFiles()` finds which of a folder's files are its
 server's, and `discovery()` answers the datagrams that ask for peers.
+
+### What the server says of itself
+
+```ts
+import { LanternApp, ServerAbout } from "lantern-protocol/server";
+
+const about = new ServerAbout({
+  provider: "Lea",
+  text: { en: "The games I lend.", fr: "Les jeux que je prête." },
+  icon: await readFile("shelf.png"), // a square PNG or JPEG, not animated, 64 to 512 pixels, 256 KiB at most
+  website: "https://lea.example.org/",
+  accountUrl: "https://lea.example.org/account",
+});
+new LanternApp(library, { uid: SERVER_UID, name: "Living room shelf", about, motd: { en: "Closed on Sunday." } });
+```
+
+It is in the handshake of every caller, with or without a token (§ 4.2): put in it only what may be public. The
+icon is served at an address that holds its SHA-256, without a token. `motd` and `text` are one text, in `language`,
+or one per language, given in the best the caller accepts.
 
 ### Differential updates and browsers, served
 
@@ -828,7 +924,8 @@ nothing else; the handshake last, so that a reader never sees it before its
 pages; the chunk index of each file that has one goes to
 `v1/chunks/sha256/<hex>.json` as the server keeps it, and `features.deltas`
 is then 1. In code: `writeStatic(await libraryInput(library, { uid, name }), out)`
-from a toolkit Library, or `clientInput(client)`. An image is kept only
+from a toolkit Library (`about` in its options), or `clientInput(client)`; the server's `about` goes with its
+icon among the files. An image is kept only
 when it is external or below the root.
 
 ## Errors

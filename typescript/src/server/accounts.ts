@@ -13,7 +13,7 @@
 
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { toBase64Url, toHex } from "../bytes.ts";
-import type { RatingCap } from "../generated/models.ts";
+import type { ClientApp, RatingCap } from "../generated/models.ts";
 
 import { CODE_ALPHABET } from "../vocabulary.ts";
 
@@ -30,6 +30,8 @@ export const SCOPES = [
   "admin",
   "sync.read",
   "sync.write",
+  "account",
+  "messages",
 ] as const;
 export const INVITATION_SYMBOLS = 16; // 80 bits (SPEC.md § 5.5)
 
@@ -113,6 +115,10 @@ export interface Device {
   ratingCap?: RatingCap;
   invitation?: string;
   expires?: string;
+  /** When a request last came with its token, to the minute (SPEC.md § 5.8, L-5.8-4). */
+  lastUsed?: string;
+  /** The client's name and version, as it says them (SPEC.md § 5.2). */
+  app?: ClientApp;
   /**
    * Held back by the server's owner: the device stays paired, and is answered as a frozen account until it is
    * lifted. Not in the specification; the wire shows it as `frozen` (SPEC.md § 5.1, § 5.7). Absent is false.
@@ -171,17 +177,20 @@ export interface UserChange {
 
 /**
  * What changes in a device: its name, the scopes it keeps (never more than it has: the others are ignored),
- * its own cap (`null` removes it: its account's still holds) and whether it is held back. What is not named
- * is left as it is.
+ * its own cap (`null` removes it: its account's still holds), whether it is held back, and its client's name and
+ * version. What is not named is left as it is.
  */
 export interface DeviceChange {
   device?: string;
   scopes?: readonly string[];
   ratingCap?: RatingCap | null;
   suspended?: boolean;
+  app?: ClientApp;
 }
 
 export interface IssueOptions {
+  /** The client's name and version, as it says them (SPEC.md § 5.2). */
+  app?: ClientApp;
   key?: Uint8Array;
   ratingCap?: RatingCap;
   invitation?: string;
@@ -211,6 +220,11 @@ export interface Accounts {
   devices(user?: string): Maybe<Device[]>;
   /** A device changed, at once, its token, key and id kept; AccountError 404 when there is none. */
   updateDevice(deviceId: string, change: DeviceChange): Maybe<Device>;
+  /**
+   * A request came with the device's token at `when`, to the minute: its `lastUsed`. Called once a minute per device
+   * at most; nothing for a device that is not there. Optional: without it, no `last_used` is ever given.
+   */
+  used?(deviceId: string, when: string): Maybe<void>;
   /** Revokes a device's token, at once; false when there is none. */
   revoke(deviceId: string): Maybe<boolean>;
   createInvitation(
@@ -313,6 +327,7 @@ export class MemoryAccounts implements Accounts {
     };
     if (options.key !== undefined) record.key = options.key;
     if (options.ratingCap !== undefined) record.ratingCap = options.ratingCap;
+    if (options.app !== undefined) record.app = options.app;
     return record;
   }
 
@@ -338,10 +353,15 @@ export class MemoryAccounts implements Accounts {
       if (change.ratingCap === null) delete record.ratingCap;
       else if (change.ratingCap !== undefined) record.ratingCap = change.ratingCap;
       if (change.suspended !== undefined) record.suspended = change.suspended;
+      if (change.app !== undefined) record.app = change.app;
       this.#devices.set(h, record);
       return record;
     }
     throw new AccountError(404, "not_found", "No such device.");
+  }
+
+  used(deviceId: string, when: string): void {
+    for (const [h, d] of this.#devices) if (d.id === deviceId) this.#devices.set(h, { ...d, lastUsed: when });
   }
 
   revoke(deviceId: string): boolean {

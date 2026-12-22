@@ -115,6 +115,7 @@ export abstract class AppTitles extends AppSync {
     };
     const out: Record<string, unknown> = { ...entry, package: strip(entry.package) };
     if (entry.packages !== undefined) out["packages"] = entry.packages.map(strip);
+    if (entry.console_packages !== undefined) out["console_packages"] = entry.console_packages.map(strip);
     return out;
   }
 

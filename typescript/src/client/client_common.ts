@@ -264,6 +264,13 @@ export function hasControl(text: string): boolean {
   return false;
 }
 
+/** A device's name (L-5.8-5): not blank, 512 bytes at most, no control character. */
+export function deviceText(value: string): string {
+  if (!value.trim() || utf8Length(value) > 512 || hasControl(value))
+    throw new RangeError("device is the device's name, 512 bytes at most, without control characters");
+  return value;
+}
+
 export function headerText(value: string, limit: number, what: string): string {
   if (utf8Length(value) > limit || hasControl(value)) {
     throw new RangeError(`${what}: at most ${limit} bytes, without control characters`);

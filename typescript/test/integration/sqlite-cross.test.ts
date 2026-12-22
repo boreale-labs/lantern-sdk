@@ -1,7 +1,7 @@
 /**
  * The same SQLite file opens on both sides: what the TypeScript stores of `lantern-protocol/node` write, the
- * Python library's stores read as it is, and the other way round (accounts, journal, requests, sync). The
- * Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
+ * Python library's stores read as it is, and the other way round (accounts, activity, journal, messages,
+ * requests, sync). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
  * `SqliteEventHub`'s table is TypeScript's own, and has no Python side to read.
  */
 
@@ -12,7 +12,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
-import { SqliteAccounts, SqliteJournal, SqliteRequestStore, SqliteSyncStore } from "../../src/node/index.ts";
+import {
+  SqliteAccounts,
+  SqliteActivityStore,
+  SqliteJournal,
+  SqliteMessageStore,
+  SqliteRequestStore,
+  SqliteSyncStore,
+} from "../../src/node/index.ts";
+import type { NewActivity, NewMessage } from "../../src/server/index.ts";
 import { PACKAGE, PYTHON } from "../helpers.ts";
 
 const run = promisify(execFile);
@@ -34,8 +42,56 @@ async function python(action: "read" | "write", kind: string, path: string): Pro
 }
 
 const KEY = new Uint8Array(32).fill(107);
+const APP = { name: "Paper Shelf", version: "2.1.0" };
 const LATER = "2099-01-01T00:00:00Z";
 const NOW = Date.parse("2026-11-07T12:00:00Z");
+
+/** What write_activity of the Python side keeps, the newest first. */
+const DEEDS: NewActivity[] = [
+  {
+    id: "a_2",
+    user: "lea",
+    kind: "signed_out",
+    time: "2026-11-07T11:30:00Z",
+    device: "tablet",
+    deviceId: "d_2",
+  },
+  {
+    id: "a_1",
+    user: "lea",
+    kind: "download",
+    time: "2026-11-07T11:00:00Z",
+    device: "console",
+    deviceId: "d_1",
+    platform: "switch",
+    titleId: "0100000000000001",
+    name: "Frostline",
+  },
+];
+/** What write_messages of the Python side keeps: a message of lea's, and an announcement. */
+const LETTER: NewMessage = {
+  id: "m_1",
+  sender: "account",
+  by: "lea",
+  user: "lea",
+  clientId: "client-0000000001",
+  created: "2026-11-07T11:00:00Z",
+  body: "Is it coming?\nThanks",
+  language: "en",
+  subject: { kind: "title", platform: "switch", ident: "0100000000000001" },
+  device: "console",
+};
+const SAID: NewMessage = {
+  id: "m_2",
+  sender: "server",
+  by: "ada",
+  clientId: "client-0000000002",
+  created: "2026-11-07T11:30:00Z",
+  body: "Tonight.",
+  level: "important",
+  expires: LATER,
+  author: "Ada",
+};
 
 describe("a file of the TypeScript stores is read by Python's", () => {
   test("accounts: caps, suspension, keys and invitations", async () => {
@@ -44,9 +100,10 @@ describe("a file of the TypeScript stores is read by Python's", () => {
     accounts.createUser("lea", ["saves", "library"]);
     accounts.updateUser("lea", { ratingCap: { age: 7, unrated: "hide" } });
     accounts.createUser("ada", ["library"], "frozen");
-    accounts.issue("lea", "console", ["library", "saves"], { key: KEY, ratingCap: { age: 12 } });
+    accounts.issue("lea", "console", ["library", "saves"], { key: KEY, ratingCap: { age: 12 }, app: APP });
     const [, other] = accounts.issue("ada", "tablet", ["library"]);
     accounts.updateDevice(other.id, { suspended: true, device: "tablet 2" });
+    accounts.used(other.id, "2026-11-07T11:59:00Z");
     accounts.createInvitation("lea", ["library"], LATER, 2, { ratingCap: { age: 10 }, note: "for Noor" });
     const hashes = new Map(accounts.devices().map((d) => [d.user, d.tokenHash]));
     accounts.close();
@@ -64,6 +121,8 @@ describe("a file of the TypeScript stores is read by Python's", () => {
         key: null,
         rating_cap: null,
         suspended: true,
+        app: null,
+        last_used: "2026-11-07T11:59:00Z",
         token_hash: hashes.get("ada"),
       },
       {
@@ -73,12 +132,90 @@ describe("a file of the TypeScript stores is read by Python's", () => {
         key: "6b".repeat(32),
         rating_cap: { age: 12 },
         suspended: false,
+        app: APP,
+        last_used: null,
         token_hash: hashes.get("lea"),
       },
     ]);
     assert.deepEqual(seen["invitations"], [
       { user: "lea", scopes: ["library"], devices: 2, rating_cap: { age: 10 }, note: "for Noor" },
     ]);
+  });
+
+  test("an account's activity", async () => {
+    const path = file("activity");
+    const store = new SqliteActivityStore(path);
+    for (const deed of DEEDS.toReversed()) store.add(deed, "");
+    store.close();
+    assert.deepEqual(await python("read", "activity", path), [
+      {
+        id: "a_2",
+        user: "lea",
+        kind: "signed_out",
+        time: "2026-11-07T11:30:00Z",
+        device: "tablet",
+        device_id: "d_2",
+      },
+      {
+        id: "a_1",
+        user: "lea",
+        kind: "download",
+        time: "2026-11-07T11:00:00Z",
+        device: "console",
+        device_id: "d_1",
+        platform: "switch",
+        title_id: "0100000000000001",
+        name: "Frostline",
+      },
+    ]);
+  });
+
+  test("messages: to one, to everyone, read and removed", async () => {
+    const path = file("messages");
+    const store = new SqliteMessageStore(path);
+    store.add(LETTER);
+    store.add(SAID, ["lea", "ada"]);
+    store.markRead("lea", 1);
+    store.hide("lea", "m_1");
+    store.close();
+    const unsaid = { language: null, reply_to: null, subject: null, level: null, expires: null };
+    assert.deepEqual(await python("read", "messages", path), {
+      every: [
+        {
+          ...unsaid,
+          id: "m_1",
+          sender: "account",
+          by: "lea",
+          user: "lea",
+          client_id: "client-0000000001",
+          created: "2026-11-07T11:00:00Z",
+          body: "Is it coming?\nThanks",
+          language: "en",
+          subject: LETTER.subject,
+          author: null,
+          device: "console",
+          seq: 1,
+        },
+        {
+          ...unsaid,
+          id: "m_2",
+          sender: "server",
+          by: "ada",
+          user: null,
+          client_id: "client-0000000002",
+          created: "2026-11-07T11:30:00Z",
+          body: "Tonight.",
+          level: "important",
+          expires: LATER,
+          author: "Ada",
+          device: null,
+          seq: 2,
+        },
+      ],
+      lea: ["m_2"],
+      ada: ["m_2"],
+      read: 1,
+    });
   });
 
   test("the journal", async () => {
@@ -180,6 +317,10 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
       assert.equal(console_?.suspended, undefined);
       assert.deepEqual(console_?.ratingCap, { age: 12 });
       assert.deepEqual(console_?.key, KEY);
+      assert.deepEqual(console_?.app, APP);
+      assert.equal(console_?.lastUsed, undefined);
+      assert.equal(tablet?.app, undefined);
+      assert.equal(tablet?.lastUsed, "2026-11-07T11:59:00Z");
       assert.deepEqual(console_?.scopes, ["library", "saves"]);
       const [invitation] = accounts.invitations();
       assert.deepEqual(
@@ -195,6 +336,40 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
     const seen = (await python("read", "accounts", path)) as Record<string, Record<string, unknown>[]>;
     assert.equal(seen["users"]?.[1]?.["rating_cap"], null);
     assert.equal(seen["devices"]?.[0]?.["suspended"], false);
+  });
+
+  test("an account's activity", async () => {
+    const path = file("activity");
+    await python("write", "activity", path);
+    const store = new SqliteActivityStore(path);
+    try {
+      assert.deepEqual(
+        store.activity("lea", "").map(({ seq: _seq, ...rest }) => rest),
+        DEEDS,
+      );
+    } finally {
+      store.close();
+    }
+  });
+
+  test("messages: to one, to everyone, read and removed", async () => {
+    const path = file("messages");
+    await python("write", "messages", path);
+    const store = new SqliteMessageStore(path);
+    try {
+      assert.deepEqual(store.every(), [
+        { ...LETTER, seq: 1 },
+        { ...SAID, seq: 2 },
+      ]);
+      assert.deepEqual(
+        store.view("lea").map((m) => m.id),
+        ["m_2"],
+      );
+      assert.equal(store.readUpTo("lea"), 1);
+      assert.equal(store.readUpTo("ada"), 0);
+    } finally {
+      store.close();
+    }
   });
 
   test("the journal", async () => {
