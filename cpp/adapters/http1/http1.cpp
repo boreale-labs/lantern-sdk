@@ -44,6 +44,20 @@ std::string_view trim(std::string_view text) noexcept
     return text;
 }
 
+// Whether a comma-separated list has `token`.
+bool lists(std::string_view list, std::string_view token) noexcept
+{
+    for (;;)
+    {
+        const std::size_t comma = std::min(list.find(','), list.size());
+        if (equal_ignoring_case(trim(list.substr(0, comma)), token))
+            return true;
+        if (comma == list.size())
+            return false;
+        list.remove_prefix(comma + 1);
+    }
+}
+
 std::unexpected<Error> transport_error(std::string_view what)
 {
     return fail(Category::transport, what);
@@ -60,6 +74,31 @@ Result<std::size_t> receive(Stream& stream, std::string& buffer)
     return *got;
 }
 
+// Reads the trailer section after the last chunk, to its empty line; false when it does not come.
+bool read_trailers(Stream& stream, std::string& buffer)
+{
+    std::size_t read = 0;
+    for (;;)
+    {
+        const std::size_t line = buffer.find("\r\n");
+        if (line == std::string::npos)
+        {
+            if (read + buffer.size() > max_head)
+                return false;
+            const auto got = receive(stream, buffer);
+            if (!got || *got == 0)
+                return false;
+            continue;
+        }
+        read += line + 2;
+        buffer.erase(0, line + 2);
+        if (line == 0)
+            return true;
+        if (read > max_head)
+            return false;
+    }
+}
+
 std::span<const std::byte> bytes_of(std::string_view text) noexcept
 {
     return std::as_bytes(std::span(text.data(), text.size()));
@@ -72,8 +111,11 @@ std::span<const char> chars_of(std::string_view text) noexcept
 
 } // namespace
 
-Result<void> exchange(Stream& stream, const UrlParts& url, const Request& request, ResponseHandler& handler)
+Result<void> exchange(
+    Stream& stream, const UrlParts& url, const Request& request, ResponseHandler& handler, Persistence* keep)
 {
+    if (keep != nullptr)
+        *keep = {};
     std::string head;
     head.append(method_name(request.method));
     head.push_back(' ');
@@ -99,7 +141,8 @@ Result<void> exchange(Stream& stream, const UrlParts& url, const Request& reques
         head.append(length.data(), result.ptr);
         head.append("\r\n");
     }
-    head.append("Connection: close\r\n\r\n");
+    // HTTP/1.1 keeps a connection unless told otherwise
+    head.append(keep == nullptr ? "Connection: close\r\n\r\n" : "\r\n");
 
     if (auto sent = stream.write(chars_of(head)); !sent)
         return sent;
@@ -123,6 +166,8 @@ Result<void> exchange(Stream& stream, const UrlParts& url, const Request& reques
             return std::unexpected(got.error());
         if (*got == 0)
             return transport_error("the connection closed before the headers ended");
+        if (keep != nullptr)
+            keep->answered = true;
     }
     const std::string_view head_text(buffer.data(), end_of_head);
     const std::size_t line_end         = head_text.find("\r\n");
@@ -136,7 +181,8 @@ Result<void> exchange(Stream& stream, const UrlParts& url, const Request& reques
     if (!handler.on_status(static_cast<std::uint16_t>(status)))
         return {};
 
-    bool chunked = false;
+    bool persistent = status_line.starts_with("HTTP/1.1 ") && status >= 200;
+    bool chunked    = false;
     std::string codings;
     std::optional<std::uint64_t> content_length;
     std::size_t at = line_end == std::string_view::npos ? head_text.size() : line_end + 2;
@@ -164,8 +210,13 @@ Result<void> exchange(Stream& stream, const UrlParts& url, const Request& reques
             const auto result    = std::from_chars(value.data(), value.data() + value.size(), length);
             if (result.ec != std::errc {} || result.ptr != value.data() + value.size())
                 return transport_error("a malformed Content-Length");
+            // RFC 9112 6.3: two lengths leave the end of the answer unknown
+            if (content_length && *content_length != length)
+                return transport_error("two Content-Length that differ");
             content_length = length;
         }
+        if (equal_ignoring_case(name, "Connection") && lists(value, "close"))
+            persistent = false;
         if (!handler.on_header(name, value))
             return {};
     }
@@ -177,11 +228,23 @@ Result<void> exchange(Stream& stream, const UrlParts& url, const Request& reques
         if (!equal_ignoring_case(last, "chunked"))
             return transport_error("a transfer coding other than chunked");
         chunked = true;
+        // RFC 9112 6.1: with a Content-Length too, the connection is not to be trusted for another
+        if (content_length)
+            persistent = false;
     }
     buffer.erase(0, end_of_head + 4);
+    // The answer ended where its framing says: bytes after it belong to no request
+    const auto ended = [&]
+    {
+        if (keep != nullptr)
+            keep->reusable = persistent && buffer.empty();
+    };
 
     if (request.method == Method::head || status == 204 || status == 304 || (status >= 100 && status < 200))
+    {
+        ended();
         return {};
+    }
 
     if (chunked)
     {
@@ -206,7 +269,12 @@ Result<void> exchange(Stream& stream, const UrlParts& url, const Request& reques
                 return transport_error("a malformed chunk size");
             buffer.erase(0, line + 2);
             if (size == 0)
+            {
+                // The body is whole; what follows only matters to a connection kept
+                if (keep != nullptr && persistent && read_trailers(stream, buffer))
+                    ended();
                 return {};
+            }
             // A chunk is handed over in pieces, as it comes
             std::uint64_t left = size;
             while (left != 0)
@@ -248,10 +316,13 @@ Result<void> exchange(Stream& stream, const UrlParts& url, const Request& reques
             if (!handler.on_body(bytes_of(std::string_view(buffer.data(), take))))
                 return {};
             remaining -= take;
-            buffer.clear();
+            buffer.erase(0, take);
         }
         if (remaining == 0)
+        {
+            ended();
             return {};
+        }
         const auto got = receive(stream, buffer);
         if (!got)
             return std::unexpected(got.error());

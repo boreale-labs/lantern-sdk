@@ -830,9 +830,9 @@ Two transports come with the library, each an optional target:
   desktops and phones. The app calls `curl_global_init()` once; one
   transport is one easy handle, its connection kept between requests.
 - **`Lantern::mbedtls`** (`adapters/mbedtls`): mbedTLS 2.28 or 3 over
-  POSIX sockets (the Switch's libnx and the 3DS's libctru have them), one
-  request per connection; its randomness is the app's `RandomSource`, so
-  no entropy module of the platform is needed. The CI builds it for the
+  POSIX sockets (the Switch's libnx and the 3DS's libctru have them), its
+  connections kept between requests (below); its randomness is the app's
+  `RandomSource`, so no entropy module of the platform is needed. The CI builds it for the
   Switch and the 3DS with devkitPro's `switch-mbedtls` and `3ds-mbedtls`.
 
 ```cpp
@@ -843,6 +843,38 @@ options.trust  = &trust;
 options.ca_pem = bundled_cas;                 // or nothing: pinned keys only
 auto transport = lantern::mbedtls::MbedTlsTransport::create(options);
 ```
+
+**Connections kept by `Lantern::mbedtls`.** After an answer read to its end, the
+connection waits for the next request, which then needs no TLS handshake. It is
+taken again only for the same host, port and `Authorization`, by a `GET` or a
+`HEAD`, while the `ServerTrust` has not changed since it was made; the
+key it showed is put to the `ServerTrust` (or to a peer's `ConnectionCheck`)
+again. If the server had closed it, the request is sent once more on a new
+connection; every other method starts on a new one, since it must not reach the
+server twice. `Options::kept_connections` (2; 0 for none) and
+`Options::idle_timeout` (15 seconds) bound them. Call
+`transport->close_idle()` before the console sleeps and when its network changes;
+without it, a connection older than `idle_timeout`, the time asleep included, is
+not taken.
+
+**Several ranges at once.** To read a file by pieces over several connections,
+share one `MbedTlsTransport` between the threads and give each thread a `Client`
+of its own (a `Client` is not to be used from two threads at once):
+
+```cpp
+options.kept_connections = 4;                 // as many as there are threads
+auto transport = lantern::mbedtls::MbedTlsTransport::create(options);
+// in each thread, over the same `transport`, with the same token and device key:
+auto client = lantern::Client::create(*transport, config);
+client->handshake();
+client->read_range(target, piece, buffer);    // then the next piece not yet taken
+```
+
+Each request has a connection to itself, so with four threads four connections
+serve the whole file. The `RandomSource`, and whatever else the configurations
+share, must then be safe to use from several threads, and the `ServerTrust` must
+not be changed while they run. One `CurlTransport` is one easy handle: give each
+thread its own.
 
 Each asks the `ServerTrust` once per connection, with the SPKI of the
 certificate the server showed (libcurl's `CURLOPT_CERTINFO` before the
@@ -1262,8 +1294,6 @@ if (done)
   (`lantern/inflate.hpp`, no dependency, the limits of § 13 applying once
   decompressed); it does not read `zstd` or `br`, which a platform brings by
   an adapter later. The server writes them (see above).
-- **The mbedTLS adapter's connections**: one per request; keeping them is
-  for a later version.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor):
   the errors carry what they need, the app retries.
 - The rest of the server core (see [Server core](#server-core)): peers,

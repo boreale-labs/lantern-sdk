@@ -37,6 +37,9 @@ class TcpSocket final : public Stream
 
     [[nodiscard]] Result<void> write(std::span<const char> bytes) override;
     [[nodiscard]] Result<std::size_t> read(std::span<char> buffer) override;
+    // Whether the connection is open and nothing waits to be read, without waiting: false once the
+    // peer closed it, or sent what no request asked for.
+    [[nodiscard]] bool quiet() const noexcept;
     [[nodiscard]] int fd() const noexcept { return fd_; }
 
   private:

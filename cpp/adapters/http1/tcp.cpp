@@ -8,6 +8,8 @@
 
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -70,6 +72,12 @@ Result<TcpSocket> TcpSocket::connect(
         int one = 1;
         ::setsockopt(socket.fd_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
+#ifdef TCP_NODELAY
+        // A handshake is small writes that each wait for an answer: held back until the last one is
+        // acknowledged, they cost 40 ms or more a connection
+        int now = 1;
+        ::setsockopt(socket.fd_, IPPROTO_TCP, TCP_NODELAY, &now, sizeof now);
+#endif
         if (::connect(socket.fd_, at->ai_addr, at->ai_addrlen) == 0)
         {
             out = std::move(socket);
@@ -80,6 +88,14 @@ Result<TcpSocket> TcpSocket::connect(
     if (out.fd_ < 0)
         return fail(Category::transport, "the server does not answer");
     return out;
+}
+
+bool TcpSocket::quiet() const noexcept
+{
+    pollfd watched {};
+    watched.fd     = fd_;
+    watched.events = POLLIN;
+    return fd_ >= 0 && ::poll(&watched, 1, 0) == 0;
 }
 
 Result<void> TcpSocket::write(std::span<const char> bytes)
