@@ -1158,7 +1158,7 @@ client->delete_app_backups(self);                                 // all of them
 Put no token and no key in the content (L-9.5-13). `app_backups_open()` is false on a server that takes no new one,
 while `offers(Family::app_backups)` still says that those it has can be read and erased. A backup of another homebrew,
 scheme or key is refused before anything is downloaded, and `open_app_backup()` tells `file` to `restart()` when it
-fails. The C API does not carry these calls yet.
+fails.
 
 ## Differential updates
 
