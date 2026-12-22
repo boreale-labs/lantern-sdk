@@ -28,7 +28,7 @@ public static partial class Vocabulary
     [
         "library", "titles", "changes", "sections", "homebrew", "saves", "cheats", "requests",
         "pairing", "signatures", "admin", "events", "peers", "sync", "encrypted_saves", "deltas",
-        "account", "messages",
+        "account", "messages", "app_backups",
     ];
 
     /// <summary>The pairing alphabet (SPEC.md § 5.2), also a save key's (§ 9.4): 5 bits a symbol, no 0, O, 1 or I.</summary>

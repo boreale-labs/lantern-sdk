@@ -27,6 +27,8 @@ from lantern._generated.models import (
     AdminUser,
     AdminUsers,
     App,
+    AppBackup,
+    AppBackups,
     AppsPage,
     Changes,
     CheatSet,
@@ -1235,6 +1237,62 @@ class LanternClient:
         if self.core.base is None:
             self.handshake()
         self._send(self.core.delete(self.core.v1(self.core.save_path(save.title_id, save.save_id)), "save"))
+
+    # An app's own backups (SPEC.md § 9.5).
+
+    def app_backups(
+        self,
+        homebrew: str | None = None,
+        *,
+        platform: str | None = None,
+        page_size: int | None = None,
+        cursor: str | None = None,
+    ) -> AppBackups:
+        """The account's own backups of its apps, the newest first; with `homebrew`, its id, that one's."""
+        return self._send(self.core.app_backups(homebrew, platform, page_size, cursor))
+
+    def iter_app_backups(
+        self, homebrew: str | None = None, *, platform: str | None = None, page_size: int | None = None
+    ) -> Iterator[AppBackup]:
+        return self._pages(
+            self.core.app_backups(homebrew, platform, page_size, None), lambda p: p.items, lambda p: p.next
+        )
+
+    def app_backups_open(self) -> bool:
+        """Whether an app may send its backups here: False where the server does not offer them, and where it is
+        closed to new ones (offers("app_backups") is then True: those it has can still be read and erased)."""
+        if self.core.hello is None:
+            self.handshake()
+        return self.core.app_backups_open()
+
+    def send_app_backup(self, homebrew: str, sealed: bytes, *, platform: str | None = None) -> AppBackup:
+        """Sends an app's own backup, which `sealed = e2e.encrypt(key, content, homebrew=homebrew)` encrypted: this
+        never takes the content nor the key. After a cut, send the same `sealed` again, never a new encryption of
+        it: the server answers with the one it has (L-9.5-9). Nothing leaves when the server does not take it
+        (app_backups_open(); LanternError), when `sealed` is not encrypted (RefusedBackup) or is above
+        `limits.app_backup_size` (ValueError). An app asks its user before the first one, naming the server
+        (L-9.5-12), and puts no token and no key in it (L-9.5-13)."""
+        if self.core.hello is None:
+            self.handshake()
+        return self._send(self.core.app_backup_post(homebrew, sealed, platform))
+
+    def open_app_backup(self, homebrew: str, backup: AppBackup, key: e2e.SaveKey) -> bytes:
+        """What a backup of `homebrew` holds: its key's id compared before anything is downloaded, its bytes checked
+        against its sha256, then decrypted whole; RefusedBackup otherwise, and nothing is given. An app asks its
+        user before it replaces what the device holds (L-9.5-18)."""
+        self.core.check_app_backup(homebrew, backup, key)
+        if self.core.base is None:
+            self.handshake()
+        url = self.core.v1(self.core.app_backup_path(homebrew, backup.backup_id))
+        return e2e.decrypt(key, self.fetch(url, sha256=backup.sha256, size=backup.size), homebrew=homebrew)
+
+    def delete_app_backup(self, backup: AppBackup) -> None:
+        self._send(self.core.app_backups_erase(backup.homebrew, backup.backup_id, backup.platform))
+
+    def delete_app_backups(self, homebrew: str, *, platform: str | None = None) -> None:
+        """Erases every backup the account has of a homebrew, from every device: on `platform`, the client's own,
+        or on all when neither is given. No error when there was none."""
+        self._send(self.core.app_backups_erase(homebrew, None, platform))
 
     # Cheats, written (SPEC.md § 10).
 

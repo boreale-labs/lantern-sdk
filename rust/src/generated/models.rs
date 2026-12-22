@@ -43,6 +43,7 @@ pub const SCOPES: &[&str] = &[
     "sync.write",
     "account",
     "messages",
+    "app_backups",
 ];
 
 /// A save's kinds (SPEC.md § 9.1).
@@ -195,6 +196,8 @@ pub struct AccountTotals {
     pub messages: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_backups: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -625,6 +628,57 @@ pub struct AdminUsers {
     pub extra: Map<String, Value>,
 }
 
+/// An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+///
+/// From `common.json#/$defs/app_backup`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AppBackup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<i64>,
+    pub platform: String,
+    pub homebrew: String,
+    pub backup_id: String,
+    pub created: String,
+    pub size: i64,
+    pub sha256: String,
+    pub device: String,
+    pub device_id: String,
+    pub encryption: AppEncryption,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An app's own backup's metadata (SPEC.md § 9.5): its scheme and the save key's id, in clear.
+///
+/// From `common.json#/$defs/app_encryption`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AppEncryption {
+    pub scheme: String,
+    pub key_id: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/app-backups: the account's, newest first (SPEC.md § 9.5).
+///
+/// From `app-backups`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AppBackups {
+    pub schema: i64,
+    pub items: Vec<AppBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    pub next: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// A page of apps (SPEC.md § 6.2).
 ///
 /// From `common.json#/$defs/page`.
@@ -1042,6 +1096,12 @@ pub struct Limits {
     pub messages_kept: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_backup_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_backups_kept: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_backups_new: Option<bool>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2201,6 +2261,8 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "admin-user-create" => go::<AdminUserCreate>(value),
         "admin-user-update" => go::<AdminUserUpdate>(value),
         "admin-users" => go::<AdminUsers>(value),
+        "app-backup" => go::<AppBackup>(value),
+        "app-backups" => go::<AppBackups>(value),
         "apps" => go::<AppsPage>(value),
         "changes" => go::<Changes>(value),
         "cheat" => go::<CheatSet>(value),

@@ -14,7 +14,7 @@ route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery; event streams and long polls, files
 from mirrors and peers, newer versions put together from older ones by
 their chunks (differential updates), sync with its user's consent, backups
-encrypted on the device, and static libraries. The server toolkit offers every family
+encrypted on the device, the apps' own backups, and static libraries. The server toolkit offers every family
 of the draft: it pairs devices, checks signed requests, serves the read
 routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
@@ -23,8 +23,8 @@ its devices and what they did, carries messages between accounts and
 administrators, sends events, makes grants, keeps
 sync, chunk indexes for differential updates, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
-+cheats +requests +admin +events +peers +sync +encrypted_saves +deltas
-+account +messages**, every level of the draft,
++cheats +requests +admin +events +peers +sync +encrypted_saves
++app_backups +deltas +account +messages**, every level of the draft,
 in the specification's conformance suite, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). Nothing is published on
@@ -441,6 +441,46 @@ nonce is its index alone (L-9.4-10). The client keeps each chunk's 16-byte tag
 archive changed (L-9.4-11); `iter_encrypted(…, tags=)` does the same for your own loop.
 `save_encrypted()` sends a small one in one request.
 
+### An app's own backups
+
+What an app holds of its user and is no game's save (a play history, settings,
+lists), kept on a server that cannot read it (§ 9.5): the same save key and
+phrase as the saves', under a wrapping key of each homebrew's own.
+
+```python
+from lantern import e2e
+
+APP = "org.example.frostline"  # the app's own homebrew id
+if client.app_backups_open():  # offered to this account, and not closed to new ones
+    sealed = e2e.encrypt(key, content, homebrew=APP)
+    client.send_app_backup(APP, sealed)  # after a cut, the same `sealed` again: one backup is kept
+
+for backup in client.iter_app_backups(APP):  # the newest first
+    if backup.encryption.key_id == key.key_id:  # otherwise, ask for the phrase of that key
+        content = client.open_app_backup(APP, backup, key)  # RefusedBackup: nothing given
+        break
+client.delete_app_backup(backup)
+client.delete_app_backups(APP)  # all of them, from every device
+```
+
+- `send_app_backup()` takes bytes already encrypted, never the content nor the
+  key: it refuses, before anything leaves, what does not begin as a backup of
+  this scheme, is above `limits.app_backup_size`, or goes to a server that does
+  not offer the family (L-9.5-2) or is closed to new ones (L-9.5-23). It tells
+  the server the scheme and the key's id, and nothing else (L-9.5-3).
+- A closed server still gives and erases what it has:
+  `client.offers("app_backups")` is `True` there, and `app_backups_open()`
+  `False`.
+- `open_app_backup()` compares the key's id before it downloads anything
+  (L-9.5-15). A backup of another homebrew, or a save's, does not open.
+- What only the app can do is the app's: ask before the first backup, naming
+  the server (L-9.5-12), and before a restored one replaces what the device
+  holds (L-9.5-18); show the phrase of a key it made before the first backup
+  (L-9.5-16); ask for the phrase before it makes a new key when backups are
+  already there (L-9.5-15); put no token and no key in the content (L-9.5-13).
+- The scope is `app_backups`; `saves` does not give it, so a device paired
+  before asks for it by pairing again.
+
 ### Static libraries
 
 ```python
@@ -554,7 +594,7 @@ free space (`installed_size`, § 6.3).
 them); `lantern.chunks`: differential updates (§ 22); `lantern.e2e`:
 encrypted saves (§ 9.4);
   `lantern.missing`: what a device is missing, for a server and for a
-  static library's reader. The vectors `encrypted-saves`, `grants`,
+  static library's reader. The vectors `encrypted-saves`, `app-backups`, `grants`,
   `sync-merge`, `static-layout`, `canonical-json` and `chunks` pass byte
   for byte.
 - Nothing is served of the platform `web` (Annex A.7): a browser installs
@@ -656,7 +696,7 @@ app = LanternApp(
 
 A store of your own is checked against the contract the toolkit's stores pass,
 `lantern.server.contracts` (`ACCOUNTS_CONTRACT`, `ACTIVITY_CONTRACT`,
-`MESSAGES_CONTRACT`, `REQUESTS_CONTRACT`,
+`MESSAGES_CONTRACT`, `APP_BACKUPS_CONTRACT`, `REQUESTS_CONTRACT`,
 `CHANGELOG_CONTRACT`, `SYNC_CONTRACT`, `INDEX_CONTRACT`): each
 check takes a fresh, empty store and raises `AssertionError` when it behaves
 otherwise.
@@ -858,9 +898,49 @@ app.answer_request(request_id, "done")  # or "declined": the account's devices g
   caller sees the apps of its platform and within its rating cap, and no
   shelf left empty.
 
-Deleting an account erases its backups, uploads and requests with the
-rest. The Flask and FastAPI adapters read bodies up to `app.body_limit`: a
-save sent in one request, a chunk, a cheat set's document.
+Deleting an account erases its backups, those of its apps, uploads and
+requests with the rest. The Flask and FastAPI adapters read bodies up to `app.body_limit`: a
+save sent in one request, a chunk, an app's backup, a cheat set's document.
+
+### The apps' own backups
+
+```python
+from lantern.server import AppBackupLimits, FileAppBackups, LanternApp
+
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    app_backups=FileAppBackups("/var/lib/shelf/app-backups"),  # or MemoryAppBackups(), or an AppBackupStore
+    app_backups_mode="open",  # "off" by default: the server's owner decides
+    app_backup_limits=AppBackupLimits(size=8 << 20, kept=10, total=256 << 20),
+)
+app.app_backups_mode = "closed"  # later, from the server's own settings
+```
+
+What a homebrew keeps of its user (§ 9.5), for the accounts with the scope
+`app_backups`, which `saves` does not give:
+
+- the server cannot read them. It takes none in clear: `400` without
+  `Lantern-Save-Encryption: lantern-app-e2e-1; key_id=…`, or for bytes that do
+  not begin with `LTNAPP01` and that key id, and nothing of them is kept, said
+  back or logged. It never asks for the key nor the phrase, and has no field for
+  them;
+- `app_backups_mode` is the owner's switch, and may change while the server
+  runs: `"off"` (the family is at 0 and its routes answer `404`; what was kept
+  stays on the disk, given to nobody), `"open"`, or `"closed"` (every new backup
+  gives `403`, `limits.app_backups_new` is `false`, and those kept are still
+  listed, given and erased);
+- `kept` per homebrew, platform and device: beyond it, the oldest of those goes,
+  and no other's; `total` bounds an account (`413`, and nothing is dropped). The
+  same bytes sent again by the same device give the backup already kept (`200`);
+- an account sees its own, from all its devices, and nobody sees another's, an
+  administrator included. They are in no activity and no event. Deleting the
+  account erases them, whatever the mode;
+- `FileAppBackups` keeps an `index.json` with its `schema` (one of a newer
+  schema is read as empty and never written over) and the bytes as sent;
+  `lantern.server.contracts.APP_BACKUPS_CONTRACT` checks a store of your own.
 
 ### A peer
 
@@ -924,10 +1004,11 @@ What `LanternApp` serves, besides what the previous section says:
   `Cache-Control` and `Vary`.
 
 The families it does not offer (sections without a library that curates
-them; saves and encrypted saves, requests and sync without their store;
+them; saves and encrypted saves, requests, sync and the apps' own backups
+without their store;
 pairing, signatures and admin without `accounts`; peers without a grant
 key) are at 0 in the handshake, and their routes answer `404`; those that
-keep an account's own data (saves, requests, sync, admin) answer `401`
+keep an account's own data (saves, requests, sync, the apps' backups, admin) answer `401`
 without a token. JSON is compressed as `Accept-Encoding` asks
 (zstd on Python 3.14 or with the `zstd` extra, gzip otherwise), problems say their `language`, and a
 body above the adapter's limit is read and answered `413`. Each piece is usable on
@@ -1047,7 +1128,7 @@ runs the specification's conformance suite against the demo server
 (`tests/demo.py`), through Flask and FastAPI, anonymously and with a token
 bound to its key, with a peer of the toolkit and LAN discovery: it reaches
 Lantern Core +titles +homebrew +saves +cheats +requests +admin +events
-+peers +sync +encrypted_saves +deltas +account +messages, every level of the draft 0.11, the
++peers +sync +encrypted_saves +app_backups +deltas +account +messages, every level of the draft 0.11, the
 origin of a page being allowed for the browser checks (`--origin`); and
 against the static library the generator writes (`--static`): Lantern
 Static. `tests/test_hostile.py` runs the client against the malicious test

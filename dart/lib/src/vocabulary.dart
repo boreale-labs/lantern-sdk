@@ -56,6 +56,7 @@ const List<String> families = <String>[
   'deltas',
   'account',
   'messages',
+  'app_backups',
 ];
 
 /// The pairing alphabet (SPEC.md § 5.2), also a save key's (§ 9.4): 5 bits a

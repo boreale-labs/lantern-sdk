@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 
 from lantern.server import (
+    FileAppBackups,
     MemoryAccounts,
     MemoryActivity,
+    MemoryAppBackups,
     MemoryMessages,
     MemoryRequests,
     SqliteActivity,
@@ -21,9 +23,11 @@ from lantern.server import (
 )
 from lantern.server.accounts import Accounts
 from lantern.server.activity import ActivityStore
+from lantern.server.app_backups import AppBackupStore
 from lantern.server.contracts import (
     ACCOUNTS_CONTRACT,
     ACTIVITY_CONTRACT,
+    APP_BACKUPS_CONTRACT,
     CHANGELOG_CONTRACT,
     INDEX_CONTRACT,
     MESSAGES_CONTRACT,
@@ -130,3 +134,9 @@ def test_messages(check: Callable[[MessageStore], None], kind: str, tmp_path: Pa
     else:
         with SqliteMessages(tmp_path / "messages.db") as store:
             check(store)
+
+
+@pytest.mark.parametrize("check", APP_BACKUPS_CONTRACT, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("kind", ["memory", "file"])
+def test_app_backup_stores(check: Callable[[AppBackupStore], None], kind: str, tmp_path: Path) -> None:
+    check(MemoryAppBackups() if kind == "memory" else FileAppBackups(tmp_path / "apps"))

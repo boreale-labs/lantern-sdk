@@ -213,6 +213,11 @@ bool bind(BindContext& c, HandshakeFeatures& out)
             if (!c.once(seen, 17, "HandshakeFeatures.messages") || !c.u64(out.messages, 0U, UINT64_MAX, "HandshakeFeatures.messages"))
                 return false;
         }
+        else if (key == "app_backups")
+        {
+            if (!c.once(seen, 18, "HandshakeFeatures.app_backups") || !c.u64(out.app_backups, 0U, UINT64_MAX, "HandshakeFeatures.app_backups"))
+                return false;
+        }
         else if (!c.keep_member(out.extra, key, "HandshakeFeatures"))
             return false;
     }
@@ -297,6 +302,21 @@ bool bind(BindContext& c, HandshakeLimits& out)
         else if (key == "message_days")
         {
             if (!c.once(seen, 13, "HandshakeLimits.message_days") || !c.u64(out.message_days, 1U, 365U, "HandshakeLimits.message_days"))
+                return false;
+        }
+        else if (key == "app_backup_size")
+        {
+            if (!c.once(seen, 14, "HandshakeLimits.app_backup_size") || !c.u64(out.app_backup_size, 1048576U, 67108864U, "HandshakeLimits.app_backup_size"))
+                return false;
+        }
+        else if (key == "app_backups_kept")
+        {
+            if (!c.once(seen, 15, "HandshakeLimits.app_backups_kept") || !c.u64(out.app_backups_kept, 1U, UINT64_MAX, "HandshakeLimits.app_backups_kept"))
+                return false;
+        }
+        else if (key == "app_backups_new")
+        {
+            if (!c.once(seen, 16, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
                 return false;
         }
         else if (!c.skip())

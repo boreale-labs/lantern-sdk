@@ -41,6 +41,7 @@ const List<String> scopes = <String>[
   'sync.write',
   'account',
   'messages',
+  'app_backups',
 ];
 
 /// A save's kinds (SPEC.md § 9.1).
@@ -377,6 +378,7 @@ final class AccountTotals {
   final int? requests;
   final int? messages;
   final int? unread;
+  final int? appBackups;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -386,10 +388,11 @@ final class AccountTotals {
     this.requests,
     this.messages,
     this.unread,
+    this.appBackups,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'devices', 'saves', 'requests', 'messages', 'unread'};
+  static const Set<String> keys = <String>{'devices', 'saves', 'requests', 'messages', 'unread', 'app_backups'};
 
   factory AccountTotals.fromJson(Object? data, [String where = 'AccountTotals']) {
     final o = asObject(data, where);
@@ -399,6 +402,7 @@ final class AccountTotals {
       requests: opt<int>(o, 'requests', where, asInt),
       messages: opt<int>(o, 'messages', where, asInt),
       unread: opt<int>(o, 'unread', where, asInt),
+      appBackups: opt<int>(o, 'app_backups', where, asInt),
       extra: extras(o, keys),
     );
   }
@@ -425,6 +429,10 @@ final class AccountTotals {
     final f4 = unread;
     if (f4 != null) {
       out['unread'] = f4;
+    }
+    final f5 = appBackups;
+    if (f5 != null) {
+      out['app_backups'] = f5;
     }
     out.addAll(extra);
     return out;
@@ -1732,6 +1740,174 @@ final class AdminUsers {
   }
 }
 
+/// An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+///
+/// From `common.json#/$defs/app_backup`.
+final class AppBackup {
+  final int? schema;
+  final String platform;
+  final String homebrew;
+  final String backupId;
+  final String created;
+  final int size;
+  final String sha256;
+  final String device;
+  final String deviceId;
+  final AppEncryption encryption;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AppBackup({
+    this.schema,
+    required this.platform,
+    required this.homebrew,
+    required this.backupId,
+    required this.created,
+    required this.size,
+    required this.sha256,
+    required this.device,
+    required this.deviceId,
+    required this.encryption,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'platform', 'homebrew', 'backup_id', 'created', 'size', 'sha256', 'device', 'device_id', 'encryption'};
+
+  factory AppBackup.fromJson(Object? data, [String where = 'AppBackup']) {
+    final o = asObject(data, where);
+    return AppBackup(
+      schema: opt<int>(o, 'schema', where, asInt),
+      platform: req<String>(o, 'platform', where, asString),
+      homebrew: req<String>(o, 'homebrew', where, asString),
+      backupId: req<String>(o, 'backup_id', where, asString),
+      created: req<String>(o, 'created', where, asString),
+      size: req<int>(o, 'size', where, asInt),
+      sha256: req<String>(o, 'sha256', where, asString),
+      device: req<String>(o, 'device', where, asString),
+      deviceId: req<String>(o, 'device_id', where, asString),
+      encryption: req<AppEncryption>(o, 'encryption', where, AppEncryption.fromJson),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    if (f0 != null) {
+      out['schema'] = f0;
+    }
+    final f1 = platform;
+    out['platform'] = f1;
+    final f2 = homebrew;
+    out['homebrew'] = f2;
+    final f3 = backupId;
+    out['backup_id'] = f3;
+    final f4 = created;
+    out['created'] = f4;
+    final f5 = size;
+    out['size'] = f5;
+    final f6 = sha256;
+    out['sha256'] = f6;
+    final f7 = device;
+    out['device'] = f7;
+    final f8 = deviceId;
+    out['device_id'] = f8;
+    final f9 = encryption;
+    out['encryption'] = f9.toJson();
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// An app's own backup's metadata (SPEC.md § 9.5): its scheme and the save key's id, in clear.
+///
+/// From `common.json#/$defs/app_encryption`.
+final class AppEncryption {
+  final String scheme;
+  final String keyId;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AppEncryption({
+    required this.scheme,
+    required this.keyId,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'scheme', 'key_id'};
+
+  factory AppEncryption.fromJson(Object? data, [String where = 'AppEncryption']) {
+    final o = asObject(data, where);
+    return AppEncryption(
+      scheme: req<String>(o, 'scheme', where, asString),
+      keyId: req<String>(o, 'key_id', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = scheme;
+    out['scheme'] = f0;
+    final f1 = keyId;
+    out['key_id'] = f1;
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// GET \<base\>/v1/app-backups: the account's, newest first (SPEC.md § 9.5).
+///
+/// From `app-backups`.
+final class AppBackups {
+  final int schema;
+  final List<AppBackup> items;
+  final int? total;
+  final String? next;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AppBackups({
+    required this.schema,
+    required this.items,
+    this.total,
+    required this.next,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'items', 'total', 'next'};
+
+  factory AppBackups.fromJson(Object? data, [String where = 'AppBackups']) {
+    final o = asObject(data, where);
+    return AppBackups(
+      schema: req<int>(o, 'schema', where, asInt),
+      items: req<List<AppBackup>>(o, 'items', where, (v, w) => asList<AppBackup>(v, w, AppBackup.fromJson)),
+      total: opt<int>(o, 'total', where, asInt),
+      next: req<String?>(o, 'next', where, (v, w) => asNullable<String>(v, w, asString)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = items;
+    out['items'] = [for (final e23 in f1) e23.toJson()];
+    final f2 = total;
+    if (f2 != null) {
+      out['total'] = f2;
+    }
+    final f3 = next;
+    out['next'] = switch (f3) { final e24? => e24, _ => null };
+    out.addAll(extra);
+    return out;
+  }
+}
+
 /// A page of apps (SPEC.md § 6.2).
 ///
 /// From `common.json#/$defs/page`.
@@ -1770,13 +1946,13 @@ final class AppsPage {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e27 in f1) e27.toJson()];
+    out['items'] = [for (final e29 in f1) e29.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e28? => e28, _ => null };
+    out['next'] = switch (f3) { final e30? => e30, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -1894,11 +2070,11 @@ final class App {
     out['format'] = f9;
     final f10 = requires;
     if (f10 != null) {
-      out['requires'] = [for (final e23 in f10) e23];
+      out['requires'] = [for (final e25 in f10) e25];
     }
     final f11 = includes;
     if (f11 != null) {
-      out['includes'] = [for (final e24 in f11) e24.toJson()];
+      out['includes'] = [for (final e26 in f11) e26.toJson()];
     }
     final f12 = sha256;
     out['sha256'] = f12;
@@ -1922,7 +2098,7 @@ final class App {
     }
     final f18 = mirrors;
     if (f18 != null) {
-      out['mirrors'] = [for (final e25 in f18) e25.toJson()];
+      out['mirrors'] = [for (final e27 in f18) e27.toJson()];
     }
     final f19 = chunks;
     if (f19 != null) {
@@ -1930,7 +2106,7 @@ final class App {
     }
     final f20 = consoles;
     if (f20 != null) {
-      out['consoles'] = [for (final e26 in f20) e26];
+      out['consoles'] = [for (final e28 in f20) e28];
     }
     out.addAll(extra);
     return out;
@@ -2130,14 +2306,14 @@ final class Changes {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = added;
-    out['added'] = [for (final e29 in f1) e29.toJson()];
+    out['added'] = [for (final e31 in f1) e31.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e30 in f2) e30];
+    out['removed'] = [for (final e32 in f2) e32];
     final f3 = since;
     out['since'] = f3;
     final f4 = events;
     if (f4 != null) {
-      out['events'] = [for (final e31 in f4) e31.toJson()];
+      out['events'] = [for (final e33 in f4) e33.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -2409,7 +2585,7 @@ final class CheatSets {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = cheats;
-    out['cheats'] = [for (final e32 in f1) e32.toJson()];
+    out['cheats'] = [for (final e34 in f1) e34.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -2462,7 +2638,7 @@ final class ChunkIndex {
     final f3 = chunker;
     out['chunker'] = f3.toJson();
     final f4 = chunks;
-    out['chunks'] = [for (final e34 in f4) [for (final e33 in e34) e33]];
+    out['chunks'] = [for (final e36 in f4) [for (final e35 in e36) e35]];
     out.addAll(extra);
     return out;
   }
@@ -2563,7 +2739,7 @@ final class Discovery {
     final f5 = base;
     out['base'] = f5;
     final f6 = versions;
-    out['versions'] = [for (final e35 in f6) e35];
+    out['versions'] = [for (final e37 in f6) e37];
     out.addAll(extra);
     return out;
   }
@@ -2643,7 +2819,7 @@ final class DiscoveryPeer {
     final f8 = slots;
     out['slots'] = f8;
     final f9 = servers;
-    out['servers'] = [for (final e36 in f9) e36];
+    out['servers'] = [for (final e38 in f9) e38];
     out.addAll(extra);
     return out;
   }
@@ -2831,9 +3007,9 @@ final class Handshake {
     final f4 = base;
     out['base'] = f4;
     final f5 = versions;
-    out['versions'] = [for (final e37 in f5) e37];
+    out['versions'] = [for (final e39 in f5) e39];
     final f6 = platforms;
-    out['platforms'] = [for (final e38 in f6) e38];
+    out['platforms'] = [for (final e40 in f6) e40];
     final f7 = motd;
     if (f7 != null) {
       out['motd'] = f7;
@@ -2841,7 +3017,7 @@ final class Handshake {
     final f8 = account;
     out['account'] = f8.toJson();
     final f9 = features;
-    out['features'] = {for (final e40 in f9.entries) e40.key: e40.value};
+    out['features'] = {for (final e42 in f9.entries) e42.key: e42.value};
     final f10 = limits;
     if (f10 != null) {
       out['limits'] = f10.toJson();
@@ -2958,7 +3134,7 @@ final class Account {
     final f1 = state;
     out['state'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e39 in f2) e39];
+    out['scopes'] = [for (final e41 in f2) e41];
     final f3 = bound;
     if (f3 != null) {
       out['bound'] = f3;
@@ -2990,6 +3166,9 @@ final class Limits {
   final int? messagesPerDay;
   final int? messagesKept;
   final int? messageDays;
+  final int? appBackupSize;
+  final int? appBackupsKept;
+  final bool? appBackupsNew;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -3008,10 +3187,13 @@ final class Limits {
     this.messagesPerDay,
     this.messagesKept,
     this.messageDays,
+    this.appBackupSize,
+    this.appBackupsKept,
+    this.appBackupsNew,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'page_size', 'save_body', 'save_size', 'saves_kept_per_title', 'heartbeat', 'event_streams', 'wait', 'sync_items', 'activity_days', 'message_size', 'messages_per_minute', 'messages_per_day', 'messages_kept', 'message_days'};
+  static const Set<String> keys = <String>{'page_size', 'save_body', 'save_size', 'saves_kept_per_title', 'heartbeat', 'event_streams', 'wait', 'sync_items', 'activity_days', 'message_size', 'messages_per_minute', 'messages_per_day', 'messages_kept', 'message_days', 'app_backup_size', 'app_backups_kept', 'app_backups_new'};
 
   factory Limits.fromJson(Object? data, [String where = 'Limits']) {
     final o = asObject(data, where);
@@ -3030,6 +3212,9 @@ final class Limits {
       messagesPerDay: opt<int>(o, 'messages_per_day', where, asInt),
       messagesKept: opt<int>(o, 'messages_kept', where, asInt),
       messageDays: opt<int>(o, 'message_days', where, asInt),
+      appBackupSize: opt<int>(o, 'app_backup_size', where, asInt),
+      appBackupsKept: opt<int>(o, 'app_backups_kept', where, asInt),
+      appBackupsNew: opt<bool>(o, 'app_backups_new', where, asBool),
       extra: extras(o, keys),
     );
   }
@@ -3092,6 +3277,18 @@ final class Limits {
     final f13 = messageDays;
     if (f13 != null) {
       out['message_days'] = f13;
+    }
+    final f14 = appBackupSize;
+    if (f14 != null) {
+      out['app_backup_size'] = f14;
+    }
+    final f15 = appBackupsKept;
+    if (f15 != null) {
+      out['app_backups_kept'] = f15;
+    }
+    final f16 = appBackupsNew;
+    if (f16 != null) {
+      out['app_backups_new'] = f16;
     }
     out.addAll(extra);
     return out;
@@ -3497,11 +3694,11 @@ final class Homebrew {
     }
     final f7 = genres;
     if (f7 != null) {
-      out['genres'] = [for (final e41 in f7) e41];
+      out['genres'] = [for (final e43 in f7) e43];
     }
     final f8 = tags;
     if (f8 != null) {
-      out['tags'] = [for (final e42 in f8) e42];
+      out['tags'] = [for (final e44 in f8) e44];
     }
     final f9 = version;
     out['version'] = f9;
@@ -3537,7 +3734,7 @@ final class Homebrew {
     }
     final f18 = screenshots;
     if (f18 != null) {
-      out['screenshots'] = [for (final e43 in f18) e43.toJson()];
+      out['screenshots'] = [for (final e45 in f18) e45.toJson()];
     }
     final f19 = requires;
     if (f19 != null) {
@@ -3551,11 +3748,11 @@ final class Homebrew {
     out['package'] = f21.toJson();
     final f22 = packages;
     if (f22 != null) {
-      out['packages'] = [for (final e51 in f22) e51.toJson()];
+      out['packages'] = [for (final e53 in f22) e53.toJson()];
     }
     final f23 = consolePackages;
     if (f23 != null) {
-      out['console_packages'] = [for (final e52 in f23) e52.toJson()];
+      out['console_packages'] = [for (final e54 in f23) e54.toJson()];
     }
     final f24 = signature;
     if (f24 != null) {
@@ -3571,7 +3768,7 @@ final class Homebrew {
     }
     final f27 = ratings;
     if (f27 != null) {
-      out['ratings'] = [for (final e58 in f27) e58.toJson()];
+      out['ratings'] = [for (final e60 in f27) e60.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -3689,15 +3886,15 @@ final class Requires {
     out['text'] = f0;
     final f1 = min;
     if (f1 != null) {
-      out['min'] = {for (final e44 in f1.entries) e44.key: e44.value};
+      out['min'] = {for (final e46 in f1.entries) e46.key: e46.value};
     }
     final f2 = gpu;
     if (f2 != null) {
-      out['gpu'] = [for (final e45 in f2) e45];
+      out['gpu'] = [for (final e47 in f2) e47];
     }
     final f3 = homebrew;
     if (f3 != null) {
-      out['homebrew'] = [for (final e46 in f3) e46.toJson()];
+      out['homebrew'] = [for (final e48 in f3) e48.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -3823,11 +4020,11 @@ final class Package {
     }
     final f6 = manifest;
     if (f6 != null) {
-      out['manifest'] = [for (final e47 in f6) e47.toJson()];
+      out['manifest'] = [for (final e49 in f6) e49.toJson()];
     }
     final f7 = arch;
     if (f7 != null) {
-      out['arch'] = [for (final e48 in f7) e48];
+      out['arch'] = [for (final e50 in f7) e50];
     }
     final f8 = signature;
     if (f8 != null) {
@@ -3843,7 +4040,7 @@ final class Package {
     }
     final f11 = mirrors;
     if (f11 != null) {
-      out['mirrors'] = [for (final e49 in f11) e49.toJson()];
+      out['mirrors'] = [for (final e51 in f11) e51.toJson()];
     }
     final f12 = chunks;
     if (f12 != null) {
@@ -3851,7 +4048,7 @@ final class Package {
     }
     final f13 = consoles;
     if (f13 != null) {
-      out['consoles'] = [for (final e50 in f13) e50];
+      out['consoles'] = [for (final e52 in f13) e52];
     }
     out.addAll(extra);
     return out;
@@ -3991,7 +4188,7 @@ final class Port {
     final f3 = assets;
     out['assets'] = f3;
     final f4 = requiresData;
-    out['requires_data'] = [for (final e57 in f4) e57.toJson()];
+    out['requires_data'] = [for (final e59 in f4) e59.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -4053,7 +4250,7 @@ final class PortOriginal {
     }
     final f3 = stores;
     if (f3 != null) {
-      out['stores'] = [for (final e53 in f3) e53.toJson()];
+      out['stores'] = [for (final e55 in f3) e55.toJson()];
     }
     final f4 = title;
     if (f4 != null) {
@@ -4247,7 +4444,7 @@ final class RequiredFile implements RequiredData {
     }
     final f2 = accept;
     if (f2 != null) {
-      out['accept'] = [for (final e54 in f2) e54.toJson()];
+      out['accept'] = [for (final e56 in f2) e56.toJson()];
     }
     final f3 = hint;
     out['hint'] = f3;
@@ -4344,7 +4541,7 @@ final class RequiredDataGroup implements RequiredData {
   Map<String, Object?> toJson() {
     final out = <String, Object?>{};
     final f0 = oneOf;
-    out['one_of'] = [for (final e56 in f0) [for (final e55 in e56) e55.toJson()]];
+    out['one_of'] = [for (final e58 in f0) [for (final e57 in e58) e57.toJson()]];
     final f1 = optional;
     if (f1 != null) {
       out['optional'] = f1;
@@ -4430,13 +4627,13 @@ final class HomebrewPage {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e59 in f1) e59.toJson()];
+    out['items'] = [for (final e61 in f1) e61.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e60? => e60, _ => null };
+    out['next'] = switch (f3) { final e62? => e62, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -4474,7 +4671,7 @@ final class HomebrewUpdatesRequest {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = installed;
-    out['installed'] = [for (final e61 in f1) e61.toJson()];
+    out['installed'] = [for (final e63 in f1) e63.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -4590,7 +4787,7 @@ final class Invitation {
     final f4 = user;
     out['user'] = f4;
     final f5 = scopes;
-    out['scopes'] = [for (final e62 in f5) e62];
+    out['scopes'] = [for (final e64 in f5) e64];
     final f6 = expires;
     out['expires'] = f6;
     final f7 = devices;
@@ -4665,7 +4862,7 @@ final class InvitationCreate {
     final f1 = user;
     out['user'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e63 in f2) e63];
+    out['scopes'] = [for (final e65 in f2) e65];
     final f3 = expires;
     out['expires'] = f3;
     final f4 = devices;
@@ -4723,13 +4920,13 @@ final class Invitations {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e64 in f1) e64.toJson()];
+    out['items'] = [for (final e66 in f1) e66.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e65? => e65, _ => null };
+    out['next'] = switch (f3) { final e67? => e67, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -4878,7 +5075,7 @@ final class Messages {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e66 in f1) e66.toJson()];
+    out['items'] = [for (final e68 in f1) e68.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
@@ -4886,7 +5083,7 @@ final class Messages {
     final f3 = unread;
     out['unread'] = f3;
     final f4 = next;
-    out['next'] = switch (f4) { final e67? => e67, _ => null };
+    out['next'] = switch (f4) { final e69? => e69, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -4933,16 +5130,16 @@ final class MissingRequest {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = installed;
-    out['installed'] = [for (final e68 in f1) e68.toJson()];
+    out['installed'] = [for (final e70 in f1) e70.toJson()];
     final f2 = want;
-    out['want'] = [for (final e69 in f2) e69];
+    out['want'] = [for (final e71 in f2) e71];
     final f3 = formats;
     if (f3 != null) {
-      out['formats'] = [for (final e70 in f3) e70];
+      out['formats'] = [for (final e72 in f3) e72];
     }
     final f4 = satisfies;
     if (f4 != null) {
-      out['satisfies'] = [for (final e71 in f4) e71];
+      out['satisfies'] = [for (final e73 in f4) e73];
     }
     out.addAll(extra);
     return out;
@@ -5096,7 +5293,7 @@ final class PairingRequest {
     final f1 = device;
     out['device'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e72 in f2) e72];
+    out['scopes'] = [for (final e74 in f2) e74];
     final f3 = key;
     if (f3 != null) {
       out['key'] = f3.toJson();
@@ -5198,7 +5395,7 @@ final class PairingToken {
     final f1 = token;
     out['token'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e73 in f2) e73];
+    out['scopes'] = [for (final e75 in f2) e75];
     final f3 = expires;
     if (f3 != null) {
       out['expires'] = f3;
@@ -5364,7 +5561,7 @@ final class TitleRequests {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = requests;
-    out['requests'] = [for (final e74 in f1) e74.toJson()];
+    out['requests'] = [for (final e76 in f1) e76.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -5554,7 +5751,7 @@ final class Saves {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = saves;
-    out['saves'] = [for (final e75 in f1) e75.toJson()];
+    out['saves'] = [for (final e77 in f1) e77.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -5592,7 +5789,7 @@ final class Sections {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = sections;
-    out['sections'] = [for (final e77 in f1) e77.toJson()];
+    out['sections'] = [for (final e79 in f1) e79.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -5635,7 +5832,7 @@ final class Section {
     final f1 = title;
     out['title'] = f1;
     final f2 = apps;
-    out['apps'] = [for (final e76 in f2) e76];
+    out['apps'] = [for (final e78 in f2) e78];
     out.addAll(extra);
     return out;
   }
@@ -5685,7 +5882,7 @@ final class Sync {
       out['device'] = f2;
     }
     final f3 = collections;
-    out['collections'] = {for (final e78 in f3.entries) e78.key: e78.value.toJson()};
+    out['collections'] = {for (final e80 in f3.entries) e80.key: e80.value.toJson()};
     out.addAll(extra);
     return out;
   }
@@ -5783,10 +5980,10 @@ final class SyncCollection {
     final f3 = rev;
     out['rev'] = f3;
     final f4 = items;
-    out['items'] = [for (final e79 in f4) e79.toJson()];
+    out['items'] = [for (final e81 in f4) e81.toJson()];
     final f5 = next;
     if (f5 != null || nulls.contains('next')) {
-      out['next'] = switch (f5) { final e80? => e80, _ => null };
+      out['next'] = switch (f5) { final e82? => e82, _ => null };
     }
     out.addAll(extra);
     return out;
@@ -5893,7 +6090,7 @@ final class SyncWrite {
     final f1 = generation;
     out['generation'] = f1;
     final f2 = items;
-    out['items'] = [for (final e81 in f2) e81.toJson()];
+    out['items'] = [for (final e83 in f2) e83.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -6017,11 +6214,11 @@ final class Title {
     }
     final f9 = genres;
     if (f9 != null) {
-      out['genres'] = [for (final e82 in f9) e82];
+      out['genres'] = [for (final e84 in f9) e84];
     }
     final f10 = tags;
     if (f10 != null) {
-      out['tags'] = [for (final e83 in f10) e83];
+      out['tags'] = [for (final e85 in f10) e85];
     }
     final f11 = players;
     if (f11 != null) {
@@ -6029,11 +6226,11 @@ final class Title {
     }
     final f12 = ratings;
     if (f12 != null) {
-      out['ratings'] = [for (final e84 in f12) e84.toJson()];
+      out['ratings'] = [for (final e86 in f12) e86.toJson()];
     }
     final f13 = languages;
     if (f13 != null) {
-      out['languages'] = [for (final e85 in f13) e85];
+      out['languages'] = [for (final e87 in f13) e87];
     }
     final f14 = summary;
     if (f14 != null) {
@@ -6053,7 +6250,7 @@ final class Title {
     }
     final f18 = screenshots;
     if (f18 != null) {
-      out['screenshots'] = [for (final e86 in f18) e86.toJson()];
+      out['screenshots'] = [for (final e88 in f18) e88.toJson()];
     }
     final f19 = video;
     if (f19 != null) {
@@ -6208,9 +6405,9 @@ final class TitleChanges {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e87 in f1) e87.toJson()];
+    out['titles'] = [for (final e89 in f1) e89.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e88 in f2) e88.toJson()];
+    out['removed'] = [for (final e90 in f2) e90.toJson()];
     final f3 = since;
     out['since'] = f3;
     final f4 = more;
@@ -6300,12 +6497,12 @@ final class Titles {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e89 in f1) e89.toJson()];
+    out['titles'] = [for (final e91 in f1) e91.toJson()];
     final f2 = unknown;
-    out['unknown'] = [for (final e90 in f2) e90];
+    out['unknown'] = [for (final e92 in f2) e92];
     final f3 = next;
     if (f3 != null || nulls.contains('next')) {
-      out['next'] = switch (f3) { final e91? => e91, _ => null };
+      out['next'] = switch (f3) { final e93? => e93, _ => null };
     }
     out.addAll(extra);
     return out;
@@ -6488,6 +6685,10 @@ Map<String, Object?>? roundTrip(String document, Object? value) {
       return AdminUserUpdate.fromJson(value).toJson();
     case 'admin-users':
       return AdminUsers.fromJson(value).toJson();
+    case 'app-backup':
+      return AppBackup.fromJson(value).toJson();
+    case 'app-backups':
+      return AppBackups.fromJson(value).toJson();
     case 'apps':
       return AppsPage.fromJson(value).toJson();
     case 'changes':

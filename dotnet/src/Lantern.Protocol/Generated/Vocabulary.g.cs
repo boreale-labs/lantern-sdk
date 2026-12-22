@@ -40,6 +40,7 @@ public static partial class Vocabulary
         "sync.write",
         "account",
         "messages",
+        "app_backups",
     ];
 
     /// <summary>A save's kinds (SPEC.md § 9.1).</summary>

@@ -281,6 +281,9 @@ const Map<String, String> schemas = <String, String>{
         "unread": {
           "$ref": "common.json#/$defs/uint53",
           "description": "Messages of the server not read yet (SPEC.md § 5.9)."
+        },
+        "app_backups": {
+          "$ref": "common.json#/$defs/uint53"
         }
       }
     }
@@ -836,6 +839,65 @@ const Map<String, String> schemas = <String, String>{
         "schema"
       ]
     }
+  ]
+}
+''',
+  'app-backup': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/app-backup.json",
+  "title": "An app's backup",
+  "description": "The answer to POST <base>/v1/app-backups/{homebrew} (SPEC.md § 9.5).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/app_backup"
+    }
+  ]
+}
+''',
+  'app-backups': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/app-backups.json",
+  "title": "Apps' backups",
+  "description": "GET <base>/v1/app-backups: the account's, newest first (SPEC.md § 9.5).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/app_backup"
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
   ]
 }
 ''',
@@ -1445,7 +1507,8 @@ const Map<String, String> schemas = <String, String>{
         "sync.read",
         "sync.write",
         "account",
-        "messages"
+        "messages",
+        "app_backups"
       ]
     },
     "app": {
@@ -3673,6 +3736,72 @@ const Map<String, String> schemas = <String, String>{
         "key_id"
       ]
     },
+    "app_encryption": {
+      "description": "An app's own backup's metadata (SPEC.md § 9.5): its scheme and the save key's id, in clear.",
+      "type": "object",
+      "properties": {
+        "scheme": {
+          "const": "lantern-app-e2e-1"
+        },
+        "key_id": {
+          "$ref": "common.json#/$defs/key_id"
+        }
+      },
+      "required": [
+        "scheme",
+        "key_id"
+      ]
+    },
+    "app_backup": {
+      "description": "An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.",
+      "type": "object",
+      "properties": {
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "homebrew": {
+          "$ref": "common.json#/$defs/homebrew_id"
+        },
+        "backup_id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "created": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 104,
+          "maximum": 67108864,
+          "description": "Of the encrypted bytes."
+        },
+        "sha256": {
+          "$ref": "common.json#/$defs/sha256"
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "device_id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "encryption": {
+          "$ref": "common.json#/$defs/app_encryption"
+        },
+        "title_id": false,
+        "profile": false,
+        "note": false
+      },
+      "required": [
+        "platform",
+        "homebrew",
+        "backup_id",
+        "created",
+        "size",
+        "sha256",
+        "device",
+        "device_id",
+        "encryption"
+      ]
+    },
     "sync_time": {
       "description": "When a sync item changed (SPEC.md § 20.2): UTC, to the millisecond.",
       "type": "string",
@@ -4929,6 +5058,10 @@ const Map<String, String> schemas = <String, String>{
         "messages": {
           "type": "integer",
           "minimum": 0
+        },
+        "app_backups": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -5012,6 +5145,21 @@ const Map<String, String> schemas = <String, String>{
           "minimum": 1,
           "maximum": 365,
           "description": "Days a message is kept (SPEC.md § 5.9)."
+        },
+        "app_backup_size": {
+          "type": "integer",
+          "minimum": 1048576,
+          "maximum": 67108864,
+          "description": "The largest backup of an app, in bytes (SPEC.md § 9.5)."
+        },
+        "app_backups_kept": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "An app's backups kept per homebrew, platform and device (SPEC.md § 9.5)."
+        },
+        "app_backups_new": {
+          "type": "boolean",
+          "description": "Whether the server takes new backups of apps; absent, true. At false, those it has are still read and erased (SPEC.md § 9.5)."
         }
       }
     },
@@ -5195,6 +5343,38 @@ const Map<String, String> schemas = <String, String>{
         "properties": {
           "features": {
             "properties": {
+              "app_backups": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "app_backups"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "app_backup_size",
+              "app_backups_kept"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
               "peers": {
                 "minimum": 1
               }
@@ -5268,6 +5448,9 @@ const Map<String, String> schemas = <String, String>{
                 "const": 0
               },
               "messages": {
+                "const": 0
+              },
+              "app_backups": {
                 "const": 0
               }
             }

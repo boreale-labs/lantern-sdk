@@ -43,6 +43,7 @@ from lantern.server.activity import (
     StoredActivity,
     new_activity_id,
 )
+from lantern.server.app_backups import APP_BACKUPS_MODES, AppBackupLimits, AppBackupStore
 from lantern.server.app_common import (
     ACCOUNT_FAMILIES,
     APP_SORTS,
@@ -152,6 +153,9 @@ class AppBase:
         activity_days: int = ACTIVITY_DAYS,
         messages: MessageStore | None = None,
         message_limits: MessageLimits | None = None,
+        app_backups: AppBackupStore | None = None,
+        app_backups_mode: str = "off",
+        app_backup_limits: AppBackupLimits | None = None,
         cheat_writes: bool = True,
         cors_origins: Iterable[str] = (),
         hsts: bool = False,
@@ -175,8 +179,8 @@ class AppBase:
             raise ValueError("grant_seed is an Ed25519 seed of 32 bytes")
         if not 1 <= grant_lifetime <= LIFETIME_LIMIT:
             raise ValueError("grant_lifetime is 1 to 900 seconds (SPEC.md § 19.3)")
-        if accounts is None and (activity is not None or messages is not None):
-            raise ValueError("activity and messages are an account's: give accounts too")
+        if accounts is None and (activity is not None or messages is not None or app_backups is not None):
+            raise ValueError("activity, messages and app_backups are an account's: give accounts too")
         if not 0 <= activity_days <= ACTIVITY_DAYS_LIMIT:
             raise ValueError(f"activity_days is 0 to {ACTIVITY_DAYS_LIMIT} (SPEC.md § 5.8)")
         origins = frozenset(cors_origins)
@@ -221,11 +225,14 @@ class AppBase:
         self.messages, self.message_limits = messages, message_limits or MessageLimits()
         self._message_minute = Limiter(self.message_limits.per_minute, 60.0)
         self._message_day = Limiter(self.message_limits.per_day, 86400.0)
+        self.app_backups, self.app_backup_limits = app_backups, app_backup_limits or AppBackupLimits()
+        self.app_backups_mode = app_backups_mode
         self._used: tuple[str, set[str]] = ("", set())  # the devices whose last_used is this minute already
         self._purged: dict[str, float] = {}
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
         self._messages_lock = threading.RLock()
         self._saves_lock = threading.RLock()
+        self._app_backups_lock = threading.RLock()
         self._requests_lock = threading.RLock()
         self._cheats_lock = threading.RLock()
         subscribe = getattr(library, "subscribe", None)
@@ -233,6 +240,21 @@ class AppBase:
             subscribe(self._library_change)
         self.pair_limiter = Limiter(30, 60.0)  # pairing requests per address, as the reference server
         self.attempts = Limiter(10, 600.0)  # wrong invitation codes per address
+
+    @property
+    def app_backups_mode(self) -> str:
+        """What the server's owner says of the apps' own backups (SPEC.md § 9.5): "off" (the family is at 0, what is
+        kept stays and is given to nobody), "open", or "closed" (no new one; those kept are listed, given and
+        erased). It may be set while the server runs."""
+        return self._app_backups_mode
+
+    @app_backups_mode.setter
+    def app_backups_mode(self, mode: str) -> None:
+        if mode not in APP_BACKUPS_MODES:
+            raise ValueError("app_backups_mode is " + ", ".join(APP_BACKUPS_MODES))
+        if mode != "off" and self.app_backups is None:
+            raise ValueError("app_backups_mode needs app_backups, a store")
+        self._app_backups_mode = mode
 
     # Dispatch.
 
@@ -508,6 +530,8 @@ class AppBase:
             return self.accounts is not None
         if family in ("messages", "admin.messages"):
             return self.messages is not None
+        if family == "app_backups":  # until the server's owner turns it on, nothing (L-9.5-1)
+            return self.app_backups is not None and self.app_backups_mode != "off"
         if family == "icon":
             return self.about is not None and self.about.icon is not None
         if family == "changes":
@@ -633,6 +657,10 @@ class AppBase:
                 messages_kept=m.kept,
                 message_days=m.days,
             )
+        if self._may(account, "app_backups"):
+            limits.update(app_backup_size=self.app_backup_limits.size, app_backups_kept=self.app_backup_limits.kept)
+            if self.app_backups_mode == "closed":
+                limits["app_backups_new"] = False
         doc["limits"] = limits
         return doc
 
@@ -1284,10 +1312,12 @@ class AppBase:
     @property
     def body_limit(self) -> int:
         """The largest body an adapter reads for this app: a request document's, a cheat set's, a save sent in
-        one request or an upload's chunk."""
+        one request or an upload's chunk, an app's backup. The adapters read it once, when they mount the app."""
         limit = BODY_LIMIT
         if self.saves is not None:
             limit = max(limit, self.save_limits.body, self.save_limits.chunk)
+        if self.app_backups is not None:  # whatever the mode, which may change later
+            limit = max(limit, self.app_backup_limits.size)
         if self.offered("cheats.write"):
             limit = max(limit, CHEAT_BODY)
         return limit

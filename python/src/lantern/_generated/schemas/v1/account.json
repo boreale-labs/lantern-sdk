@@ -50,6 +50,9 @@
         "unread": {
           "$ref": "common.json#/$defs/uint53",
           "description": "Messages of the server not read yet (SPEC.md § 5.9)."
+        },
+        "app_backups": {
+          "$ref": "common.json#/$defs/uint53"
         }
       }
     }
