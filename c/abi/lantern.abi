@@ -143,7 +143,7 @@ constant LANTERN_TRUST_UNVERIFIED: 2
 constant LANTERN_UNAVAILABLE: 1
 constant LANTERN_WARN: 1
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 24
+define LANTERN_C_API_VERSION: 25
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_NUP_PART: 4294967295ULL
 define LANTERN_SAVE_CHUNK_SIZE: 65536
@@ -160,12 +160,55 @@ function lantern_accepted_version_get_label: lantern_str lantern_accepted_versio
 function lantern_accepted_version_get_md5: lantern_str lantern_accepted_version_get_md5(const lantern_accepted_version*value)
 function lantern_accepted_version_get_sha1: lantern_str lantern_accepted_version_get_sha1(const lantern_accepted_version*value)
 function lantern_accepted_version_get_sha256: bool lantern_accepted_version_get_sha256(const lantern_accepted_version*value, uint8_t out[32])
+function lantern_account_activity_free: void lantern_account_activity_free(lantern_account_activity*value)
+function lantern_account_activity_get_items_at: const lantern_activity_item*lantern_account_activity_get_items_at(const lantern_account_activity*value, size_t index)
+function lantern_account_activity_get_items_count: size_t lantern_account_activity_get_items_count(const lantern_account_activity*value)
+function lantern_account_activity_get_next: lantern_str lantern_account_activity_get_next(const lantern_account_activity*value)
+function lantern_account_activity_get_total: bool lantern_account_activity_get_total(const lantern_account_activity*value, uint64_t*out)
+function lantern_account_details_free: void lantern_account_details_free(lantern_account_details*value)
+function lantern_account_details_get_created: lantern_str lantern_account_details_get_created(const lantern_account_details*value)
+function lantern_account_details_get_device: const lantern_account_device*lantern_account_details_get_device(const lantern_account_details*value)
+function lantern_account_details_get_name: lantern_str lantern_account_details_get_name(const lantern_account_details*value)
+function lantern_account_details_get_scopes_at: lantern_str lantern_account_details_get_scopes_at(const lantern_account_details*value, size_t index)
+function lantern_account_details_get_scopes_count: size_t lantern_account_details_get_scopes_count(const lantern_account_details*value)
+function lantern_account_details_get_state: lantern_str lantern_account_details_get_state(const lantern_account_details*value)
+function lantern_account_details_get_totals: const lantern_account_totals*lantern_account_details_get_totals(const lantern_account_details*value)
+function lantern_account_device_free: void lantern_account_device_free(lantern_account_device*value)
+function lantern_account_device_get_app: const lantern_client_app*lantern_account_device_get_app(const lantern_account_device*value)
+function lantern_account_device_get_bound: bool lantern_account_device_get_bound(const lantern_account_device*value, bool*out)
+function lantern_account_device_get_created: lantern_str lantern_account_device_get_created(const lantern_account_device*value)
+function lantern_account_device_get_current: bool lantern_account_device_get_current(const lantern_account_device*value, bool*out)
+function lantern_account_device_get_device: lantern_str lantern_account_device_get_device(const lantern_account_device*value)
+function lantern_account_device_get_expires: lantern_str lantern_account_device_get_expires(const lantern_account_device*value)
+function lantern_account_device_get_id: lantern_str lantern_account_device_get_id(const lantern_account_device*value)
+function lantern_account_device_get_last_used: lantern_str lantern_account_device_get_last_used(const lantern_account_device*value)
+function lantern_account_device_get_rating_cap: const lantern_rating_cap*lantern_account_device_get_rating_cap(const lantern_account_device*value)
+function lantern_account_device_get_scopes_at: lantern_str lantern_account_device_get_scopes_at(const lantern_account_device*value, size_t index)
+function lantern_account_device_get_scopes_count: size_t lantern_account_device_get_scopes_count(const lantern_account_device*value)
+function lantern_account_devices_free: void lantern_account_devices_free(lantern_account_devices*value)
+function lantern_account_devices_get_items_at: const lantern_account_device*lantern_account_devices_get_items_at(const lantern_account_devices*value, size_t index)
+function lantern_account_devices_get_items_count: size_t lantern_account_devices_get_items_count(const lantern_account_devices*value)
+function lantern_account_devices_get_next: lantern_str lantern_account_devices_get_next(const lantern_account_devices*value)
+function lantern_account_devices_get_total: bool lantern_account_devices_get_total(const lantern_account_devices*value, uint64_t*out)
 function lantern_account_sink_add: lantern_status lantern_account_sink_add(lantern_account_sink*sink, const lantern_account_info*account)
 function lantern_account_store_add_account: lantern_status lantern_account_store_add_account(lantern_account_store*store, const lantern_account_info*account, lantern_error*error)
 function lantern_account_store_add_token: lantern_status lantern_account_store_add_token(lantern_account_store*store, lantern_str token, lantern_str account, lantern_str device_name, const char*const*scopes, size_t scope_count, const uint8_t*key, int64_t created, const int64_t*expires, lantern_error*error)
 function lantern_account_store_create: lantern_status lantern_account_store_create(const lantern_account_callbacks*callbacks, const lantern_allocator*allocator, lantern_account_store**out, lantern_error*error)
 function lantern_account_store_create_memory: lantern_status lantern_account_store_create_memory(const lantern_allocator*allocator, lantern_account_store**out, lantern_error*error)
 function lantern_account_store_free: void lantern_account_store_free(lantern_account_store*store)
+function lantern_account_totals_get_devices: bool lantern_account_totals_get_devices(const lantern_account_totals*value, uint64_t*out)
+function lantern_account_totals_get_messages: bool lantern_account_totals_get_messages(const lantern_account_totals*value, uint64_t*out)
+function lantern_account_totals_get_requests: bool lantern_account_totals_get_requests(const lantern_account_totals*value, uint64_t*out)
+function lantern_account_totals_get_saves: bool lantern_account_totals_get_saves(const lantern_account_totals*value, uint64_t*out)
+function lantern_account_totals_get_unread: bool lantern_account_totals_get_unread(const lantern_account_totals*value, uint64_t*out)
+function lantern_activity_item_get_device: lantern_str lantern_activity_item_get_device(const lantern_activity_item*value)
+function lantern_activity_item_get_homebrew: lantern_str lantern_activity_item_get_homebrew(const lantern_activity_item*value)
+function lantern_activity_item_get_id: lantern_str lantern_activity_item_get_id(const lantern_activity_item*value)
+function lantern_activity_item_get_kind: lantern_str lantern_activity_item_get_kind(const lantern_activity_item*value)
+function lantern_activity_item_get_name: lantern_str lantern_activity_item_get_name(const lantern_activity_item*value)
+function lantern_activity_item_get_platform: lantern_str lantern_activity_item_get_platform(const lantern_activity_item*value)
+function lantern_activity_item_get_time: lantern_str lantern_activity_item_get_time(const lantern_activity_item*value)
+function lantern_activity_item_get_title_id: lantern_str lantern_activity_item_get_title_id(const lantern_activity_item*value)
 function lantern_admin_device_get_app: const lantern_client_app*lantern_admin_device_get_app(const lantern_admin_device*value)
 function lantern_admin_device_get_bound: bool lantern_admin_device_get_bound(const lantern_admin_device*value, bool*out)
 function lantern_admin_device_get_created: lantern_str lantern_admin_device_get_created(const lantern_admin_device*value)
@@ -184,6 +227,11 @@ function lantern_admin_devices_get_items_at: const lantern_admin_device*lantern_
 function lantern_admin_devices_get_items_count: size_t lantern_admin_devices_get_items_count(const lantern_admin_devices*value)
 function lantern_admin_devices_get_next: lantern_str lantern_admin_devices_get_next(const lantern_admin_devices*value)
 function lantern_admin_devices_get_total: bool lantern_admin_devices_get_total(const lantern_admin_devices*value, uint64_t*out)
+function lantern_admin_messages_free: void lantern_admin_messages_free(lantern_admin_messages*value)
+function lantern_admin_messages_get_items_at: const lantern_message*lantern_admin_messages_get_items_at(const lantern_admin_messages*value, size_t index)
+function lantern_admin_messages_get_items_count: size_t lantern_admin_messages_get_items_count(const lantern_admin_messages*value)
+function lantern_admin_messages_get_next: lantern_str lantern_admin_messages_get_next(const lantern_admin_messages*value)
+function lantern_admin_messages_get_total: bool lantern_admin_messages_get_total(const lantern_admin_messages*value, uint64_t*out)
 function lantern_admin_pairing_get_app: const lantern_client_app*lantern_admin_pairing_get_app(const lantern_admin_pairing*value)
 function lantern_admin_pairing_get_code: lantern_str lantern_admin_pairing_get_code(const lantern_admin_pairing*value)
 function lantern_admin_pairing_get_created: lantern_str lantern_admin_pairing_get_created(const lantern_admin_pairing*value)
@@ -657,6 +705,32 @@ function lantern_manifest_entry_get_path: lantern_str lantern_manifest_entry_get
 function lantern_manifest_entry_get_sha256: bool lantern_manifest_entry_get_sha256(const lantern_manifest_entry*value, uint8_t out[32])
 function lantern_manifest_entry_get_size: bool lantern_manifest_entry_get_size(const lantern_manifest_entry*value, uint64_t*out)
 function lantern_match_roots: lantern_root_match lantern_match_roots(const char*platform, const char*homebrew_id, const char*path)
+function lantern_message_free: void lantern_message_free(lantern_message*value)
+function lantern_message_get_announcement: bool lantern_message_get_announcement(const lantern_message*value, bool*out)
+function lantern_message_get_author: lantern_str lantern_message_get_author(const lantern_message*value)
+function lantern_message_get_body: lantern_str lantern_message_get_body(const lantern_message*value)
+function lantern_message_get_created: lantern_str lantern_message_get_created(const lantern_message*value)
+function lantern_message_get_device: lantern_str lantern_message_get_device(const lantern_message*value)
+function lantern_message_get_expires: lantern_str lantern_message_get_expires(const lantern_message*value)
+function lantern_message_get_from: lantern_str lantern_message_get_from(const lantern_message*value)
+function lantern_message_get_id: lantern_str lantern_message_get_id(const lantern_message*value)
+function lantern_message_get_language: lantern_str lantern_message_get_language(const lantern_message*value)
+function lantern_message_get_level: lantern_str lantern_message_get_level(const lantern_message*value)
+function lantern_message_get_read: bool lantern_message_get_read(const lantern_message*value, bool*out)
+function lantern_message_get_reply_to: lantern_str lantern_message_get_reply_to(const lantern_message*value)
+function lantern_message_get_subject: const lantern_message_subject*lantern_message_get_subject(const lantern_message*value)
+function lantern_message_get_user: lantern_str lantern_message_get_user(const lantern_message*value)
+function lantern_message_subject_get_homebrew: lantern_str lantern_message_subject_get_homebrew(const lantern_message_subject*value)
+function lantern_message_subject_get_kind: lantern_str lantern_message_subject_get_kind(const lantern_message_subject*value)
+function lantern_message_subject_get_name: lantern_str lantern_message_subject_get_name(const lantern_message_subject*value)
+function lantern_message_subject_get_platform: lantern_str lantern_message_subject_get_platform(const lantern_message_subject*value)
+function lantern_message_subject_get_title_id: lantern_str lantern_message_subject_get_title_id(const lantern_message_subject*value)
+function lantern_messages_free: void lantern_messages_free(lantern_messages*value)
+function lantern_messages_get_items_at: const lantern_message*lantern_messages_get_items_at(const lantern_messages*value, size_t index)
+function lantern_messages_get_items_count: size_t lantern_messages_get_items_count(const lantern_messages*value)
+function lantern_messages_get_next: lantern_str lantern_messages_get_next(const lantern_messages*value)
+function lantern_messages_get_total: bool lantern_messages_get_total(const lantern_messages*value, uint64_t*out)
+function lantern_messages_get_unread: bool lantern_messages_get_unread(const lantern_messages*value, uint64_t*out)
 function lantern_mirror_get_url: lantern_str lantern_mirror_get_url(const lantern_mirror*value)
 function lantern_nup_files_create: lantern_status lantern_nup_files_create(const char*title, const char*app_id, int64_t version_code, uint64_t size, bool fat32, const lantern_allocator*allocator, lantern_nup_files**out, lantern_error*error)
 function lantern_nup_files_free: void lantern_nup_files_free(lantern_nup_files*files)
@@ -792,7 +866,12 @@ function lantern_rating_cap_get_system: lantern_str lantern_rating_cap_get_syste
 function lantern_rating_cap_get_unrated: lantern_str lantern_rating_cap_get_unrated(const lantern_rating_cap*value)
 function lantern_rating_get_rating: lantern_str lantern_rating_get_rating(const lantern_rating*value)
 function lantern_rating_get_system: lantern_str lantern_rating_get_system(const lantern_rating*value)
+function lantern_read_account_activity: lantern_status lantern_read_account_activity(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_account_activity**out, lantern_error*error)
+function lantern_read_account_details: lantern_status lantern_read_account_details(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_account_details**out, lantern_error*error)
+function lantern_read_account_device: lantern_status lantern_read_account_device(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_account_device**out, lantern_error*error)
+function lantern_read_account_devices: lantern_status lantern_read_account_devices(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_account_devices**out, lantern_error*error)
 function lantern_read_admin_devices: lantern_status lantern_read_admin_devices(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_devices**out, lantern_error*error)
+function lantern_read_admin_messages: lantern_status lantern_read_admin_messages(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_messages**out, lantern_error*error)
 function lantern_read_admin_pairings: lantern_status lantern_read_admin_pairings(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_pairings**out, lantern_error*error)
 function lantern_read_admin_requests: lantern_status lantern_read_admin_requests(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_requests**out, lantern_error*error)
 function lantern_read_admin_user: lantern_status lantern_read_admin_user(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_user**out, lantern_error*error)
@@ -812,6 +891,8 @@ function lantern_read_installed: lantern_status lantern_read_installed(const cha
 function lantern_read_invitation: lantern_status lantern_read_invitation(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_invitation**out, lantern_error*error)
 function lantern_read_invitations: lantern_status lantern_read_invitations(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_invitations**out, lantern_error*error)
 function lantern_read_library_event: lantern_status lantern_read_library_event(const char*data, size_t size, const lantern_allocator*allocator, lantern_library_event**out, lantern_error*error)
+function lantern_read_message: lantern_status lantern_read_message(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_message**out, lantern_error*error)
+function lantern_read_messages: lantern_status lantern_read_messages(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_messages**out, lantern_error*error)
 function lantern_read_pairing_code: lantern_status lantern_read_pairing_code(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pairing_code**out, lantern_error*error)
 function lantern_read_pairing_event: lantern_status lantern_read_pairing_event(const char*data, size_t size, const lantern_allocator*allocator, lantern_pairing_event**out, lantern_error*error)
 function lantern_read_pairing_token: lantern_status lantern_read_pairing_token(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pairing_token**out, lantern_error*error)
@@ -1154,10 +1235,17 @@ function lantern_xchacha20poly1305_open: lantern_status lantern_xchacha20poly130
 function lantern_xchacha20poly1305_seal: lantern_status lantern_xchacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[24], const uint8_t*aad, size_t aad_size, const uint8_t*plain, size_t size, uint8_t*sealed, lantern_error*error)
 opaque lantern_about
 opaque lantern_accepted_version
+opaque lantern_account_activity
+opaque lantern_account_details
+opaque lantern_account_device
+opaque lantern_account_devices
 opaque lantern_account_sink
 opaque lantern_account_store
+opaque lantern_account_totals
+opaque lantern_activity_item
 opaque lantern_admin_device
 opaque lantern_admin_devices
+opaque lantern_admin_messages
 opaque lantern_admin_pairing
 opaque lantern_admin_pairings
 opaque lantern_admin_requests
@@ -1221,6 +1309,9 @@ opaque lantern_library
 opaque lantern_library_event
 opaque lantern_library_observer
 opaque lantern_manifest_entry
+opaque lantern_message
+opaque lantern_message_subject
+opaque lantern_messages
 opaque lantern_mirror
 opaque lantern_nup_files
 opaque lantern_package
