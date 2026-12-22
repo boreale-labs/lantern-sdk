@@ -104,6 +104,6 @@ public sealed partial class LanternServer
             : new ServerReply(status, headers, new StreamBody(file.Open(first, last + 1), length));
     }
 
-    [GeneratedRegex(@"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*bytes\s*=\s*([0-9]*)\s*-\s*([0-9]*)\s*\z", RegexOptions.CultureInvariant)]
     private static partial Regex ByteRange();
 }

@@ -54,6 +54,7 @@ void main() {
       'platform': 'switch',
     };
 
+    // L-11-1
     test(
       'are made, listed, repeated without duplicates and withdrawn',
       () async {
@@ -119,6 +120,7 @@ void main() {
       expect((await call('GET', '/requests', reader)).status, 403);
     });
 
+    // L-11-4
     test('are decided by an admin, once', () async {
       final made = await call('POST', '/requests', user, ask(wanted));
       final id = made.json['id']! as String;
@@ -266,6 +268,7 @@ void main() {
       );
     });
 
+    // L-5.7-3
     test('a frozen account does nothing', () async {
       expect(
         (await call('PATCH', '/admin/users/mila', admin, {
@@ -373,6 +376,7 @@ void main() {
   });
 
   group('devices', () {
+    // L-5.7-3
     test('are listed, filtered and revoked at once', () async {
       final all = await call('GET', '/admin/devices', admin);
       expect(all.status, 200, reason: all.text);
@@ -533,6 +537,7 @@ void main() {
       },
     );
 
+    // L-5.5-4
     test(
       'are made, listed and redeemed by devices up to their count',
       () async {
@@ -594,6 +599,7 @@ void main() {
       },
     );
 
+    // L-5.5-1
     test('are revoked, and expire', () async {
       final made = await call('POST', '/admin/invitations', admin, invite());
       final code = made.json['code']! as String;
@@ -638,6 +644,7 @@ void main() {
       });
     });
 
+    // L-5.5-3
     test('are guessed at a limited rate', () async {
       var last = 0;
       for (var i = 0; i < 12; i++) {
@@ -652,6 +659,7 @@ void main() {
   });
 
   group('the administration', () {
+    // L-5.7-1
     test('is for the scope `admin`, and for a server that has one', () async {
       expect((await raw(running, 'GET', '$api/admin/users')).status, 401);
       expect((await call('GET', '/admin/users', user)).status, 403);

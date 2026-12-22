@@ -191,6 +191,7 @@ void main() {
       expect(asked, arr(obj(vectors()['update'])['ranges']));
     });
 
+    // L-22.3-2
     test('refuses a range that is not the bytes of the index', () async {
       final out = BytesBuilder();
       Future<void> run(Future<Uint8List> Function(int, int) read) => assemble(
@@ -248,6 +249,7 @@ void main() {
       );
     });
 
+    // L-22.3-3
     test('hands nothing past the file\'s size to the sink', () async {
       var written = 0;
       await expectLater(
@@ -262,10 +264,11 @@ void main() {
         ),
         throwsA(isA<IntegrityException>()),
       );
-      expect(written, lessThanOrEqualTo(data.length));
+      expect(written, lessThanOrEqualTo(data.length - 1));
     });
   });
 
+  // L-22.3-1
   test('refuses the indexes the vectors name, and reads the whole file', () {
     for (final raw in arr(vectors()['refused'])) {
       final testCase = obj(raw);

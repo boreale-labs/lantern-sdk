@@ -120,6 +120,7 @@ void main() {
     }
   });
 
+  // L-9.4-10, L-9.4-11
   test('an archive that changes between two passes is refused', () async {
     final key = await SaveKey.fromBytes(Uint8List.fromList(List.filled(32, 4)));
     final header = await newHeader(key, fill);

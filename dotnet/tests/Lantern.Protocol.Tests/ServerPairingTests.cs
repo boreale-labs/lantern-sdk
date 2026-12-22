@@ -243,6 +243,7 @@ public sealed partial class ServerPairingTests
         Assert.Equal(200, (await Raw(rig.Server, "GET", path, Signed(Key, "GET", path, token.Token, rig.Now, 40))).Status);
     }
 
+    // L-5.4-9
     [Fact]
     public async Task ASignatureTakenTwiceOrOldIsRefused()
     {
@@ -327,6 +328,7 @@ public sealed partial class ServerPairingTests
         Assert.Equal(401, error.Status);
     }
 
+    // L-5.1-3
     [Fact]
     public async Task ATokenIsKeptAsAHashAndSaysWhoHoldsIt()
     {
@@ -358,6 +360,7 @@ public sealed partial class ServerPairingTests
         Assert.False(rig.Server.RefusePairing("pr_nothing"));
     }
 
+    // L-5.7-4
     [Fact]
     public async Task AnApprovalHoldsWhatTheAccountHolds()
     {
@@ -383,6 +386,7 @@ public sealed partial class ServerPairingTests
         Assert.Equal(["library"], (await client.PollPairingAsync(pairing))!.Scopes);
     }
 
+    // L-5.4-12
     [Fact]
     public async Task APairingRequestIsChecked()
     {
@@ -429,6 +433,7 @@ public sealed partial class ServerPairingTests
         Assert.Equal(410, error.Status);
     }
 
+    // L-5.2-9
     [Fact]
     public async Task APollIsNotAnsweredFasterThanTheInterval()
     {
@@ -444,6 +449,7 @@ public sealed partial class ServerPairingTests
         Assert.Null(await client.PollPairingAsync(pairing));
     }
 
+    // L-5.2-8
     [Fact]
     public async Task AnAddressMayStartOnlySoManyPairings()
     {
@@ -588,6 +594,7 @@ public sealed partial class ServerPairingTests
         Assert.Equal(401, error.Status);
     }
 
+    // L-5.5-4
     [Fact]
     public async Task AnInvitationPairsADeviceWithoutAnyoneApproving()
     {
@@ -626,6 +633,7 @@ public sealed partial class ServerPairingTests
         Assert.Equal(2, (await admin.InvitationsAsync()).Single().Used);
     }
 
+    // L-5.5-1, L-5.5-3
     [Fact]
     public async Task AnInvitationThatIsNotOneIsGoneAndTheTriesAreCounted()
     {
@@ -814,6 +822,7 @@ public sealed partial class ServerPairingTests
         Assert.Contains("invalid_token", unknown.Headers["WWW-Authenticate"], StringComparison.Ordinal);
     }
 
+    // L-5.2-14
     [Fact]
     public void ACodeIsShownInGroupsAndTypedAnyWay()
     {

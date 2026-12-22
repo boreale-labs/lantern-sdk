@@ -127,6 +127,7 @@ void main() {
       expect(event?.data['x-future'], [1]);
     });
 
+    // L-18.1-5
     test('skips what it does not know', () {
       for (final raw in [
         const RawEvent('weather', '{"schema":1}', null),
@@ -201,6 +202,7 @@ void main() {
       });
     }
 
+    // L-18.1-9
     test(
       'resumes with Last-Event-ID after a cut, waiting the server\'s retry',
       () async {

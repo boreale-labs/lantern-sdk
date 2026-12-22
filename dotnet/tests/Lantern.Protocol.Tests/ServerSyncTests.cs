@@ -96,6 +96,7 @@ public sealed class ServerSyncTests
         Assert.Equal(403, (await rig.AskAsync(token, "PATCH", Api + "/sync/installed", body: Write(generation, installed))).Reply.Status);
     }
 
+    // L-20.5-1
     [Fact]
     public async Task ADeletionIsKeptAsATombstoneAndErasingWipesTheCollection()
     {
@@ -111,9 +112,11 @@ public sealed class ServerSyncTests
         var (_, read) = await rig.AskAsync(token, "GET", Api + "/sync/wishes");
         Assert.Empty(read!["items"]!.AsArray());
         Assert.Equal(204, (await rig.AskAsync(token, "DELETE", Api + "/sync")).Reply.Status);
+        Assert.NotEqual(generation, await GenerationAsync(rig, token));
     }
 
     // X8 (L-20.5-2): deletions are kept 30 days; a `since` older than what is kept is a 410, read the collection whole.
+    // L-20.3-1
     [Fact]
     public async Task ASinceOlderThanTheKeptDeletionsIsGone()
     {

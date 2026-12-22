@@ -368,6 +368,7 @@ public sealed class ServerTests
         Assert.Equal(["Lumen Android 12 apk"], await Missing(new { schema = 1, installed = Array.Empty<object>(), want = new[] { "base" } }, "platform=android", new Headers().Set("Content-Type", "application/json; charset=\"UTF-8\"")));
     }
 
+    // L-6.3-2
     [Theory]
     [InlineData("""{"schema":1,"installed":[],"want":[]}""")]
     [InlineData("""{"schema":1,"installed":[],"want":["all"]}""")]

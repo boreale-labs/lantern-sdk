@@ -116,6 +116,7 @@ void main() {
     }
   });
 
+  // L-8.4-4
   test('small-order and malleable signatures are refused', () async {
     final file = vectors('ed25519-refused');
     final cases = list(file['cases']).map(map).toList();

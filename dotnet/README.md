@@ -122,4 +122,6 @@ dotnet test
 
 Warnings are errors, `dotnet format` is checked, and NuGet packages are restored from their lock files (`packages.lock.json`): a dependency is changed by restoring again (`dotnet restore --force-evaluate`) and committing the new lock file.
 
+What the tests run of the two libraries: `dotnet test --coverlet --coverlet-output-format lcov --coverlet-include '[Lantern.Protocol]*' --coverlet-include '[Lantern.Server.AspNetCore]*'`. CI writes it in the summary of its Linux tests.
+
 MIT.

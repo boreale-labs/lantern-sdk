@@ -103,6 +103,7 @@ public sealed class EventsTests
         Assert.Equal(1, item.Data.GetProperty("x-future")[0].GetInt32());
     }
 
+    // L-18.1-5
     [Theory]
     [InlineData("weather", "{\"schema\":1}")]
     [InlineData("message", "{\"schema\":1}")]
@@ -175,6 +176,7 @@ public sealed class EventsTests
         },
     };
 
+    // L-18.1-9
     [Fact]
     public async Task TheStreamResumesWithLastEventIdAfterACutWaitingTheServersRetry()
     {

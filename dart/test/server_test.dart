@@ -584,6 +584,7 @@ void main() {
       expect(replay.json['code'], 'signature_replayed');
     });
 
+    // L-5.4-9
     test('a signature taken twice is refused', () async {
       final token = await pairWith(console, key);
       final signed = await key.signRequest(
@@ -678,6 +679,7 @@ void main() {
       expect(running.server.pairings(), isEmpty);
     });
 
+    // L-5.4-12
     test('a pairing request is checked', () async {
       Future<Raw> start(Map<String, Object?> doc) =>
           raw(running, 'POST', '$api/pairing', json: {'schema': 1, ...doc});
@@ -735,6 +737,7 @@ void main() {
       );
     });
 
+    // L-5.2-9
     test('a poll is not answered faster than the interval', () async {
       final pairing = await console.pair('Test console', ['library']);
       expect(await console.pollPairing(pairing), isNull);
@@ -748,6 +751,7 @@ void main() {
       );
     });
 
+    // L-5.2-8
     test('an address may start only so many pairings', () async {
       final tight = await start(
         pairs: true,

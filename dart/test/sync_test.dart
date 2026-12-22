@@ -256,6 +256,7 @@ void main() {
         if (r.url.contains('/sync')) '${r.method} ${Uri.parse(r.url).path}',
     ];
 
+    // L-20.1-1
     test('sends nothing before the user agreed to the collection', () async {
       final syncer = client.syncer(SyncState.off('u', 'lea'));
       await expectLater(
@@ -392,6 +393,7 @@ void main() {
       expect(s.revs['wishes'], 3);
     });
 
+    // L-20.3-2
     test(
       'turns sync off when the generation is no longer the one kept',
       () async {

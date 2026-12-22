@@ -339,6 +339,7 @@ public sealed class SyncTests
     private static List<string> SyncRequests(FakeTransport transport) =>
         [.. transport.Requests.Where(r => r.Url.Contains("/sync", StringComparison.Ordinal)).Select(r => $"{r.Method} {Shelf.Path(r)}")];
 
+    // L-20.1-1
     [Fact]
     public async Task NothingIsSentBeforeTheUserAgreedToTheCollection()
     {
@@ -418,6 +419,7 @@ public sealed class SyncTests
         Assert.Equal(3, state.Revs["wishes"]);
     }
 
+    // L-20.3-2
     [Fact]
     public async Task SyncIsTurnedOffWhenTheGenerationIsNoLongerTheOneKept()
     {

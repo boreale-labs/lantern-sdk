@@ -106,6 +106,7 @@ public sealed class SignatureTests
         }
     }
 
+    // L-8.4-4
     [Fact]
     public void SmallOrderAndMalleableSignaturesAreRefused()
     {
