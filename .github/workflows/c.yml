@@ -417,11 +417,31 @@ jobs:
             -DLANTERN_WERROR=ON -DLANTERN_C_BUILD_TESTS=OFF -DLANTERN_C_BUILD_EXAMPLES=OFF
           cmake --build build/jni
           ccache --show-stats
+      # Maven Central answers 429 to the runners' shared addresses at times: what
+      # was downloaded once is kept until the build files change
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: c-kotlin-gradle-${{ hashFiles('c/bindings/kotlin/*.gradle.kts') }}
+      # Tried again only when a download failed: a compile error or a failed
+      # test fails the job at once
       - name: Kotlin
+        # bash with pipefail: a failure of Gradle is not hidden by tee
+        shell: bash
         working-directory: c/bindings/kotlin
         run: |
           gradle --version | grep -E '^(Gradle|Kotlin|JVM)'
-          gradle test --no-daemon --console=plain "-PlanternJniDir=$GITHUB_WORKSPACE/build/jni"
+          for try in 1 2 3; do
+            if gradle test --no-daemon --console=plain "-PlanternJniDir=$GITHUB_WORKSPACE/build/jni" 2>&1 \
+                | tee "$RUNNER_TEMP/gradle.log"; then
+              exit 0
+            fi
+            if [ "$try" = 3 ] || ! grep -qE 'Could not (GET|HEAD|resolve|download) ' "$RUNNER_TEMP/gradle.log"; then
+              exit 1
+            fi
+            echo "::warning::A download failed (try $try of 3), trying again"
+            sleep $((try * 30))
+          done
 
   # The binary interface against the base's (a pull request's base, or the
   # push's previous commit): abi_dump.py checks the headers' text, this the
