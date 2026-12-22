@@ -656,6 +656,7 @@ def key_file(tmp_path: Path) -> Path:
     return file
 
 
+@pytest.mark.conformance
 @pytest.mark.parametrize("mode", ["closed", "off"])
 def test_the_suite_when_closed_or_off(mode: str, key_file: Path) -> None:
     """L-9.5-1, L-9.5-22"""
