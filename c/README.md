@@ -676,7 +676,9 @@ Each family maps onto the C++ client's, with the rules above:
 Version 24 of the API only added to version 23: the accessors of the fields draft 0.11
 gained in the documents it already read: the handshake's `about` (its icon and website), `features.account`,
 `features.messages` and their limits, the consoles of an app and of a homebrew's packages, and a device's `app`.
-The accounts' own documents and the messages have no functions yet.
+Then those of the apps' own backups in the same documents: `features.app_backups` and
+the handshake's three limits of them. The accounts' own documents, the messages and the apps' backups have no
+functions yet.
 
 Version 23 of the API only added to version 22: `lantern_peer_trust`,
 `lantern_peer_identity`, the two `_with_trust()` functions,

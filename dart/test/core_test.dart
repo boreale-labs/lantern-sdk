@@ -501,7 +501,7 @@ void main() {
       expect(isPlatform('switch'), isTrue);
       expect(isPlatform('Switch'), isFalse);
       expect(kinds, contains('sysmodule'));
-      expect(families, hasLength(18));
+      expect(families, hasLength(19));
       expect(codeAlphabet, hasLength(32));
     });
   });

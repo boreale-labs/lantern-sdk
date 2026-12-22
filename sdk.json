@@ -796,10 +796,47 @@
           "server": "yes"
         }
       }
+    },
+    {
+      "family": "app_backups",
+      "support": {
+        "cpp": {
+          "client": "no",
+          "server": "no"
+        },
+        "c": {
+          "client": "no",
+          "server": "no"
+        },
+        "python": {
+          "client": "yes",
+          "server": "yes"
+        },
+        "typescript": {
+          "client": "no",
+          "server": "no"
+        },
+        "go": {
+          "client": "no",
+          "server": "no"
+        },
+        "rust": {
+          "client": "no",
+          "server": "no"
+        },
+        "dart": {
+          "client": "no",
+          "server": "no"
+        },
+        "dotnet": {
+          "client": "no",
+          "server": "no"
+        }
+      }
     }
   ],
   "levels": {
-    "python": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
+    "python": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +deltas",
     "typescript": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
     "go": "Lantern Core +titles +homebrew +saves +cheats +requests +admin +events +peers +sync +encrypted_saves +deltas",
     "rust": "Lantern Core +titles +homebrew +saves +cheats +requests +admin +events +peers +sync +encrypted_saves +deltas",
