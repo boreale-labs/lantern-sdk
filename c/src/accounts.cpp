@@ -109,6 +109,15 @@ lantern_rating_cap_input cap_to_c(const lantern::RatingCap& cap) noexcept
     return out;
 }
 
+lantern_client_app_input app_to_c(const lantern::ClientApp& app) noexcept
+{
+    lantern_client_app_input out {};
+    out.struct_size = sizeof(out);
+    out.name        = app.name.c_str();
+    out.version     = app.version.c_str();
+    return out;
+}
+
 // The members of a list of strings as the pointers a callback is given.
 Vector<const char*> pointers_of(const Vector<String>& values, Resource* resource)
 {
@@ -124,6 +133,7 @@ struct DeviceView
 {
     Vector<const char*> scopes;
     lantern_rating_cap_input cap {};
+    lantern_client_app_input app {};
     lantern_device_info info {};
 
     DeviceView(const lantern::PairedDevice& device, Resource* resource)
@@ -152,6 +162,16 @@ struct DeviceView
             info.rating_cap = &cap;
         }
         info.invitation = device.invitation.c_str();
+        if (device.app)
+        {
+            app      = app_to_c(*device.app);
+            info.app = &app;
+        }
+        if (device.last_used)
+        {
+            info.has_last_used = true;
+            info.last_used     = *device.last_used;
+        }
     }
     DeviceView(const DeviceView&)            = delete;
     DeviceView& operator=(const DeviceView&) = delete;
@@ -164,6 +184,7 @@ struct PairingView
 {
     Vector<const char*> scopes;
     Vector<const char*> granted;
+    lantern_client_app_input app {};
     lantern_pairing_info info {};
 
     PairingView(const lantern::PendingPairing& pairing, Resource* resource)
@@ -210,6 +231,11 @@ struct PairingView
         {
             info.has_polled = true;
             info.polled     = *pairing.polled;
+        }
+        if (pairing.app)
+        {
+            app      = app_to_c(*pairing.app);
+            info.app = &app;
         }
     }
     PairingView(const PairingView&)            = delete;
@@ -280,6 +306,39 @@ class CallbackAccountStore final : public lantern::AccountStore,
     [[nodiscard]] lantern::Result<bool> revoke_device(std::string_view id) override
     {
         return flag(callbacks().revoke_device, id, "revoking a device");
+    }
+
+    [[nodiscard]] lantern::Result<std::optional<lantern::PairedDevice>> update_device(std::string_view id,
+        const String* name, const lantern::ClientApp* app, const Allocator& allocator) override
+    {
+        if (callbacks().update_device == nullptr)
+            return AccountStore::update_device(id, name, app, allocator);
+        Vector<lantern::PairedDevice> found(allocator);
+        lantern_device_sink sink { &found, true };
+        const String given = terminated(id);
+        lantern_client_app_input runs {};
+        if (app != nullptr)
+            runs = app_to_c(*app);
+        lantern_error error         = fresh_error();
+        const lantern_status status = callbacks().update_device(callbacks().user, view(given),
+            name != nullptr ? name->c_str() : nullptr, app != nullptr ? &runs : nullptr, &sink, &error);
+        if (auto failed = problem(status, error, "changing a device"))
+            return std::unexpected(*failed);
+        if (found.empty())
+            return std::optional<lantern::PairedDevice> {};
+        return std::optional<lantern::PairedDevice>(std::move(found.front()));
+    }
+
+    [[nodiscard]] lantern::Result<void> used(std::string_view id, std::int64_t when) override
+    {
+        if (callbacks().used == nullptr)
+            return {};
+        const String given          = terminated(id);
+        lantern_error error         = fresh_error();
+        const lantern_status status = callbacks().used(callbacks().user, view(given), when, &error);
+        if (auto failed = problem(status, error, "noting when a device was used"))
+            return std::unexpected(*failed);
+        return {};
     }
 
     [[nodiscard]] lantern::Result<lantern::PairingAdded> add_pairing(
@@ -645,6 +704,9 @@ LANTERN_API lantern_status lantern_device_sink_add(
         out.expires = given.expires;
     out.rating_cap = cap_of(given.rating_cap, allocator);
     out.invitation.assign(text(given.invitation));
+    out.app = client_app_of(given.app, allocator);
+    if (given.has_last_used)
+        out.last_used = given.last_used;
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }
@@ -695,6 +757,7 @@ LANTERN_API lantern_status lantern_pairing_sink_add(
         out.token_lifetime = given.token_lifetime;
     if (given.has_polled)
         out.polled = given.polled;
+    out.app = client_app_of(given.app, allocator);
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }
@@ -815,9 +878,9 @@ LANTERN_API lantern_status lantern_account_store_add_account(
     const lantern_account_info given = copy_struct(account);
     if (given.name == nullptr || !scopes_ok(given.scopes, given.scope_count))
         return usage(error, "the account has no name, or a scope is NULL");
-    std::array<std::string_view, 8> scopes {};
+    std::array<std::string_view, lantern::known_scopes.size()> scopes {};
     if (given.scope_count > scopes.size())
-        return usage(error, "an account holds at most the eight scopes of § 4.2");
+        return usage(error, "an account holds at most the scopes of § 4.2, each once");
     for (std::size_t i = 0; i < given.scope_count; ++i)
         scopes[i] = given.scopes[i];
     auto added = store->memory->add_account(given.name,
@@ -836,11 +899,11 @@ LANTERN_API lantern_status lantern_account_store_add_token(lantern_account_store
     if (store->memory == nullptr)
         return usage(
             error, "only a store made by lantern_account_store_create_memory() takes tokens this way");
-    if (!scopes_ok(scopes, scope_count) || scope_count > 8 || (token.size > 0 && token.data == nullptr)
-        || (account.size > 0 && account.data == nullptr)
+    std::array<std::string_view, lantern::known_scopes.size()> named {};
+    if (!scopes_ok(scopes, scope_count) || scope_count > named.size()
+        || (token.size > 0 && token.data == nullptr) || (account.size > 0 && account.data == nullptr)
         || (device_name.size > 0 && device_name.data == nullptr))
-        return usage(error, "a string is NULL, or there are more than eight scopes");
-    std::array<std::string_view, 8> named {};
+        return usage(error, "a string is NULL, or there are more scopes than § 4.2 has");
     for (std::size_t i = 0; i < scope_count; ++i)
         named[i] = scopes[i];
     std::optional<lantern::PublicKey> bound;

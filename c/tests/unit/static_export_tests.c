@@ -11,6 +11,7 @@
 #include "harness.h"
 #include "support.h"
 #include "tests.h"
+#include "vectors.h"
 
 #define PACKAGE "0123456789abcdef"
 #define PACKAGE_SIZE 16
@@ -607,12 +608,62 @@ static void what_a_misuse_says(void)
     sink_clear(&held);
 }
 
+/* Who runs the shelf and its icon are carried; an account's page is a server's alone (§ 4.2, § 21) */
+static void what_the_library_says_of_itself(void)
+{
+    mem_sink held;
+    library_state state;
+    memset(&held, 0, sizeof(held));
+    memset(&state, 0, sizeof(state));
+    lantern_static_sink* sink = make_sink(&held);
+    lantern_library* library  = make_library(&state);
+    REQUIRE(sink != NULL && library != NULL);
+    const size_t size = strlen(icon_cases[0].data) / 2;
+    uint8_t* icon     = malloc(size);
+    REQUIRE(icon != NULL && hex_to_bytes(icon_cases[0].data, icon, size));
+    lantern_server_about about = LANTERN_INIT(lantern_server_about);
+    about.provider             = "Mira";
+    about.text                 = "A small shelf.";
+    about.icon                 = icon;
+    about.icon_size            = size;
+    about.account_url          = "https://shelf.example.org/account";
+
+    lantern_error error;
+    lantern_error_init(&error);
+    lantern_static_export_options options  = options_at("2026-12-22T10:00:00Z");
+    options.about                          = &about;
+    lantern_static_export_summary* summary = NULL;
+    CHECK_CALL(
+        lantern_export_static_library(library, sink, &options, NULL, &summary, &error), LANTERN_OK, &error);
+    lantern_static_export_summary_free(summary);
+    const mem_file* handshake = find_file(&held, "lantern.json");
+    CHECK(handshake != NULL && strstr(handshake->bytes, "Mira") != NULL
+        && strstr(handshake->bytes, "account_url") == NULL);
+    bool written = false;
+    for (size_t i = 0; i < held.count; ++i)
+        written = written || (held.files[i].size == size && memcmp(held.files[i].bytes, icon, size) == 0);
+    CHECK(written);
+
+    /* One no client would show */
+    about.icon      = (const uint8_t*)"GIF89a";
+    about.icon_size = 6;
+    summary         = NULL;
+    CHECK_STATUS(
+        lantern_export_static_library(library, sink, &options, NULL, &summary, &error), LANTERN_ERROR_USAGE);
+    CHECK(summary == NULL);
+    free(icon);
+    lantern_static_sink_free(sink);
+    lantern_library_free(library);
+    sink_clear(&held);
+}
+
 const test_case static_export_tests[] = {
     { "static export: a library is written, and again over itself", a_library_is_written },
     { "static export: titles and homebrew are written", titles_and_homebrew_are_written },
     { "static export: what is never written over", what_is_not_written_over },
     { "static export: what the library says is checked", what_the_library_says_is_checked },
     { "static export: a failing sink is told", a_failing_sink_is_told },
+    { "static export: what the library says of itself", what_the_library_says_of_itself },
     { "static export: what a misuse says", what_a_misuse_says },
 };
 const size_t static_export_test_count = sizeof(static_export_tests) / sizeof(static_export_tests[0]);

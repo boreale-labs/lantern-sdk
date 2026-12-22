@@ -14,15 +14,19 @@
 #include <string_view>
 
 #include <lantern/accounts.hpp>
+#include <lantern/activity.hpp>
 #include <lantern/client.hpp>
 #include <lantern/credentials.hpp>
 #include <lantern/device_key.hpp>
 #include <lantern/discovery.hpp>
 #include <lantern/download.hpp>
+#include <lantern/durable_stores.hpp>
 #include <lantern/encrypted_save.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/messages.hpp>
 #include <lantern/peer_trust.hpp>
+#include <lantern/persist.hpp>
 #include <lantern/pinning.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
@@ -400,6 +404,37 @@ struct lantern_sync_store
     void (*destroy)(void* object) noexcept;
 };
 
+// The app's blobs (§ 5.8, § 5.9): what the durable stores need of them, the others unsupported.
+// NOLINTNEXTLINE(misc-multiple-inheritance): the interface is the library's, the holder the callbacks' own
+struct lantern_blob_store final : lantern::BlobStore, CallbackHolder<lantern_blob_callbacks>
+{
+    using CallbackHolder::CallbackHolder;
+    [[nodiscard]] lantern::Result<std::optional<lantern::String>> read(
+        std::string_view name, std::size_t max_bytes, const lantern::Allocator& allocator) override;
+    [[nodiscard]] lantern::Result<void> write(std::string_view name, std::string_view bytes) override;
+    [[nodiscard]] lantern::Result<void> append(std::string_view name, std::string_view bytes) override;
+    [[nodiscard]] lantern::Result<void> remove(std::string_view name) override;
+};
+
+// An activity store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,
+// freed with it; `state` what a durable one found when it was opened.
+struct lantern_activity_store
+{
+    lantern::ActivityStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
+};
+
+// A message store, as the activity store above.
+struct lantern_message_store
+{
+    lantern::MessageStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
+};
+
 // Where a callback that gives a file puts it (server.cpp): the reader is the app's.
 struct lantern_file_sink
 {
@@ -439,6 +474,19 @@ namespace lantern_c
     const lantern_peer_endpoint& peer, const lantern_peer_identity* identity) noexcept;
 [[nodiscard]] lantern_peer_state peer_state_of(lantern::PeerState state) noexcept;
 [[nodiscard]] lantern_system_decision system_decision_of(lantern::SystemDecision decision) noexcept;
+[[nodiscard]] lantern_durable_state durable_state_of(lantern::DurableState state) noexcept;
+// The app a device runs, or nothing for NULL.
+[[nodiscard]] std::optional<lantern::ClientApp> client_app_of(
+    const lantern_client_app_input* app, const lantern::Allocator& allocator);
+// A kept message as the app reads it, its texts borrowed.
+[[nodiscard]] lantern_message_info message_info_of(const lantern::StoredMessage& message) noexcept;
+// Texts in several languages, borrowed; false when the array, or one of its texts, is missing.
+[[nodiscard]] bool localized(
+    const lantern_localized_text* texts, std::size_t count, lantern::Vector<lantern::LocalizedText>& out);
+// What a server or a static library says of itself, borrowed: `texts` holds its texts for as long. Nothing
+// for a NULL array.
+[[nodiscard]] std::optional<lantern::ServerAbout> about_of(
+    const lantern_server_about& about, lantern::Vector<lantern::LocalizedText>& texts);
 // The C++ Library behind a lantern_library (server.cpp).
 [[nodiscard]] lantern::Library& library_of(lantern_library* library) noexcept;
 } // namespace lantern_c

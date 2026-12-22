@@ -8,8 +8,8 @@ few lines of POSIX sockets. It serves Lantern Core: the handshake, the platforms
 sorts, pages and cursors, what a device is missing, and the files with their ranges; and, with accounts
 (`--accounts`, the library's store in memory: mira, noor and the demo console's token, as the C++ demo's), the tokens,
 the pairing, the invitations, the signed requests and the administration API of § 5, and the requests for games of § 11
-(the library's store in memory), which the administration API decides, and the sync data of § 20 (the
-library's store in memory). The library also gives the differential updates (§ 22: the chunk
+(the library's store in memory), which the administration API decides, the account's own page (§ 5.8),
+the messages with the administrators (§ 5.9) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
 indexes of the two updates of a game, cut at start) and the peers' grants (§ 19.3), and a second server of the same files, with no
 token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs four times,
 each against a demo of its own (the pairing and invitation checks leave their address rate limited for a while):
@@ -71,13 +71,14 @@ cpp = reference()
 TITLES_MORE = ["features.titles", "features.sections", "titles.known", "titles.unknown", "titles.bulk", "titles.bulk-limit", "titles.images",
                "titles.bad-token", "features.changes", "changes.token", "changes.bad-token", "titles.changes"] + cpp.HOMEBREW + cpp.CHEATS
 # The checks that must pass, not be skipped, by what the demo serves: the library alone...
-LIBRARY_ONLY = cpp.LIBRARY + CORE_MORE + TITLES_MORE + cpp.DELTAS
+LIBRARY_ONLY = cpp.LIBRARY + cpp.ABOUT + CORE_MORE + TITLES_MORE + cpp.DELTAS
 # ...and, with accounts: pairing, invitations and signatures (the C++ demo's, but for the cheats), the console's
-# token, the save backups (the encrypted ones too), the requests for games and the administration API, which
-# decides them
-ACCOUNTS = LIBRARY_ONLY + cpp.PAIRING + cpp.WITH_TOKEN + cpp.SAVES + cpp.REQUESTS + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC
-LEVELS = ("Lantern Core", "+homebrew", "+saves", "+cheats", "+requests", "+admin", "+events", "+peers", "+sync",
-          "+deltas")
+# token, the save backups (the encrypted ones too), the requests for games, the account and its messages, and the
+# administration API, which decides the requests
+ACCOUNTS = LIBRARY_ONLY + cpp.PAIRING + cpp.WITH_TOKEN + cpp.SAVES + cpp.REQUESTS + cpp.ACCOUNT + cpp.MESSAGES \
+    + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC
+LEVELS = ("Lantern Core", "+homebrew", "+saves", "+cheats", "+requests", "+account", "+messages", "+admin",
+          "+events", "+peers", "+sync", "+deltas")
 # What no demo can pass yet, and why
 EXPECTED_FAILURES = {}
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)

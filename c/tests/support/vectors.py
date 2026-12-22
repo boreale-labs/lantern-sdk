@@ -526,6 +526,88 @@ def main():
         lines.append(f"    {{ {int(case['value'])}LL, {c_string(case['version'] or '')} }},")
     lines.append("};")
     lines.append("")
+    # § 6.1, § 8.2, Annex A.1: the console a file is made for (consoles.json), in documents of the examples
+    consoles = json.loads((vectors / "consoles.json").read_text(encoding="utf-8"))
+    examples = Path(args.spec) / "examples" / "v1"
+    brew = json.loads((examples / "homebrew.json").read_text(encoding="utf-8"))
+    for key in ("packages", "console_packages"):
+        brew.pop(key, None)
+
+    def package(given):
+        out = {k: v for k, v in brew["package"].items() if k != "consoles"}
+        out.update({k: v for k, v in given.items() if k in ("sha256", "consoles")})
+        return out
+
+    def entry(given):
+        out = dict(brew, package=package(given["package"]))
+        if "console_packages" in given:
+            out["console_packages"] = [package(p) for p in given["console_packages"]]
+        return c_string(json.dumps(out, separators=(",", ":")))
+
+    def check(value):
+        return f"LANTERN_CONSOLE_{value.upper()}"
+
+    def hex_of(text):
+        return c_string(base64.b64decode(text).hex())
+
+    lines.append("typedef struct program_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* head; /* hex */")
+    lines.append("    const char* console; /* \"\": it states none */")
+    lines.append("} program_case;")
+    lines.append("static const program_case program_cases[] = {")
+    for case in consoles["programs"]:
+        lines.append(f"    {{ {c_string(case['name'])}, {hex_of(case['head'])}, {c_string(case['console'] or '')} }},")
+    lines.append("};")
+    lines.append("typedef struct console_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* entry; /* a homebrew of the one package */")
+    lines.append("    const char* device; /* \"\": it cannot tell */")
+    lines.append("    const char* file; /* what the file states; \"\": nothing */")
+    lines.append("    lantern_console_check before;")
+    lines.append("    lantern_console_check after;")
+    lines.append("} console_case;")
+    lines.append("static const console_case console_cases[] = {")
+    for case in consoles["cases"]:
+        lines.append(f"    {{ {c_string(case['name'])}, {entry(case)}, {c_string(case['device'] or '')}, "
+                     f"{c_string(case['file'] or '')}, {check(case['before'])}, {check(case['after'])} }},")
+    lines.append("};")
+    lines.append("typedef struct pick_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* entry;")
+    lines.append("    const char* device;")
+    lines.append("    const char* takes; /* a package's sha256 */")
+    lines.append("    lantern_console_check says;")
+    lines.append("} pick_case;")
+    lines.append("static const pick_case pick_cases[] = {")
+    for case in consoles["picks"]:
+        lines.append(f"    {{ {c_string(case['name'])}, {entry(case['entry'])}, {c_string(case['device'] or '')}, "
+                     f"{c_string(case['takes'])}, {check(case['says'])} }},")
+    lines.append("};")
+    lines.append("")
+    # § 4.2: a server's icon, checked before it is decoded (server-icon.json), in the example's handshake
+    icons = json.loads((vectors / "server-icon.json").read_text(encoding="utf-8"))
+    handshake = json.loads((examples / "handshake.json").read_text(encoding="utf-8"))
+    problems = {None: "OK", "size": "SIZE", "sha256": "SHA256", "type": "TYPE", "animated": "ANIMATED",
+                "dimensions": "DIMENSIONS"}
+    lines.append("typedef struct icon_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* handshake; /* whose about.icon it is */")
+    lines.append("    const char* data; /* hex */")
+    lines.append("    lantern_icon_problem problem;")
+    lines.append("} icon_case;")
+    lines.append("static const icon_case icon_cases[] = {")
+    for case in icons["cases"]:
+        icon = dict(case["icon"], url=f"/api/lantern/v1/about/{case['icon']['sha256']}")
+        document = dict(handshake, about={"icon": icon})
+        lines.append(f"    {{ {c_string(case['name'])}, {c_string(json.dumps(document, separators=(',', ':')))}, "
+                     f"{hex_of(case['data'])}, LANTERN_ICON_{problems[case['problem']]} }},")
+    lines.append("};")
+    lines.append("")
     lines.append("#endif")
     lines.append("")
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")

@@ -216,7 +216,7 @@ static void deltas_are_a_family(void)
     setup s;
     OPEN(s);
     CHECK(lantern_client_offers(s.client, LANTERN_FAMILY_DELTAS) == 1);
-    CHECK(lantern_client_offers(s.client, 16) == 0);
+    CHECK(lantern_client_offers(s.client, 18) == 0);
     uint64_t deltas = 0;
     CHECK(lantern_handshake_features_get_deltas(lantern_handshake_get_features(s.shake), &deltas)
         && deltas == 1);
