@@ -10,9 +10,9 @@
 // the user pairs again (L-5.3-4).
 //
 // A transport (adapters/curl, adapters/mbedtls) calls ServerTrust::accept()
-// once per connection, with the leaf certificate's SPKI and whether its
-// chain and name verified against the CA store, and goes on only when it
-// returns true.
+// for each connection it makes, with the leaf certificate's SPKI and whether
+// its chain and name verified against the CA store, and goes on only when it
+// returns true; it may ask again before it reuses a connection it kept.
 //
 // The protocol floor (SPEC.md § 2, L-2-9): a client MUST NOT offer a
 // protocol older than TLS 1.2. Every adapter sets `minimum_tls_version` as

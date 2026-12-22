@@ -844,6 +844,13 @@ options.ca_pem = bundled_cas;                 // or nothing: pinned keys only
 auto transport = lantern::mbedtls::MbedTlsTransport::create(options);
 ```
 
+Each asks the `ServerTrust` for each connection it makes, with the SPKI of the
+certificate the server showed (libcurl's `CURLOPT_CERTINFO` before the
+request is sent; mbedTLS's verification callback): with a pin, the pin
+decides and the CA store is not asked; in its CA mode, the chain and the
+name must verify; before pairing, any key is taken and recorded. A key
+refused is `Category::refused`.
+
 **Connections kept by `Lantern::mbedtls`.** After an answer read to its end, the
 connection waits for the next request, which then needs no TLS handshake. It is
 taken again only for the same host, port and `Authorization`, by a `GET` or a
@@ -875,13 +882,6 @@ serve the whole file. The `RandomSource`, and whatever else the configurations
 share, must then be safe to use from several threads, and the `ServerTrust` must
 not be changed while they run. One `CurlTransport` is one easy handle: give each
 thread its own.
-
-Each asks the `ServerTrust` once per connection, with the SPKI of the
-certificate the server showed (libcurl's `CURLOPT_CERTINFO` before the
-request is sent; mbedTLS's verification callback): with a pin, the pin
-decides and the CA store is not asked; in its CA mode, the chain and the
-name must verify; before pairing, any key is taken and recorded. A key
-refused is `Category::refused`.
 
 `adapters/posix` is a blocking HTTP/1.1 client over POSIX sockets, plain
 HTTP to a loopback address only, `/dev/urandom` and a UDP socket, built
