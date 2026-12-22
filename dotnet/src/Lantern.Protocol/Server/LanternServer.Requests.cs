@@ -78,7 +78,7 @@ public sealed partial class LanternServer
             data["status"] = r.Status;
         }
 
-        Record("request", data, new EventAudience { User = r.User, Platform = r.Platform });
+        Record("request", data, new EventAudience { User = r.User, Platform = r.Platform, TitleId = r.TitleId });
     }
 
     /// <summary>Marks done the open requests of a title that has arrived in the library (SPEC.md § 11): the server sees it. Called under the requests' lock.</summary>

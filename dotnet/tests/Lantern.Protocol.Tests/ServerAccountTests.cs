@@ -567,6 +567,29 @@ public sealed class ServerAccountTests
         Assert.Equal([Unknown], await SavedAsync("child"));
     }
 
+    // L-11-6, L-18.2-1: nor does a request of one, to an administrator either
+    [Fact]
+    public async Task ACapHidesTheRequestsOfTheTitlesAboveIt()
+    {
+        var desk = await Desk.CreateAsync();
+        await desk.PairAsync("lea", "child", cap: new RatingCap { Age = 3 });
+        await desk.PairAsync("ada", "boss", ["library", "admin"], cap: new RatingCap { Age = 3 });
+        var since = Uri.EscapeDataString((string)(await desk.AskAsync("lea", "GET", "/changes")).Json!["since"]!);
+        foreach (var title in new[] { Game, Unknown })
+        {
+            var made = await desk.AskAsync("lea", "POST", "/requests", new JsonObject { ["schema"] = 1, ["platform"] = "switch", ["title_id"] = title });
+            Assert.Equal(201, made.Status);
+            Assert.Equal(204, (await desk.AskAsync("lea", "DELETE", "/requests/" + (string)made.Json!["id"]!)).Status);
+        }
+
+        async Task<IEnumerable<string?>> AskedAsync(string device) =>
+            (await desk.AskAsync(device, "GET", "/changes?wait=0&since=" + since)).Json!["events"]!.AsArray().Select(e => (string?)e!["data"]!["title_id"]);
+        Assert.Equal([Game, Game, Unknown, Unknown], await AskedAsync("lea"));
+        Assert.Equal([Game, Game, Unknown, Unknown], await AskedAsync("ada"));
+        Assert.Equal([Unknown, Unknown], await AskedAsync("child"));
+        Assert.Equal([Unknown, Unknown], await AskedAsync("boss"));
+    }
+
     [Fact]
     public async Task AServersOwnPagesWrite()
     {
