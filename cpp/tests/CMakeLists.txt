@@ -145,7 +145,8 @@ if (LANTERN_BUILD_TESTS)
         endif ()
         add_test(NAME integration
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/run_server.py
-                --spec ${LANTERN_SPEC_DIR} ${LANTERN_HOSTILE_ARGS} -- $<TARGET_FILE:lantern_integration_tests>)
+                --spec ${LANTERN_SPEC_DIR} --swap ${LANTERN_HOSTILE_ARGS}
+                -- $<TARGET_FILE:lantern_integration_tests>)
         set_tests_properties(integration PROPERTIES TIMEOUT 600)
 
         # Each TLS adapter against the reference server over HTTPS

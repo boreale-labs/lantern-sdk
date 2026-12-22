@@ -34,7 +34,7 @@ library's root URL) and LANTERN_TEST_STATIC_DIR (its folder), and with
 --tls LANTERN_TEST_TLS, LANTERN_TEST_TLS_SPKI (the SHA-256 of the
 certificate's SPKI, hex) and LANTERN_TEST_TLS_ECHO (a server of that
 certificate that answers a POST with its body's length and SHA-256).
-LANTERN_TEST_SWAP, when Python's `cryptography` is there, is a folder of
+With --swap, when Python's `cryptography` is there, LANTERN_TEST_SWAP is a folder of
 backups of an app (§ 9.5) sealed by python/src/lantern; the test binary
 leaves its own there, which that library then opens. The test binary runs in a folder made for the
 run, where it finds tls-cert.pem (the certificate, PEM). A hostile run
@@ -236,6 +236,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Integration tests against the reference server.")
     p.add_argument("--spec", required=True, help="the specification's folder (the submodule spec/)")
     p.add_argument("--tls", action="store_true", help="also a public server over HTTPS, self-signed")
+    p.add_argument("--swap", action="store_true",
+                   help="also exchange an app's backups with the Python library, both ways")
     p.add_argument("--hostile-server", default=os.environ.get("LANTERN_HOSTILE_SERVER"),
                    help="a malicious test server's script, started as python3 SCRIPT --port N")
     args = p.parse_args(argv[:split])
@@ -326,7 +328,7 @@ def main(argv=None):
             env["LANTERN_TEST_DISCOVERY_PORT"] = str(discovery_port)
             env["LANTERN_TEST_DNSSD_PORT"] = str(dnssd_port)
             # Backups of an app sealed by the Python library for the C++ one, then the other way round
-            e2e = None if args.tls else python_sdk()
+            e2e = python_sdk() if args.swap else None
             if e2e is not None:
                 swap = tmp / "swap"
                 swap.mkdir()
@@ -334,7 +336,7 @@ def main(argv=None):
                     (swap / f"python-{name}.bin").write_bytes(
                         e2e.encrypt(e2e.SaveKey(SWAP_KEY), swap_content(7, size), homebrew=SWAP_HOMEBREW))
                 env["LANTERN_TEST_SWAP"] = str(swap)
-            elif not args.tls:
+            elif args.swap:
                 sys.stderr.write("run_server: no Python library to swap backups with (`cryptography` is missing)\n")
             code = subprocess.run(command, env=env, cwd=tmp).returncode
             if e2e is not None and not code and not any(o.startswith(("-tc", "--test-case")) for o in command[1:]):
