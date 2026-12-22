@@ -496,7 +496,7 @@ def test_a_choice_stopped(store: TelemetryStore) -> None:
     one = f"/{CONSOLE}/{SHELF}"
     desk.sent(201)
     assert [desk.erase(one + c) for c in ("/messages", "/play", "/play")] == [204] * 3
-    assert "340" not in desk.everything()
+    assert not re.search(r"\b340\b", desk.everything())  # whole: an id drawn may hold these digits
     for _ in range(2):
         entry = desk.entry()
         assert (entry["uses"], entry["sections"], entry["stopped"]) == (
@@ -579,7 +579,7 @@ def test_what_the_owner_no_longer_offers_is_erased(store: TelemetryStore) -> Non
     desk.records.settings = TelemetrySettings(sections=("system", "apps"), uses=("view", "history"))
     (kept,) = store.entries()
     assert kept.sections == ("system", "apps")
-    assert "340" not in desk.everything()
+    assert not re.search(r"\b340\b", desk.everything())  # whole: an id drawn may hold these digits
     desk.records.settings = TelemetrySettings(uses=("view",))
     assert store.history(kept.key) is None
     desk.records.settings = TelemetrySettings(uses=("messages",))
