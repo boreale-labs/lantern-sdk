@@ -63,13 +63,18 @@ func (c *Client) sourcesFor(ctx context.Context, app *lantern.App, target string
 	if len(src.Peers) > 0 {
 		if g, err := c.Grant(ctx, app.SHA256); err == nil && g.Size == app.Size {
 			for i := range src.Peers {
-				peer := src.Peers[i]
+				peer := &src.Peers[i]
 				blob, err := lantern.BlobURL(peer.URL, app.SHA256)
-				if err != nil || len(g.Grant) > lantern.GrantLimit {
+				if err != nil || checkPeerURL(peer.URL) != nil || len(g.Grant) > lantern.GrantLimit {
 					continue
 				}
+				access := c.access(peer) // judged when its first range is asked, for the whole download (§ 19.6)
 				all = append(all, rangeSource{"a peer", func(ctx context.Context, rng string) (*http.Response, error) {
-					return c.sourceStream(ctx, c.peer, blob, "peer", http.Header{lantern.GrantHeader: {g.Grant}}, rng)
+					hc, err := access.client(ctx)
+					if err != nil {
+						return nil, err
+					}
+					return c.sourceStream(ctx, hc, blob, "peer", http.Header{lantern.GrantHeader: {g.Grant}}, rng)
 				}})
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
@@ -33,11 +34,51 @@ type PeerQuestion struct {
 // none, and the peer is refused (L-19.6-5).
 type PeerDecider func(ctx context.Context, q PeerQuestion) lantern.PeerChoice
 
-// peerTLSClient is an HTTP client whose every connection is decided on before the TLS handshake
+// peerAccess is one transfer's way to a peer: its connections are judged (SPEC.md § 19.6), and the
+// user is asked once a transfer, not once a range.
+type peerAccess struct {
+	c    *Client
+	peer lantern.Peer
+
+	mu      sync.Mutex
+	judged  bool
+	allowed string // the fingerprint that was let through, "" over plain HTTP
+	refused error
+}
+
+// access is the way to a peer for one transfer, which sends nothing to it yet.
+func (c *Client) access(peer *lantern.Peer) *peerAccess { return &peerAccess{c: c, peer: *peer} }
+
+// client is the HTTP client a request with the grant may go over: over plain HTTP the peer is judged
+// here, over HTTPS in the handshake of each connection.
+func (a *peerAccess) client(ctx context.Context) (*http.Client, error) {
+	if a.peer.TLS {
+		return a.tlsClient(ctx), nil
+	}
+	if err := a.gate(ctx, ""); err != nil {
+		return nil, err
+	}
+	return a.c.peer, nil
+}
+
+// gate is peerGate with its answer kept for the transfer: a refusal stands, and another fingerprint
+// than the one let through is judged again.
+func (a *peerAccess) gate(ctx context.Context, presented string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.judged && (a.refused != nil || a.allowed == presented) {
+		return a.refused
+	}
+	a.refused = a.c.peerGate(ctx, &a.peer, presented)
+	a.judged, a.allowed = true, presented
+	return a.refused
+}
+
+// tlsClient is an HTTP client whose every connection is decided on before the TLS handshake
 // ends: the grant is not sent in a state that asks until the user chose (L-19.6-1). The certificate's
 // dates, names and chain are ignored, as no one vouches for them; TLS 1.2 is the oldest offered
 // (L-19.6-2).
-func (c *Client) peerTLSClient(ctx context.Context, peer *lantern.Peer) *http.Client {
+func (a *peerAccess) tlsClient(ctx context.Context) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		DialContext: dialer.DialContext, TLSHandshakeTimeout: 15 * time.Second, DisableKeepAlives: true,
@@ -48,7 +89,7 @@ func (c *Client) peerTLSClient(ctx context.Context, peer *lantern.Peer) *http.Cl
 				if len(cs.PeerCertificates) == 0 {
 					return fmt.Errorf("%w: the peer presented no certificate", lantern.ErrPeerRefused)
 				}
-				return c.peerGate(ctx, peer, spki(cs.PeerCertificates[0]))
+				return a.gate(ctx, spki(cs.PeerCertificates[0]))
 			},
 		},
 	}
