@@ -22,6 +22,7 @@
 #include <lantern/encrypted_save.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/peer_trust.hpp>
 #include <lantern/pinning.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
@@ -29,6 +30,7 @@
 #include <lantern/static_export.hpp>
 #include <lantern/static_library.hpp>
 #include <lantern/sync_store.hpp>
+#include <lantern/system.hpp>
 #include <lantern/tls.hpp>
 #include <lantern/transport.hpp>
 
@@ -116,6 +118,30 @@ struct lantern_deprecation_log final : lantern::DeprecationLog, CallbackHolder<l
     void deprecated(std::string_view url, std::string_view deprecation, std::string_view sunset) override;
 };
 
+struct lantern_system_decider final : lantern::SystemDecider, CallbackHolder<lantern_system_callbacks>
+{
+    using CallbackHolder::CallbackHolder;
+    [[nodiscard]] bool proceed(const lantern::SystemCheck& check, const lantern::AppMinSystem& want) override;
+};
+
+// The app's pins and its screen (§ 19.6), and the library's decision over them.
+struct lantern_peer_trust final : lantern::PeerPinStore,
+                                  lantern::PeerPrompter,
+                                  CallbackHolder<lantern_peer_trust_callbacks>
+{
+    lantern::PeerTrust trust;
+
+    lantern_peer_trust(lantern_c::Resource* memory, const lantern_peer_trust_callbacks& given) noexcept
+        : CallbackHolder(memory, given)
+        , trust(*this, given.choose == nullptr ? nullptr : this)
+    {
+    }
+    [[nodiscard]] lantern::Result<std::optional<lantern::PeerPin>> load(std::string_view uid) override;
+    [[nodiscard]] lantern::Result<void> store(std::string_view uid, const lantern::PeerPin& pin) override;
+    [[nodiscard]] lantern::Result<void> forget(std::string_view uid) override;
+    [[nodiscard]] lantern::PeerChoice choose(const lantern::PeerPrompt& prompt) override;
+};
+
 class CallbackDownloadSink final : public lantern::DownloadSink,
                                    public CallbackHolder<lantern_download_callbacks>
 {
@@ -192,9 +218,20 @@ struct lantern_upload_source
     std::array<char, 17> key_id;
 };
 
+// A peer's connection, judged for the call to the app's send().
+struct lantern_connection_check
+{
+    lantern::ConnectionCheck* check = nullptr;
+    bool accepted                   = false;
+};
+
 struct lantern_response
 {
-    lantern::ResponseHandler* handler;
+    lantern::ResponseHandler* handler = nullptr;
+    // A peer over HTTPS: no answer is taken before its key was accepted
+    const lantern_connection_check* check = nullptr;
+
+    [[nodiscard]] bool open() const noexcept { return check == nullptr || check->accepted; }
 };
 
 struct lantern_credentials_sink
@@ -396,6 +433,12 @@ struct lantern_static_sink final : lantern::StaticSink, CallbackHolder<lantern_s
 
 namespace lantern_c
 {
+[[nodiscard]] lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept;
+// A peer and what it says it is; `identity` null for one that cannot be identified.
+[[nodiscard]] lantern::PeerEndpoint endpoint_of(
+    const lantern_peer_endpoint& peer, const lantern_peer_identity* identity) noexcept;
+[[nodiscard]] lantern_peer_state peer_state_of(lantern::PeerState state) noexcept;
+[[nodiscard]] lantern_system_decision system_decision_of(lantern::SystemDecision decision) noexcept;
 // The C++ Library behind a lantern_library (server.cpp).
 [[nodiscard]] lantern::Library& library_of(lantern_library* library) noexcept;
 } // namespace lantern_c

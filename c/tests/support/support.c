@@ -141,6 +141,18 @@ static lantern_status fake_send(
 {
     fake_server* server = user;
     ++server->requests;
+    if (request->check != NULL && !server->forgets_check)
+    {
+        const bool accepted = server->peer_certificate != NULL
+            ? lantern_connection_check_accept_certificate(
+                  request->check, server->peer_certificate, server->peer_certificate_size)
+            : lantern_connection_check_accept(request->check, server->peer_spki, server->peer_spki_size);
+        if (!accepted)
+        {
+            lantern_error_set(error, LANTERN_ERROR_TRANSPORT, "the check closed the connection");
+            return LANTERN_ERROR_TRANSPORT;
+        }
+    }
     copy_into(server->last_method, sizeof(server->last_method), request->method_name.data,
         request->method_name.size);
     copy_into(server->last_url, sizeof(server->last_url), request->url.data, request->url.size);
@@ -157,8 +169,11 @@ static lantern_status fake_send(
     server->last_body_size = request->body_size < sizeof(server->last_body) ? request->body_size : 0;
     if (server->last_body_size > 0)
         memcpy(server->last_body, request->body, server->last_body_size);
-    const size_t origin = strlen(server->origin);
-    if (strncmp(request->url.data, server->origin, origin) != 0)
+    const bool to_peer = server->peer_origin != NULL
+        && strncmp(request->url.data, server->peer_origin, strlen(server->peer_origin)) == 0;
+    server->peer_requests += to_peer ? 1 : 0;
+    const size_t origin = strlen(to_peer ? server->peer_origin : server->origin);
+    if (!to_peer && strncmp(request->url.data, server->origin, origin) != 0)
     {
         lantern_error_set(error, LANTERN_ERROR_TRANSPORT, "not the fake server's origin");
         return LANTERN_ERROR_TRANSPORT;
@@ -207,16 +222,28 @@ static void fake_release(void* user)
     ((fake_server*)user)->released = true;
 }
 
-lantern_transport* fake_transport(fake_server* server, const lantern_allocator* allocator)
+static lantern_transport* make_transport(
+    fake_server* server, const lantern_allocator* allocator, bool checks_peers)
 {
     lantern_transport_callbacks callbacks = LANTERN_INIT(lantern_transport_callbacks);
     callbacks.user                        = server;
     callbacks.send                        = fake_send;
     callbacks.release                     = fake_release;
+    callbacks.checks_peers                = checks_peers;
     lantern_transport* transport          = NULL;
     if (lantern_transport_create(&callbacks, allocator, &transport, NULL) != LANTERN_OK)
         return NULL;
     return transport;
+}
+
+lantern_transport* fake_transport(fake_server* server, const lantern_allocator* allocator)
+{
+    return make_transport(server, allocator, false);
+}
+
+lantern_transport* fake_peer_transport(fake_server* server, const lantern_allocator* allocator)
+{
+    return make_transport(server, allocator, true);
 }
 
 const char* fake_last_header(fake_server* server, const char* name, char* out, size_t size)

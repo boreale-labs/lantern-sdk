@@ -323,6 +323,103 @@ static void route_whole(setup* s, update* u, uint8_t* whole)
     route->body_size     = u->newer_size;
 }
 
+/* The peer's pins: none, and a user who trusts it once */
+static lantern_status no_pin(void* user, lantern_str uid, lantern_peer_pin* out, bool* found)
+{
+    (void)user;
+    (void)uid;
+    (void)out;
+    *found = false;
+    return LANTERN_OK;
+}
+
+static lantern_status keep_pin(void* user, lantern_str uid, const lantern_peer_pin* pin)
+{
+    (void)user;
+    (void)uid;
+    (void)pin;
+    return LANTERN_ERROR_STORAGE;
+}
+
+static lantern_peer_choice trust_once(void* user, const lantern_peer_prompt* prompt)
+{
+    ++*(int*)user;
+    CHECK(STR_EQ(prompt->uid, "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"));
+    return LANTERN_PEER_TRUST_ONCE;
+}
+
+/* § 22.3 with a peer: asked only with a trust, once for all its ranges */
+static void ranges_from_a_peer(void)
+{
+    for (int trusted = 0; trusted < 2; ++trusted)
+    {
+        setup s;
+        update u;
+        OPEN(s);
+        OPEN_UPDATE(u);
+        s.server.peer_origin = "http://192.168.1.20:47116";
+        fake_add(&s.server, "GET", u.index_path, 200, u.index->index);
+        char ranges[2][64];
+        route_ranges(&s, &u, ranges, 2, 0, 0, 0);
+        char at_peer[2][160];
+        for (int i = 0; i < 2 && trusted == 1; ++i)
+        {
+            snprintf(at_peer[i], sizeof(at_peer[i]), "/lantern/v1/blobs/sha256/%s", u.index->file_sha256);
+            s.server.routes[s.server.route_count - 2 + (size_t)i].path = at_peer[i];
+        }
+        char json[256];
+        snprintf(json, sizeof(json),
+            "{\"schema\":1,\"sha256\":\"%s\",\"size\":%zu,\"grant\":\"payload.signature\","
+            "\"expires\":\"2026-12-22T09:40:00Z\"}",
+            u.index->file_sha256, u.newer_size);
+        lantern_grant* grant = NULL;
+        REQUIRE_STATUS(lantern_read_grant(json, strlen(json), NULL, NULL, &grant, NULL), LANTERN_OK);
+        lantern_peer_endpoint endpoint             = LANTERN_INIT(lantern_peer_endpoint);
+        endpoint.host                              = "192.168.1.20";
+        endpoint.port                              = 47116;
+        endpoint.base                              = "/lantern";
+        lantern_peer_identity identity             = LANTERN_INIT(lantern_peer_identity);
+        identity.uid                               = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
+        const lantern_peer_identity* identities[1] = { &identity };
+        lantern_delta_peer peer                    = LANTERN_INIT(lantern_delta_peer);
+        peer.endpoint                              = &endpoint;
+        peer.grant                                 = grant;
+        int asked                                  = 0;
+        lantern_peer_trust_callbacks callbacks     = LANTERN_INIT(lantern_peer_trust_callbacks);
+        callbacks.user                             = &asked;
+        callbacks.load                             = no_pin;
+        callbacks.store                            = keep_pin;
+        callbacks.choose                           = trust_once;
+        lantern_peer_trust* trust                  = NULL;
+        REQUIRE_STATUS(lantern_peer_trust_create(&callbacks, NULL, &trust, NULL), LANTERN_OK);
+
+        memory_sink sink;
+        lantern_download_sink* out  = memory_sink_make(&sink);
+        const lantern_seed seeds[1] = { { u.older, u.older_size } };
+        lantern_delta_options o     = LANTERN_INIT(lantern_delta_options);
+        o.has_gap                   = true;
+        o.peers                     = &peer;
+        o.peer_count                = 1;
+        o.peer_identities           = identities;
+        o.peer_trust                = trusted == 1 ? trust : NULL;
+        lantern_delta_report report = LANTERN_INIT(lantern_delta_report);
+        lantern_error error         = LANTERN_INIT(lantern_error);
+        CHECK_CALL(lantern_client_download_with_seeds(
+                       s.client, &u.target, u.chunks, seeds, 1, out, &o, &report, &error),
+            LANTERN_OK, &error);
+        CHECK(!report.whole_file && report.requests == 2);
+        CHECK(sink.size == u.newer_size && memcmp(sink.bytes, u.newer, u.newer_size) == 0);
+        CHECK(asked == trusted);
+        CHECK(s.server.peer_requests == 2 * trusted);
+        lantern_peer_trust_free(trust);
+        lantern_grant_free(grant);
+        lantern_download_sink_free(out);
+        memory_sink_clear(&sink);
+        update_close(&u);
+        setup_close(&s);
+    }
+}
+
 static void update_from_a_seed(void)
 {
     setup s;
@@ -545,6 +642,7 @@ const test_case v07_tests[] = {
     { "v07: chunk indexes, the vectors", chunk_indexes_of_the_vectors },
     { "v07: deltas is a family", deltas_are_a_family },
     { "v07: a file from a seed and two ranges", update_from_a_seed },
+    { "v07: ranges from a peer, with a trust", ranges_from_a_peer },
     { "v07: an index in hand, and by the file's SHA-256", update_with_an_index_in_hand },
     { "v07: a chunk that does not match reads the whole file", update_with_a_chunk_changed },
     { "v07: a range cut reads the whole file", update_with_a_range_cut },

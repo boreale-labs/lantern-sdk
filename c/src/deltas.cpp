@@ -27,25 +27,6 @@ const lantern::ChunkIndex* as_index(const lantern_chunk_index* index) noexcept
     return reinterpret_cast<const lantern::ChunkIndex*>(index);
 }
 
-lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept
-{
-    lantern::DownloadTarget out;
-    out.url    = text(target.url);
-    out.size   = target.size;
-    out.sha256 = digest_of(target.sha256);
-    return out;
-}
-
-lantern::PeerEndpoint endpoint_of(const lantern_peer_endpoint& peer) noexcept
-{
-    lantern::PeerEndpoint out;
-    out.host = text(peer.host);
-    out.port = peer.port;
-    out.base = text(peer.base);
-    out.tls  = peer.tls;
-    return out;
-}
-
 // The seeds, as the C++ library takes them.
 bool seeds_of(const lantern_seed* seeds, std::size_t count, lantern::Vector<lantern::Seed>& out) noexcept
 {
@@ -94,7 +75,9 @@ struct Options
                 usage(error, "a peer without its endpoint or its grant");
                 return false;
             }
-            peers.push_back({ endpoint_of(copy_struct(peer.endpoint)), as(peer.grant) });
+            peers.push_back({ endpoint_of(copy_struct(peer.endpoint),
+                                  o.peer_identities == nullptr ? nullptr : o.peer_identities[i]),
+                as(peer.grant) });
         }
         for (std::size_t i = 0; i < o.mirror_count && i < max_sources; ++i)
         {
@@ -107,6 +90,8 @@ struct Options
         }
         out.peers   = peers;
         out.mirrors = mirrors;
+        if (o.peer_trust != nullptr)
+            out.peer_trust = &o.peer_trust->trust;
         if (o.has_gap)
             out.gap = o.gap;
         return true;

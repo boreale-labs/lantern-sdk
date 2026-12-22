@@ -91,15 +91,6 @@ std::optional<lantern::RatingCap> rating_cap(
     return cap;
 }
 
-lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept
-{
-    lantern::DownloadTarget out;
-    out.url    = text(target.url);
-    out.size   = target.size;
-    out.sha256 = digest_of(target.sha256);
-    return out;
-}
-
 lantern::UploadRequest upload_request(const lantern_upload_request& r, lantern::Allocator allocator)
 {
     lantern::UploadRequest out(allocator);
@@ -166,12 +157,14 @@ LANTERN_API lantern_status lantern_client_create(
     settings.decode          = decode_options(c.limits, resource.get());
     if (c.max_error_body != 0)
         settings.max_error_body = c.max_error_body;
-    settings.random       = c.random;
-    settings.signer       = c.signer;
-    settings.clock        = c.clock;
-    settings.trust        = c.trust == nullptr ? nullptr : &c.trust->trust;
-    settings.deprecations = c.deprecations;
-    auto made             = lantern::Client::create(*c.transport->impl, settings);
+    settings.random        = c.random;
+    settings.signer        = c.signer;
+    settings.clock         = c.clock;
+    settings.trust         = c.trust == nullptr ? nullptr : &c.trust->trust;
+    settings.deprecations  = c.deprecations;
+    settings.system        = text(c.system);
+    settings.system_decide = c.system_decide;
+    auto made              = lantern::Client::create(*c.transport->impl, settings);
     if (!made)
         return fail(error, made.error());
     *out = box_new<lantern_client>(resource.get(), resource.get(), std::move(*made));

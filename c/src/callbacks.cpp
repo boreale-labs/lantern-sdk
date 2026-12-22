@@ -195,6 +195,126 @@ void lantern_deprecation_log::deprecated(
     callbacks().deprecated(callbacks().user, str(u), str(d), str(s));
 }
 
+bool lantern_system_decider::proceed(const lantern::SystemCheck& check, const lantern::AppMinSystem& want)
+{
+    lantern_system_check out {};
+    out.struct_size = sizeof(out);
+    out.decision    = system_decision_of(check.decision);
+    out.says        = str(check.says);
+    out.version     = str(want.version);
+    out.exact       = want.exact;
+    return callbacks().proceed(callbacks().user, &out);
+}
+
+lantern::Result<std::optional<lantern::PeerPin>> lantern_peer_trust::load(std::string_view uid)
+{
+    const lantern::String key = terminated(uid, resource());
+    lantern_peer_pin pin {};
+    pin.struct_size             = sizeof(pin);
+    bool found                  = false;
+    const lantern_status status = callbacks().load(callbacks().user, str(key), &pin, &found);
+    if (status != LANTERN_OK)
+        return std::unexpected(from_callback(
+            status, nullptr, lantern::Category::storage, "the app's store of peers' pins failed to load"));
+    if (!found)
+        return std::optional<lantern::PeerPin> {};
+    lantern::PeerPin out;
+    switch (pin.mode)
+    {
+        case LANTERN_PEER_PIN_PLAIN:
+            break;
+        case LANTERN_PEER_PIN_TLS:
+            out.mode = lantern::PeerPinMode::tls;
+            out.spki = digest_of(pin.spki);
+            break;
+        default: // never read as "no pin", which a first sight would write over
+            return lantern::fail(
+                lantern::Category::storage, "the app's store of peers' pins gave an unknown mode");
+    }
+    return out;
+}
+
+lantern::Result<void> lantern_peer_trust::store(std::string_view uid, const lantern::PeerPin& pin)
+{
+    const lantern::String key = terminated(uid, resource());
+    lantern_peer_pin out {};
+    out.struct_size = sizeof(out);
+    if (pin.mode == lantern::PeerPinMode::tls && pin.spki)
+    {
+        out.mode = LANTERN_PEER_PIN_TLS;
+        copy_digest(*pin.spki, out.spki);
+    }
+    const lantern_status status = callbacks().store(callbacks().user, str(key), &out);
+    if (status != LANTERN_OK)
+        return std::unexpected(from_callback(
+            status, nullptr, lantern::Category::storage, "the app's store of peers' pins failed to store"));
+    return {};
+}
+
+// The library never forgets a peer by itself: the app deletes the pin it keeps
+lantern::Result<void> lantern_peer_trust::forget(std::string_view /*uid*/)
+{
+    return lantern::fail(lantern::Category::unsupported, "the app deletes its peers' pins itself");
+}
+
+namespace
+{
+
+lantern_peer_choice peer_choice_of(lantern::PeerChoice choice) noexcept
+{
+    switch (choice)
+    {
+        case lantern::PeerChoice::trust_once:
+            return LANTERN_PEER_TRUST_ONCE;
+        case lantern::PeerChoice::pin:
+            return LANTERN_PEER_PIN;
+        case lantern::PeerChoice::refuse:
+            break;
+    }
+    return LANTERN_PEER_REFUSE;
+}
+
+} // namespace
+
+lantern::PeerChoice lantern_peer_trust::choose(const lantern::PeerPrompt& prompt)
+{
+    const lantern::String uid   = terminated(prompt.uid, resource());
+    const lantern::String words = terminated(prompt.words, resource());
+    std::array<lantern_peer_choice, 3> choices {};
+    std::size_t count = 0;
+    for (const lantern::PeerChoice choice : prompt.choices)
+    {
+        if (count == choices.size())
+            break;
+        choices.at(count++) = peer_choice_of(choice);
+    }
+    lantern_peer_prompt out {};
+    out.struct_size  = sizeof(out);
+    out.uid          = str(uid);
+    out.state        = peer_state_of(prompt.state);
+    out.words        = str(words);
+    out.choices      = choices.data();
+    out.choice_count = count;
+    out.tls          = prompt.tls;
+    const auto give  = [](const std::optional<lantern::Digest>& digest, bool& has, std::uint8_t* bytes) {
+        has = digest.has_value();
+        if (digest)
+            copy_digest(*digest, bytes);
+    };
+    give(prompt.pinned, out.has_pinned, out.pinned);
+    give(prompt.presented, out.has_presented, out.presented);
+    give(prompt.announced, out.has_announced, out.announced);
+    switch (callbacks().choose(callbacks().user, &out))
+    {
+        case LANTERN_PEER_TRUST_ONCE:
+            return lantern::PeerChoice::trust_once;
+        case LANTERN_PEER_PIN:
+            return lantern::PeerChoice::pin;
+        default:
+            return lantern::PeerChoice::refuse;
+    }
+}
+
 lantern::Result<void> CallbackDownloadSink::write(std::span<const std::byte> bytes)
 {
     // Nothing to hand on: the app's write() never sees an empty chunk
@@ -296,6 +416,11 @@ lantern::Result<std::optional<lantern::Datagram>> lantern_udp_socket::receive(
 lantern::Result<void> CallbackTransport::send(
     const lantern::Request& request, lantern::ResponseHandler& handler)
 {
+    // A transport that does not know the check would send the grant to a peer
+    // nobody judged (§ 19.6): it is not asked at all
+    if (request.check != nullptr && !callbacks().checks_peers)
+        return lantern::fail(lantern::Category::unsupported,
+            "the app's transport does not check a peer's certificate (checks_peers)");
     // Every lantern_str the app gets is NUL-terminated: the URL and each
     // header are copied for the call
     const lantern::Allocator allocator(resource());
@@ -322,12 +447,18 @@ lantern::Result<void> CallbackTransport::send(
     out.header_count = headers.size();
     out.body         = reinterpret_cast<const std::uint8_t*>(request.body.data());
     out.body_size    = request.body.size();
-    lantern_response response { &handler };
+    lantern_connection_check check { request.check };
+    if (request.check != nullptr)
+        out.check = &check;
+    lantern_response response { &handler, out.check };
     lantern_error error         = fresh_error();
     const lantern_status status = callbacks().send(callbacks().user, &out, &response, &error);
     if (status != LANTERN_OK)
         return std::unexpected(
             callback_error(status, error, lantern::Category::transport, "the app's transport failed"));
+    if (!response.open())
+        return lantern::fail(
+            lantern::Category::refused, "the peer's certificate was not accepted (SPEC.md 19.6)");
     return {};
 }
 
@@ -588,15 +719,38 @@ LANTERN_API void lantern_transport_free(lantern_transport* transport)
     unbox(transport);
 }
 
+LANTERN_API bool lantern_connection_check_accept(
+    lantern_connection_check* check, const uint8_t* spki_der, size_t size)
+{
+    if (check == nullptr)
+        return false;
+    // The last key shown is the one that counts
+    check->accepted = spki_der != nullptr && size != 0 && check->check->accept(std::span(spki_der, size));
+    return check->accepted;
+}
+
+LANTERN_API bool lantern_connection_check_accept_certificate(
+    lantern_connection_check* check, const uint8_t* certificate_der, size_t size)
+{
+    if (check == nullptr)
+        return false;
+    check->accepted = false;
+    if (certificate_der == nullptr)
+        return false;
+    const auto spki = lantern::certificate_spki(std::span(certificate_der, size));
+    return spki && lantern_connection_check_accept(check, spki->data(), spki->size());
+}
+
 LANTERN_API bool lantern_response_status(lantern_response* response, uint16_t status)
 {
-    return response != nullptr && response->handler->on_status(status);
+    return response != nullptr && response->open() && response->handler->on_status(status);
 }
 
 LANTERN_API bool lantern_response_header(
     lantern_response* response, const char* name, size_t name_size, const char* value, size_t value_size)
 {
-    if (response == nullptr || (name == nullptr && name_size != 0) || (value == nullptr && value_size != 0))
+    if (response == nullptr || !response->open() || (name == nullptr && name_size != 0)
+        || (value == nullptr && value_size != 0))
         return false;
     return response->handler->on_header(std::string_view(name == nullptr ? "" : name, name_size),
         std::string_view(value == nullptr ? "" : value, value_size));
@@ -604,7 +758,7 @@ LANTERN_API bool lantern_response_header(
 
 LANTERN_API bool lantern_response_body(lantern_response* response, const uint8_t* bytes, size_t size)
 {
-    if (response == nullptr || (bytes == nullptr && size != 0))
+    if (response == nullptr || !response->open() || (bytes == nullptr && size != 0))
         return false;
     if (size == 0)
         return true;

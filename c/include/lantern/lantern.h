@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 22
+#define LANTERN_C_API_VERSION 23
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -487,6 +487,20 @@ typedef struct lantern_header
     lantern_str value;
 } lantern_header;
 
+/* Since API 23. What a transport asks about a peer's HTTPS connection
+ * (§ 19.6): a peer's certificate is its own, so neither the lantern_trust nor
+ * the CA store judges it, nor its dates, names and chain. Once the TLS
+ * handshake (TLS 1.2 or later) is done, and before it sends anything else, the
+ * transport gives the check the key that connection shows, on every
+ * connection, a kept one included: true to go on, false to close it.
+ * Lifetime: valid only inside the send() that received it. */
+typedef struct lantern_connection_check lantern_connection_check;
+/* The certificate's SubjectPublicKeyInfo, or the certificate itself, in DER. */
+LANTERN_API bool lantern_connection_check_accept(
+    lantern_connection_check* check, const uint8_t* spki_der, size_t size);
+LANTERN_API bool lantern_connection_check_accept_certificate(
+    lantern_connection_check* check, const uint8_t* certificate_der, size_t size);
+
 /* One request, borrowed for the call to send(). */
 typedef struct lantern_request
 {
@@ -498,6 +512,10 @@ typedef struct lantern_request
     size_t header_count;
     const uint8_t* body;
     size_t body_size;
+    /* Since API 23. Not NULL: a peer over HTTPS, whose key this check judges
+     * instead of the lantern_trust. Only given to a transport that says
+     * `checks_peers`. */
+    lantern_connection_check* check;
 } lantern_request;
 
 /* Where a transport hands the answer as it comes: the status, each header
@@ -526,6 +544,10 @@ typedef struct lantern_transport_callbacks
     lantern_status (*send)(
         void* user, const lantern_request* request, lantern_response* response, lantern_error* error);
     void (*release)(void* user);
+    /* Since API 23. True: send() asks lantern_request.check when there is
+     * one. False (the default): no request goes to a peer over HTTPS
+     * through this transport, the call gives LANTERN_ERROR_UNSUPPORTED. */
+    bool checks_peers;
 } lantern_transport_callbacks;
 typedef struct lantern_transport lantern_transport;
 LANTERN_API lantern_status lantern_transport_create(const lantern_transport_callbacks* callbacks,
@@ -721,7 +743,62 @@ typedef struct lantern_download_target
     const char* url;
     uint64_t size;
     uint8_t sha256[32];
+    /* Since API 23. The app's `min_system` as its page gives it, borrowed for the
+     * call, for the client to compare with lantern_client_config.system before
+     * it reads anything; NULL: nothing is checked. A static library's
+     * downloads have no device to compare with: lantern_check_min_system(). */
+    const lantern_app_min_system* min_system;
 } lantern_download_target;
+
+/* --------------------------------- The device's system (§ 6.1, Annex A.1) */
+
+/* Since API 23, like everything below. What a client does about an app's
+ * `min_system` on a device (L-6.1-8, L-6.1-9). */
+typedef int32_t lantern_system_decision;
+enum
+{
+    LANTERN_SYSTEM_OK = 0, /* nothing to say */
+    /* Say so before the download: a floor the server worked out, never a reason to refuse */
+    LANTERN_SYSTEM_WARN = 1,
+    /* Say so: the package states this version itself (`exact`), so the client may refuse it */
+    LANTERN_SYSTEM_REFUSABLE = 2
+};
+/* The decision alone. `device` is the device's system version, dotted
+ * ("18.1.0"); NULL or empty when the app cannot read it. No `want`, no
+ * `device`, a version that is not dotted: LANTERN_SYSTEM_OK. `says` (may be
+ * NULL) gets the text for the user, "system 18.1.0 or later; this device has
+ * 17.0.2", empty for LANTERN_SYSTEM_OK. */
+LANTERN_API lantern_status lantern_check_min_system(const lantern_app_min_system* want, const char* device,
+    const lantern_allocator* allocator, lantern_system_decision* out, lantern_string** says,
+    lantern_error* error);
+/* The dotted version a Switch `RequiredSystemVersion` reads as; empty for a
+ * value below 65536 (it asks nothing) or above 32 bits. */
+LANTERN_API lantern_status lantern_system_version_from_packed(
+    int64_t value, const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+
+/* What the app is told before a download the device's system is too old for;
+ * borrowed for the call. */
+typedef struct lantern_system_check
+{
+    size_t struct_size;
+    lantern_system_decision decision; /* LANTERN_SYSTEM_WARN or _REFUSABLE */
+    lantern_str says; /* the text for the user, with both versions */
+    lantern_str version; /* the app's `min_system.version` */
+    bool exact;
+} lantern_system_check;
+typedef struct lantern_system_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* Tells the user, once per download and before anything is read; false
+     * stops it (LANTERN_ERROR_REFUSED). */
+    bool (*proceed)(void* user, const lantern_system_check* check);
+    void (*release)(void* user);
+} lantern_system_callbacks;
+typedef struct lantern_system_decider lantern_system_decider;
+LANTERN_API lantern_status lantern_system_decider_create(const lantern_system_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_system_decider** out, lantern_error* error);
+LANTERN_API void lantern_system_decider_free(lantern_system_decider* decider);
 
 /* -------------------------------------------------------------- The client */
 
@@ -760,6 +837,15 @@ typedef struct lantern_client_config
      * client signs with the device key by itself); NULL: none. Borrowed, and
      * must outlive the client. */
     lantern_request_signer* signer;
+    /* Since API 23. The device's system version, dotted ("18.1.0"), in the
+     * platform's own numbering (lantern_system_version_from_packed() reads a
+     * Switch's), which each download's lantern_download_target.min_system is
+     * compared with; NULL: not known, nothing is said. Copied. */
+    const char* system;
+    /* Since API 23. Told when it is too old; NULL: an exact version is
+     * refused (LANTERN_ERROR_REFUSED) and a floor goes on. Borrowed, and must
+     * outlive the client. */
+    lantern_system_decider* system_decide;
 } lantern_client_config;
 
 LANTERN_API lantern_status lantern_client_create(
@@ -1523,6 +1609,12 @@ typedef struct lantern_discovered_peer
     lantern_str address; /* the reply's source */
     const lantern_peer_reply* reply;
     lantern_peer_endpoint endpoint; /* its texts NUL-terminated, borrowed */
+    /* Since API 23. What the peer says it is, for lantern_peer_identity: its
+     * uid (empty: it cannot be identified, and nothing is kept about it) and
+     * the fingerprint it announces, over HTTPS. */
+    lantern_str uid;
+    bool has_spki;
+    uint8_t spki[32];
 } lantern_discovered_peer;
 /* Once per peer (by uid); false to stop. Since API 2. */
 typedef bool (*lantern_discovery_peer_handler)(void* user, const lantern_discovered_peer* peer);
@@ -1557,8 +1649,8 @@ LANTERN_API lantern_status lantern_discover(lantern_udp_socket* socket,
  * DNS, found by a single question sent from a port of the client's own, which
  * responders answer straight back (RFC 6762 § 6.7): no group is joined. The
  * servers come to `handler` as discover()'s do, once each by uid; a peer to
- * `on_peer`, once each by name and address, with an empty `uid` (an
- * advertisement has none) and one slot. The question goes to 224.0.0.251 on an
+ * `on_peer`, once each by name and address, with the `uid` its record gives
+ * (empty when it gives none) and one slot. The question goes to 224.0.0.251 on an
  * IPv4 socket and to ff02::fb on an IPv6 one (`is_ipv6` of its callbacks).
  * Since API 5; IPv6 since API 20. */
 typedef int32_t lantern_dnssd_ip_version;
@@ -1753,8 +1845,132 @@ LANTERN_API lantern_status lantern_client_download_from_mirror(lantern_client* c
 LANTERN_API lantern_status lantern_client_download_with_mirrors(lantern_client* client,
     const lantern_mirror* const* mirrors, size_t mirror_count, const lantern_download_target* target,
     lantern_download_state* state, lantern_download_sink* sink, lantern_error* error);
+
+/* Trusting a peer's connection (§ 19.6), since API 23. No authority vouches
+ * for a peer's certificate: the client pins it, by the peer's uid, and asks
+ * its user when it cannot, before the peer is sent a grant or anything but the
+ * TLS handshake. The library decides; the app keeps the pins and asks. Without
+ * a lantern_peer_trust every peer is refused. */
+
+/* What a peer says it is (§ 19.5): lantern_discovered_peer's `uid` and `spki`,
+ * or, for an app with its own DNS-SD, lantern_peer_identity_uid()'s and the
+ * record's `spki`. */
+typedef struct lantern_peer_identity
+{
+    size_t struct_size;
+    /* A UUID in lower case, never the instance name nor the address. NULL,
+     * empty or anything else: a peer that cannot be identified, which has no
+     * pin and is asked about each time (L-19.6-10). */
+    const char* uid;
+    bool has_spki;
+    uint8_t spki[32]; /* the fingerprint it announces, HTTPS only */
+} lantern_peer_identity;
+/* Whether `uid` is the form of a peer's: a UUID in lower case. */
+LANTERN_API bool lantern_is_peer_uid(const char* uid);
+/* The uid of a peer found by the app's own DNS-SD (L-19.5-5, L-19.5-6): the
+ * TXT key `uid` (`txt_uid`; NULL when the record has none) or, without one,
+ * that of a reply from the peer's address (`reply_uid`; NULL when there is
+ * none). Empty when they disagree or are no UUID. Borrowed from the argument
+ * it is. */
+LANTERN_API lantern_str lantern_peer_identity_uid(const char* txt_uid, const char* reply_uid);
+
+typedef int32_t lantern_peer_pin_mode;
+enum
+{
+    LANTERN_PEER_PIN_PLAIN = 0, /* the user let it answer plain HTTP */
+    LANTERN_PEER_PIN_TLS   = 1 /* its certificate has the fingerprint `spki` */
+};
+/* What the app keeps for a peer. */
+typedef struct lantern_peer_pin
+{
+    size_t struct_size;
+    lantern_peer_pin_mode mode;
+    uint8_t spki[32]; /* LANTERN_PEER_PIN_TLS only */
+} lantern_peer_pin;
+
+typedef int32_t lantern_peer_state;
+enum
+{
+    LANTERN_PEER_KNOWN       = 0, /* the pin matches: goes on */
+    LANTERN_PEER_FIRST_SIGHT = 1, /* no pin, the certificate is the announced one: pinned, goes on */
+    LANTERN_PEER_UNPINNABLE  = 2, /* no pin, and nothing proves who it is: asks */
+    LANTERN_PEER_CHANGED     = 3, /* another certificate than the pinned one: asks */
+    LANTERN_PEER_DOWNGRADED  = 4, /* a pinned certificate, and now plain HTTP: asks */
+    LANTERN_PEER_UNPROTECTED = 5 /* no pin and plain HTTP: asks */
+};
+typedef int32_t lantern_peer_choice;
+enum
+{
+    LANTERN_PEER_REFUSE     = 0, /* the default */
+    LANTERN_PEER_TRUST_ONCE = 1, /* this transfer only, nothing kept */
+    LANTERN_PEER_PIN        = 2 /* keep what the peer shows now, in place of any former pin */
+};
+/* "first sight", "unpinnable"… as § 19.6 writes them; "" for another value. */
+LANTERN_API const char* lantern_peer_state_name(lantern_peer_state state);
+/* What is wrong, in an English sentence for the user (L-19.6-3); `has_uid`
+ * false: the peer cannot be identified. "" for another value. */
+LANTERN_API const char* lantern_peer_state_words(lantern_peer_state state, bool has_uid);
+
+/* What the app shows when a state asks; borrowed for the call. */
+typedef struct lantern_peer_prompt
+{
+    size_t struct_size;
+    lantern_str uid; /* empty: the peer cannot be identified */
+    lantern_peer_state state;
+    lantern_str words; /* lantern_peer_state_words() */
+    /* The choices to show, refuse last: without LANTERN_PEER_PIN for a peer
+     * that cannot be identified (answering it is then a refusal). */
+    const lantern_peer_choice* choices;
+    size_t choice_count;
+    bool tls;
+    /* Fingerprints, to compare with the peer's screen (lantern_short_form()):
+     * the one pinned, the one the connection shows, the one announced. */
+    bool has_pinned;
+    uint8_t pinned[32];
+    bool has_presented;
+    uint8_t presented[32];
+    bool has_announced;
+    uint8_t announced[32];
+} lantern_peer_prompt;
+typedef struct lantern_peer_trust_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* The pin kept for a peer's uid, per profile of the app: *found false
+     * when there is none. Required. To forget a peer, delete its pin. */
+    lantern_status (*load)(void* user, lantern_str uid, lantern_peer_pin* out, bool* found);
+    /* Replaces what is kept for `uid`. Required. */
+    lantern_status (*store)(void* user, lantern_str uid, const lantern_peer_pin* pin);
+    /* Asks the user: a lantern_peer_choice, anything else being a refusal.
+     * Over HTTPS it is called while the connection waits. NULL: nobody to ask
+     * (a transfer in the background), a state that asks is refused. */
+    lantern_peer_choice (*choose)(void* user, const lantern_peer_prompt* prompt);
+    void (*release)(void* user);
+} lantern_peer_trust_callbacks;
+/* Used by one thread at a time, as the client is. */
+typedef struct lantern_peer_trust lantern_peer_trust;
+LANTERN_API lantern_status lantern_peer_trust_create(const lantern_peer_trust_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_peer_trust** out, lantern_error* error);
+LANTERN_API void lantern_peer_trust_free(lantern_peer_trust* trust);
+/* "Trust once" holds until the end of the transfer. A download ends it by
+ * itself; an app that only asked whether a peer holds a file ends it here. */
+LANTERN_API void lantern_peer_trust_end_transfer(lantern_peer_trust* trust);
+/* The state of the last peer looked at; false before the first. */
+LANTERN_API bool lantern_peer_trust_last_state(const lantern_peer_trust* trust, lantern_peer_state* out);
+
 /* § 19.4: whether a peer holds the file (HEAD), and the file from it, with
- * the grant alone. */
+ * the grant alone, once `trust` admits its connection: LANTERN_ERROR_REFUSED,
+ * and nothing sent, otherwise. `identity` NULL: a peer that cannot be
+ * identified; `trust` NULL: refused. */
+LANTERN_API lantern_status lantern_client_peer_holds_with_trust(lantern_client* client,
+    const lantern_peer_endpoint* peer, const lantern_peer_identity* identity, const lantern_grant* grant,
+    lantern_peer_trust* trust, bool* holds, lantern_error* error);
+LANTERN_API lantern_status lantern_client_download_from_peer_with_trust(lantern_client* client,
+    const lantern_peer_endpoint* peer, const lantern_peer_identity* identity, const lantern_grant* grant,
+    const lantern_download_target* target, lantern_download_state* state, lantern_download_sink* sink,
+    lantern_peer_trust* trust, lantern_error* error);
+/* The same without an identity nor a trust: since API 23 they refuse every
+ * peer (LANTERN_ERROR_REFUSED). */
 LANTERN_API lantern_status lantern_client_peer_holds(lantern_client* client,
     const lantern_peer_endpoint* peer, const lantern_grant* grant, bool* holds, lantern_error* error);
 LANTERN_API lantern_status lantern_client_download_from_peer(lantern_client* client,
@@ -1821,6 +2037,12 @@ typedef struct lantern_delta_options
      * `has_gap`, 16 KiB otherwise. */
     bool has_gap;
     uint64_t gap;
+    /* Since API 23. How the peers' connections are trusted (§ 19.6); NULL: no
+     * peer is asked. */
+    lantern_peer_trust* peer_trust;
+    /* Since API 23. What each of `peers` says it is, in order (`peer_count`
+     * of them); NULL, or a NULL one: a peer that cannot be identified. */
+    const lantern_peer_identity* const* peer_identities;
 } lantern_delta_options;
 typedef struct lantern_delta_report
 {

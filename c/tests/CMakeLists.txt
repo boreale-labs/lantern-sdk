@@ -15,7 +15,8 @@ add_custom_command(OUTPUT ${LANTERN_C_VECTORS}
         ${LANTERN_SPEC_DIR}/vectors/signatures.json ${LANTERN_SPEC_DIR}/vectors/spki.json
         ${LANTERN_SPEC_DIR}/vectors/paths.json ${LANTERN_SPEC_DIR}/vectors/canonical-json.json
         ${LANTERN_SPEC_DIR}/vectors/chunks.json ${LANTERN_SPEC_DIR}/vectors/app-requires.json
-        ${LANTERN_SPEC_DIR}/vectors/nup-placement.json
+        ${LANTERN_SPEC_DIR}/vectors/nup-placement.json ${LANTERN_SPEC_DIR}/vectors/peer-pinning.json
+        ${LANTERN_SPEC_DIR}/vectors/min-system.json
     COMMENT "spec/vectors as a C header")
 add_custom_target(lantern_c_vectors DEPENDS ${LANTERN_C_VECTORS})
 
@@ -39,6 +40,8 @@ set(LANTERN_C_UNIT_SOURCES
     unit/v05_tests.c
     unit/v07_tests.c
     unit/v09_tests.c
+    unit/peer_trust_tests.c
+    unit/system_tests.c
     unit/server_tests.c
     unit/accounts_tests.c
     unit/catalog_tests.c

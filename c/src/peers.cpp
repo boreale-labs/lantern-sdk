@@ -50,23 +50,32 @@ class HeldFiles final : public lantern::HeldFiles
     lantern_held_files_callbacks callbacks_;
 };
 
-lantern::PeerEndpoint endpoint_of(const lantern_peer_endpoint& peer) noexcept
+// No trust given: nobody to ask and nothing pinned, so every peer is refused (L-19.6-5).
+lantern_status refused(lantern_error* error)
 {
-    lantern::PeerEndpoint out;
-    out.host = text(peer.host);
-    out.port = peer.port;
-    out.base = text(peer.base);
-    out.tls  = peer.tls;
-    return out;
+    return fail(
+        error, lantern::Category::refused, "a peer is refused without a lantern_peer_trust (SPEC.md 19.6)");
 }
 
-lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept
+std::optional<lantern::PeerState> state_of(lantern_peer_state state) noexcept
 {
-    lantern::DownloadTarget out;
-    out.url    = text(target.url);
-    out.size   = target.size;
-    out.sha256 = digest_of(target.sha256);
-    return out;
+    switch (state)
+    {
+        case LANTERN_PEER_KNOWN:
+            return lantern::PeerState::known;
+        case LANTERN_PEER_FIRST_SIGHT:
+            return lantern::PeerState::first_sight;
+        case LANTERN_PEER_UNPINNABLE:
+            return lantern::PeerState::unpinnable;
+        case LANTERN_PEER_CHANGED:
+            return lantern::PeerState::changed;
+        case LANTERN_PEER_DOWNGRADED:
+            return lantern::PeerState::downgraded;
+        case LANTERN_PEER_UNPROTECTED:
+            return lantern::PeerState::unprotected;
+        default:
+            return std::nullopt;
+    }
 }
 
 lantern_status done(const lantern::Result<void>& result, lantern_error* error)
@@ -102,6 +111,42 @@ struct OwnedKeys
 };
 
 } // namespace
+
+lantern::PeerEndpoint lantern_c::endpoint_of(
+    const lantern_peer_endpoint& peer, const lantern_peer_identity* identity) noexcept
+{
+    lantern::PeerEndpoint out;
+    out.host = text(peer.host);
+    out.port = peer.port;
+    out.base = text(peer.base);
+    out.tls  = peer.tls;
+    // NULL gives the zero struct: no uid, no fingerprint
+    const lantern_peer_identity known = copy_struct(identity);
+    out.uid                           = text(known.uid);
+    if (known.has_spki)
+        out.spki = digest_of(known.spki);
+    return out;
+}
+
+lantern_peer_state lantern_c::peer_state_of(lantern::PeerState state) noexcept
+{
+    switch (state)
+    {
+        case lantern::PeerState::known:
+            return LANTERN_PEER_KNOWN;
+        case lantern::PeerState::first_sight:
+            return LANTERN_PEER_FIRST_SIGHT;
+        case lantern::PeerState::unpinnable:
+            return LANTERN_PEER_UNPINNABLE;
+        case lantern::PeerState::changed:
+            return LANTERN_PEER_CHANGED;
+        case lantern::PeerState::downgraded:
+            return LANTERN_PEER_DOWNGRADED;
+        case lantern::PeerState::unprotected:
+            break;
+    }
+    return LANTERN_PEER_UNPROTECTED;
+}
 
 // The gate, and what it holds: the servers' keys, the app's files, a clock.
 struct lantern_peer_gate
@@ -249,55 +294,104 @@ LANTERN_API lantern_status lantern_client_download_with_mirrors(lantern_client* 
         error);
 }
 
-namespace
-{
-
-// The C API has no pin store or prompter for peers yet (the C slice of SPEC.md
-// 19.6 adds them): until then a peer is judged with nothing pinned and nobody to
-// ask, so every peer is refused (L-19.6-5), and none is pinned.
-class NoPeerPins final : public lantern::PeerPinStore
-{
-  public:
-    lantern::Result<std::optional<lantern::PeerPin>> load(std::string_view /*uid*/) override
-    {
-        return std::optional<lantern::PeerPin> {};
-    }
-    lantern::Result<void> store(std::string_view /*uid*/, const lantern::PeerPin& /*pin*/) override
-    {
-        return lantern::fail(lantern::Category::storage, "the C API keeps no peer pins yet");
-    }
-    lantern::Result<void> forget(std::string_view /*uid*/) override { return {}; }
-};
-
-} // namespace
-
-LANTERN_API lantern_status lantern_client_peer_holds(lantern_client* client,
-    const lantern_peer_endpoint* peer, const lantern_grant* grant, bool* holds, lantern_error* error)
+LANTERN_API lantern_status lantern_client_peer_holds_with_trust(lantern_client* client,
+    const lantern_peer_endpoint* peer, const lantern_peer_identity* identity, const lantern_grant* grant,
+    lantern_peer_trust* trust, bool* holds, lantern_error* error)
 {
     if (client == nullptr || peer == nullptr || grant == nullptr || holds == nullptr)
         return usage(error, "a NULL argument");
     *holds = false;
-    NoPeerPins pins;
-    lantern::PeerTrust trust(pins);
-    const auto held = client->client.peer_holds(endpoint_of(copy_struct(peer)), *as(grant), trust);
+    if (trust == nullptr)
+        return refused(error);
+    const auto held
+        = client->client.peer_holds(endpoint_of(copy_struct(peer), identity), *as(grant), trust->trust);
     if (!held)
         return fail(error, held.error());
     *holds = *held;
     return ok(error);
 }
 
-LANTERN_API lantern_status lantern_client_download_from_peer(lantern_client* client,
-    const lantern_peer_endpoint* peer, const lantern_grant* grant, const lantern_download_target* target,
-    lantern_download_state* state, lantern_download_sink* sink, lantern_error* error)
+LANTERN_API lantern_status lantern_client_download_from_peer_with_trust(lantern_client* client,
+    const lantern_peer_endpoint* peer, const lantern_peer_identity* identity, const lantern_grant* grant,
+    const lantern_download_target* target, lantern_download_state* state, lantern_download_sink* sink,
+    lantern_peer_trust* trust, lantern_error* error)
 {
     if (client == nullptr || peer == nullptr || grant == nullptr || target == nullptr || state == nullptr
         || sink == nullptr)
         return usage(error, "a NULL argument");
-    NoPeerPins pins;
-    lantern::PeerTrust trust(pins);
-    return done(client->client.download_from_peer(endpoint_of(copy_struct(peer)), *as(grant),
-                    target_of(copy_struct(target)), state->state, *sink->impl, trust),
+    if (trust == nullptr)
+        return refused(error);
+    return done(client->client.download_from_peer(endpoint_of(copy_struct(peer), identity), *as(grant),
+                    target_of(copy_struct(target)), state->state, *sink->impl, trust->trust),
         error);
+}
+
+LANTERN_API lantern_status lantern_client_peer_holds(lantern_client* client,
+    const lantern_peer_endpoint* peer, const lantern_grant* grant, bool* holds, lantern_error* error)
+{
+    return lantern_client_peer_holds_with_trust(client, peer, nullptr, grant, nullptr, holds, error);
+}
+
+LANTERN_API lantern_status lantern_client_download_from_peer(lantern_client* client,
+    const lantern_peer_endpoint* peer, const lantern_grant* grant, const lantern_download_target* target,
+    lantern_download_state* state, lantern_download_sink* sink, lantern_error* error)
+{
+    return lantern_client_download_from_peer_with_trust(
+        client, peer, nullptr, grant, target, state, sink, nullptr, error);
+}
+
+LANTERN_API lantern_status lantern_peer_trust_create(const lantern_peer_trust_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_peer_trust** out, lantern_error* error)
+{
+    return make_callbacks(
+        callbacks, allocator,
+        [](const lantern_peer_trust_callbacks& c) { return c.load != nullptr && c.store != nullptr; }, out,
+        error);
+}
+
+LANTERN_API void lantern_peer_trust_free(lantern_peer_trust* trust)
+{
+    unbox(trust);
+}
+
+LANTERN_API void lantern_peer_trust_end_transfer(lantern_peer_trust* trust)
+{
+    if (trust != nullptr)
+        trust->trust.end_transfer();
+}
+
+LANTERN_API bool lantern_peer_trust_last_state(const lantern_peer_trust* trust, lantern_peer_state* out)
+{
+    if (trust == nullptr || !trust->trust.last_state())
+        return false;
+    if (out != nullptr)
+        *out = peer_state_of(*trust->trust.last_state());
+    return true;
+}
+
+LANTERN_API const char* lantern_peer_state_name(lantern_peer_state state)
+{
+    const auto known = state_of(state);
+    // Literals of the library, NUL-terminated
+    return known ? lantern::peer_state_name(*known).data() : "";
+}
+
+LANTERN_API const char* lantern_peer_state_words(lantern_peer_state state, bool has_uid)
+{
+    const auto known = state_of(state);
+    return known ? lantern::peer_state_words(*known, has_uid).data() : "";
+}
+
+LANTERN_API bool lantern_is_peer_uid(const char* uid)
+{
+    return lantern::is_peer_uid(text(uid));
+}
+
+LANTERN_API lantern_str lantern_peer_identity_uid(const char* txt_uid, const char* reply_uid)
+{
+    const std::string_view uid = lantern::peer_identity(
+        txt_uid == nullptr ? std::nullopt : std::optional<std::string_view>(txt_uid), text(reply_uid));
+    return uid.empty() ? empty_str() : lantern_str { uid.data(), uid.size() };
 }
 
 LANTERN_API bool lantern_is_private_host(const char* host)
@@ -343,7 +437,7 @@ LANTERN_API lantern_status lantern_peer_blob_url(const lantern_peer_endpoint* pe
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto url = lantern::peer_blob_url(
-        endpoint_of(copy_struct(peer)), digest_of(sha256), lantern::Allocator(resource.get()));
+        endpoint_of(copy_struct(peer), nullptr), digest_of(sha256), lantern::Allocator(resource.get()));
     if (!url)
         return fail(error, url.error());
     *out = give_string(resource.get(), std::move(*url));

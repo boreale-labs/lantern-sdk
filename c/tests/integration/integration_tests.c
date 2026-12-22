@@ -1243,6 +1243,34 @@ static lantern_peer_endpoint test_peer(char* host, size_t size)
     return peer;
 }
 
+/* What the app keeps of the one peer, and its user, who pins it */
+typedef struct kept_peer
+{
+    bool pinned;
+    int asked;
+} kept_peer;
+
+static lantern_status load_peer(void* user, lantern_str uid, lantern_peer_pin* out, bool* found)
+{
+    (void)uid;
+    out->mode = LANTERN_PEER_PIN_PLAIN;
+    *found    = ((kept_peer*)user)->pinned;
+    return LANTERN_OK;
+}
+
+static lantern_status store_peer(void* user, lantern_str uid, const lantern_peer_pin* pin)
+{
+    (void)uid;
+    ((kept_peer*)user)->pinned = pin->mode == LANTERN_PEER_PIN_PLAIN;
+    return LANTERN_OK;
+}
+
+static lantern_peer_choice pin_peer(void* user, const lantern_peer_prompt* prompt)
+{
+    ++((kept_peer*)user)->asked;
+    return prompt->state == LANTERN_PEER_UNPROTECTED ? LANTERN_PEER_PIN : LANTERN_PEER_REFUSE;
+}
+
 static void v05_grants_peers_mirrors(void)
 {
     device d;
@@ -1262,8 +1290,7 @@ static void v05_grants_peers_mirrors(void)
     char host[64];
     const lantern_peer_endpoint peer = test_peer(host, sizeof(host));
     bool holds                       = false;
-    /* The C API has no pin store or prompter for peers yet (SPEC.md 19.6): a peer is
-       refused, and nothing is sent to it, until the C slice of the pinning adds them */
+    /* Without a trust every peer is refused, and nothing is sent to it (§ 19.6) */
     CHECK_STATUS(lantern_client_peer_holds(d.client, &peer, grant, &holds, &error), LANTERN_ERROR_REFUSED);
     CHECK(!holds);
     memory_sink sink;
@@ -1273,6 +1300,27 @@ static void v05_grants_peers_mirrors(void)
     CHECK_STATUS(lantern_client_download_from_peer(d.client, &peer, grant, &target, state, out, &error),
         LANTERN_ERROR_REFUSED);
     CHECK(sink.size == 0);
+    /* The reference peer speaks plain HTTP: its user pins it as such, once */
+    kept_peer peer_kept                    = { false, 0 };
+    lantern_peer_trust_callbacks callbacks = LANTERN_INIT(lantern_peer_trust_callbacks);
+    callbacks.user                         = &peer_kept;
+    callbacks.load                         = load_peer;
+    callbacks.store                        = store_peer;
+    callbacks.choose                       = pin_peer;
+    lantern_peer_trust* trust              = NULL;
+    REQUIRE_CALL(lantern_peer_trust_create(&callbacks, NULL, &trust, &error), LANTERN_OK, &error);
+    lantern_peer_identity identity = LANTERN_INIT(lantern_peer_identity);
+    identity.uid                   = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
+    REQUIRE_CALL(
+        lantern_client_peer_holds_with_trust(d.client, &peer, &identity, grant, trust, &holds, &error),
+        LANTERN_OK, &error);
+    CHECK(holds);
+    REQUIRE_CALL(lantern_client_download_from_peer_with_trust(
+                     d.client, &peer, &identity, grant, &target, state, out, trust, &error),
+        LANTERN_OK, &error);
+    CHECK(sink.size == target.size);
+    CHECK(peer_kept.pinned && peer_kept.asked == 1);
+    lantern_peer_trust_free(trust);
 
     /* A mirror: the server's own file at another address, read untrusted */
     char mirror[512];
@@ -1331,6 +1379,10 @@ static bool on_peer_found(void* user, const lantern_discovered_peer* peer)
         found->server, sizeof(found->server), "%s", lantern_peer_reply_get_servers_at(peer->reply, 0).data);
     found->port = peer->endpoint.port;
     CHECK(strcmp(peer->endpoint.base, "/lantern") == 0);
+    /* What it says it is (§ 19.5): its uid, and no fingerprint over plain HTTP */
+    CHECK(lantern_is_peer_uid(peer->uid.data));
+    CHECK(STR_EQ(lantern_peer_reply_get_uid(peer->reply), peer->uid.data));
+    CHECK(!peer->has_spki);
     return true;
 }
 

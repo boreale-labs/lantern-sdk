@@ -4,10 +4,11 @@
     python3 vectors.py --spec SPEC --out vectors.h
 
 spec/vectors/signatures.json (signed requests, § 5.4), spki.json (the
-server's key, § 5.3) and paths.json (§ 8.2) become arrays of structs, every
+server's key, § 5.3), paths.json (§ 8.2) and those of later drafts become arrays of structs, every
 string a C literal. Standard library only.
 """
 import argparse
+import base64
 import json
 from pathlib import Path
 
@@ -33,6 +34,12 @@ def c_string(value):
             escaped = True
     out.append('"')
     return "".join(out)
+
+
+def der(pem):
+    """The certificate of a PEM text, in hex."""
+    body = pem.split("-----BEGIN CERTIFICATE-----")[1].split("-----END CERTIFICATE-----")[0]
+    return base64.b64decode("".join(body.split())).hex()
 
 
 def request_fields(request):
@@ -68,6 +75,8 @@ def main():
         "#include <stdbool.h>",
         "#include <stddef.h>",
         "#include <stdint.h>",
+        "",
+        "#include <lantern/lantern.h>",
         "",
         "typedef struct signed_request",
         "{",
@@ -115,12 +124,13 @@ def main():
     lines.append("    const char* pem;")
     lines.append("    const char* spki_sha256;")
     lines.append("    const char* short_form;")
+    lines.append("    const char* der; /* the certificate, hex */")
     lines.append("} spki_vector;")
     lines.append("")
     lines.append("static const spki_vector spki_vectors[] = {")
     for cert in spki["certificates"]:
         lines.append(f"    {{ {c_string(cert['name'])}, {c_string(cert['pem'])}, {c_string(cert['spki_sha256'])}, "
-                     f"{c_string(cert['short'])} }},")
+                     f"{c_string(cert['short'])} , {c_string(der(cert['pem']))} }},")
     lines.append("};")
     lines.append("")
     lines.append("typedef struct path_vector")
@@ -446,6 +456,74 @@ def main():
         lines.append(f"    {{ {c_string(case['name'])}, {c_string(case['title'])}, {c_string(case['app_id'])}, "
                      f"{int(case['version_code'])}, {int(case['size'])}ULL, {'true' if case['fat32'] else 'false'}, "
                      f"nup_files_{n}, {len(case['files'])}U }},")
+    lines.append("};")
+    lines.append("")
+    # § 19.5, § 19.6: who a peer is, and the state of its connection (peer-pinning.json). The
+    # fingerprints as 'a' and 'b', the vectors' two keys: the tests give keys of their own
+    pinning = json.loads((vectors / "peer-pinning.json").read_text(encoding="utf-8"))
+    keys = {None: "'\\0'", pinning["a"]: "'a'", pinning["b"]: "'b'"}
+    states = {"known": "KNOWN", "first sight": "FIRST_SIGHT", "unpinnable": "UNPINNABLE", "changed": "CHANGED",
+              "downgraded": "DOWNGRADED", "unprotected": "UNPROTECTED"}
+    lines.append("typedef struct peer_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    bool has_uid;")
+    lines.append("    bool pinned;")
+    lines.append("    char pin; /* 'a', 'b'; 0 for a plain pin */")
+    lines.append("    bool tls;")
+    lines.append("    char announced;")
+    lines.append("    char presented;")
+    lines.append("    lantern_peer_state state;")
+    lines.append("    bool asks;")
+    lines.append("    size_t choice_count;")
+    lines.append("} peer_case;")
+    lines.append("static const peer_case peer_cases[] = {")
+    for group in ("cases", "no_uid"):
+        for case in pinning[group]:
+            pin = case["pin"]
+            lines.append(f"    {{ {c_string(case['name'])}, {'true' if group == 'cases' else 'false'}, "
+                         f"{'false' if pin is None else 'true'}, {keys[(pin or {}).get('spki')]}, "
+                         f"{'true' if case['tls'] else 'false'}, {keys[case['announced_spki']]}, "
+                         f"{keys[case['presented_spki']]}, LANTERN_PEER_{states[case['state']]}, "
+                         f"{'true' if case['asks'] else 'false'}, {len(case['choices'])}U }},")
+    lines.append("};")
+    lines.append("typedef struct identity_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* txt_uid; /* NULL: none */")
+    lines.append("    const char* reply_uid;")
+    lines.append("    const char* uid; /* \"\": none */")
+    lines.append("} identity_case;")
+    lines.append("static const identity_case identity_cases[] = {")
+    for case in pinning["identity"]:
+        txt, reply = (("NULL" if case[k] is None else c_string(case[k])) for k in ("txt_uid", "reply_uid"))
+        lines.append(f"    {{ {c_string(case['name'])}, {txt}, {reply}, {c_string(case['uid'] or '')} }},")
+    lines.append("};")
+    lines.append("")
+    # § 6.1, Annex A.1: the system version a package asks for (min-system.json)
+    system = json.loads((vectors / "min-system.json").read_text(encoding="utf-8"))
+    lines.append("typedef struct system_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* app; /* an apps page of the one app */")
+    lines.append("    const char* device; /* NULL: unknown */")
+    lines.append("    lantern_system_decision decision;")
+    lines.append("    const char* says;")
+    lines.append("} system_case;")
+    lines.append("static const system_case system_cases[] = {")
+    for case in system["cases"]:
+        device = "NULL" if case["device"] is None else c_string(case["device"])
+        lines.append(f"    {{ {c_string(case['name'])}, {c_string(page([case['app']]))}, {device}, "
+                     f"LANTERN_SYSTEM_{case['decision'].upper()}, {c_string(case['says'])} }},")
+    lines.append("};")
+    lines.append("typedef struct packing_case")
+    lines.append("{")
+    lines.append("    int64_t value;")
+    lines.append("    const char* version; /* \"\": none */")
+    lines.append("} packing_case;")
+    lines.append("static const packing_case packing_cases[] = {")
+    for case in system["packing"]:
+        lines.append(f"    {{ {int(case['value'])}LL, {c_string(case['version'] or '')} }},")
     lines.append("};")
     lines.append("")
     lines.append("#endif")

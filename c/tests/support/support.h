@@ -56,6 +56,16 @@ typedef struct fake_server
     char last_body[8192];
     size_t last_body_size;
     bool released;
+    /* A peer over the same routes: its origin ("https://192.168.1.20:47116"), and the
+     * certificate (DER) or the bare key it shows over HTTPS. fake_checks_peers() below. */
+    const char* peer_origin;
+    const uint8_t* peer_certificate;
+    size_t peer_certificate_size;
+    const uint8_t* peer_spki;
+    size_t peer_spki_size;
+    /* A faulty transport: sends to the peer without asking the check */
+    bool forgets_check;
+    int peer_requests; /* those that went past the check, the grant with them */
 } fake_server;
 
 void fake_init(fake_server* server, const char* origin);
@@ -67,6 +77,8 @@ fake_route* fake_problem(
     fake_server* server, const char* method, const char* path, uint16_t status, const char* body);
 /* The transport over the server (made with `allocator`, which may be NULL). */
 lantern_transport* fake_transport(fake_server* server, const lantern_allocator* allocator);
+/* The same, which says it asks lantern_request.check. */
+lantern_transport* fake_peer_transport(fake_server* server, const lantern_allocator* allocator);
 /* The value of a header of the last request, or NULL. */
 const char* fake_last_header(fake_server* server, const char* name, char* out, size_t size);
 
