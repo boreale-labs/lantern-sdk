@@ -34,10 +34,14 @@ use lantern_protocol::server::static_export::{
     FolderSink, StaticExportOptions, export_static_library,
 };
 use lantern_protocol::server::{
-    AccountInfo, Auth, Discovery, EventOptions, MemoryAccounts, MemoryActivity, MemoryMessages,
-    MemoryRequests, MemorySaves, MemorySync, MemoryTokens, Options, PeersOptions, SaveOptions,
+    AccountInfo, ActivityStore, Auth, Discovery, EventOptions, MemoryAccounts, MemoryRequests,
+    MemorySaves, MemorySync, MemoryTokens, MessageStore, Options, PeersOptions, SaveOptions,
     Server,
 };
+#[cfg(not(feature = "sqlite"))]
+use lantern_protocol::server::{MemoryActivity, MemoryMessages};
+#[cfg(feature = "sqlite")]
+use lantern_protocol::server::{SqliteActivity, SqliteMessages};
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use regex::Regex;
 
@@ -333,6 +337,55 @@ fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
     assert_eq!(&reached[1], levels, "{}", tail(&report, 14));
 }
 
+/// Where this server keeps the activity and the messages: in files with the
+/// feature `sqlite`, so that the suite runs over them too.
+#[cfg(feature = "sqlite")]
+struct Kept(std::path::PathBuf);
+
+#[cfg(feature = "sqlite")]
+impl Kept {
+    fn new() -> Self {
+        let path =
+            std::env::temp_dir().join(format!("lantern-conformance-stores-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn activity(&self) -> Arc<dyn ActivityStore> {
+        Arc::new(SqliteActivity::open(self.0.join("activity.sqlite3")).unwrap())
+    }
+
+    fn messages(&self) -> Arc<dyn MessageStore> {
+        Arc::new(SqliteMessages::open(self.0.join("messages.sqlite3")).unwrap())
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+struct Kept;
+
+#[cfg(not(feature = "sqlite"))]
+#[allow(clippy::unused_self)]
+impl Kept {
+    fn new() -> Self {
+        Self
+    }
+
+    fn activity(&self) -> Arc<dyn ActivityStore> {
+        Arc::new(MemoryActivity::new())
+    }
+
+    fn messages(&self) -> Arc<dyn MessageStore> {
+        Arc::new(MemoryMessages::new())
+    }
+}
+
 fn python_available() -> bool {
     if std::env::var("LANTERN_PYTHON").is_err() {
         // A run that lost its Python must not pass by checking nothing
@@ -417,8 +470,9 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
-    options.activity = Some(Arc::new(MemoryActivity::new()));
-    options.messages = Some(Arc::new(MemoryMessages::new()));
+    let kept = Kept::new();
+    options.activity = Some(kept.activity());
+    options.messages = Some(kept.messages());
     let server = demo_server(options);
     let port = serve(&server);
     let udp = discover(&server, port);

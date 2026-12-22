@@ -22,14 +22,14 @@ use lantern_protocol::client::{AdminList, AdminMessagesOptions, Client, ClientOp
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::events::KNOWN_EVENTS;
 use lantern_protocol::generated::models::{
-    AdminMessageCreate, ClientApp, MessageCreate, MessageSubject, RatingCap,
+    AdminMessageCreate, ClientApp, MessageCreate, MessageSubject, RatingCap, Save,
 };
 use lantern_protocol::problem::ProblemKind;
 use lantern_protocol::server::{
-    ACTIVITY_LIMIT, AccountInfo, ActivityStore, Auth, Body, EventOptions, MemoryAccounts,
-    MemoryActivity, MemoryMessages, MemoryRequests, MemorySaves, MemoryTokens, MessageLimits,
-    MessageStore, Options, Request, SaveOptions, Server, StoredActivity, StoredMessage, Subject,
-    Text, Tokens,
+    ACTIVITY_LIMIT, AccountInfo, ActivityStore, Auth, Body, EventOptions, Invitation,
+    MemoryAccounts, MemoryActivity, MemoryMessages, MemoryRequests, MemorySaves, MemoryTokens,
+    MessageLimits, MessageStore, Options, Request, SaveOptions, Server, StoredActivity,
+    StoredMessage, StoredRequest, Subject, Text, TokenRecord, Tokens, UploadSession,
 };
 use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
 use serde_json::{Value, json};
@@ -927,19 +927,18 @@ fn deeds(store: &dyn ActivityStore, user: &str, since: i64) -> Vec<String> {
     found.into_iter().map(|i| i.id).collect()
 }
 
-#[test]
-fn an_activity_store() {
-    let store = MemoryActivity::new();
+fn an_activity_store(make: &dyn Fn() -> Arc<dyn ActivityStore>) {
+    let store = make();
     assert!(store.add(deed(1, "lea", "save", NOW), 0).unwrap());
     assert!(store.add(deed(2, "lea", "signed_in", NOW), 0).unwrap());
     assert!(store.add(deed(3, "ada", "save", NOW), 0).unwrap());
-    assert_eq!(deeds(&store, "lea", 0), ["a_2", "a_1"]); // the newest first
+    assert_eq!(deeds(store.as_ref(), "lea", 0), ["a_2", "a_1"]); // the newest first
     store.forget("lea").unwrap();
-    assert!(deeds(&store, "lea", 0).is_empty());
-    assert_eq!(deeds(&store, "ada", 0), ["a_3"]);
+    assert!(deeds(store.as_ref(), "lea", 0).is_empty());
+    assert_eq!(deeds(store.as_ref(), "ada", 0), ["a_3"]);
 
     // L-5.8-11: a download once a day, by device and title
-    let store = MemoryActivity::new();
+    let store = make();
     let get = |n, user, time| deed(n, user, "download", time);
     assert!(store.add(get(1, "lea", NOW), NOW - DAY).unwrap());
     assert!(!store.add(get(2, "lea", NOW), NOW - DAY).unwrap());
@@ -953,25 +952,25 @@ fn an_activity_store() {
     assert!(store.add(get(6, "lea", NOW + DAY + 1), NOW + 1).unwrap());
 
     // L-5.8-12: in time
-    let store = MemoryActivity::new();
+    let store = make();
     store.add(deed(1, "lea", "save", NOW), 0).unwrap();
     store.add(deed(2, "lea", "save", NOW + DAY), 0).unwrap();
-    assert_eq!(deeds(&store, "lea", NOW), ["a_2"]);
+    assert_eq!(deeds(store.as_ref(), "lea", NOW), ["a_2"]);
     store.purge(NOW).unwrap();
-    assert_eq!(deeds(&store, "lea", 0), ["a_2"]);
+    assert_eq!(deeds(store.as_ref(), "lea", 0), ["a_2"]);
 
     // Bounded, by account
-    let store = MemoryActivity::new();
+    let store = make();
     store.add(deed(0, "ada", "save", NOW), 0).unwrap();
     for n in 1..ACTIVITY_LIMIT + 3 {
         store.add(deed(n, "lea", "save", NOW), 0).unwrap();
     }
-    let found = deeds(&store, "lea", 0);
+    let found = deeds(store.as_ref(), "lea", 0);
     assert_eq!(
         (found.len(), found.last().unwrap().as_str()),
         (ACTIVITY_LIMIT, "a_3")
     );
-    assert_eq!(deeds(&store, "ada", 0), ["a_0"]);
+    assert_eq!(deeds(store.as_ref(), "ada", 0), ["a_0"]);
 }
 
 fn letter(n: usize, user: Option<&str>, sender: &str) -> StoredMessage {
@@ -998,10 +997,9 @@ fn ids(
     found.unwrap().into_iter().map(|m| m.id).collect()
 }
 
-#[test]
-fn a_message_store_keeps_whole_and_once() {
+fn a_message_store_keeps_whole_and_once(make: &dyn Fn() -> Arc<dyn MessageStore>) {
     // L-5.9-7, L-5.9-9
-    let store = MemoryMessages::new();
+    let store = make();
     let mut full = letter(1, Some("lea"), "server");
     full.language = Some("fr".to_owned());
     full.reply_to = Some("m_0".to_owned());
@@ -1034,10 +1032,9 @@ fn a_message_store_keeps_whole_and_once() {
     assert!(ids(store.view("ada")).is_empty());
 }
 
-#[test]
-fn a_message_store_keeps_each_accounts_own_view() {
+fn a_message_store_keeps_each_accounts_own_view(make: &dyn Fn() -> Arc<dyn MessageStore>) {
     // L-5.9-14, L-5.9-15, L-5.9-17
-    let store = MemoryMessages::new();
+    let store = make();
     let to = ["lea".to_owned(), "ada".to_owned()];
     let everyone = store.add(letter(1, None, "server"), &to).unwrap();
     let mine = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
@@ -1063,10 +1060,9 @@ fn a_message_store_keeps_each_accounts_own_view() {
     assert_eq!(ids(store.every(None)), ["1"]);
 }
 
-#[test]
-fn a_message_store_erases_in_number_and_in_time() {
+fn a_message_store_erases_in_number_and_in_time(make: &dyn Fn() -> Arc<dyn MessageStore>) {
     // L-5.9-19
-    let store = MemoryMessages::new();
+    let store = make();
     let to = ["lea".to_owned()];
     for n in 1..5 {
         store.add(letter(n, Some("lea"), "account"), &[]).unwrap();
@@ -1086,6 +1082,254 @@ fn a_message_store_erases_in_number_and_in_time() {
     store.purge(NOW, NOW + 2 * DAY).unwrap();
     assert!(ids(store.every(None)).is_empty());
     assert!(store.find("account", "lea", &client).unwrap().is_none());
+}
+
+#[test]
+fn the_stores_in_memory_keep_the_contracts() {
+    an_activity_store(&|| Arc::new(MemoryActivity::new()));
+    let make = || Arc::new(MemoryMessages::new()) as Arc<dyn MessageStore>;
+    a_message_store_keeps_whole_and_once(&make);
+    a_message_store_keeps_each_accounts_own_view(&make);
+    a_message_store_erases_in_number_and_in_time(&make);
+}
+
+#[cfg(feature = "sqlite")]
+mod sqlite {
+    use std::path::{Path, PathBuf};
+
+    use lantern_protocol::server::{SqliteActivity, SqliteMessages, StoreError, StoreSchemaError};
+    use rusqlite::Connection;
+
+    use super::*;
+
+    /// A folder of the test's own, erased with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let path = std::env::temp_dir().join(format!(
+                "lantern-sqlite-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        /// A file that is not there yet.
+        fn file(&self) -> PathBuf {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            self.0
+                .join(format!("{}.sqlite3", NEXT.fetch_add(1, Ordering::SeqCst)))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Opens a store and says why it did not.
+    type Open = fn(&Path) -> std::result::Result<(), StoreError>;
+    const OPEN: [(&str, Open); 2] = [
+        ("activity", |path| SqliteActivity::open(path).map(drop)),
+        ("messages", |path| SqliteMessages::open(path).map(drop)),
+    ];
+
+    #[test]
+    fn the_stores_in_a_file_keep_the_contracts() {
+        let folder = Folder::new();
+        an_activity_store(&|| Arc::new(SqliteActivity::open(folder.file()).unwrap()));
+        let make =
+            || Arc::new(SqliteMessages::open(folder.file()).unwrap()) as Arc<dyn MessageStore>;
+        a_message_store_keeps_whole_and_once(&make);
+        a_message_store_keeps_each_accounts_own_view(&make);
+        a_message_store_erases_in_number_and_in_time(&make);
+    }
+
+    #[test]
+    fn what_a_file_keeps_survives_a_restart() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let mut whole = deed(1, "lea", "download", NOW);
+        whole.name = Some("Frost Valley".to_owned());
+        let mut homebrew = StoredActivity::new("a_2", "lea", "download", NOW, "console", "d_1");
+        homebrew.platform = Some("switch".to_owned());
+        homebrew.homebrew = Some("org.example.moonlit".to_owned());
+        {
+            let store = SqliteActivity::open(&path).unwrap();
+            assert!(store.add(whole.clone(), 0).unwrap());
+            assert!(store.add(homebrew.clone(), 0).unwrap());
+        }
+        let store = SqliteActivity::open(&path).unwrap();
+        (whole.seq, homebrew.seq) = (1, 2);
+        assert_eq!(store.activity("lea", 0).unwrap(), [homebrew, whole.clone()]);
+        assert!(!store.add(whole, NOW - DAY).unwrap()); // still once a day
+
+        let path = folder.file();
+        let to = ["lea".to_owned(), "lea".to_owned(), "noa".to_owned()];
+        let last = {
+            let store = SqliteMessages::open(&path).unwrap();
+            store.add(letter(1, None, "server"), &to).unwrap();
+            let mine = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
+            let last = store.add(letter(3, Some("lea"), "server"), &[]).unwrap();
+            store.mark_read("lea", mine.seq).unwrap();
+            store.hide("lea", "2").unwrap();
+            last
+        };
+        let store = SqliteMessages::open(&path).unwrap();
+        assert_eq!(ids(store.view("lea")), ["1", "3"]);
+        assert_eq!(ids(store.view("noa")), ["1"]);
+        assert_eq!(store.read_up_to("lea").unwrap(), last.seq - 1);
+        // An order given once is never given again, even to the only message left.
+        store.purge(NOW, NOW).unwrap();
+        let next = store.add(letter(4, Some("lea"), "server"), &[]).unwrap();
+        assert!(next.seq > last.seq);
+    }
+
+    #[test]
+    fn a_file_of_a_newer_version_is_left_alone() {
+        let folder = Folder::new();
+        for (what, open) in OPEN {
+            let path = folder.file();
+            open(&path).unwrap();
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "user_version", 99).unwrap();
+            drop(db);
+            let before = std::fs::read(&path).unwrap();
+            let error = open(&path).unwrap_err();
+            let error = error.downcast_ref::<StoreSchemaError>().unwrap();
+            assert_eq!((error.what, error.found, error.known), (what, 99, 1));
+            assert!(error.to_string().contains("schema 99"));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_its_owners_and_never_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folder = Folder::new();
+        for (_, open) in OPEN {
+            let path = folder.file();
+            open(&path).unwrap();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+
+            let (link, target) = (folder.file(), folder.file());
+            symlink(&target, &link).unwrap();
+            assert!(open(&link).unwrap_err().to_string().contains("is a link"));
+            assert!(!target.exists());
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_an_error() {
+        let folder = Folder::new();
+        for (_, open) in OPEN {
+            assert!(open(&folder.0.join("nowhere").join("store")).is_err());
+            let path = folder.file();
+            std::fs::write(&path, "not a database, whatever its name says").unwrap();
+            assert!(open(&path).is_err());
+        }
+        let path = folder.file();
+        let store = SqliteMessages::open(&path).unwrap();
+        store.add(letter(1, Some("lea"), "server"), &[]).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute("UPDATE messages SET created = 'yesterday'", [])
+            .unwrap();
+        assert!(store.view("lea").is_err());
+    }
+
+    #[test]
+    fn several_openings_of_a_file_share_it() {
+        let folder = Folder::new();
+        let path = folder.file();
+        std::thread::scope(|threads| {
+            for t in 0..4 {
+                let path = &path;
+                threads.spawn(move || {
+                    let store = SqliteActivity::open(path).unwrap();
+                    for n in 0..20 {
+                        let item = deed(t * 100 + n, "lea", "save", NOW);
+                        assert!(store.add(item, 0).unwrap());
+                    }
+                });
+            }
+        });
+        let store = SqliteActivity::open(&path).unwrap();
+        assert_eq!(store.activity("lea", 0).unwrap().len(), 80);
+    }
+
+    /// The layout a file has, as `SQLite` tells it.
+    fn layout(db: &Connection) -> Vec<(String, String)> {
+        let mut read = db
+            .prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+            .unwrap();
+        let rows = read.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().map(|row| row.unwrap()).collect()
+    }
+
+    /// The files are those of the Python stores (and so of the TypeScript ones, which have the
+    /// same test): the layout is read from their source.
+    #[test]
+    fn the_files_are_those_of_the_python_stores() {
+        let folder = Folder::new();
+        for (what, open) in OPEN {
+            let path = folder.file();
+            open(&path).unwrap();
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../python/src/lantern/server/sqlite_{what}.py"));
+            let source = std::fs::read_to_string(source).unwrap();
+            assert!(source.contains("\nSCHEMA = 1\n"));
+            let tables = source.split("_TABLES = \"\"\"").nth(1).unwrap();
+            let theirs = Connection::open_in_memory().unwrap();
+            theirs
+                .execute_batch(tables.split("\"\"\"").next().unwrap())
+                .unwrap();
+            let ours = Connection::open(&path).unwrap();
+            assert_eq!(layout(&ours), layout(&theirs));
+        }
+    }
+}
+
+/// A store of the application's own builds again what it kept, from what it reads.
+#[test]
+fn stored_records_are_built_again() {
+    let shelf = shelf();
+    let mut found = shelf.tokens.list();
+    let (hash, was) = found.pop().unwrap();
+    let mut again = TokenRecord::new(
+        &was.id,
+        &was.account,
+        &was.device,
+        was.scopes.clone(),
+        was.created,
+    );
+    again.expires = was.expires;
+    again.key.clone_from(&was.key);
+    again.rating_cap.clone_from(&was.rating_cap);
+    again.invitation.clone_from(&was.invitation);
+    again.app.clone_from(&was.app);
+    again.last_used = was.last_used;
+    assert_eq!(again, was);
+    assert!(shelf.tokens.revoke(&hash));
+    shelf.tokens.insert(&hash, again).unwrap();
+    assert_eq!(shelf.tokens.find(&hash), Some(was));
+
+    let request = StoredRequest::new("r_1", "lea", "switch", GAME, NOW);
+    assert_eq!(
+        (request.status.as_str(), request.updated, request.reason),
+        ("open", None, None)
+    );
+    let session = UploadSession::new("u_1", "lea", Save::default(), NOW);
+    assert_eq!((session.offset, session.expires), (0, NOW));
+    let scopes = vec!["library".to_owned()];
+    let invitation = Invitation::new("i_1", "ABCD-EFGH-JKMN-PQRS", "lea", scopes, NOW + DAY, NOW);
+    assert!(invitation.redeemable(NOW));
+    assert!(!invitation.redeemable(NOW + DAY));
 }
 
 // This crate's client against this crate's server.

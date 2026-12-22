@@ -177,7 +177,8 @@ impl StoredMessage {
 }
 
 /// What a server keeps of messages. The server calls every method under its own
-/// lock of messages. [`MemoryMessages`] holds them in memory.
+/// lock of messages. [`MemoryMessages`] holds them in memory, `SqliteMessages`
+/// (feature `sqlite`) in a file.
 ///
 /// Every method fails when the store does: the server then answers 500.
 #[allow(clippy::missing_errors_doc)]

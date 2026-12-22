@@ -67,6 +67,33 @@ pub struct Invitation {
 }
 
 impl Invitation {
+    /// An invitation for one device that nobody redeemed: for an
+    /// [`AccountAdmin`] of the application's own to build again what it kept, its
+    /// other fields then set one by one. All of them count: a `rating_cap` left
+    /// out gives its devices more than was meant.
+    #[must_use]
+    pub fn new(
+        id: &str,
+        code: &str,
+        user: &str,
+        scopes: Vec<String>,
+        expires: i64,
+        created: i64,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            code: code.to_owned(),
+            user: user.to_owned(),
+            scopes,
+            expires,
+            devices: 1,
+            used: 0,
+            rating_cap: None,
+            note: None,
+            created,
+        }
+    }
+
     /// Whether it can still pair a device at `now` (Unix seconds).
     #[must_use]
     pub fn redeemable(&self, now: i64) -> bool {
