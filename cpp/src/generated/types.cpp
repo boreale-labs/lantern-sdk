@@ -4106,6 +4106,150 @@ bool bind(BindContext& c, AdminMessages& out)
     return true;
 }
 
+bool bind(BindContext& c, AppBackupEncryption& out)
+{
+    if (!c.begin_object("AppBackupEncryption"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "scheme")
+        {
+            if (!c.once(seen, 0, "AppBackupEncryption.scheme") || !c.string(out.scheme, 4096, "AppBackupEncryption.scheme"))
+                return false;
+        }
+        else if (key == "key_id")
+        {
+            if (!c.once(seen, 1, "AppBackupEncryption.key_id") || !c.string(out.key_id, 4096, "AppBackupEncryption.key_id"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackupEncryption.scheme", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackupEncryption.key_id", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, AppBackup& out)
+{
+    if (!c.begin_object("AppBackup"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "platform")
+        {
+            if (!c.once(seen, 0, "AppBackup.platform") || !c.string(out.platform, 4096, "AppBackup.platform"))
+                return false;
+        }
+        else if (key == "homebrew")
+        {
+            if (!c.once(seen, 1, "AppBackup.homebrew") || !c.string(out.homebrew, 128, "AppBackup.homebrew"))
+                return false;
+        }
+        else if (key == "backup_id")
+        {
+            if (!c.once(seen, 2, "AppBackup.backup_id") || !c.string(out.backup_id, 512, "AppBackup.backup_id"))
+                return false;
+        }
+        else if (key == "created")
+        {
+            if (!c.once(seen, 3, "AppBackup.created") || !c.string(out.created, 4096, "AppBackup.created"))
+                return false;
+        }
+        else if (key == "size")
+        {
+            if (!c.once(seen, 4, "AppBackup.size") || !c.u64(out.size, 104U, 67108864U, "AppBackup.size"))
+                return false;
+        }
+        else if (key == "sha256")
+        {
+            if (!c.once(seen, 5, "AppBackup.sha256") || !c.digest(out.sha256, "AppBackup.sha256"))
+                return false;
+        }
+        else if (key == "device")
+        {
+            if (!c.once(seen, 6, "AppBackup.device") || !c.string(out.device, 512, "AppBackup.device"))
+                return false;
+        }
+        else if (key == "device_id")
+        {
+            if (!c.once(seen, 7, "AppBackup.device_id") || !c.string(out.device_id, 512, "AppBackup.device_id"))
+                return false;
+        }
+        else if (key == "encryption")
+        {
+            if (!c.once(seen, 8, "AppBackup.encryption") || !bind(c, out.encryption))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.platform", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.homebrew", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.backup_id", "missing");
+    if ((seen & (std::uint64_t{1} << 3U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.created", "missing");
+    if ((seen & (std::uint64_t{1} << 4U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.size", "missing");
+    if ((seen & (std::uint64_t{1} << 5U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.sha256", "missing");
+    if ((seen & (std::uint64_t{1} << 6U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.device", "missing");
+    if ((seen & (std::uint64_t{1} << 7U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.device_id", "missing");
+    if ((seen & (std::uint64_t{1} << 8U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackup.encryption", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, AppBackups& out)
+{
+    if (!c.begin_object("AppBackups"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "items")
+        {
+            if (!c.once(seen, 0, "AppBackups.items") || !c.array(out.items, 1000, "AppBackups.items", [&](AppBackup& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (key == "total")
+        {
+            if (!c.once(seen, 1, "AppBackups.total") || !c.u64(out.total, 0U, 9007199254740991U, "AppBackups.total"))
+                return false;
+        }
+        else if (key == "next")
+        {
+            if (!c.once(seen, 2, "AppBackups.next") || !c.nullable_string(out.next, 512, "AppBackups.next"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackups.items", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "AppBackups.next", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, InstalledApp& out)
 {
     if (!c.begin_object("InstalledApp"))
@@ -5487,6 +5631,18 @@ Read<AdminMessages> read_admin_messages(std::string_view text, const DecodeOptio
 {
     return read_document<AdminMessages>(text, known_schema, options,
                                  [](BindContext& c, AdminMessages& value) { return bind(c, value); });
+}
+
+Read<AppBackups> read_app_backups(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<AppBackups>(text, known_schema, options,
+                                 [](BindContext& c, AppBackups& value) { return bind(c, value); });
+}
+
+Read<AppBackup> read_app_backup(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<AppBackup>(text, known_schema, options,
+                                 [](BindContext& c, AppBackup& value) { return bind(c, value); });
 }
 
 Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options)

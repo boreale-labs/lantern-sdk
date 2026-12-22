@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace lantern::http1
 {
@@ -17,6 +18,7 @@ namespace
 constexpr std::size_t max_head       = std::size_t { 64 } * 1024;
 constexpr std::uint64_t max_chunk    = std::uint64_t { 1 } << 40U;
 constexpr std::size_t receive_buffer = std::size_t { 16 } * 1024;
+constexpr std::uint64_t body_piece   = std::uint64_t { 16 } * 1024;
 
 bool equal_ignoring_case(std::string_view a, std::string_view b) noexcept
 {
@@ -99,6 +101,23 @@ bool read_trailers(Stream& stream, std::string& buffer)
     }
 }
 
+// A body read a piece at a time (Request::source).
+Result<void> send_source(Stream& stream, UploadSource& source, std::uint64_t size)
+{
+    std::vector<char> piece(static_cast<std::size_t>(std::min<std::uint64_t>(size, body_piece)));
+    for (std::uint64_t at = 0; at < size;)
+    {
+        const std::span<char> part(
+            piece.data(), static_cast<std::size_t>(std::min<std::uint64_t>(size - at, piece.size())));
+        if (auto got = source.read(at, std::as_writable_bytes(part)); !got)
+            return got;
+        if (auto sent = stream.write(part); !sent)
+            return sent;
+        at += part.size();
+    }
+    return {};
+}
+
 std::span<const std::byte> bytes_of(std::string_view text) noexcept
 {
     return std::as_bytes(std::span(text.data(), text.size()));
@@ -132,11 +151,12 @@ Result<void> exchange(
         head.append(header.value);
         head.append("\r\n");
     }
-    if (!request.body.empty() || request.method == Method::post || request.method == Method::put
+    const std::uint64_t body_size = request.source != nullptr ? request.source_size : request.body.size();
+    if (body_size != 0 || request.method == Method::post || request.method == Method::put
         || request.method == Method::patch)
     {
         std::array<char, 24> length {};
-        const auto result = std::to_chars(length.data(), length.data() + length.size(), request.body.size());
+        const auto result = std::to_chars(length.data(), length.data() + length.size(), body_size);
         head.append("Content-Length: ");
         head.append(length.data(), result.ptr);
         head.append("\r\n");
@@ -146,7 +166,12 @@ Result<void> exchange(
 
     if (auto sent = stream.write(chars_of(head)); !sent)
         return sent;
-    if (!request.body.empty())
+    if (request.source != nullptr)
+    {
+        if (auto sent = send_source(stream, *request.source, request.source_size); !sent)
+            return sent;
+    }
+    else if (!request.body.empty())
     {
         const std::span<const char> body(
             reinterpret_cast<const char*>(request.body.data()), request.body.size());

@@ -183,6 +183,7 @@ struct lantern_udp_socket final : lantern::UdpSocket, CallbackHolder<lantern_udp
 };
 
 // The app's transport, through its callbacks.
+// NOLINTNEXTLINE(misc-multiple-inheritance): the interface is the library's, the holder the callbacks' own
 class CallbackTransport final : public lantern::Transport, public CallbackHolder<lantern_transport_callbacks>
 {
   public:

@@ -1422,6 +1422,57 @@ inline lantern_admin_messages* wrap_mutable(lantern::AdminMessages* value) noexc
     return reinterpret_cast<lantern_admin_messages*>(value);
 }
 
+inline const lantern::AppBackupEncryption* as(const lantern_app_backup_encryption* value) noexcept
+{
+    return reinterpret_cast<const lantern::AppBackupEncryption*>(value);
+}
+inline lantern::AppBackupEncryption* as_mutable(lantern_app_backup_encryption* value) noexcept
+{
+    return reinterpret_cast<lantern::AppBackupEncryption*>(value);
+}
+inline const lantern_app_backup_encryption* wrap(const lantern::AppBackupEncryption* value) noexcept
+{
+    return reinterpret_cast<const lantern_app_backup_encryption*>(value);
+}
+inline lantern_app_backup_encryption* wrap_mutable(lantern::AppBackupEncryption* value) noexcept
+{
+    return reinterpret_cast<lantern_app_backup_encryption*>(value);
+}
+
+inline const lantern::AppBackup* as(const lantern_app_backup* value) noexcept
+{
+    return reinterpret_cast<const lantern::AppBackup*>(value);
+}
+inline lantern::AppBackup* as_mutable(lantern_app_backup* value) noexcept
+{
+    return reinterpret_cast<lantern::AppBackup*>(value);
+}
+inline const lantern_app_backup* wrap(const lantern::AppBackup* value) noexcept
+{
+    return reinterpret_cast<const lantern_app_backup*>(value);
+}
+inline lantern_app_backup* wrap_mutable(lantern::AppBackup* value) noexcept
+{
+    return reinterpret_cast<lantern_app_backup*>(value);
+}
+
+inline const lantern::AppBackups* as(const lantern_app_backups* value) noexcept
+{
+    return reinterpret_cast<const lantern::AppBackups*>(value);
+}
+inline lantern::AppBackups* as_mutable(lantern_app_backups* value) noexcept
+{
+    return reinterpret_cast<lantern::AppBackups*>(value);
+}
+inline const lantern_app_backups* wrap(const lantern::AppBackups* value) noexcept
+{
+    return reinterpret_cast<const lantern_app_backups*>(value);
+}
+inline lantern_app_backups* wrap_mutable(lantern::AppBackups* value) noexcept
+{
+    return reinterpret_cast<lantern_app_backups*>(value);
+}
+
 inline const lantern::PeerReply* as(const lantern_peer_reply* value) noexcept
 {
     return reinterpret_cast<const lantern::PeerReply*>(value);

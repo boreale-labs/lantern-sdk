@@ -159,7 +159,7 @@ constant LANTERN_UNAVAILABLE: 1
 constant LANTERN_WARN: 1
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 28
+define LANTERN_C_API_VERSION: 29
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_NUP_PART: 4294967295ULL
 define LANTERN_PROGRAM_HEAD: 4096
@@ -290,6 +290,23 @@ function lantern_admin_users_get_items_at: const lantern_admin_user*lantern_admi
 function lantern_admin_users_get_items_count: size_t lantern_admin_users_get_items_count(const lantern_admin_users*value)
 function lantern_admin_users_get_next: lantern_str lantern_admin_users_get_next(const lantern_admin_users*value)
 function lantern_admin_users_get_total: bool lantern_admin_users_get_total(const lantern_admin_users*value, uint64_t*out)
+function lantern_app_backup_encryption_get_key_id: lantern_str lantern_app_backup_encryption_get_key_id(const lantern_app_backup_encryption*value)
+function lantern_app_backup_encryption_get_scheme: lantern_str lantern_app_backup_encryption_get_scheme(const lantern_app_backup_encryption*value)
+function lantern_app_backup_free: void lantern_app_backup_free(lantern_app_backup*value)
+function lantern_app_backup_get_backup_id: lantern_str lantern_app_backup_get_backup_id(const lantern_app_backup*value)
+function lantern_app_backup_get_created: lantern_str lantern_app_backup_get_created(const lantern_app_backup*value)
+function lantern_app_backup_get_device: lantern_str lantern_app_backup_get_device(const lantern_app_backup*value)
+function lantern_app_backup_get_device_id: lantern_str lantern_app_backup_get_device_id(const lantern_app_backup*value)
+function lantern_app_backup_get_encryption: const lantern_app_backup_encryption*lantern_app_backup_get_encryption(const lantern_app_backup*value)
+function lantern_app_backup_get_homebrew: lantern_str lantern_app_backup_get_homebrew(const lantern_app_backup*value)
+function lantern_app_backup_get_platform: lantern_str lantern_app_backup_get_platform(const lantern_app_backup*value)
+function lantern_app_backup_get_sha256: bool lantern_app_backup_get_sha256(const lantern_app_backup*value, uint8_t out[32])
+function lantern_app_backup_get_size: bool lantern_app_backup_get_size(const lantern_app_backup*value, uint64_t*out)
+function lantern_app_backups_free: void lantern_app_backups_free(lantern_app_backups*value)
+function lantern_app_backups_get_items_at: const lantern_app_backup*lantern_app_backups_get_items_at(const lantern_app_backups*value, size_t index)
+function lantern_app_backups_get_items_count: size_t lantern_app_backups_get_items_count(const lantern_app_backups*value)
+function lantern_app_backups_get_next: lantern_str lantern_app_backups_get_next(const lantern_app_backups*value)
+function lantern_app_backups_get_total: bool lantern_app_backups_get_total(const lantern_app_backups*value, uint64_t*out)
 function lantern_app_changes_sink_added: lantern_status lantern_app_changes_sink_added(lantern_app_changes_sink*sink, const lantern_app_entry*app)
 function lantern_app_changes_sink_removed: lantern_status lantern_app_changes_sink_removed(lantern_app_changes_sink*sink, const char*id)
 function lantern_app_chunks_get_sha256: bool lantern_app_chunks_get_sha256(const lantern_app_chunks*value, uint8_t out[32])
@@ -989,6 +1006,8 @@ function lantern_read_admin_pairings: lantern_status lantern_read_admin_pairings
 function lantern_read_admin_requests: lantern_status lantern_read_admin_requests(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_requests**out, lantern_error*error)
 function lantern_read_admin_user: lantern_status lantern_read_admin_user(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_user**out, lantern_error*error)
 function lantern_read_admin_users: lantern_status lantern_read_admin_users(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_admin_users**out, lantern_error*error)
+function lantern_read_app_backup: lantern_status lantern_read_app_backup(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_app_backup**out, lantern_error*error)
+function lantern_read_app_backups: lantern_status lantern_read_app_backups(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_app_backups**out, lantern_error*error)
 function lantern_read_apps_page: lantern_status lantern_read_apps_page(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_apps_page**out, lantern_error*error)
 function lantern_read_changes: lantern_status lantern_read_changes(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_changes**out, lantern_error*error)
 function lantern_read_cheat_set: lantern_status lantern_read_cheat_set(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_cheat_set**out, lantern_error*error)
@@ -1373,6 +1392,9 @@ opaque lantern_admin_requests
 opaque lantern_admin_user
 opaque lantern_admin_users
 opaque lantern_app
+opaque lantern_app_backup
+opaque lantern_app_backup_encryption
+opaque lantern_app_backups
 opaque lantern_app_changes_sink
 opaque lantern_app_chunks
 opaque lantern_app_include

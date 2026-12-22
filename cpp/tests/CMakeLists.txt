@@ -35,6 +35,7 @@ if (LANTERN_BUILD_TESTS)
         unit/main.cpp
         unit/account_messages_tests.cpp
         unit/announce_tests.cpp
+        unit/app_backups_tests.cpp
         unit/consoles_icon_tests.cpp
         unit/caseless_tests.cpp
         unit/client_tests.cpp
@@ -101,7 +102,7 @@ if (LANTERN_BUILD_TESTS)
         "crypto=crypto_tests,signing_tests,encrypted_save_tests"
         "codecs=deflate_tests,inflate_tests,compression_cache_tests,coding_tests"
         "server=server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_tests,static_export_tests"
-        "client=client_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,v07_tests,v09_tests,v11_tests")
+        "client=client_tests,app_backups_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,v07_tests,v09_tests,v11_tests")
     set(LANTERN_UNIT_NAMED "")
     foreach (entry IN LISTS LANTERN_UNIT_GROUPS)
         string(REGEX MATCH "^([a-z]+)=(.*)$" unused "${entry}")
@@ -136,7 +137,7 @@ if (LANTERN_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter)
     if (Python3_FOUND AND TARGET lantern_posix_http)
         add_executable(lantern_integration_tests integration/main.cpp integration/client_tests.cpp
-            integration/v04_tests.cpp integration/v05_tests.cpp integration/v07_tests.cpp integration/v09_tests.cpp integration/hostile_tests.cpp)
+            integration/app_backups_tests.cpp integration/v04_tests.cpp integration/v05_tests.cpp integration/v07_tests.cpp integration/v09_tests.cpp integration/hostile_tests.cpp)
         target_link_libraries(lantern_integration_tests PRIVATE Lantern::lantern Lantern::posix_http lantern_doctest)
         lantern_warnings(lantern_integration_tests)
         if (LANTERN_NO_EXCEPTIONS)
@@ -144,7 +145,8 @@ if (LANTERN_BUILD_TESTS)
         endif ()
         add_test(NAME integration
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/run_server.py
-                --spec ${LANTERN_SPEC_DIR} ${LANTERN_HOSTILE_ARGS} -- $<TARGET_FILE:lantern_integration_tests>)
+                --spec ${LANTERN_SPEC_DIR} --swap ${LANTERN_HOSTILE_ARGS}
+                -- $<TARGET_FILE:lantern_integration_tests>)
         set_tests_properties(integration PROPERTIES TIMEOUT 600)
 
         # Each TLS adapter against the reference server over HTTPS

@@ -3609,6 +3609,128 @@ struct AdminMessages
     ~AdminMessages()                          = default;
 };
 
+// An app's own backup's metadata.
+struct AppBackupEncryption
+{
+    using allocator_type = Allocator;
+
+    String scheme;
+    String key_id;
+
+    AppBackupEncryption() : AppBackupEncryption(allocator_type{}) {}
+    explicit AppBackupEncryption(const allocator_type& allocator)
+        : scheme(allocator),
+          key_id(allocator)
+    {
+    }
+    AppBackupEncryption(const AppBackupEncryption& other, const allocator_type& allocator)
+        : scheme(other.scheme, allocator),
+          key_id(other.key_id, allocator)
+    {
+    }
+    AppBackupEncryption(AppBackupEncryption&& other, const allocator_type& allocator)
+        : scheme(std::move(other.scheme), allocator),
+          key_id(std::move(other.key_id), allocator)
+    {
+    }
+    AppBackupEncryption(const AppBackupEncryption&)            = default;
+    AppBackupEncryption(AppBackupEncryption&&) noexcept        = default;
+    AppBackupEncryption& operator=(const AppBackupEncryption&) = default;
+    AppBackupEncryption& operator=(AppBackupEncryption&&)      = default;
+    ~AppBackupEncryption()                          = default;
+};
+
+// An app's own backup.
+struct AppBackup
+{
+    using allocator_type = Allocator;
+
+    String platform;
+    String homebrew;
+    String backup_id;
+    String created;
+    std::uint64_t size = 0;
+    Digest sha256{};
+    String device;
+    String device_id;
+    AppBackupEncryption encryption;
+
+    AppBackup() : AppBackup(allocator_type{}) {}
+    explicit AppBackup(const allocator_type& allocator)
+        : platform(allocator),
+          homebrew(allocator),
+          backup_id(allocator),
+          created(allocator),
+          device(allocator),
+          device_id(allocator),
+          encryption(allocator)
+    {
+    }
+    AppBackup(const AppBackup& other, const allocator_type& allocator)
+        : platform(other.platform, allocator),
+          homebrew(other.homebrew, allocator),
+          backup_id(other.backup_id, allocator),
+          created(other.created, allocator),
+          size(other.size),
+          sha256(other.sha256),
+          device(other.device, allocator),
+          device_id(other.device_id, allocator),
+          encryption(other.encryption, allocator)
+    {
+    }
+    AppBackup(AppBackup&& other, const allocator_type& allocator)
+        : platform(std::move(other.platform), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          backup_id(std::move(other.backup_id), allocator),
+          created(std::move(other.created), allocator),
+          size(other.size),
+          sha256(other.sha256),
+          device(std::move(other.device), allocator),
+          device_id(std::move(other.device_id), allocator),
+          encryption(std::move(other.encryption), allocator)
+    {
+    }
+    AppBackup(const AppBackup&)            = default;
+    AppBackup(AppBackup&&) noexcept        = default;
+    AppBackup& operator=(const AppBackup&) = default;
+    AppBackup& operator=(AppBackup&&)      = default;
+    ~AppBackup()                          = default;
+};
+
+// GET <base>/v1/app-backups: the account's, newest first.
+struct AppBackups
+{
+    using allocator_type = Allocator;
+
+    Vector<AppBackup> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    AppBackups() : AppBackups(allocator_type{}) {}
+    explicit AppBackups(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    AppBackups(const AppBackups& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    AppBackups(AppBackups&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    AppBackups(const AppBackups&)            = default;
+    AppBackups(AppBackups&&) noexcept        = default;
+    AppBackups& operator=(const AppBackups&) = default;
+    AppBackups& operator=(AppBackups&&)      = default;
+    ~AppBackups()                          = default;
+};
+
 struct InstalledApp
 {
     using allocator_type = Allocator;
@@ -4825,6 +4947,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Message& out);
 [[nodiscard]] bool bind(BindContext& c, Messages& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessages& out);
+[[nodiscard]] bool bind(BindContext& c, AppBackupEncryption& out);
+[[nodiscard]] bool bind(BindContext& c, AppBackup& out);
+[[nodiscard]] bool bind(BindContext& c, AppBackups& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledApp& out);
 [[nodiscard]] bool bind(BindContext& c, MissingRequest& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledHomebrew& out);
@@ -4928,6 +5053,10 @@ struct Installed
 [[nodiscard]] Read<Message> read_message(std::string_view text, const DecodeOptions& options = {});
 // admin-messages.json
 [[nodiscard]] Read<AdminMessages> read_admin_messages(std::string_view text, const DecodeOptions& options = {});
+// app-backups.json
+[[nodiscard]] Read<AppBackups> read_app_backups(std::string_view text, const DecodeOptions& options = {});
+// app-backup.json
+[[nodiscard]] Read<AppBackup> read_app_backup(std::string_view text, const DecodeOptions& options = {});
 // discovery-peer.json
 [[nodiscard]] Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options = {});
 // grant.json

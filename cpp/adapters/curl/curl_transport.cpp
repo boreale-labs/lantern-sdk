@@ -4,6 +4,8 @@
 #include <array>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -34,6 +36,11 @@ struct Transfer
     bool informational       = false; // headers of a 1xx answer, skipped
     bool stopped             = false; // the handler asked to stop
     bool key_refused         = false;
+    // A body read a piece at a time (Request::source)
+    UploadSource* source      = nullptr;
+    std::uint64_t source_size = 0;
+    std::uint64_t source_at   = 0;
+    std::optional<Error> source_error;
 };
 
 bool ascii_digit(char c) noexcept
@@ -98,6 +105,34 @@ std::size_t on_body(char* data, std::size_t size, std::size_t count, void* user)
         return 0;
     }
     return length;
+}
+
+std::size_t on_source(char* buffer, std::size_t size, std::size_t count, void* user)
+{
+    auto& transfer    = *static_cast<Transfer*>(user);
+    const auto length = static_cast<std::size_t>(
+        std::min<std::uint64_t>(size * count, transfer.source_size - transfer.source_at));
+    if (length == 0)
+        return 0;
+    if (auto got
+        = transfer.source->read(transfer.source_at, std::as_writable_bytes(std::span(buffer, length)));
+        !got)
+    {
+        transfer.source_error = got.error();
+        return CURL_READFUNC_ABORT;
+    }
+    transfer.source_at += length;
+    return length;
+}
+
+// libcurl sends the body again, from its start, when a connection it reused was closed under it.
+int on_source_seek(void* user, curl_off_t offset, int origin)
+{
+    auto& transfer = *static_cast<Transfer*>(user);
+    if (origin != SEEK_SET || offset < 0 || std::cmp_greater(offset, transfer.source_size))
+        return CURL_SEEKFUNC_FAIL;
+    transfer.source_at = static_cast<std::uint64_t>(offset);
+    return CURL_SEEKFUNC_OK;
 }
 
 // The leaf certificate, in PEM, as libcurl's certinfo gives it.
@@ -264,7 +299,8 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
             return fail(Category::memory, "libcurl could not hold the headers");
     }
     // No 100-continue round trip, and no Content-Type of libcurl's own
-    if (!headers.add("Expect:") || (request.body.empty() && !headers.add("Content-Type:")))
+    if (!headers.add("Expect:")
+        || (request.body.empty() && request.source == nullptr && !headers.add("Content-Type:")))
         return fail(Category::memory, "libcurl could not hold the headers");
 
     const std::string target(request.url);
@@ -304,7 +340,19 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
         {
             const std::string method(method_name(request.method));
             curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, method.c_str()); // copied too
-            if (request.method != Method::delete_ || !request.body.empty())
+            if (request.source != nullptr)
+            {
+                transfer.source      = request.source;
+                transfer.source_size = request.source_size;
+                curl_easy_setopt(handle, CURLOPT_POST, 1L);
+                curl_easy_setopt(
+                    handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.source_size));
+                curl_easy_setopt(handle, CURLOPT_READFUNCTION, on_source);
+                curl_easy_setopt(handle, CURLOPT_READDATA, &transfer);
+                curl_easy_setopt(handle, CURLOPT_SEEKFUNCTION, on_source_seek);
+                curl_easy_setopt(handle, CURLOPT_SEEKDATA, &transfer);
+            }
+            else if (request.method != Method::delete_ || !request.body.empty())
             {
                 curl_easy_setopt(
                     handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
@@ -360,6 +408,8 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
             request.check != nullptr
                 ? "the peer's key was not accepted (SPEC.md 19.6)"
                 : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
+    if (transfer.source_error)
+        return std::unexpected(*transfer.source_error);
     if (transfer.stopped || code == CURLE_OK)
         return {};
     switch (code)

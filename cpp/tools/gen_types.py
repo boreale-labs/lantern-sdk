@@ -80,6 +80,8 @@ DOCUMENTS = [
     ("messages.json", "read_messages", "Messages", "read"),
     ("message.json", "read_message", None, "read"),
     ("admin-messages.json", "read_admin_messages", "AdminMessages", "read"),
+    ("app-backups.json", "read_app_backups", "AppBackups", "read"),
+    ("app-backup.json", "read_app_backup", None, "read"),
     ("missing-request.json", "write_missing_request", "MissingRequest", "write"),
     ("homebrew-updates-request.json", "write_homebrew_updates_request", "HomebrewUpdatesRequest", "write"),
     ("discovery-request.json", "write_discovery_request", "DiscoveryRequest", "write"),
@@ -138,6 +140,7 @@ NAMED = {
     "account_device": "AccountDevice",
     "message": "Message",
     "message_subject": "MessageSubject",
+    "app_backup": "AppBackup",
 }
 
 # Inline objects whose place-made name reads badly.

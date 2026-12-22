@@ -86,10 +86,10 @@ std::uint64_t number_of(const json::Value& value, std::string_view key)
     return *number;
 }
 
-// An archive of the vectors: hex, or {"size": n} of bytes i % 251.
-std::vector<std::byte> archive_of(const json::Value& backup)
+// An archive of the vectors (an app's `content`): hex, or {"size": n} of bytes i % 251.
+std::vector<std::byte> archive_of(const json::Value& backup, std::string_view member = "archive")
 {
-    const json::Value* archive = backup.find("archive");
+    const json::Value* archive = backup.find(member);
     REQUIRE(archive != nullptr);
     std::vector<std::byte> out;
     if (archive->is_string())
@@ -365,6 +365,101 @@ TEST_CASE("encrypted saves: every backup the vectors refuse is refused, and rest
         // app keeps nothing of it, and the last chunk never reached it
         CHECK(out.bytes.size() < 65536 + 1);
     }
+}
+
+TEST_CASE("app backups: the wrapping key each homebrew's id gives (L-9.5-5)")
+{
+    const auto doc = vectors("app-backups.json");
+    CHECK(number_of(doc.root(), "chunk") == save_chunk_size);
+    CHECK(number_of(doc.root(), "header") == save_header_size);
+    for (const json::Value& v : doc.root().find("wrapping")->items())
+    {
+        const auto key = SaveKey::from_bytes(fixed<32>(text_of(v, "save_key")));
+        const auto id  = key.id_text();
+        CHECK(std::string_view(id.data(), id.size()) == text_of(v, "key_id"));
+        SaveKeyBytes wrap {};
+        REQUIRE(key.app_wrapping_key(text_of(v, "homebrew"), wrap));
+        CHECK(hex(wrap) == text_of(v, "wrapping_key"));
+        CHECK(wrap != key.wrapping_key());
+    }
+}
+
+TEST_CASE("app backups: each one, byte for byte, and back")
+{
+    const auto doc = vectors("app-backups.json");
+    for (const json::Value& v : doc.root().find("backups")->items())
+    {
+        CAPTURE(text_of(v, "name"));
+        const auto homebrew = text_of(v, "homebrew");
+        const auto key      = SaveKey::from_bytes(fixed<32>(text_of(v, "save_key")));
+        const auto header   = make_save_header(
+            key, fixed<32>(text_of(v, "file_key")), fixed<24>(text_of(v, "wrap_nonce")), homebrew);
+        REQUIRE(header);
+        CHECK(hex(*header) == text_of(v, "header"));
+        const auto plain = archive_of(v, "content");
+        Vector<std::byte> sealed;
+        REQUIRE(encrypt_save(key, *header, plain, sealed, homebrew));
+        CHECK(sealed.size() == number_of(v, "size"));
+        const auto digest = to_hex(Sha256::of(std::span<const std::byte>(sealed)));
+        CHECK(std::string_view(digest.data(), digest.size()) == text_of(v, "sha256"));
+        if (const json::Value* whole = v.find("encrypted"))
+            CHECK(hex(sealed) == whole->text());
+        std::size_t at   = save_header_size;
+        std::size_t left = plain.size();
+        for (const json::Value& tag : v.find("chunk_tags")->items())
+        {
+            const std::size_t length = std::min(save_chunk_size, left);
+            at += length;
+            left -= length;
+            CHECK(hex(std::span<const std::byte>(sealed).subspan(at, 16)) == tag.text());
+            at += 16;
+        }
+        CHECK(at == sealed.size());
+
+        // Sealed as it is read, and opened a few bytes at a time
+        MemorySource source(plain);
+        auto encrypting = EncryptingSource::create(key, *header, source, plain.size(), {}, homebrew);
+        REQUIRE(encrypting);
+        std::vector<std::byte> streamed(static_cast<std::size_t>(encrypting->size()));
+        for (std::size_t i = 0; i < streamed.size(); i += 1000)
+            REQUIRE(encrypting->read(
+                i, std::span(streamed).subspan(i, std::min<std::size_t>(1000, streamed.size() - i))));
+        CHECK(std::ranges::equal(streamed, sealed));
+        Collect opened;
+        DecryptingSink sink(key, opened, {}, homebrew);
+        for (std::size_t i = 0; i < streamed.size(); i += 4093)
+            REQUIRE(sink.write(std::span<const std::byte>(streamed).subspan(
+                i, std::min<std::size_t>(4093, streamed.size() - i))));
+        REQUIRE(sink.finish());
+        CHECK(opened.bytes == plain);
+
+        // It is no save's backup, and says so
+        CHECK(app_backup_key_id(sealed));
+        CHECK_FALSE(save_key_id(sealed));
+        UploadRequest request;
+        CHECK_FALSE(encrypting->describe(request));
+        Collect none;
+        CHECK_FALSE(decrypt_save(key, sealed, none));
+        CHECK(none.bytes.empty());
+    }
+}
+
+TEST_CASE("app backups: every one the vectors refuse is refused (L-9.4-1)")
+{
+    const auto doc   = vectors("app-backups.json");
+    std::size_t seen = 0;
+    for (const json::Value& v : doc.root().find("refused")->items())
+    {
+        CAPTURE(text_of(v, "name"));
+        CHECK(v.find("opens")->boolean() == false);
+        const auto data = unhex(text_of(v, "data"));
+        const auto key  = SaveKey::from_bytes(fixed<32>(text_of(v, "save_key")));
+        Collect out;
+        CHECK_FALSE(decrypt_save(key, std::as_bytes(std::span(data)), out, {}, text_of(v, "homebrew")));
+        CHECK(out.bytes.empty());
+        ++seen;
+    }
+    CHECK(seen == 8);
 }
 
 TEST_CASE("encrypted saves: a new header for each backup, from the random source")
