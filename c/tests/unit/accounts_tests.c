@@ -493,6 +493,7 @@ static void a_memory_store_takes_accounts(void)
     CHECK(counter.live == 0);
 }
 
+/* L-4.2-3 */
 static void a_server_with_accounts_offers_pairing_and_signatures(void)
 {
     rig r;
@@ -571,6 +572,7 @@ static void a_bound_token_needs_its_signature(void)
     rig_close(&r);
 }
 
+/* L-5.2-1 */
 static void a_private_server_asks_for_a_token(void)
 {
     rig r;
@@ -596,6 +598,7 @@ static void a_private_server_asks_for_a_token(void)
     rig_close(&r);
 }
 
+/* L-5.2-3, L-5.2-14 */
 static void a_pairing_is_approved_by_the_app(void)
 {
     rig r;
@@ -665,6 +668,53 @@ static void a_pairing_is_approved_by_the_app(void)
     lantern_server_response_free(response);
     CHECK(status_of(&r, "GET", poll, NULL, NULL) == 410);
     CHECK(status_of(&r, "GET", BASE "/v1/apps", token, NULL) == 200);
+    test_now = 1790000000;
+    rig_close(&r);
+}
+
+/* L-5.2-4, L-5.7-4 */
+static void an_approval_grants_no_more_than_asked_and_held(void)
+{
+    static const char* const held[]     = { "library", "requests" };
+    static const char* const approved[] = { "library", "requests", "saves" };
+    rig r;
+    REQUIRE(rig_open(&r, (rig_kind) { .memory = true }));
+    lantern_error error       = LANTERN_INIT(lantern_error);
+    lantern_account_info noor = LANTERN_INIT(lantern_account_info);
+    noor.name                 = "noor";
+    noor.scopes               = held;
+    noor.scope_count          = 2;
+    REQUIRE_CALL(lantern_account_store_add_account(r.accounts, &noor, &error), LANTERN_OK, &error);
+    const lantern_str owner = { "noor", 4 };
+
+    /* noor holds `requests`, which the device did not ask for; it asked for `saves`, which noor lacks. The
+     * same whether the approval names the scopes or leaves them out. */
+    for (size_t named = 0; named < 2; ++named)
+    {
+        lantern_server_response* response = NULL;
+        REQUIRE_STATUS(
+            ask(&r, "POST", BASE "/v1/pairing", NULL,
+                "{\"schema\":1,\"device\":\"Test console\",\"scopes\":[\"library\",\"saves\"]}", &response),
+            LANTERN_OK);
+        REQUIRE(lantern_server_response_status(response) == 200);
+        char code[16], poll[96];
+        REQUIRE(member_of(response, "\"code\":\"", code, sizeof(code)));
+        REQUIRE(member_of(response, "\"poll\":\"", poll, sizeof(poll)));
+        lantern_server_response_free(response);
+        const lantern_str given  = { code, strlen(code) };
+        lantern_strings* granted = NULL;
+        REQUIRE_CALL(lantern_server_approve_pairing(r.server, given, owner, named != 0 ? approved : NULL,
+                         named != 0 ? 3 : 0, &r.allocator, &granted, &error),
+            LANTERN_OK, &error);
+        CHECK(lantern_strings_count(granted) == 1);
+        CHECK(STR_EQ(lantern_strings_at(granted, 0), "library"));
+        lantern_strings_free(granted);
+        test_now += 10;
+        REQUIRE_STATUS(ask(&r, "GET", poll, NULL, NULL, &response), LANTERN_OK);
+        CHECK(lantern_server_response_status(response) == 200);
+        CHECK(body_has(response, "\"scopes\":[\"library\"]"));
+        lantern_server_response_free(response);
+    }
     test_now = 1790000000;
     rig_close(&r);
 }
@@ -869,6 +919,8 @@ const test_case accounts_tests[] = {
     { "accounts: a private server asks for a token, not for the handshake",
         a_private_server_asks_for_a_token },
     { "accounts: the app approves a pairing, once", a_pairing_is_approved_by_the_app },
+    { "accounts: an approval grants no more than asked and held",
+        an_approval_grants_no_more_than_asked_and_held },
     { "accounts: the app refuses a pairing", a_pairing_is_refused_by_the_app },
     { "accounts: the app's store knows the tokens", the_app_s_store_knows_the_tokens },
     { "accounts: the app's store keeps the pairings and polls them", the_app_s_store_keeps_the_pairings },

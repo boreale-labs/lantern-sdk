@@ -111,6 +111,7 @@ func (r response) json(t *testing.T, into any) {
 	}
 }
 
+// L-12-1, L-12-2
 func (r response) problem(t *testing.T, status int, code string) {
 	t.Helper()
 	if r.StatusCode != status {
@@ -170,6 +171,7 @@ func names(apps []lantern.App) []string {
 	return out
 }
 
+// L-4.2-1, L-4.2-2, L-4.2-3
 func TestHandshake(t *testing.T) {
 	f := newFixture(t, server.Options{SoftwareName: "Example", SoftwareVersion: "1.2.3", Motd: "Hello"})
 	a := f.do("GET", "/.well-known/lantern", nil)
@@ -217,6 +219,7 @@ func TestHandshakeCaching(t *testing.T) {
 	}
 }
 
+// L-2.1-3
 func TestCompression(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	plain := f.get("/apps")
@@ -277,6 +280,7 @@ func (f *fixture) fileOf(t *testing.T, name string, code int64) string {
 	return ""
 }
 
+// L-5.1-1, L-5.1-5
 func TestTokensAreRefused(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	for _, path := range []string{"/.well-known/lantern", "/api/lantern/v1/", "/api/lantern/v1/apps"} {
@@ -293,6 +297,7 @@ func TestTokensAreRefused(t *testing.T) {
 	}
 }
 
+// L-2.4-1
 func TestRoutes(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	f.get("/apps/").problem(t, 404, "not_found")
@@ -320,6 +325,7 @@ func TestRoutes(t *testing.T) {
 	}
 }
 
+// L-4.3-5, L-6.2-7, L-2.3-7, L-2.4-3, L-2.4-4, L-2.4-5, L-2.4-6, L-4.3-2, L-4.3-3, L-6.2-5, L-6.2-6
 func TestAppsListing(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	all, _ := f.apps("?page_size=1000")
@@ -387,6 +393,7 @@ func TestAppsListing(t *testing.T) {
 	}
 }
 
+// L-2.3-6, L-6.2-1
 func TestAppsSearch(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	for _, q := range []string{"éclat", "ÉCLAT", "éclat", "Eclat", "VERGER", "du v"} {
@@ -401,6 +408,7 @@ func TestAppsSearch(t *testing.T) {
 	}
 }
 
+// L-6.2-2
 func TestAppsSorts(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	added, _ := f.apps("?sort=added")
@@ -421,6 +429,7 @@ func TestAppsSorts(t *testing.T) {
 	}
 }
 
+// L-6.2-3, L-6.2-4
 func TestCursors(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	clock := &atomic.Int64{}
@@ -478,6 +487,7 @@ func (f *fixture) missing(body string, headers ...string) response {
 	return f.do("POST", "/api/lantern/v1/apps/missing", []byte(body), append([]string{"Content-Type", "application/json", "Lantern-Platform", "switch"}, headers...)...)
 }
 
+// L-6.3-1, L-6.3-3
 func TestMissing(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	list := func(r response) []string {
@@ -536,6 +546,7 @@ func TestMissing(t *testing.T) {
 	changed.problem(t, 400, "bad_request")
 }
 
+// L-2.3-1, L-4.3-4, L-6.3-2
 func TestMissingBadRequests(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	for name, body := range map[string]string{
@@ -573,6 +584,7 @@ func TestMissingBadRequests(t *testing.T) {
 	f.do("POST", "/api/lantern/v1/apps/missing", nil, "Lantern-Platform", "switch").problem(t, 400, "bad_request") // no body, no type
 }
 
+// L-6.3-2
 func TestMissingIgnoresWhatItDoesNotKnow(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	r := f.missing(`{"schema":1,"installed":[{"app_id":"0100FFFF00000000","version_code":5},{"app_id":"0100AB1200010000","version_code":0},{"app_id":"0100AB1200010000","version_code":65536}],"want":["update"],"x-extra":true}`)
@@ -588,6 +600,7 @@ func hexSum(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// L-6.6-1, L-6.6-2, L-6.6-3, L-6.6-6, L-6.6-7
 func TestFiles(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	page, _ := f.apps("?q=" + url.QueryEscape("Copper Moth") + "&type=base&format=xci")
@@ -635,6 +648,7 @@ func mustHex(s string) []byte {
 	return raw
 }
 
+// L-6.6-1, L-6.6-2, L-6.6-4
 func TestFilesUnsatisfiableAndHead(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	file := f.fileOf(t, "Copper Moth", 0)
@@ -673,6 +687,7 @@ func TestEmptyFile(t *testing.T) {
 	f.do("GET", file, nil, "Range", "bytes=-5").problem(t, 416, "bad_request")
 }
 
+// L-6.1-1
 func TestFileFromDisk(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "game.nsp")
@@ -839,6 +854,7 @@ func TestOtherBase(t *testing.T) {
 	}
 }
 
+// L-4.2-9
 func TestNew(t *testing.T) {
 	lib := server.NewMemoryLibrary("/api/lantern")
 	for name, opts := range map[string]server.Options{
@@ -898,6 +914,7 @@ func TestMemoryLibraryChecksItsApps(t *testing.T) {
 	}
 }
 
+// L-2.5-3, L-2.5-4, L-2.5-2, L-2.5-5
 func TestCORS(t *testing.T) {
 	f := newFixture(t, server.Options{CORSOrigins: []string{"https://app.example.org"}})
 	origin := "https://app.example.org"
@@ -906,8 +923,10 @@ func TestCORS(t *testing.T) {
 		r.Header.Get("Access-Control-Allow-Credentials") != "" || len(r.Header.Values("Set-Cookie")) != 0 {
 		t.Fatalf("headers: %v", r.Header)
 	}
-	for _, h := range []string{"ETag", "Content-Range", "Repr-Digest", "Retry-After", "WWW-Authenticate", "Allow", "Accept-Ranges"} {
-		if !strings.Contains(r.Header.Get("Access-Control-Expose-Headers"), h) {
+	exposed := strings.Split(r.Header.Get("Access-Control-Expose-Headers"), ", ")
+	for _, h := range []string{"Date", "ETag", "Content-Range", "Accept-Ranges", "Repr-Digest", "Retry-After", "WWW-Authenticate",
+		"Accept-Signature", "Upload-Offset", "Upload-Length", "Lantern-Chunk-Size", "Allow", "Deprecation", "Sunset", "Link"} {
+		if !slices.Contains(exposed, h) {
 			t.Fatalf("%s is not exposed: %q", h, r.Header.Get("Access-Control-Expose-Headers"))
 		}
 	}
@@ -959,6 +978,7 @@ func TestCORS(t *testing.T) {
 	f.do("OPTIONS", "/api/lantern/v1/apps", nil, "Origin", "https://evil.example.net", "Access-Control-Request-Method", "GET").problem(t, 405, "bad_request")
 }
 
+// L-2.5-1
 func TestCORSNoneByDefaultAndStar(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	r := f.get("/apps?page_size=1", "Origin", "https://app.example.org")
@@ -972,6 +992,7 @@ func TestCORSNoneByDefaultAndStar(t *testing.T) {
 	}
 }
 
+// L-2-11
 func TestHSTS(t *testing.T) {
 	lib, _ := demo.Library()
 	s, err := server.New(lib, server.Options{UID: uid, Name: "x"})

@@ -195,6 +195,7 @@ func (w *watch) ready(token, path string, headers ...string) (*stream, string) {
 	return s, ready.id
 }
 
+// L-18.1-1, L-18.1-6
 func TestEventsStream(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	s, res := w.open("et_lea", "/events")
@@ -234,6 +235,7 @@ func TestEventsStream(t *testing.T) {
 	}
 }
 
+// L-18.1-3, L-18.3-1, L-18.3-2, L-18.3-3
 func TestEventsResumeAndLongPoll(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	_, start := w.ready("et_sam", "/events")
@@ -299,6 +301,7 @@ func TestEventsResumeAndLongPoll(t *testing.T) {
 	}
 }
 
+// L-18.4-4
 func TestEventsLongPollsShareTheStreamSlots(t *testing.T) {
 	w := newWatch(t, server.Options{Events: &server.EventOptions{Heartbeat: 5, Wait: 30, Streams: 2}})
 	s, start := w.ready("et_sam", "/events")
@@ -352,6 +355,7 @@ func TestEventsLongPollsShareTheStreamSlots(t *testing.T) {
 	}
 }
 
+// L-18.1-4
 func TestEventsBadAndOldTokens(t *testing.T) {
 	w := newWatch(t, server.Options{Events: &server.EventOptions{Heartbeat: 5, Wait: 30, Keep: 2}})
 	_, start := w.ready("et_sam", "/events")
@@ -377,6 +381,7 @@ func TestEventsBadAndOldTokens(t *testing.T) {
 	}
 }
 
+// L-18.4-2
 func TestEventsStreamLimit(t *testing.T) {
 	w := newWatch(t, server.Options{Events: &server.EventOptions{Heartbeat: 5, Wait: 30, Streams: 2}})
 	var held []*stream
@@ -404,6 +409,7 @@ func TestEventsStreamLimit(t *testing.T) {
 	}
 }
 
+// L-18.1-8, L-18.2-2
 func TestEventsRevokedFrozenAndShutdown(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	s, _ := w.ready("et_sam", "/events")
@@ -437,6 +443,7 @@ func TestEventsRevokedFrozenAndShutdown(t *testing.T) {
 	}
 }
 
+// L-18.2-1
 func TestEventsOfWhoMaySee(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	kim, _ := w.ready("et_kim", "/events")
@@ -485,6 +492,7 @@ func TestEventsOfWhoMaySee(t *testing.T) {
 	}
 }
 
+// L-18.2-1
 func TestEventsRatingCap(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	w.accounts.AddUser(server.User{Name: "kid", Scopes: []string{"library"}, RatingCap: &lantern.RatingCap{Age: ptr(int64(7))}})
@@ -544,6 +552,7 @@ func TestEventsSaveAndPairing(t *testing.T) {
 	}
 }
 
+// L-19.3-1, L-19.3-2
 func TestGrants(t *testing.T) {
 	w := newWatch(t, server.Options{GrantLifetime: 120})
 	var hello lantern.Handshake
@@ -630,6 +639,7 @@ func TestGrantsAndChunksFollowTheRatingCap(t *testing.T) {
 	}
 }
 
+// L-14-5, L-22.1-1
 func TestChunkIndexes(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	apps, _ := w.apps("?platform=switch&page_size=50", "Authorization", "Bearer et_lea")
@@ -671,6 +681,7 @@ func TestChunkIndexes(t *testing.T) {
 	}
 }
 
+// L-18.4-1
 func TestHandshakeOfEventsAndSync(t *testing.T) {
 	w := newWatch(t, server.Options{Events: &server.EventOptions{Heartbeat: 20, Streams: 3, Wait: 90}})
 	var hello lantern.Handshake
@@ -738,6 +749,7 @@ func (w *watch) generation(token string) string {
 	return doc.Generation
 }
 
+// L-20.4-1
 func TestSyncMergeAndRead(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	var overview struct {
@@ -848,6 +860,7 @@ func TestSyncMergeAndRead(t *testing.T) {
 	}
 }
 
+// L-20.4-3, L-20.4-4, L-20.4-5, L-20.4-6
 func TestSyncRefusals(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	gen := w.generation("et_sam")
@@ -911,6 +924,7 @@ func TestSyncRefusals(t *testing.T) {
 	}
 }
 
+// L-20.5-4
 func TestSyncLimitsDeletionsAndErasing(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	// limits.sync_items is 413 beyond
@@ -995,6 +1009,7 @@ func mustGeneration(t *testing.T, store *server.MemorySync) string {
 	return gen
 }
 
+// L-5.7-7, L-20.5-3
 func TestDeletingAnAccountErasesItsSyncData(t *testing.T) {
 	w := newWatch(t, server.Options{})
 	gen := w.generation("et_sam")

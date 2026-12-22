@@ -204,6 +204,7 @@ static lantern_status fetch(
 }
 
 /* Each row of § 19.6's table, over a connection: goes on, or asks and is refused. */
+/* L-19.6-3, L-19.6-4 */
 static void states_of_the_vectors(void)
 {
     REQUIRE(COUNT(peer_cases) >= 17);
@@ -262,6 +263,7 @@ static void states_of_the_vectors(void)
     }
 }
 
+/* L-19.5-5 */
 static void identities_of_the_vectors(void)
 {
     REQUIRE(COUNT(identity_cases) >= 7);
@@ -278,6 +280,7 @@ static void identities_of_the_vectors(void)
 }
 
 /* What an app gets that configured nothing: every peer refused, nothing sent. */
+/* L-19.6-5 */
 static void refused_by_default(void)
 {
     for (int tls = 0; tls < 2; ++tls)

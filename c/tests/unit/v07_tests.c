@@ -106,6 +106,7 @@ static void canonical_vectors(void)
     CHECK(lantern_canonical_json("{\"a\":1,\"a\":2}", 13, NULL, &out, NULL) < 0);
 }
 
+/* L-22.3-1 */
 static void chunk_indexes_of_the_vectors(void)
 {
     REQUIRE(COUNT(chunk_cases) == 6);
@@ -615,6 +616,7 @@ static void update_that_goes_wrong(lie what)
     setup_close(&s);
 }
 
+/* L-22.3-2, L-22.3-4 */
 static void update_with_a_chunk_changed(void)
 {
     update_that_goes_wrong(LIE_CHUNK);
@@ -623,6 +625,7 @@ static void update_with_a_range_cut(void)
 {
     update_that_goes_wrong(LIE_CUT);
 }
+/* L-22.3-4 */
 static void update_with_a_short_range(void)
 {
     update_that_goes_wrong(LIE_SHORT);

@@ -109,6 +109,7 @@ func (k *keep) post(token, title string, data []byte, headers ...string) respons
 	return k.as(token, "POST", "/saves/"+title, data, append([]string{"Content-Type", "application/zip", "Content-Digest", digestOf(k.t, data)}, headers...)...)
 }
 
+// L-9.1-3
 func TestSaveInOneRequest(t *testing.T) {
 	k := newKeep(t, server.Options{SaveLimits: server.SaveLimits{Body: 4096, Kept: 2}})
 	data := zipOf(t, 100)
@@ -190,6 +191,7 @@ func TestSaveInOneRequest(t *testing.T) {
 	k.as("et_lea", "DELETE", "/saves/"+saveTitle+"/"+secondDoc.SaveID, nil).problem(t, 404, "not_found")
 }
 
+// L-4.3-4, L-9.2-1, L-9.4-5
 func TestSaveRefusals(t *testing.T) {
 	k := newKeep(t, server.Options{SaveLimits: server.SaveLimits{Body: 1024}})
 	data := zipOf(t, 10)
@@ -237,6 +239,7 @@ func TestSaveRefusals(t *testing.T) {
 	}
 }
 
+// L-9.3-1, L-9.3-3, L-9.3-4, L-3.2-6, L-9.3-2
 func TestSaveUploads(t *testing.T) {
 	k := newKeep(t, server.Options{SaveLimits: server.SaveLimits{Body: 1024, Size: 4096, Chunk: 100, Upload: time.Hour}})
 	data := zipOf(t, 150)
@@ -333,6 +336,8 @@ func TestSaveUploads(t *testing.T) {
 }
 
 // An encrypted backup is kept as it comes (SPEC.md § 9.4): the server reads its header's magic and key id, nothing more.
+//
+// L-9.4-4
 func TestEncryptedSaves(t *testing.T) {
 	k := newKeep(t, server.Options{EncryptedSaves: true})
 	key, err := lantern.GenerateSaveKey()
@@ -431,6 +436,7 @@ func TestSignedSaves(t *testing.T) {
 	f.do("POST", path, big, flatten(h)...).problem(t, 413, "too_large")
 }
 
+// L-11-1, L-11-2, L-11-3
 func TestRequests(t *testing.T) {
 	k := newKeep(t, server.Options{})
 	const title = "0100FFFF00010000"
@@ -506,6 +512,7 @@ func TestRequests(t *testing.T) {
 	k.as("et_sam", "DELETE", "/requests/"+id, nil).problem(t, 404, "not_found")
 }
 
+// L-11-4, L-11-5
 func TestAdminRequests(t *testing.T) {
 	k := newKeep(t, server.Options{})
 	ask := func(token, title string) lantern.TitleRequest {
@@ -636,6 +643,7 @@ func TestAdminAccounts(t *testing.T) {
 	k.as("et_sam", "GET", "/saves", nil).problem(t, 403, "forbidden") // a token never holds a scope its account lost
 }
 
+// L-5.7-2, L-5.7-3
 func TestAdminDevicesAndPairings(t *testing.T) {
 	f, _, clk := private(t, server.Options{})
 	_ = clk
@@ -724,6 +732,7 @@ func (r response) problemOrNoContent(t *testing.T) {
 	}
 }
 
+// L-5.5-1, L-5.5-4
 func TestInvitations(t *testing.T) {
 	k := newKeep(t, server.Options{})
 	expires := func(d time.Duration) string { return k.clk.now().Add(d).Format("2006-01-02T15:04:05Z") }
@@ -832,6 +841,7 @@ func TestInvitations(t *testing.T) {
 	redeem(inv3.Code, "library").problem(t, 410, "gone")
 }
 
+// L-5.7-7, L-5.7-6
 func TestDeleteAccount(t *testing.T) {
 	k := newKeep(t, server.Options{})
 	data := zipOf(t, 50)

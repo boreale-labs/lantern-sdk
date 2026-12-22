@@ -500,6 +500,7 @@ static void the_apps_signer(void)
     fixture_close(&f);
 }
 
+/* L-2-2, L-3.2-3 */
 static void errors_of_the_server(void)
 {
     fixture f;
@@ -584,6 +585,7 @@ static void on_deprecation(void* user, lantern_str url, lantern_str deprecation,
     CHECK(STR_EQ(sunset, "Sun, 01 Nov 2026 00:00:00 GMT"));
 }
 
+/* L-3.4-5 */
 static void deprecations_and_unoffered_families(void)
 {
     fixture f;
@@ -676,6 +678,7 @@ static lantern_credential_store* make_store(memory_store* memory)
     return store;
 }
 
+/* L-5.4-2, L-5.4-3 */
 static void pairing_with_a_key(void)
 {
     fixture f;
@@ -806,6 +809,7 @@ static void credentials_set_by_hand(void)
 }
 
 /* A file's bytes, its listing's digest, and a server that cuts the first answer. */
+/* L-6.6-5 */
 static void downloads_checked_and_resumed(void)
 {
     fixture f;

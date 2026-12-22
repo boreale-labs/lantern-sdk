@@ -721,6 +721,19 @@ static lantern_server_response* send_save(
     return response;
 }
 
+/* Whether the answer has this header, of this value */
+static bool header_is(const lantern_server_response* response, const char* name, const char* value)
+{
+    for (size_t i = 0; i < lantern_server_response_header_count(response); ++i)
+    {
+        const lantern_header header = lantern_server_response_header(response, i);
+        if (STR_EQ(header.name, name))
+            return STR_EQ(header.value, value);
+    }
+    return false;
+}
+
+/* L-9.1-1, L-9.1-3, L-9.2-1 */
 static void exercise_a_store(rig* r)
 {
     uint8_t archive[3000];
@@ -771,6 +784,13 @@ static void exercise_a_store(rig* r)
         ask(r, "POST", BASE "/v1/saves/" LAMP, NOOR, wrong, 2, archive, sizeof(archive), &response),
         LANTERN_OK);
     CHECK(lantern_server_response_status(response) == 422);
+    CHECK(body_has(response, "digest_mismatch"));
+    lantern_server_response_free(response);
+    /* Without a digest, too */
+    REQUIRE_STATUS(
+        ask(r, "POST", BASE "/v1/saves/" LAMP, NOOR, wrong, 1, archive, sizeof(archive), &response),
+        LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 400);
     lantern_server_response_free(response);
     REQUIRE_STATUS(ask(r, "GET", BASE "/v1/saves", NOOR, NULL, 0, NULL, 0, &response), LANTERN_OK);
     CHECK(body_has(response, "\"saves\":[]"));
@@ -778,6 +798,7 @@ static void exercise_a_store(rig* r)
 }
 
 /* An upload in chunks of 400 bytes: opened, resumed from where it stands, cut by a wrong digest, finished */
+/* L-9.3-2, L-9.3-3 */
 static void exercise_an_upload(rig* r)
 {
     uint8_t archive[1000];
@@ -808,13 +829,26 @@ static void exercise_an_upload(rig* r)
         { "Content-Digest", digest } };
     REQUIRE_STATUS(ask(r, "PATCH", address, NOOR, chunk, 3, archive, 400, &response), LANTERN_OK);
     CHECK(lantern_server_response_status(response) == 204);
+    CHECK(header_is(response, "Upload-Offset", "400"));
+    lantern_server_response_free(response);
+    REQUIRE_STATUS(ask(r, "HEAD", address, NOOR, NULL, 0, NULL, 0, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 204);
+    CHECK(header_is(response, "Upload-Offset", "400"));
+    CHECK(header_is(response, "Upload-Length", "1000"));
+    CHECK(header_is(response, "Lantern-Chunk-Size", "400"));
     lantern_server_response_free(response);
     /* Another offset than the server's is a conflict; another account sees nothing */
     chunk[1].value = "5";
     REQUIRE_STATUS(ask(r, "PATCH", address, NOOR, chunk, 2, archive, 100, &response), LANTERN_OK);
     CHECK(lantern_server_response_status(response) == 409);
+    CHECK(header_is(response, "Upload-Offset", "400"));
     lantern_server_response_free(response);
     CHECK(status_of(r, "HEAD", address, MIRA) == 404);
+    /* A chunk larger than the server's */
+    chunk[1].value = "400";
+    REQUIRE_STATUS(ask(r, "PATCH", address, NOOR, chunk, 2, archive + 400, 500, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 413);
+    lantern_server_response_free(response);
     /* A chunk with the digest of another is refused whole */
     chunk[1].value     = "400";
     header_pair bad[3] = { chunk[0], chunk[1],
@@ -842,6 +876,7 @@ static void exercise_an_upload(rig* r)
     CHECK(status_of(r, "DELETE", target, NOOR) == 204);
 }
 
+/* L-9.4-4 */
 static void an_encrypted_backup_is_kept_as_sent(rig* r)
 {
     uint8_t sealed[900];
@@ -906,6 +941,7 @@ static void the_librarys_own_store_keeps_them_in_memory(void)
     rig_close(&r);
 }
 
+/* L-9.4-5 */
 static void a_server_that_keeps_no_encrypted_backup_refuses_one(void)
 {
     rig r;

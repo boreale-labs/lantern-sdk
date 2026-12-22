@@ -177,6 +177,7 @@ func TestHandshakeAndErrors(t *testing.T) {
 	}
 }
 
+// L-2-2
 func TestPlainHTTPIsLoopbackOnly(t *testing.T) {
 	if _, err := client.New("http://nas.example.org/", client.Options{}); !errors.Is(err, lantern.ErrInsecureTransport) {
 		t.Fatalf("%v", err)
@@ -312,6 +313,7 @@ func TestSlowDownAndRedirects(t *testing.T) {
 	}
 }
 
+// L-2.4-2
 func TestRedirectIsRefused(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/elsewhere", http.StatusFound)
@@ -389,6 +391,7 @@ func TestDeprecation(t *testing.T) {
 	}
 }
 
+// L-3.2-3
 func TestNewerSchemaHandshakeIsAbsent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

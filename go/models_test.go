@@ -116,6 +116,7 @@ func TestAFieldOfTheWrongTypeIsRefused(t *testing.T) {
 	}
 }
 
+// L-3.2-3
 func TestANewerSchemaIsAbsent(t *testing.T) {
 	var doc map[string]any
 	_ = json.Unmarshal(testutil.Read(t, "examples", "v1", "handshake.json"), &doc)

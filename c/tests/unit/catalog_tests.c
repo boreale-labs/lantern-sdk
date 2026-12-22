@@ -339,6 +339,7 @@ static bool body_has(const lantern_server_response* response, const char* part)
     return body.data != NULL && strstr(body.data, part) != NULL;
 }
 
+/* L-7.1-1 */
 static void titles_are_served(void)
 {
     rig r;
@@ -458,6 +459,7 @@ static bool since_of(const lantern_server_response* response, char* out, size_t 
     return true;
 }
 
+/* L-6.4-1, L-7.3-1 */
 static void the_journal_is_served(void)
 {
     rig r;

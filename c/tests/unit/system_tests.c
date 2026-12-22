@@ -133,6 +133,7 @@ static void download(const char* device, bool exact, user_says* user, bool with_
     lantern_transport_free(transport);
 }
 
+/* L-6.1-8, L-6.1-9 */
 static void said_before_a_download(void)
 {
     /* Nobody told: an exact version is refused, a floor goes on */

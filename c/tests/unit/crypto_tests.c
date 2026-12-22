@@ -173,6 +173,7 @@ static lantern_code check_one(
     return LANTERN_CODE_NONE;
 }
 
+/* L-5.4-6 */
 static void every_refused_request(void)
 {
     lantern_device_key* key = vector_key();
@@ -270,6 +271,7 @@ static void http_dates(void)
     CHECK(!lantern_parse_http_date(NULL, &seconds));
 }
 
+/* L-2-1 */
 static void the_server_key(void)
 {
     lantern_error error = LANTERN_INIT(lantern_error);

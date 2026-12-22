@@ -216,6 +216,7 @@ static void a_library_that_is_not_watched_is_not_asked(void)
     rig_close(&r);
 }
 
+/* L-18.1-2, L-18.1-6 */
 static void a_stream_says_ready_then_what_the_library_changes(void)
 {
     rig r;
@@ -266,6 +267,7 @@ static void a_stream_says_ready_then_what_the_library_changes(void)
     rig_close(&r);
 }
 
+/* L-18.3-1 */
 static void a_long_poll_is_held_until_an_event_then_asked_again(void)
 {
     rig r;
@@ -298,6 +300,47 @@ static void a_long_poll_is_held_until_an_event_then_asked_again(void)
     CHECK(lantern_server_response_status(held) == 200);
     CHECK(body_has(held, "library"));
     lantern_server_response_free(held);
+    rig_close(&r);
+}
+
+/* L-18.1-3, L-18.1-10 */
+static void a_stream_resumed_gives_what_was_missed_first(void)
+{
+    rig r;
+    REQUIRE(rig_open(&r, true));
+    lantern_server_response* stream = NULL;
+    REQUIRE_STATUS(ask(&r, BASE "/v1/events", false, 0, &stream), LANTERN_OK);
+    lantern_str said = { NULL, 0 };
+    CHECK(lantern_server_response_step(stream, 0, &said, NULL));
+    char id[128];
+    REQUIRE(id_of(said, id, sizeof(id)));
+    lantern_server_response_free(stream);
+    const lantern_library_change cheat = change_of("cheats", "switch", "0100AB1200010000");
+    const lantern_library_change title = change_of("titles", "switch", "0100AB1200010000");
+    lantern_library_observer_changed(r.shelf.observer, &cheat, 1);
+    lantern_library_observer_changed(r.shelf.observer, &title, 1);
+
+    /* `ready` from the token given, then each event missed, in order, and no comment line before them */
+    char target[256];
+    snprintf(target, sizeof(target), BASE "/v1/events?since=%s", id);
+    REQUIRE_STATUS(ask(&r, target, false, 0, &stream), LANTERN_OK);
+    CHECK(lantern_server_response_step(stream, 0, &said, NULL));
+    char text[2048];
+    REQUIRE(said.size < sizeof(text));
+    memcpy(text, said.data, said.size);
+    text[said.size] = '\0';
+    char resumed[128];
+    REQUIRE(id_of(said, resumed, sizeof(resumed)));
+    CHECK(strcmp(resumed, id) == 0);
+    const char* ready  = strstr(text, "event: ready");
+    const char* first  = strstr(text, "\"cheats\"");
+    const char* second = strstr(text, "\"titles\"");
+    CHECK(ready != NULL && first != NULL && second != NULL && ready < first && first < second);
+    CHECK(strstr(text, "\n:") == NULL);
+    /* Caught up: the heartbeat comes after */
+    CHECK(lantern_server_response_step(stream, 16000, &said, NULL));
+    CHECK(said.size > 0 && said.data[0] == ':');
+    lantern_server_response_free(stream);
     rig_close(&r);
 }
 
@@ -392,6 +435,7 @@ const test_case events_server_tests[] = {
         a_stream_says_ready_then_what_the_library_changes },
     { "events: a long poll is held until an event, then asked again",
         a_long_poll_is_held_until_an_event_then_asked_again },
+    { "events: a stream resumed gives what was missed first", a_stream_resumed_gives_what_was_missed_first },
     { "events: the shutdown ends every stream and answers the held",
         the_shutdown_ends_every_stream_and_answers_the_held },
     { "events: without the option there are none", without_the_option_there_are_no_events },

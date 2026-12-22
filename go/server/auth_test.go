@@ -112,6 +112,7 @@ func paired(t *testing.T, f *fixture, clk *clock, scopes ...string) (string, *la
 	return token.Token, key
 }
 
+// L-4.2-4, L-4.2-6, L-5.1-3, L-5.2-14, L-5.4-6, L-5.4-9, L-5.4-10, L-5.6-2, L-5.7-3
 func TestPairingFlow(t *testing.T) {
 	f, accounts, clk := private(t, server.Options{CORSOrigins: []string{demo.Origin}})
 	ctx := context.Background()
@@ -309,6 +310,7 @@ func TestBearerOnlyTokens(t *testing.T) {
 	res.problem(t, 400, "key_required")
 }
 
+// L-5.4-12
 func TestPairingRequests(t *testing.T) {
 	f, _, _ := private(t, server.Options{})
 	key, _ := lantern.GenerateSigningKey()
@@ -366,6 +368,7 @@ func TestPairingRequests(t *testing.T) {
 	}
 }
 
+// L-5.2-8, L-5.2-9
 func TestPairingLimits(t *testing.T) {
 	f, _, clk := private(t, server.Options{PairInterval: 10, PairExpires: 60})
 	body, _ := json.Marshal(map[string]any{"schema": 1, "device": "Lea's Switch", "scopes": []string{"library"}})

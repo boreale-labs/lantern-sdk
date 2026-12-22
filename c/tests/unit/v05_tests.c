@@ -229,6 +229,7 @@ static bool on_heartbeat(void* user)
     return true;
 }
 
+/* L-18.1-5 */
 static void the_event_stream_and_long_polling(void)
 {
     setup s;
@@ -305,6 +306,7 @@ static void the_event_stream_and_long_polling(void)
     setup_close(&s);
 }
 
+/* L-19.4-1 */
 static void grants_of_the_vectors(void)
 {
     REQUIRE(COUNT(grant_cases) == 7);
@@ -423,6 +425,7 @@ static int64_t gate_time(void* user)
     return grant_cases[0].peer_time;
 }
 
+/* L-19.4-1 */
 static void the_gate_of_a_console_that_shares(void)
 {
     const grant_case* valid = &grant_cases[0];
@@ -510,6 +513,7 @@ static void the_gate_of_a_console_that_shares(void)
     lantern_clock_free(time_source);
 }
 
+/* L-20.4-1, L-20.4-2 */
 static void sync_merge_of_the_vectors(void)
 {
     int64_t now = 0;
@@ -613,6 +617,7 @@ static void wishes_and_what_is_installed(void)
     lantern_string_free(value);
 }
 
+/* L-20.1-1 */
 static void sync_only_with_consent(void)
 {
     setup s;
@@ -877,6 +882,7 @@ static const backup_case* backup_named(const char* name)
     return NULL;
 }
 
+/* L-9.4-1 */
 static void encrypted_saves_refused(void)
 {
     for (size_t i = 0; i < COUNT(refused_backups); ++i)
@@ -981,6 +987,7 @@ static lantern_status fill_seven(void* user, uint8_t* out, size_t size)
     return LANTERN_OK;
 }
 
+/* L-9.4-3 */
 static void encrypted_saves_uploads(void)
 {
     setup s;
@@ -1076,6 +1083,7 @@ static lantern_status no_file(
     return LANTERN_OK;
 }
 
+/* L-21.1-2 */
 static void static_libraries(void)
 {
     for (size_t i = 0; i < COUNT(static_paths); ++i)

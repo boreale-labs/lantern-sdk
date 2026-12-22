@@ -120,6 +120,7 @@ func newDeltaWith(t *testing.T, opts client.Options) (*deltaServer, *client.Clie
 	return s, c, app, older
 }
 
+// L-22.1-2
 func TestDownloadWithSeedsReadsOnlyWhatChanged(t *testing.T) {
 	s, c, app, older := newDelta(t)
 	path := filepath.Join(t.TempDir(), "game.nsp")
@@ -143,6 +144,7 @@ func TestDownloadWithSeedsReadsOnlyWhatChanged(t *testing.T) {
 	}
 }
 
+// L-22.3-2, L-22.3-3, L-22.3-4
 func TestDownloadWithSeedsReadsTheWholeFileWhenItCannot(t *testing.T) {
 	for name, tc := range map[string]struct {
 		set   func(s *deltaServer, app *lantern.App)
@@ -283,6 +285,7 @@ func TestDownloadWithSeedsViaReadsRangesFromMirrorsAndPeers(t *testing.T) {
 
 // SPEC.md § 19.6 holds for a differential download too: a peer is judged on the connection the grant
 // goes over, its user is asked once a transfer, and a peer that is refused gets no grant.
+// L-19.6-1
 func TestDownloadWithSeedsViaJudgesAPeerBeforeTheGrant(t *testing.T) {
 	const pinned = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"
 	for name, k := range map[string]struct {

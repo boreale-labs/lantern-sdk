@@ -12,6 +12,7 @@ import (
 	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
 )
 
+// L-8.2-4
 func TestHomebrewPathVectors(t *testing.T) {
 	var v struct {
 		Paths []struct {
@@ -133,6 +134,7 @@ func TestHomebrewSignatureOfAnUnknownAlgorithmIsNotValid(t *testing.T) {
 	}
 }
 
+// L-8.7-2
 func TestHomebrewRequiresVectors(t *testing.T) {
 	var v struct {
 		Cases []struct {
@@ -166,6 +168,7 @@ func file(path string) lantern.ManifestEntry {
 	return lantern.ManifestEntry{Path: path, Size: 1, SHA256: strings.Repeat("1", 64)}
 }
 
+// L-8.3-2
 func TestPlanInstallKeepsToTheProfilesRoots(t *testing.T) {
 	good := archive(file("/switch/org.example.frostline/a.nro"), file("/config/org.example.frostline/s.ini"), file("/atmosphere/x"))
 	plan, err := lantern.PlanInstall(hb(t, "switch", good), good)
@@ -196,6 +199,7 @@ func TestPlanInstallKeepsToTheProfilesRoots(t *testing.T) {
 	}
 }
 
+// L-8.2-8
 func TestPickPackageByArchitecture(t *testing.T) {
 	e := hb(t, "linux", lantern.Package{Format: "zip", File: "any"})
 	e.Packages = []lantern.Package{{File: "arm", Arch: []string{"aarch64"}}, {File: "x64", Arch: []string{"x86_64"}}}
@@ -214,6 +218,7 @@ func TestPickPackageByArchitecture(t *testing.T) {
 	}
 }
 
+// L-8.6-3, L-8.6-4
 func TestPortDataIsChecked(t *testing.T) {
 	raw := `{"id":"org.example.harbor","platform":"linux","kind":"port","name":"H","version":"1","build":1,
 	 "package":{"format":"zip","file":"f","size":1,"sha256":"` + strings.Repeat("a", 64) + `","manifest_sha256":"` + strings.Repeat("b", 64) + `","manifest":[]},
@@ -250,6 +255,7 @@ func TestPortDataIsChecked(t *testing.T) {
 	}
 }
 
+// L-8.4-3
 func TestKeyPinning(t *testing.T) {
 	pinned := "A"
 	e := &lantern.Homebrew{Signature: &lantern.Signature{PublicKey: "A"}}

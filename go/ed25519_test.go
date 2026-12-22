@@ -10,6 +10,7 @@ import (
 	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
 )
 
+// L-8.4-4
 func TestEd25519RefusedVectors(t *testing.T) {
 	var v struct {
 		SmallOrder []string `json:"small_order"`

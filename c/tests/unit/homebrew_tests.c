@@ -33,6 +33,7 @@ static const lantern_homebrew* find(const lantern_homebrew_page* page, const cha
     return NULL;
 }
 
+/* L-8.4-2 */
 static void a_package_planned_and_verified(void)
 {
     size_t size = 0;
@@ -90,6 +91,7 @@ static void a_package_planned_and_verified(void)
     free(text);
 }
 
+/* L-8.2-8 */
 static void packages_per_architecture(void)
 {
     char* text                  = NULL;
@@ -140,6 +142,7 @@ static lantern_status pin_store(void* user, lantern_str platform, lantern_str id
     return LANTERN_OK;
 }
 
+/* L-8.4-3 */
 static void pins_of_homebrew_keys(void)
 {
     pins kept                       = { 0 };
@@ -211,6 +214,7 @@ static lantern_status probe_sha256(void* user, lantern_str path, uint8_t out[32]
         : LANTERN_ERROR_STORAGE;
 }
 
+/* L-8.6-4 */
 static void a_ports_data(void)
 {
     char* text                  = NULL;
@@ -259,6 +263,7 @@ static void a_ports_data(void)
     free(text);
 }
 
+/* L-8.7-2 */
 static void requirements(void)
 {
     char* text                  = NULL;
@@ -317,6 +322,7 @@ static void requirements(void)
     free(text);
 }
 
+/* L-8.2-4 */
 static void paths_and_profiles(void)
 {
     REQUIRE(sizeof(path_vectors) / sizeof(path_vectors[0]) > 10);

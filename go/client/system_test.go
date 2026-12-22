@@ -71,6 +71,7 @@ func TestMinSystemVectors(t *testing.T) {
 	}
 }
 
+// L-6.1-8, L-6.1-9
 func TestDownloadSaysBeforeAnAppThatNeedsANewerSystem(t *testing.T) {
 	ctx := context.Background()
 	for name, c := range map[string]struct {

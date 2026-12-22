@@ -52,6 +52,7 @@ static size_t apps_of(const lantern_apps_page* page, const lantern_app** out, si
     return count;
 }
 
+/* L-6.1-3, L-6.1-4, L-6.1-5 */
 static void install_decisions_of_the_vectors(void)
 {
     for (size_t i = 0; i < COUNT(install_cases); ++i)
@@ -177,6 +178,7 @@ static int compare_words(const void* a, const void* b)
     return strcmp(*(const char* const*)a, *(const char* const*)b);
 }
 
+/* L-21.3-2 */
 static void what_is_missing_in_the_vectors(void)
 {
     memory_library memory                    = { memory_handshake, missing_library_page };
