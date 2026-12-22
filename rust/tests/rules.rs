@@ -65,6 +65,7 @@ fn what_is_not_ijson_is_refused() {
     assert!(load_json(b"[1,2,3]", 3, "d").is_err());
 }
 
+// L-13-1
 #[test]
 fn depth_and_strings_are_bounded() {
     let deep = format!("{}1{}", "[".repeat(17), "]".repeat(17));
@@ -87,6 +88,7 @@ fn text_is_clipped_on_a_boundary_and_stripped() {
     assert_eq!(printable("a\u{7}b\nc\u{9f}d", 100), "ab\ncd");
 }
 
+// L-12-4
 #[test]
 fn an_answer_is_read_by_its_status() {
     let body = br#"{"schema":1,"status":404,"code":"not_found","detail":"no such\u0007 title"}"#;

@@ -46,7 +46,7 @@ def call(
     raw = b""
     if body is not None:
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-        headers.setdefault("Content-Type", "application/json")
+        headers.setdefault("Content_Type", "application/json")
     hdrs = Headers({k.replace("_", "-"): v for k, v in headers.items()})
     return app.handle(ServerRequest(method, path, query or {}, hdrs, raw))
 
@@ -458,6 +458,7 @@ def test_homebrew(app: LanternApp) -> None:
     )
 
 
+# L-10-4
 def test_cheats(app: LanternApp) -> None:
     sets = body(call(app, "GET", BASE + "/cheats"))
     assert schema.validate("cheats", sets) == [] and len(sets["cheats"]) == 3
@@ -577,6 +578,7 @@ def _starjar() -> tuple[Homebrew, dict[str, FileRef]]:
     ), {package.file: file}
 
 
+# L-8.4-1, L-8.4-5
 def test_check_homebrew() -> None:
     entry, files = _starjar()
     assert check_homebrew(entry) == []
@@ -593,6 +595,8 @@ def test_check_homebrew() -> None:
     other = FileRef.of_bytes(b"another file")
     with pytest.raises(ValueError, match="not its package"):
         lib.add_homebrew(entry, {entry.package.file: other})
+    with pytest.raises(ValueError, match="signature"):
+        lib.add_homebrew(forged, files)
     assert lib.add_homebrew(entry, files).package.file.startswith("/api/lantern/v1/files/f_")
 
 

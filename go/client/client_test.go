@@ -146,6 +146,7 @@ func serve(t *testing.T, s *shelf, tls bool) *httptest.Server {
 	return srv
 }
 
+// L-2-5, L-2-7
 func TestHandshakeAndErrors(t *testing.T) {
 	s := newShelf(t)
 	srv := serve(t, s, false)
@@ -249,6 +250,7 @@ func TestPairingSignsEveryRequest(t *testing.T) {
 	}
 }
 
+// L-5.4-8
 func TestSignatureRetries(t *testing.T) {
 	s := newShelf(t)
 	srv := serve(t, s, false)
@@ -325,6 +327,7 @@ func TestRedirectIsRefused(t *testing.T) {
 	}
 }
 
+// L-5.3-3
 func TestPinAndTrustOnFirstUse(t *testing.T) {
 	s := newShelf(t)
 	srv := serve(t, s, true)

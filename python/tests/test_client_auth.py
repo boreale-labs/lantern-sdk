@@ -143,6 +143,7 @@ def test_a_refused_pairing_and_a_slow_down() -> None:
     assert waits == [9.0]
 
 
+# L-5.4-8
 def test_a_signature_expired_signs_again_once_with_the_servers_clock() -> None:
     server = datetime.now(UTC) + timedelta(hours=5)
     count = {"apps": 0}
@@ -177,6 +178,7 @@ def test_the_handshake_s_date_sets_the_clock() -> None:
     assert near.core.clock_offset == 0
 
 
+# L-2-8
 def test_signatures_go_to_the_origin_alone() -> None:
     c, t = client(
         lambda r: doc(body=signed_hello()) if "well-known" in r.url else (200, {}, b"abc"), token="et_lea", key=KEY

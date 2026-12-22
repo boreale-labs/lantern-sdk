@@ -34,6 +34,7 @@ def test_a_deprecated_route_says_so_on_every_answer() -> None:
     assert "Deprecation" not in call(server, "GET", BASE).headers
 
 
+# L-3.4-2
 def test_the_longest_match_wins() -> None:
     server = app({"/v1/apps": Deprecated(SINCE), "/v1/apps/0100ABCD00010000": Deprecated(SINCE, SUNSET, LINK)})
     assert "Sunset" not in call(server, "GET", BASE + "/apps").headers  # no date known yet (a SHOULD)

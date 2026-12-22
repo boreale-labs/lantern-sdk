@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import * as zlib from "node:zlib";
 import { DocumentError, isObject, SCHEMA } from "../base.ts";
-import { acceptLanguages, JSON_TYPE, mediaType, PLATFORM_HEADER, PROBLEM_JSON } from "../http.ts";
+import { acceptLanguages, isJson, JSON_TYPE, PLATFORM_HEADER, PROBLEM_JSON } from "../http.ts";
 import { loadJson, STRING_CAPS } from "../limits.ts";
 import { receivedUri } from "../signatures.ts";
 import { isPlatform } from "../vocabulary.ts";
@@ -348,7 +348,7 @@ export function readDocument(
   caps: Readonly<Record<string, number>> = {},
 ): Record<string, unknown> {
   if (request.body.length > limit) throw new HttpProblem(413, "too_large", `At most ${limit} bytes here.`);
-  if (mediaType(request.header("Content-Type")) !== JSON_TYPE) throw badRequest("The body is application/json.");
+  if (!isJson(request.header("Content-Type"))) throw badRequest("The body is application/json.");
   let doc: unknown;
   try {
     doc = loadJson(request.body, { where: "the body", caps: { ...STRING_CAPS, ...caps } });

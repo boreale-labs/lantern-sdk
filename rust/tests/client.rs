@@ -7,6 +7,7 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use lantern_protocol::bytes::{to_base64, to_hex};
 use lantern_protocol::client::{
     AppsOptions, Client, ClientOptions, Entropy, HomebrewOptions, MissingOptions,
 };
@@ -202,6 +203,7 @@ fn a_bound_token_signs_and_the_server_takes_it() {
     assert_eq!(body["want"], json!(["update", "dlc"]));
 }
 
+// L-5.4-8
 #[test]
 fn a_clock_that_was_off_is_mended_after_signature_expired() {
     let key = DeviceKey::from_seed([9u8; 32]);
@@ -305,6 +307,24 @@ fn a_redirect_is_never_followed() {
 }
 
 #[test]
+fn every_request_says_who_asks_for_what() {
+    let fake = Fake::new(|r, _| serve(r).unwrap());
+    let mut asked = options(0.0);
+    asked.user_agent = "PaperLamp/1.2".to_owned();
+    asked.accept_language = Some("fr, en;q=0.5".to_owned());
+    let mut client = Client::new(URL, fake.clone(), asked).unwrap();
+    client.apps(&AppsOptions::default()).unwrap();
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2);
+    for r in &requests {
+        // L-2-5, L-2-6, L-2-7
+        assert_eq!(r.headers.get("User-Agent"), Some("PaperLamp/1.2"));
+        assert_eq!(r.headers.get("Accept-Language"), Some("fr, en;q=0.5"));
+        assert_eq!(r.headers.get("Lantern-Platform"), Some("switch"));
+    }
+}
+
+#[test]
 fn pairing_polls_until_the_token_arrives() {
     let key = DeviceKey::from_seed([3u8; 32]);
     let fake = Fake::new(|r, n| {
@@ -350,6 +370,24 @@ fn pairing_polls_until_the_token_arrives() {
         .unwrap();
     assert!(polled.headers.contains("Signature"));
     assert!(!polled.headers.contains("Authorization"));
+    // L-5.4-2: the pairing gives the public key. L-5.4-4: the private one goes nowhere, in no form.
+    let body = String::from_utf8(created.body.clone()).unwrap();
+    assert!(body.contains(&DeviceKey::from_seed([3u8; 32]).public_key_base64()));
+    for request in &requests {
+        let sent = everything(request);
+        assert!(!sent.contains(&to_hex(&[3u8; 32])), "{}", request.url);
+        assert!(!sent.contains(&to_base64(&[3u8; 32])), "{}", request.url);
+    }
+}
+
+/// What a request sends: its address, its headers (their `Debug` would hide the credentials) and its body.
+fn everything(request: &Request) -> String {
+    let headers: Vec<_> = request.headers.iter().collect();
+    format!(
+        "{} {headers:?} {}",
+        request.url,
+        String::from_utf8_lossy(&request.body)
+    )
 }
 
 #[test]
@@ -463,6 +501,7 @@ fn a_file_that_is_not_what_its_document_says_is_not_kept() {
     assert!(matches!(err, Error::Integrity(_)));
 }
 
+// L-2-8, L-7.1-4
 #[test]
 fn credentials_stay_on_the_servers_origin() {
     let body: &'static [u8] = b"mirrored";

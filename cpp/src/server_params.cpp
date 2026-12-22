@@ -91,10 +91,28 @@ bool is_i_json(const json::Value& value)
     }
 }
 
+// application/json, in UTF-8 when it names a charset (L-2.4-7).
 bool is_json_media_type(std::string_view header) noexcept
 {
-    const std::string_view type = detail::trim(header.substr(0, header.find(';')));
-    return detail::equal_fold(type, "application/json");
+    std::size_t end = header.find(';');
+    if (!detail::equal_fold(detail::trim(header.substr(0, end)), "application/json"))
+        return false;
+    while (end != std::string_view::npos)
+    {
+        header.remove_prefix(end + 1);
+        end                          = header.find(';');
+        const std::string_view param = header.substr(0, end);
+        const std::size_t equals     = param.find('=');
+        if (equals == std::string_view::npos
+            || !detail::equal_fold(detail::trim(param.substr(0, equals)), "charset"))
+            continue;
+        std::string_view value = detail::trim(param.substr(equals + 1));
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+            value = value.substr(1, value.size() - 2);
+        if (!detail::equal_fold(value, "utf-8"))
+            return false;
+    }
+    return true;
 }
 
 } // namespace

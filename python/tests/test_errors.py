@@ -38,6 +38,7 @@ def test_class_by_status(status: int, cls: type) -> None:
     assert type(e) is cls and e.status == status
 
 
+# L-12-4
 def test_an_unknown_code_is_read_by_its_status() -> None:
     e = errors.problem_error(410, body(status=410, code="cursor_moved_to_the_moon", detail="Read again."))
     assert isinstance(e, errors.Gone) and e.code is None and e.detail == "Read again."

@@ -173,6 +173,7 @@ describe("the event stream's reader (SPEC.md § 18.1)", () => {
 });
 
 describe("mirrors and peers' addresses (SPEC.md § 19.2, § 19.4, § 19.5)", () => {
+  // L-19.2-1
   test("a mirror: HTTPS, or HTTP on a private network (or loopback, for testing)", () => {
     for (const ok of [
       "https://mirror.example.org/frostline.nsz",

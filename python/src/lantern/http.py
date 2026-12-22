@@ -90,6 +90,13 @@ def media_type(content_type: str | None) -> str:
     return (content_type or "").split(";")[0].strip().lower()
 
 
+def is_json(content_type: str | None) -> bool:
+    """Whether a request's body is a JSON document: application/json, in UTF-8 when it names a charset."""
+    params = (p.partition("=") for p in (content_type or "").split(";")[1:])
+    charsets = [value.strip().strip('"').lower() for name, _, value in params if name.strip().lower() == "charset"]
+    return media_type(content_type) == JSON and all(c == "utf-8" for c in charsets)
+
+
 def accept_languages(header: str | None) -> list[str]:
     """The languages of an Accept-Language header, best first (q=0 left out)."""
     out: list[tuple[float, int, str]] = []

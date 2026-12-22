@@ -207,6 +207,7 @@ describe("pairing, signed requests and administration", () => {
     await assert.rejects(mira.completeRequest(made.id), { status: 409 }); // final
   });
 
+  // L-5.4-8
   test("the clock: a console an hour late signs again with the server's Date", async () => {
     const mira = admin();
     mira.clockOffset = -3600;
@@ -310,6 +311,7 @@ describe("the client alone", () => {
   const json = (doc: unknown, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(doc), { headers: { "Content-Type": "application/json", ...headers } });
 
+  // L-2-8, L-7.1-4
   test("the token goes to the server's origin only", async () => {
     const file = new TextEncoder().encode("frost");
     const sha256 = "a1d71dcd0a39c2b0a7ff0e5ea2e1c11fa3eecf5d4cbff1e9fe13a6ddfd3c4e53";

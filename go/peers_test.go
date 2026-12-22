@@ -53,6 +53,7 @@ func TestGrantVectors(t *testing.T) {
 	}
 }
 
+// L-19.2-1
 func TestPrivateAddressesAndMirrors(t *testing.T) {
 	private := []string{"10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.20", "fc00::1", "fd12::1", "fe80::1", "[fe80::1]", "fe80::1%eth0", "::ffff:192.168.1.2"}
 	public := []string{"8.8.8.8", "172.32.0.1", "172.15.0.1", "192.169.0.1", "11.0.0.1", "2001:db8::1", "fec0::1", "example.org", "", "127.0.0.1"}

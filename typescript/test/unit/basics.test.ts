@@ -197,6 +197,7 @@ describe("profiles (Annex A)", () => {
     );
     assert.throws(() => profiles.cheatPath("linux", "x"));
   });
+  // L-4.3-7, L-8.3-4
   test("install plans by the profile's roots", () => {
     const entry = (path: string, format = "nro") => {
       const manifest = [{ path, size: 1, sha256: "1".repeat(64) }];

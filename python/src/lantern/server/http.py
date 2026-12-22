@@ -16,7 +16,7 @@ from urllib.parse import quote, urlencode
 
 from lantern._base import SCHEMA, DocumentError, JSONObject
 from lantern._zstd import zstd
-from lantern.http import JSON, PLATFORM_HEADER, PROBLEM_JSON, Headers, accept_languages, media_type
+from lantern.http import JSON, PLATFORM_HEADER, PROBLEM_JSON, Headers, accept_languages, is_json
 from lantern.limits import STRING_CAPS, load_json
 from lantern.signatures import received_uri
 from lantern.vocabulary import is_platform
@@ -370,7 +370,7 @@ def read_document(
     schema this server cannot read."""
     if len(request.body) > limit:
         raise ProblemError(413, "too_large", f"At most {limit} bytes here.")
-    if media_type(request.header("Content-Type")) != JSON:
+    if not is_json(request.header("Content-Type")):  # L-2.4-7
         raise bad_request("The body is application/json.")
     try:
         doc = load_json(request.body, caps=caps, where="the body")

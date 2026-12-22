@@ -174,6 +174,7 @@ describe("the node:http adapter", () => {
     assert.equal(status, 413);
   });
 
+  // L-5.4-7, L-12-3
   test("every response carries Date, and an unknown route 404", async () => {
     const response = await fetch(`${served.url}nothing/here`);
     assert.equal(response.status, 404);

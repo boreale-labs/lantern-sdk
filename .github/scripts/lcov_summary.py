@@ -6,7 +6,7 @@
 One row per source file (lines, functions and branches covered, in per cent),
 the least covered first, then the total. cpp.yml's coverage job writes it with
 llvm-cov export --format=lcov, dart.yml with `dart test --coverage-path` (lines
-only) and dotnet.yml with coverlet.
+only), dotnet.yml with coverlet and rust.yml with cargo-llvm-cov.
 """
 
 from __future__ import annotations

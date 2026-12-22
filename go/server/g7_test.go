@@ -443,6 +443,7 @@ func TestHomebrewRoutes(t *testing.T) {
 	post("/homebrew/updates?platform=switch", `{"schema":1}`).problem(t, 400, "bad_request")
 }
 
+// L-8.4-1, L-8.4-5
 func TestHomebrewIsChecked(t *testing.T) {
 	lib := server.NewMemoryLibrary("/api/lantern")
 	p, file, err := server.MakePackage([]byte("tool"), "nro", "switch", "org.example.tool", "", nil)
@@ -484,6 +485,7 @@ func TestHomebrewIsChecked(t *testing.T) {
 	}
 }
 
+// L-10-3
 func TestCheatWrites(t *testing.T) {
 	sh := newShelf(t, server.Options{CheatWrites: true})
 	write := func(method, path, body string) response {
@@ -528,6 +530,7 @@ func TestCheatWrites(t *testing.T) {
 }
 
 // L-5.1-6
+// L-10-4
 func TestCheatWritesNeedTheScope(t *testing.T) {
 	lib := server.NewMemoryLibrary("/api/lantern")
 	if _, err := lib.AddCheat("switch", kidsTitle, "0123456789ABCDEF", "Test", "", "[x]\n"); err != nil {
