@@ -7,11 +7,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -60,7 +63,12 @@ type deltaServer struct {
 // newDelta serves the newer file by ranges and its index.
 func newDelta(t *testing.T) (*deltaServer, *client.Client, *lantern.App, []byte) {
 	t.Helper()
-	d, c := newDepot(t)
+	return newDeltaWith(t, client.Options{PeerDecide: trustOnce})
+}
+
+func newDeltaWith(t *testing.T, opts client.Options) (*deltaServer, *client.Client, *lantern.App, []byte) {
+	t.Helper()
+	d, c := newDepotWith(t, opts)
 	older, newer := versions()
 	_, raw, err := lantern.BuildChunkIndex(newer, 1<<16)
 	if err != nil {
@@ -191,12 +199,10 @@ func TestDownloadWithSeedsKeepsToTheServersOrigin(t *testing.T) {
 	}
 }
 
-// A mirror's and a peer's ranges: the chunks the seeds lack are read from them, with no credential
-// of the server; a source that lies or refuses is passed by for the next, the server last.
-func TestDownloadWithSeedsViaReadsRangesFromMirrorsAndPeers(t *testing.T) {
-	s, c, app, older := newDelta(t)
-	c.SetToken("secret-token", nil)
-	// the server also answers the handshake and grants, as a server that offers peers does
+// offerPeers makes the server answer the handshake and grants, as one that offers peers does, and
+// gives its grant for app's file.
+func (s *deltaServer) offerPeers(t *testing.T, c *client.Client, app *lantern.App) string {
+	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(nil)
 	uid := "6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14"
 	var hello map[string]any
@@ -221,6 +227,15 @@ func TestDownloadWithSeedsViaReadsRangesFromMirrorsAndPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return grant.Grant
+}
+
+// A mirror's and a peer's ranges: the chunks the seeds lack are read from them, with no credential
+// of the server; a source that lies or refuses is passed by for the next, the server last.
+func TestDownloadWithSeedsViaReadsRangesFromMirrorsAndPeers(t *testing.T) {
+	s, c, app, older := newDelta(t)
+	c.SetToken("secret-token", nil)
+	grant := s.offerPeers(t, c, app)
 	peerOf := func(src *source) lantern.Peer {
 		return lantern.Peer{URL: httptestServer(t, src) + "/lantern", Name: "p", UID: "p", Slots: 1}
 	}
@@ -236,7 +251,7 @@ func TestDownloadWithSeedsViaReadsRangesFromMirrorsAndPeers(t *testing.T) {
 	}
 
 	// a peer gives the ranges: the server is asked for none
-	good := &source{file: s.file, grant: grant.Grant}
+	good := &source{file: s.file, grant: grant}
 	s.rangeHits.Store(0)
 	report, err := run(client.Sources{Peers: []lantern.Peer{peerOf(good)}, Mirrors: true})
 	if err != nil || report == nil || report.Ranges == 0 || s.rangeHits.Load() != 0 || good.hits.Load() == 0 {
@@ -244,7 +259,7 @@ func TestDownloadWithSeedsViaReadsRangesFromMirrorsAndPeers(t *testing.T) {
 	}
 
 	// a peer that refuses and a mirror that refuses are passed by: the server gives the ranges
-	liar := &source{file: s.file, grant: grant.Grant, status: 503}
+	liar := &source{file: s.file, grant: grant, status: 503}
 	refusing := &source{file: s.file, status: 503}
 	app.Mirrors = []lantern.Mirror{{URL: httptestServer(t, refusing) + "/f"}}
 	s.rangeHits.Store(0)
@@ -263,5 +278,63 @@ func TestDownloadWithSeedsViaReadsRangesFromMirrorsAndPeers(t *testing.T) {
 		if src.sentAuth.Load() {
 			t.Errorf("%s was sent a credential of the server", name)
 		}
+	}
+}
+
+// SPEC.md § 19.6 holds for a differential download too: a peer is judged on the connection the grant
+// goes over, its user is asked once a transfer, and a peer that is refused gets no grant.
+func TestDownloadWithSeedsViaJudgesAPeerBeforeTheGrant(t *testing.T) {
+	const pinned = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"
+	for name, k := range map[string]struct {
+		secure, announced bool
+		pin               string // pinned for the peer before the download
+		answer            lantern.PeerChoice
+		asked             int
+		served            bool
+	}{
+		"first sight":               {secure: true, announced: true, served: true},
+		"another key than the pin":  {secure: true, announced: true, pin: strings.Repeat("ab", 32), answer: lantern.PeerRefuse, asked: 1},
+		"no fingerprint, no choice": {secure: true, asked: 1},
+		"no fingerprint, once":      {secure: true, answer: lantern.PeerTrustOnce, asked: 1, served: true},
+		"plain HTTP, refused":       {answer: lantern.PeerRefuse, asked: 1},
+		"plain HTTP, once":          {answer: lantern.PeerTrustOnce, asked: 1, served: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pins, asked := &lantern.MemoryPeerPinStore{}, 0
+			s, c, app, older := newDeltaWith(t, client.Options{PeerPins: pins,
+				PeerDecide: func(context.Context, client.PeerQuestion) lantern.PeerChoice { asked++; return k.answer }})
+			src := &source{file: s.file, grant: s.offerPeers(t, c, app)}
+			srv := httptest.NewUnstartedServer(src)
+			if k.secure {
+				srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+				srv.StartTLS()
+			} else {
+				srv.Start()
+			}
+			t.Cleanup(srv.Close)
+			peer := lantern.Peer{URL: srv.URL + "/lantern", Name: "p", UID: pinned, Slots: 1, TLS: k.secure}
+			if k.announced {
+				key := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
+				peer.SPKI = hex.EncodeToString(key[:])
+			}
+			if k.pin != "" {
+				pins.Save(pinned, lantern.PeerPin{Mode: lantern.PinTLS, SPKI: k.pin})
+			}
+			s.rangeHits.Store(0)
+			path := filepath.Join(t.TempDir(), "game.nsp")
+			report, err := c.DownloadWithSeedsVia(context.Background(), app, path, [][]byte{older}, client.Sources{Peers: []lantern.Peer{peer}}, nil)
+			if err != nil || report == nil || report.Ranges < 2 {
+				t.Fatalf("%+v, %v: this needs several ranges", report, err)
+			}
+			if asked != k.asked {
+				t.Errorf("asked %d times, not %d", asked, k.asked)
+			}
+			if served := src.hits.Load() > 0; served != k.served {
+				t.Errorf("the peer got the grant: %v, not %v", served, k.served)
+			}
+			if fromServer := s.rangeHits.Load() > 0; fromServer == k.served {
+				t.Errorf("the server gave the ranges: %v", fromServer)
+			}
+		})
 	}
 }

@@ -22,8 +22,9 @@ import (
 // peer gets a grant, and nothing else (§ 19.3).
 
 // sourceClients are the HTTP clients of mirrors (their certificates checked as any site's) and of
-// peers (HTTPS with a certificate of their own that nobody pins, § 19.4: what they serve is checked
-// by its hash). Neither shares the server's transport, whose pin is the server's.
+// peers over plain HTTP (over HTTPS, a peer's certificate is its own and pinned: peerAccess). What
+// either serves is checked by its hash. Neither shares the server's transport, whose pin is the
+// server's.
 func newSourceClients() (mirror, peer *http.Client) {
 	refuse := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	m := &http.Transport{
@@ -35,7 +36,7 @@ func newSourceClients() (mirror, peer *http.Client) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	p := &http.Transport{
 		DialContext: dialer.DialContext, MaxIdleConns: 8, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 15 * time.Second,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec // a peer's certificate is its own; the bytes are checked by their hash (SPEC.md § 19.4)
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	return &http.Client{Transport: m, CheckRedirect: refuse}, &http.Client{Transport: p, CheckRedirect: refuse}
 }
@@ -168,12 +169,10 @@ func (c *Client) OpenPeer(ctx context.Context, peer *lantern.Peer, grant string,
 	if len(grant) > lantern.GrantLimit {
 		return nil, errors.New("lantern: a grant above its limit")
 	}
-	hc := c.peer
-	if peer.TLS {
-		// the certificate of the very connection the grant goes over is checked in its handshake
-		// (L-19.6-1), before a byte of the request is sent
-		hc = c.peerTLSClient(ctx, peer)
-	} else if err := c.peerGate(ctx, peer, ""); err != nil {
+	// over HTTPS, the certificate of the very connection the grant goes over is checked in its
+	// handshake (L-19.6-1), before a byte of the request is sent
+	hc, err := c.access(peer).client(ctx)
+	if err != nil {
 		return nil, err
 	}
 	return c.openSource(ctx, hc, target, "peer", http.Header{lantern.GrantHeader: {grant}}, size, sha, offset, prefix)
