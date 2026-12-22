@@ -16,6 +16,7 @@ import { MemorySink } from "../../src/client/download.ts";
 import { PEERS_REQUEST, readPeerReply } from "../../src/discovery.ts";
 import { PEER_SERVICE, peerFromTxt } from "../../src/dnssd.ts";
 import { PeerRefused } from "../../src/errors.ts";
+import type { DeltaReport } from "../../src/index.ts";
 import { NodeLanternClient } from "../../src/node/index.ts";
 import {
   PEER_CHOICES,
@@ -217,7 +218,7 @@ describe("a client and a peer over HTTPS", () => {
       // Reading the fingerprint is not skipped: if it fails, the setup fails.
       certs.push({ key: readFileSync(key), cert: readFileSync(cert), spki: spkiSha256(readFileSync(cert, "utf8")) });
     }
-    app = await makeLantern();
+    app = await makeLantern({}, { deltas: true });
     served = await listen(app);
     adminKey = await DeviceKey.fromSeed(DEMO_SEED);
   });
@@ -377,6 +378,76 @@ describe("a client and a peer over HTTPS", () => {
       await s.close();
     }
   });
+
+  const DELTAS: {
+    name: string;
+    tls: number | false;
+    announce: boolean;
+    pinned?: number;
+    answer?: PeerChoice;
+    asked: PeerState[];
+    serves: boolean;
+  }[] = [
+    { name: "plain HTTP, refused", tls: false, announce: false, asked: ["unprotected"], serves: false },
+    { name: "no fingerprint announced, refused", tls: 0, announce: false, asked: ["unpinnable"], serves: false },
+    { name: "another key pinned, refused", tls: 0, announce: true, pinned: 1, asked: ["changed"], serves: false },
+    {
+      name: "a pinned certificate, now plain HTTP, refused",
+      tls: false,
+      announce: false,
+      pinned: 0,
+      asked: ["downgraded"],
+      serves: false,
+    },
+    {
+      name: "another key pinned, trusted once",
+      tls: 0,
+      announce: true,
+      pinned: 1,
+      answer: "trust-once",
+      asked: ["changed"],
+      serves: true,
+    },
+    { name: "first sight", tls: 0, announce: true, asked: [], serves: true },
+    { name: "known", tls: 0, announce: true, pinned: 0, asked: [], serves: true },
+  ];
+  for (const d of DELTAS) {
+    test(`[L-19.6-1] a differential update judges a peer before the grant: ${d.name}`, async (t) => {
+      if (!needs(t)) return;
+      const s = await setup({ tls: d.tls, announce: d.announce });
+      try {
+        if (d.pinned !== undefined) {
+          s.pins.save(s.uid, { mode: "tls", spki: certs[d.pinned]?.spki ?? "" });
+        }
+        if (d.answer !== undefined) s.answers.push(d.answer);
+        const [older, newer] = (app.library as MemoryLibrary)
+          .apps()
+          .filter((a) => a.chunks !== undefined)
+          .sort((a, b) => a.version_code - b.version_code);
+        assert.ok(older && newer);
+        const seed = new MemorySink();
+        await s.c.downloadApp(older, seed);
+        const sink = new MemorySink();
+        let report: DeltaReport | undefined;
+        await s.c.downloadAppWithSeeds(newer, sink, [seed.bytes()], {
+          peers: [s.found],
+          onDelta: (r) => {
+            report = r;
+          },
+        });
+        assert.equal(createHash("sha256").update(sink.bytes()).digest("hex"), newer.sha256);
+        assert.ok(report && report.ranges > 0, "put together from ranges, not read whole");
+        assert.deepEqual(
+          s.questions.map((q) => q.state),
+          d.asked,
+        );
+        // Not a request, so not a grant, to a peer that was refused.
+        assert.equal(s.seen.length, d.serves ? report.ranges : 0);
+      } finally {
+        await s.close();
+      }
+    });
+  }
 
   test("a peer that cannot be asked about (no askPeer) is refused", async (t) => {
     if (!needs(t)) return;

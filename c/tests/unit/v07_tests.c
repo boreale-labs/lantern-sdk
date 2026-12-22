@@ -176,7 +176,7 @@ static bool setup_open(setup* s)
     if (s->handshake == NULL)
         return false;
     fake_add(&s->server, "GET", "/.well-known/lantern", 200, s->handshake);
-    s->transport = fake_transport(&s->server, NULL);
+    s->transport = fake_peer_transport(&s->server, NULL);
     if (s->transport == NULL || lantern_random_create_system(NULL, &s->random, NULL) != LANTERN_OK)
         return false;
     lantern_client_config config = LANTERN_INIT(lantern_client_config);
@@ -323,17 +323,61 @@ static void route_whole(setup* s, update* u, uint8_t* whole)
     route->body_size     = u->newer_size;
 }
 
-/* The peer's pins: none, and a user who trusts it once */
-static lantern_status no_pin(void* user, lantern_str uid, lantern_peer_pin* out, bool* found)
+/* The peer's side of an update: the pin the app holds for it, or none, and a
+ * user who always answers the same. */
+#define PEER_UID "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"
+static const uint8_t key_a[] = { 0x30, 0x03, 0x01, 0x02, 0x03 };
+static const uint8_t key_b[] = { 0x30, 0x03, 0x04, 0x05, 0x06 };
+
+typedef struct delta_peer_case
 {
-    (void)user;
-    (void)uid;
-    (void)out;
-    *found = false;
+    const char* name;
+    bool trusts; /* false: no peer_trust in the options */
+    bool tls; /* then the peer shows key_a */
+    const uint8_t* announced;
+    const uint8_t* pinned;
+    lantern_peer_choice answer;
+    int asked;
+    lantern_peer_state state; /* when asked */
+    int ranges; /* that the peer gave, each with the grant */
+} delta_peer_case;
+
+static const delta_peer_case delta_peer_cases[] = {
+    { "no trust", false, false, NULL, NULL, LANTERN_PEER_TRUST_ONCE, 0, 0, 0 },
+    { "plain HTTP, refused", true, false, NULL, NULL, LANTERN_PEER_REFUSE, 1, LANTERN_PEER_UNPROTECTED, 0 },
+    { "plain HTTP, trusted once", true, false, NULL, NULL, LANTERN_PEER_TRUST_ONCE, 1,
+        LANTERN_PEER_UNPROTECTED, 2 },
+    { "no fingerprint announced, refused", true, true, NULL, NULL, LANTERN_PEER_REFUSE, 1,
+        LANTERN_PEER_UNPINNABLE, 0 },
+    { "another key pinned, refused", true, true, key_a, key_b, LANTERN_PEER_REFUSE, 1, LANTERN_PEER_CHANGED,
+        0 },
+    { "a pinned certificate, now plain HTTP, refused", true, false, NULL, key_a, LANTERN_PEER_REFUSE, 1,
+        LANTERN_PEER_DOWNGRADED, 0 },
+    { "another key pinned, trusted once", true, true, key_a, key_b, LANTERN_PEER_TRUST_ONCE, 1,
+        LANTERN_PEER_CHANGED, 2 },
+    { "known", true, true, key_a, key_a, LANTERN_PEER_REFUSE, 0, 0, 2 },
+};
+
+typedef struct delta_peer_user
+{
+    const delta_peer_case* scripted;
+    int asked;
+} delta_peer_user;
+
+static lantern_status scripted_pin(void* user, lantern_str uid, lantern_peer_pin* out, bool* found)
+{
+    const delta_peer_case* c = ((delta_peer_user*)user)->scripted;
+    CHECK(STR_EQ(uid, PEER_UID));
+    *found = c->pinned != NULL;
+    if (*found)
+    {
+        out->mode = LANTERN_PEER_PIN_TLS;
+        lantern_sha256(c->pinned, sizeof(key_a), out->spki);
+    }
     return LANTERN_OK;
 }
 
-static lantern_status keep_pin(void* user, lantern_str uid, const lantern_peer_pin* pin)
+static lantern_status keep_no_pin(void* user, lantern_str uid, const lantern_peer_pin* pin)
 {
     (void)user;
     (void)uid;
@@ -341,28 +385,35 @@ static lantern_status keep_pin(void* user, lantern_str uid, const lantern_peer_p
     return LANTERN_ERROR_STORAGE;
 }
 
-static lantern_peer_choice trust_once(void* user, const lantern_peer_prompt* prompt)
+static lantern_peer_choice scripted_choice(void* user, const lantern_peer_prompt* prompt)
 {
-    ++*(int*)user;
-    CHECK(STR_EQ(prompt->uid, "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"));
-    return LANTERN_PEER_TRUST_ONCE;
+    delta_peer_user* u = user;
+    ++u->asked;
+    CHECK(STR_EQ(prompt->uid, PEER_UID));
+    CHECK(prompt->state == u->scripted->state);
+    return u->scripted->answer;
 }
 
-/* § 22.3 with a peer: asked only with a trust, once for all its ranges */
+/* § 22.3 with a peer: asked only with a trust, judged before the grant goes
+ * to it (L-19.6-1), and once for all its ranges */
 static void ranges_from_a_peer(void)
 {
-    for (int trusted = 0; trusted < 2; ++trusted)
+    for (size_t n = 0; n < COUNT(delta_peer_cases); ++n)
     {
+        const delta_peer_case* c = &delta_peer_cases[n];
+        fprintf(stderr, "  peer: %s\n", c->name);
         setup s;
         update u;
         OPEN(s);
         OPEN_UPDATE(u);
-        s.server.peer_origin = "http://192.168.1.20:47116";
+        s.server.peer_origin    = c->tls ? "https://192.168.1.20:47116" : "http://192.168.1.20:47116";
+        s.server.peer_spki      = key_a;
+        s.server.peer_spki_size = sizeof(key_a);
         fake_add(&s.server, "GET", u.index_path, 200, u.index->index);
         char ranges[2][64];
         route_ranges(&s, &u, ranges, 2, 0, 0, 0);
         char at_peer[2][160];
-        for (int i = 0; i < 2 && trusted == 1; ++i)
+        for (int i = 0; i < c->ranges; ++i)
         {
             snprintf(at_peer[i], sizeof(at_peer[i]), "/lantern/v1/blobs/sha256/%s", u.index->file_sha256);
             s.server.routes[s.server.route_count - 2 + (size_t)i].path = at_peer[i];
@@ -374,22 +425,26 @@ static void ranges_from_a_peer(void)
             u.index->file_sha256, u.newer_size);
         lantern_grant* grant = NULL;
         REQUIRE_STATUS(lantern_read_grant(json, strlen(json), NULL, NULL, &grant, NULL), LANTERN_OK);
-        lantern_peer_endpoint endpoint             = LANTERN_INIT(lantern_peer_endpoint);
-        endpoint.host                              = "192.168.1.20";
-        endpoint.port                              = 47116;
-        endpoint.base                              = "/lantern";
-        lantern_peer_identity identity             = LANTERN_INIT(lantern_peer_identity);
-        identity.uid                               = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3";
+        lantern_peer_endpoint endpoint = LANTERN_INIT(lantern_peer_endpoint);
+        endpoint.host                  = "192.168.1.20";
+        endpoint.port                  = 47116;
+        endpoint.base                  = "/lantern";
+        endpoint.tls                   = c->tls;
+        lantern_peer_identity identity = LANTERN_INIT(lantern_peer_identity);
+        identity.uid                   = PEER_UID;
+        identity.has_spki              = c->announced != NULL;
+        if (identity.has_spki)
+            lantern_sha256(c->announced, sizeof(key_a), identity.spki);
         const lantern_peer_identity* identities[1] = { &identity };
         lantern_delta_peer peer                    = LANTERN_INIT(lantern_delta_peer);
         peer.endpoint                              = &endpoint;
         peer.grant                                 = grant;
-        int asked                                  = 0;
+        delta_peer_user user                       = { c, 0 };
         lantern_peer_trust_callbacks callbacks     = LANTERN_INIT(lantern_peer_trust_callbacks);
-        callbacks.user                             = &asked;
-        callbacks.load                             = no_pin;
-        callbacks.store                            = keep_pin;
-        callbacks.choose                           = trust_once;
+        callbacks.user                             = &user;
+        callbacks.load                             = scripted_pin;
+        callbacks.store                            = keep_no_pin;
+        callbacks.choose                           = scripted_choice;
         lantern_peer_trust* trust                  = NULL;
         REQUIRE_STATUS(lantern_peer_trust_create(&callbacks, NULL, &trust, NULL), LANTERN_OK);
 
@@ -401,16 +456,18 @@ static void ranges_from_a_peer(void)
         o.peers                     = &peer;
         o.peer_count                = 1;
         o.peer_identities           = identities;
-        o.peer_trust                = trusted == 1 ? trust : NULL;
+        o.peer_trust                = c->trusts ? trust : NULL;
         lantern_delta_report report = LANTERN_INIT(lantern_delta_report);
         lantern_error error         = LANTERN_INIT(lantern_error);
         CHECK_CALL(lantern_client_download_with_seeds(
                        s.client, &u.target, u.chunks, seeds, 1, out, &o, &report, &error),
             LANTERN_OK, &error);
-        CHECK(!report.whole_file && report.requests == 2);
+        /* A peer that is refused was one more try, dropped before it was sent */
+        const bool refused = c->asked == 1 && c->ranges == 0;
+        CHECK(!report.whole_file && report.requests == (refused ? 3U : 2U));
         CHECK(sink.size == u.newer_size && memcmp(sink.bytes, u.newer, u.newer_size) == 0);
-        CHECK(asked == trusted);
-        CHECK(s.server.peer_requests == 2 * trusted);
+        CHECK(user.asked == c->asked);
+        CHECK(s.server.peer_requests == c->ranges);
         lantern_peer_trust_free(trust);
         lantern_grant_free(grant);
         lantern_download_sink_free(out);
@@ -642,7 +699,7 @@ const test_case v07_tests[] = {
     { "v07: chunk indexes, the vectors", chunk_indexes_of_the_vectors },
     { "v07: deltas is a family", deltas_are_a_family },
     { "v07: a file from a seed and two ranges", update_from_a_seed },
-    { "v07: ranges from a peer, with a trust", ranges_from_a_peer },
+    { "v07: ranges from a peer, once it is trusted", ranges_from_a_peer },
     { "v07: an index in hand, and by the file's SHA-256", update_with_an_index_in_hand },
     { "v07: a chunk that does not match reads the whole file", update_with_a_chunk_changed },
     { "v07: a range cut reads the whole file", update_with_a_range_cut },
