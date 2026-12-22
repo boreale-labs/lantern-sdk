@@ -2679,14 +2679,7 @@
           "items": {
             "$ref": "common.json#/$defs/telemetry_use"
           },
-          "minItems": 1,
-          "contains": {
-            "enum": [
-              "view",
-              "statistics",
-              "messages"
-            ]
-          }
+          "description": "Those its user accepted; in an entry, those in effect, which may be none."
         },
         "history_days": {
           "$ref": "common.json#/$defs/history_days"

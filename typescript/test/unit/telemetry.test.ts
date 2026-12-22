@@ -20,6 +20,7 @@ import {
   LanternError,
   NewerSchema,
   NotFound,
+  readTelemetryEntry,
   type Telemetry,
   type TelemetryEntry,
   type TelemetryPlay,
@@ -57,6 +58,7 @@ const VECTORS = vectors<{
     send: Kept | null;
   }[];
   documents: { name: string; document: unknown; kept?: Doc; status?: number; code?: string }[];
+  entries: { name: string; entry: Doc & { uses: string[]; telemetry: Doc } }[];
 }>("telemetry");
 const [SHELF, NOTES] = ["org.example.exampleshelf", "org.example.frostline-notes"];
 const [CONSOLE, OTHER] = ["k7Xc2Rj9TqLw4VbZs81NfA", "Hq3mUe5YpB0dWt6KoGx9Cr"];
@@ -120,6 +122,15 @@ describe("what an app asks and sends (SPEC.md § 5.10)", () => {
         assert.deepEqual([v.status, v.code], [400, "bad_request"]);
         assert.throws(() => tm.read(v.document), DocumentError);
       }
+    });
+
+  for (const { name, entry } of VECTORS.entries)
+    test(`the entry: ${name} (L-5.10-43)`, () => {
+      const found = readTelemetryEntry(entry);
+      assert.deepEqual([found.uses, found.telemetry?.uses], [entry.uses, entry.uses]);
+      assert.deepEqual(validate("telemetry-entry", entry), []);
+      // A document that is sent needs a use.
+      assert.equal(validate("telemetry", { schema: 1, ...entry.telemetry }).length === 0, entry.uses.length > 0);
     });
 
   const OFFER = { sections: ["system", "apps", "play"], uses: ["view", "statistics", "history"] };
@@ -318,8 +329,7 @@ class Desk {
   async entry(path = ONE): Promise<Doc> {
     const r = await this.call("lea", "GET", path);
     assert.equal(r.status, 200, JSON.stringify(r.json));
-    // The schema of a document, which is of one sent, has no word for one that no use is in effect for any more.
-    if ((r.json["uses"] as string[]).length > 0) assert.deepEqual(validate("telemetry-entry", r.json), []);
+    assert.deepEqual(validate("telemetry-entry", r.json), []);
     return r.json;
   }
   async erase(path = "", who = "lea"): Promise<number> {
@@ -607,6 +617,7 @@ for (const [kind, make] of stores) {
       const said = await desk.hello("lea");
       assert.deepEqual([said.features["telemetry"], said.telemetry?.["uses"]], [1, []]);
       assert.deepEqual([(await desk.entry())["uses"], await desk.records.entries({ use: "view" })], [[], []]);
+      assert.deepEqual((await desk.entry())["telemetry"], document({ uses: [] }));
       await desk.refused(403, "forbidden");
       assert.equal(await desk.erase(`${ONE}/play`), 204);
       assert.deepEqual((await desk.entry())["sections"], ["system", "apps"]);

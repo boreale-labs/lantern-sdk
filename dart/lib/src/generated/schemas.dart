@@ -4266,14 +4266,7 @@ const Map<String, String> schemas = <String, String>{
           "items": {
             "$ref": "common.json#/$defs/telemetry_use"
           },
-          "minItems": 1,
-          "contains": {
-            "enum": [
-              "view",
-              "statistics",
-              "messages"
-            ]
-          }
+          "description": "Those its user accepted; in an entry, those in effect, which may be none."
         },
         "history_days": {
           "$ref": "common.json#/$defs/history_days"
@@ -7997,6 +7990,21 @@ const Map<String, String> schemas = <String, String>{
   "allOf": [
     {
       "$ref": "common.json#/$defs/telemetry"
+    },
+    {
+      "description": "What is sent is for a use at least: downloads and history only add to the others.",
+      "properties": {
+        "uses": {
+          "minItems": 1,
+          "contains": {
+            "enum": [
+              "view",
+              "statistics",
+              "messages"
+            ]
+          }
+        }
+      }
     }
   ]
 }

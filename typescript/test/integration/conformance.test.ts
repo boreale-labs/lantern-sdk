@@ -33,7 +33,8 @@ import {
   PeerServer,
 } from "../../src/server/index.ts";
 import { spkiSha256 } from "../../src/spki.ts";
-import { DEMO_ORIGIN, DEMO_SEED, DEMO_TOKEN, GRANT_SEED, makeLantern, UID } from "../demo.ts";
+import { read as readTelemetry } from "../../src/telemetry.ts";
+import { DEMO_ORIGIN, DEMO_SEED, DEMO_TOKEN, demoAccounts, GRANT_SEED, makeLantern, UID } from "../demo.ts";
 import { PACKAGE, PYTHON, SPEC } from "../helpers.ts";
 
 const run = promisify(execFile);
@@ -403,9 +404,26 @@ for (const adapter of ["node:http", "fetchHandler"]) {
 
 describe("the conformance suite against the demo, with other settings of telemetry", () => {
   for (const uses of [["view", "history"], ["statistics"], []])
-    test(uses.join(", ") || "off (L-5.10-5, L-5.10-23, L-5.10-36)", async () => {
+    test(`${uses.join(", ") || "off"} (L-5.10-5, L-5.10-23, L-5.10-36, L-5.10-43)`, async () => {
       const telemetry = new SqliteTelemetryStore(join(folder, `telemetry-${uses.length}.db`));
-      const app = await makeLantern({ telemetry, telemetrySettings: { uses, historyDays: null, size: 1 << 16 } });
+      const accounts = await demoAccounts();
+      const telemetrySettings = { uses: ["view"], historyDays: null, size: 1 << 16 };
+      const app = await makeLantern({ accounts, telemetry, telemetrySettings });
+      // The account has an entry for the use `view`, offered before.
+      const [device] = accounts.devices("mira");
+      assert.ok(device !== undefined && app.telemetry !== undefined);
+      await app.telemetry.put(
+        { user: "mira", console: "k7Xc2Rj9TqLw4VbZs81NfA", homebrew: "org.example.exampleshelf" },
+        readTelemetry({
+          schema: 1,
+          consent: "Zk3vQ0s1T9bXhR7mWc2LpA",
+          uses: ["view"],
+          app: { name: "ExampleShelf", version: "2.7.0" },
+          system: { model: "switch-oled", version: "23.0.1" },
+        }),
+        { platform: "switch", device: device.device, deviceId: device.id },
+      );
+      await app.telemetry.setSettings({ uses });
       const served = await listen(app);
       let report: string;
       try {
@@ -421,6 +439,8 @@ describe("the conformance suite against the demo, with other settings of telemet
       assert.ok(mine.size > 0, report);
       assert.equal([...mine.values()].includes("FAIL"), false, report);
       assert.equal(mine.get("telemetry.cycle") === "PASS", uses.length > 0, report);
+      assert.equal(mine.get("telemetry.list"), "PASS", report);
+      assert.equal(report.includes("1 entries, 1 without a use in effect"), !uses.includes("view"), report);
     });
 });
 
