@@ -69,7 +69,7 @@ pub(super) fn scope_of(family: &str) -> &str {
         "requests" => "requests",
         "sync" => "sync.read",
         "sync.write" => "sync.write",
-        "account.read" => "account",
+        "account.read" | "telemetry" => "account",
         "messages" => "messages",
         "admin" | "admin.requests" | "admin.messages" | "admin.messages.image" => "admin",
         _ => "library",
@@ -112,6 +112,7 @@ impl Server {
             "admin.messages" => self.offers("admin") && self.messages.is_some(),
             "messages.image" => self.offers("messages") && self.parts_now().image > 0,
             "admin.messages.image" => self.offers("admin.messages") && self.parts_now().image > 0,
+            "telemetry" => self.offers_telemetry(),
             "events" => self.events.is_some(),
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
@@ -246,6 +247,25 @@ impl Server {
             ["messages", "images", sha256] if !sha256.is_empty() => {
                 vec![route("messages.image", READ, |s, r, c, a| {
                     s.handle_message_image(r, c, arg(a, 2))
+                })]
+            }
+            ["telemetry"] => vec![route(
+                "telemetry",
+                &["GET", "HEAD", "DELETE"],
+                |s, r, c, _| s.handle_telemetry(r, c),
+            )],
+            ["telemetry", console, app] if !console.is_empty() && !app.is_empty() => {
+                vec![route(
+                    "telemetry",
+                    &["GET", "HEAD", "PUT", "DELETE"],
+                    |s, r, c, a| s.handle_telemetry_one(r, c, arg(a, 1), arg(a, 2)),
+                )]
+            }
+            ["telemetry", console, app, choice]
+                if !console.is_empty() && !app.is_empty() && !choice.is_empty() =>
+            {
+                vec![route("telemetry", &["DELETE"], |s, r, c, a| {
+                    s.handle_telemetry_choice(r, c, arg(a, 1), arg(a, 2), arg(a, 3))
                 })]
             }
             ["grants", "sha256", sha256] if !sha256.is_empty() => {

@@ -107,6 +107,9 @@ impl Server {
         if may("requests") {
             totals.requests = Some(count(self.count_requests(request, &account.name)?));
         }
+        if may("telemetry") {
+            totals.telemetry = Some(count(self.count_telemetry(request, &account.name)?));
+        }
         let mut views = None;
         if may("messages") {
             let found = self.message_totals(request, &account.name)?;

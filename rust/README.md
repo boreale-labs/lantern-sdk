@@ -140,6 +140,43 @@ README says what is there.
   account whose `views` is false does not share what it saw, never show it as
   "not seen".
 
+- **Telemetry** (SPEC.md § 5.10, scope `account`): what a console says of
+  itself (its system, its installed apps, its homebrew, its play time), to a
+  server that asks for it and once its user agreed, each section and each use
+  on its own. `lantern_protocol::telemetry` holds the rules, without input or
+  output; the client sends nothing outside of them.
+
+  ```rust
+  use lantern_protocol::telemetry::{Agreement, Readings, document};
+
+  let mut plan = client.plan_telemetry(agreed.as_ref())?;
+  if let Some(ask) = &plan.ask {
+      // Name the server, each section, each use, how long a history is kept; nothing ticked beforehand.
+      let (sections, uses) = my_screen(ask); // both empty: refused, for good
+      let answered = plan.answered(&sections, &uses, &OsEntropy)?;
+      keep(&answered.to_json()); // `Agreement::from_json` reads it back
+      plan = client.plan_telemetry(Some(&answered))?;
+      agreed = Some(answered);
+  }
+  // Once a day at most. `None`: nothing may leave.
+  if let (Some(made), Some(under)) = (document(&plan, &app, readings)?, &agreed) {
+      // `console`: drawn once with `new_console_id`, never from the hardware, and kept.
+      let entry = client.send_telemetry(&console, APP, &made, under, None)?;
+      agreed = Some(under.taking(&entry)); // what its user stopped from elsewhere
+  }
+  client.stop_telemetry(&console, APP, Some("play"))?; // `None`: all of this app's
+  ```
+
+  `plan_telemetry` asks for what is new only: a refused section is not asked
+  again, and a longer history is asked once. `document` leaves out what was not
+  agreed to and says what was refused; a section left `None` in `Readings` is
+  not known, which is not the same as an empty one. A `410` (`ProblemKind::Gone`)
+  means that its user stopped it from elsewhere: `Agreement::ended`, and nothing
+  asks again. `telemetry`, `all_telemetry` and `telemetry_entry` give back what
+  the server keeps, `stop_all_telemetry` erases it for every console, and
+  `week_of` and `minutes_played` count the weeks of play. The screen, forgetting
+  the agreement at sign-out and keeping telemetry out of backups are the app's.
+
 - **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
   and `server_icon`, the icon read without the token, on the server's origin
   alone, and checked before anything decodes it (`icon::icon_problem`: size,
@@ -404,12 +441,30 @@ README says what is there.
     `Server::message_recipients` are for the application's own pages. A
     `MessageStore` of your own has these methods to add (`answer`, `saw`,
     `recipients`, `keep_image`…).
-  - **What survives a restart** (feature `sqlite`): `SqliteActivity::open` and
-    `SqliteMessages::open` keep the activity and the messages in a file each,
-    readable by its owner alone, the same files as the Python and TypeScript
-    stores. A file of a version before the messages' parts gains their tables and
+  - **Telemetry of the consoles** (`Options::telemetry`, `TelemetryStore`,
+    `MemoryTelemetry`, `Options::telemetry_settings`; SPEC.md § 5.10), for the
+    accounts that agreed. It is off until the owner names a use:
+    `TelemetrySettings::new(&["view", "statistics", "history"])`, whose fields
+    say the sections, the days an entry is kept (180), those of its history
+    (365; `None`: no limit), the size of a document and the entries of one
+    account. A document is kept only for the uses and the sections both
+    announced and agreed to, the last in place of the one before. Stopping
+    erases at once: one use, one section, one app of a console, or everything;
+    so do a sign-out, the end of the account and the owner's withdrawing of a
+    use or a section. `Server::telemetry` is for the application's own pages:
+    `entries(None, Some("statistics"))` and `document(&key, Some("statistics"))`
+    give nothing to a use that is not in effect; `set_settings` changes the
+    settings while the server runs, and `sweep`, called once a day, erases what
+    is too old. Nothing of a document is said in an error. An expired token, or
+    one your `Tokens` no longer lists, is a device gone: what it sent is erased,
+    so `Tokens::list` must not answer an empty list when it only failed.
+  - **What survives a restart** (feature `sqlite`): `SqliteActivity::open`,
+    `SqliteMessages::open` and `SqliteTelemetry::open` keep the activity, the
+    messages and the telemetry in a file each, readable by its owner alone, the
+    same files as the Python and TypeScript stores. A file of a version before the messages' parts gains their tables and
     keeps its schema. One written by a newer version is refused (`StoreSchemaError`) and
-    left as it is. SQLite is built with the crate, so a C compiler is needed.
+    left as it is. `SqliteTelemetry` overwrites what it erases, in its file and in
+    its journal. SQLite is built with the crate, so a C compiler is needed.
     Accounts, tokens, requests, saves and sync are kept in memory or by the
     application: `TokenRecord::new`, `StoredRequest::new`, `UploadSession::new`
     and `Invitation::new` build again what a store of its own reads.

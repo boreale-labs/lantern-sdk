@@ -27,10 +27,11 @@ use std::sync::Arc;
 use lantern_protocol::client::{Entropy, OsEntropy};
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::{
-    AccountInfo, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryMessages, MemoryTokens,
-    MessageParts, Options, PeersOptions, Server,
+    AccountInfo, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryMessages, MemoryTelemetry,
+    MemoryTokens, MessageParts, Options, PeersOptions, Server, TelemetrySettings,
 };
 use lantern_protocol::signatures::DeviceKey;
+use lantern_protocol::telemetry::USES;
 
 fn argument(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -92,6 +93,8 @@ async fn run() -> Result<(), String> {
         options.activity = Some(Arc::new(MemoryActivity::new()));
         options.messages = Some(Arc::new(MemoryMessages::new()));
         options.message_parts = MessageParts::default();
+        options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+        options.telemetry_settings = TelemetrySettings::new(&USES);
     }
     let server = Arc::new(Server::new(Arc::new(library), options).map_err(|e| e.to_string())?);
     if let Some(udp) = argument("--discovery") {

@@ -672,6 +672,7 @@ impl Server {
         self.forget_sync(request, name)?;
         self.forget_activity(request, name)?;
         self.forget_messages(request, name)?;
+        self.forget_telemetry(request, name)?;
         self.wake_streams();
         Ok(())
     }

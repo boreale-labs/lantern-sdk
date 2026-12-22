@@ -1828,7 +1828,9 @@ fn the_stores_in_memory_keep_the_contracts() {
 mod sqlite {
     use std::path::{Path, PathBuf};
 
-    use lantern_protocol::server::{SqliteActivity, SqliteMessages, StoreError, StoreSchemaError};
+    use lantern_protocol::server::{
+        SqliteActivity, SqliteMessages, SqliteTelemetry, StoreError, StoreSchemaError,
+    };
     use rusqlite::Connection;
 
     use super::*;
@@ -1864,9 +1866,10 @@ mod sqlite {
 
     /// Opens a store and says why it did not.
     type Open = fn(&Path) -> std::result::Result<(), StoreError>;
-    const OPEN: [(&str, Open); 2] = [
+    const OPEN: [(&str, Open); 3] = [
         ("activity", |path| SqliteActivity::open(path).map(drop)),
         ("messages", |path| SqliteMessages::open(path).map(drop)),
+        ("telemetry", |path| SqliteTelemetry::open(path).map(drop)),
     ];
 
     #[test]
@@ -2065,7 +2068,7 @@ mod sqlite {
                 let added = added.split("\"\"\"").next().unwrap();
                 theirs.execute_batch(added).unwrap();
             } else {
-                assert_eq!(what, "activity");
+                assert_ne!(what, "messages");
             }
             let ours = Connection::open(&path).unwrap();
             assert_eq!(layout(&ours), layout(&theirs));

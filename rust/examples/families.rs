@@ -14,10 +14,11 @@ use lantern_protocol::client::Entropy;
 use lantern_protocol::generated::models::Handshake;
 use lantern_protocol::server::{
     AccountInfo, Auth, EventOptions, MemoryAccounts, MemoryActivity, MemoryMessages,
-    MemoryRequests, MemorySaves, MemorySync, MemoryTokens, MessageParts, Options, PeersOptions,
-    Request, SaveOptions, Server,
+    MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, Options,
+    PeersOptions, Request, SaveOptions, Server, TelemetrySettings,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
+use lantern_protocol::telemetry::USES;
 use lantern_protocol::transport::Headers;
 use lantern_protocol::vocabulary::FAMILIES;
 
@@ -88,6 +89,8 @@ fn main() -> Result<(), String> {
     options.activity = Some(Arc::new(MemoryActivity::new()));
     options.messages = Some(Arc::new(MemoryMessages::new()));
     options.message_parts = MessageParts::default();
+    options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+    options.telemetry_settings = TelemetrySettings::new(&USES);
     let mut grant_seed = [0u8; 32];
     entropy.fill(&mut grant_seed);
     options.peers = Some(PeersOptions::new(DeviceKey::from_seed(grant_seed)));
