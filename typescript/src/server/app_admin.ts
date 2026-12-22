@@ -1,7 +1,7 @@
 import { SCHEMA } from "../base.ts";
 import type { RatingCap } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
-import { NAME, NOTE, printable } from "../limits.ts";
+import { NOTE, printable } from "../limits.ts";
 import * as sig from "../signatures.ts";
 import {
   ACCOUNT_NAME,
@@ -14,8 +14,8 @@ import {
   SCOPES,
   utc,
 } from "./accounts.ts";
-import { cap, deviceKey, INVITATION_DAYS, INVITATIONS_LIMIT, parse } from "./app_common.ts";
-import { AppRequests } from "./app_requests.ts";
+import { cap, clientApp, deviceKey, deviceName, INVITATION_DAYS, INVITATIONS_LIMIT, parse } from "./app_common.ts";
+import { AppMessages } from "./app_messages.ts";
 import {
   badRequest,
   emptyResponse,
@@ -30,7 +30,7 @@ import type { Account } from "./library.ts";
 import { type PairingDesk, slowDown } from "./pairing.ts";
 
 /** The pairing and administration routes (SPEC.md § 5.2, § 5.7). */
-export abstract class AppAdmin extends AppRequests {
+export abstract class AppAdmin extends AppMessages {
   // Pairing (SPEC.md § 5.2, § 5.4, § 5.5).
 
   verifyUrl(request: ServerRequest): string {
@@ -49,12 +49,10 @@ export abstract class AppAdmin extends AppRequests {
     const doc = parse(
       models.readPairingRequest,
       readDocument(request),
-      "A pairing request is {schema, device, scopes, key?, invitation?}",
+      "A pairing request is {schema, device, scopes, key?, invitation?, app?}",
     );
-    const device = doc.device.trim();
-    if (!device || printable(device, NAME) !== device) {
-      throw badRequest("device is the device's name, 512 bytes at most, without control characters.");
-    }
+    const device = deviceName(doc.device);
+    const app = clientApp(doc.app);
     const known = orderedScopes(doc.scopes);
     if (known.length === 0) throw badRequest(`scopes names none of ${SCOPES.join(", ")}.`);
     let key: Uint8Array | undefined;
@@ -83,7 +81,7 @@ export abstract class AppAdmin extends AppRequests {
         });
       }
     }
-    const entry = desk.start(device, known, key);
+    const entry = desk.start(device, known, key, app);
     if (invitation !== undefined) {
       // Approved at once, as the invitation says (SPEC.md § 5.5).
       await desk.approve(entry, invitation.user, invitation.scopes, invitation.ratingCap, invitation.id);
@@ -217,10 +215,12 @@ export abstract class AppAdmin extends AppRequests {
       if (e instanceof AccountError) throw new HttpProblem(e.status, e.code, e.detail);
       throw e;
     }
-    // Its save backups, uploads, requests and sync data with it (SPEC.md § 5.7, L-5.7-7).
+    // Its save backups, uploads, requests, sync data, activity and messages with it (SPEC.md § 5.7, L-5.7-7).
     await this.syncStore?.forget(name);
     await this.saveStore?.forget(name);
     await this.requestStore?.forget(name);
+    await this.activityStore?.forget(name);
+    await this.messageStore?.forget(name);
     this.hub?.wake(); // its streams end (SPEC.md § 18.1)
     return emptyResponse(request);
   }
@@ -239,6 +239,8 @@ export abstract class AppAdmin extends AppRequests {
     if (device.ratingCap !== undefined) doc["rating_cap"] = device.ratingCap;
     if (device.invitation !== undefined) doc["invitation"] = device.invitation;
     if (device.expires !== undefined) doc["expires"] = device.expires;
+    if (device.app !== undefined) doc["app"] = device.app;
+    if (device.lastUsed !== undefined) doc["last_used"] = device.lastUsed;
     return doc;
   }
 
@@ -254,8 +256,7 @@ export abstract class AppAdmin extends AppRequests {
   }
 
   async hAdminDevice(request: ServerRequest, _account: Account, args: string[]): Promise<ServerResponse> {
-    if (!(await (this.accounts as Accounts).revoke(args[0] ?? ""))) throw notFound("No such device.");
-    this.hub?.wake(); // its streams end (SPEC.md § 18.1)
+    if (!(await this.revokeDevice(args[0] ?? ""))) throw notFound("No such device.");
     return emptyResponse(request);
   }
 
@@ -271,6 +272,7 @@ export abstract class AppAdmin extends AppRequests {
         expires: e.expires,
       };
       if (e.key !== undefined) doc["key"] = sig.shortFingerprint(e.key);
+      if (e.app !== undefined) doc["app"] = e.app;
       return doc;
     });
     return this.adminPage(request, docs, this.cursors.scope("admin-pairings"), (d) => [

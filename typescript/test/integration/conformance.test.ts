@@ -2,11 +2,11 @@
  * The specification's conformance suite (spec/conformance/run.py) against the
  * demo server built from the toolkit (test/demo.ts), served by node:http and
  * through fetchHandler() (web Requests, as Hono hands them over), anonymously
- * and with a token bound to its key, with `--admin-writes` (an account made,
+ * and with a token bound to its key, with `--admin-writes` (accounts made,
  * then deleted) and `--peer` (a PeerServer of the toolkit's, holding the
  * demo's files). The demo offers every family of draft 0.11: sections, save
- * backups (encrypted ones too), cheat writes and requests among them, which
- * the suite writes then deletes. With its token, which holds every scope, the
+ * backups (encrypted ones too), cheat writes, requests and messages among
+ * them, which the suite writes then deletes. With its token, which holds every scope, the
  * demo reaches every level LEVELS says. Then lantern-static writes
  * the demo as a static library, which the suite's `--static` checks.
  */
@@ -75,6 +75,10 @@ const REQUIRED = [
   // Draft 0.11 (the TLS and HSTS checks skip over plain HTTP; the unit tests cover them).
   "handshake.uid",
   "cache.immutable",
+  "handshake.about",
+  "pairing.unknown-scope",
+  "features.account",
+  "features.messages",
   // Draft 0.9.
   "apps.format",
   "missing.formats",
@@ -181,6 +185,20 @@ const WITH_TOKEN = [
   "saves.cleanup",
   "schema.refused.saves",
   "schema.refused.requests",
+  "account.offered",
+  "account.view",
+  "account.devices",
+  "account.activity",
+  "account.device",
+  "account.download",
+  "account.sign-out",
+  "account.own",
+  "messages.limits",
+  "messages.list",
+  "messages.refused",
+  "messages.write",
+  "messages.admin",
+  "messages.event",
   // Draft 0.5.
   "e2e.upload",
   "events.stream",
@@ -207,7 +225,7 @@ const WITH_TOKEN = [
 ];
 /** The levels the demo reaches with its token (SPEC.md § 17). */
 const LEVELS =
-  "Lantern Core +titles +homebrew +saves +cheats +requests +admin +events +peers +sync +encrypted_saves +deltas";
+  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas";
 
 /** A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4). */
 async function demoPeer(app: LanternApp): Promise<{ url: string; discoveryPort: number; close(): Promise<void> }> {
@@ -356,11 +374,10 @@ for (const adapter of ["node:http", "fetchHandler"]) {
         ]) {
           assert.equal(status.get(check), "PASS", `${check}\n${report}`);
         }
-        // Plain HTTP on loopback; and, pending, the family `account` (§ 5.8), which this server does not offer yet to
-        // the tokens it issues: it goes from here once it does.
+        // Plain HTTP on loopback.
         assert.deepEqual(
           [...status].filter(([, s]) => s === "WARN").map(([c]) => c),
-          ["transport.https", ...(token ? ["account.offered"] : [])],
+          ["transport.https"],
           report,
         );
         if (token) assert.ok(report.includes(`Levels reached (SPEC.md § 17, draft 0.11): ${LEVELS}`), report);

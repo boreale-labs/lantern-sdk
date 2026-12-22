@@ -32,6 +32,7 @@ import type {
 } from "./generated/models.ts";
 import * as models from "./generated/models.ts";
 import { plainHttpAllowed } from "./http.ts";
+import { ICON_LIMIT, iconProblem } from "./icon.ts";
 import { CHEAT_SET, JSON_DOCUMENT, loadJson } from "./limits.ts";
 import { type MissingFilters, missing } from "./missing.ts";
 import type { Check } from "./model.ts";
@@ -319,6 +320,22 @@ export class StaticLibrary {
     const schema = schemaOf(doc, rel);
     if (schema > SCHEMA) throw new NewerSchema(rel, schema);
     return check(doc, rel);
+  }
+
+  /**
+   * The library's icon (SPEC.md § 4.2, `about.icon`), checked before anything decodes it (L-4.2-13, L-4.2-15);
+   * undefined when it has none, or one that fails: show something of your own, and no error.
+   */
+  async serverIcon(): Promise<Uint8Array | undefined> {
+    const icon = this.hello.about?.icon;
+    if (icon === undefined || !(icon.size > 0 && icon.size <= ICON_LIMIT) || !relativeOk(icon.url)) return undefined;
+    try {
+      const data = await this.source.read(icon.url, icon.size);
+      return data !== undefined && iconProblem(icon, data) === undefined ? data : undefined;
+    } catch (e) {
+      if (e instanceof LanternError) return undefined;
+      throw e;
+    }
   }
 
   /** When its files were written: a client reads its pages again when this changed (§ 21.3). */

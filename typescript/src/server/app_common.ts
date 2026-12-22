@@ -4,16 +4,19 @@ import { fromBase64 } from "../bytes.ts";
 import { digestSha256 } from "../digest.ts";
 import * as e2e from "../e2e.ts";
 import * as ed25519 from "../ed25519.ts";
-import type { Encryption, RatingCap } from "../generated/models.ts";
-import { printable } from "../limits.ts";
+import type { ClientApp, Encryption, RatingCap } from "../generated/models.ts";
+import { NAME, printable } from "../limits.ts";
 import type { Check } from "../model.ts";
 import * as ratings from "../ratings.ts";
 import { WORDS_MAX } from "../variants.ts";
+import type { LocalText, ServerAbout } from "./about.ts";
 import type { Accounts } from "./accounts.ts";
+import type { ActivityStore } from "./activity.ts";
 import type { Deprecated } from "./deprecation.ts";
 import type { EventHub } from "./events.ts";
 import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerResponse } from "./http.ts";
 import type { Account, Authenticate } from "./library.ts";
+import type { MessageLimits, MessageStore } from "./messages.ts";
 import type { RequestStore } from "./requests.ts";
 import type { SaveStore } from "./saves.ts";
 import type { SyncStore } from "./sync.ts";
@@ -30,8 +33,11 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   encrypted_saves: "saves",
   requests: "requests",
   admin: "admin",
+  "admin.messages": "admin",
   peers: "library",
   sync: "sync.read",
+  "account.read": "account",
+  messages: "messages",
 };
 /** Browsers (SPEC.md § 2.5): an origin's form, what a preflight may ask for and what a page may read of an answer. */
 export const ORIGIN = /^https?:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/;
@@ -80,7 +86,18 @@ export const INVITATION_DAYS = 30;
 export const INVITATIONS_LIMIT = 1000;
 export const APP_SORTS = ["name", "added", "release"];
 /** The families kept per account: never offered without a token. */
-export const ACCOUNT_FAMILIES = new Set(["admin", "sync", "saves", "encrypted_saves", "requests"]);
+export const ACCOUNT_FAMILIES = new Set([
+  "admin",
+  "admin.messages",
+  "sign_out",
+  "sync",
+  "saves",
+  "encrypted_saves",
+  "requests",
+  "account",
+  "account.read",
+  "messages",
+]);
 /** Save kinds (SPEC.md § 9.1), and a slot's form. */
 export const SAVE_KINDS = ["account", "device", "bcat", "cache", "other"];
 export const SLOT = /^[A-Za-z0-9._-]{1,64}$/;
@@ -135,6 +152,31 @@ export const ROUTES: Route[] = [
   { pattern: ["uploads", "{}"], methods: ["HEAD", "PATCH", "DELETE"], family: "saves", handler: "hUpload" },
   { pattern: ["requests"], methods: ["GET", "HEAD", "POST"], family: "requests", handler: "hRequests" },
   { pattern: ["requests", "{}"], methods: ["DELETE"], family: "requests", handler: "hRequest" },
+  { pattern: ["server", "icon", "{}"], methods: ["GET", "HEAD"], family: "icon", handler: "hServerIcon" },
+  { pattern: ["account"], methods: ["GET", "HEAD"], family: "account", handler: "hAccount" },
+  { pattern: ["account", "devices"], methods: ["GET", "HEAD"], family: "account.read", handler: "hAccountDevices" },
+  {
+    pattern: ["account", "devices", "current"],
+    methods: ["PATCH"],
+    family: "account",
+    handler: "hAccountDeviceUpdate",
+  },
+  { pattern: ["account", "devices", "current"], methods: ["DELETE"], family: "sign_out", handler: "hAccountSignOut" },
+  {
+    pattern: ["account", "activity"],
+    methods: ["GET", "HEAD", "DELETE"],
+    family: "account.read",
+    handler: "hAccountActivity",
+  },
+  { pattern: ["messages"], methods: ["GET", "HEAD", "POST"], family: "messages", handler: "hMessages" },
+  { pattern: ["messages", "read"], methods: ["POST"], family: "messages", handler: "hMessagesRead" },
+  { pattern: ["messages", "{}"], methods: ["DELETE"], family: "messages", handler: "hMessageDelete" },
+  {
+    pattern: ["admin", "messages"],
+    methods: ["GET", "HEAD", "POST"],
+    family: "admin.messages",
+    handler: "hAdminMessages",
+  },
   { pattern: ["pairing"], methods: ["POST"], family: "pairing", handler: "hPairStart" },
   { pattern: ["pairing", "{}"], methods: ["GET"], family: "pairing", handler: "hPairPoll" },
   { pattern: ["admin", "users"], methods: ["GET", "HEAD", "POST"], family: "admin", handler: "hAdminUsers" },
@@ -228,6 +270,22 @@ export function plain(text: string, limit: number): boolean {
   return printable(text, limit) === text && !text.includes("\n");
 }
 
+/** A device's name as its user gives it (SPEC.md § 5.2, § 5.8), or 400. */
+export function deviceName(value: string): string {
+  const name = value.trim();
+  if (!name || !plain(name, NAME) || Buffer.byteLength(value) > NAME)
+    throw badRequest("device is the device's name, 512 bytes at most, without control characters.");
+  return name;
+}
+
+/** What a client says of itself (SPEC.md § 5.2), or 400. */
+export function clientApp(app: ClientApp | undefined): ClientApp | undefined {
+  if (app === undefined) return undefined;
+  if ([app.name, app.version].some((t) => !t.trim() || !plain(t, NAME)))
+    throw badRequest("app is {name, version}, two texts of 512 bytes at most, without control characters.");
+  return { name: app.name.trim(), version: app.version.trim() };
+}
+
 /** A backup's encryption (SPEC.md § 9.4): {scheme lantern-save-e2e-1, key_id}; 400 otherwise. */
 export function encryptionOf(value: { scheme?: unknown; key_id?: unknown }): Encryption {
   if (value.scheme !== e2e.SCHEME || typeof value.key_id !== "string" || !e2e.KEY_ID.test(value.key_id))
@@ -281,7 +339,12 @@ export interface LanternAppOptions {
   name: string;
   base?: string;
   software?: [string, string];
-  motd?: string;
+  /** A line for the users of the server, in `language`, or by language. */
+  motd?: LocalText;
+  /** The language of the server's texts given as one string (`en`). */
+  language?: string;
+  /** What the server says of itself (SPEC.md § 4.2), its icon served without a token. Public. */
+  about?: ServerAbout;
   /** Without `accounts`: resolves a request's Authorization to an Account, or undefined (401). */
   authenticate?: Authenticate;
   /** Whether a caller without credentials gets `anonymousScopes` (true) or nothing (false). */
@@ -357,6 +420,20 @@ export interface LanternAppOptions {
   encryptedSaves?: boolean;
   /** Requests (SPEC.md § 11): where they are kept (true: MemoryRequestStore). Without it, the family is off. */
   requests?: RequestStore | true;
+  /**
+   * What each account's devices did (SPEC.md § 5.8), for the account to read and erase: where it is kept (true:
+   * MemoryActivityStore; `SqliteActivityStore` of `lantern-protocol/node` in a file). Without it nothing is kept, and
+   * the account's list is empty: its routes come with `accounts` anyway.
+   */
+  activity?: ActivityStore | true;
+  /** How many days an item is kept, 0 (none is) to 90 (30). */
+  activityDays?: number;
+  /**
+   * Messages between the accounts and the administrators (SPEC.md § 5.9): where they are kept (true:
+   * MemoryMessageStore; `SqliteMessageStore` of `lantern-protocol/node` in a file). Without it, the family is off.
+   */
+  messages?: MessageStore | true;
+  messageLimits?: Partial<MessageLimits>;
   /**
    * Browsers (SPEC.md § 2.5): the origins whose pages may read this server (`https://app.example.org`: a scheme,
    * a host and a port, no path), or `["*"]` for every one. None by default: no origin is allowed until the owner
