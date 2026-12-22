@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
@@ -63,14 +62,19 @@ type PairOptions struct {
 	Bearer bool
 	// Invitation is an invitation's code (SPEC.md § 5.5).
 	Invitation string
+	// App is the client's name and version (SPEC.md § 5.2), which the server shows to its user beside the device.
+	App *lantern.ClientApp
 }
 
 // Pair starts a pairing (SPEC.md § 5.2): the server gives a code, and the user approves it on the
 // server's side. Over a connection no CA vouches for (TrustOnFirstUse), the key seen is pinned
 // from here on.
 func (c *Client) Pair(ctx context.Context, device string, scopes []string, opts PairOptions) (*Pairing, error) {
-	if strings.TrimSpace(device) == "" || len(device) > lantern.MaxName {
-		return nil, errors.New("device is the device's name, 512 bytes at most")
+	if err := checkLine("device", device); err != nil {
+		return nil, err
+	}
+	if err := checkApp(opts.App); err != nil {
+		return nil, err
 	}
 	if len(scopes) == 0 {
 		return nil, errors.New("ask for one scope at least")
@@ -87,7 +91,7 @@ func (c *Client) Pair(ctx context.Context, device string, scopes []string, opts 
 			return nil, err
 		}
 	}
-	doc := lantern.PairingRequest{Schema: lantern.Schema, Device: device, Scopes: dedupe(scopes)}
+	doc := lantern.PairingRequest{Schema: lantern.Schema, Device: device, Scopes: dedupe(scopes), App: opts.App}
 	if key != nil {
 		doc.Key = key.Document()
 	}

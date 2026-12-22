@@ -17,27 +17,29 @@ import (
 
 // The limits of SPEC.md § 13, which a client bounds what it reads with and a server stays within.
 const (
-	MaxJSONDocument  = 32 << 20 // a JSON document, in bytes
-	MaxDepth         = 16       // a JSON document's nesting
-	MaxString        = 4096     // a string field, in UTF-8 bytes
-	MaxName          = 512      // name
-	MaxNote          = 120      // note
-	MaxProfile       = 64       // profile
-	MaxPageItems     = 1000     // the items of a page
-	MaxTitlesAtOnce  = 100      // the titles read at once (SPEC.md § 7.2)
-	MaxManifestFiles = 4096     // the files of a manifest
-	MaxPath          = 1024     // a manifest's path, in bytes
-	MaxPathPart      = 255      // a part of a path, in bytes
-	MaxPackages      = 16       // a homebrew's packages
-	MaxTags          = 32       // the tags of a title or a homebrew
-	MaxTag           = 64       // a tag, in bytes
-	MaxRequiredData  = 256      // the files of a port's requires_data, alternatives included
-	MaxAccept        = 32       // the accepted versions of a port's data file
-	MaxRequires      = 8        // the tokens of an app's requires (SPEC.md § 6.1)
-	MaxIncludes      = 16       // the versions an app includes (SPEC.md § 6.1)
-	MaxWords         = 16       // the words of a missing request's formats and of its satisfies (SPEC.md § 6.3)
-	MaxCheatSet      = 1 << 20  // a cheat set's text, in bytes
-	MaxDatagram      = 1200     // a discovery datagram, in bytes
+	MaxJSONDocument    = 32 << 20 // a JSON document, in bytes
+	MaxDepth           = 16       // a JSON document's nesting
+	MaxString          = 4096     // a string field, in UTF-8 bytes
+	MaxName            = 512      // name
+	MaxNote            = 120      // note
+	MaxProfile         = 64       // profile
+	MaxPageItems       = 1000     // the items of a page
+	MaxTitlesAtOnce    = 100      // the titles read at once (SPEC.md § 7.2)
+	MaxManifestFiles   = 4096     // the files of a manifest
+	MaxPath            = 1024     // a manifest's path, in bytes
+	MaxPathPart        = 255      // a part of a path, in bytes
+	MaxPackages        = 16       // a homebrew's packages
+	MaxConsoles        = 8        // the consoles an app or a package is made for (SPEC.md § 6.1)
+	MaxConsolePackages = 8        // a homebrew's console_packages (SPEC.md § 8.2)
+	MaxTags            = 32       // the tags of a title or a homebrew
+	MaxTag             = 64       // a tag, in bytes
+	MaxRequiredData    = 256      // the files of a port's requires_data, alternatives included
+	MaxAccept          = 32       // the accepted versions of a port's data file
+	MaxRequires        = 8        // the tokens of an app's requires (SPEC.md § 6.1)
+	MaxIncludes        = 16       // the versions an app includes (SPEC.md § 6.1)
+	MaxWords           = 16       // the words of a missing request's formats and of its satisfies (SPEC.md § 6.3)
+	MaxCheatSet        = 1 << 20  // a cheat set's text, in bytes
+	MaxDatagram        = 1200     // a discovery datagram, in bytes
 	// MaxUploadChunk is the largest chunk size a client takes from a server for a save upload: 16 MiB, the
 	// largest chunk SPEC.md § 13 allows anywhere (a chunk index's, § 22.1); the server's default is 1 MiB.
 	MaxUploadChunk = 16 << 20
@@ -94,7 +96,7 @@ func Problems(document any, caps map[string]int) []string {
 				out = append(out, fmt.Sprintf("%s: nested deeper than %d", path, MaxDepth))
 				return
 			}
-			bound := map[string]int{"items": MaxPageItems, "manifest": MaxManifestFiles, "packages": MaxPackages, "tags": MaxTags, "accept": MaxAccept}[key]
+			bound := map[string]int{"items": MaxPageItems, "manifest": MaxManifestFiles, "packages": MaxPackages, "console_packages": MaxConsolePackages, "tags": MaxTags, "accept": MaxAccept}[key]
 			if bound > 0 && len(x) > bound {
 				out = append(out, fmt.Sprintf("%s: %d items, above %d", path, len(x), bound))
 			}

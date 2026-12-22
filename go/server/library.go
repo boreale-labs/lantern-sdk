@@ -179,6 +179,10 @@ func checkApp(app lantern.App) error {
 	if len(app.Requires) > lantern.MaxRequires || len(app.Includes) > lantern.MaxIncludes {
 		return fmt.Errorf("lantern: an app has %d requires at most and %d includes", lantern.MaxRequires, lantern.MaxIncludes)
 	}
+	// only the consoles the profile names, where it names several (L-6.1-11): never one guessed (L-6.1-10)
+	if err := lantern.CheckConsoles(app.Platform, app.Consoles); err != nil {
+		return err
+	}
 	raw, err := app.MarshalJSON()
 	if err != nil {
 		return err

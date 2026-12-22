@@ -25,16 +25,16 @@ import (
 
 // LEVELS are the conformance levels the demo server reaches (SPEC.md § 17), to a caller with a token that may read
 // cheat sets: tools/site_data.py reads them from here for the site. Anonymously, it reaches ANONYMOUS_LEVELS.
-const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +admin +events +peers +sync +encrypted_saves +deltas"
+const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas"
 
 const anonymousLevels = "Lantern Core +titles +homebrew +peers +deltas"
 
 // required are the checks of what the server offers: each must pass, not be skipped.
 var required = []string{
-	"handshake.well-known", "handshake.v1", "handshake.anonymous", "handshake.platforms", "auth.unknown-token",
+	"handshake.well-known", "handshake.v1", "handshake.anonymous", "handshake.platforms", "handshake.about", "auth.unknown-token",
 	"auth.unknown-handshake", "auth.basic-refused", "apps.first-page", "apps.pages.name", "apps.pages.added",
 	"apps.pages.release", "apps.sha256", "apps.platforms", "apps.page-size", "apps.bad-cursor", "apps.filters",
-	"apps.etag", "apps.search", "apps.empty", "apps.format", "platforms.filter", "platforms.query", "platforms.unknown",
+	"apps.etag", "apps.search", "apps.empty", "apps.format", "apps.consoles", "platforms.filter", "platforms.query", "platforms.unknown",
 	"platforms.bad-name", "missing.no-platform", "missing.installed", "missing.up-to-date", "missing.base",
 	"missing.malformed", "missing.formats", "missing.satisfies", "missing.arrays", "missing.includes", "files.whole",
 	"files.ranges", "files.unsatisfiable", "files.unknown", "files.if-range", "compression.etag", "compression.files",
@@ -75,7 +75,14 @@ var keptChecks = []string{
 	"admin.devices", "admin.invitations", "admin.requests", "invitations.rate-limit", "schema.refused.saves",
 	"schema.refused.requests",
 }
-var writeChecks = []string{"admin.users-write", "admin.users-delete"}
+var writeChecks = []string{"admin.users-write", "admin.users-delete", "account.own", "messages.write", "messages.admin", "messages.event", "messages.rate-limit"}
+
+// accountChecks are the checks of one's own account and its messages; those that need accounts of the suite's own are in
+// writeChecks.
+var accountChecks = []string{
+	"account.offered", "account.view", "account.devices", "account.activity", "account.device", "account.download",
+	"account.sign-out", "messages.limits", "messages.list", "messages.refused",
+}
 
 // pairingChecks are the checks that a server which pairs adds: its codes, the page they open, the polls, the
 // keys and the signatures of requests.
@@ -89,13 +96,13 @@ var pairingChecks = []string{
 // A private server: the library for a device whose token is bound to its key only, and pairing for everyone. The
 // suite calls with the token and signs every request with the key, and asks for codes without either.
 func TestConformancePrivate(t *testing.T) {
-	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, writeChecks, eventChecks, syncChecks), []string{"--admin-writes"})
+	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks), []string{"--admin-writes"})
 }
 
 // A public server that pairs too: the library for everyone, pairing for what lies beyond.
 func TestConformancePublicPairing(t *testing.T) {
 	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, Public: true, CheatWrites: true}, true,
-		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, eventChecks, syncChecks), nil)
+		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks), nil)
 }
 
 // runSuite serves the demo library with opts, with accounts when withAccounts (a token bound to its key is given
