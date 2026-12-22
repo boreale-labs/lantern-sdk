@@ -64,6 +64,7 @@ add_library(lantern
     src/consoles.cpp
     src/account.cpp
     src/app_backups.cpp
+    src/app_backup_store.cpp
     src/client.cpp
     src/device_key.cpp
     src/delta.cpp
@@ -107,6 +108,7 @@ add_library(lantern
     src/server_about.cpp
     src/server_account.cpp
     src/server_admin.cpp
+    src/server_app_backups.cpp
     src/server_apps.cpp
     src/server_auth.cpp
     src/server_caps.cpp

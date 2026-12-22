@@ -21,6 +21,7 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/document.hpp>
 #include <lantern/error.hpp>
 #include <lantern/http_signature.hpp>
@@ -354,6 +355,12 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     bool encrypted_saves = false;
     mutable std::mutex saves_mutex;
     mutable Vector<String> writing;
+    // The apps' own backups (§ 9.5) and their store; the mode changes while the server runs, and this mutex
+    // makes a backup's checks (sent before, the oldest, the account's room) and its keeping one step.
+    AppBackupStore* app_backups = nullptr;
+    AppBackupLimits app_backup_limits;
+    mutable std::atomic<AppBackupsMode> app_backups_mode { AppBackupsMode::off };
+    mutable std::mutex app_backups_mutex;
     // The requests for games (§ 11) and their store; this mutex makes the check (an open request for the
     // title already?) and the change it leads to one step.
     RequestStore* requests = nullptr;
@@ -773,6 +780,68 @@ inline constexpr std::size_t cheat_body  = std::size_t { 3 } << 20U;
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view upload_id);
 [[nodiscard]] Answer save_route(const ServerState& state, const ServerRequest& request, const Caller& caller,
     std::string_view title_id, std::string_view save_id);
+
+// What the save backups and the apps' own share. A key id of § 9.4: 16 hex digits, lower case.
+[[nodiscard]] bool is_key_id(std::string_view text) noexcept;
+// `Lantern-Save-Encryption: <scheme>; key_id=<id>`, as written: what is missing is empty.
+[[nodiscard]] SaveEncryption encryption_field(std::string_view text, const Allocator& allocator);
+// Whether an encrypted backup begins with `magic` then the bytes of `key_id` (one is_key_id() takes).
+[[nodiscard]] bool begins_with_key(
+    std::span<const std::byte> bytes, std::string_view magic, std::string_view key_id) noexcept;
+// `prefix` ("s_", "u_", "b_") and a random token of `bytes` bytes, 18 at most (letters, digits, `_` and `-`).
+[[nodiscard]] std::expected<String, ProblemError> new_id(
+    const ServerState& state, std::string_view prefix, std::size_t bytes);
+// The sha-256 a Content-Digest announces: 400 for one this server cannot read.
+[[nodiscard]] std::expected<Digest, ProblemError> announced_digest(
+    const ServerState& state, std::string_view header);
+// 422 `digest_mismatch`.
+[[nodiscard]] ProblemError digest_problem(const ServerState& state);
+
+// The pieces a streamed body is read in.
+inline constexpr std::size_t piece_size = std::size_t { 32 } * 1024;
+
+enum class Pumped : std::uint8_t
+{
+    done,
+    cut, // the body ended before its length
+    refused, // the sink failed
+};
+
+// Hands the request's body to `sink` (a bool(span) that says whether to go on), whole when the adapter
+// buffered it, in pieces when it did not.
+template <class Sink> Pumped pump(const ServerState& state, const ServerRequest& request, const Sink& sink)
+{
+    if (request.stream == nullptr)
+        return request.body.empty() || sink(request.body) ? Pumped::done : Pumped::refused;
+    Vector<std::byte> buffer(piece_size, std::byte {}, state.allocator);
+    std::uint64_t left = request.stream_length;
+    while (left != 0)
+    {
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buffer.size()));
+        const auto got         = request.stream->read(std::span(buffer.data(), want));
+        if (!got || *got == 0 || *got > want)
+            return Pumped::cut;
+        if (!sink(std::span<const std::byte>(buffer.data(), *got)))
+            return Pumped::refused;
+        left -= *got;
+    }
+    return Pumped::done;
+}
+
+// The apps' own backups (§ 9.5), for a caller with the scope `app_backups`: each 404 while the server's owner
+// has not turned them on.
+[[nodiscard]] inline bool offers_app_backups(const ServerState& state) noexcept
+{
+    return state.app_backups != nullptr && state.app_backups_mode.load() != AppBackupsMode::off;
+}
+[[nodiscard]] Answer app_backups_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer app_backup_post_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view homebrew);
+[[nodiscard]] Answer app_backups_erase_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view homebrew);
+[[nodiscard]] Answer app_backup_route(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, std::string_view homebrew, std::string_view backup_id);
 
 // Who calls (§ 4.2, § 5.1): no token (anonymous), a token of an account, or
 // of an account that is frozen. A token is checked against the store; its

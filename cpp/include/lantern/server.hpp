@@ -37,6 +37,11 @@
 //   device kept as sent, never read. A large body reaches the store piece
 //   by piece: an adapter that does not buffer it gives the request a
 //   `BodyReader` (see ServerRequest::stream).
+// - with an AppBackupStore (app_backups.hpp) and accounts, once the server's
+//   owner turns them on (ServerOptions::app_backups_mode): the apps' own
+//   backups of § 9.5, for the scope `app_backups`: the listing, sending one,
+//   its bytes, erasing one or all of a homebrew's. They are encrypted on the
+//   device: the server takes none in clear and cannot read those it has;
 // - with a RequestStore (requests.hpp) and accounts: the requests for games of
 //   § 11, for the scope `requests`: the account's own, asking (the same open
 //   title gives the open request), withdrawing; the admin decides them
@@ -49,7 +54,7 @@
 //   the titles, apps, homebrew and cheat sets above its cap, nor their
 //   files), and the administration API of § 5.7, for the scope `admin`:
 //   accounts, devices, the pairings waiting, the invitations, deleting an
-//   account (its save backups and requests included) and deciding requests.
+//   account (its backups and requests included) and deciding requests.
 // - the validators and caching headers of § 14, errors as problem+json
 //   (§ 12), the `schema` rule and the bounds of § 13 on the documents it
 //   reads (§ 3.2), and browsers (§ 2.5): CORS for the origins the app
@@ -123,6 +128,7 @@ namespace lantern
 {
 
 class SaveStore;
+class AppBackupStore;
 class RequestStore;
 class SyncStore;
 
@@ -163,7 +169,7 @@ struct ServerRequest
     // A body the adapter did not buffer: `body` is then empty, `stream_length`
     // bytes (Content-Length) are to be read from `stream`, which the server
     // reads only on the routes that take a body of that size (the save
-    // uploads of § 9.2 and § 9.3) and answers 413 on every other; nothing
+    // uploads of § 9.2 and § 9.3, an app's backup of § 9.5) and answers 413 on every other; nothing
     // read, the adapter closes the connection after the answer. Null: the
     // body is `body`.
     BodyReader* stream          = nullptr;
@@ -902,6 +908,27 @@ struct SaveLimits
     std::uint32_t uploads_total = 256;
 };
 
+// What the server's owner says of the apps' own backups (§ 9.5).
+enum class AppBackupsMode : std::uint8_t
+{
+    off, // the family is at 0; what is kept stays, and is given to nobody
+    open,
+    closed, // no new one; those kept are listed, given and erased
+};
+
+// The limits of the apps' own backups (§ 9.5): the handshake's `limits.app_backup_size` and
+// `app_backups_kept`, and what an account keeps in all.
+struct AppBackupLimits
+{
+    // The largest backup, 1 to 64 MiB: an adapter must take a body of that size, buffered or streamed.
+    std::uint64_t size = std::uint64_t { 8 } << 20U;
+    // The backups kept per homebrew, platform and device; the oldest beyond are dropped.
+    std::uint32_t kept = 10;
+    // The bytes one account keeps in all, `size` at least: beyond, a 413, and nothing is dropped to make
+    // room.
+    std::uint64_t total = std::uint64_t { 256 } << 20U;
+};
+
 // A text in one of the languages it is written in: `fr`, `pt-BR`.
 struct LocalizedText
 {
@@ -1035,6 +1062,14 @@ struct ServerOptions
     SaveStore* saves = nullptr;
     SaveLimits save_limits;
 
+    // The apps' own backups (§ 9.5), for the accounts with the scope `app_backups`: where they are kept, and
+    // whether the server offers them, which its owner alone decides (L-9.5-1): `off` until they say so.
+    // Server::set_app_backups_mode() changes it while the server runs. Needs `accounts`. Whatever the mode,
+    // an account deleted takes its backups along. It must outlive the server.
+    AppBackupStore* app_backups     = nullptr;
+    AppBackupsMode app_backups_mode = AppBackupsMode::off;
+    AppBackupLimits app_backup_limits;
+
     // Requests for games (§ 11), for the accounts with the scope `requests`:
     // where they are kept. Needs `accounts`; without it the server offers no
     // `requests`. It must outlive the server.
@@ -1159,6 +1194,11 @@ class Server
     // Revokes a device's token, at once (§ 5.8): its next request is a 401 and its streams end. Its account's
     // activity says it signed out. For the app's own pages; false when there is no such device.
     [[nodiscard]] Result<bool> revoke_device(std::string_view id) const;
+
+    // What the server's owner says of the apps' own backups (§ 9.5), from the next request on.
+    // Category::usage for a mode other than `off` without `app_backups`.
+    [[nodiscard]] AppBackupsMode app_backups_mode() const noexcept;
+    [[nodiscard]] Result<void> set_app_backups_mode(AppBackupsMode mode) const;
 
     // Writes as the administrators do (§ 5.9), for the app's own pages; the account's devices and the
     // administrators' get the event `message`. The same `client_id` again gives the message already kept.

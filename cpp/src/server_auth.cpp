@@ -624,7 +624,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     if (scopes.empty())
         return std::unexpected(bad_request(state,
             "scopes names none of library, saves, cheats, cheats.write, requests, admin, sync.read, "
-            "sync.write, account, messages."));
+            "sync.write, account, messages, app_backups."));
     std::optional<PublicKey> key;
     if (doc.key)
     {

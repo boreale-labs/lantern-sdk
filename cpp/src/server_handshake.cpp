@@ -123,7 +123,7 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     // `pairing` and `signatures` for every caller (§ 4.2, L-4.2-5) when the
     // server has accounts, `deltas` for one who reads the library when the server offers them, `account`
     // for every token of an account that is not frozen, and `messages` for one with that scope when there
-    // is a store
+    // is a store, `app_backups` for one with that scope once the server's owner turned them on (L-9.5-1)
     const bool titles   = reads_library && state.library->offers_titles();
     const bool changes  = reads_library && state.library->journal() != nullptr;
     const bool sections = reads_library && state.library->offers_sections();
@@ -141,6 +141,11 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     const bool account = state.accounts != nullptr && caller.state == detail::Caller::State::active;
     const bool messages
         = state.messages != nullptr && !detail::check_scope(state, caller, "messages").has_value();
+    // One reading of the mode, which may change meanwhile
+    const AppBackupsMode backups_mode
+        = state.app_backups != nullptr ? state.app_backups_mode.load() : AppBackupsMode::off;
+    const bool app_backups = backups_mode != AppBackupsMode::off
+        && !detail::check_scope(state, caller, "app_backups").has_value();
     w.key("features");
     w.begin_object();
     constexpr std::array families { std::string_view { "library" }, std::string_view { "titles" },
@@ -149,7 +154,7 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         std::string_view { "pairing" }, std::string_view { "signatures" }, std::string_view { "admin" },
         std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
         std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
-        std::string_view { "messages" } };
+        std::string_view { "messages" }, std::string_view { "app_backups" } };
     for (const std::string_view family : families)
     {
         const bool offered = (family == "library" && reads_library) || (family == "titles" && titles)
@@ -159,7 +164,7 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
             || (family == "requests" && requests) || (family == "admin" && admin)
             || (family == "events" && events) || (family == "peers" && peers) || (family == "sync" && sync)
             || (family == "deltas" && deltas) || (family == "account" && account)
-            || (family == "messages" && messages)
+            || (family == "messages" && messages) || (family == "app_backups" && app_backups)
             || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
         w.key(family);
         w.number(offered ? known_schema : std::uint64_t { 0 });
@@ -225,6 +230,18 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.number(static_cast<std::uint64_t>(limits.kept));
         w.key("message_days");
         w.number(static_cast<std::uint64_t>(limits.days));
+    }
+    if (app_backups)
+    {
+        w.key("app_backup_size");
+        w.number(state.app_backup_limits.size);
+        w.key("app_backups_kept");
+        w.number(static_cast<std::uint64_t>(state.app_backup_limits.kept));
+        if (backups_mode == AppBackupsMode::closed)
+        {
+            w.key("app_backups_new");
+            w.boolean(false);
+        }
     }
     if (state.events)
     {
