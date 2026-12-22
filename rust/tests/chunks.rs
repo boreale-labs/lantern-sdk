@@ -492,6 +492,27 @@ fn a_client_reads_only_what_the_seeds_lack() {
 }
 
 #[test]
+fn a_differential_download_speaks_to_the_server_alone() {
+    // It takes no peers: no grant is asked for, and none is sent (SPEC.md § 19.6).
+    let base = original();
+    let (data, _, raw) = newer();
+    let (fake, mut client) = server(data.clone(), raw.clone(), true, |p| p);
+    let app = app_for(&data, &raw);
+    let mut sink = MemorySink::new();
+    client
+        .download_app_with_seeds(&app, &mut sink, &[&base])
+        .unwrap()
+        .expect("a differential download");
+    let seen = fake.seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    for r in seen.iter() {
+        assert!(r.url.starts_with(URL), "{}", r.url);
+        assert!(!r.url.contains("/grants"), "{}", r.url);
+        assert!(r.headers.get("Lantern-Grant").is_none());
+    }
+}
+
+#[test]
 fn the_whole_file_is_read_when_the_index_cannot_serve() {
     let base = original();
     let (data, _, raw) = newer();

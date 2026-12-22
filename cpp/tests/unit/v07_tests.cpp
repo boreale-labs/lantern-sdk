@@ -696,7 +696,8 @@ struct Sources
             ++mirror_ranges;
             return ranged(r, false, mirror_flips);
         }
-        if (r.url.starts_with("http://192.168.1.20:47116/"))
+        if (r.url.starts_with("http://192.168.1.20:47116/")
+            || r.url.starts_with("https://192.168.1.20:47116/"))
         {
             if (!peer_up)
                 return json_answer("{}", 404);
@@ -1040,6 +1041,75 @@ TEST_CASE("client: mirrors and peers read the ranges, and what fails is dropped 
         CHECK(report->whole_file);
     }
     CHECK(sink.bytes == s.update.new_file);
+}
+
+TEST_CASE("client: a peer is judged before a differential update sends it the grant (L-19.6-1)")
+{
+    const std::vector<std::uint8_t> key { 1, 2, 3 };
+    const std::vector<std::uint8_t> other_key { 4, 5, 6 };
+    const Digest a = Sha256::of(std::as_bytes(std::span(key)));
+    const Digest b = Sha256::of(std::as_bytes(std::span(other_key)));
+
+    struct Case
+    {
+        std::string name;
+        bool tls;
+        std::optional<Digest> announced;
+        std::optional<Digest> pinned;
+        PeerChoice answer;
+        std::vector<PeerState> asked;
+        unsigned ranges; // that the peer gave, each with the grant
+    };
+    // The peer's connection shows the key `a`
+    const std::vector<Case> cases {
+        { "plain HTTP, refused", false, std::nullopt, std::nullopt, PeerChoice::refuse,
+            { PeerState::unprotected }, 0 },
+        { "no fingerprint announced, refused", true, std::nullopt, std::nullopt, PeerChoice::refuse,
+            { PeerState::unpinnable }, 0 },
+        { "another fingerprint announced, refused", true, b, std::nullopt, PeerChoice::refuse,
+            { PeerState::unpinnable }, 0 },
+        { "another key pinned, refused", true, a, b, PeerChoice::refuse, { PeerState::changed }, 0 },
+        { "a pinned certificate, now plain HTTP, refused", false, std::nullopt, a, PeerChoice::refuse,
+            { PeerState::downgraded }, 0 },
+        { "another key pinned, trusted once", true, a, b, PeerChoice::trust_once, { PeerState::changed }, 2 },
+        { "first sight", true, a, std::nullopt, PeerChoice::refuse, {}, 2 },
+        { "known", true, a, a, PeerChoice::refuse, {}, 2 },
+    };
+    for (const Case& c : cases)
+    {
+        CAPTURE(c.name);
+        Sources s;
+        s.transport.shows = key;
+        s.peer_up         = true;
+        Grant grant;
+        grant.grant  = "eyJhIjoxfQ.c2ln";
+        grant.sha256 = s.update.target.sha256;
+        grant.size   = s.update.target.size;
+        PeerEndpoint endpoint { "192.168.1.20", 47116, "/lantern", c.tls, test::some_peer_uid };
+        endpoint.spki = c.announced;
+        const std::array<DeltaPeer, 1> peers { DeltaPeer { endpoint, &grant } };
+        test::MemoryPeerPins pins;
+        if (c.pinned)
+            pins.pins[std::string(test::some_peer_uid)] = PeerPin { PeerPinMode::tls, c.pinned };
+        test::ScriptedPrompter user(c.answer);
+        PeerTrust trust(pins, &user);
+        DeltaOptions options = s.options();
+        options.peers        = peers;
+        options.peer_trust   = &trust;
+        const std::array<Seed, 1> seeds { Seed(s.update.old_file) };
+        Collect sink;
+        const auto report
+            = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, options);
+        REQUIRE(report);
+        CHECK_FALSE(report->whole_file);
+        CHECK(sink.bytes == s.update.new_file);
+        CHECK(user.asked == c.asked);
+        CHECK(s.peer_ranges == c.ranges);
+        CHECK(s.server_ranges == 2 - c.ranges);
+        const auto grants = std::ranges::count_if(
+            s.transport.requests, [](const Recorded& r) { return r.header("Lantern-Grant") != nullptr; });
+        CHECK(grants == static_cast<std::ptrdiff_t>(c.ranges));
+    }
 }
 
 TEST_CASE("client: a whole file that is not the file is refused too")

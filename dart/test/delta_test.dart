@@ -154,6 +154,23 @@ void main() {
       },
     );
 
+    test('speaks to the server alone: no grant asked for, none sent', () async {
+      // It takes no peers (SPEC.md § 19.6).
+      final report = await client.downloadWithSeeds(
+        '/file.bin',
+        shelf.chunks,
+        shelf.expected,
+        sink,
+        [shelf.older],
+      );
+      expect(report, isNotNull);
+      for (final r in shelf.sent) {
+        expect(r.url, startsWith('$origin/'));
+        expect(r.url, isNot(contains('/grants')));
+        expect(r.headers['Lantern-Grant'], isNull);
+      }
+    });
+
     test('reads the whole file when it holds nothing of it', () async {
       final report = await client.downloadWithSeeds(
         '/file.bin',

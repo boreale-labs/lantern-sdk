@@ -106,6 +106,20 @@ public sealed partial class DeltaTests
         Assert.Equal(s.Ranges.Count, s.FileRequests.Count());
     }
 
+    // It takes no peers (SPEC.md § 19.6).
+    [Fact]
+    public async Task ItSpeaksToTheServerAloneNoGrantAskedForNoneSent()
+    {
+        var s = new Server();
+        Assert.NotNull(await s.Client.DownloadWithSeedsAsync("/file.bin", s.Chunks, s.Expected, new MemorySink(), [s.Older]));
+        Assert.All(s.Transport.Requests, r =>
+        {
+            Assert.StartsWith(Say.Host + "/", r.Url, StringComparison.Ordinal);
+            Assert.DoesNotContain("/grants", r.Url, StringComparison.Ordinal);
+            Assert.Null(r.Headers["Lantern-Grant"]);
+        });
+    }
+
     [Fact]
     public async Task ItReadsTheWholeFileWhenItHoldsNothingOfIt()
     {

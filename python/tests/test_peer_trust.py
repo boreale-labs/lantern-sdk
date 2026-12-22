@@ -386,6 +386,102 @@ def test_the_async_client_vets_peers_too(library: tuple[str, Any, dict[str, Any]
         peer.server_close()
 
 
+# The peer shows the key it was made with, A here; B is another. What a differential update does with it (§ 22.3).
+DELTA_CASES = [
+    # tls, announced, pinned, answer, asked, whether the peer serves the ranges
+    pytest.param(False, None, None, "refuse", ["unprotected"], False, id="plain HTTP, refused"),
+    pytest.param(True, None, None, "refuse", ["unpinnable"], False, id="no fingerprint announced, refused"),
+    pytest.param(True, "B", None, "refuse", ["unpinnable"], False, id="another fingerprint announced, refused"),
+    pytest.param(True, "A", "B", "refuse", ["changed"], False, id="another key pinned, refused"),
+    pytest.param(True, "B", "B", "refuse", ["changed"], False, id="another key shown than announced, refused"),
+    pytest.param(False, None, "A", "refuse", ["downgraded"], False, id="a pinned certificate, now plain, refused"),
+    pytest.param(True, None, None, None, [], False, id="nobody to ask"),
+    pytest.param(True, "A", "B", "trust-once", ["changed"], True, id="another key pinned, trusted once"),
+    pytest.param(True, "A", None, "refuse", [], True, id="first sight"),
+    pytest.param(True, "A", "A", "refuse", [], True, id="known"),
+]
+
+
+@pytest.mark.parametrize("client", ["sync", "async"])
+@pytest.mark.parametrize(("tls", "announced", "pinned", "answer", "asked", "serves"), DELTA_CASES)
+def test_l_19_6_1_a_differential_update_judges_a_peer_before_the_grant(
+    tmp_path: Path,
+    client: str,
+    tls: bool,
+    announced: str | None,
+    pinned: str | None,
+    answer: Any,
+    asked: list[str],
+    serves: bool,
+) -> None:
+    pytest.importorskip("werkzeug")
+    from demo import DEMO_KEY, DEMO_TOKEN, delta_pair
+    from lantern.client import AsyncLanternClient
+
+    if client == "async":
+        pytest.importorskip("httpx")
+    older, newer = delta_pair()
+    app = make_lantern(build_library(delta=True), accounts=demo_accounts(), stream_probe=0.1)
+    target = next(a for a in app.library.apps() if a.sha256 == hashlib.sha256(newer).hexdigest())
+    ref = app.library.file(target.file.rsplit("/", 1)[1])
+    assert ref is not None
+    if tls:
+        peer, shown = _tls_peer(tmp_path, {target.sha256: ref})
+    else:
+        peer, shown = Peer(("127.0.0.1", 0), {target.sha256: ref}, {UID: ed25519.public_key(GRANT_SEED)}), A
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+    seen: list[str | None] = []
+    answers = peer.answer
+
+    def answered(request: Any) -> Any:
+        seen.append(request.header("Range"))
+        return answers(request)
+
+    peer.answer = answered  # type: ignore[method-assign]
+    keys = {"A": shown, "B": B, None: None}
+    found = FoundPeer("127.0.0.1", peer.port, "/lantern", tls, peer.uid, "Noor", 2, (UID,), keys[announced])
+    pins = MemoryPeerPins()
+    if pinned is not None:
+        pins.pin(peer.uid, PeerPin("tls", keys[pinned]))
+    questions: list[str] = []
+
+    def choose(q: PeerQuestion) -> Any:
+        questions.append(q.state)
+        return answer
+
+    options: dict[str, Any] = {
+        "user_agent": "PeerTrust/1.0",
+        "platform": "switch",
+        "token": DEMO_TOKEN,
+        "key": DEMO_KEY,
+        "peer_pins": pins,
+        "peer_chooser": choose if answer is not None else None,
+    }
+    dest = tmp_path / "update.nsz"
+
+    async def awaited(url: str) -> Any:
+        async with AsyncLanternClient(url, **options) as c:
+            await c.download_delta(target, dest, seeds=[older], mirrors=False, peers=[found])
+            return c.last_delta
+
+    try:
+        with serve("flask", app) as url:
+            if client == "async":
+                report = asyncio.run(awaited(url))
+            else:
+                with LanternClient(url, **options) as c:
+                    c.download_delta(target, dest, seeds=[older], mirrors=False, peers=[found])
+                    report = c.last_delta
+    finally:
+        peer.shutdown()
+        peer.server_close()
+    assert dest.read_bytes() == newer
+    assert report is not None and report.used and report.ranges > 0  # put together from ranges, not read whole
+    assert questions == asked
+    assert len(seen) == (report.ranges if serves else 0)  # not a request, so not a grant, to a peer refused
+    assert None not in seen
+
+
 PEER_UID = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"
 
 
