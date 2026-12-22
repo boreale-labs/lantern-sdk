@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -534,6 +535,36 @@ public sealed class ServerAccountTests
         await CheckAsync(since, "lea", """{"schema":1,"unread":0}""");
         await CheckAsync(since, "ada");
         await CheckAsync(since, "noa");
+    }
+
+    // L-18.2-1: a backup of a title above the rating cap gives no event
+    [Fact]
+    public async Task ACapHidesTheBackupsOfTheTitlesAboveIt()
+    {
+        var desk = await Desk.CreateAsync();
+        await desk.PairAsync("lea", "child", cap: new RatingCap { Age = 3 });
+        var since = Uri.EscapeDataString((string)(await desk.AskAsync("lea", "GET", "/changes")).Json!["since"]!);
+        byte[] archive = [.. "PK\u0003\u0004 a fictional archive"u8];
+        foreach (var title in new[] { Game, Unknown })
+        {
+            var reply = await desk.Server.HandleAsync(new ServerRequest("POST", DemoLibrary.Base + "/v1/saves/" + title)
+            {
+                Query = "platform=switch",
+                Headers = new Headers()
+                    .Set("Host", "127.0.0.1")
+                    .Set("Authorization", "Bearer et_lea")
+                    .Set("Content-Type", "application/zip")
+                    .Set("Content-Digest", "sha-256=:" + Convert.ToBase64String(SHA256.HashData(archive)) + ":"),
+                Body = archive,
+                Remote = "127.0.0.1",
+            });
+            Assert.Equal(201, reply.Status);
+        }
+
+        async Task<IEnumerable<string?>> SavedAsync(string device) =>
+            (await desk.AskAsync(device, "GET", "/changes?wait=0&since=" + since)).Json!["events"]!.AsArray().Select(e => (string?)e!["data"]!["title_id"]);
+        Assert.Equal([Game, Unknown], await SavedAsync("lea"));
+        Assert.Equal([Unknown], await SavedAsync("child"));
     }
 
     [Fact]

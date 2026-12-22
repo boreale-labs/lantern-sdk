@@ -326,6 +326,20 @@ describe("save backups in one request (SPEC.md § 9.2)", () => {
     assert.deepEqual(await events(app, NOOR, others), []);
     assert.deepEqual(await events(app, LEA, mine, "android"), []);
   });
+
+  test("the event save of a title above the rating cap is not sent (L-18.2-1)", async () => {
+    const app = await lantern();
+    const [mine, capped] = [await since(app, LEA), await since(app, CAPPED)];
+    await post(app, archive("hidden"), {}, LEA, LUMEN);
+    await post(app, archive("shown"), {}, LEA, OWN);
+    const titles = async (token: string, from: string) =>
+      (await events(app, token, from)).map((e) => [e.event, e.data["title_id"]]);
+    assert.deepEqual(await titles(LEA, mine), [
+      ["save", LUMEN],
+      ["save", OWN],
+    ]);
+    assert.deepEqual(await titles(CAPPED, capped), [["save", OWN]]);
+  });
 });
 
 describe("resumable uploads (SPEC.md § 9.3)", () => {
