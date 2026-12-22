@@ -5,6 +5,7 @@
 #include <array>
 
 #include <lantern/client.hpp>
+#include <lantern/encrypted_save.hpp>
 
 #include "server_internal.hpp"
 
@@ -58,6 +59,9 @@ struct Route
         messages,
         messages_read,
         message,
+        app_backups,
+        app_backups_of, // a homebrew's: sending one, erasing them all
+        app_backup,
     };
     Kind kind = Kind::none;
     std::string_view allowed; // the methods it takes
@@ -119,6 +123,12 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::save, "GET, HEAD, DELETE", segments[1], segments[2] };
     if (count == 2 && segments[0] == "uploads" && !segments[1].empty())
         return { Route::Kind::upload, "HEAD, PATCH, DELETE", segments[1], {} };
+    if (count == 1 && segments[0] == "app-backups")
+        return { Route::Kind::app_backups, "GET, HEAD", {}, {} };
+    if (count == 2 && segments[0] == "app-backups" && !segments[1].empty())
+        return { Route::Kind::app_backups_of, "POST, DELETE", segments[1], {} };
+    if (count == 3 && segments[0] == "app-backups" && !segments[1].empty() && !segments[2].empty())
+        return { Route::Kind::app_backup, "GET, HEAD, DELETE", segments[1], segments[2] };
     if (count == 1 && segments[0] == "events")
         return { Route::Kind::events, "GET", {}, {} };
     if (count == 1 && segments[0] == "sync")
@@ -289,6 +299,11 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::message:
             offered = state.messages != nullptr;
             break;
+        case Route::Kind::app_backups:
+        case Route::Kind::app_backups_of:
+        case Route::Kind::app_backup:
+            offered = detail::offers_app_backups(state);
+            break;
         default:
             break;
     }
@@ -338,6 +353,9 @@ Answer route(const ServerState& state, const ServerRequest& request)
         if (chosen.kind == Route::Kind::messages || chosen.kind == Route::Kind::messages_read
             || chosen.kind == Route::Kind::message)
             scope = "messages";
+        if (chosen.kind == Route::Kind::app_backups || chosen.kind == Route::Kind::app_backups_of
+            || chosen.kind == Route::Kind::app_backup)
+            scope = "app_backups";
         // One's account and its device: any token of it; a frozen account signs out too (L-5.8-7)
         const bool own = chosen.kind == Route::Kind::account || chosen.kind == Route::Kind::account_current;
         const bool signs_out = chosen.kind == Route::Kind::account_current && request.method == "DELETE";
@@ -360,9 +378,9 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return std::unexpected(std::move(*refused));
         }
     }
-    // A body the adapter left unread (too large to buffer) is for the uploads alone
+    // A body the adapter left unread (too large to buffer) is for the backups sent alone
     if (request.stream != nullptr && chosen.kind != Route::Kind::save_post
-        && chosen.kind != Route::Kind::upload)
+        && chosen.kind != Route::Kind::upload && chosen.kind != Route::Kind::app_backups_of)
         return std::unexpected(
             detail::make_problem(state, 413, Code::too_large, "That body is larger than this route takes."));
     switch (chosen.kind)
@@ -434,6 +452,14 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return detail::messages_read_route(state, request, *caller);
         case Route::Kind::message:
             return detail::message_route(state, request, *caller, chosen.name);
+        case Route::Kind::app_backups:
+            return detail::app_backups_route(state, request, *caller);
+        case Route::Kind::app_backups_of:
+            return request.method == "DELETE"
+                ? detail::app_backups_erase_route(state, request, *caller, chosen.name)
+                : detail::app_backup_post_route(state, request, *caller, chosen.name);
+        case Route::Kind::app_backup:
+            return detail::app_backup_route(state, request, *caller, chosen.name, chosen.second);
         case Route::Kind::pairing_start:
             return detail::pairing_start(state, request);
         case Route::Kind::pairing_poll:
@@ -507,6 +533,15 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
                 "uploads_total "
                 "and upload_bytes at least 1");
     }
+
+    if (options.app_backups != nullptr && options.accounts == nullptr)
+        return fail(Category::usage, "app_backups need accounts: a backup belongs to one");
+    if (options.app_backups_mode != AppBackupsMode::off && options.app_backups == nullptr)
+        return fail(Category::usage, "app_backups_mode needs app_backups, a store");
+    if (const AppBackupLimits& limits = options.app_backup_limits; limits.size < (std::uint64_t { 1 } << 20U)
+        || limits.size > max_app_backup_size || limits.kept < 1 || limits.total < limits.size)
+        return fail(Category::usage,
+            "app_backup_limits: size 1 to 64 MiB, kept 1 or more, total size or more (SPEC.md 9.5)");
 
     if (options.requests != nullptr && options.accounts == nullptr)
         return fail(Category::usage, "requests need accounts: a request belongs to one");
@@ -584,6 +619,9 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->saves               = options.saves;
     state->save_limits         = options.save_limits;
     state->encrypted_saves     = options.saves != nullptr && options.encrypted_saves;
+    state->app_backups         = options.app_backups;
+    state->app_backup_limits   = options.app_backup_limits;
+    state->app_backups_mode    = options.app_backups_mode;
     state->requests            = options.requests;
     state->sync                = options.sync;
     state->activity            = options.activity_days != 0 ? options.activity : nullptr;
@@ -634,6 +672,19 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
 std::string_view Server::base() const noexcept
 {
     return state_->base;
+}
+
+AppBackupsMode Server::app_backups_mode() const noexcept
+{
+    return state_->app_backups_mode.load();
+}
+
+Result<void> Server::set_app_backups_mode(AppBackupsMode mode) const
+{
+    if (mode != AppBackupsMode::off && state_->app_backups == nullptr)
+        return fail(Category::usage, "app_backups_mode needs app_backups, a store");
+    state_->app_backups_mode.store(mode);
+    return {};
 }
 
 ServerResponse Server::handle(const ServerRequest& request) const

@@ -4,6 +4,7 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/announce.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/canonical.hpp>
 #include <lantern/caseless.hpp>
 #include <lantern/chunks.hpp>
@@ -47,6 +48,7 @@
 #include <lantern/sync.hpp>
 #include <lantern/sync_store.hpp>
 #include <lantern/system.hpp>
+#include <lantern/telemetry.hpp>
 #include <lantern/tls.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Package sqlitestore keeps what a server holds in SQLite files: Activity is the server.ActivityStore and Messages the
-// server.MessageStore that survive a restart. The files are those of the Python, TypeScript and Rust libraries: a
+// Package sqlitestore keeps what a server holds in SQLite files: Activity is the server.ActivityStore, Messages the
+// server.MessageStore and Telemetry the server.TelemetryStore that survive a restart. The files are those of the Python, TypeScript and Rust libraries: a
 // server may be written again in another language and keep its own.
 //
 // A file is made readable by its owner alone (on Unix), and carries the schema it was written with (`user_version`):
@@ -31,7 +31,7 @@ import (
 
 // SchemaError is a file written by a newer version, whose schema this one does not know: it is left as it is.
 type SchemaError struct {
-	// What is what the file keeps: `activity` or `messages`.
+	// What is what the file keeps: `activity`, `messages` or `telemetry`.
 	What string
 	// Found is the file's schema, Known the newest this version knows.
 	Found, Known int
@@ -51,9 +51,10 @@ const patience = 5 * time.Second
 // is kept even when it hung up. Hence no context.
 type file struct{ db *sql.DB }
 
-// open opens path, and makes the tables in a file that has none.
-func open(path, what string, schema int, tables string) (*file, error) {
-	dsn, err := address(path)
+// open opens path, and makes the tables in a file that has none. pragmas are what its connections are set to besides
+// every store's own, and write nothing.
+func open(path, what string, schema int, tables string, pragmas ...string) (*file, error) {
+	dsn, err := address(path, pragmas...)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +76,7 @@ func open(path, what string, schema int, tables string) (*file, error) {
 
 // address is the file as the driver opens it, with what each of its connections is set to. None of it writes: a file
 // of a newer version is still as it was when it is refused.
-func address(path string) (string, error) {
+func address(path string, pragmas ...string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -86,13 +87,13 @@ func address(path string) (string, error) {
 	}
 	return (&url.URL{Scheme: "file", Path: abs, RawQuery: url.Values{
 		"_txlock": {"immediate"},
-		"_pragma": {
+		"_pragma": append([]string{
 			fmt.Sprintf("busy_timeout(%d)", patience.Milliseconds()),
 			// In WAL, NORMAL syncs at checkpoints, not at each commit: a crash may lose the last commits but never
 			// corrupts the file.
 			"synchronous(NORMAL)",
 			"foreign_keys(ON)", // an announcement's accounts go with it
-		},
+		}, pragmas...),
 	}.Encode()}).String(), nil
 }
 
