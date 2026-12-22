@@ -14,7 +14,8 @@
 // interface (`titles`, `changes`, `sections`, `homebrew` and `cheats`: sources.go), the families `saves`, `encrypted_saves`
 // and `requests` (Options.Saves, Options.EncryptedSaves, Options.Requests) and `admin` with invitations (an
 // Accounts that implements AccountAdmin), `events` (Options.Events: the stream and the long poll), `peers`
-// (Options.GrantKey: grants and the mirrors of an app), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
+// (Options.GrantKey: grants and the mirrors of an app), `account` (an Accounts that implements DeviceKeeper, with
+// Options.Activity), `messages` (Options.Messages), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
 // and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks), the rating caps that hide what a
 // token's cap hides (SPEC.md § 5.6), and, with Options.Accounts, who may read it:
 //
@@ -55,6 +56,12 @@ type Options struct {
 	SoftwareName, SoftwareVersion string
 	// Motd is a message for people (SPEC.md § 4.2), in Language (default "en").
 	Motd, Language string
+	// MotdIn is the message by language (`en`, `fr`…), which holds over Motd: each caller gets the best it asks for
+	// (Accept-Language, SPEC.md § 2.2).
+	MotdIn map[string]string
+	// About is what the server says of itself (SPEC.md § 4.2): its provider, a text, an icon, its website, the page
+	// of its accounts. It is public.
+	About *ServerAbout
 	// PageLimit is the most items on a page (1 to 1000, default 500), DefaultPageSize what a request
 	// without page_size gets (default 100).
 	PageLimit, DefaultPageSize int
@@ -125,6 +132,16 @@ type Options struct {
 	// `requests` when Accounts is set.
 	Requests RequestStore
 
+	// Activity is where the server keeps what the devices of an account did (SPEC.md § 5.8), for the account to read and
+	// erase, for ActivityDays days (1 to 90, default 30); without it nothing is kept, and the handshake says 0 days.
+	Activity     ActivityStore
+	ActivityDays int
+	// Messages is where the server keeps the messages between an account and the administrators (SPEC.md § 5.9),
+	// offered with the scope `messages` when Accounts is set; MessageLimits are theirs, announced in the handshake.
+	// Server.WriteMessage writes for the administrators from a server's own pages.
+	Messages      MessageStore
+	MessageLimits MessageLimits
+
 	// Events offers the family `events` (SPEC.md § 18): what changed, pushed on a stream at <base>/v1/events and read by
 	// long polling (`changes?wait=`), to the callers that may see it. The server tells of a library that implements
 	// ChangeSource (MemoryLibrary does), of the requests, save backups and sync data it keeps and of the pairings that
@@ -152,7 +169,9 @@ type Server struct {
 	name     string
 	base     string
 	software [2]string
-	motd     string
+	motd     localized
+	about    *ServerAbout
+	icon     *servedIcon
 	language string
 	limit    int
 	size     int
@@ -189,6 +208,18 @@ type Server struct {
 	requests   RequestStore
 	requestsMu sync.Mutex
 
+	activity     ActivityStore
+	activityDays int
+	used         usedDevices
+	purges       purges
+	filesOf      filesOf
+
+	messages      MessageStore
+	messageLimits MessageLimits
+	messagesMu    sync.Mutex // serializes what the messages' store keeps
+	messageMinute *limiter
+	messageDay    *limiter
+
 	events        *hub
 	grantKey      ed25519.PrivateKey
 	grantLifetime int
@@ -206,7 +237,7 @@ func New(lib Library, opts Options) (*Server, error) {
 	if opts.Name == "" {
 		return nil, errors.New("lantern: a server needs a name")
 	}
-	s := &Server{lib: lib, uid: opts.UID, name: lantern.Clip(opts.Name, lantern.MaxName), base: opts.Base, motd: opts.Motd,
+	s := &Server{lib: lib, uid: opts.UID, name: lantern.Clip(opts.Name, lantern.MaxName), base: opts.Base, motd: localized{opts.Motd, opts.MotdIn},
 		language: opts.Language, limit: opts.PageLimit, size: opts.DefaultPageSize, hsts: opts.HSTS, hstsAge: opts.HSTSMaxAge,
 		onError: opts.OnError, software: [2]string{opts.SoftwareName, opts.SoftwareVersion}}
 	if s.base == "" {
@@ -281,6 +312,15 @@ func New(lib Library, opts Options) (*Server, error) {
 		s.saves, s.saveLimits, s.encrypted = opts.Saves, limits, opts.EncryptedSaves
 	}
 	s.requests = opts.Requests
+	if err := s.setupAbout(opts); err != nil {
+		return nil, err
+	}
+	if err := s.setupActivity(opts); err != nil {
+		return nil, err
+	}
+	if err := s.setupMessages(opts); err != nil {
+		return nil, err
+	}
 	if opts.Sync != nil {
 		if opts.Accounts == nil {
 			return nil, errors.New("lantern: sync data belongs to an account: it needs Options.Accounts")
@@ -361,6 +401,15 @@ func (rt route) applies(s *Server, r *http.Request) bool {
 }
 
 var routes = []route{
+	{"account", []string{"account"}, []string{"GET", "HEAD"}, (*Server).handleAccount},
+	{"account.read", []string{"account", "devices"}, []string{"GET", "HEAD"}, (*Server).handleAccountDevices},
+	{"account", []string{"account", "devices", "current"}, []string{"PATCH"}, (*Server).handleAccountDeviceUpdate},
+	{"sign_out", []string{"account", "devices", "current"}, []string{"DELETE"}, (*Server).handleSignOut},
+	{"account.read", []string{"account", "activity"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleActivity},
+	{"messages", []string{"messages"}, []string{"GET", "HEAD", "POST"}, (*Server).handleMessages},
+	{"messages", []string{"messages", "read"}, []string{"POST"}, (*Server).handleMessagesRead},
+	{"messages", []string{"messages", "{}"}, []string{"DELETE"}, (*Server).handleMessageDelete},
+	{"admin.messages", []string{"admin", "messages"}, []string{"GET", "HEAD", "POST"}, (*Server).handleAdminMessages},
 	{"library", []string{"apps"}, []string{"GET", "HEAD"}, (*Server).handleApps},
 	{"library", []string{"apps", "missing"}, []string{"POST"}, (*Server).handleMissing},
 	{"library", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},
@@ -489,6 +538,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 		if _, p := query(r); p != nil {
 			return p
 		}
+		s.deviceUsed(r, acct)
 		return s.handleHandshake(w, r, acct)
 	}
 	prefix := s.base + "/v1/"
@@ -502,6 +552,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 			return NotFound("No such route on this server.")
 		}
 		segments[i] = unescaped
+	}
+	if s.icon != nil && len(segments) == 3 && segments[0] == "server" && segments[1] == "icon" {
+		return s.handleServerIcon(w, r, segments[2]) // before the token is read: it is anyone's (L-4.2-14)
 	}
 	type candidate struct {
 		route
@@ -559,6 +612,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 	if p := s.checkSignature(r, acct); p != nil {
 		return p
 	}
+	s.deviceUsed(r, acct)
 	// A method of a family the server does not offer (writing cheat sets) is one the route does not take.
 	var rt route
 	var args []string

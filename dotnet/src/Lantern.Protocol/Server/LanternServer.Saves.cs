@@ -201,7 +201,7 @@ public sealed partial class LanternServer
             data["device"] = save.Device;
         }
 
-        Record("save", data, new EventAudience { User = owner, Platform = save.Platform });
+        Record("save", data, new EventAudience { User = owner, Platform = save.Platform, TitleId = save.TitleId });
     }
 
     /// <summary>

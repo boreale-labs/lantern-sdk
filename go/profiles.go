@@ -42,6 +42,9 @@ type Profile struct {
 	DataAreas []string
 	// Arches are the architectures of `arch`; nil on a platform of one architecture.
 	Arches []string
+	// Consoles are the consoles of the platform a package may be made for (`consoles`, SPEC.md § 6.1); nil where
+	// there is only one.
+	Consoles []string
 	// RequiresMin are the platform's own keys of requires.min (SPEC.md § 8.7).
 	RequiresMin []string
 	SystemID    bool
@@ -70,6 +73,7 @@ var Profiles = map[string]*Profile{
 		FreeRoots:       []string{"/switch/{id}/", "/config/{id}/"},
 		ConsentRoots:    []string{"/atmosphere/", "/switch/.overlays/"},
 		DataAreas:       []string{"/switch/", "/config/"},
+		Consoles:        []string{"switch1", "switch2"},
 		RequiresMin:     []string{"firmware", "atmosphere"},
 		SaveKinds:       []string{"account", "device", "bcat", "cache", "other"},
 		Cheats: &CheatPlace{Format: "atmosphere", Path: "/atmosphere/contents/{title_id}/cheats/{build_id}.txt",

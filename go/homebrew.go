@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -327,10 +328,46 @@ func ArchOK(p Package, platform, mine string) bool {
 	return contains(ArchNames, mine) && contains(p.Arch, mine)
 }
 
+// PackagesOf is every package of an entry (SPEC.md § 8.2): `package`, those of other architectures (`packages`), those
+// of other consoles (`console_packages`).
+func PackagesOf(entry *Homebrew) []Package {
+	return slices.Concat([]Package{entry.Package}, entry.Packages, entry.ConsolePackages)
+}
+
+// ConsoleProblems says every way an entry's `consoles` and `console_packages` break SPEC.md § 8.2 (L-6.1-11,
+// L-8.2-11); none when they do not.
+func ConsoleProblems(entry *Homebrew) []string {
+	seen, twice := map[string]bool{}, false
+	for _, p := range PackagesOf(entry) {
+		for _, c := range p.Consoles {
+			twice = twice || seen[c]
+			seen[c] = true
+		}
+	}
+	others := entry.ConsolePackages
+	if len(seen) == 0 && len(others) == 0 {
+		return nil
+	}
+	var out []string
+	if prof := ProfileOf(entry.Platform); prof != nil && len(prof.Consoles) == 0 {
+		out = append(out, fmt.Sprintf("consoles on %s, whose profile names none", entry.Platform))
+	}
+	if len(others) > MaxConsolePackages {
+		out = append(out, fmt.Sprintf("more than %d console_packages", MaxConsolePackages))
+	}
+	if slices.ContainsFunc(others, func(p Package) bool { return len(p.Consoles) == 0 }) {
+		out = append(out, "a package of console_packages without consoles")
+	}
+	if len(others) > 0 && twice {
+		out = append(out, "a console in two packages")
+	}
+	return out
+}
+
 // PickPackage is the package a device of architecture mine installs (SPEC.md § 8.2): one whose
 // arch lists it, else one without arch. ok is false when none fits.
 func PickPackage(entry *Homebrew, mine string) (p Package, ok bool) {
-	packages := append([]Package{entry.Package}, entry.Packages...)
+	packages := slices.Concat([]Package{entry.Package}, entry.Packages)
 	if mine != "" {
 		for _, c := range packages {
 			if c.Arch != nil && ArchOK(c, entry.Platform, mine) {
@@ -434,7 +471,7 @@ func PortProblems(entry *Homebrew) []string {
 			seen[p] = true
 		}
 	}
-	served := append([]Package{entry.Package}, entry.Packages...)
+	served := PackagesOf(entry)
 	shipped, hashes := map[string]bool{}, map[string]bool{}
 	for _, p := range served {
 		hashes[p.SHA256] = true

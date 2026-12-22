@@ -108,6 +108,8 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "peers": ["Grant", "OpenMirror"],
         "sync": ["Syncer"],
         "deltas": ["DownloadWithSeeds"],
+        "account": ["Account", "AccountDevices", "UpdateCurrentDevice", "SignOut", "AccountActivity", "EraseActivity"],
+        "messages": ["Messages", "SendMessage", "MarkMessagesRead", "RemoveMessage", "AdminMessages", "SendAdminMessage"],
     },
     # The Dart client grows by slice (plans/lantern/sdk-dart.md of the workbench): a family appears with its calls.
     "Dart": {

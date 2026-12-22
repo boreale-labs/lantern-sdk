@@ -111,6 +111,14 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		body, size, kept := s.saveLimits.Body, s.saveLimits.Size, int64(s.saveLimits.Kept)
 		limits.SaveBody, limits.SaveSize, limits.SavesKeptPerTitle = &body, &size, &kept
 	}
+	if s.deviceKeeper() != nil {
+		limits.ActivityDays = ptr(int64(s.activityDays)) // the same for every caller (L-5.8-12)
+	}
+	if s.allow(c, "messages") == nil || s.allow(c, "admin.messages") == nil {
+		m := s.messageLimits
+		limits.MessageSize, limits.MessagesPerMinute, limits.MessagesPerDay = ptr(int64(m.Size)), ptr(int64(m.PerMinute)), ptr(int64(m.PerDay))
+		limits.MessagesKept, limits.MessageDays = ptr(int64(m.Kept)), ptr(int64(m.Days))
+	}
 	hello := lantern.Handshake{
 		Schema: lantern.Schema, UID: s.uid, Name: s.name, Base: s.base, Versions: []int64{1},
 		Platforms: platforms,
@@ -129,10 +137,20 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 			hello.Software.Version = &version
 		}
 	}
-	if s.motd != "" {
-		motd, language := s.motd, s.language
-		hello.Motd, hello.Language = &motd, &language
+	texts := s.motd
+	if texts.empty() && s.about != nil {
+		texts = s.about.localized()
+	}
+	if !texts.empty() { // one language for both texts (SPEC.md § 4.2)
+		language := texts.language(languagesOf(r), s.language)
+		hello.Language = &language
+		if !s.motd.empty() {
+			hello.Motd = ptr(s.motd.in(language))
+		}
 		w.Header().Set("Content-Language", language)
+	}
+	if s.about != nil {
+		hello.About = s.about.Document(s.iconURL(), deref(hello.Language))
 	}
 	s.writeJSON(w, r, http.StatusOK, hello)
 	return nil
@@ -400,6 +418,10 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) *Problem {
 	file, err := s.lib.File(r.Context(), id)
 	if err != nil {
 		return s.fail(r, err)
+	}
+	if r.Method == http.MethodGet {
+		// noted as the answer begins, so that a client that has read the file finds it in its activity
+		w = &noting{ResponseWriter: w, note: func() { s.noteDownload(r, id) }}
 	}
 	return s.serveFile(w, r, file)
 }

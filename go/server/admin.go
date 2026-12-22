@@ -256,7 +256,7 @@ func (s *Server) handleAdminUser(w http.ResponseWriter, r *http.Request) *Proble
 }
 
 // deleteUser is DELETE <base>/v1/admin/users/{name}?confirm=<name> (SPEC.md § 5.7): the account, its devices,
-// invitations, pairings waiting, save backups and requests go at once (L-5.7-7).
+// invitations, pairings waiting, save backups, requests, activity and messages go at once (L-5.7-7).
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, name string) *Problem {
 	q, p := query(r)
 	if p != nil {
@@ -282,7 +282,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // DeleteAccount deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations,
-// pairings approved and not yet collected, save backups and requests. For an application's own pages; the
+// pairings approved and not yet collected, save backups, requests, activity and messages. For an application's own pages; the
 // administration API's DELETE does the same after its checks. A *Problem 404 for an unknown account, 409 for one
 // the store will not delete.
 func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
@@ -311,6 +311,19 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 		s.savesMu.Lock()
 		err := s.saves.Forget(ctx, name)
 		s.savesMu.Unlock()
+		if err != nil {
+			return s.fail(r, err)
+		}
+	}
+	if s.activity != nil {
+		if err := s.activity.Forget(ctx, name); err != nil {
+			return s.fail(r, err)
+		}
+	}
+	if s.messages != nil {
+		s.messagesMu.Lock()
+		err := s.messages.Forget(ctx, name)
+		s.messagesMu.Unlock()
 		if err != nil {
 			return s.fail(r, err)
 		}
@@ -345,7 +358,8 @@ func (s *Server) handleAdminDevices(w http.ResponseWriter, r *http.Request) *Pro
 	docs := make([]lantern.AdminDevice, 0, len(devices))
 	for _, d := range devices {
 		doc := lantern.AdminDevice{ID: d.ID, User: d.User, Device: d.Name, Scopes: orEmpty(d.Scopes), Created: utc(d.Created),
-			Expires: timePtr(d.Expires), Bound: d.Bound(), RatingCap: d.RatingCap}
+			Expires: timePtr(d.Expires), Bound: d.Bound(), RatingCap: d.RatingCap,
+			App: d.App, LastUsed: timePtr(d.LastUsed)}
 		if d.Bound() {
 			doc.Key = ptr(keyFingerprint(d.Key))
 		}
@@ -373,14 +387,13 @@ func (s *Server) handleAdminDevice(w http.ResponseWriter, r *http.Request) *Prob
 	if _, p := query(r); p != nil {
 		return p
 	}
-	revoked, err := s.accounts.Revoke(r.Context(), argsOf(r)[0])
+	revoked, err := s.RevokeDevice(r.Context(), argsOf(r)[0]) // its streams end (L-18.1-8)
 	if err != nil {
 		return s.fail(r, err)
 	}
 	if !revoked {
 		return NotFound("No such device.")
 	}
-	s.wakeStreams() // its streams end (L-18.1-8)
 	return noContent(w, r)
 }
 
@@ -389,7 +402,7 @@ func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) *Pr
 	docs := make([]lantern.AdminPairing, 0, len(waiting))
 	for _, e := range waiting {
 		doc := lantern.AdminPairing{ID: e.ID, Code: e.Code, Device: e.Device, Scopes: orEmpty(e.Scopes), Created: ptr(utc(e.Created)),
-			Expires: utc(e.Expires)}
+			Expires: utc(e.Expires), App: e.App}
 		if e.Fingerprint != "" {
 			doc.Key = ptr(e.Fingerprint)
 		}

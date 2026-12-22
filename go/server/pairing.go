@@ -114,6 +114,8 @@ type Pairing struct {
 	Fingerprint string
 	Created     time.Time
 	Expires     time.Time
+	// App is the client's name and version, as it says them: shown to who approves, trusted for nothing.
+	App *lantern.ClientApp
 }
 
 // ApproveOptions say what a user approved of a pairing.
@@ -152,6 +154,8 @@ type PairingDesk struct {
 	now      func() time.Time
 	mu       sync.Mutex
 	pending  map[string]*entry // by poll address
+	// paired is told of each device paired (the activity `signed_in`, SPEC.md § 5.8), under the desk's lock.
+	paired func(ctx context.Context, device Device)
 }
 
 func newPairingDesk(accounts Accounts, interval, expires int, lifetime time.Duration, now func() time.Time) *PairingDesk {
@@ -173,7 +177,7 @@ func randomText(prefix string, n int) string {
 }
 
 // start is a pairing waiting for its user.
-func (d *PairingDesk) start(device string, scopes []string, key []byte) (*entry, *Problem) {
+func (d *PairingDesk) start(device string, scopes []string, key []byte, app *lantern.ClientApp) (*entry, *Problem) {
 	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -197,7 +201,7 @@ func (d *PairingDesk) start(device string, scopes []string, key []byte) (*entry,
 	}
 	e := &entry{
 		Pairing: Pairing{ID: randomText("pr_", 9), Code: code, Device: device, Scopes: scopes, Bound: key != nil,
-			Fingerprint: keyFingerprint(key), Created: now.UTC(), Expires: now.Add(time.Duration(d.expires) * time.Second).UTC()},
+			Fingerprint: keyFingerprint(key), Created: now.UTC(), Expires: now.Add(time.Duration(d.expires) * time.Second).UTC(), App: app},
 		poll: randomText("p_", 24), // 192 bits: whoever has it collects the token
 		key:  key, until: now.Add(time.Duration(d.expires) * time.Second), interval: d.interval, state: "pending",
 	}
@@ -290,8 +294,8 @@ func (d *PairingDesk) approveEntry(e *entry, account *User, opts ApproveOptions)
 
 // startInvited is a pairing approved at once by an invitation (SPEC.md § 5.5): its device collects its token at
 // its first poll.
-func (d *PairingDesk) startInvited(device string, scopes []string, key []byte, account *User, inv *Invitation) (*entry, *Problem) {
-	e, p := d.start(device, scopes, key)
+func (d *PairingDesk) startInvited(device string, scopes []string, key []byte, app *lantern.ClientApp, account *User, inv *Invitation) (*entry, *Problem) {
+	e, p := d.start(device, scopes, key, app)
 	if p != nil {
 		return nil, p
 	}
@@ -381,11 +385,14 @@ func (d *PairingDesk) poll(ctx context.Context, poll string) (*lantern.PairingTo
 		return nil, nil, nil
 	}
 	token, device, err := d.accounts.Issue(ctx, e.user, e.Device, e.granted,
-		IssueOptions{Key: e.key, RatingCap: e.cap, Lifetime: d.lifetime, Invitation: e.invited})
+		IssueOptions{Key: e.key, RatingCap: e.cap, Lifetime: d.lifetime, Invitation: e.invited, App: e.App})
 	if err != nil {
 		return nil, nil, err
 	}
 	delete(d.pending, poll)
+	if d.paired != nil {
+		d.paired(ctx, *device)
+	}
 	doc := &lantern.PairingToken{Schema: lantern.Schema, Token: token, Scopes: device.Scopes}
 	if doc.Scopes == nil {
 		doc.Scopes = []string{}
@@ -408,6 +415,30 @@ func deviceKey(key *lantern.DeviceKey) ([]byte, *Problem) {
 		return nil, badRequest("key is {alg: ed25519, public_key: the 32 bytes of an Ed25519 key, base64}.")
 	}
 	return raw, nil
+}
+
+// oneLine is whether text is a line for people: not blank, 512 bytes at most, without control characters.
+func oneLine(text string) bool {
+	return strings.TrimSpace(text) != "" && !strings.Contains(text, "\n") && lantern.Printable(text, lantern.MaxName) == text
+}
+
+// deviceName is a device's name as its user gives it (SPEC.md § 5.2, § 5.8, L-5.8-5), or a 400.
+func deviceName(text string) (string, *Problem) {
+	if name := strings.TrimSpace(text); oneLine(name) && len(text) <= lantern.MaxName {
+		return name, nil
+	}
+	return "", badRequest("device is the device's name, 512 bytes at most, without control characters.")
+}
+
+// clientApp is what a client says of itself (SPEC.md § 5.2), or a 400.
+func clientApp(app *lantern.ClientApp) (*lantern.ClientApp, *Problem) {
+	if app == nil {
+		return nil, nil
+	}
+	if !oneLine(app.Name) || !oneLine(app.Version) {
+		return nil, badRequest("app is {name, version}, two texts of 512 bytes at most, without control characters.")
+	}
+	return &lantern.ClientApp{Name: strings.TrimSpace(app.Name), Version: strings.TrimSpace(app.Version)}, nil
 }
 
 // verifyURL is the address of the approval page, absolute.
@@ -496,11 +527,15 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 	canonical, err := lantern.Canonical(raw)
 	var req lantern.PairingRequest
 	if err != nil || req.UnmarshalJSON(canonical) != nil {
-		return badRequest("A pairing request is {schema, device, scopes, key?, invitation?}.")
+		return badRequest("A pairing request is {schema, device, scopes, key?, invitation?, app?}.")
 	}
-	device := strings.TrimSpace(req.Device)
-	if device == "" || lantern.Printable(device, lantern.MaxName) != device {
-		return badRequest("device is the device's name, 512 bytes at most, without control characters.")
+	device, p := deviceName(req.Device)
+	if p != nil {
+		return p
+	}
+	app, p := clientApp(req.App)
+	if p != nil {
+		return p
 	}
 	scopes := OrderedScopes(req.Scopes)
 	if len(scopes) == 0 {
@@ -558,9 +593,9 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 		if account == nil {
 			return Gone("This invitation is unknown, expired, revoked or used up.")
 		}
-		e, p = s.desk.startInvited(device, scopes, key, account, inv)
+		e, p = s.desk.startInvited(device, scopes, key, app, account, inv)
 	} else {
-		e, p = s.desk.start(device, scopes, key)
+		e, p = s.desk.start(device, scopes, key, app)
 	}
 	if p != nil {
 		return p

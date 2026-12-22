@@ -24,6 +24,12 @@ func withoutManifests(e lantern.Homebrew) lantern.Homebrew {
 		}
 		e.Packages = packages
 	}
+	if e.ConsolePackages != nil {
+		e.ConsolePackages = slices.Clone(e.ConsolePackages)
+		for i := range e.ConsolePackages {
+			e.ConsolePackages[i].Manifest = nil
+		}
+	}
 	return e
 }
 

@@ -22,7 +22,7 @@ import (
 const CodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 // Scopes are the scopes a token holds, in the order the handshake lists them (SPEC.md § 4.2).
-var Scopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write"}
+var Scopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages"}
 
 // AccountName is the form of an account's name (SPEC.md § 5.7).
 var AccountName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -112,6 +112,11 @@ type Device struct {
 	Suspended bool
 	// Invitation is the id of the invitation the device paired with (SPEC.md § 5.5); empty when it did not.
 	Invitation string
+	// LastUsed is when a request last came with its token, to the minute (SPEC.md § 5.8, L-5.8-4); the zero time
+	// when it is not known.
+	LastUsed time.Time
+	// App is the client's name and version, as it says them (SPEC.md § 5.2): shown to people, trusted for nothing.
+	App *lantern.ClientApp
 }
 
 // Bound reports whether the token is bound to a device key.
@@ -130,6 +135,8 @@ type IssueOptions struct {
 	Lifetime time.Duration
 	// Invitation is the id of the invitation the device came by (SPEC.md § 5.5).
 	Invitation string
+	// App is the client's name and version, as it says them (SPEC.md § 5.2).
+	App *lantern.ClientApp
 }
 
 // Accounts is where a server keeps its accounts and devices, so that it can issue tokens by pairing
@@ -138,7 +145,8 @@ type IssueOptions struct {
 //
 // A method that finds nothing returns a nil pointer and a nil error. Invitations and the
 // administration of accounts (SPEC.md § 5.5, § 5.7) are the family `admin`'s: a store that also implements
-// AccountAdmin offers it.
+// AccountAdmin offers it. One's own account (§ 5.8) is the family `account`'s: a store that also implements
+// DeviceKeeper offers it.
 type Accounts interface {
 	// User is the account named name; nil when there is none.
 	User(ctx context.Context, name string) (*User, error)
@@ -151,6 +159,17 @@ type Accounts interface {
 	Devices(ctx context.Context, user string) ([]Device, error)
 	// Revoke revokes a device's token at once; false when there is none.
 	Revoke(ctx context.Context, deviceID string) (bool, error)
+}
+
+// DeviceKeeper is what an Accounts also implements to offer the family `account` (SPEC.md § 5.8): a device renamed by
+// its user, its client's version, and when it was last used. MemoryAccounts implements it.
+type DeviceKeeper interface {
+	// UpdateDevice changes a device's name (when not empty) and its app (when not nil), and returns it as kept; its
+	// id, token and scopes stay (L-5.8-5). A nil device for an unknown id.
+	UpdateDevice(ctx context.Context, deviceID, name string, app *lantern.ClientApp) (*Device, error)
+	// Used says that a request came with the device's token at when, a minute: its LastUsed. The server calls it once
+	// a minute per device at most; it does nothing for a device that is not there.
+	Used(ctx context.Context, deviceID string, when time.Time) error
 }
 
 // MemoryAccounts is an Accounts held in memory: for tests, demos, and as a reference to read.
@@ -251,7 +270,7 @@ func (m *MemoryAccounts) Issue(_ context.Context, user, device string, scopes []
 		return "", nil, errors.New("lantern: no such account")
 	}
 	d := Device{ID: NewDeviceID(), TokenHash: TokenHash(token), User: user, Name: device, Scopes: OrderedScopes(scopes),
-		Created: m.now().UTC(), Key: slices.Clone(opts.Key), RatingCap: opts.RatingCap, Invitation: opts.Invitation}
+		Created: m.now().UTC(), Key: slices.Clone(opts.Key), RatingCap: opts.RatingCap, Invitation: opts.Invitation, App: opts.App}
 	if opts.Lifetime > 0 {
 		d.Expires = m.now().Add(opts.Lifetime).UTC()
 	}
@@ -267,7 +286,7 @@ func (m *MemoryAccounts) AddToken(token, user, device string, scopes []string, o
 		return nil, errors.New("lantern: no such account")
 	}
 	d := Device{ID: NewDeviceID(), TokenHash: TokenHash(token), User: user, Name: device, Scopes: OrderedScopes(scopes),
-		Created: m.now().UTC(), Key: slices.Clone(opts.Key), RatingCap: opts.RatingCap}
+		Created: m.now().UTC(), Key: slices.Clone(opts.Key), RatingCap: opts.RatingCap, App: opts.App}
 	if opts.Lifetime > 0 {
 		d.Expires = m.now().Add(opts.Lifetime).UTC()
 	}
@@ -295,6 +314,40 @@ func (m *MemoryAccounts) Devices(_ context.Context, user string) ([]Device, erro
 		return strings.Compare(a.ID, b.ID)
 	})
 	return out, nil
+}
+
+// UpdateDevice implements DeviceKeeper.
+func (m *MemoryAccounts) UpdateDevice(_ context.Context, deviceID, name string, app *lantern.ClientApp) (*Device, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for h, d := range m.devices {
+		if d.ID == deviceID && d.Live(m.now()) {
+			if name != "" {
+				d.Name = name
+			}
+			if app != nil {
+				d.App = app
+			}
+			m.devices[h] = d
+			d.Scopes = slices.Clone(d.Scopes)
+			return &d, nil
+		}
+	}
+	return nil, nil
+}
+
+// Used implements DeviceKeeper.
+func (m *MemoryAccounts) Used(_ context.Context, deviceID string, when time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for h, d := range m.devices {
+		if d.ID == deviceID {
+			d.LastUsed = when.UTC()
+			m.devices[h] = d
+			return nil
+		}
+	}
+	return nil
 }
 
 // Revoke implements Accounts.

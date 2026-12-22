@@ -80,6 +80,10 @@ func build(folder, out, metadata string, pageSize int, language, name, uid strin
 	if err != nil {
 		return err
 	}
+	about, err := static.AboutFrom(folder, meta)
+	if err != nil {
+		return err
+	}
 	first := func(values ...string) string {
 		for _, v := range values {
 			if v != "" {
@@ -91,6 +95,7 @@ func build(folder, out, metadata string, pageSize int, language, name, uid strin
 	uid = first(uid, meta.UID, earlierUID(out), lantern.NewUID())
 	sum, err := static.Export(out, src, static.ExportOptions{
 		UID: uid, Name: first(name, meta.Name, "Lantern library"), PageSize: pageSize, Language: first(language, meta.Language, "en"),
+		About: about,
 	})
 	if err != nil {
 		return err
