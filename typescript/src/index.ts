@@ -75,6 +75,18 @@ export * as homebrew from "./homebrew.ts";
 export * as http from "./http.ts";
 export * as icon from "./icon.ts";
 export * as limits from "./limits.ts";
+export * as messages from "./messages.ts";
+export {
+  type Abilities,
+  linkHost,
+  type MessageButton,
+  type MessageRun,
+  messageImageProblem,
+  plainRich,
+  type RichBlock,
+  type Shown,
+  shown,
+} from "./messages.ts";
 export { type MissingFilters, missing } from "./missing.ts";
 export type { Check } from "./model.ts";
 export type { GrantPayload, Peer } from "./peers.ts";

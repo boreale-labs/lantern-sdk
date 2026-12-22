@@ -200,6 +200,55 @@ say (L-5.9-21 to L-5.9-23). With the scope `admin`, `iterAdminMessages({ user })
 `sendAdminMessage(body, { clientId, user: "lea" })` (or `everyone: true`) answers; the event `message` says when to
 read again, and never holds the text. After `signOut()`, forget the server's record in your `ServerStore` too.
 
+A message of the server may hold more than its text (§ 5.9): a level, a display, blocks, an image, buttons. Say what
+your app can do, and `shown` says what to draw; a part it does not know is never an error, and the text is always
+enough to read the message:
+
+```ts
+import { linkHost, shown } from "lantern-protocol";
+
+const able = { actions: ["open_title", "link", "answer"], screens: [], most: "poster", opening: true };
+for (const message of page.items) {
+  const s = shown(message, able); // level, badge, display ("list" … "poster"), text ("rich" or "body"), actions, stop
+  const picture = message.image && (await client.messageImage(message.image)); // checked; undefined: show it without
+  // a link: ask first, with linkHost(url), and open nothing by yourself (L-5.9-44)
+}
+await client.answerMessage(message.id, "yes"); // one of the choices of its action "answer"; the last one counts
+
+await client.shareViews(true); // only when the user says so: the administrators then see when a message was seen
+await client.saySeen([message.id]); // sends nothing, and gives false, while the account did not agree (L-5.9-56)
+```
+
+`playing: true` while a game runs keeps a message out of its way. An administrator's app writes the same parts. What the
+server does not announce in `hello.limits` rejects with a `LanternError` before anything is sent, since an older server
+would drop it in silence (L-5.9-27):
+
+```ts
+import { newClientId, plainRich, type RichBlock } from "lantern-protocol";
+
+const blocks: RichBlock[] = [{ kind: "heading", runs: [{ text: "Moon Garden is here" }] }];
+const image = await client.keepMessageImage(await readFile("poster.jpg")); // PNG or JPEG; its SHA-256
+const sent = await client.sendAdminMessage(plainRich(blocks) ?? "", {
+  clientId: newClientId(),
+  everyone: true,
+  level: "important",
+  display: "poster",
+  expires: "2027-01-10T00:00:00Z",
+  rich: blocks, // the text is their plain text (L-5.9-34)
+  image,
+  actions: [
+    {
+      kind: "answer",
+      choices: [
+        { id: "yes", label: "Thanks" },
+        { id: "no", label: "Not mine" },
+      ],
+    },
+  ],
+});
+for await (const who of client.iterAdminMessageRecipients(sent.id)) show(who); // `answer`, `seen` for who agreed
+```
+
 What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client.serverIcon()` gives its icon's bytes once checked, or `undefined`: then show something of your own. It
 proves nothing of who the server is.
@@ -718,7 +767,8 @@ Each is its memory counterpart in a file, created readable by its owner alone
 (an invitation's code is kept as it was shown). The file carries its `schema`
 as SQLite's `user_version`: a newer one is refused (`StoreSchemaError`) and
 never written, and a column or table this version does not know is left as it
-is. The layouts are the Python stores', so the same file opens on both sides
+is. What a message holds beyond its text is in tables of its own, added to a file
+made before, which an older version still opens. The layouts are the Python stores', so the same file opens on both sides
 (`SqliteEventHub`'s excepted). `SqliteJournal` records the library's own
 changes (what `/v1/changes` answers); `SqliteEventHub` holds the events of
 requests, saves, pairings and sync, and wakes a stream or long poll of one
@@ -810,6 +860,13 @@ What `LanternApp` serves, with `accounts`:
   each account its own count of unread ones, and never the text. `app.writeMessage(body, { user, author })`,
   `app.everyMessage()` and `app.messageCounts()` are for the server's own pages. Give both scopes to the accounts
   that should have them (`updateUser(name, { scopes })`); a device paired before asks for them by pairing again;
+- what the administrators may put beyond the text is `messageParts`: `true` offers everything, `{ quiet, displays,
+  rich, image, actions, views }` what differs from it, nothing a text alone; `limits` announces each part. A part turned
+  off, which `await app.setMessageParts(…)` may do while the server runs, is refused, and left out of the messages
+  written before; turning `views` off erases what was seen. `app.writeMessage()` takes the same parts, with the
+  SHA-256 `await app.keepMessageImage(data)` gives, and `app.messageRecipients(id)` says who answered, and who saw it
+  among those who agreed. An image is given to those who see a message with it, and erased with the last one. An
+  account with a rating cap gets no button to a game (L-5.9-20);
 - events (§ 18, on by default; `events: false` turns them off): a stream of
   Server-Sent Events, never compressed, `retry` then `ready`, every event
   after `Last-Event-ID` or `?since=` (400 for an id never given, 410 for

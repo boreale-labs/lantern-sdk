@@ -220,7 +220,11 @@ export abstract class AppAdmin extends AppMessages {
     await this.saveStore?.forget(name);
     await this.requestStore?.forget(name);
     await this.activityStore?.forget(name);
-    await this.messageStore?.forget(name);
+    if (this.messageStore !== undefined)
+      await this.writingMessages(async () => {
+        await this.messages.forget(name);
+        await this.sweepMessageImages();
+      });
     this.hub?.wake(); // its streams end (SPEC.md § 18.1)
     return emptyResponse(request);
   }
