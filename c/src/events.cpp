@@ -107,7 +107,7 @@ extern "C" {
 
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind)
 {
-    if (kind < LANTERN_EVENT_READY || kind > LANTERN_EVENT_SHUTDOWN)
+    if (kind < LANTERN_EVENT_READY || kind > LANTERN_EVENT_MESSAGE)
         return "";
     // event_kind_name() gives views of literals: NUL-terminated
     return lantern::event_kind_name(static_cast<lantern::EventKind>(kind)).data();
@@ -345,6 +345,48 @@ LANTERN_API lantern_str lantern_request_event_get_status(const lantern_request_e
 LANTERN_API bool lantern_request_event_get_deleted(const lantern_request_event* event)
 {
     return event != nullptr && as_event<lantern::RequestEvent>(event)->deleted;
+}
+
+LANTERN_API lantern_str lantern_request_event_get_user(const lantern_request_event* event)
+{
+    return event == nullptr ? empty_str() : view(as_event<lantern::RequestEvent>(event)->user);
+}
+
+LANTERN_API lantern_status lantern_read_message_event(const char* data, size_t size,
+    const lantern_allocator* allocator, lantern_message_event** out, lantern_error* error)
+{
+    return read_event<lantern::MessageEvent>(data, size, allocator, out, error, lantern::read_message_event);
+}
+
+LANTERN_API void lantern_message_event_free(lantern_message_event* event)
+{
+    unbox(reinterpret_cast<lantern::MessageEvent*>(event));
+}
+
+LANTERN_API lantern_str lantern_message_event_get_id(const lantern_message_event* event)
+{
+    return event == nullptr ? empty_str() : view(as_event<lantern::MessageEvent>(event)->id);
+}
+
+LANTERN_API lantern_str lantern_message_event_get_from(const lantern_message_event* event)
+{
+    return event == nullptr ? empty_str() : view(as_event<lantern::MessageEvent>(event)->from);
+}
+
+LANTERN_API bool lantern_message_event_get_unread(const lantern_message_event* event, uint64_t* out)
+{
+    if (event == nullptr || out == nullptr)
+        return false;
+    const std::optional<std::uint64_t>& unread = as_event<lantern::MessageEvent>(event)->unread;
+    if (!unread)
+        return false;
+    *out = *unread;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_message_event_get_user(const lantern_message_event* event)
+{
+    return event == nullptr ? empty_str() : view(as_event<lantern::MessageEvent>(event)->user);
 }
 
 LANTERN_API lantern_str lantern_pairing_event_get_id(const lantern_pairing_event* event)

@@ -147,5 +147,14 @@ LANTERN_API const lantern_app* lantern_prefer_variant(const lantern_app* const* 
     return wrap(lantern::prefer_variant(std::span<const lantern::App* const>(apps_of(variants), count)));
 }
 
+LANTERN_API const lantern_app* lantern_prefer_variant_for_console(
+    const lantern_app* const* variants, size_t count, const char* console)
+{
+    if (variants == nullptr)
+        return nullptr;
+    return wrap(lantern::prefer_variant(
+        std::span<const lantern::App* const>(apps_of(variants), count), text(console)));
+}
+
 } // extern "C"
 // NOLINTEND(readability-identifier-naming,misc-use-internal-linkage)

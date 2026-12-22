@@ -19,7 +19,9 @@
  * reads the library: the same as the C++ demo's), their requests for games
  * (§ 11) in memory and the administration API's decisions on them, and the
  * save backups (§ 9), with the encrypted ones, in memory (`--no-encrypted-saves`
- * keeps none encrypted: a 400, § 9.4), and the sync data (§ 20) in memory.
+ * keeps none encrypted: a 400, § 9.4), the sync data (§ 20), what the devices
+ * did (§ 5.8) and the messages with the administrators (§ 5.9), in memory.
+ * Its handshake says who runs it (`about`, § 4.2), with an icon.
  * `--private` asks for a token on the library. The library is this
  * file's callbacks, and the HTTP server a few lines of POSIX sockets, one
  * thread per connection, which only read the request, give it to
@@ -1190,6 +1192,45 @@ static int64_t clock_now(void* user)
     return (int64_t)time(NULL);
 }
 
+/* -------------------------------------------- What the server says of itself */
+
+/* As the C++ demo (cpp/examples/demo_about.hpp): the icon is a square PNG of
+ * 96 pixels, of one colour; the addresses do not exist. */
+/* clang-format off */
+static const uint8_t about_icon[] = {
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x60, 0x00, 0x00, 0x00, 0x60, 0x08, 0x02, 0x00, 0x00, 0x00, 0x6D, 0xFA, 0xE0,
+    0x6F, 0x00, 0x00, 0x00, 0x8E, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0xED, 0xD0, 0x31, 0x0D, 0x00,
+    0x00, 0x08, 0x03, 0xB0, 0xF9, 0x42, 0x31, 0xF6, 0x50, 0x80, 0x03, 0x4E, 0xAE, 0x26, 0x55, 0xD0,
+    0x4C, 0x17, 0x87, 0x28, 0x10, 0x24, 0x48, 0x90, 0x20, 0x41, 0x82, 0x04, 0x09, 0x42, 0x90, 0x20,
+    0x41, 0x82, 0x04, 0x09, 0x12, 0x24, 0x08, 0x41, 0x82, 0x04, 0x09, 0x12, 0x24, 0x48, 0x90, 0x20,
+    0x04, 0x09, 0x12, 0x24, 0x48, 0x90, 0x20, 0x41, 0x82, 0x04, 0x21, 0x48, 0x90, 0x20, 0x41, 0x82,
+    0x04, 0x09, 0x12, 0x84, 0x20, 0x41, 0x82, 0x04, 0x09, 0x12, 0x24, 0x48, 0x10, 0x82, 0x04, 0x09,
+    0x12, 0x24, 0x48, 0x90, 0x20, 0x41, 0x82, 0x10, 0x24, 0x48, 0x90, 0x20, 0x41, 0x82, 0x04, 0x09,
+    0x42, 0x90, 0x20, 0x41, 0x82, 0x04, 0x09, 0x12, 0x24, 0x08, 0x41, 0x82, 0x04, 0x09, 0x12, 0x24,
+    0x48, 0x90, 0x20, 0x41, 0x08, 0x12, 0x24, 0x48, 0x90, 0x20, 0x41, 0x82, 0x04, 0x21, 0x48, 0x90,
+    0xA0, 0x3F, 0x0B, 0x90, 0x00, 0x1B, 0xDF, 0xDD, 0x37, 0xD0, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+};
+/* clang-format on */
+static const lantern_localized_text about_texts[] = {
+    { "en", "A small shelf of games that do not exist." },
+    { "fr", "Une petite \xC3\xA9tag\xC3\xA8re de jeux qui n'existent pas." },
+};
+
+static lantern_server_about make_about(void)
+{
+    lantern_server_about about = LANTERN_INIT(lantern_server_about);
+    about.provider             = "Mira";
+    about.texts                = about_texts;
+    about.text_count           = sizeof(about_texts) / sizeof(about_texts[0]);
+    about.icon                 = about_icon;
+    about.icon_size            = sizeof(about_icon);
+    about.website              = "https://shelf.example.org/";
+    about.account_url          = "https://shelf.example.org/account";
+    return about;
+}
+
 /* -------------------------------------------------------------- The accounts */
 
 /* The demo console's token and the phrase its device key is made from: the
@@ -1200,8 +1241,8 @@ static int64_t clock_now(void* user)
 /* The seed of the server's grant key (§ 19.3), from a phrase: made at start */
 static uint8_t grant_seed[32];
 
-static const char* const all_scopes[]
-    = { "library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write" };
+static const char* const all_scopes[] = { "library", "saves", "cheats", "cheats.write", "requests", "account",
+    "messages", "admin", "sync.read", "sync.write" };
 
 /* mira, noor and the console's token, in the library's memory store */
 static lantern_status make_accounts(lantern_account_store** out, lantern_error* error)
@@ -1873,6 +1914,16 @@ int main(int argc, char** argv)
     if (with_accounts && lantern_sync_store_create_memory(random, 0, NULL, &sync, &error) != LANTERN_OK)
         return fail_with("sync", &error);
 
+    /* What the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own stores, in memory.
+     * lantern_*_store_create_durable() keeps them across a restart */
+    lantern_activity_store* activity = NULL;
+    lantern_message_store* messages  = NULL;
+    if (with_accounts && lantern_activity_store_create_memory(NULL, &activity, &error) != LANTERN_OK)
+        return fail_with("activity", &error);
+    if (with_accounts && lantern_message_store_create_memory(NULL, &messages, &error) != LANTERN_OK)
+        return fail_with("messages", &error);
+    const lantern_server_about about = make_about();
+
     const char* const origins[]    = { DEMO_ORIGIN };
     lantern_server_options options = LANTERN_INIT(lantern_server_options);
     options.uid                    = DEMO_UID;
@@ -1887,6 +1938,9 @@ int main(int argc, char** argv)
     options.requests               = requests;
     options.saves                  = saves;
     options.sync                   = sync;
+    options.activity               = activity;
+    options.messages               = messages;
+    options.about                  = &about;
     options.no_encrypted_saves     = no_encrypted;
     options.require_auth           = is_private;
     options.deltas                 = true;
@@ -1944,6 +1998,8 @@ int main(int argc, char** argv)
     lantern_server_free(other.served);
     lantern_library_free(mirror_library);
     lantern_server_free(server);
+    lantern_message_store_free(messages);
+    lantern_activity_store_free(activity);
     lantern_sync_store_free(sync);
     lantern_save_store_free(saves);
     lantern_request_store_free(requests);
