@@ -163,6 +163,21 @@ LANTERN_API const lantern_handshake* lantern_static_library_handshake(const lant
     return library == nullptr ? nullptr : wrap(&as_library(library)->handshake());
 }
 
+LANTERN_API lantern_status lantern_static_library_server_icon(
+    lantern_static_library* library, lantern_string** out, lantern_error* error)
+{
+    if (library == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out            = nullptr;
+    const auto icon = library->library.server_icon();
+    ok(error);
+    if (!icon)
+        return LANTERN_ABSENT;
+    *out = give_string(
+        resource_of(library), std::string_view(reinterpret_cast<const char*>(icon->data()), icon->size()));
+    return LANTERN_OK;
+}
+
 LANTERN_API lantern_status lantern_static_library_apps(lantern_static_library* library, const char* platform,
     const char* cursor, lantern_apps_page** out, lantern_error* error)
 {

@@ -105,16 +105,21 @@ endfunction()
 
 # The library -------------------------------------------------------------
 set(LANTERN_C_SOURCES
+    src/about.cpp
     src/accounts.cpp
+    src/activity_store.cpp
+    src/blob_store.cpp
     src/callbacks.cpp
     src/client.cpp
     src/common.cpp
+    src/consoles.cpp
     src/crypto.cpp
     src/deltas.cpp
     src/discovery.cpp
     src/events.cpp
     src/generated/documents.cpp
     src/homebrew.cpp
+    src/message_store.cpp
     src/peers.cpp
     src/requests.cpp
     src/save_store.cpp

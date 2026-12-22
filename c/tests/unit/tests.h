@@ -32,6 +32,10 @@ extern const test_case server_tests[];
 extern const size_t server_test_count;
 extern const test_case accounts_tests[];
 extern const size_t accounts_test_count;
+extern const test_case account_messages_tests[];
+extern const size_t account_messages_test_count;
+extern const test_case consoles_icon_tests[];
+extern const size_t consoles_icon_test_count;
 
 extern const test_case catalog_tests[];
 extern const size_t catalog_test_count;

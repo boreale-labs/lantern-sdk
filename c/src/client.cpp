@@ -132,6 +132,20 @@ lantern::PageQuery page_query(const lantern_page_query* page) noexcept
     return out;
 }
 
+std::optional<lantern::MessageSubject> subject_of(
+    const lantern_message_subject_input* input, lantern::Allocator allocator)
+{
+    if (input == nullptr)
+        return std::nullopt;
+    const lantern_message_subject_input s = copy_struct(input);
+    lantern::MessageSubject out(allocator);
+    out.kind     = text(s.kind);
+    out.platform = text(s.platform);
+    out.title_id = text(s.title_id);
+    out.homebrew = text(s.homebrew);
+    return out;
+}
+
 } // namespace
 
 // NOLINTBEGIN(readability-identifier-naming,misc-use-internal-linkage)
@@ -192,9 +206,24 @@ LANTERN_API const lantern_handshake* lantern_client_server(const lantern_client*
 
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family)
 {
-    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_DELTAS)
+    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_MESSAGES)
         return 0;
     return client->client.offers(static_cast<lantern::Family>(family));
+}
+
+LANTERN_API lantern_status lantern_client_server_icon(
+    lantern_client* client, lantern_string** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out            = nullptr;
+    const auto icon = client->client.server_icon();
+    ok(error);
+    if (!icon)
+        return LANTERN_ABSENT;
+    *out = give_string(
+        resource_of(client), std::string_view(reinterpret_cast<const char*>(icon->data()), icon->size()));
+    return LANTERN_OK;
 }
 
 LANTERN_API lantern_status lantern_client_set_bearer_token(
@@ -269,11 +298,13 @@ LANTERN_API lantern_status lantern_client_start_pairing(lantern_client* client,
     const lantern::Allocator allocator(resource_of(client));
     const auto scopes = views(o.scopes, o.scope_count, allocator);
     lantern::PairingOptions settings;
-    settings.device     = text(o.device);
-    settings.scopes     = scopes;
-    settings.invitation = text(o.invitation);
-    settings.bind_key   = !o.bearer_only;
-    auto pairing        = client->client.start_pairing(settings);
+    settings.device                             = text(o.device);
+    settings.scopes                             = scopes;
+    settings.invitation                         = text(o.invitation);
+    settings.bind_key                           = !o.bearer_only;
+    const std::optional<lantern::ClientApp> app = client_app_of(o.app, allocator);
+    settings.app                                = app ? &*app : nullptr;
+    auto pairing                                = client->client.start_pairing(settings);
     if (!pairing)
         return fail(error, pairing.error());
     *out = box_new<lantern_pairing>(resource_of(client), std::move(*pairing));
@@ -815,6 +846,169 @@ LANTERN_API lantern_status lantern_client_admin_delete_user(
     if (client == nullptr)
         return usage(error, "client is NULL");
     return done(client->client.admin_delete_user(text(name), text(confirm)), error);
+}
+
+LANTERN_API lantern_status lantern_client_account(
+    lantern_client* client, lantern_account_details** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.account(), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_account_devices(lantern_client* client,
+    const lantern_page_query* page, lantern_account_devices** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.account_devices(page_query(page)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_update_current_device(lantern_client* client,
+    const lantern_account_device_update* change, lantern_account_device** out, lantern_error* error)
+{
+    if (client == nullptr || change == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out                                  = nullptr;
+    const lantern_account_device_update c = copy_struct(change);
+    const lantern::Allocator allocator(resource_of(client));
+    lantern::AccountDeviceUpdate settings(allocator);
+    settings.device = text(c.device);
+    settings.app    = client_app_of(c.app, allocator);
+    return give(client, client->client.update_current_device(settings), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_sign_out(
+    lantern_client* client, lantern_credential_store* store, bool* revoked, lantern_error* error)
+{
+    if (client == nullptr || revoked == nullptr)
+        return usage(error, "a NULL argument");
+    *revoked              = false;
+    const auto signed_out = client->client.sign_out(store);
+    if (!signed_out)
+        return fail(error, signed_out.error());
+    *revoked = *signed_out;
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_client_account_activity(lantern_client* client,
+    const lantern_page_query* page, lantern_account_activity** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.account_activity(page_query(page)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_erase_activity(lantern_client* client, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.erase_activity(), error);
+}
+
+LANTERN_API bool lantern_is_activity_kind(const char* kind)
+{
+    return lantern::is_activity_kind(text(kind));
+}
+
+LANTERN_API lantern_status lantern_client_messages(
+    lantern_client* client, const lantern_page_query* page, lantern_messages** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.messages(page_query(page)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_new_client_id(
+    lantern_client* client, char out[LANTERN_CLIENT_ID_SIZE], lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    out[0]        = '\0';
+    const auto id = client->client.new_client_id();
+    if (!id)
+        return fail(error, id.error());
+    copy_text(*id, out, LANTERN_CLIENT_ID_SIZE);
+    return ok(error);
+}
+
+LANTERN_API bool lantern_is_client_id(const char* value)
+{
+    return lantern::is_client_id(text(value));
+}
+
+LANTERN_API bool lantern_is_message_text(const char* value)
+{
+    return lantern::is_message_text(text(value));
+}
+
+LANTERN_API lantern_status lantern_client_send_message(lantern_client* client,
+    const lantern_message_create* message, lantern_message** out, lantern_error* error)
+{
+    if (client == nullptr || message == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out                           = nullptr;
+    const lantern_message_create m = copy_struct(message);
+    const lantern::Allocator allocator(resource_of(client));
+    lantern::MessageCreate settings(allocator);
+    settings.client_id = text(m.client_id);
+    settings.body      = text(m.body);
+    settings.language  = text(m.language);
+    settings.reply_to  = text(m.reply_to);
+    settings.subject   = subject_of(m.subject, allocator);
+    return give(client, client->client.send_message(settings), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_mark_messages_read(
+    lantern_client* client, const char* up_to, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.mark_messages_read(text(up_to)), error);
+}
+
+LANTERN_API lantern_status lantern_client_remove_message(
+    lantern_client* client, const char* id, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.remove_message(text(id)), error);
+}
+
+LANTERN_API lantern_status lantern_client_admin_messages(lantern_client* client, const char* user,
+    const lantern_page_query* page, lantern_admin_messages** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.admin_messages(text(user), page_query(page)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_send_admin_message(lantern_client* client,
+    const lantern_admin_message_create* message, lantern_message** out, lantern_error* error)
+{
+    if (client == nullptr || message == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out                                 = nullptr;
+    const lantern_admin_message_create m = copy_struct(message);
+    const lantern::Allocator allocator(resource_of(client));
+    lantern::AdminMessageCreate settings(allocator);
+    settings.client_id = text(m.client_id);
+    settings.body      = text(m.body);
+    settings.language  = text(m.language);
+    settings.reply_to  = text(m.reply_to);
+    settings.subject   = subject_of(m.subject, allocator);
+    settings.user      = text(m.user);
+    if (m.everyone)
+        settings.everyone = true;
+    settings.level   = text(m.level);
+    settings.expires = text(m.expires);
+    settings.author  = text(m.author);
+    return give(client, client->client.send_admin_message(settings), out, error);
 }
 
 } // extern "C"

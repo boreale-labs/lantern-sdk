@@ -17,6 +17,8 @@ add_custom_command(OUTPUT ${LANTERN_C_VECTORS}
         ${LANTERN_SPEC_DIR}/vectors/chunks.json ${LANTERN_SPEC_DIR}/vectors/app-requires.json
         ${LANTERN_SPEC_DIR}/vectors/nup-placement.json ${LANTERN_SPEC_DIR}/vectors/peer-pinning.json
         ${LANTERN_SPEC_DIR}/vectors/min-system.json
+        ${LANTERN_SPEC_DIR}/vectors/consoles.json ${LANTERN_SPEC_DIR}/vectors/server-icon.json
+        ${LANTERN_SPEC_DIR}/examples/v1/homebrew.json ${LANTERN_SPEC_DIR}/examples/v1/handshake.json
     COMMENT "spec/vectors as a C header")
 add_custom_target(lantern_c_vectors DEPENDS ${LANTERN_C_VECTORS})
 
@@ -44,6 +46,8 @@ set(LANTERN_C_UNIT_SOURCES
     unit/system_tests.c
     unit/server_tests.c
     unit/accounts_tests.c
+    unit/account_messages_tests.c
+    unit/consoles_icon_tests.c
     unit/catalog_tests.c
     unit/homebrew_server_tests.c
     unit/cheats_server_tests.c

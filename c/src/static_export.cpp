@@ -178,6 +178,13 @@ LANTERN_API lantern_status lantern_export_static_library(lantern_library* librar
     made.platforms        = platforms;
     if (given.page_size != 0)
         made.page_size = given.page_size;
+    lantern::Vector<lantern::LocalizedText> texts(memory);
+    if (given.about != nullptr)
+    {
+        made.about = about_of(*given.about, texts);
+        if (!made.about)
+            return usage(error, "about has a NULL text or a NULL icon");
+    }
 
     auto done = lantern::export_static_library(library_of(library), *sink, made, memory);
     if (!done)

@@ -1,7 +1,8 @@
 /* What the C API reads from bytes it did not write, any bytes: a digest field, an invitation link, a date, a
  * discovery or peer datagram, an event of each kind, a chunk index, a sync time, a wish and an installed
- * record are read or refused, never a crash, and what is read is freed. The first byte names the reader; for
- * the chunk index, the next 40 give the file's SHA-256 and size. Text readers get a NUL-terminated copy. */
+ * record, the console a program states are read or refused, never a crash, and what is read is freed. The
+ * first byte names the reader; for the chunk index, the next 40 give the file's SHA-256 and size. Text
+ * readers get a NUL-terminated copy. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +21,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     if (size == 0)
         return 0;
-    const unsigned reader = data[0] % 16U;
+    const unsigned reader = data[0] % 18U;
     const uint8_t* bytes  = data + 1;
     size_t length         = size - 1;
 
@@ -171,6 +172,26 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
             lantern_wish* wish = NULL;
             if (lantern_read_wish(text, length, NULL, &wish, &error) == LANTERN_OK)
                 lantern_wish_free(wish);
+            break;
+        }
+        case 16:
+        {
+            lantern_message_event* event = NULL;
+            if (lantern_read_message_event(text, length, NULL, &event, &error) == LANTERN_OK)
+            {
+                uint64_t unread = 0;
+                (void)lantern_message_event_get_id(event);
+                (void)lantern_message_event_get_unread(event, &unread);
+                lantern_message_event_free(event);
+            }
+            break;
+        }
+        case 17:
+        {
+            /* The console a program or an archive of programs states */
+            const lantern_str one  = lantern_program_console(bytes, length);
+            const lantern_str many = lantern_archive_console(bytes, length, NULL);
+            check(one.data != NULL && many.data != NULL);
             break;
         }
         default:
