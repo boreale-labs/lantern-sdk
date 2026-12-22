@@ -15,7 +15,8 @@
 // and `requests` (Options.Saves, Options.EncryptedSaves, Options.Requests) and `admin` with invitations (an
 // Accounts that implements AccountAdmin), `events` (Options.Events: the stream and the long poll), `peers`
 // (Options.GrantKey: grants and the mirrors of an app), `account` (an Accounts that implements DeviceKeeper, with
-// Options.Activity), `messages` (Options.Messages), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
+// Options.Activity), `messages` (Options.Messages), `telemetry` (Options.Telemetry, once
+// Options.TelemetrySettings names a use), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
 // and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks), the rating caps that hide what a
 // token's cap hides (SPEC.md § 5.6), and, with Options.Accounts, who may read it:
 //
@@ -143,6 +144,13 @@ type Options struct {
 	// Package sqlitestore keeps them in a file.
 	Messages      MessageStore
 	MessageLimits MessageLimits
+	// Telemetry is where the server keeps what its accounts' consoles say of themselves once their user agreed (SPEC.md
+	// § 5.10), offered with the scope `account` when Accounts is set. TelemetrySettings are the sections it wants, every
+	// use it makes of them (none by default: telemetry is then off), its size and how long it is kept.
+	// Server.Telemetry gives it to a server's own pages, and changes the settings while it runs.
+	// Package sqlitestore keeps it in a file.
+	Telemetry         TelemetryStore
+	TelemetrySettings TelemetrySettings
 
 	// Events offers the family `events` (SPEC.md § 18): what changed, pushed on a stream at <base>/v1/events and read by
 	// long polling (`changes?wait=`), to the callers that may see it. The server tells of a library that implements
@@ -221,6 +229,8 @@ type Server struct {
 	messagesMu    sync.Mutex // serializes what the messages' store keeps
 	messageMinute *limiter
 	messageDay    *limiter
+
+	telemetry *TelemetryRecords
 
 	events        *hub
 	grantKey      ed25519.PrivateKey
@@ -323,6 +333,9 @@ func New(lib Library, opts Options) (*Server, error) {
 	if err := s.setupMessages(opts); err != nil {
 		return nil, err
 	}
+	if err := s.setupTelemetry(opts); err != nil {
+		return nil, err
+	}
 	if opts.Sync != nil {
 		if opts.Accounts == nil {
 			return nil, errors.New("lantern: sync data belongs to an account: it needs Options.Accounts")
@@ -412,6 +425,9 @@ var routes = []route{
 	{"messages", []string{"messages", "read"}, []string{"POST"}, (*Server).handleMessagesRead},
 	{"messages", []string{"messages", "{}"}, []string{"DELETE"}, (*Server).handleMessageDelete},
 	{"admin.messages", []string{"admin", "messages"}, []string{"GET", "HEAD", "POST"}, (*Server).handleAdminMessages},
+	{"telemetry", []string{"telemetry"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleTelemetry},
+	{"telemetry", []string{"telemetry", "{}", "{}"}, []string{"GET", "HEAD", "PUT", "DELETE"}, (*Server).handleTelemetryOne},
+	{"telemetry", []string{"telemetry", "{}", "{}", "{}"}, []string{"DELETE"}, (*Server).handleTelemetryChoice},
 	{"library", []string{"apps"}, []string{"GET", "HEAD"}, (*Server).handleApps},
 	{"library", []string{"apps", "missing"}, []string{"POST"}, (*Server).handleMissing},
 	{"library", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},

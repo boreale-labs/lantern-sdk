@@ -385,7 +385,7 @@ func About() *server.ServerAbout {
 
 // Serve gives opts what the demo offers beyond the library: the events (a line on a stream every 5 seconds at least, which
 // keeps a conformance run short), grants for peers, what the server says of itself and, with accounts, the sync data,
-// the activity and the messages kept in memory.
+// the activity, the messages and the telemetry, of which it makes every use, kept in memory.
 func Serve(opts *server.Options, withAccounts bool) {
 	opts.Events = &server.EventOptions{Heartbeat: 5, Wait: 30}
 	opts.GrantKey = GrantKey()
@@ -393,6 +393,7 @@ func Serve(opts *server.Options, withAccounts bool) {
 	if withAccounts {
 		opts.Sync = server.NewMemorySync(0)
 		opts.Activity, opts.Messages = server.NewMemoryActivity(), server.NewMemoryMessages()
+		opts.Telemetry, opts.TelemetrySettings = server.NewMemoryTelemetry(), server.TelemetrySettings{Uses: lantern.TelemetryUses}
 	}
 }
 
