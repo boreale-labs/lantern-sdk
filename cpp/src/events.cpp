@@ -14,8 +14,8 @@ namespace lantern
 namespace
 {
 
-constexpr std::array<std::string_view, 7> kind_names { "ready", "library", "request", "pairing", "save",
-    "sync", "shutdown" };
+constexpr std::array<std::string_view, 8> kind_names { "ready", "library", "request", "pairing", "save",
+    "sync", "shutdown", "message" };
 constexpr std::array<std::uint8_t, 3> bom { 0xEFU, 0xBBU, 0xBFU };
 constexpr std::uint32_t max_retry_ms = 24U * 3600U * 1000U;
 
@@ -304,7 +304,8 @@ Read<RequestEvent> read_request_event(std::string_view data, const DecodeOptions
     if (!take_string(root, "id", out.id, true) || out.id.empty()
         || !take_string(root, "platform", out.platform, false)
         || !take_string(root, "title_id", out.title_id, false)
-        || !take_string(root, "status", out.status, false) || (out.status.empty() == !out.deleted))
+        || !take_string(root, "status", out.status, false) || !take_string(root, "user", out.user, false)
+        || (out.status.empty() == !out.deleted))
         return std::unexpected(
             bad_event("a request event without its id, and a status or deleted (SPEC.md 18.2)"));
     return std::optional<RequestEvent>(std::move(out));
@@ -360,6 +361,25 @@ Read<SyncEvent> read_sync_event(std::string_view data, const DecodeOptions& opti
         return std::unexpected(bad_event("a sync event without its collection and rev (SPEC.md 18.2)"));
     out.rev = *number;
     return std::optional<SyncEvent>(std::move(out));
+}
+
+Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions& options)
+{
+    auto parsed = parse_event(data, options);
+    if (!parsed)
+        return std::unexpected(parsed.error());
+    if (!*parsed)
+        return std::optional<MessageEvent> {};
+    const json::Value& root = (*parsed)->root();
+    MessageEvent out(Allocator(options.memory));
+    const json::Value* unread = root.find("unread");
+    if (unread != nullptr && unread->is_number())
+        out.unread = unread->to_u64();
+    if (!take_string(root, "id", out.id, false) || !take_string(root, "from", out.from, false)
+        || !take_string(root, "user", out.user, false) || (unread != nullptr && !out.unread)
+        || (out.id.empty() && !out.unread))
+        return std::unexpected(bad_event("a message event without its id nor its count (SPEC.md 18.2)"));
+    return std::optional<MessageEvent>(std::move(out));
 }
 
 Read<ShutdownEvent> read_shutdown_event(std::string_view data, const DecodeOptions& options)

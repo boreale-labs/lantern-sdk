@@ -51,6 +51,13 @@ struct Route
         sync_collection,
         grant,
         chunks,
+        icon,
+        account,
+        account_part, // devices and activity
+        account_current,
+        messages,
+        messages_read,
+        message,
     };
     Kind kind = Kind::none;
     std::string_view allowed; // the methods it takes
@@ -122,6 +129,22 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::grant, "GET, HEAD", segments[2], {} };
     if (count == 3 && segments[0] == "chunks" && segments[1] == "sha256" && !segments[2].empty())
         return { Route::Kind::chunks, "GET, HEAD", segments[2], {} };
+    if (count == 3 && segments[0] == "server" && segments[1] == "icon" && !segments[2].empty())
+        return { Route::Kind::icon, "GET, HEAD", segments[2], {} };
+    if (count == 1 && segments[0] == "account")
+        return { Route::Kind::account, "GET, HEAD", {}, {} };
+    if (count == 2 && segments[0] == "account" && segments[1] == "devices")
+        return { Route::Kind::account_part, "GET, HEAD", segments[1], {} };
+    if (count == 2 && segments[0] == "account" && segments[1] == "activity")
+        return { Route::Kind::account_part, "GET, HEAD, DELETE", segments[1], {} };
+    if (count == 3 && segments[0] == "account" && segments[1] == "devices" && segments[2] == "current")
+        return { Route::Kind::account_current, "PATCH, DELETE", segments[2], {} };
+    if (count == 1 && segments[0] == "messages")
+        return { Route::Kind::messages, "GET, HEAD, POST", {}, {} };
+    if (count == 2 && segments[0] == "messages" && segments[1] == "read")
+        return { Route::Kind::messages_read, "POST", {}, {} };
+    if (count == 2 && segments[0] == "messages" && !segments[1].empty())
+        return { Route::Kind::message, "DELETE", segments[1], {} };
     if (count == 1 && segments[0] == "pairing")
         return { Route::Kind::pairing_start, "POST", {}, {} };
     if (count == 2 && segments[0] == "pairing" && !segments[1].empty())
@@ -185,6 +208,7 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return std::unexpected(std::move(*refused));
         if (request.method != "GET" && request.method != "HEAD")
             return std::unexpected(detail::method_not_allowed(state, "GET, HEAD"));
+        detail::note_used(state, *caller);
         return detail::handshake(state, request, *caller);
     }
     String prefix(base, state.allocator);
@@ -239,7 +263,8 @@ Answer route(const ServerState& state, const ServerRequest& request)
             offered = state.requests != nullptr;
             break;
         case Route::Kind::admin:
-            offered = state.admin && (chosen.name != "requests" || state.requests != nullptr);
+            offered = state.admin && (chosen.name != "requests" || state.requests != nullptr)
+                && (chosen.name != "messages" || state.messages != nullptr);
             break;
         case Route::Kind::sync_all:
         case Route::Kind::sync_collection:
@@ -251,11 +276,31 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::chunks:
             offered = state.deltas;
             break;
+        case Route::Kind::icon:
+            offered = state.about && state.about->icon;
+            break;
+        case Route::Kind::account:
+        case Route::Kind::account_part:
+        case Route::Kind::account_current:
+            offered = state.accounts != nullptr;
+            break;
+        case Route::Kind::messages:
+        case Route::Kind::messages_read:
+        case Route::Kind::message:
+            offered = state.messages != nullptr;
+            break;
         default:
             break;
     }
     if (!offered)
         return std::unexpected(detail::not_found(state, "This server does not offer it."));
+    // The icon is for whoever reaches the server, whatever token it sends (L-4.2-14)
+    if (chosen.kind == Route::Kind::icon)
+    {
+        if (!takes(chosen.allowed, request.method))
+            return std::unexpected(detail::method_not_allowed(state, chosen.allowed));
+        return detail::icon_route(state, request, chosen.name);
+    }
     // A server that takes no cheat set writes answers 405 to a write (§ 10)
     const bool cheat_route = chosen.kind == Route::Kind::cheats || chosen.kind == Route::Kind::cheat;
     const std::string_view allowed
@@ -268,6 +313,7 @@ Answer route(const ServerState& state, const ServerRequest& request)
     {
         if (auto refused = detail::check_request_signature(state, request, *caller))
             return std::unexpected(std::move(*refused));
+        detail::note_used(state, *caller);
     }
     if (!takes(allowed, request.method))
         return std::unexpected(detail::method_not_allowed(state, allowed));
@@ -287,11 +333,26 @@ Answer route(const ServerState& state, const ServerRequest& request)
             scope = "admin";
         if (chosen.kind == Route::Kind::sync_all || chosen.kind == Route::Kind::sync_collection)
             scope = reading ? "sync.read" : "sync.write";
+        if (chosen.kind == Route::Kind::account_part)
+            scope = "account";
+        if (chosen.kind == Route::Kind::messages || chosen.kind == Route::Kind::messages_read
+            || chosen.kind == Route::Kind::message)
+            scope = "messages";
+        // One's account and its device: any token of it; a frozen account signs out too (L-5.8-7)
+        const bool own = chosen.kind == Route::Kind::account || chosen.kind == Route::Kind::account_current;
+        const bool signs_out = chosen.kind == Route::Kind::account_current && request.method == "DELETE";
         // The events are for whoever may read one kind of them (§ 18.2)
         const bool long_poll = chosen.kind == Route::Kind::changes && state.events && request.param("wait");
         if (chosen.kind == Route::Kind::events || long_poll)
         {
             if (auto refused = detail::check_events(state, *caller))
+                return std::unexpected(std::move(*refused));
+        }
+        else if (own)
+        {
+            if (signs_out && caller->state == detail::Caller::State::frozen)
+                return detail::account_route(state, request, *caller, chosen.name);
+            if (auto refused = detail::check_account(state, *caller))
                 return std::unexpected(std::move(*refused));
         }
         else if (auto refused = detail::check_scope(state, *caller, scope))
@@ -363,10 +424,21 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return detail::grant_route(state, request, *caller, chosen.name);
         case Route::Kind::chunks:
             return detail::chunks_route(state, request, *caller, chosen.name);
+        case Route::Kind::account:
+        case Route::Kind::account_part:
+        case Route::Kind::account_current:
+            return detail::account_route(state, request, *caller, chosen.name);
+        case Route::Kind::messages:
+            return detail::messages_route(state, request, *caller);
+        case Route::Kind::messages_read:
+            return detail::messages_read_route(state, request, *caller);
+        case Route::Kind::message:
+            return detail::message_route(state, request, *caller, chosen.name);
         case Route::Kind::pairing_start:
             return detail::pairing_start(state, request);
         case Route::Kind::pairing_poll:
             return detail::pairing_poll(state, request, chosen.name);
+        case Route::Kind::icon:
         case Route::Kind::none:
             break;
     }
@@ -439,6 +511,17 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     if (options.requests != nullptr && options.accounts == nullptr)
         return fail(Category::usage, "requests need accounts: a request belongs to one");
 
+    if (options.accounts == nullptr && (options.activity != nullptr || options.messages != nullptr))
+        return fail(Category::usage, "activity and messages need accounts: they belong to one");
+    if (options.activity_days > activity_days_limit)
+        return fail(Category::usage, "activity_days is 0 to 90 (SPEC.md 5.8)");
+    if (const MessageLimits& limits = options.message_limits; limits.size < 512 || limits.size > 4096
+        || limits.per_minute < 1 || limits.per_day < 1 || limits.kept < 1 || limits.days < 1
+        || limits.days > 365)
+        return fail(Category::usage,
+            "message_limits: size 512 to 4096, per_minute, per_day and kept 1 or more, days 1 to 365 "
+            "(SPEC.md 5.9)");
+
     if (options.sync != nullptr)
     {
         if (options.accounts == nullptr)
@@ -471,7 +554,8 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->scheme.assign(options.scheme);
     state->software_name.assign(options.software_name);
     state->software_version.assign(options.software_version);
-    state->motd.assign(options.motd);
+    if (auto taken = detail::take_presentation(*state, options); !taken)
+        return std::unexpected(taken.error());
     for (const std::string_view origin : options.cors_origins)
     {
         state->cors_origins.emplace_back(origin);
@@ -502,6 +586,10 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->encrypted_saves     = options.saves != nullptr && options.encrypted_saves;
     state->requests            = options.requests;
     state->sync                = options.sync;
+    state->activity            = options.activity_days != 0 ? options.activity : nullptr;
+    state->activity_days       = options.activity != nullptr ? options.activity_days : 0;
+    state->messages            = options.messages;
+    state->message_limits      = options.message_limits;
     if (options.grant_seed)
     {
         state->peers          = true;

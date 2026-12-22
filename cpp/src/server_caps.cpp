@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 
+#include <lantern/consoles.hpp>
+
 #include "server_internal.hpp"
 
 namespace lantern::detail
@@ -208,9 +210,8 @@ std::expected<bool, ProblemError> file_hidden(
         return std::unexpected(internal_error(state));
     for (const Homebrew& entry : *entries)
     {
-        bool uses = std::string_view(entry.package.file).ends_with(suffix);
-        for (const Package& package : entry.packages)
-            uses = uses || std::string_view(package.file).ends_with(suffix);
+        const bool uses = std::ranges::any_of(packages_of(entry, state.allocator),
+            [&](const Package* package) { return std::string_view(package->file).ends_with(suffix); });
         if (uses && filter.hides(entry.ratings))
             return true;
     }

@@ -7,7 +7,9 @@
 #include <system_error>
 #include <utility>
 
+#include <lantern/consoles.hpp>
 #include <lantern/digest.hpp>
+#include <lantern/icon.hpp>
 #include <lantern/missing.hpp>
 #include <lantern/profiles.hpp>
 #include <lantern/url.hpp>
@@ -394,6 +396,22 @@ Read<StaticLibrary> StaticLibrary::open(StaticFiles& files, const DecodeOptions&
     return std::optional<StaticLibrary>(std::move(library));
 }
 
+std::optional<Vector<std::byte>> StaticLibrary::server_icon()
+{
+    if (!handshake_.about || !handshake_.about->icon)
+        return std::nullopt;
+    const ServerIcon& icon = *handshake_.about->icon;
+    if (icon.size == 0 || icon.size > icon_limit || !is_static_path(icon.url))
+        return std::nullopt;
+    MemorySink sink(static_cast<std::size_t>(icon.size), allocator_);
+    if (!files_->read(icon.url, 0, sink))
+        return std::nullopt;
+    const auto data = std::as_bytes(std::span<const char>(sink.text()));
+    if (icon_problem(icon, data) != IconProblem::none)
+        return std::nullopt;
+    return Vector<std::byte>(data.begin(), data.end(), allocator_);
+}
+
 Result<void> StaticLibrary::platform_ok(std::string_view platform) const
 {
     // `web` has nothing to install and is never served (Annex A.7)
@@ -514,10 +532,8 @@ Read<HomebrewPage> StaticLibrary::homebrew(std::string_view platform, std::strin
         return std::unexpected(ok.error());
     for (const Homebrew& entry : (*read)->items)
     {
-        if (!is_static_path(entry.package.file)
-            || std::ranges::any_of(entry.packages, [](const Package& p) { return !is_static_path(p.file); })
-            || std::ranges::any_of(
-                entry.console_packages, [](const Package& p) { return !is_static_path(p.file); }))
+        if (std::ranges::any_of(
+                packages_of(entry, allocator_), [](const Package* p) { return !is_static_path(p->file); }))
             return fail(
                 Category::invalid_response, "a package's file that is not relative to the root (L-21.1-2)");
     }
@@ -561,9 +577,8 @@ Read<Homebrew> StaticLibrary::homebrew_entry(std::string_view platform, std::str
         return std::unexpected(text.error());
     auto read = read_homebrew(*text, decode_);
     if (read && *read
-        && (!is_static_path((*read)->package.file)
-            || std::ranges::any_of(
-                (*read)->packages, [](const Package& p) { return !is_static_path(p.file); })))
+        && std::ranges::any_of(
+            packages_of(**read, allocator_), [](const Package* p) { return !is_static_path(p->file); }))
         return fail(
             Category::invalid_response, "a package's file that is not relative to the root (L-21.1-2)");
     return read;

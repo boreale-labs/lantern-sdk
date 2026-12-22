@@ -110,6 +110,12 @@ std::uint64_t feature(const Handshake& handshake, Family family) noexcept
         case Family::deltas:
             value = f.deltas;
             break;
+        case Family::account:
+            value = f.account;
+            break;
+        case Family::messages:
+            value = f.messages;
+            break;
     }
     return value.value_or(0);
 }
@@ -150,6 +156,10 @@ std::string_view family_name(Family family) noexcept
             return "encrypted_saves";
         case Family::deltas:
             return "deltas";
+        case Family::account:
+            return "account";
+        case Family::messages:
+            return "messages";
     }
     return "";
 }
@@ -528,9 +538,10 @@ void Client::update_accept_schema()
     accept_schema_.clear();
     if (!handshake_)
         return;
-    for (const Family family : { Family::library, Family::titles, Family::changes, Family::sections,
-             Family::homebrew, Family::saves, Family::cheats, Family::requests, Family::admin, Family::events,
-             Family::peers, Family::sync, Family::encrypted_saves, Family::deltas })
+    for (const Family family :
+        { Family::library, Family::titles, Family::changes, Family::sections, Family::homebrew, Family::saves,
+            Family::cheats, Family::requests, Family::admin, Family::events, Family::peers, Family::sync,
+            Family::encrypted_saves, Family::deltas, Family::account, Family::messages })
     {
         if (feature(*handshake_, family) > known_schema)
         {

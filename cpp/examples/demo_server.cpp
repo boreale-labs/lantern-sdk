@@ -16,13 +16,14 @@
 // changes as events (a stream and the long poll of `changes`, § 18), gives the
 // chunk indexes of its large files (differential updates, § 22), and pairs
 // devices: the accounts of demo_accounts.hpp, a token bound to a key, signed
-// requests, invitations. An account with the scope admin runs the
-// administration API: accounts, devices, pairings, invitations, requests.
+// requests, invitations. An account reads its devices and its activity and signs a device out (§ 5.8), and
+// writes to those who run the server, who answer (§ 5.9): both kept in memory. An account with the scope
+// admin runs the administration API: accounts, devices, pairings, invitations, requests, messages.
 // `--private` asks for a token on the library; `--no-encrypted-saves` keeps
-// no backup encrypted on the device (a 400, § 9.4). `--state DIR` keeps the accounts, the requests, the
-// sync data, the journal of events and the secret of the cursors in files of DIR, so that a restart finds
-// them (persist.hpp): the demo accounts are made the first time only. Plain HTTP on 127.0.0.1; it
-// prints its URL and serves until it is stopped. No port, or 0: a free one.
+// no backup encrypted on the device (a 400, § 9.4). `--state DIR` keeps the accounts, their activity and
+// their messages, the requests, the sync data, the journal of events and the secret of the cursors in files
+// of DIR, so that a restart finds them (persist.hpp): the demo accounts are made the first time only. Plain
+// HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a free one.
 //
 // It announces itself (announce.hpp) when asked: `--discovery-port N` answers the datagram of § 4.1 on UDP N
 // (47115 is the protocol's), `--dnssd-port N` answers DNS-SD questions on UDP N, on loopback, advertising
@@ -45,6 +46,7 @@
 
 #include <lantern/lantern.hpp>
 
+#include "demo_about.hpp"
 #include "demo_accounts.hpp"
 #include "demo_library.hpp"
 #include "posix_blobs.hpp"
@@ -169,13 +171,19 @@ int main(int argc, char** argv)
     std::unique_ptr<lantern::DurableAccountStore> durable_accounts;
     std::unique_ptr<lantern::DurableRequestStore> durable_requests;
     std::unique_ptr<lantern::DurableSyncStore> durable_sync;
+    std::unique_ptr<lantern::DurableActivityStore> durable_activity;
+    std::unique_ptr<lantern::DurableMessageStore> durable_messages;
     std::unique_ptr<lantern::DurableEventLog> event_log;
     lantern::MemoryAccountStore memory_accounts;
     lantern::MemoryRequestStore memory_requests;
     lantern::MemorySyncStore memory_sync(random);
-    lantern::AccountStore* account_store = &memory_accounts;
-    lantern::RequestStore* request_store = &memory_requests;
-    lantern::SyncStore* sync_store       = &memory_sync;
+    lantern::MemoryActivityStore memory_activity;
+    lantern::MemoryMessageStore memory_messages;
+    lantern::AccountStore* account_store   = &memory_accounts;
+    lantern::RequestStore* request_store   = &memory_requests;
+    lantern::SyncStore* sync_store         = &memory_sync;
+    lantern::ActivityStore* activity_store = &memory_activity;
+    lantern::MessageStore* message_store   = &memory_messages;
     std::optional<std::array<std::uint8_t, 32>> secret;
     bool fresh_accounts = true;
     if (!state_dir.empty())
@@ -187,7 +195,11 @@ int main(int argc, char** argv)
         auto accounts_open = lantern::DurableAccountStore::open(*blobs);
         auto requests_open = lantern::DurableRequestStore::open(*blobs);
         auto sync_open     = lantern::DurableSyncStore::open(*blobs, random);
+        auto activity_open = lantern::DurableActivityStore::open(*blobs);
+        auto messages_open = lantern::DurableMessageStore::open(*blobs);
         auto kept_secret   = lantern::durable_secret(*blobs, "secret", random);
+        if (!activity_open || !messages_open)
+            return report(!activity_open ? activity_open.error() : messages_open.error());
         if (!accounts_open || !requests_open || !sync_open || !kept_secret)
             return report(!accounts_open ? accounts_open.error()
                     : !requests_open     ? requests_open.error()
@@ -196,10 +208,14 @@ int main(int argc, char** argv)
         durable_accounts = std::move(*accounts_open);
         durable_requests = std::move(*requests_open);
         durable_sync     = std::move(*sync_open);
+        durable_activity = std::move(*activity_open);
+        durable_messages = std::move(*messages_open);
         event_log        = std::make_unique<lantern::DurableEventLog>(*blobs);
         account_store    = durable_accounts.get();
         request_store    = durable_requests.get();
         sync_store       = durable_sync.get();
+        activity_store   = durable_activity.get();
+        message_store    = durable_messages.get();
         secret           = kept_secret->secret;
         fresh_accounts   = durable_accounts->state() != lantern::DurableState::loaded;
     }
@@ -227,6 +243,9 @@ int main(int argc, char** argv)
     options.saves            = &saves;
     options.requests         = request_store;
     options.sync             = sync_store;
+    options.activity         = activity_store;
+    options.messages         = message_store;
+    options.about            = lantern::demo::about();
     options.secret           = secret;
     options.event_log        = event_log.get();
     options.grant_seed       = lantern::demo::grant_seed();

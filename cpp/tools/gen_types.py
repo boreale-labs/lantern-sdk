@@ -33,6 +33,7 @@ How a schema becomes C++:
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -72,6 +73,13 @@ DOCUMENTS = [
     ("admin-requests.json", "read_admin_requests", "AdminRequests", "read"),
     ("invitations.json", "read_invitations", "Invitations", "read"),
     ("invitation.json", "read_invitation", None, "read"),
+    ("account.json", "read_account_details", "AccountDetails", "read"),
+    ("account-devices.json", "read_account_devices", "AccountDevices", "read"),
+    ("account-device.json", "read_account_device", None, "read"),
+    ("account-activity.json", "read_account_activity", "AccountActivity", "read"),
+    ("messages.json", "read_messages", "Messages", "read"),
+    ("message.json", "read_message", None, "read"),
+    ("admin-messages.json", "read_admin_messages", "AdminMessages", "read"),
     ("missing-request.json", "write_missing_request", "MissingRequest", "write"),
     ("homebrew-updates-request.json", "write_homebrew_updates_request", "HomebrewUpdatesRequest", "write"),
     ("discovery-request.json", "write_discovery_request", "DiscoveryRequest", "write"),
@@ -84,6 +92,10 @@ DOCUMENTS = [
     ("admin-pairing-decision.json", "write_admin_pairing_decision", "AdminPairingDecision", "write"),
     ("admin-request-decision.json", "write_admin_request_decision", "AdminRequestDecision", "write"),
     ("invitation-create.json", "write_invitation_create", "InvitationCreate", "write"),
+    ("account-device-update.json", "write_account_device_update", "AccountDeviceUpdate", "write"),
+    ("message-create.json", "write_message_create", "MessageCreate", "write"),
+    ("message-read.json", "write_message_read", "MessageRead", "write"),
+    ("admin-message-create.json", "write_admin_message_create", "AdminMessageCreate", "write"),
     ("discovery-peer.json", "read_peer_reply", "PeerReply", "read"),
     ("grant.json", "read_grant", "Grant", "read"),
     ("sync.json", "read_sync_state", "SyncState", "read"),
@@ -123,6 +135,9 @@ NAMED = {
     "about": "About",
     "server_icon": "ServerIcon",
     "client_app": "ClientApp",
+    "account_device": "AccountDevice",
+    "message": "Message",
+    "message_subject": "MessageSubject",
 }
 
 # Inline objects whose place-made name reads badly.
@@ -136,6 +151,8 @@ RENAME = {
     "HomebrewUpdatesRequestInstalled": "InstalledHomebrew",
     "RequiresHomebrew": "Dependency",
     "AboutWebsite": "Website",
+    "AccountDetailsTotals": "AccountTotals",
+    "AccountActivityItem": "ActivityItem",
 }
 
 # common.json's $defs that are no document of their own, but a value the
@@ -145,6 +162,12 @@ VALUES = ["wish", "installed"]
 # Objects kept whole as their JSON text: an event's document, whose form
 # its `event` gives (events.hpp reads it), and a sync item's value.
 RAW_VALUES = {"EventData"}
+
+# Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
+# `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1), a
+# server is shown without what it says of itself (§ 4.2), and a message without a subject of a later kind (§ 5.9,
+# L-5.9-3). The other generators have the same list; min_system has its own reader (src/lenient.cpp).
+IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject"}
 
 KEEP_MEMBERS = {"Requires"}
 # Arrays whose absence differs from an empty array: std::optional<Vector<…>>.
@@ -410,6 +433,13 @@ def integer_literal(value, kind):
 
 def bind_call(field, target, where, depth=0):
     """The C++ that binds one value into `target`."""
+    if where in IGNORED and depth == 0:
+        inner = re.sub(r"\bc\b", "inner", bind_strict(field, "value", where))
+        return f'bind_ignored(c, {target}, "{where}", [](BindContext& inner, auto& value) {{ return {inner}; }})'
+    return bind_strict(field, target, where, depth)
+
+
+def bind_strict(field, target, where, depth=0):
     kind = field.kind
     if kind == "string":
         return f'c.string({target}, {field.info["max"]}, "{where}")'

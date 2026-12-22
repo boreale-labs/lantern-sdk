@@ -111,6 +111,7 @@ enum class EventKind : std::uint8_t
     save,
     sync,
     shutdown,
+    message,
 };
 
 [[nodiscard]] std::optional<EventKind> event_kind(std::string_view name) noexcept;
@@ -138,7 +139,8 @@ struct LibraryEvent
     }
 };
 
-// `request`: one of the account's requests, made, changed or withdrawn.
+// `request`: one of the account's requests, made, changed or withdrawn; for an admin, any account's, with
+// its `user`.
 struct RequestEvent
 {
     using allocator_type = Allocator;
@@ -147,11 +149,13 @@ struct RequestEvent
     String title_id;
     String status; // empty when deleted
     bool deleted = false;
+    String user;
     explicit RequestEvent(const allocator_type& allocator = {})
         : id(allocator)
         , platform(allocator)
         , title_id(allocator)
         , status(allocator)
+        , user(allocator)
     {
     }
 };
@@ -207,6 +211,23 @@ struct SyncEvent
     }
 };
 
+// `message`: a message was written, or, without `id`, the account read or removed some elsewhere (§ 5.9). Its
+// text is never here: read the messages again (L-18.2-6).
+struct MessageEvent
+{
+    using allocator_type = Allocator;
+    String id;
+    String from; // `account` or `server`
+    std::optional<std::uint64_t> unread; // the account's messages not read
+    String user; // for an admin: whose conversation it is; empty for an announcement
+    explicit MessageEvent(const allocator_type& allocator = {})
+        : id(allocator)
+        , from(allocator)
+        , user(allocator)
+    {
+    }
+};
+
 // `shutdown`: the server stops; connect again after `retry` seconds.
 struct ShutdownEvent
 {
@@ -222,6 +243,7 @@ struct ShutdownEvent
 [[nodiscard]] Read<PairingEvent> read_pairing_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<SaveEvent> read_save_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<SyncEvent> read_sync_event(std::string_view data, const DecodeOptions& options = {});
+[[nodiscard]] Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<ShutdownEvent> read_shutdown_event(
     std::string_view data, const DecodeOptions& options = {});
 

@@ -62,6 +62,7 @@ struct Audience
     bool saves    = false;
     bool admin    = false;
     bool sync     = false;
+    bool messages = false;
 
     static Audience of(const ServerState& state, const Caller& caller)
     {
@@ -71,6 +72,7 @@ struct Audience
         audience.saves    = !detail::check_scope(state, caller, "saves").has_value();
         audience.admin    = !detail::check_scope(state, caller, "admin").has_value();
         audience.sync     = !detail::check_scope(state, caller, "sync.read").has_value();
+        audience.messages = !detail::check_scope(state, caller, "messages").has_value();
         return audience;
     }
 
@@ -84,6 +86,8 @@ struct Audience
             return saves;
         if (scope == "sync.read")
             return sync;
+        if (scope == "messages")
+            return messages;
         return scope == "admin" && admin;
     }
 };
@@ -100,11 +104,39 @@ void add_unique(Vector<String>& words, std::string_view word)
         words.emplace_back(word);
 }
 
+// The event `message` for this caller (§ 18.2): to an account it is about, with its own count; to an admin,
+// with whose conversation it is, when a message was written.
+std::optional<String> shown_message(
+    const ServerState& state, const Caller& caller, const Audience& audience, const EventRecord& record)
+{
+    const auto count = std::ranges::find(record.counts, caller.name, &detail::UnreadCount::user);
+    const bool mine  = audience.messages && count != record.counts.end();
+    const bool admin = audience.admin && record.data.contains("\"id\":");
+    if ((!mine && !admin) || !record.data.ends_with('}'))
+        return std::nullopt;
+    String out(record.data, state.allocator);
+    out.pop_back();
+    if (admin && !record.user.empty())
+    {
+        out.append(",\"user\":");
+        json::Writer::escape(out, record.user);
+    }
+    if (mine)
+    {
+        out.append(",\"unread\":");
+        append_number(out, count->unread);
+    }
+    out.push_back('}');
+    return out;
+}
+
 // The document of `record` for this caller, or nothing when it may not see it (§ 18.2): of its scopes and
 // account, of its platform when it named one (`platform` empty: none), and within its rating cap.
 std::optional<String> shown(const ServerState& state, const Caller& caller, const Audience& audience,
     const detail::CapFilter& cap, std::string_view platform, const EventRecord& record)
 {
+    if (record.event == "message")
+        return shown_message(state, caller, audience, record);
     // The event `request` also goes to the scope admin, whoever's request it is (§ 11)
     const bool admin_sees = record.event == "request" && audience.admin;
     if (!audience.holds(record.scope) && !admin_sees)
@@ -472,6 +504,21 @@ String event_line(const EventRecord& record, const Allocator& allocator)
         w.key("title_id");
         w.string(record.title_id);
     }
+    if (!record.counts.empty())
+    {
+        w.key("counts");
+        w.begin_array();
+        for (const UnreadCount& count : record.counts)
+        {
+            w.begin_object();
+            w.key("user");
+            w.string(count.user);
+            w.key("unread");
+            w.number(count.unread);
+            w.end_object();
+        }
+        w.end_array();
+    }
     w.key("journal_epoch");
     w.string(record.journal_epoch);
     w.key("journal_position");
@@ -563,6 +610,22 @@ std::optional<EventRecord> read_event_line(std::string_view line, const Allocato
     record.title_id         = std::move(*title_id);
     record.journal_epoch    = std::move(*epoch);
     record.journal_position = *position;
+    if (const json::Value* counts = root.find("counts"); counts != nullptr)
+    {
+        if (!counts->is_array())
+            return std::nullopt;
+        for (const json::Value& item : counts->items())
+        {
+            auto name                 = string_member(item, "user", allocator);
+            const json::Value* number = item.find("unread");
+            const auto unread = number != nullptr && number->is_number() ? number->to_u64() : std::nullopt;
+            if (!item.is_object() || !name || !unread)
+                return std::nullopt;
+            UnreadCount& kept = record.counts.emplace_back();
+            kept.user         = std::move(*name);
+            kept.unread       = *unread;
+        }
+    }
     if (const json::Value* changes = root.find("changes"); changes != nullptr)
     {
         if (!changes->is_array())
@@ -654,9 +717,12 @@ Result<void> open_event_log(ServerState& state, RandomSource& random)
     return {};
 }
 
-void record_event(const ServerState& state, std::string_view event, std::string_view data,
+namespace
+{
+
+void keep_event(const ServerState& state, std::string_view event, std::string_view data,
     std::string_view scope, std::string_view user, std::string_view platform, std::string_view title_id,
-    std::span<const LibraryChange> changes)
+    std::span<const LibraryChange> changes, std::span<const UnreadCount> counts)
 {
     if (!state.events)
         return;
@@ -697,6 +763,7 @@ void record_event(const ServerState& state, std::string_view event, std::string_
             kept.ratings    = *change.ratings;
         }
     }
+    record.counts.assign(counts.begin(), counts.end());
     const bool logged = state.event_log != nullptr;
     const String line = logged ? event_line(record, state.allocator) : String(state.allocator);
     bool dropped      = false;
@@ -714,6 +781,43 @@ void record_event(const ServerState& state, std::string_view event, std::string_
             journal_failed(state.event_log->trim(hub.floor));
     }
     hub.mark.fetch_add(1);
+}
+
+} // namespace
+
+void record_event(const ServerState& state, std::string_view event, std::string_view data,
+    std::string_view scope, std::string_view user, std::string_view platform, std::string_view title_id,
+    std::span<const LibraryChange> changes)
+{
+    keep_event(state, event, data, scope, user, platform, title_id, changes, {});
+}
+
+void record_message_event(
+    const ServerState& state, const StoredMessage* message, std::span<const UnreadCount> counts)
+{
+    if (!state.events)
+        return;
+    String data(state.allocator);
+    json::Writer w(data);
+    w.begin_object();
+    w.key("schema");
+    w.number(known_schema);
+    if (message != nullptr)
+    {
+        w.key("id");
+        w.string(message->id);
+        w.key("from");
+        w.string(message->from_server ? "server" : "account");
+    }
+    w.end_object();
+    const std::string_view user = message != nullptr ? std::string_view(message->user) : std::string_view {};
+    keep_event(state, "message", data, "messages", user, {}, {}, {}, counts);
+}
+
+void wake_streams(const ServerState& state)
+{
+    if (state.events)
+        state.hub.mark.fetch_add(1);
 }
 
 void record_library_event(const ServerState& state, std::span<const LibraryChange> changes)
@@ -832,7 +936,7 @@ void record_pairing_event(const ServerState& state, const PendingPairing& pairin
 
 std::optional<ProblemError> check_events(const ServerState& state, const Caller& caller)
 {
-    for (const std::string_view scope : { "library", "requests", "saves", "admin", "sync.read" })
+    for (const std::string_view scope : { "library", "requests", "saves", "admin", "sync.read", "messages" })
     {
         if (!check_scope(state, caller, scope))
             return std::nullopt;

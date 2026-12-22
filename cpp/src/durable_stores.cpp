@@ -205,8 +205,9 @@ Result<Opened> open_blob(
 }
 
 constexpr std::array<std::string_view, 4> account_keys { "name", "scopes", "frozen", "created" };
-constexpr std::array<std::string_view, 10> device_keys { "id", "user", "name", "scopes", "key", "created",
-    "expires", "rating_cap", "invitation", "token_hash" };
+constexpr std::array<std::string_view, 12> device_keys { "id", "user", "name", "scopes", "key", "created",
+    "expires", "rating_cap", "invitation", "app", "last_used", "token_hash" };
+constexpr std::array<std::string_view, 2> app_keys { "name", "version" };
 constexpr std::array<std::string_view, 10> invitation_keys { "id", "code", "user", "scopes", "expires",
     "devices", "used", "rating_cap", "note", "created" };
 constexpr std::array<std::string_view, 4> accounts_root { "schema", "accounts", "devices", "invitations" };
@@ -294,7 +295,8 @@ Result<void> DurableAccountStore::load()
             auto made       = integer_of(item, "created", 0);
             auto expires    = optional_integer_of(item, "expires");
             auto invitation = text_of(item, "invitation", false, allocator_);
-            if (!id || !user || !name || !scopes || !made || !expires || !invitation)
+            auto last_used  = optional_integer_of(item, "last_used");
+            if (!id || !user || !name || !scopes || !made || !expires || !invitation || !last_used)
                 return std::unexpected(malformed("a device"));
             device.id         = std::move(*id);
             device.user       = std::move(*user);
@@ -303,11 +305,23 @@ Result<void> DurableAccountStore::load()
             device.created    = *made;
             device.expires    = *expires;
             device.invitation = std::move(*invitation);
+            device.last_used  = *last_used;
             const String path = path_of("device", device.id, allocator_);
             auto cap          = cap_of(item, path + "/cap", *extras_, allocator_);
             if (!cap)
                 return std::unexpected(cap.error());
             device.rating_cap = std::move(*cap);
+            if (const json::Value* app = item.find("app"); app != nullptr)
+            {
+                auto app_name = text_of(*app, "name", true, allocator_);
+                auto version  = text_of(*app, "version", true, allocator_);
+                if (!app_name || !version)
+                    return std::unexpected(malformed("a device's app"));
+                device.app.emplace(allocator_);
+                device.app->name    = std::move(*app_name);
+                device.app->version = std::move(*version);
+                extras_->keep(path + "/app", *app, app_keys);
+            }
             if (const json::Value* key = item.find("key"); key != nullptr)
             {
                 PublicKey bytes {};
@@ -426,6 +440,22 @@ Result<void> DurableAccountStore::changed()
         {
             w.key("invitation");
             w.string(device.invitation);
+        }
+        if (device.app)
+        {
+            w.key("app");
+            w.begin_object();
+            w.key("name");
+            w.string(device.app->name);
+            w.key("version");
+            w.string(device.app->version);
+            extras_->write(w, path + "/app");
+            w.end_object();
+        }
+        if (device.last_used)
+        {
+            w.key("last_used");
+            w.number(*device.last_used);
         }
         String hash(allocator_);
         detail::hex_encode(stored.token_hash, hash);
@@ -591,6 +621,359 @@ Result<void> DurableRequestStore::changed()
     auto saved = detail::write_blob(*blobs_, name_, text);
     if (saved && state_ == DurableState::nothing)
         state_ = DurableState::loaded;
+    return saved;
+}
+
+namespace
+{
+
+constexpr std::array<std::string_view, 3> activity_root { "schema", "seq", "items" };
+constexpr std::array<std::string_view, 11> activity_keys { "id", "user", "kind", "time", "device",
+    "device_id", "platform", "title_id", "homebrew", "name", "seq" };
+constexpr std::array<std::string_view, 4> messages_root { "schema", "seq", "messages", "read" };
+constexpr std::array<std::string_view, 17> message_keys { "id", "from", "by", "user", "client_id", "created",
+    "body", "language", "reply_to", "subject", "level", "expires", "author", "device", "seq", "to",
+    "hidden" };
+constexpr std::array<std::string_view, 3> subject_keys { "kind", "platform", "ident" };
+constexpr std::array<std::string_view, 2> read_keys { "user", "seq" };
+
+// The order a store gave: 0 when it is missing.
+Result<std::uint64_t> seq_of(const json::Value& object)
+{
+    const json::Value* value = field(object, "seq");
+    if (value == nullptr)
+        return 0;
+    const auto number = value->is_number() ? value->to_u64() : std::nullopt;
+    if (!number)
+        return std::unexpected(malformed("seq"));
+    return *number;
+}
+
+void write_text(json::Writer& w, std::string_view key, std::string_view value)
+{
+    if (value.empty())
+        return;
+    w.key(key);
+    w.string(value);
+}
+
+struct TextMember
+{
+    std::string_view key;
+    String* into;
+};
+
+// The text members of an object, each into its String; the first `required` of them must be there.
+Result<void> read_texts(const json::Value& object, std::span<const TextMember> members, std::size_t required,
+    const Allocator& allocator)
+{
+    for (std::size_t i = 0; i < members.size(); ++i)
+    {
+        auto text = text_of(object, members[i].key, i < required, allocator);
+        if (!text)
+            return std::unexpected(text.error());
+        *members[i].into = std::move(*text);
+    }
+    return {};
+}
+
+} // namespace
+
+// The activity.
+
+DurableActivityStore::DurableActivityStore(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : MemoryActivityStore(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableActivityStore::~DurableActivityStore() = default;
+
+Result<std::unique_ptr<DurableActivityStore>> DurableActivityStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name))
+        return fail(Category::usage, "not a blob's name");
+    std::unique_ptr<DurableActivityStore> store(new DurableActivityStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+Result<void> DurableActivityStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the activity", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    blob_state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, activity_root);
+    const std::scoped_lock lock(mutex_);
+    auto last = seq_of(root);
+    if (!last)
+        return std::unexpected(last.error());
+    seq_                    = *last;
+    const json::Value* list = root.find("items");
+    if (list == nullptr)
+        return {};
+    if (!list->is_array())
+        return std::unexpected(malformed("items"));
+    for (const json::Value& item : list->items())
+    {
+        StoredActivity kept(allocator_);
+        const std::array<TextMember, 9> texts { { { "id", &kept.id }, { "user", &kept.user },
+            { "kind", &kept.kind }, { "device", &kept.device }, { "device_id", &kept.device_id },
+            { "platform", &kept.platform }, { "title_id", &kept.title_id }, { "homebrew", &kept.homebrew },
+            { "name", &kept.name } } };
+        auto read = read_texts(item, texts, 5, allocator_);
+        auto time = integer_of(item, "time", 0);
+        auto seq  = seq_of(item);
+        if (!read || !time || !seq)
+            return std::unexpected(malformed("an item of activity"));
+        kept.time = *time;
+        kept.seq  = *seq;
+        seq_      = std::max(seq_, kept.seq);
+        extras_->keep(path_of("item", kept.id, allocator_), item, activity_keys);
+        kept_.push_back(std::move(kept));
+    }
+    return {};
+}
+
+Result<void> DurableActivityStore::changed()
+{
+    if (auto newer = refuse_newer(blob_state_); !newer)
+        return newer;
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    w.key("seq");
+    w.number(seq_);
+    extras_->write(w, "");
+    w.key("items");
+    w.begin_array();
+    for (const StoredActivity& item : kept_)
+    {
+        w.begin_object();
+        w.key("id");
+        w.string(item.id);
+        w.key("user");
+        w.string(item.user);
+        w.key("kind");
+        w.string(item.kind);
+        w.key("time");
+        w.number(item.time);
+        w.key("device");
+        w.string(item.device);
+        w.key("device_id");
+        w.string(item.device_id);
+        write_text(w, "platform", item.platform);
+        write_text(w, "title_id", item.title_id);
+        write_text(w, "homebrew", item.homebrew);
+        write_text(w, "name", item.name);
+        w.key("seq");
+        w.number(item.seq);
+        extras_->write(w, path_of("item", item.id, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    auto saved = detail::write_blob(*blobs_, name_, text);
+    if (saved && blob_state_ == DurableState::nothing)
+        blob_state_ = DurableState::loaded;
+    return saved;
+}
+
+// The messages.
+
+DurableMessageStore::DurableMessageStore(BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : MemoryMessageStore(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableMessageStore::~DurableMessageStore() = default;
+
+Result<std::unique_ptr<DurableMessageStore>> DurableMessageStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name))
+        return fail(Category::usage, "not a blob's name");
+    std::unique_ptr<DurableMessageStore> store(new DurableMessageStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+Result<void> DurableMessageStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the messages", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    blob_state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, messages_root);
+    const std::scoped_lock lock(mutex_);
+    auto last = seq_of(root);
+    if (!last)
+        return std::unexpected(last.error());
+    state_.seq = *last;
+    if (const json::Value* list = root.find("messages"); list != nullptr)
+    {
+        if (!list->is_array())
+            return std::unexpected(malformed("messages"));
+        for (const json::Value& item : list->items())
+        {
+            Kept kept(allocator_);
+            StoredMessage& message = kept.message;
+            String from(allocator_);
+            const std::array<TextMember, 11> texts { { { "id", &message.id }, { "from", &from },
+                { "client_id", &message.client_id }, { "body", &message.body }, { "by", &message.by },
+                { "user", &message.user }, { "language", &message.language },
+                { "reply_to", &message.reply_to }, { "level", &message.level }, { "author", &message.author },
+                { "device", &message.device } } };
+            auto read    = read_texts(item, texts, 4, allocator_);
+            auto created = integer_of(item, "created", 0);
+            auto expires = optional_integer_of(item, "expires");
+            auto seq     = seq_of(item);
+            auto to      = strings_of(item, "to", allocator_);
+            auto hidden  = flag_of(item, "hidden", false);
+            if (!read || !created || !expires || !seq || !to || !hidden
+                || (from != "server" && from != "account"))
+                return std::unexpected(malformed("a message"));
+            message.from_server = from == "server";
+            message.created     = *created;
+            message.expires     = *expires;
+            message.seq         = *seq;
+            kept.to             = std::move(*to);
+            kept.hidden         = *hidden;
+            state_.seq          = std::max(state_.seq, message.seq);
+            const String path   = path_of("message", message.id, allocator_);
+            if (const json::Value* about = item.find("subject"); about != nullptr)
+            {
+                StoredSubject& subject = message.subject.emplace(allocator_);
+                const std::array<TextMember, 3> parts { { { "kind", &subject.kind },
+                    { "platform", &subject.platform }, { "ident", &subject.ident } } };
+                if (!read_texts(*about, parts, 3, allocator_))
+                    return std::unexpected(malformed("a message's subject"));
+                extras_->keep(path + "/subject", *about, subject_keys);
+            }
+            extras_->keep(path, item, message_keys);
+            state_.messages.push_back(std::move(kept));
+        }
+    }
+    if (const json::Value* list = root.find("read"); list != nullptr)
+    {
+        if (!list->is_array())
+            return std::unexpected(malformed("read"));
+        for (const json::Value& item : list->items())
+        {
+            auto user = text_of(item, "user", true, allocator_);
+            auto seq  = seq_of(item);
+            if (!user || !seq)
+                return std::unexpected(malformed("what an account read"));
+            extras_->keep(path_of("read", *user, allocator_), item, read_keys);
+            state_.seq = std::max(state_.seq, *seq);
+            state_.read.push_back(ReadMark { std::move(*user), *seq });
+        }
+    }
+    return {};
+}
+
+Result<void> DurableMessageStore::changed()
+{
+    if (auto newer = refuse_newer(blob_state_); !newer)
+        return newer;
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    w.key("seq");
+    w.number(state_.seq);
+    extras_->write(w, "");
+    w.key("messages");
+    w.begin_array();
+    for (const Kept& kept : state_.messages)
+    {
+        const StoredMessage& message = kept.message;
+        const String path            = path_of("message", message.id, allocator_);
+        w.begin_object();
+        w.key("id");
+        w.string(message.id);
+        w.key("from");
+        w.string(message.from_server ? "server" : "account");
+        write_text(w, "by", message.by);
+        write_text(w, "user", message.user);
+        w.key("client_id");
+        w.string(message.client_id);
+        w.key("created");
+        w.number(message.created);
+        w.key("body");
+        w.string(message.body);
+        write_text(w, "language", message.language);
+        write_text(w, "reply_to", message.reply_to);
+        if (message.subject)
+        {
+            w.key("subject");
+            w.begin_object();
+            w.key("kind");
+            w.string(message.subject->kind);
+            w.key("platform");
+            w.string(message.subject->platform);
+            w.key("ident");
+            w.string(message.subject->ident);
+            extras_->write(w, path + "/subject");
+            w.end_object();
+        }
+        write_text(w, "level", message.level);
+        if (message.expires)
+        {
+            w.key("expires");
+            w.number(*message.expires);
+        }
+        write_text(w, "author", message.author);
+        write_text(w, "device", message.device);
+        w.key("seq");
+        w.number(message.seq);
+        if (message.user.empty())
+            write_strings(w, "to", kept.to);
+        if (kept.hidden)
+        {
+            w.key("hidden");
+            w.boolean(true);
+        }
+        extras_->write(w, path);
+        w.end_object();
+    }
+    w.end_array();
+    w.key("read");
+    w.begin_array();
+    for (const ReadMark& mark : state_.read)
+    {
+        w.begin_object();
+        w.key("user");
+        w.string(mark.user);
+        w.key("seq");
+        w.number(mark.seq);
+        extras_->write(w, path_of("read", mark.user, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    auto saved = detail::write_blob(*blobs_, name_, text);
+    if (saved && blob_state_ == DurableState::nothing)
+        blob_state_ = DurableState::loaded;
     return saved;
 }
 

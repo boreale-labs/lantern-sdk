@@ -66,6 +66,7 @@ class Reader
     [[nodiscard]] std::size_t token_begin() const noexcept { return token_; }
     [[nodiscard]] std::size_t position() const noexcept { return pos_; }
     [[nodiscard]] std::string_view input() const noexcept { return input_; }
+    [[nodiscard]] const Limits& limits() const noexcept { return limits_; }
     [[nodiscard]] bool failed() const noexcept { return state_ == State::failed; }
     [[nodiscard]] const Error& error() const noexcept { return error_; }
     // Ends the reading with an error of the caller's (a binder's).

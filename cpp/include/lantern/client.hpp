@@ -114,6 +114,8 @@ struct PairingOptions
     // Make a device key and bind the token to it (§ 5.4, L-5.4-2). Off
     // only for a server that still takes bearer-only tokens.
     bool bind_key = true;
+    // The app and its version (§ 5.2), shown beside the device to its user and to the administrators.
+    const ClientApp* app = nullptr;
 };
 
 // A pairing in progress, kept by the app while it polls.
@@ -294,6 +296,8 @@ enum class Family : std::uint8_t
     sync,
     encrypted_saves,
     deltas,
+    account,
+    messages,
 };
 
 // What Client::events() and Client::wait_changes() take.
@@ -349,6 +353,12 @@ class Client
     // The schema the server writes for a family, 0 when it does not offer
     // it to this caller (or before the handshake).
     [[nodiscard]] std::uint64_t offers(Family family) const noexcept;
+
+    // The server's icon (§ 4.2, `about.icon`), checked before anything decodes it: its size, its SHA-256, a
+    // PNG or a JPEG that is not animated and is as said (L-4.2-15). Nothing when the server has none, or one
+    // that fails: show something of your own, and no error. Asked on the server's origin alone, without the
+    // token. It proves nothing of who the server is: never show it as a sign of trust (L-4.2-16).
+    [[nodiscard]] std::optional<Vector<std::byte>> server_icon();
 
     // § 6.2: a page; pass its `next` as the next query's cursor. A 410
     // (Code::gone) means the cursor expired: read the list from its start.
@@ -416,6 +426,42 @@ class Client
     // 201 for a new request, 200 for the open one of the same title.
     [[nodiscard]] Read<TitleRequest> request_title(const RequestCreate& request);
     [[nodiscard]] Result<void> withdraw_request(std::string_view id);
+
+    // § 5.8: the account this device is of, and the device itself, for any active token, with the counts and
+    // the scopes its scopes let it read.
+    [[nodiscard]] Read<AccountDetails> account();
+    // The account's devices, the last paired first; `current` is true on this one alone (scope account).
+    [[nodiscard]] Read<AccountDevices> account_devices(const PageQuery& page = {});
+    // Renames this device, says which app it runs now, or both; its token stays.
+    [[nodiscard]] Read<AccountDevice> update_current_device(const AccountDeviceUpdate& change);
+    // Signs this device out: asks the server to revoke its token, whatever `features.account` says, then
+    // forgets the token and the key here and in `store`, whatever the answer and even without one (L-5.8-8).
+    // True when no access is left on the server; false when it may still exist: tell the user, and where to
+    // remove it (L-5.8-9). An error only when the store could not forget them, or before any handshake.
+    [[nodiscard]] Result<bool> sign_out(CredentialStore* store = nullptr);
+    // What the account's devices did, the newest first, for `limits.activity_days` days (scope account).
+    // Skip an item whose kind is_activity_kind() does not know (L-5.8-10).
+    [[nodiscard]] Read<AccountActivity> account_activity(const PageQuery& page = {});
+    // Erases it, for every device, at once.
+    [[nodiscard]] Result<void> erase_activity();
+
+    // § 5.9: the conversation with the administrators and their announcements, the newest first, with the
+    // count of those not read (scope messages). Show `body` and `author` as plain text, open no address they
+    // hold unless the user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23).
+    [[nodiscard]] Read<Messages> messages(const PageQuery& page = {});
+    // A message's `client_id`, drawn once per message (needs ClientConfig::random).
+    [[nodiscard]] Result<String> new_client_id() const;
+    // Writes to the administrators. After a cut, send again with the same `client_id`: the server keeps one
+    // message (L-5.9-8). 409 conflict when it is another message's, 429 slow_down past the server's limits.
+    [[nodiscard]] Read<Message> send_message(const MessageCreate& message);
+    // Marks as read the message `up_to` and all before it, on every device of the account.
+    [[nodiscard]] Result<void> mark_messages_read(std::string_view up_to);
+    // Removes a message from the account's view, on every device; the administrators keep theirs.
+    [[nodiscard]] Result<void> remove_message(std::string_view id);
+    // Scope admin: every conversation and the announcements, the newest first, or that of `user` alone; and
+    // writing as the administrators, to the account `user` or to `everyone`.
+    [[nodiscard]] Read<AdminMessages> admin_messages(std::string_view user = {}, const PageQuery& page = {});
+    [[nodiscard]] Read<Message> send_admin_message(const AdminMessageCreate& message);
 
     // § 5.7, scope admin.
     [[nodiscard]] Read<AdminUsers> admin_users(const PageQuery& page = {});
@@ -586,6 +632,7 @@ class Client
     template <class T, class Reader> [[nodiscard]] Read<T> read(const Call& call, Reader reader);
     // A call whose answer is a status alone (204): an error for anything but 2xx.
     [[nodiscard]] Result<Response> expect(const Call& call);
+    [[nodiscard]] Result<void> check_message(std::string_view body, std::string_view client_id) const;
     [[nodiscard]] Error problem(const Response& response) const;
     [[nodiscard]] Error problem(
         std::uint16_t status, std::string_view body, std::string_view retry_after) const;

@@ -1,7 +1,7 @@
 // The stores a server keeps across a restart (§ 5, § 11, § 20): the accounts, devices and invitations, the
-// requests for games, and the sync data, in the blobs of a BlobStore (persist.hpp). Each is the memory store
-// of the same name with a snapshot written after every change, so that what they answer is exactly what the
-// memory store answers; a restart reads the snapshot back.
+// requests for games, the activity, the messages and the sync data, in the blobs of a BlobStore
+// (persist.hpp). Each is the memory store of the same name with a snapshot written after every change, so
+// that what they answer is exactly what the memory store answers; a restart reads the snapshot back.
 //
 // What is kept, and what is not:
 // - accounts: the accounts, the devices (with the SHA-256 of their token, never the token) and the
@@ -9,6 +9,8 @@
 //   0600 for the POSIX one). Not the pairings, which live ten minutes at most and carry the token they
 //   are about to hand over: a pairing a restart cuts is started again by the device.
 // - requests: every request.
+// - activity: what the accounts' devices did, until the server erases it (§ 5.8).
+// - messages: the conversations and the announcements, what each account removed from its view and read.
 // - sync: per account, the generation, the collections with their revision, floor and items, deletions
 //   included; the blob `<name>.<account>`.
 // Not the nonces of signed requests: after a restart a request signed before it may be replayed within
@@ -30,6 +32,8 @@
 #include <string_view>
 
 #include <lantern/accounts.hpp>
+#include <lantern/activity.hpp>
+#include <lantern/messages.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/sync_store.hpp>
@@ -92,6 +96,56 @@ class DurableRequestStore final : public MemoryRequestStore
     BlobStore* blobs_;
     String name_;
     DurableState state_ = DurableState::nothing;
+    std::unique_ptr<detail::ExtrasMap> extras_;
+};
+
+class DurableActivityStore final : public MemoryActivityStore
+{
+  public:
+    [[nodiscard]] static Result<std::unique_ptr<DurableActivityStore>> open(
+        BlobStore& blobs, std::string_view name = "activity", const Allocator& allocator = {});
+
+    ~DurableActivityStore() override;
+    DurableActivityStore(const DurableActivityStore&)            = delete;
+    DurableActivityStore& operator=(const DurableActivityStore&) = delete;
+    DurableActivityStore(DurableActivityStore&&)                 = delete;
+    DurableActivityStore& operator=(DurableActivityStore&&)      = delete;
+
+    [[nodiscard]] DurableState state() const noexcept { return blob_state_; }
+
+  private:
+    DurableActivityStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
+    [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> changed() override;
+
+    BlobStore* blobs_;
+    String name_;
+    DurableState blob_state_ = DurableState::nothing;
+    std::unique_ptr<detail::ExtrasMap> extras_;
+};
+
+class DurableMessageStore final : public MemoryMessageStore
+{
+  public:
+    [[nodiscard]] static Result<std::unique_ptr<DurableMessageStore>> open(
+        BlobStore& blobs, std::string_view name = "messages", const Allocator& allocator = {});
+
+    ~DurableMessageStore() override;
+    DurableMessageStore(const DurableMessageStore&)            = delete;
+    DurableMessageStore& operator=(const DurableMessageStore&) = delete;
+    DurableMessageStore(DurableMessageStore&&)                 = delete;
+    DurableMessageStore& operator=(DurableMessageStore&&)      = delete;
+
+    [[nodiscard]] DurableState state() const noexcept { return blob_state_; }
+
+  private:
+    DurableMessageStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
+    [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> changed() override;
+
+    BlobStore* blobs_;
+    String name_;
+    DurableState blob_state_ = DurableState::nothing;
     std::unique_ptr<detail::ExtrasMap> extras_;
 };
 

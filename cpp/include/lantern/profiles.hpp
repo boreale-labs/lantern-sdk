@@ -67,6 +67,9 @@ struct Profile
     // `version_code` from the version as the platform writes it
     // (Switch: "196608" or "v196608"; Vita and PS4: APP_VER "01.03").
     std::optional<std::uint64_t> (*version_code)(std::string_view text) noexcept;
+    // The consoles an app's or a package's `consoles` may name (§ 6.1), the
+    // first one first; empty where the platform has one.
+    std::span<const std::string_view> consoles;
 };
 
 // The profile of a platform; null for an open platform, or an unknown one.

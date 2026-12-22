@@ -1,6 +1,7 @@
 // Differential updates (SPEC.md § 22): the chunk index of a file, at <base>/v1/chunks/sha256/<hex>. The
 // index is a document the library wrote once; the chunks it names are ranges of the file, which the file
 // route serves.
+#include <lantern/consoles.hpp>
 #include <lantern/sha256.hpp>
 
 #include "server_internal.hpp"
@@ -36,11 +37,9 @@ std::expected<bool, ProblemError> chunked_and_readable(const ServerState& state,
     {
         if ((platform && entry.platform != *platform) || cap.hides(entry.ratings))
             continue;
-        if (entry.package.chunks && same_digest(entry.package.sha256, sha256))
-            return true;
-        for (const Package& package : entry.packages)
+        for (const Package* package : packages_of(entry, state.allocator))
         {
-            if (package.chunks && same_digest(package.sha256, sha256))
+            if (package->chunks && same_digest(package->sha256, sha256))
                 return true;
         }
     }

@@ -62,13 +62,7 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     for (const String& platform : served)
         w.string(platform);
     w.end_array();
-    if (!state.motd.empty())
-    {
-        w.key("motd");
-        w.string(state.motd);
-        w.key("language");
-        w.string("en");
-    }
+    detail::write_presentation(w, state, request);
     const bool reads_library = !detail::check_library(state, caller).has_value();
     w.key("account");
     w.begin_object();
@@ -127,8 +121,9 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     // one with that scope when the account store administers, `events` for
     // one who may read any kind of event when the server offers them, and
     // `pairing` and `signatures` for every caller (§ 4.2, L-4.2-5) when the
-    // server has accounts, and `deltas` for one who reads the library when the server offers them; nothing
-    // else is here yet
+    // server has accounts, `deltas` for one who reads the library when the server offers them, `account`
+    // for every token of an account that is not frozen, and `messages` for one with that scope when there
+    // is a store
     const bool titles   = reads_library && state.library->offers_titles();
     const bool changes  = reads_library && state.library->journal() != nullptr;
     const bool sections = reads_library && state.library->offers_sections();
@@ -143,6 +138,9 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     const bool peers  = state.peers && reads_library;
     const bool deltas = state.deltas && reads_library;
     const bool sync   = state.sync != nullptr && !detail::check_scope(state, caller, "sync.read").has_value();
+    const bool account = state.accounts != nullptr && caller.state == detail::Caller::State::active;
+    const bool messages
+        = state.messages != nullptr && !detail::check_scope(state, caller, "messages").has_value();
     w.key("features");
     w.begin_object();
     constexpr std::array families { std::string_view { "library" }, std::string_view { "titles" },
@@ -150,7 +148,8 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         std::string_view { "saves" }, std::string_view { "cheats" }, std::string_view { "requests" },
         std::string_view { "pairing" }, std::string_view { "signatures" }, std::string_view { "admin" },
         std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
-        std::string_view { "encrypted_saves" }, std::string_view { "deltas" } };
+        std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
+        std::string_view { "messages" } };
     for (const std::string_view family : families)
     {
         const bool offered = (family == "library" && reads_library) || (family == "titles" && titles)
@@ -159,7 +158,8 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
             || (family == "saves" && saves) || (family == "encrypted_saves" && saves && state.encrypted_saves)
             || (family == "requests" && requests) || (family == "admin" && admin)
             || (family == "events" && events) || (family == "peers" && peers) || (family == "sync" && sync)
-            || (family == "deltas" && deltas)
+            || (family == "deltas" && deltas) || (family == "account" && account)
+            || (family == "messages" && messages)
             || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
         w.key(family);
         w.number(offered ? known_schema : std::uint64_t { 0 });
@@ -205,6 +205,26 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.number(state.save_limits.size);
         w.key("saves_kept_per_title");
         w.number(static_cast<std::uint64_t>(state.save_limits.kept));
+    }
+    if (state.accounts != nullptr)
+    {
+        // The same for every caller (L-5.8-12)
+        w.key("activity_days");
+        w.number(static_cast<std::uint64_t>(state.activity_days));
+    }
+    if (messages || (state.messages != nullptr && admin))
+    {
+        const MessageLimits& limits = state.message_limits;
+        w.key("message_size");
+        w.number(static_cast<std::uint64_t>(limits.size));
+        w.key("messages_per_minute");
+        w.number(static_cast<std::uint64_t>(limits.per_minute));
+        w.key("messages_per_day");
+        w.number(static_cast<std::uint64_t>(limits.per_day));
+        w.key("messages_kept");
+        w.number(static_cast<std::uint64_t>(limits.kept));
+        w.key("message_days");
+        w.number(static_cast<std::uint64_t>(limits.days));
     }
     if (state.events)
     {
