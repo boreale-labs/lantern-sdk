@@ -103,7 +103,13 @@ public sealed partial class LanternServer
         }
 
         var file = await _library.FileAsync(id, ct).ConfigureAwait(false);
-        return ServeFile(request, file);
+        var reply = ServeFile(request, file);
+        if (request.Method == "GET")
+        {
+            await NoteDownloadAsync(caller, id).ConfigureAwait(false);
+        }
+
+        return reply;
     }
 
     private async Task<bool> FileHiddenAsync(Caller caller, string id, CancellationToken ct)
@@ -122,10 +128,8 @@ public sealed partial class LanternServer
 
         return _library.Offers("homebrew") &&
                (await _library.HomebrewAsync([], ct).ConfigureAwait(false))
-                   .Any(e => hider.HidesHomebrew(e) && PackagesOf(e).Any(p => p.File.EndsWith(tail, StringComparison.Ordinal)));
+                   .Any(e => hider.HidesHomebrew(e) && HomebrewRules.PackagesOf(e).Any(p => p.File.EndsWith(tail, StringComparison.Ordinal)));
     }
-
-    private static IEnumerable<Package> PackagesOf(Homebrew entry) => [entry.Package, .. entry.Packages ?? []];
 
     private static JsonArray Parts(params string[] parts)
     {

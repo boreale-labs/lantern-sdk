@@ -21,6 +21,7 @@ public sealed partial class LanternServer
         ["save"] = "saves",
         ["pairing"] = "admin",
         ["sync"] = "sync.read",
+        ["message"] = "messages",
     };
 
     /// <summary>The scopes of which a caller must hold one to read events (SPEC.md § 18.2).</summary>
@@ -101,6 +102,16 @@ public sealed partial class LanternServer
                 continue;
             }
 
+            if (e.Event == "message" && e.Audience.Scope is null)
+            {
+                if (caller.State != CallerState.Frozen && MessageEventFor(caller, e) is { } told)
+                {
+                    found.Add((e, told));
+                }
+
+                continue;
+            }
+
             var scope = e.Audience.Scope ?? EventScopes.GetValueOrDefault(e.Event);
 
             // The event `request` also goes to the scope admin, whoever's request it is (SPEC.md § 11, L-11-6)
@@ -165,6 +176,14 @@ public sealed partial class LanternServer
                     ["families"] = new JsonArray([.. families.Select(f => (JsonNode?)f)]),
                     ["platforms"] = new JsonArray([.. platforms.Select(f => (JsonNode?)f)]),
                 }));
+                continue;
+            }
+
+            if (adminSees && e.Audience.User is { } asker)
+            {
+                var data = e.Data.DeepClone().AsObject();
+                data["user"] = asker;
+                found.Add((e, data));
                 continue;
             }
 

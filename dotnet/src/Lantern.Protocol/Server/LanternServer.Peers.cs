@@ -36,7 +36,7 @@ public sealed partial class LanternServer
                     continue;
                 }
 
-                foreach (var p in new[] { e.Package }.Concat(e.Packages ?? []))
+                foreach (var p in HomebrewRules.PackagesOf(e))
                 {
                     if (p.Sha256 == sha)
                     {

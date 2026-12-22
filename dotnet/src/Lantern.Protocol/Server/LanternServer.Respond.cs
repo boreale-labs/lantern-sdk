@@ -226,7 +226,7 @@ public sealed partial class LanternServer
     /// SPEC.md § 13 or without an integer <c>schema</c>, 422 <c>unsupported_schema</c> for a schema this server cannot
     /// read.
     /// </summary>
-    private static JsonElement DocumentOf(ServerRequest request, int limit = DocumentLimit)
+    private static JsonElement DocumentOf(ServerRequest request, int limit = DocumentLimit, IReadOnlyDictionary<string, int>? caps = null)
     {
         var parts = (request.Headers["Content-Type"] ?? string.Empty).Split(';');
         var essence = parts[0].Trim().ToLowerInvariant();
@@ -259,7 +259,7 @@ public sealed partial class LanternServer
         JsonElement value2;
         try
         {
-            value2 = LanternJson.Load(request.Body.Span, new LoadOptions { Limit = limit, Where = "the body" });
+            value2 = LanternJson.Load(request.Body.Span, new LoadOptions { Limit = limit, Where = "the body", Caps = caps });
         }
         catch (DocumentException error)
         {

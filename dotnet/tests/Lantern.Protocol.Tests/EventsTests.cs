@@ -106,7 +106,7 @@ public sealed class EventsTests
     // L-18.1-5
     [Theory]
     [InlineData("weather", "{\"schema\":1}")]
-    [InlineData("message", "{\"schema\":1}")]
+    [InlineData("messages", "{\"schema\":1}")]
     [InlineData("save", "{\"schema\":2}")]
     [InlineData("save", "{\"schema\":0}")]
     [InlineData("save", "{\"x\":1}")]
@@ -118,7 +118,7 @@ public sealed class EventsTests
 
     [Fact]
     public void TheEventsOfThisVersionAreKnown() =>
-        Assert.Equal(["ready", "library", "request", "pairing", "save", "sync", "shutdown"], EventRules.Known);
+        Assert.Equal(["ready", "library", "request", "pairing", "save", "sync", "message", "shutdown"], EventRules.Known);
 
     [Fact]
     public void TheWaitsDoubleWhileConnectingFailsWithJitterUpToFiveMinutes()

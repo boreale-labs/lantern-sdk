@@ -73,6 +73,9 @@ public sealed partial class LanternServer
                 case "invitations":
                     add("admin", ["GET", "HEAD", "POST"], (r, _, _, t) => AdminInvitationsAsync(r, t));
                     break;
+                case "messages":
+                    add("admin.messages", ["GET", "HEAD", "POST"], (r, c, _, t) => AdminMessagesAsync(r, c, t));
+                    break;
                 case "requests":
                     add("admin.requests", Read, (r, _, _, t) => AdminRequestsAsync(r, t));
                     break;
@@ -212,7 +215,7 @@ public sealed partial class LanternServer
 
     /// <summary>
     /// <c>DELETE &lt;base&gt;/v1/admin/users/{name}?confirm=&lt;name&gt;</c> (SPEC.md § 5.7): the account, its devices,
-    /// invitations, pairings waiting, save backups and requests go at once (L-5.7-7).
+    /// invitations, pairings waiting, save backups, requests, activity, messages and sync data go at once (L-5.7-7).
     /// </summary>
     private async Task<ServerReply> DeleteUserRouteAsync(ServerRequest request, Caller caller, Gate gate, string name, CancellationToken ct)
     {
@@ -238,7 +241,7 @@ public sealed partial class LanternServer
 
     /// <summary>
     /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations, pairings approved
-    /// and not yet collected, save backups and requests. For an application's own pages; the administration API's
+    /// and not yet collected, save backups, requests, activity, messages and sync data. For an application's own pages; the administration API's
     /// <c>DELETE</c> does the same after its checks.
     /// </summary>
     /// <exception cref="ServerProblemException">404 for an unknown account, 409 for one the store will not delete or when this server has no administration of accounts.</exception>
@@ -274,6 +277,13 @@ public sealed partial class LanternServer
         await ForgetSavesAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetRequestsAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetSyncAsync(name, cancellationToken).ConfigureAwait(false);
+        await ForgetMessagesAsync(name, cancellationToken).ConfigureAwait(false);
+        if (_activity is { } activity)
+        {
+            await activity.ForgetAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+
+        _hub?.Wake(); // its streams end now
     }
 
     /// <summary>Revokes the tokens of <paramref name="account"/> that a pairing approved and no device has collected yet.</summary>
@@ -332,6 +342,8 @@ public sealed partial class LanternServer
                 Key = e.Record.Key is { } k ? Signatures.ShortKeyFingerprint(k) : null,
                 RatingCap = e.Record.RatingCap,
                 Invitation = e.Record.Invitation,
+                App = e.Record.App,
+                LastUsed = e.Record.LastUsed is { } used ? ServerTime.FormatRfc3339(used) : null,
             })
             .ToList();
         var page = AdminPage(q, docs, d => [d.User, d.Created, d.Id], Listings.ScopeOf(new JsonArray("admin-devices", user)));
@@ -341,18 +353,8 @@ public sealed partial class LanternServer
     /// <summary><c>DELETE &lt;base&gt;/v1/admin/devices/{id}</c>: the device's token stops working at once (L-5.7-3).</summary>
     private async Task<ServerReply> AdminDeviceAsync(ServerRequest request, string id, CancellationToken ct)
     {
-        var gate = PairingGate();
         Query(request);
-        var found = false;
-        foreach (var (hash, record) in await gate.Auth.Tokens.ListAsync(ct).ConfigureAwait(false))
-        {
-            if (record.Id == id)
-            {
-                found = await gate.Auth.Tokens.RevokeAsync(hash, ct).ConfigureAwait(false) || found;
-            }
-        }
-
-        return found ? NoContent(request) : throw ServerProblemException.NotFound("No such device.");
+        return await RevokeDeviceAsync(id, ct).ConfigureAwait(false) ? NoContent(request) : throw ServerProblemException.NotFound("No such device.");
     }
 
     // Pairings.
@@ -371,6 +373,7 @@ public sealed partial class LanternServer
                 Key = p.KeyFingerprint,
                 Created = ServerTime.FormatRfc3339(p.Created),
                 Expires = ServerTime.FormatRfc3339(p.Expires),
+                App = p.App,
             })
             .ToList();
         var page = AdminPage(q, docs, p => [p.Created ?? string.Empty, p.Id], Listings.ScopeOf(new JsonArray("admin-pairings")));

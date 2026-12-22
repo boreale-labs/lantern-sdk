@@ -146,6 +146,7 @@ public static class LanternJson
                         "items" => Limits.MaxPageItems,
                         "manifest" => Limits.MaxManifestFiles,
                         "packages" => Limits.MaxPackages,
+                        "console_packages" => Limits.MaxConsolePackages,
                         "tags" => Limits.MaxTags,
                         "accept" => Limits.MaxAccept,
                         _ => 0,

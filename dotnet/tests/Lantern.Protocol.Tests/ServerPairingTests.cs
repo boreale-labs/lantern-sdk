@@ -178,6 +178,21 @@ public sealed partial class ServerPairingTests
         Assert.Equal("library", hello.Json["account"]!["scopes"]![0]!.GetValue<string>());
     }
 
+    // L-5.8-3: what the device says of its app at pairing is kept with its token
+    [Fact]
+    public async Task ADeviceSaysItsAppWhenItPairs()
+    {
+        await using var rig = await Rig.StartAsync();
+        using var transport = new HttpTransport();
+        var client = rig.Client(transport);
+        var pairing = await client.PairAsync("Console", ["library"], new PairOptions { App = new ClientApp { Name = "Paper Shelf", Version = "2.1.0" } });
+        await rig.Server.ApprovePairingAsync(rig.Server.PendingPairings().Single().Id, "mila");
+        rig.Now += 2;
+        Assert.NotNull(await client.PollPairingAsync(pairing));
+        var app = (await rig.Tokens.ListAsync()).Single().Record.App!;
+        Assert.Equal(("Paper Shelf", "2.1.0"), (app.Name, app.Version));
+    }
+
     [Fact]
     public async Task ADevicePairsWithAKeyAndItsRequestsAreSigned()
     {
@@ -805,6 +820,11 @@ public sealed partial class ServerPairingTests
             ValueTask.FromResult<IReadOnlyList<(string, TokenRecord)>>([]);
 
         public ValueTask<bool> RevokeAsync(string hash, CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
+
+        public ValueTask<TokenRecord?> UpdateAsync(string id, string? device = null, ClientApp? app = null, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<TokenRecord?>(null);
+
+        public ValueTask UsedAsync(string id, long usedAt, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
     }
 
     [Fact]
