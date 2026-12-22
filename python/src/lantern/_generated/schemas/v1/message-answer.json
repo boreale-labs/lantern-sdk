@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/message-answer.json",
+  "title": "An answer to a message",
+  "description": "PUT <base>/v1/messages/{id}/answer (SPEC.md § 5.9): one of its choices, in place of the answer before.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "choice": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$"
+    }
+  },
+  "required": [
+    "schema",
+    "choice"
+  ]
+}

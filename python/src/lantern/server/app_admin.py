@@ -199,10 +199,10 @@ class AdminRoutes(AppBase):
 
     def delete_account(self, name: str) -> None:
         """Deletes an account and what is kept for it (SPEC.md § 5.7): its devices, invitations, pairings not yet
-        collected, save backups, its apps' backups (whatever their mode), requests, activity, messages and sync data
-        go at once, and its streams end at their next wake. For a server's own pages; the administration API's DELETE
-        does the same after its checks. AccountError 404 for an unknown account, 409 for one the store will not
-        delete."""
+        collected, save backups, its apps' backups (whatever their mode), telemetry, requests, activity, messages and
+        sync data go at once, and its streams end at their next wake. For a server's own pages; the administration
+        API's DELETE does the same after its checks. AccountError 404 for an unknown account, 409 for one the store
+        will not delete."""
         assert self.accounts is not None
         self.accounts.delete_user(name)
         if self.desk is not None:
@@ -215,6 +215,8 @@ class AdminRoutes(AppBase):
         if self.app_backups is not None:
             with self._app_backups_lock:
                 self.app_backups.forget(name)
+        if self.telemetry is not None:
+            self.telemetry.forget(name)
         if self.requests is not None:
             with self._requests_lock:
                 self.requests.forget(name)
@@ -228,8 +230,8 @@ class AdminRoutes(AppBase):
 
     def delete_user(self, request: ServerRequest, account: Account, name: str) -> ServerResponse:
         """DELETE an account (SPEC.md § 5.7): confirmed by its name (400 otherwise), never the caller's own
-        (409); its devices, invitations, pairings not yet collected, save backups, its apps' backups, requests,
-        activity, messages and sync data go at once, and its streams end at their next wake
+        (409); its devices, invitations, pairings not yet collected, save backups, its apps' backups, telemetry,
+        requests, activity, messages and sync data go at once, and its streams end at their next wake
         (L-5.7-6, L-5.7-7, L-18.1-8)."""
         assert self.accounts is not None
         if self.accounts.user(name) is None:

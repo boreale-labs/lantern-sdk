@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/admin-message-recipients.json",
+  "title": "Whom a message went to",
+  "description": "GET <base>/v1/admin/messages/{id}/recipients (SPEC.md § 5.9). Without views at true, whether the account saw it is not known, and not said.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "$ref": "common.json#/$defs/account_name"
+          },
+          "views": {
+            "type": "boolean",
+            "description": "Whether the account shares its views; absent where the server keeps none."
+          },
+          "seen": {
+            "$ref": "common.json#/$defs/minute",
+            "description": "When the server learned that it was seen, first."
+          },
+          "answer": {
+            "type": "object",
+            "properties": {
+              "choice": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,32}$"
+              },
+              "time": {
+                "$ref": "common.json#/$defs/minute"
+              }
+            },
+            "required": [
+              "choice",
+              "time"
+            ]
+          },
+          "read": false
+        },
+        "required": [
+          "user"
+        ],
+        "if": {
+          "properties": {
+            "views": {
+              "const": true
+            }
+          },
+          "required": [
+            "views"
+          ]
+        },
+        "else": {
+          "properties": {
+            "seen": false
+          }
+        }
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}

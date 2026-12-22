@@ -663,8 +663,17 @@ func (s *Server) WriteMessage(ctx context.Context, d MessageDraft) (StoredMessag
 	return kept, err
 }
 
+// untaken are the parts of an administrator's message that this toolkit does not take yet, so does not announce, and what
+// no administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26).
+var untaken = []string{"display", "rich", "image", "actions", "targeted", "targets"}
+
 func (s *Server) writeAsServer(ctx context.Context, doc map[string]any, by string) (StoredMessage, bool, error) {
 	fail := func(err error) (StoredMessage, bool, error) { return StoredMessage{}, false, err }
+	for _, key := range untaken {
+		if doc[key] != nil {
+			return fail(badRequest("This server takes no " + key + " in a message (SPEC.md § 5.9)."))
+		}
+	}
 	user, named, p := textOf(doc, "user")
 	if p != nil {
 		return fail(p)
@@ -834,9 +843,12 @@ func (s *Server) handleMessagesRead(w http.ResponseWriter, r *http.Request) *Pro
 	if p != nil {
 		return p
 	}
+	if doc.UpTo == nil {
+		return badRequest("up_to is the id of the last message read.")
+	}
 	user, changed := callerOf(r).name, false
 	s.messagesMu.Lock()
-	last, err := s.messageInViewLocked(r.Context(), user, doc.UpTo)
+	last, err := s.messageInViewLocked(r.Context(), user, *doc.UpTo)
 	if err == nil {
 		changed, err = s.messages.MarkRead(r.Context(), user, last.Seq)
 	}

@@ -30,34 +30,36 @@ import (
 // for a document, "common#<def>" for a definition, then "/<property>" and "[]"
 // for an array's items.
 var names = map[string]string{
-	"common#page":                          "AppsPage",
-	"common#title/players":                 "Players",
-	"common#ratings[]":                     "Rating",
-	"common#title/video":                   "Video",
-	"common#request":                       "TitleRequest",
-	"common#required_file/accept[]":        "AcceptedVersion",
-	"common#port/original":                 "PortOriginal",
-	"common#port/original/stores[]":        "PortStore",
-	"common#port/original/title":           "PortTitle",
-	"common#port/engine":                   "PortEngine",
-	"common#requires/homebrew[]":           "RequiredHomebrew",
-	"common#required_data":                 "RequiredDataGroup",
-	"handshake/software":                   "Software",
-	"handshake/account":                    "Account",
-	"handshake/limits":                     "Limits",
-	"sections/sections[]":                  "Section",
-	"title-changes/removed[]":              "RemovedTitle",
-	"missing-request/installed[]":          "InstalledApp",
-	"homebrew-updates-request/installed[]": "InstalledHomebrew",
-	"cheats":                               "CheatSets",
-	"requests":                             "TitleRequests",
-	"sync/collections{}":                   "SyncSummary",
-	"handshake/peers":                      "HandshakePeers",
-	"handshake/static":                     "HandshakeStatic",
-	"account":                              "AccountDetails",
-	"account/totals":                       "AccountTotals",
-	"account-activity/items[]":             "ActivityItem",
-	"common#about/website":                 "Website",
+	"common#page":                             "AppsPage",
+	"common#title/players":                    "Players",
+	"common#ratings[]":                        "Rating",
+	"common#title/video":                      "Video",
+	"common#request":                          "TitleRequest",
+	"common#required_file/accept[]":           "AcceptedVersion",
+	"common#port/original":                    "PortOriginal",
+	"common#port/original/stores[]":           "PortStore",
+	"common#port/original/title":              "PortTitle",
+	"common#port/engine":                      "PortEngine",
+	"common#requires/homebrew[]":              "RequiredHomebrew",
+	"common#required_data":                    "RequiredDataGroup",
+	"handshake/software":                      "Software",
+	"handshake/account":                       "Account",
+	"handshake/limits":                        "Limits",
+	"sections/sections[]":                     "Section",
+	"title-changes/removed[]":                 "RemovedTitle",
+	"missing-request/installed[]":             "InstalledApp",
+	"homebrew-updates-request/installed[]":    "InstalledHomebrew",
+	"cheats":                                  "CheatSets",
+	"requests":                                "TitleRequests",
+	"sync/collections{}":                      "SyncSummary",
+	"handshake/peers":                         "HandshakePeers",
+	"handshake/static":                        "HandshakeStatic",
+	"account":                                 "AccountDetails",
+	"account/totals":                          "AccountTotals",
+	"account-activity/items[]":                "ActivityItem",
+	"common#about/website":                    "Website",
+	"admin-message-recipients/items[]":        "MessageRecipient",
+	"admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 }
 
 // lenient fields are taken by a reader even when a writer must give them.
@@ -72,6 +74,11 @@ var tolerant = map[[2]string]bool{
 	{"Homebrew", "console_packages"}: true,
 	{"Handshake", "about"}:           true,
 	{"Message", "subject"}:           true,
+	{"Message", "display"}:           true,
+	{"Message", "rich"}:              true,
+	{"Message", "image"}:             true,
+	{"Message", "actions"}:           true,
+	{"Message", "targets"}:           true,
 }
 
 type effective struct{ method, vocab, def, section, why string }
@@ -436,6 +443,16 @@ func onlySchema(properties any) bool {
 	return true
 }
 
+// extends is whether a document is a definition of common.json with fields of its own.
+func extends(node object) bool {
+	for _, p := range anyList(node["allOf"]) {
+		if o, ok := p.(object); ok && o["$ref"] != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *generator) run() {
 	var docs []string
 	for name := range g.schemas {
@@ -451,7 +468,7 @@ func (g *generator) run() {
 		case node["$ref"] != nil:
 			where, target := g.ref(node["$ref"].(string))
 			model = g.model(where, target)
-		case node["allOf"] != nil && onlySchema(node["properties"]):
+		case node["allOf"] != nil && (onlySchema(node["properties"]) || extends(node)):
 			var parts []object
 			for _, p := range anyList(node["allOf"]) {
 				if o, ok := p.(object); ok {
@@ -490,6 +507,13 @@ func (g *generator) run() {
 			}
 			if !has {
 				m.fields = append([]fld{{key: "schema", name: "Schema", t: scalar("int64")}}, m.fields...)
+			}
+			// What the document adds to its definition is optional there: the definition alone lacks it.
+			props, _ := node["properties"].(object)
+			for _, key := range orderedKeys(props) {
+				if key != "schema" {
+					m.fields = append(m.fields, fld{key: key, name: pascal(key), t: g.typeOf(props[key], name+"/"+key)})
+				}
 			}
 		default:
 			model = g.model(name, node)

@@ -1,8 +1,8 @@
 """Documents checked against the specification's JSON Schemas, without a
 dependency: the subset of JSON Schema 2020-12 that spec/schemas/v1 uses
 ($ref, allOf, anyOf, oneOf, not, if/then/else, properties, required,
-additionalProperties, propertyNames, items, enum, const, pattern, lengths,
-bounds, prefixItems, uniqueItems, contains, and the formats date-time, date and uuid).
+dependentRequired, maxProperties, additionalProperties, propertyNames, items,
+enum, const, pattern, lengths, bounds, prefixItems, uniqueItems, contains, and the formats date-time, date and uuid).
 
     from lantern import schema
     problems = schema.validate("homebrew", document)   # [] when valid
@@ -183,6 +183,11 @@ class _Validator:
 
     def object(self, value: dict[str, Any], schema: Any, path: str, base: str) -> list[str]:
         out = [f"{path}: no {key}" for key in schema.get("required", ()) if key not in value]
+        for key, others in schema.get("dependentRequired", {}).items():
+            if key in value:
+                out += [f"{path}: {key} without {other}" for other in others if other not in value]
+        if "maxProperties" in schema and len(value) > schema["maxProperties"]:
+            out.append(f"{path}: more than {schema['maxProperties']} members")
         properties = schema.get("properties", {})
         for key, item in value.items():
             if key in properties:

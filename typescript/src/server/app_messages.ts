@@ -39,6 +39,10 @@ const CONTROL = /(?!\n)\p{Cc}/u;
 /** A body above `limits.message_size` answers 413, not § 13's 400: its size is read here, not there. */
 const CAPS = { body: BODY_LIMIT };
 
+/** The parts of an administrator's message that this toolkit does not take yet, so does not announce, and what no
+ *  administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26). */
+const UNTAKEN = ["display", "rich", "image", "actions", "targeted", "targets"] as const;
+
 /**
  * The subject a message is given: its form alone is checked, never whether the library has it (L-5.9-12). Undefined
  * for a kind of a later version, left out while the message goes; 400 for one not of its form.
@@ -183,6 +187,8 @@ export abstract class AppMessages extends AppAccount {
 
   private async writeAsServer(doc: Record<string, unknown>, by: string): Promise<[StoredMessage, boolean]> {
     const accounts = this.accounts as Accounts;
+    const other = UNTAKEN.find((key) => (doc[key] ?? undefined) !== undefined);
+    if (other !== undefined) throw badRequest(`This server takes no ${other} in a message (SPEC.md § 5.9).`);
     const user = text(doc, "user");
     const everyone = doc["everyone"] ?? undefined;
     const level = text(doc, "level") ?? "info";
@@ -325,10 +331,11 @@ export abstract class AppMessages extends AppAccount {
   }
 
   async hMessagesRead(request: ServerRequest, account: Account): Promise<ServerResponse> {
-    const doc = parse(models.readMessageRead, readDocument(request), "up_to is the id of the last message read");
+    const { up_to } = parse(models.readMessageRead, readDocument(request), "up_to is the id of the last message read");
+    if (up_to === undefined) throw badRequest("up_to is the id of the last message read.");
     const user = AppBase.owner(account);
     const changed = await this.writingMessages(async () =>
-      this.messages.markRead(user, (await this.messageInView(user, doc.up_to)).seq),
+      this.messages.markRead(user, (await this.messageInView(user, up_to)).seq),
     );
     if (changed) await this.messageEvent([user]);
     return emptyResponse(request);

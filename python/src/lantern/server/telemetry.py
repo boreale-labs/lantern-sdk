@@ -1,0 +1,604 @@
+"""What a server keeps of its accounts' telemetry (SPEC.md § 5.10), and the rules it keeps it by.
+
+`TelemetryStore` is what holds it; `MemoryTelemetry` keeps it in memory, `SqliteTelemetry` (lantern.server.
+sqlite_telemetry) in a file. `TelemetrySettings` is what the server's owner decides: the sections it wants, the uses it
+makes of them, none by default, and how long. `TelemetryRecords` does the protocol's work on a store: what is in
+effect, what was stopped, the history, and what goes by itself; LanternApp makes one, `app.telemetry`, whose methods a
+server's own pages read telemetry with.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
+
+from lantern._base import JSONObject, JSONValue
+from lantern.server.http import ProblemError, gone, unauthorized
+from lantern.telemetry import MAIN_USES, SECTIONS, USES, week_of, week_start
+
+#: The largest `limits.telemetry_size`.
+TELEMETRY_MOST = 4 << 20
+#: The parts of a document whose changes a history holds, and `play`, which it holds by week.
+_PARTS = ("app", "system", "apps", "homebrew")
+
+
+@dataclass(frozen=True)
+class TelemetrySettings:
+    """What the server's owner decides (L-5.10-3): `sections`, those the server wants; `uses`, what it does with them,
+    each of which it must name and none that it does not make (L-5.10-2): without one, telemetry is off. `size` is
+    `limits.telemetry_size` (64 KiB to 4 MiB), `days` `limits.telemetry_days` (30 to 366), `history_days`
+    `limits.telemetry_history_days` (1 or more, None to keep a history without a limit), and `entries` how many an
+    account may have (413 beyond, and none is dropped)."""
+
+    sections: Sequence[str] = SECTIONS
+    uses: Sequence[str] = ()
+    size: int = 1 << 20
+    days: int = 180
+    history_days: int | None = 365
+    entries: int = 64
+
+    def __post_init__(self) -> None:
+        for name, every in (("sections", SECTIONS), ("uses", USES)):
+            some = getattr(self, name)
+            if isinstance(some, str) or not set(some) <= set(every):
+                raise ValueError(f"telemetry {name} are of {', '.join(every)}")
+            object.__setattr__(self, name, tuple(x for x in every if x in some))
+        if self.uses and not set(self.uses) & set(MAIN_USES):
+            raise ValueError("telemetry uses hold view, statistics or messages: the others only add to them")
+        if not (
+            1 << 16 <= self.size <= TELEMETRY_MOST
+            and 30 <= self.days <= 366
+            and (self.history_days is None or self.history_days >= 1)
+            and self.entries >= 1
+        ):
+            raise ValueError(
+                "telemetry limits: size 64 KiB to 4 MiB, days 30 to 366, history_days 1 or more, or None, entries 1 "
+                "or more (SPEC.md § 5.10)"
+            )
+
+
+@dataclass(frozen=True)
+class StoredTelemetry:
+    """An entry, as kept, without its document: `seq`, the order it was received in, which the store gives; `uses` those
+    in effect, `sections` those kept, `size` the document's, in bytes; `since`, the first day of its history, None
+    when it has none; `history_days`, what its user agreed to (None without a limit); `history_size`, in bytes."""
+
+    user: str
+    console: str
+    homebrew: str
+    platform: str
+    consent: str
+    received: str
+    device: str
+    device_id: str
+    uses: tuple[str, ...] = ()
+    sections: tuple[str, ...] = ()
+    refused: tuple[str, ...] = ()
+    stopped: tuple[str, ...] = ()
+    size: int = 0
+    since: str | None = None
+    history_days: int | None = None
+    history_size: int = 0
+    seq: int = 0
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.user, self.console, self.homebrew
+
+
+@dataclass(frozen=True)
+class TelemetryHistory:
+    """What changed on a console, by the day the server learned of it (L-5.10-38), oldest first: `changes`, each
+    {day, part, before?, after?}, or {day, part, known: false} from when a part is not known any more; `play`, the
+    minutes by game of each week that was over."""
+
+    changes: tuple[JSONObject, ...] = ()
+    play: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+
+    def to_json(self) -> JSONObject:
+        return {"changes": [*self.changes], "play": {w: dict(m) for w, m in self.play.items()}}
+
+    @classmethod
+    def from_json(cls, data: JSONObject) -> TelemetryHistory:
+        """What a store kept of `to_json()`."""
+        changes, play = data.get("changes"), data.get("play")
+        return cls(
+            tuple(c for c in changes if isinstance(c, dict)) if isinstance(changes, list) else (),
+            {
+                w: {t: n for t, n in m.items() if isinstance(n, int)}
+                for w, m in (play.items() if isinstance(play, dict) else ())
+                if isinstance(m, dict)
+            },
+        )
+
+
+class TelemetryStore(Protocol):
+    """What holds the telemetry: one entry for each account, console and app, its document, its history, and the
+    agreements that ended. Every method is called under TelemetryRecords' lock."""
+
+    def entries(self, user: str | None = None) -> Sequence[StoredTelemetry]:
+        """The account's entries, or everyone's, the first received first."""
+        ...
+
+    def document(self, key: tuple[str, str, str]) -> JSONObject | None:
+        """An entry's document, as saved; None without such an entry."""
+        ...
+
+    def history(self, key: tuple[str, str, str]) -> TelemetryHistory | None:
+        """An entry's history; None when it has none."""
+        ...
+
+    def save(self, entry: StoredTelemetry, document: JSONObject, history: TelemetryHistory | None) -> StoredTelemetry:
+        """Keeps an entry whole, in place of the one of the same key, and forgets that an agreement had ended for it.
+        A `seq` of 0 asks for the next one, which the store never gives twice; another is kept."""
+        ...
+
+    def drop(self, key: tuple[str, str, str], ended: str | None = None) -> None:
+        """Erases an entry, its document and its history. With `ended`, its `consent`, that alone is remembered
+        (L-5.10-29)."""
+        ...
+
+    def ended(self, key: tuple[str, str, str]) -> str | None:
+        """The `consent` of the agreement that ended for this key; None when none did."""
+        ...
+
+    def forget(self, user: str) -> None:
+        """Erases all of an account, what it stopped included (SPEC.md § 5.7)."""
+        ...
+
+
+def compact(document: JSONObject) -> str:
+    """A document's text, as it is kept and measured."""
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+
+
+class MemoryTelemetry:
+    """The telemetry, held in memory."""
+
+    def __init__(self) -> None:
+        # As texts, so that nobody changes what is kept through what was given.
+        self._kept: dict[tuple[str, str, str], tuple[StoredTelemetry, str, str | None]] = {}
+        self._ended: dict[tuple[str, str, str], str] = {}
+        self._seq = 0
+
+    def entries(self, user: str | None = None) -> Sequence[StoredTelemetry]:
+        return sorted((e for e, _, _ in self._kept.values() if user in (None, e.user)), key=lambda e: e.seq)
+
+    def document(self, key: tuple[str, str, str]) -> JSONObject | None:
+        found = self._kept.get(key)
+        return _loaded(found[1]) if found is not None else None
+
+    def history(self, key: tuple[str, str, str]) -> TelemetryHistory | None:
+        found = self._kept.get(key)
+        return TelemetryHistory.from_json(_loaded(found[2])) if found is not None and found[2] is not None else None
+
+    def save(self, entry: StoredTelemetry, document: JSONObject, history: TelemetryHistory | None) -> StoredTelemetry:
+        if entry.seq == 0:
+            self._seq += 1
+            entry = replace(entry, seq=self._seq)
+        self._kept[entry.key] = entry, compact(document), compact(history.to_json()) if history is not None else None
+        self._ended.pop(entry.key, None)
+        return entry
+
+    def drop(self, key: tuple[str, str, str], ended: str | None = None) -> None:
+        self._kept.pop(key, None)
+        if ended is not None:
+            self._ended[key] = ended
+
+    def ended(self, key: tuple[str, str, str]) -> str | None:
+        return self._ended.get(key)
+
+    def forget(self, user: str) -> None:
+        self._kept = {k: v for k, v in self._kept.items() if k[0] != user}
+        self._ended = {k: v for k, v in self._ended.items() if k[0] != user}
+
+
+def _loaded(text: str) -> JSONObject:
+    doc: JSONObject = json.loads(text)
+    return doc
+
+
+# The rules.
+
+
+def _shorter(a: int | None, b: int | None) -> int | None:
+    """The fewer of two durations in days, None being no limit."""
+    return b if a is None else a if b is None else min(a, b)
+
+
+def _in_effect(uses: Collection[str], offered: Collection[str]) -> tuple[str, ...]:
+    """The uses that hold (L-5.10-22): none without one of view, statistics and messages."""
+    kept = tuple(u for u in USES if u in uses and u in offered)
+    return kept if set(kept) & set(MAIN_USES) else ()
+
+
+def _items(part: str, value: JSONValue) -> dict[str, JSONValue]:
+    """A part of a document by what tells its items apart."""
+    if isinstance(value, dict):
+        return {part: value}
+    if not isinstance(value, list):
+        return {}
+    if part == "apps":
+        return {str(a["app_id"]): a for a in value if isinstance(a, dict)}
+    return {str(h.get("id") or f"name:{h.get('name')}"): h for h in value if isinstance(h, dict)}
+
+
+def _without(history: TelemetryHistory, sections: Collection[str]) -> TelemetryHistory:
+    """The history without these sections."""
+    return TelemetryHistory(
+        tuple(c for c in history.changes if c.get("part") not in sections), {} if "play" in sections else history.play
+    )
+
+
+class TelemetryRecords:
+    """The telemetry of a server's accounts, on a `store`, by its owner's `settings`, which may be changed while the
+    server runs.
+
+    `devices(user)` gives the ids of the devices of an account, or of everyone's, that still have a token: what another
+    one sent goes (L-5.10-33). `exists(user)` says whether there is such an account. `now` is the clock.
+
+    Whoever is not the account itself reads through `entries(use=...)`, `document(..., use=...)` and
+    `history(..., use=...)`, which give only what that use is in effect for (L-5.10-27); a server's own pages alone do.
+    Everything old goes when something is read or sent, and at `sweep()`, for a server to call once a day."""
+
+    def __init__(
+        self,
+        store: TelemetryStore,
+        settings: TelemetrySettings | None = None,
+        *,
+        devices: Callable[[str | None], Collection[str]],
+        exists: Callable[[str], bool],
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.store, self.now = store, now
+        self._devices, self._exists = devices, exists
+        self._lock = threading.RLock()
+        self._swept: datetime | None = None
+        self._settings = settings or TelemetrySettings()
+        #: Whether the histories may still hold a section the server no longer wants: until the next sweep.
+        self._changed = True
+
+    @property
+    def settings(self) -> TelemetrySettings:
+        """What the server's owner decided. Set it to change it: what is no longer offered is erased at once
+        (L-5.10-42). Without a use, no document is taken, and what is kept is still listed, given and erased by its
+        user (L-5.10-5)."""
+        return self._settings
+
+    @settings.setter
+    def settings(self, settings: TelemetrySettings) -> None:
+        with self._lock:
+            self._settings, self._changed = settings, True
+            self.sweep()
+
+    def offered(self) -> bool:
+        """Whether the family is above 0: turned off, it stays there while something is kept (L-5.10-5)."""
+        if self._settings.uses:
+            return True
+        with self._lock:
+            self._sweep_when_due()
+            return bool(self.store.entries())
+
+    def announce(self) -> JSONObject:
+        """The handshake's `telemetry` (L-5.10-1)."""
+        return {"sections": [*self._settings.sections], "uses": [*self._settings.uses]}
+
+    def limits(self) -> JSONObject:
+        """The handshake's limits: no telemetry_history_days says that there is no limit (L-5.10-35)."""
+        s = self._settings
+        out: JSONObject = {"telemetry_size": s.size, "telemetry_days": s.days}
+        if "history" in s.uses and s.history_days is not None:
+            out["telemetry_history_days"] = s.history_days
+        return out
+
+    # What goes by itself.
+
+    def sweep(self) -> None:
+        """Erases what is too old, what a device that is gone sent, and what the owner no longer offers."""
+        with self._lock:
+            self._swept = self.now()
+            known = self._devices(None)
+            for e in self.store.entries():
+                self._settle(e, known)
+            self._changed = False
+
+    def _sweep_when_due(self) -> None:
+        """Once a minute at most: an entry read is settled in any case."""
+        if self._changed or self._swept is None or abs(self.now() - self._swept) >= timedelta(minutes=1):
+            self.sweep()
+
+    def _of(self, user: str) -> list[StoredTelemetry]:
+        """The account's entries as they stand now, the last received first."""
+        self._sweep_when_due()
+        known = self._devices(user)
+        kept = (self._settle(e, known) for e in self.store.entries(user))
+        return [e for e in kept if e is not None][::-1]
+
+    def _find(self, key: tuple[str, str, str]) -> StoredTelemetry | None:
+        return next((e for e in self._of(key[0]) if e.key == key), None)
+
+    def _settle(self, e: StoredTelemetry, known: Collection[str]) -> StoredTelemetry | None:
+        """An entry once what is to go is gone; None when all of it is."""
+        s = self._settings
+        if e.device_id not in known:  # signed out or revoked: as if all was stopped (L-5.10-33)
+            if self._exists(e.user):
+                self.store.drop(e.key, e.consent)
+            else:
+                self.store.forget(e.user)
+            return None
+        uses = _in_effect(e.uses, s.uses)
+        days = _shorter(e.history_days, s.history_days)
+        endless = "history" in uses and e.since is not None and days is None
+        if e.received < f"{self.now() - timedelta(days=s.days):%Y-%m-%dT%H:%M:00Z}" and not endless:  # L-5.10-34
+            self.store.drop(e.key)
+            return None
+        # A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the document; the
+        # entry stays, for what was stopped is left out as long as the agreement is the same (L-5.10-30).
+        wanted = s.sections if uses or not s.uses else ()
+        unwanted = tuple(x for x in SECTIONS if x not in wanted)
+        first = self._first(days)
+        aged = e.since is not None and (self._changed or (first is not None and e.since < first))
+        if uses == e.uses and not set(e.sections) & set(unwanted) and not aged:
+            return e
+        document = self.store.document(e.key) or {}
+        for section in unwanted:
+            document.pop(section, None)
+        history, since = None, None
+        if e.since is not None and "history" in uses:
+            held = self.store.history(e.key) or TelemetryHistory()
+            history, since = self._trimmed(_without(held, unwanted), e.since, days)
+        return self._save(replace(e, uses=uses, since=since), document, history)
+
+    def _first(self, days: int | None) -> str | None:
+        """The first day a history of `days` holds; None without a limit."""
+        return None if days is None else (self.now().date() - timedelta(days=days)).isoformat()
+
+    def _trimmed(self, history: TelemetryHistory, since: str, days: int | None) -> tuple[TelemetryHistory, str]:
+        """The history and its first day, without what is older than `days` (L-5.10-36)."""
+        first = self._first(days)
+        if first is None:
+            return history, since
+
+        def held(week: str) -> bool:
+            start = week_start(week)
+            return start is not None and start.isoformat() >= first
+
+        return TelemetryHistory(
+            tuple(c for c in history.changes if str(c.get("day")) >= first),
+            {w: m for w, m in history.play.items() if held(w)},
+        ), max(since, first)
+
+    def _save(self, entry: StoredTelemetry, document: JSONObject, history: TelemetryHistory | None) -> StoredTelemetry:
+        return self.store.save(
+            replace(
+                entry,
+                sections=tuple(s for s in SECTIONS if s in document),
+                size=len(compact(document).encode()),
+                history_size=len(compact(history.to_json()).encode()) if history is not None else 0,
+            ),
+            document,
+            history,
+        )
+
+    # Reading.
+
+    def entries(self, user: str | None = None, *, use: str | None = None) -> list[StoredTelemetry]:
+        """The account's entries, or everyone's, the last received first; with `use`, those it is in effect for."""
+        with self._lock:
+            if user is not None:
+                found = self._of(user)
+            else:
+                self.sweep()
+                found = [*self.store.entries()][::-1]
+        return [e for e in found if use is None or use in e.uses]
+
+    def entry(self, user: str, console: str, homebrew: str) -> StoredTelemetry | None:
+        with self._lock:
+            return self._find((user, console, homebrew))
+
+    def document(self, user: str, console: str, homebrew: str, *, use: str | None = None) -> JSONObject | None:
+        """The document kept, as it would be sent, its uses those in effect; None without such an entry, or, with
+        `use`, when it is not in effect. Without `use`, it is for the account itself alone."""
+        with self._lock:
+            e = self._find((user, console, homebrew))
+            if e is None or (use is not None and use not in e.uses):
+                return None
+            out: JSONObject = {"consent": e.consent, "uses": [*e.uses], "refused": [*e.refused]}
+            if e.since is not None:
+                out["history_days"] = e.history_days
+            return {**out, **(self.store.document(e.key) or {})}
+
+    def history(self, user: str, console: str, homebrew: str, *, use: str | None = None) -> TelemetryHistory | None:
+        """The history of a console for an app; None when there is none, or, with `use` (`view`, `statistics` or
+        `messages`), when that is not in effect. Without `use`, it is for the account itself alone (L-5.10-39)."""
+        with self._lock:
+            e = self._find((user, console, homebrew))
+            if e is None or e.since is None or (use is not None and use not in e.uses):
+                return None
+            return self.store.history(e.key)
+
+    def entry_json(self, e: StoredTelemetry) -> JSONObject:
+        """An entry as its account reads it."""
+        out: JSONObject = {
+            "platform": e.platform,
+            "console": e.console,
+            "homebrew": e.homebrew,
+            "received": e.received,
+            "size": e.size,
+            "device": e.device,
+            "device_id": e.device_id,
+            "uses": [*e.uses],
+            "sections": [*e.sections],
+            "refused": [*e.refused],
+            "stopped": [*e.stopped],
+        }
+        if e.since is not None:
+            out["history"] = {"since": e.since, "days": _shorter(e.history_days, self._settings.history_days)}
+        return out
+
+    # Writing.
+
+    def put(
+        self, user: str, console: str, homebrew: str, doc: JSONObject, *, platform: str, device: str, device_id: str
+    ) -> tuple[StoredTelemetry, bool]:
+        """Keeps a document that lantern.telemetry.read() gave, in place of the one before: its entry, and whether it is
+        the first. ProblemError for one that is not taken, and what was kept stays."""
+        key, s = (user, console, homebrew), self._settings
+        consent, refused = str(doc["consent"]), _strings(doc.get("refused"))
+        with self._lock:
+            if device_id not in self._devices(user):  # gone since its request came
+                raise unauthorized("Unknown, revoked or expired token.", invalid_token=True)
+            mine = self._of(user)
+            old = next((e for e in mine if e.key == key), None)
+            if self.store.ended(key) == consent:  # L-5.10-31
+                raise gone("Its user stopped this telemetry: nothing more is taken until they agree again.")
+            stopped = old.stopped if old is not None and old.consent == consent else ()
+            uses = _in_effect([u for u in _strings(doc["uses"]) if u not in stopped], s.uses)
+            if not uses:  # L-5.10-23
+                raise ProblemError(403, "forbidden", "This server makes none of these uses of telemetry.")
+            if old is None and len(mine) >= s.entries:
+                raise ProblemError(
+                    413, "too_large", f"This account has {s.entries} entries of telemetry here: stop one first."
+                )
+            document: JSONObject = {"app": doc["app"]}
+            document.update({x: doc[x] for x in s.sections if x in doc and x not in stopped})
+            entry = StoredTelemetry(
+                user=user,
+                console=console,
+                homebrew=homebrew,
+                platform=platform,
+                consent=consent,
+                received=f"{self.now():%Y-%m-%dT%H:%M:00Z}",
+                device=device,
+                device_id=device_id,
+                uses=uses,
+                refused=tuple(x for x in refused if x in s.sections),
+                stopped=stopped,
+            )
+            history = None
+            if "history" in uses:
+                days = doc["history_days"]
+                entry = replace(entry, history_days=days if isinstance(days, int) else None)
+                history, since = self._history(old, entry, document)
+                entry = replace(entry, since=since)
+            return self._save(entry, document, history), old is None
+
+    def _history(
+        self, old: StoredTelemetry | None, entry: StoredTelemetry, document: JSONObject
+    ) -> tuple[TelemetryHistory, str]:
+        """The history with what changed since the last document, dated by the day this one came (L-5.10-38), and its
+        first day. It starts from nothing after a document without it (L-5.10-37)."""
+        today = self.now().date().isoformat()
+        had = self.store.history(old.key) if old is not None and old.since is not None else None
+        since = old.since if old is not None and old.since is not None and had is not None else today
+        before = (self.store.document(entry.key) or {}) if had is not None else {}
+        had = _without(had or TelemetryHistory(), entry.refused)  # refused, a section goes from the history too
+        changes = [*had.changes]
+        for part in _PARTS:
+            if part in entry.refused:
+                continue
+            if part not in document:  # not known is no change (L-5.10-16)
+                if part in before:
+                    changes.append({"day": today, "part": part, "known": False})
+                continue
+            was, now = _items(part, before.get(part)), _items(part, document[part])
+            for item in sorted({*was, *now}):
+                if was.get(item) != now.get(item):
+                    change: JSONObject = {"day": today, "part": part}
+                    if item in was:
+                        change["before"] = was[item]
+                    if item in now:
+                        change["after"] = now[item]
+                    changes.append(change)
+        play = {**had.play, **_weeks_over(document.get("play"))}
+        history = TelemetryHistory(tuple(changes), dict(sorted(play.items())))
+        return self._trimmed(history, since, _shorter(entry.history_days, self._settings.history_days))
+
+    # Stopping.
+
+    def stop(self, user: str, console: str | None = None, homebrew: str | None = None) -> None:
+        """Stops one entry, or all of the account's: erased, and only the agreement that ended is remembered, so that a
+        console asleep does not put it back (L-5.10-29)."""
+        with self._lock:
+            for e in self._of(user):
+                if console is None or (e.console, e.homebrew) == (console, homebrew):
+                    self.store.drop(e.key, e.consent)
+
+    def stop_choice(self, user: str, console: str, homebrew: str, choice: str) -> bool:
+        """Stops a use or a section, and erases what was kept for it alone (L-5.10-28); False without such an entry."""
+        with self._lock:
+            e = self._find((user, console, homebrew))
+            if e is None:
+                return False
+            uses = _in_effect([u for u in e.uses if u != choice], self._settings.uses)
+            if choice in e.uses and not uses:
+                self.store.drop(e.key, e.consent)
+                return True
+            document = self.store.document(e.key) or {}
+            history = self.store.history(e.key) if "history" in uses else None
+            if choice in SECTIONS:
+                document.pop(choice, None)
+                history = _without(history, (choice,)) if history is not None else None
+            stopped = e.stopped if choice in e.stopped else (*e.stopped, choice)
+            self._save(
+                replace(e, uses=uses, stopped=stopped, since=e.since if history is not None else None),
+                document,
+                history,
+            )
+            return True
+
+    def device_gone(self, user: str, device_id: str) -> None:
+        """A device signed out or was revoked: what it sent last goes, as if all was stopped (L-5.10-33)."""
+        with self._lock:
+            for e in self.store.entries(user):
+                if e.device_id == device_id:
+                    self.store.drop(e.key, e.consent)
+
+    def forget(self, user: str) -> None:
+        """An account deleted (SPEC.md § 5.7): even what it stopped."""
+        with self._lock:
+            self.store.forget(user)
+
+
+def _strings(value: JSONValue) -> tuple[str, ...]:
+    return tuple(x for x in value if isinstance(x, str)) if isinstance(value, list) else ()
+
+
+def _weeks_over(play: JSONValue) -> dict[str, dict[str, int]]:
+    """The minutes by game of the weeks a document covers whole: those of a week that is not over would only grow."""
+    if not isinstance(play, dict):
+        return {}
+    day, last = week_start(play.get("first_week")), week_start(play.get("last_week"))
+    partial, titles = _strings(play.get("partial")), play.get("titles")
+    out: dict[str, dict[str, int]] = {}
+    while day is not None and last is not None and day <= last:
+        week = week_of(day)
+        if week not in partial:
+            out[week] = _played(titles, week)
+        day += timedelta(weeks=1)
+    return out
+
+
+def _played(titles: JSONValue, week: str) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for t in titles if isinstance(titles, list) else ():
+        weeks = t.get("weeks") if isinstance(t, dict) else None
+        minutes = weeks.get(week) if isinstance(weeks, dict) else None
+        if isinstance(t, dict) and isinstance(minutes, int) and minutes:
+            out[str(t["title_id"])] = minutes
+    return out
+
+
+__all__ = [
+    "MemoryTelemetry",
+    "StoredTelemetry",
+    "TelemetryHistory",
+    "TelemetryRecords",
+    "TelemetrySettings",
+    "TelemetryStore",
+    "compact",
+]
