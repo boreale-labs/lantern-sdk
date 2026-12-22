@@ -857,6 +857,7 @@ def test_names_the_client_refuses() -> None:
 
 def test_what_leaves_is_the_document_alone() -> None:
     """L-5.10-18: a field the specification does not define goes no further than the app."""
+    pytest.importorskip("flask")
     requests: list[Request] = []
     app = make_lantern(build_library(), accounts=demo_accounts())
     with serve("flask", app) as url, LanternClient(url, platform="switch", token=DEMO_TOKEN, key=DEMO_KEY) as c:
@@ -917,6 +918,7 @@ def test_the_client(kind: str) -> None:
 
 
 def test_the_client_awaited() -> None:
+    pytest.importorskip("flask")
     app = make_lantern(build_library(), accounts=demo_accounts())
 
     async def use(url: str) -> None:

@@ -565,7 +565,9 @@ extension _Messages on LanternServer {
     );
     final upTo = body.upTo;
     if (upTo == null) {
-      throw ServerProblem.badRequest('up_to is the id of the last message read.');
+      throw ServerProblem.badRequest(
+        'up_to is the id of the last message read.',
+      );
     }
     final changed = await _messagesLock.run(() async {
       final last = await _messageInView(store, user, upTo);
