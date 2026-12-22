@@ -4,6 +4,7 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +19,7 @@ import {
   type MessageStore,
   type NewActivity,
   type NewMessage,
+  type StoredImage,
   type StoredMessage,
 } from "../../src/server/index.ts";
 
@@ -131,6 +133,23 @@ function said(n: number): NewMessage {
 }
 const ids = (found: readonly StoredMessage[]): number[] => found.map((m) => Number(m.id.slice(2)));
 
+/** A message kept: never undefined for one without an image. */
+async function add(store: MessageStore, message: NewMessage, to?: readonly string[]): Promise<StoredMessage> {
+  const made = await store.add(message, to);
+  assert.ok(made);
+  return made;
+}
+const users = async (store: MessageStore, message: string): Promise<string[]> =>
+  (await store.recipients(message)).map((r) => r.user);
+/** An image of `text`'s bytes, which a store does not read. */
+function picture(text: string): [StoredImage, Uint8Array] {
+  const data = new TextEncoder().encode(text);
+  const sha256 = createHash("sha256").update(data).digest("hex");
+  return [{ sha256, type: "image/png", width: 128, height: 72, size: data.length }, data];
+}
+
+const [IMAGE, BYTES] = picture("a picture");
+
 const messageStores: [string, () => MessageStore][] = [
   ["memory", () => new MemoryMessageStore()],
   ["sqlite", () => kept(new SqliteMessageStore(file()))],
@@ -150,22 +169,29 @@ for (const [kind, make] of messageStores) {
         expires: "2027-01-01T00:00:00Z",
         author: "Ada",
         device: "console",
+        display: "banner",
+        rich: [{ kind: "paragraph", runs: [{ text: "Message 1\nof two lines", bold: true }] }],
+        image: IMAGE.sha256,
+        actions: [{ kind: "answer", choices: [{ id: "yes", label: "Été" }] }],
       });
-      const first = await store.add(full);
+      assert.equal(await store.add(full), undefined); // its image is not there
+      assert.deepEqual(await store.every(), []);
+      await store.keepImage(IMAGE, BYTES, DAY);
+      const first = await add(store, full);
       assert.deepEqual(first, { ...full, seq: first.seq });
       assert.ok(first.seq > 0);
-      assert.deepEqual(await store.add({ ...full, id: "m_other", body: "else" }), first);
+      assert.deepEqual(await add(store, { ...full, id: "m_other", body: "else" }), first);
       assert.deepEqual(await store.find("server", "ada", full.clientId), first);
       assert.equal(await store.find("account", "ada", full.clientId), undefined);
       assert.equal(await store.find("server", "lea", full.clientId), undefined);
-      assert.ok((await store.add(letter(2))).seq > first.seq);
+      assert.ok((await add(store, letter(2))).seq > first.seq);
       assert.deepEqual(ids(await store.view("lea")), [1, 2]);
       assert.deepEqual(await store.view("ada"), []);
     });
 
     test("an announcement reaches the accounts there are (L-5.9-17)", async () => {
       const store = make();
-      const one = await store.add(said(1), ["lea", "ada", "lea"]);
+      const one = await add(store, said(1), ["lea", "ada", "lea"]);
       assert.equal("user" in one, false);
       await store.add(letter(2));
       assert.deepEqual(ids(await store.view("lea")), [1, 2]);
@@ -177,8 +203,8 @@ for (const [kind, make] of messageStores) {
 
     test("removing and reading are the account's own (L-5.9-14, L-5.9-15)", async () => {
       const store = make();
-      const everyone = await store.add(said(1), ["lea", "ada"]);
-      const mine = await store.add(letter(2));
+      const everyone = await add(store, said(1), ["lea", "ada"]);
+      const mine = await add(store, letter(2));
       assert.equal(await store.readUpTo("lea"), 0);
       assert.equal(await store.markRead("lea", mine.seq), true);
       assert.equal(await store.markRead("lea", everyone.seq), false);
@@ -214,13 +240,95 @@ for (const [kind, make] of messageStores) {
     test("an account deleted leaves no message", async () => {
       const store = make();
       await store.add(letter(1));
-      const last = await store.add(said(2), ["lea", "ada"]);
+      const last = await add(store, said(2), ["lea", "ada"]);
       await store.markRead("lea", last.seq);
       await store.forget("lea");
       assert.deepEqual(await store.view("lea"), []);
       assert.equal(await store.readUpTo("lea"), 0);
       assert.deepEqual(ids(await store.view("ada")), [2]);
       assert.deepEqual(ids(await store.every()), [2]);
+      assert.deepEqual(await users(store, last.id), ["ada"]);
+    });
+
+    test("an answer is the account's last one (L-5.9-46)", async () => {
+      const store = make();
+      const one = await add(store, said(1), ["lea", "ada"]);
+      assert.equal(await store.answer("lea", one.id, "yes", "t1"), true);
+      assert.equal(await store.answer("lea", one.id, "yes", "t2"), false); // the same one keeps its time
+      assert.equal(await store.answer("ada", one.id, "no", "t2"), true);
+      assert.equal(await store.answer("lea", "m_gone", "yes", "t2"), false);
+      assert.deepEqual([...(await store.answers("lea"))], [[one.id, "yes"]]);
+      assert.deepEqual(await store.recipients(one.id), [
+        { user: "ada", views: false, answer: { choice: "no", time: "t2" } },
+        { user: "lea", views: false, answer: { choice: "yes", time: "t1" } },
+      ]);
+      assert.equal(await store.answer("lea", one.id, "no", "t3"), true);
+      assert.deepEqual([...(await store.answers("lea"))], [[one.id, "no"]]);
+      await store.forget("lea");
+      assert.deepEqual([...(await store.answers("lea"))], []);
+      await store.trim(undefined, 0);
+      assert.deepEqual([...(await store.answers("ada"))], []);
+    });
+
+    test("views are kept of who agrees, and erased when it stops (L-5.9-53, L-5.9-57, L-5.9-58)", async () => {
+      const store = make();
+      const one = await add(store, said(1), ["lea", "ada"]);
+      await store.saw("lea", [one.id], "t0");
+      assert.equal(await store.sharesViews("lea"), false);
+      for (const user of ["lea", "ada", "lea"]) await store.shareViews(user, true);
+      assert.equal(await store.sharesViews("lea"), true);
+      await store.saw("lea", [one.id, "m_gone"], "t1");
+      await store.saw("lea", [one.id], "t2"); // the first time stays
+      await store.saw("ada", [one.id], "t2");
+      const seen = async (): Promise<unknown[]> => (await store.recipients(one.id)).map((r) => [r.views, r.seen]);
+      assert.deepEqual(await seen(), [
+        [true, "t2"],
+        [true, "t1"],
+      ]);
+      await store.shareViews("lea", false);
+      await store.shareViews("lea", true);
+      assert.deepEqual(await seen(), [
+        [true, "t2"],
+        [true, undefined],
+      ]);
+      await store.stopViews();
+      assert.deepEqual(await seen(), [
+        [false, undefined],
+        [false, undefined],
+      ]);
+    });
+
+    test("whom a message went to, who removed it included (L-5.9-59)", async () => {
+      const store = make();
+      const all = await add(store, said(1), ["noa", "lea", "ada"]);
+      const mine = await add(store, letter(2, { sender: "server", by: "ada" }));
+      for (const id of [all.id, all.id, mine.id]) await store.hide("lea", id);
+      assert.deepEqual(await users(store, all.id), ["ada", "lea", "noa"]);
+      assert.deepEqual(await users(store, mine.id), ["lea"]);
+      assert.deepEqual(await users(store, "m_gone"), []);
+    });
+
+    test("an image goes with its last message, or after its day (L-5.9-36)", async () => {
+      const store = make();
+      const [other, bytes] = picture("another");
+      await store.keepImage(IMAGE, BYTES, "2026-12-22T09:00:00Z");
+      await store.keepImage(other, bytes, "2026-12-22T09:00:00Z");
+      assert.deepEqual(await store.image(IMAGE.sha256), IMAGE);
+      assert.deepEqual(Uint8Array.from((await store.imageData(IMAGE.sha256)) ?? []), BYTES);
+      assert.equal(await store.image("0".repeat(64)), undefined);
+      assert.equal(await store.imageData("0".repeat(64)), undefined);
+      for (const n of [1, 2]) await store.add(letter(n, { sender: "server", by: "ada", image: IMAGE.sha256 }));
+      await store.trim("lea", 1);
+      await store.sweepImages("2026-12-22T09:00:00Z");
+      assert.ok((await store.image(IMAGE.sha256)) && (await store.image(other.sha256)));
+      await store.keepImage(other, bytes, "2026-12-22T10:00:00Z"); // it came again
+      await store.sweepImages("2026-12-22T10:00:00Z");
+      assert.ok(await store.image(other.sha256));
+      await store.sweepImages("2026-12-22T10:00:01Z");
+      assert.equal(await store.image(other.sha256), undefined);
+      await store.trim("lea", 0);
+      await store.sweepImages("2026-12-22T09:00:00Z"); // used once: gone at once
+      assert.equal(await store.image(IMAGE.sha256), undefined);
     });
   });
 }

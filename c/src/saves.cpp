@@ -1,6 +1,6 @@
 // End-to-end encrypted save backups (§ 9.4, lantern-save-e2e-1): save keys,
 // headers, an encrypting upload source, a decrypting download sink, and the
-// primitives for the test vectors.
+// primitives for the test vectors; an app's own backups (§ 9.5), sealed the same.
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -58,6 +58,15 @@ template <std::size_t N> std::array<std::uint8_t, N> array_of(const std::uint8_t
 std::span<const std::uint8_t> span_of(const std::uint8_t* bytes, std::size_t size) noexcept
 {
     return { bytes, bytes == nullptr ? 0 : size };
+}
+
+lantern_status give_header(
+    const lantern::Result<lantern::SaveHeader>& header, std::uint8_t* out, lantern_error* error) noexcept
+{
+    if (!header)
+        return fail(error, header.error());
+    std::memcpy(out, header->data(), header->size());
+    return ok(error);
 }
 
 } // namespace
@@ -279,6 +288,92 @@ LANTERN_API lantern_status lantern_decrypt_save(const lantern_save_key* key, con
         return usage(error, "a NULL argument");
     const auto done = lantern::decrypt_save(*as_key(key), std::as_bytes(span_of(backup, size)), *out->impl,
         lantern::Allocator(Resource::standard()));
+    if (!done)
+        return fail(error, done.error());
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_make_app_backup_header(const lantern_save_key* key, lantern_random* random,
+    const char* homebrew, uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error* error)
+{
+    if (key == nullptr || random == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    return give_header(lantern::make_save_header(*as_key(key), *random, text(homebrew)), out, error);
+}
+
+LANTERN_API lantern_status lantern_make_app_backup_header_with(const lantern_save_key* key,
+    const uint8_t file_key[32], const uint8_t wrap_nonce[24], const char* homebrew,
+    uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error* error)
+{
+    if (key == nullptr || file_key == nullptr || wrap_nonce == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    auto file = array_of<32>(file_key);
+    const auto header
+        = lantern::make_save_header(*as_key(key), file, array_of<24>(wrap_nonce), text(homebrew));
+    lantern::secure_wipe(std::span<std::uint8_t>(file));
+    return give_header(header, out, error);
+}
+
+LANTERN_API lantern_status lantern_app_backup_key_id(
+    const uint8_t* backup, size_t size, char out[17], lantern_error* error)
+{
+    if (out == nullptr || (backup == nullptr && size != 0))
+        return usage(error, "a NULL argument");
+    const auto id = lantern::app_backup_key_id(std::as_bytes(span_of(backup, size)));
+    if (!id)
+        return fail(error, id.error());
+    copy_chars(*id, out);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_app_backup_source_create(const lantern_save_key* key,
+    const uint8_t header[LANTERN_SAVE_HEADER_SIZE], const char* homebrew, lantern_upload_source* content,
+    uint64_t content_size, const lantern_allocator* allocator, lantern_upload_source** out,
+    lantern_error* error)
+{
+    if (key == nullptr || header == nullptr || content == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    auto made = lantern::EncryptingSource::create(*as_key(key), header_of(header), *content->impl,
+        content_size, lantern::Allocator(resource.get()), text(homebrew));
+    if (!made)
+        return fail(error, made.error());
+    // Not named an encrypting source: it has no save's document to describe
+    *out = give_source(
+        resource.get(), box_new<lantern::EncryptingSource>(resource.get(), std::move(*made)), nullptr);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_encrypt_app_backup(const lantern_save_key* key,
+    const uint8_t header[LANTERN_SAVE_HEADER_SIZE], const char* homebrew, const uint8_t* content, size_t size,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error)
+{
+    if (key == nullptr || header == nullptr || out == nullptr || (content == nullptr && size != 0))
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    lantern::Vector<std::byte> sealed { lantern::Allocator(resource.get()) };
+    const auto done = lantern::encrypt_save(
+        *as_key(key), header_of(header), std::as_bytes(span_of(content, size)), sealed, text(homebrew));
+    if (!done)
+        return fail(error, done.error());
+    *out = give_string(
+        resource.get(), std::string_view(reinterpret_cast<const char*>(sealed.data()), sealed.size()));
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_decrypt_app_backup(const lantern_save_key* key, const char* homebrew,
+    const uint8_t* backup, size_t size, lantern_download_sink* out, lantern_error* error)
+{
+    if (key == nullptr || out == nullptr || (backup == nullptr && size != 0))
+        return usage(error, "a NULL argument");
+    const auto done = lantern::decrypt_save(*as_key(key), std::as_bytes(span_of(backup, size)), *out->impl,
+        lantern::Allocator(Resource::standard()), text(homebrew));
     if (!done)
         return fail(error, done.error());
     return ok(error);

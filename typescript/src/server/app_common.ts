@@ -16,6 +16,7 @@ import type { Deprecated } from "./deprecation.ts";
 import type { EventHub } from "./events.ts";
 import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerResponse } from "./http.ts";
 import type { Account, Authenticate } from "./library.ts";
+import type { MessageParts } from "./message_parts.ts";
 import type { MessageLimits, MessageStore } from "./messages.ts";
 import type { RequestStore } from "./requests.ts";
 import type { SaveStore } from "./saves.ts";
@@ -34,6 +35,7 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   requests: "requests",
   admin: "admin",
   "admin.messages": "admin",
+  "admin.messages.image": "admin",
   peers: "library",
   sync: "sync.read",
   "account.read": "account",
@@ -89,6 +91,8 @@ export const APP_SORTS = ["name", "added", "release"];
 export const ACCOUNT_FAMILIES = new Set([
   "admin",
   "admin.messages",
+  "admin.messages.image",
+  "messages.image",
   "sign_out",
   "sync",
   "saves",
@@ -154,6 +158,7 @@ export const ROUTES: Route[] = [
   { pattern: ["requests", "{}"], methods: ["DELETE"], family: "requests", handler: "hRequest" },
   { pattern: ["server", "icon", "{}"], methods: ["GET", "HEAD"], family: "icon", handler: "hServerIcon" },
   { pattern: ["account"], methods: ["GET", "HEAD"], family: "account", handler: "hAccount" },
+  { pattern: ["account"], methods: ["PATCH"], family: "messages", handler: "hAccountUpdate" },
   { pattern: ["account", "devices"], methods: ["GET", "HEAD"], family: "account.read", handler: "hAccountDevices" },
   {
     pattern: ["account", "devices", "current"],
@@ -171,11 +176,30 @@ export const ROUTES: Route[] = [
   { pattern: ["messages"], methods: ["GET", "HEAD", "POST"], family: "messages", handler: "hMessages" },
   { pattern: ["messages", "read"], methods: ["POST"], family: "messages", handler: "hMessagesRead" },
   { pattern: ["messages", "{}"], methods: ["DELETE"], family: "messages", handler: "hMessageDelete" },
+  { pattern: ["messages", "{}", "answer"], methods: ["PUT"], family: "messages", handler: "hMessageAnswer" },
+  {
+    pattern: ["messages", "images", "{}"],
+    methods: ["GET", "HEAD"],
+    family: "messages.image",
+    handler: "hMessageImage",
+  },
   {
     pattern: ["admin", "messages"],
     methods: ["GET", "HEAD", "POST"],
     family: "admin.messages",
     handler: "hAdminMessages",
+  },
+  {
+    pattern: ["admin", "messages", "{}", "recipients"],
+    methods: ["GET", "HEAD"],
+    family: "admin.messages",
+    handler: "hAdminMessageRecipients",
+  },
+  {
+    pattern: ["admin", "messages", "images", "{}"],
+    methods: ["PUT"],
+    family: "admin.messages.image",
+    handler: "hAdminMessageImage",
   },
   { pattern: ["pairing"], methods: ["POST"], family: "pairing", handler: "hPairStart" },
   { pattern: ["pairing", "{}"], methods: ["GET"], family: "pairing", handler: "hPairPoll" },
@@ -434,6 +458,11 @@ export interface LanternAppOptions {
    */
   messages?: MessageStore | true;
   messageLimits?: Partial<MessageLimits>;
+  /**
+   * What the administrators' messages may hold beyond a text, and whether the accounts may say which ones they saw:
+   * true for everything, or what differs from it (`{ views: false }`). Without it, a text alone.
+   */
+  messageParts?: Partial<MessageParts> | true;
   /**
    * Browsers (SPEC.md § 2.5): the origins whose pages may read this server (`https://app.example.org`: a scheme,
    * a host and a port, no path), or `["*"]` for every one. None by default: no origin is allowed until the owner

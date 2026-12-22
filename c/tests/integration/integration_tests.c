@@ -1616,6 +1616,78 @@ static void v05_encrypted_backups(void)
     device_close(&lea);
 }
 
+/* An app's own backup (§ 9.5): sent, sent again after a lost answer, listed, opened by its phrase, erased */
+static void an_apps_own_backup(void)
+{
+    const char* const self = "org.example.frostline";
+    device lea;
+    OPEN(lea, "LANTERN_TEST_PRIVATE", "switch", true);
+    lantern_error error = LANTERN_INIT(lantern_error);
+    REQUIRE(lantern_client_app_backups_open(lea.client));
+    lantern_save_key* key = NULL;
+    REQUIRE_CALL(lantern_save_key_generate(lea.random, NULL, &key, &error), LANTERN_OK, &error);
+    const size_t size = 2 * LANTERN_SAVE_CHUNK_SIZE + 1234;
+    uint8_t* bytes    = malloc(size);
+    REQUIRE(bytes != NULL);
+    for (size_t i = 0; i < size; ++i)
+        bytes[i] = (uint8_t)((i * 31 + 3) % 253);
+    uint8_t header[LANTERN_SAVE_HEADER_SIZE];
+    REQUIRE_CALL(lantern_make_app_backup_header(key, lea.random, self, header, &error), LANTERN_OK, &error);
+    archive plain                 = { bytes, size, 0 };
+    lantern_upload_source* clear  = source_of(&plain);
+    lantern_upload_source* sealed = NULL;
+    REQUIRE_CALL(lantern_app_backup_source_create(key, header, self, clear, size, NULL, &sealed, &error),
+        LANTERN_OK, &error);
+    lantern_app_backup* sent   = NULL;
+    lantern_app_backup* resent = NULL;
+    REQUIRE_CALL(lantern_client_send_app_backup(
+                     lea.client, self, sealed, lantern_encrypted_save_size(size), NULL, &sent, &error),
+        LANTERN_OK, &error);
+    REQUIRE_CALL(lantern_client_send_app_backup(
+                     lea.client, self, sealed, lantern_encrypted_save_size(size), NULL, &resent, &error),
+        LANTERN_OK, &error);
+    const lantern_str id = lantern_app_backup_get_backup_id(sent);
+    CHECK(STR_EQ(lantern_app_backup_get_backup_id(resent), id.data));
+
+    lantern_app_backups_query query = LANTERN_INIT(lantern_app_backups_query);
+    query.homebrew                  = self;
+    lantern_app_backups* page       = NULL;
+    REQUIRE_CALL(lantern_client_app_backups(lea.client, &query, &page, &error), LANTERN_OK, &error);
+    REQUIRE(lantern_app_backups_get_items_count(page) == 1);
+    const lantern_app_backup* entry = lantern_app_backups_get_items_at(page, 0);
+    CHECK(STR_EQ(lantern_app_backup_get_backup_id(entry), id.data));
+
+    /* With the phrase, as on a console that was reset */
+    char phrase[70];
+    lantern_save_key_phrase(key, phrase);
+    lantern_save_key* typed = NULL;
+    REQUIRE_CALL(lantern_save_key_from_phrase(phrase, NULL, &typed, &error), LANTERN_OK, &error);
+    memory_sink opened;
+    lantern_download_sink* out = memory_sink_make(&opened);
+    REQUIRE_CALL(
+        lantern_client_open_app_backup(lea.client, self, entry, typed, out, &error), LANTERN_OK, &error);
+    CHECK(opened.size == size && memcmp(opened.bytes, bytes, size) == 0);
+
+    REQUIRE_CALL(lantern_client_delete_app_backup(lea.client, entry, &error), LANTERN_OK, &error);
+    CHECK_STATUS(
+        lantern_client_open_app_backup(lea.client, self, entry, key, out, &error), LANTERN_ERROR_PROTOCOL);
+    CHECK(error.http_status == 404);
+    /* None left: no error */
+    REQUIRE_CALL(lantern_client_delete_app_backups(lea.client, self, NULL, &error), LANTERN_OK, &error);
+
+    lantern_download_sink_free(out);
+    memory_sink_clear(&opened);
+    lantern_save_key_free(typed);
+    lantern_app_backups_free(page);
+    lantern_app_backup_free(resent);
+    lantern_app_backup_free(sent);
+    lantern_upload_source_free(sealed);
+    lantern_upload_source_free(clear);
+    free(bytes);
+    lantern_save_key_free(key);
+    device_close(&lea);
+}
+
 static void v05_account_deletion(void)
 {
     device lea;
@@ -2140,6 +2212,7 @@ int main(int argc, char** argv)
         { "integration v05: the peer answers discovery", v05_peer_discovery },
         { "integration v05: sync with consent, If-Match, deletion, the generation", v05_sync },
         { "integration v05: an encrypted backup, resumable and whole, opened back", v05_encrypted_backups },
+        { "app backups: an app's own, sent, opened by its phrase, erased", an_apps_own_backup },
         { "integration v05: an account deleted, its name typed again", v05_account_deletion },
         { "integration v05: the static library, over HTTP and from its folder", v05_static_library },
         { "integration v07: a differential update, and an address's library", v07_differential_update },

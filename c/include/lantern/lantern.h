@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 29
+#define LANTERN_C_API_VERSION 30
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -882,7 +882,9 @@ enum
     LANTERN_FAMILY_DELTAS = 15,
     /* Since API 27 (draft 0.11) */
     LANTERN_FAMILY_ACCOUNT  = 16,
-    LANTERN_FAMILY_MESSAGES = 17
+    LANTERN_FAMILY_MESSAGES = 17,
+    /* Since API 30 */
+    LANTERN_FAMILY_APP_BACKUPS = 18
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
@@ -2434,6 +2436,100 @@ LANTERN_API lantern_status lantern_encrypt_save(const lantern_save_key* key,
     const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
 LANTERN_API lantern_status lantern_decrypt_save(const lantern_save_key* key, const uint8_t* backup,
     size_t size, lantern_download_sink* out, lantern_error* error);
+
+/* --------------- An app's own encrypted backups (§ 9.5, e2e-1; API 30) */
+
+/* What an app holds of its user and no game's save does (a play history, its
+ * settings), sealed on the device under the same save key, key id and phrase
+ * as § 9.4's, with a wrapping key of each homebrew's own: a backup made for
+ * one opens neither for another nor as a save's. `homebrew` is the homebrew's
+ * own id ("org.example.frostline"); NULL, empty or malformed is a USAGE error.
+ * lantern_encrypted_save_size() says the size of the encrypted backup.
+ *
+ *     lantern_make_app_backup_header(key, random, self, header, &error);
+ *     lantern_app_backup_source_create(key, header, self, content, size, NULL, &sealed, &error);
+ *     lantern_client_send_app_backup(client, self, sealed, lantern_encrypted_save_size(size),
+ *         NULL, &kept, &error);
+ */
+#define LANTERN_APP_BACKUP_SCHEME "lantern-app-e2e-1"
+/* The largest one a server may take, encrypted: 64 MiB. */
+#define LANTERN_MAX_APP_BACKUP_SIZE 67108864
+/* A new backup's header (a new file key per backup): kept, with the content,
+ * until it is sent, to send the same bytes again after a cut. */
+LANTERN_API lantern_status lantern_make_app_backup_header(const lantern_save_key* key, lantern_random* random,
+    const char* homebrew, uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error* error);
+/* The same, the file key and wrap nonce given: the test vectors' way. */
+LANTERN_API lantern_status lantern_make_app_backup_header_with(const lantern_save_key* key,
+    const uint8_t file_key[32], const uint8_t wrap_nonce[24], const char* homebrew,
+    uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error* error);
+/* The key id an app's backup needs, from its first 16 bytes at least. An
+ * error for a save's. */
+LANTERN_API lantern_status lantern_app_backup_key_id(
+    const uint8_t* backup, size_t size, char out[17], lantern_error* error);
+/* The content's encrypted bytes, for lantern_client_send_app_backup(), a
+ * chunk of 64 KiB in memory at a time. `content` (in clear, `content_size`
+ * bytes) is borrowed and must outlive it, and must not change; the key is
+ * copied. lantern_encrypting_source_describe() is for a save's alone: USAGE. */
+LANTERN_API lantern_status lantern_app_backup_source_create(const lantern_save_key* key,
+    const uint8_t header[LANTERN_SAVE_HEADER_SIZE], const char* homebrew, lantern_upload_source* content,
+    uint64_t content_size, const lantern_allocator* allocator, lantern_upload_source** out,
+    lantern_error* error);
+/* A whole one in memory, both ways (its bytes in a lantern_string). What
+ * `out` got is the content only on LANTERN_OK. */
+LANTERN_API lantern_status lantern_encrypt_app_backup(const lantern_save_key* key,
+    const uint8_t header[LANTERN_SAVE_HEADER_SIZE], const char* homebrew, const uint8_t* content, size_t size,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+LANTERN_API lantern_status lantern_decrypt_app_backup(const lantern_save_key* key, const char* homebrew,
+    const uint8_t* backup, size_t size, lantern_download_sink* out, lantern_error* error);
+
+/* The account's, the newest first, from every device (scope `app_backups`: a
+ * device paired without it pairs again to get it). */
+typedef struct lantern_app_backups_query
+{
+    size_t struct_size;
+    const char* homebrew; /* that homebrew's alone; NULL or "": all */
+    const char* platform; /* overrides the configuration's */
+    uint32_t page_size; /* 0: the server's */
+    const char* cursor;
+} lantern_app_backups_query;
+/* `query` may be NULL: the first page of all. */
+LANTERN_API lantern_status lantern_client_app_backups(lantern_client* client,
+    const lantern_app_backups_query* query, lantern_app_backups** out, lantern_error* error);
+/* Whether the server takes new ones from this caller: false where it does not
+ * offer them, and where it is closed to new ones, which
+ * lantern_client_offers(LANTERN_FAMILY_APP_BACKUPS) above 0 then tells: those
+ * it has are still read and erased. */
+LANTERN_API bool lantern_client_app_backups_open(const lantern_client* client);
+/* Sends one, already encrypted: never the content nor the key. Ask the user
+ * before the first one, naming the server (L-9.5-12), and put no token and no
+ * key in the content (L-9.5-13). After a cut, send the same bytes again, never
+ * a new encryption: the server answers with the entry it has (L-9.5-9).
+ * Nothing leaves when the server takes none, when the bytes are not an app's
+ * encrypted backup (UNSUPPORTED both), or above `limits.app_backup_size`
+ * (LIMIT). `size` is that of the encrypted bytes `sealed` gives; `platform`
+ * (NULL or "") overrides the configuration's. The library's own transports
+ * send it a piece at a time; one of lantern_transport_create() is given the
+ * whole body, in memory. LANTERN_ABSENT: sent, and the answer is of a newer
+ * schema. */
+LANTERN_API lantern_status lantern_client_send_app_backup(lantern_client* client, const char* homebrew,
+    lantern_upload_source* sealed, uint64_t size, const char* platform, lantern_app_backup** out,
+    lantern_error* error);
+/* Downloads a backup of `homebrew` and gives what it holds to `out`, a chunk
+ * at a time. One of another homebrew than `homebrew`, of another scheme or
+ * key is REFUSED before anything is downloaded (L-9.5-15). Only on LANTERN_OK does `out` hold the content:
+ * on an error it is told to restart, and nothing of it is to be used. Ask the
+ * user again before it replaces what the device holds (L-9.5-18). */
+LANTERN_API lantern_status lantern_client_open_app_backup(lantern_client* client, const char* homebrew,
+    const lantern_app_backup* backup, const lantern_save_key* key, lantern_download_sink* out,
+    lantern_error* error);
+LANTERN_API lantern_status lantern_client_delete_app_backup(
+    lantern_client* client, const lantern_app_backup* backup, lantern_error* error);
+/* Erases all the account has of a homebrew, from every device: on `platform`
+ * (or the configuration's), or on all when neither is given. No error when
+ * there was none. */
+LANTERN_API lantern_status lantern_client_delete_app_backups(
+    lantern_client* client, const char* homebrew, const char* platform, lantern_error* error);
+
 /* The primitives, for the test vectors. */
 LANTERN_API bool lantern_hkdf_sha256(const uint8_t* salt, size_t salt_size, const uint8_t* ikm,
     size_t ikm_size, const uint8_t* info, size_t info_size, uint8_t* out, size_t out_size);

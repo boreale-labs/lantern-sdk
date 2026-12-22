@@ -6,7 +6,7 @@
  * as a verification (L-4.2-16).
  */
 
-import type { ServerIcon } from "./generated/models.ts";
+import type { MessageImage, ServerIcon } from "./generated/models.ts";
 import { sha256Hex } from "./sha256.ts";
 
 /** The largest icon, in bytes. */
@@ -68,16 +68,29 @@ export function imageShape(data: Uint8Array): ImageShape | undefined {
 }
 
 /**
+ * The first thing wrong with the bytes `data` of an image a document describes, its dimensions apart; its shape when
+ * nothing is.
+ */
+export function pictureProblem(
+  said: ServerIcon | MessageImage,
+  data: Uint8Array,
+  limit: number,
+): IconProblem | ImageShape {
+  if (data.length !== said.size || data.length > limit) return "size";
+  if (sha256Hex(data) !== said.sha256) return "sha256";
+  const shape = imageShape(data);
+  if (shape === undefined || shape.type !== said.type) return "type";
+  return shape.animated ? "animated" : shape;
+}
+
+/**
  * The first thing wrong with the bytes `data` an icon's address gave, before anything decodes them; undefined when a
  * client may show it. With a problem it shows something of its own, and no error.
  */
 export function iconProblem(icon: ServerIcon, data: Uint8Array): IconProblem | undefined {
-  if (data.length !== icon.size || data.length > ICON_LIMIT) return "size";
-  if (sha256Hex(data) !== icon.sha256) return "sha256";
-  const shape = imageShape(data);
-  if (shape === undefined || shape.type !== icon.type) return "type";
-  if (shape.animated) return "animated";
-  const { width, height } = shape;
+  const found = pictureProblem(icon, data, ICON_LIMIT);
+  if (typeof found === "string") return found;
+  const { width, height } = found;
   if (width !== height || width !== icon.width || width < ICON_SIDES[0] || width > ICON_SIDES[1]) return "dimensions";
   return undefined;
 }
