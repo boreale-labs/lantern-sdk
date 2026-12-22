@@ -21,8 +21,17 @@ export 'src/server/events.dart'
     show EventAudience, EventHub, EventOptions, HubEvent, eventScopes;
 export 'src/server/library.dart';
 export 'src/server/message.dart';
+export 'src/server/message_parts.dart' show MessageParts;
 export 'src/server/messages.dart'
-    show MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject;
+    show
+        MemoryMessages,
+        MessageLimits,
+        MessageStore,
+        Recipient,
+        StoredImage,
+        StoredMessage,
+        Subject,
+        UnknownImageException;
 export 'src/server/problem.dart';
 export 'src/server/requests.dart';
 export 'src/server/saves.dart';

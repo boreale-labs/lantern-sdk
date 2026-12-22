@@ -32,7 +32,9 @@ messages.close();
 - **Private**: a file is made readable by its owner alone (on Windows, it takes
   the folder's rights). A link in its place is refused.
 - **Versioned**: a file written by a newer version is refused
-  (`StoreSchemaException`) and left as it is.
+  (`StoreSchemaException`) and left as it is. A file of `SqliteMessages` from before
+  the messages' blocks, images and buttons gains their tables and keeps its
+  schema, so an older version still opens it.
 - **Shared**: several processes, and several isolates, may open the same file,
   and make it at the same moment. A call works at once on the isolate that makes
   it, and waits up to five seconds for another one that writes.

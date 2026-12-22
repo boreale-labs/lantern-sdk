@@ -128,6 +128,11 @@ const List<String> requiredWithWrite = [
   'messages.refused',
   'messages.rate-limit',
   'messages.admin',
+  'messages.parts',
+  'messages.quiet',
+  'messages.image',
+  'messages.answer',
+  'messages.views',
   'messages.event',
 ];
 

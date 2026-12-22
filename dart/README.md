@@ -115,6 +115,34 @@ there.
   `body` and `author` as plain text, open no address found in them unless the
   user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23).
   The event `message` says when to read again and never holds the text.
+
+  A message of the server may hold more than its text: a level, a display,
+  blocks, an image, buttons. `shown` says what to show of it from what your app
+  can do (`Abilities`): the level, whether it counts in the badge, the display,
+  its blocks or its `body`, the buttons. A part it does not know is never an
+  error, and the text is always enough:
+
+  ```dart
+  const able = Abilities(actions: {'open_title', 'link', 'answer'});
+  for (final message in (await client.messages()).items) {
+    final seen = shown(message, able);
+    // Checked before anything decodes it; null: show the message without it.
+    final image = message.image;
+    final picture = image == null ? null : await client.messageImage(image);
+  }
+  await client.answerMessage(id, 'yes'); // a choice of its button `answer`
+  ```
+
+  Before a link opens, ask, with its host (`linkHost`). `shareViews(true)`,
+  only when the user says so, lets the administrators see when a message was
+  seen; `saySeen` then says it, and sends nothing while the account did not
+  agree. An administrator's app writes the same parts with `sendAdminMessage`
+  (`rich:`, `plainRich` giving the text of `body`, `display:`, `actions:`, and
+  `image:`, which `keepMessageImage` sends first): they are refused before they
+  are sent when the server does not announce them in `limits`.
+  `adminMessageRecipients` gives whom a message went to and their answers: an
+  account whose `views` is false does not share what it saw, never show it as
+  "not seen".
 - **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
   and `serverIcon` (of `Client` and `StaticLibrary`) gives its icon's bytes once
   checked (size, SHA-256, PNG or JPEG, a square of 64 to 512 pixels, not
@@ -244,7 +272,15 @@ there.
   exchanges `messages` with the administrators (§ 5.9), within
   `MessageLimits`; `writeMessage`, `messagesOf`, `everyMessage` and
   `messageCounts` are for the server's own pages, `revokeDevice` and
-  `activityOf` too. Give the scopes `account` and `messages` to the accounts
+  `activityOf` too. `ServerOptions.messageParts` says what the administrators may
+  put beyond a text: `MessageParts()` is everything (the level `quiet`, displays,
+  text in blocks, an image, buttons, who saw it), `MessageParts.none()`, the
+  default, a text alone. `setMessageParts` changes it while the server runs: a
+  part turned off leaves every message, those written before included, and
+  turning `views` off erases what was seen. `keepMessageImage` and
+  `messageRecipients` are for the server's own pages. A `MessageStore` of the
+  application's own has these methods to add (`answer`, `saw`, `recipients`,
+  `keepImage`…). Give the scopes `account` and `messages` to the accounts
   that should have them; a device paired before asks for them by pairing again.
   A `Tokens` of the application's own implements `update` (the device's name,
   its app, when it last came), which must not bring back a token revoked
