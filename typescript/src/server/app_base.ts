@@ -57,6 +57,7 @@ import {
   unauthorized,
 } from "./http.ts";
 import type { Account, Authenticate, Library } from "./library.ts";
+import { type MessageParts, partsLimits, partsOffered } from "./message_parts.ts";
 import {
   MemoryMessageStore,
   type MessageLimits,
@@ -130,6 +131,7 @@ export abstract class AppBase {
   readonly #purged = new Map<string, number>();
   readonly #fileOf = new Map<string, Downloaded>();
   #messageWrites: Promise<unknown> = Promise.resolve();
+  #messageParts: Readonly<MessageParts>;
   /** The origins whose pages may read this server (SPEC.md § 2.5), `*` for every one. */
   readonly corsOrigins: ReadonlySet<string>;
   /** The routes going away (SPEC.md § 3.4), by path below the base. */
@@ -241,6 +243,8 @@ export abstract class AppBase {
     this.messageLimits = messageLimits(options.messageLimits);
     this.messageMinute = new Limiter(this.messageLimits.perMinute, 60);
     this.messageDay = new Limiter(this.messageLimits.perDay, 86400);
+    this.#messageParts = partsOffered(options.messageParts);
+    void this.stopUnsharedViews().catch((e) => this.onError(e));
     for (const origin of options.corsOrigins ?? []) {
       if (origin !== "*" && !ORIGIN.test(origin))
         throw new RangeError(
@@ -251,6 +255,31 @@ export abstract class AppBase {
     this.deprecated = checkDeprecated(options.deprecated ?? {});
     if (this.hub !== undefined || this.requestStore !== undefined)
       library.subscribe?.((changes) => void this.libraryChanged(changes).catch((e) => this.onError(e)));
+  }
+
+  /**
+   * What the administrators' messages may hold beyond a text (SPEC.md § 5.9), and whether views are taken:
+   * `setMessageParts()` changes it.
+   */
+  get messageParts(): Readonly<MessageParts> {
+    return this.#messageParts;
+  }
+
+  /**
+   * Sets `messageParts` while the server runs, as its option does (undefined: a text alone). A part turned off leaves
+   * every message at once, those written before included (L-5.9-25); turning `views` off erases every view and every
+   * agreement to give them (L-5.9-58), done when the promise settles. It rejects with a RangeError, and nothing
+   * changes, outside § 5.9.
+   */
+  async setMessageParts(parts?: Partial<MessageParts> | true): Promise<void> {
+    this.#messageParts = partsOffered(parts);
+    await this.stopUnsharedViews();
+  }
+
+  /** Erases every view when none is taken (L-5.9-58). */
+  private async stopUnsharedViews(): Promise<void> {
+    if (this.messageStore !== undefined && !this.#messageParts.views)
+      await this.writingMessages(async () => this.messages.stopViews());
   }
 
   /**
@@ -372,21 +401,26 @@ export abstract class AppBase {
   }
 
   /**
-   * The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an admin,
+   * The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own counts; to an admin,
    * with whose conversation it is, when a message was written.
    */
   private visibleMessage(account: Account, e: HubEvent): Record<string, unknown> | undefined {
     if (account.state === "frozen") return undefined;
-    const { unread: counts, ...data } = e.data;
-    const unread =
-      typeof counts === "object" && counts !== null && account.name !== undefined && Object.hasOwn(counts, account.name)
-        ? (counts as Record<string, unknown>)[account.name]
+    const { unread: counts, unread_quiet: quietCounts, ...data } = e.data;
+    const own = (of: unknown): unknown =>
+      typeof of === "object" && of !== null && account.name !== undefined && Object.hasOwn(of, account.name)
+        ? (of as Record<string, unknown>)[account.name]
         : undefined;
+    const unread = own(counts);
+    const quiet = own(quietCounts);
     const mine = unread !== undefined && account.scopes.has("messages");
     const admin = data["id"] !== undefined && account.scopes.has("admin");
     if (!mine && !admin) return undefined;
     if (admin && e.audience.user !== undefined) data["user"] = e.audience.user;
-    if (mine) data["unread"] = unread;
+    if (mine) {
+      data["unread"] = unread;
+      if (quiet !== undefined) data["unread_quiet"] = quiet;
+    }
     return data;
   }
 
@@ -796,6 +830,8 @@ export abstract class AppBase {
     if (["pairing", "signatures", "admin", "account", "account.read", "sign_out"].includes(family))
       return this.accounts !== undefined;
     if (family === "messages" || family === "admin.messages") return this.messageStore !== undefined;
+    if (family === "messages.image" || family === "admin.messages.image")
+      return this.messageStore !== undefined && this.messageParts.image > 0;
     if (family === "icon") return this.about?.iconFile !== undefined;
     if (family === "changes") return this.library.families.has("library") && this.library.journal() !== undefined;
     return this.library.families.has(family);
@@ -825,6 +861,12 @@ export abstract class AppBase {
       return;
     }
     if (family === "account") return; // whatever the token's scopes (SPEC.md § 5.8)
+    if (family === "messages.image") {
+      // Who may see a message with it (L-5.9-37).
+      if (!account.scopes.has("messages") && !account.scopes.has("admin"))
+        throw new HttpProblem(403, "forbidden", "This account lacks the scope messages.");
+      return;
+    }
     const scope = SCOPE_OF[family];
     if (scope === undefined || !account.scopes.has(scope))
       throw new HttpProblem(403, "forbidden", `This account lacks the scope ${scope}.`);
@@ -889,7 +931,7 @@ export abstract class AppBase {
     if (features["peers"] && this.grantKey !== undefined) {
       doc["peers"] = { key: toBase64((await this.grantKey).publicKey), grant_lifetime: this.grantLifetime };
     }
-    const limits: Record<string, number> = { page_size: this.pageLimit };
+    const limits: Record<string, unknown> = { page_size: this.pageLimit };
     if (features["events"]) {
       limits["heartbeat"] = this.streams.heartbeat;
       limits["event_streams"] = this.streams.streams;
@@ -909,6 +951,7 @@ export abstract class AppBase {
       limits["messages_per_day"] = m.perDay;
       limits["messages_kept"] = m.kept;
       limits["message_days"] = m.days;
+      Object.assign(limits, partsLimits(this.messageParts));
     }
     doc["limits"] = limits;
     return doc;
@@ -1059,7 +1102,14 @@ export abstract class AppBase {
 
   /** Erases what is older than `message_days` or past its `expires` (L-5.9-19). */
   protected async purgeMessages(now = false): Promise<void> {
-    if (this.due("messages", now)) await this.messages.purge(AppBase.ago(this.messageLimits.days * 86400), utc());
+    if (!this.due("messages", now)) return;
+    await this.messages.purge(AppBase.ago(this.messageLimits.days * 86400), utc());
+    await this.sweepMessageImages();
+  }
+
+  /** Erases the images whose last message is gone, and those no message named within a day (L-5.9-36). */
+  protected async sweepMessageImages(): Promise<void> {
+    await this.messages.sweepImages(AppBase.ago(86400));
   }
 
   /** Those not yet to be erased: none is shown past its time, whenever it is erased. */
@@ -1084,11 +1134,19 @@ export abstract class AppBase {
     return this.live(await this.messages.every(user));
   }
 
-  /** The messages an account sees, and those of the server it has not read. */
-  async messageCounts(user: string): Promise<{ messages: number; unread: number }> {
+  /**
+   * The messages an account sees, those of the server it has not read, and those of the level `quiet` among these when
+   * the server offers it.
+   */
+  async messageCounts(user: string): Promise<{ messages: number; unread: number; unreadQuiet?: number }> {
     const seen = await this.messagesOf(user);
     const read = await this.messages.readUpTo(user);
-    return { messages: seen.length, unread: seen.filter((m) => m.sender === "server" && m.seq > read).length };
+    const unread = seen.filter((m) => m.sender === "server" && m.seq > read);
+    return {
+      messages: seen.length,
+      unread: unread.length,
+      ...(this.messageParts.quiet ? { unreadQuiet: unread.filter((m) => m.level === "quiet").length } : {}),
+    };
   }
 
   // Rating caps (SPEC.md § 5.6).

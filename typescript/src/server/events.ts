@@ -37,7 +37,7 @@ export interface LibraryChange {
 }
 
 /**
- * An event kept: its place in the journal, its type, its data, and who may see it. The `unread` of a `message` holds
+ * An event kept: its place in the journal, its type, its data, and who may see it. The `unread` and `unread_quiet` of a `message` hold
  * each account's own count, by its name: whoever reads it is given theirs alone (§ 18.2).
  */
 export interface HubEvent {
