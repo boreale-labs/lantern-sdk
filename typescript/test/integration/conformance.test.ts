@@ -5,8 +5,8 @@
  * and with a token bound to its key, with `--admin-writes` (accounts made,
  * then deleted) and `--peer` (a PeerServer of the toolkit's, holding the
  * demo's files). The demo offers every family of draft 0.11: sections, save
- * backups (encrypted ones too), cheat writes, requests and messages among
- * them, which the suite writes then deletes. With its token, which holds every scope, the
+ * backups (encrypted ones too), cheat writes, requests, messages and telemetry
+ * among them, which the suite writes then deletes. With its token, which holds every scope, the
  * demo reaches every level LEVELS says. Then lantern-static writes
  * the demo as a static library, which the suite's `--static` checks.
  */
@@ -23,6 +23,7 @@ import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
 import * as ed25519 from "../../src/ed25519.ts";
 import { bytes } from "../../src/index.ts";
+import { SqliteTelemetryStore } from "../../src/node/index.ts";
 import {
   DiscoveryResponder,
   fetchHandler,
@@ -204,6 +205,14 @@ const WITH_TOKEN = [
   "messages.answer",
   "messages.views",
   "messages.event",
+  "telemetry.limits",
+  "telemetry.list",
+  "telemetry.refused",
+  "telemetry.cycle",
+  "telemetry.stop",
+  "telemetry.uses",
+  "telemetry.history",
+  "telemetry.end",
   // Draft 0.5.
   "e2e.upload",
   "events.stream",
@@ -227,11 +236,11 @@ const WITH_TOKEN = [
   "sync.installed",
   "sync.malformed",
   "sync.limits",
-  ...["events", "peers", "sync"].map((f) => `features.${f}`),
+  ...["events", "peers", "sync", "telemetry"].map((f) => `features.${f}`),
 ];
 /** The levels the demo reaches with its token (SPEC.md § 17). */
 const LEVELS =
-  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas";
+  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas";
 
 /** A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4). */
 async function demoPeer(app: LanternApp): Promise<{ url: string; discoveryPort: number; close(): Promise<void> }> {
@@ -391,6 +400,29 @@ for (const adapter of ["node:http", "fetchHandler"]) {
     }
   });
 }
+
+describe("the conformance suite against the demo, with other settings of telemetry", () => {
+  for (const uses of [["view", "history"], ["statistics"], []])
+    test(uses.join(", ") || "off (L-5.10-5, L-5.10-23, L-5.10-36)", async () => {
+      const telemetry = new SqliteTelemetryStore(join(folder, `telemetry-${uses.length}.db`));
+      const app = await makeLantern({ telemetry, telemetrySettings: { uses, historyDays: null, size: 1 << 16 } });
+      const served = await listen(app);
+      let report: string;
+      try {
+        ({ report } = await suite(served.url, true));
+      } finally {
+        app.shutdown(1);
+        await served.close();
+        telemetry.close();
+      }
+      const mine = new Map(
+        [...report.matchAll(/^(\w+)\s+§ \S+\s+(telemetry\.\S+|features\.telemetry)/gm)].map((m) => [m[2], m[1]]),
+      );
+      assert.ok(mine.size > 0, report);
+      assert.equal([...mine.values()].includes("FAIL"), false, report);
+      assert.equal(mine.get("telemetry.cycle") === "PASS", uses.length > 0, report);
+    });
+});
 
 describe("the conformance suite against the demo, served over TLS", () => {
   test("§ 2's transport checks and the fingerprint on the approval page pass", async () => {

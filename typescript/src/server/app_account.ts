@@ -85,6 +85,8 @@ export abstract class AppAccount extends AppRequests {
       Object.assign(totals, { messages, unread, ...(unreadQuiet !== undefined ? { unread_quiet: unreadQuiet } : {}) });
       if (this.messageParts.views) doc["views"] = await this.messages.sharesViews(user.name);
     }
+    if (this.telemetry !== undefined && this.may(account, "telemetry"))
+      totals.telemetry = (await this.telemetry.entries({ user: user.name })).length;
     doc["device"] = AppAccount.ownDevice(account, user, device);
     doc["totals"] = totals;
     return jsonResponse(request, doc);

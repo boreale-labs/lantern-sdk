@@ -184,8 +184,16 @@ pub(super) struct Recorded {
     platform: Option<String>,
     title_id: Option<String>,
     changes: Vec<LibraryChange>,
-    /// The `unread` of a `message`: each account's own count, given to it alone (SPEC.md § 18.2).
-    unread: HashMap<String, i64>,
+    /// The `unread` and the `unread_quiet` of a `message`: each account's own count, given to it alone (SPEC.md § 18.2).
+    unread: HashMap<String, Unread>,
+}
+
+/// An account's count of the messages of the server it has not read, and of
+/// those of the level `quiet` among them, on a server that has it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Unread {
+    pub all: i64,
+    pub quiet: Option<i64>,
 }
 
 impl Recorded {
@@ -535,7 +543,10 @@ fn message_seen(seer: &Seer, rec: &Recorded) -> Option<Map<String, Value>> {
     }
     let mut data = rec.data.clone();
     if let Some(unread) = unread {
-        data.insert("unread".to_owned(), json!(unread));
+        data.insert("unread".to_owned(), json!(unread.all));
+        if let Some(quiet) = unread.quiet {
+            data.insert("unread_quiet".to_owned(), json!(quiet));
+        }
     }
     if admin && let Some(user) = &rec.user {
         data.insert("user".to_owned(), json!(user));
@@ -1080,14 +1091,16 @@ pub(super) fn sync_data(collection: &str, rev: i64) -> Recorded {
     )
 }
 
-/// The data of a message event (SPEC.md § 18.2): the id and the side of a message written, or
+/// The data of a message event (SPEC.md § 18.2): the id, the side and the level (of the server's) of a message written, or
 /// nothing when only what is read or removed changed; with each account's count of unread ones.
 pub(super) fn message_data(
-    written: Option<(&str, &str)>,
-    unread: HashMap<String, i64>,
+    written: Option<(&str, &str, Option<&str>)>,
+    unread: HashMap<String, Unread>,
 ) -> Recorded {
-    let pairs = written.map_or_else(Vec::new, |(id, from)| {
-        vec![("id", json!(id)), ("from", json!(from))]
+    let pairs = written.map_or_else(Vec::new, |(id, from, level)| {
+        let mut pairs = vec![("id", json!(id)), ("from", json!(from))];
+        pairs.extend(level.map(|level| ("level", json!(level))));
+        pairs
     });
     let mut event = Recorded::new("message", document(&pairs));
     event.unread = unread;

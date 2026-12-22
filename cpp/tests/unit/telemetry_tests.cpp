@@ -656,6 +656,27 @@ TEST_CASE("telemetry client: a document above the server's limit does not leave"
     CHECK(s.transport.requests.empty());
 }
 
+// A server that offers no use any more keeps the entry, for what was stopped; and a history has no longest
+// length.
+TEST_CASE("telemetry: an entry without a use is read as another")
+{
+    const auto entry
+        = read_telemetry_entry(R"({"schema":1,"platform":"switch","console":"Q7rT2mXv9KpLw4ZsB1nYcE",
+        "homebrew":"org.example.shelf","received":"2026-12-22T19:30:00Z","size":184,"device":"Living room",
+        "device_id":"d_1","uses":[],"sections":[],"refused":[],"stopped":["view"],
+        "telemetry":{"schema":1,"consent":"Zk3vQ0s1T9bXhR7mWc2LpA","uses":[],"history_days":9007199254740991,
+            "app":{"name":"Example Shelf","version":"2.7.0"}}})");
+    REQUIRE(entry);
+    REQUIRE(*entry);
+    CHECK((*entry)->uses.empty());
+    REQUIRE((*entry)->telemetry);
+    const Telemetry& document = *(*entry)->telemetry;
+    CHECK(document.uses.empty());
+    REQUIRE(document.history_days);
+    CHECK(document.history_days->value == 9'007'199'254'740'991U);
+    CHECK_FALSE(telemetry_problem(document).empty()); // a document that is sent has a use
+}
+
 // A console has little memory, and gives its own: a library of 300 games, their updates and 12 weeks of play.
 TEST_CASE("telemetry: what a large document takes of memory")
 {

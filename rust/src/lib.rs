@@ -27,7 +27,7 @@ pub mod http;
 pub mod http_transport;
 pub mod icon;
 pub mod limits;
-mod messages;
+pub mod messages;
 pub mod missing;
 pub mod pairing;
 pub mod peer_trust;
