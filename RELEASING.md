@@ -37,10 +37,12 @@ Where it is written, all by release-please (`release-please-config.json`,
 Each of these lines carries an `x-release-please-version` marker (or sits
 between `x-release-please-start-version` and `x-release-please-end`): a
 new place that states the version gets one, and an entry in
-`extra-files`. Three files are made from them on the release pull request
+`extra-files`. Five files are made from them on the release pull request
 by `release-please.yml`, since release-please cannot write them:
 `typescript/package-lock.json` and `rust/Cargo.lock` (their copies of the
-version) and `c/abi/lantern.abi` (which records the header's version string).
+version), `c/abi/lantern.abi` (which records the header's version string),
+`sdk.json` (which says the version to the site) and
+`site/assets/sdk-playground.js` (which bundles the TypeScript library).
 `python3 tools/release_versions.py` lists them all; the release refuses to
 start unless each states the tag's version.
 
@@ -53,7 +55,7 @@ version: they follow the C API's own policy (`c/README.md`).
    is a Conventional Commit with a scope (`feat(cpp): …`, `fix(python): …`).
 2. On every push to `main`, `release-please.yml` keeps a pull request
    **`chore(main): release X.Y.Z`** up to date: `CHANGELOG.md`, the version
-   in every language, then the lock file and the ABI dump brought along.
+   in every language, then the files made from them brought along.
    The usual checks run on it, and `release-check.yml` builds every part
    of the release twice.
 3. Merging that pull request creates the tag `vX.Y.Z` and its GitHub
