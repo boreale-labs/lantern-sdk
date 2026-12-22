@@ -370,6 +370,64 @@ func TestSeveralOpeningsOfAFileShareIt(t *testing.T) {
 	}
 }
 
+// openEnv names, for a process that TestSeveralProcessesMakeOneFile starts, the folder it opens files in.
+const openEnv = "LANTERN_TEST_STORES"
+
+// rounds is how many new files the processes make together.
+const rounds = 10
+
+// The same between processes, all making a new file at the same moment.
+func TestSeveralProcessesMakeOneFile(t *testing.T) {
+	if folder := os.Getenv(openEnv); folder != "" {
+		openTogether(t, folder)
+		return
+	}
+	const processes = 4
+	folder := t.TempDir()
+	var wg sync.WaitGroup
+	for n := range processes {
+		wg.Go(func() {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestSeveralProcessesMakeOneFile$", "-test.count=1")
+			cmd.Env = append(os.Environ(), openEnv+"="+folder)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("process %d: %v\n%s", n, err, out)
+			}
+		})
+	}
+	wg.Wait()
+	for round := range rounds {
+		items, err := openActivity(t, filepath.Join(folder, fmt.Sprint(round))).Activity(ctx, "lea", time.Time{})
+		if err != nil || len(items) != processes {
+			t.Errorf("file %d: %d items %v", round, len(items), err)
+		}
+	}
+}
+
+// openTogether opens a new file every 50 ms of the clock, which every process reads alike, and keeps an item in it.
+func openTogether(t *testing.T, folder string) {
+	const step = 50 * time.Millisecond
+	ready := filepath.Join(folder, "start")
+	if f, err := os.OpenFile(ready, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+		f.Close() // the first process says when all start
+	}
+	st, err := os.Stat(ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := st.ModTime().Add(time.Second)
+	for round := range rounds {
+		time.Sleep(time.Until(start.Add(time.Duration(round) * step)))
+		store, err := sqlitestore.OpenActivity(filepath.Join(folder, fmt.Sprint(round)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Add(ctx, server.StoredActivity{ID: fmt.Sprint(os.Getpid()), User: "lea", Kind: "save", Time: at}, at); err != nil {
+			t.Fatal(err)
+		}
+		store.Close()
+	}
+}
+
 // What a device did is kept even when it hung up before the answer.
 func TestARequestThatEndedCutsNothingShort(t *testing.T) {
 	ended, end := context.WithCancel(ctx)
