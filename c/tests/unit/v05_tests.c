@@ -132,7 +132,7 @@ static void codes_and_families(void)
     CHECK(lantern_client_offers(s.client, LANTERN_FAMILY_SYNC) == 1);
     CHECK(lantern_client_offers(s.client, LANTERN_FAMILY_ENCRYPTED_SAVES) == 1);
     CHECK(lantern_client_offers(s.client, LANTERN_FAMILY_DELTAS) == 1);
-    CHECK(lantern_client_offers(s.client, 18) == 0);
+    CHECK(lantern_client_offers(s.client, 19) == 0);
     uint64_t heartbeat = 0;
     CHECK(lantern_handshake_limits_get_heartbeat(lantern_handshake_get_limits(s.shake), &heartbeat)
         && heartbeat == 15);
