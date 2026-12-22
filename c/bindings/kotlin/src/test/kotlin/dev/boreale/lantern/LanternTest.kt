@@ -173,10 +173,11 @@ class LanternTest {
             assertTrue("messages" in account.scopes)
 
             val page = assertNotNull(it.messages())
-            assertEquals(listOf("m_58", "m_57", "m_50"), page.items.map { message -> message.id })
-            assertEquals(1L, page.unread)
+            assertEquals(page.items.count { message -> message.read == false }.toLong(), page.unread)
             assertEquals("", page.next)
-            val (answer, question, announcement) = page.items
+            // By their ids: the specification's example gains messages with its drafts
+            val (answer, question, announcement) =
+                listOf("m_58", "m_57", "m_50").map { id -> page.items.single { message -> message.id == id } }
             assertEquals("Camille", answer.author)
             assertEquals("It is there now, with its update.\nHave a good game! \uD83C\uDFAE", answer.body)
             assertEquals(false, answer.read)
