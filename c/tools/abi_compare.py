@@ -49,6 +49,8 @@ BREAKING = [
 ]
 
 
+# "int (void*)*" in libabigail 2.4, "int (*)(void*)" in 2.9
+FUNCTION_POINTER = re.compile(r"\s*underlying type '(.*\)\*|.*\(\*\)\(.*\))' changed:")
 MEMBER_CHANGE = re.compile(r"^\s*\d+ data members? changes?:")
 
 
@@ -73,7 +75,7 @@ def only_reaches_a_function(lines: list[str], member: int) -> bool:
     if not re.fullmatch(r"\s*type of '.*' changed:", lines[member]):
         return False
     under = children(lines, member)
-    if len(under) == 1 and re.fullmatch(r"\s*underlying type '.*\)\*' changed:", lines[under[0]]):
+    if len(under) == 1 and re.fullmatch(FUNCTION_POINTER, lines[under[0]]):
         under = children(lines, under[0])
     if len(under) != 1 or not re.match(r"\s*in pointed to type 'function type ", lines[under[0]]):
         return False

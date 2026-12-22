@@ -15,7 +15,9 @@ from pathlib import Path
 HEADER = """#define LANTERN_C_ABI_VERSION 1
 #include <stddef.h>
 typedef struct request { size_t size; int kind; } request;
-typedef struct callbacks { size_t size; int (*send)(void*, const request*); void* user; } callbacks;
+typedef struct found { size_t size; int port; } found;
+typedef int (*handler)(void*, const found*);
+typedef struct callbacks { size_t size; handler on_found; int (*send)(void*, const request*); void* user; } callbacks;
 int api(const callbacks* c);
 """
 SOURCE = '#include "lantern/lantern.h"\nint api(const callbacks* c) { return (int)c->size; }\n'
@@ -23,12 +25,16 @@ SOURCE = '#include "lantern/lantern.h"\nint api(const callbacks* c) { return (in
 ALLOWED = {
     "nothing": ("", ""),
     "a member appended behind a callback": ("int kind; }", "int kind; void* check; }"),
+    "a member appended behind a named callback": ("int port; }", "int port; void* uid; }"),
     "a member appended": ("void* user; }", "void* user; int more; }"),
 }
 BREAKS = {
     "a parameter added": ("const request*)", "const request*, int)"),
     "a parameter's type": ("const request*)", "const char*)"),
     "a callback's return type": ("int (*send)", "long (*send)"),
+    "a named callback's parameter": ("const found*)", "const char*)"),
+    "a named callback's return type": ("int (*handler)", "long (*handler)"),
+    "a member's type, behind a named callback": ("int port;", "long port;"),
     "members swapped": ("int (*send)(void*, const request*); void* user;", "void* user; int (*send)(void*, const request*);"),
     "a member's type, behind a callback": ("int kind;", "long kind;"),
     "a member inserted, behind a callback": ("int kind;", "void* check; int kind;"),
