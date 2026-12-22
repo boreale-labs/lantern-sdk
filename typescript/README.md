@@ -12,16 +12,18 @@ scope and names it mirrors.
 **Status: early, complete for draft 0.11, client and server toolkit.** The client speaks every
 route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery (Node), events (a stream over fetch
-and long polls), grants, mirrors and peers, sync, end-to-end encrypted
+and long polls), grants, mirrors and peers, sync, telemetry once its user
+agreed to it, end-to-end encrypted
 saves, static libraries and differential updates (a newer version put
 together from the bytes of an older one, § 22). The server toolkit pairs devices, checks signed
 requests, and serves the read routes, sections, save backups (encrypted ones
 kept as sent), cheat writes, requests, invitations, rating caps, the
 administration API (deleting accounts included), each account's devices and
-what they did, messages between accounts and administrators, events, grants and sync,
+what they did, messages between accounts and administrators, the telemetry their users agreed to, events, grants and sync,
 chunk indexes and the answers a browser's page needs (CORS), with a peer server and a static library generator beside it; it reaches
 every level of draft 0.11, **Lantern Core +titles +homebrew +saves +cheats
-+requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas**, in the
++requests +account +messages +admin +events +peers +sync +encrypted_saves
++telemetry +deltas**, in the
 specification's conformance suite, through `node:http` and through web
 Requests, and its static libraries reach **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). Nothing is published on npm
@@ -252,6 +254,61 @@ for await (const who of client.iterAdminMessageRecipients(sent.id)) show(who); /
 What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client.serverIcon()` gives its icon's bytes once checked, or `undefined`: then show something of your own. It
 proves nothing of who the server is.
+
+### Telemetry
+
+What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for
+it and once its user agreed, each section and each use on its own (§ 5.10). `telemetry` holds the rules, and does no
+input or output; the client sends nothing outside of them.
+
+```ts
+import { Agreement, Gone, newConsoleId, telemetry } from "lantern-protocol";
+
+const APP = "org.example.shelf"; // the app's own homebrew id
+const id = kept.console ?? newConsoleId(); // drawn at random, never from the hardware: keep it
+let agreed = kept.agreement ? Agreement.fromJSON(JSON.parse(kept.agreement)) : undefined;
+let plan = await client.planTelemetry(agreed);
+if (plan.ask) {
+  // Name the server, each section, each use, how long a history is kept; nothing is ticked beforehand.
+  agreed = plan.answered(await myScreen(plan.ask)); // { sections, uses } they accepted; {}: refused, for good
+  kept.agreement = JSON.stringify(agreed);
+  plan = await client.planTelemetry(agreed);
+}
+
+const week = telemetry.weekOf(new Date(2026, 11, 14));
+const document = telemetry.document(
+  plan,
+  { name: "Paper Shelf", version: "2.7.0" },
+  {
+    system: { model: "switch-oled", version: "23.0.1" }, // leaves only if its user agreed to it
+    play: { first_week: week, last_week: week, titles: [{ title_id: "0100ABCD00010000", weeks: { [week]: 95 } }] },
+  },
+);
+if (document && agreed) {
+  // once a day at most
+  try {
+    agreed = agreed.taking(await client.sendTelemetry(id, APP, document, agreed));
+  } catch (e) {
+    if (!(e instanceof Gone)) throw e;
+    agreed = agreed.ended(); // stopped from elsewhere: their choice here too, and nothing asks again
+  }
+  kept.agreement = JSON.stringify(agreed);
+}
+
+await client.stopTelemetry(id, APP, "play"); // one section or use; without it, all of the app's; without any, everything
+agreed = agreed?.without("play");
+```
+
+- `planTelemetry()` asks for what is new only: a refused section is not asked again, and a longer history than the one
+  agreed to is asked once. A server that does not announce telemetry gets nothing: `ask` and `send` are `undefined`.
+- `document()` leaves out what was not agreed to, says what was refused, gives `undefined` when nothing may be sent, and
+  throws `DocumentError` for what a server would not take. A section not given is not known, which is not the same as an
+  empty one.
+- All of it asks for the scope `account`, sending included: ask for it when pairing. `iterTelemetry()` and
+  `telemetryEntry(id, APP)` give back what the server keeps, and `minutesPlayed()` tells the minutes of a week from a
+  week that is not known.
+- What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and
+  keeping telemetry out of its own backups.
 
 ### Events
 
@@ -736,7 +793,7 @@ until it is lifted. Without `accounts`, an
 `authenticate(request)` hook resolves the server's own tokens to an
 `Account` (one with a `key` is still checked for its signature).
 
-A server that must remember its pairings, requests, messages, activity, sync data and library
+A server that must remember its pairings, requests, messages, activity, telemetry, sync data and library
 changes across a restart takes the stores that keep them in SQLite files
 (`node:sqlite`, Node 22.20 or later; nothing to install) from
 `lantern-protocol/node`:
@@ -750,6 +807,7 @@ import {
   SqliteMessageStore,
   SqliteRequestStore,
   SqliteSyncStore,
+  SqliteTelemetryStore,
 } from "lantern-protocol/node";
 
 const app = new LanternApp(new MemoryLibrary({ journal: new SqliteJournal("journal.db") }), {
@@ -758,6 +816,7 @@ const app = new LanternApp(new MemoryLibrary({ journal: new SqliteJournal("journ
   messages: new SqliteMessageStore("messages.db"),
   requests: new SqliteRequestStore("requests.db"),
   sync: new SqliteSyncStore("sync.db"),
+  telemetry: new SqliteTelemetryStore("telemetry.db"), // off until telemetrySettings names a use, below
   events: { hub: new SqliteEventHub("events.db") }, // one hub for the processes of a server
   secret: SECRET, // the same in each process, or one's `since` tokens are refused by the others
 });
@@ -844,8 +903,8 @@ What `LanternApp` serves, with `accounts`:
   title comes into the library, or as the server decides
   (`app.setRequestStatus(id, "declined")`);
 - deleting an account (§ 5.7): `?confirm=` repeating its name, never the
-  caller's own, its devices, invitations, save backups, uploads, requests
-  activity, messages and sync data with it, at once (`Accounts.deleteUser`; a store without it
+  caller's own, its devices, invitations, save backups, uploads, requests,
+  activity, telemetry, messages and sync data with it, at once (`Accounts.deleteUser`; a store without it
   answers 409);
 - the account (§ 5.8): `GET /account` for any active token, its devices and its activity for the scope `account`,
   the device's new name, and signing out, a frozen account's device too. When each device last came is kept to
@@ -867,6 +926,8 @@ What `LanternApp` serves, with `accounts`:
   SHA-256 `await app.keepMessageImage(data)` gives, and `app.messageRecipients(id)` says who answered, and who saw it
   among those who agreed. An image is given to those who see a message with it, and erased with the last one. An
   account with a rating cap gets no button to a game (L-5.9-20);
+- telemetry (§ 5.10, with `telemetry: true` or a `TelemetryStore`): what the consoles say of themselves, for the
+  accounts that agreed; see [below](#telemetry-on-a-server);
 - events (§ 18, on by default; `events: false` turns them off): a stream of
   Server-Sent Events, never compressed, `retry` then `ready`, every event
   after `Last-Event-ID` or `?since=` (400 for an id never given, 410 for
@@ -889,15 +950,50 @@ What `LanternApp` serves, with `accounts`:
   form (400), `limits.sync_items` (413), deletions kept 30 days, `DELETE`
   giving a new generation; `MemorySyncStore` keeps it in memory.
 
-A family it is not given (no `saves`, no `requests`, no `messages`, a Library without
+A family it is not given (no `saves`, no `requests`, no `messages`, no `telemetry`, a Library without
 `sections()`) is at 0 in the handshake, and its routes answer `404`. The
 adapters read a body up to `app.bodyLimit` (a backup in one request, an
-upload's chunk, a cheat set), and answer `413` beyond it. Each piece is usable on its own:
+upload's chunk, a cheat set, a telemetry document), and answer `413` beyond it. Each piece is usable on its own:
 `jsonResponse()`, `problemResponse()`, `fileResponse()`, `platformOf()`,
 `readDocument()`, `Cursors` and `SinceTokens` (sealed with the server's
 secret, nothing kept), `checkHomebrew()`, `makePackage()`, `zipManifest()`.
 `DiscoveryResponder.start(app, { httpsPort })` answers LAN discovery on UDP
 47115 (local networks only, a few times a second per address).
+
+#### Telemetry on a server
+
+```ts
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  telemetry: new SqliteTelemetryStore("telemetry.db"), // or true, in memory, or a TelemetryStore of the server's own
+  telemetrySettings: {
+    uses: ["view", "statistics", "history"], // none by default: off until the owner says what it is for
+    days: 180,
+    historyDays: null, // a history without a limit; 365 by default
+  },
+});
+for (const entry of await app.telemetry.entries({ use: "statistics" })) // of the accounts that agreed to that use alone
+  count(await app.telemetry.document(entry, { use: "statistics" }));
+await app.telemetry.setSettings({ uses: ["view"] }); // later, from the server's own settings
+await app.telemetry.sweep(); // once a day
+```
+
+- A document is kept only for the uses and the sections both announced and agreed to; one entry by account, console and
+  app, the last document in place of the one before. The server's own pages read it with `use`, which gives nothing to a
+  use that is not in effect.
+- `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the
+  shorter of the owner's days and the days its user agreed to (`null`: no limit); an entry's `historySize` says what it
+  weighs.
+- Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A
+  document sent later under an agreement that ended gets `410`. A device's sign-out erases what it sent last, an
+  account's deletion everything, and the owner's withdrawing of a use or a section what was kept for it.
+  `SqliteTelemetryStore` overwrites what it erases, in its file and in its journal: keep the file out of your backups.
+- What is older than `days` goes when something is read or sent, and at `sweep()`.
+- Nothing of a document is logged, or said in an error. An entry past `entries` (64) for one account gets `413`, and none
+  is dropped.
+- Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
 
 `PeerServer` is a console's sharing (§ 19.4): one route, a file served by
 its SHA-256 to the holder of a grant that verifies by its server's
