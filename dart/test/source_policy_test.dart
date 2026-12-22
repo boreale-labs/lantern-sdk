@@ -22,7 +22,6 @@ const Set<String> _reviewed = {
   'src/static_export.dart: full[\'package\']! as Map<String, Object?>,',
   'src/static_export.dart: await _file(pkg as Map<String, Object?>, input),',
   'src/static_export.dart: Map<String, Object?>.of(pkg! as Map<String, Object?>)',
-  'src/static_export.dart: for (final pkg in full[\'packages\']! as List) strip(pkg),',
   // a map whose type the line above has just checked
   'src/server/respond.dart: return (value as Map<Object?, Object?>).cast<String, Object?>();',
   // guarded by the `is String` of the same expression

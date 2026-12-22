@@ -300,7 +300,7 @@ final class StaticWriter {
           if (full[key] case final List<Object?> more) {
             full[key] = [
               for (final pkg in more)
-                await _file(pkg! as Map<String, Object?>, input),
+                await _file(pkg as Map<String, Object?>, input),
             ];
           }
         }

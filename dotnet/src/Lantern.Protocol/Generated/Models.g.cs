@@ -1005,7 +1005,7 @@ public sealed class Message
 
     public MessageSubject? Subject { get; init; }
 
-    public bool? Read { get; init; }
+    public bool? IsRead { get; init; }
 
     public string? Device { get; init; }
 
@@ -1034,7 +1034,7 @@ public sealed class Message
             Expires = Read.Optional(data, "expires", where, Read.String),
             ReplyTo = Read.Optional(data, "reply_to", where, Read.String),
             Subject = Read.Lenient(data, "subject", where, MessageSubject.FromJson),
-            Read = Read.OptionalValue(data, "read", where, Read.Bool),
+            IsRead = Read.OptionalValue(data, "read", where, Read.Bool),
             Device = Read.Optional(data, "device", where, Read.String),
             User = Read.Optional(data, "user", where, Read.String),
             Extra = Read.Extras(data, Keys),
@@ -1089,7 +1089,7 @@ public sealed class Message
             o["subject"] = f11.ToJson();
         }
 
-        if (Read is { } f12)
+        if (IsRead is { } f12)
         {
             o["read"] = JsonValue.Create(f12);
         }

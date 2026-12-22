@@ -290,6 +290,8 @@ class CSharpGenerator(py.Generator):  # type: ignore[misc]
             name = pascal(f.attr.rstrip("_") if f.attr.endswith("_") else f.attr)
             if name in RESERVED or name == model.name:
                 name += "Value"
+            elif name == "Read":  # the class these models read themselves with
+                name = "IsRead"
             names.append((f, name))
         return names
 
