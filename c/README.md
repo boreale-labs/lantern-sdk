@@ -122,7 +122,9 @@ c/tools/xcframework.sh [build/xcframework]
 (`module CLantern`): an example of a binding, built and tested by the CI on
 macOS against the library installed (see its `Package.swift`). An app on
 iOS brings its own transport (URLSession) and keeps credentials in the
-keychain through the callbacks below.
+keychain through the callbacks below. Its `Client` reads the handshake and the
+server's icon, a page of apps with whether each is for the console the app
+runs on, the account and its messages, writes one, and signs out.
 
 `LibraryServer.swift` is the server side of it: a `LibraryServer` over a few
 apps held in memory, whose `handle(method:target:headers:body:)` is
@@ -136,8 +138,10 @@ that calls `handle()` in the process. Like the C server, it must not call
 ### Android: JNI
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
-stack, errors as exceptions; the handshake and a page of apps) and
-`lantern_jni.c`, its JNI side, one native method per C call. It is a Gradle
+stack, errors as exceptions; the same calls as the Swift one's) and
+`lantern_jni.c`, its JNI side, one native method per C call. Names and messages
+cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
+another way. It is a Gradle
 build too: the CI (`kotlin` in `c.yml`) compiles the file with warnings as
 errors and runs `src/test` on the JVM against the real library (the
 specification's examples answered by a Kotlin `Transport`), and builds the JNI
@@ -1108,5 +1112,5 @@ the reference server.
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
 | `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, a page of apps), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |
