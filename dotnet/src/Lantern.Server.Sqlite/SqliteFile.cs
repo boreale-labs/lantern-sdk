@@ -58,6 +58,8 @@ internal sealed class SqliteFile : IDisposable
                 // Read again under the lock: another process may just have made the tables
                 if (Version(what, schema) == 0)
                 {
+                    // SQLite keeps this text as it is given: the same bytes wherever the source was checked out
+                    tables = tables.ReplaceLineEndings("\n");
                     Execute(string.Create(CultureInfo.InvariantCulture, $"{tables}\n;\nPRAGMA user_version = {schema}"));
                 }
 
