@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl
 
 from lantern import ed25519, ratings
@@ -20,17 +20,28 @@ from lantern import signatures as sig
 from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
 from lantern._generated.models import (
     App,
+    Homebrew,
     MissingRequest,
     Rating,
 )
 from lantern.grants import LIFETIME_LIMIT, make_grant
+from lantern.homebrew import packages_of
 from lantern.http import Headers
 from lantern.limits import WORDS
 from lantern.missing import missing
 from lantern.profiles import served
+from lantern.server.about import ServerAbout, Text, in_language, language_of
 from lantern.server.accounts import (
     Accounts,
+    Device,
     utc,
+)
+from lantern.server.activity import (
+    ACTIVITY_DAYS,
+    ACTIVITY_DAYS_LIMIT,
+    ActivityStore,
+    StoredActivity,
+    new_activity_id,
 )
 from lantern.server.app_common import (
     ACCOUNT_FAMILIES,
@@ -71,6 +82,7 @@ from lantern.server.http import (
     unauthorized,
 )
 from lantern.server.library import Account, Authenticate, CheatWriter, ChunkSource, Library, SectionSource
+from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
 from lantern.server.paging import Cursors, Sealer, SinceTokens, SortKey, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page, slow_down
 from lantern.server.saves import (
@@ -104,7 +116,9 @@ class AppBase:
         name: str,
         base: str = "/api/lantern",
         software: tuple[str, str] | None = None,
-        motd: str | None = None,
+        motd: Text | None = None,
+        language: str = "en",
+        about: ServerAbout | None = None,
         authenticate: Authenticate | None = None,
         public: bool = True,
         anonymous_scopes: Sequence[str] = ("library", "cheats"),
@@ -134,6 +148,10 @@ class AppBase:
         save_limits: SaveLimits | None = None,
         encrypted_saves: bool = True,
         requests: RequestStore | None = None,
+        activity: ActivityStore | None = None,
+        activity_days: int = ACTIVITY_DAYS,
+        messages: MessageStore | None = None,
+        message_limits: MessageLimits | None = None,
         cheat_writes: bool = True,
         cors_origins: Iterable[str] = (),
         hsts: bool = False,
@@ -157,6 +175,10 @@ class AppBase:
             raise ValueError("grant_seed is an Ed25519 seed of 32 bytes")
         if not 1 <= grant_lifetime <= LIFETIME_LIMIT:
             raise ValueError("grant_lifetime is 1 to 900 seconds (SPEC.md § 19.3)")
+        if accounts is None and (activity is not None or messages is not None):
+            raise ValueError("activity and messages are an account's: give accounts too")
+        if not 0 <= activity_days <= ACTIVITY_DAYS_LIMIT:
+            raise ValueError(f"activity_days is 0 to {ACTIVITY_DAYS_LIMIT} (SPEC.md § 5.8)")
         origins = frozenset(cors_origins)
         if bad := sorted(o for o in origins if o != "*" and not ORIGIN.match(o)):
             raise ValueError(f"cors_origins: {bad[0]!r} is not an origin (https://app.example.org) or *")
@@ -166,7 +188,7 @@ class AppBase:
         self.hsts, self.hsts_max_age = hsts, hsts_max_age
         self.deprecated = check_deprecated(dict(deprecated or {}))
         self.library, self.uid, self.name, self.base = library, uid, name, base.rstrip("/")
-        self.software, self.motd = software, motd
+        self.software, self.motd, self.language, self.about = software, motd, language, about
         self.authenticate, self.public = authenticate, public
         self.anonymous_scopes = frozenset(anonymous_scopes)
         self.page_limit, self.default_page_size = page_limit, default_page_size
@@ -180,7 +202,7 @@ class AppBase:
         self.pair_page = pair_page
         self.nonces = sig.NonceCache(2 * skew)
         self.desk = (
-            PairingDesk(accounts, lifetime=token_lifetime, announce=self._announce_pairing)
+            PairingDesk(accounts, lifetime=token_lifetime, announce=self._announce_pairing, paired=self._device_paired)
             if accounts is not None
             else None
         )
@@ -193,6 +215,16 @@ class AppBase:
         self.saves, self.save_limits = saves, save_limits or SaveLimits()
         self.encrypted_saves = encrypted_saves
         self.requests, self.cheat_writes = requests, cheat_writes
+        #: Without a store, or with 0 days, no activity is kept: `limits.activity_days` is 0.
+        self.activity = activity if activity_days else None
+        self.activity_days = activity_days if activity is not None else 0
+        self.messages, self.message_limits = messages, message_limits or MessageLimits()
+        self._message_minute = Limiter(self.message_limits.per_minute, 60.0)
+        self._message_day = Limiter(self.message_limits.per_day, 86400.0)
+        self._used: tuple[str, set[str]] = ("", set())  # the devices whose last_used is this minute already
+        self._purged: dict[str, float] = {}
+        self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
+        self._messages_lock = threading.RLock()
         self._saves_lock = threading.RLock()
         self._requests_lock = threading.RLock()
         self._cheats_lock = threading.RLock()
@@ -333,7 +365,8 @@ class AppBase:
             self.check_signature(request, account)
             if request.method not in ("GET", "HEAD"):
                 raise method_not_allowed(["GET", "HEAD"])
-            return json_response(request, self.handshake(account))
+            self._device_used(account)
+            return json_response(request, self.handshake(account, request.languages))
         prefix = self.base + "/v1/"
         if not path.startswith(prefix):
             raise not_found("No such route on this server.")
@@ -352,8 +385,15 @@ class AppBase:
         matched = [(r, a) for r, a in matched if sum(p != "{}" for p in r.pattern) == literal]
         if not any(self.offered(self._family(r, request)) for r, _ in matched):
             raise not_found("This server does not offer it.")
+        if matched[0][0].family == "icon":  # whoever reaches the server reads it, whatever token it sends (L-4.2-14)
+            route, args = matched[0]
+            if request.method not in route.methods:
+                raise method_not_allowed(list(route.methods))
+            icon: Handler = getattr(self, "h_" + route.handler)
+            return icon(request, Account(state="anonymous"), args)
         account = self.account(request)
         self.check_signature(request, account)
+        self._device_used(account)
         # A method of a family the server does not offer (writing cheat sets) is one the route does not take.
         offered = [(r, a) for r, a in matched if self.offered(self._family(r, request))]
         chosen = next(((r, a) for r, a in offered if request.method in r.methods), None)
@@ -464,8 +504,12 @@ class AppBase:
     def offered(self, family: str) -> bool:
         if family in ("pairing", "signatures"):
             return self.accounts is not None
-        if family == "admin":
+        if family in ("admin", "account", "account.read", "sign_out"):
             return self.accounts is not None
+        if family in ("messages", "admin.messages"):
+            return self.messages is not None
+        if family == "icon":
+            return self.about is not None and self.about.icon is not None
         if family == "changes":
             return "library" in self.library.families and self.library.journal() is not None
         if family == "events":
@@ -493,11 +537,15 @@ class AppBase:
             return
         if account.state == "anonymous" and (not self.public or family in ACCOUNT_FAMILIES):
             raise unauthorized("This server asks for a token.")
+        if family == "sign_out":  # a frozen account's device too (L-5.8-7)
+            return
         if account.state == "frozen":
             raise ProblemError(403, "account_frozen", "This account may do nothing for now.", title="Account frozen")
         if family == "events":  # SPEC.md § 18: offered to whoever may read one kind of event
             if not set(EVENT_SCOPES.values()) & account.scopes:
                 raise ProblemError(403, "forbidden", "This account may read no event.")
+            return
+        if family == "account":  # whatever the token's scopes (SPEC.md § 5.8)
             return
         if SCOPE_OF[family] not in account.scopes:
             raise ProblemError(403, "forbidden", f"This account lacks the scope {SCOPE_OF[family]}.")
@@ -506,7 +554,7 @@ class AppBase:
         out = {}
         for family in FAMILIES:
             try:
-                if family not in SCOPE_OF and family != "events":
+                if family not in SCOPE_OF and family not in ("events", "account"):
                     raise not_found()
                 self.allow(account, family)
                 out[family] = SCHEMA
@@ -532,8 +580,8 @@ class AppBase:
             found |= {c.platform for c in lib.cheats()}
         return sorted(p for p in found if served(p))
 
-    def handshake(self, account: Account) -> JSONObject:
-        """The handshake document (SPEC.md § 4.2) for `account`."""
+    def handshake(self, account: Account, languages: Sequence[str] = ()) -> JSONObject:
+        """The handshake document (SPEC.md § 4.2) for `account`, its texts in the best of `languages` they have."""
         scopes: list[JSONValue] = [*sorted(account.scopes)]
         acc: JSONObject = {"state": account.state, "scopes": scopes}
         if account.name:
@@ -547,10 +595,16 @@ class AppBase:
             doc["software"] = {"name": self.software[0], "version": self.software[1]}
         platforms: list[JSONValue] = list(self.platforms())
         doc.update({"base": self.base, "versions": [1], "platforms": platforms})
+        text = self.motd or (self.about.text if self.about is not None else None)
+        language = language_of(text, languages, self.language) if text else self.language
         if self.motd:
-            doc["motd"] = self.motd
-        if self.motd:
-            doc["language"] = "en"
+            doc["motd"] = in_language(self.motd, language)
+        if text:  # one language for both (SPEC.md § 4.2)
+            doc["language"] = language
+        if self.about is not None:
+            doc["about"] = self.about.document(
+                f"{self.base}/v1/server/icon/{self.about.icon_name()}", language
+            ).to_json()
         features: JSONObject = dict(self.features(account))
         doc.update({"account": acc, "features": features})
         if features["signatures"]:
@@ -568,8 +622,201 @@ class AppBase:
                 save_size=self.save_limits.size,
                 saves_kept_per_title=self.save_limits.kept,
             )
+        if self.accounts is not None:
+            limits["activity_days"] = self.activity_days  # the same for every caller (L-5.8-12)
+        if self.messages is not None and (self._may(account, "messages") or self._may(account, "admin")):
+            m = self.message_limits
+            limits.update(
+                message_size=m.size,
+                messages_per_minute=m.per_minute,
+                messages_per_day=m.per_day,
+                messages_kept=m.kept,
+                message_days=m.days,
+            )
         doc["limits"] = limits
         return doc
+
+    # What an account's devices did (SPEC.md § 5.8).
+
+    def _device_used(self, account: Account) -> None:
+        """Notes when the device's token last came, to the minute (L-5.8-4): written once a minute at most."""
+        if self.accounts is None or account.device is None:
+            return
+        minute = utc()[:17] + "00Z"
+        if self._used[0] != minute:
+            self._used = (minute, set())
+        if account.device not in self._used[1]:
+            self._used[1].add(account.device)
+            self.accounts.used(account.device, minute)
+
+    def _due(self, what: str, now: bool = False) -> bool:
+        """Whether to erase what is old in `what`: once a minute at most, unless asked `now`."""
+        at = time.monotonic()
+        if not now and at - self._purged.get(what, float("-inf")) < 60:
+            return False
+        self._purged[what] = at
+        return True
+
+    @staticmethod
+    def _ago(seconds: float) -> str:
+        return utc(datetime.now(UTC) - timedelta(seconds=seconds))
+
+    def note_activity(
+        self,
+        user: str,
+        device_id: str,
+        device: str,
+        kind: str,
+        *,
+        platform: str | None = None,
+        title_id: str | None = None,
+        homebrew: str | None = None,
+        name: str | None = None,
+    ) -> None:
+        """Keeps an item of an account's activity; a download already noted within a day for this device and title
+        is the same one, however many requests it takes (L-5.8-11)."""
+        if self.activity is None:
+            return
+        self.activity_of(user)
+        item = StoredActivity(
+            id=new_activity_id(),
+            user=user,
+            kind=kind,
+            time=utc(),
+            device=device,
+            device_id=device_id,
+            platform=platform,
+            title_id=title_id,
+            homebrew=homebrew,
+            name=name,
+        )
+        self.activity.add(item, self._ago(86400))
+
+    def _note(self, account: Account, kind: str, platform: str, *, title_id: str) -> None:
+        if self.activity is not None and account.device is not None:
+            self.note_activity(
+                self.owner(account),
+                account.device,
+                account.device_name or "?",
+                kind,
+                platform=platform,
+                title_id=title_id,
+                name=self.title_name(platform, title_id),
+            )
+
+    def activity_of(self, user: str) -> Sequence[StoredActivity]:
+        """An account's activity, the newest first; what is older than `activity_days` is erased (L-5.8-12)."""
+        if self.activity is None:
+            return []
+        since = self._ago(self.activity_days * 86400)
+        if self._due("activity"):
+            self.activity.purge(since)
+        return self.activity.activity(user, since)
+
+    def _device_paired(self, device: Device) -> None:
+        self.note_activity(device.user, device.id, device.device, "signed_in")
+
+    def revoke_device(self, device_id: str) -> bool:
+        """Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6). Notes it in its
+        account's activity. For a server's own pages too; False when there is no such device."""
+        assert self.accounts is not None
+        device = next((d for d in self.accounts.devices() if d.id == device_id), None)
+        if not self.accounts.revoke(device_id):
+            return False
+        if device is not None:
+            self.note_activity(device.user, device.id, device.device, "signed_out")
+        if self.hub is not None:
+            self.hub.wake()
+        return True
+
+    def title_name(self, platform: str, title_id: str) -> str | None:
+        """A title's name, from the library's titles, else its apps."""
+        if "titles" in self.library.families:
+            for t in self.library.titles(()):
+                if (t.platform, t.title_id) == (platform, title_id):
+                    return t.name
+        if "library" in self.library.families:
+            for a in self.library.apps():
+                if (a.platform, a.title_id) == (platform, title_id) and a.name:
+                    return a.name
+        return None
+
+    def homebrew_named(self, platform: str, homebrew_id: str) -> Homebrew | None:
+        if "homebrew" not in self.library.families:
+            return None
+        return next((e for e in self.library.homebrew(()) if (e.platform, e.id) == (platform, homebrew_id)), None)
+
+    def _note_download(self, account: Account, file_id: str) -> None:
+        """A device read a file of an app or of a homebrew: what it is is looked up once per file, whose id never
+        names another."""
+        if self.activity is None or account.device is None:
+            return
+        what = self._file_of.get(file_id)
+        if what is None:
+            what = self._what_is(file_id)
+            if what is None:
+                return
+            if len(self._file_of) >= 1024:
+                self._file_of.clear()
+            self._file_of[file_id] = what
+        platform, title_id, homebrew, name = what
+        self.note_activity(
+            self.owner(account),
+            account.device,
+            account.device_name or "?",
+            "download",
+            platform=platform,
+            title_id=title_id,
+            homebrew=homebrew,
+            name=name,
+        )
+
+    def _what_is(self, file_id: str) -> tuple[str, str | None, str | None, str | None] | None:
+        """(platform, title id, homebrew id, name) of the app or the homebrew a file is of."""
+        tail = "/files/" + file_id
+        for a in self.library.apps():
+            if a.file.endswith(tail):
+                return a.platform, a.title_id, None, self.title_name(a.platform, a.title_id)
+        if "homebrew" in self.library.families:
+            for e in self.library.homebrew(()):
+                if any(p.file.endswith(tail) for p in packages_of(e)):
+                    return e.platform, None, e.id, e.name
+        return None
+
+    # Messages (SPEC.md § 5.9), as the other families count them.
+
+    def _message_store(self) -> MessageStore:
+        assert self.messages is not None
+        return self.messages
+
+    def _purge_messages(self, now: bool = False) -> None:
+        """Erases what is older than `message_days` or past its `expires` (L-5.9-19)."""
+        if self._due("messages", now):
+            self._message_store().purge(self._ago(self.message_limits.days * 86400), utc())
+
+    def _live(self, found: Iterable[StoredMessage]) -> list[StoredMessage]:
+        """Those not yet to be erased: none is shown past its time, whenever it is erased."""
+        until, now = self._ago(self.message_limits.days * 86400), utc()
+        return [m for m in found if m.created > until and (m.expires is None or m.expires > now)]
+
+    def messages_of(self, user: str) -> list[StoredMessage]:
+        """What an account sees, the oldest first."""
+        with self._messages_lock:
+            self._purge_messages()
+            return self._live(self._message_store().view(user))
+
+    def every_message(self, user: str | None = None) -> list[StoredMessage]:
+        """What the administrators see, the oldest first: every conversation and the announcements, or one account's
+        conversation. For a server's own pages too."""
+        with self._messages_lock:
+            self._purge_messages()
+            return self._live(self._message_store().every(user))
+
+    def message_counts(self, user: str) -> tuple[int, int]:
+        """(the messages an account sees, those of the server it has not read)."""
+        with self._messages_lock:
+            seen, read = self.messages_of(user), self._message_store().read_up_to(user)
+        return len(seen), sum(m.sender == "server" and m.seq > read for m in seen)
 
     # Rating caps (SPEC.md § 5.6).
 
@@ -594,7 +841,7 @@ class AppBase:
                 return True
         if "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
-                files = [p.file for p in [e.package, *(e.packages or [])]]
+                files = [p.file for p in packages_of(e)]
                 if any(f.endswith(tail) for f in files) and ratings.hidden(e.ratings, account.rating_cap):
                     return True
         return False
@@ -718,7 +965,10 @@ class AppBase:
         file = self.library.file(args[0])
         if file is None or self.file_hidden(account, args[0]):
             raise not_found("No such file; read the app again.")
-        return file_response(request, file)
+        response = file_response(request, file)
+        if request.method == "GET":
+            self._note_download(account, args[0])
+        return response
 
     def changes_token(self) -> str:
         """The token of now (SPEC.md § 6.4): the journal's position, and the events' when there are."""
@@ -814,6 +1064,8 @@ class AppBase:
         scopes and account, of its platform when it named one, within its rating cap."""
         if rec.event in ("ready", "shutdown"):
             return rec.data
+        if rec.event == "message":
+            return self._visible_message(account, rec)
         # The event `request` also goes to the scope admin, whoever's request it is (SPEC.md § 11, L-11-6).
         admin_sees = rec.event == "request" and "admin" in account.scopes
         if rec.scope is None or (rec.scope not in account.scopes and not admin_sees):
@@ -843,7 +1095,23 @@ class AppBase:
         capped = rec.title_id is not None and rec.platform is not None and account.rating_cap is not None
         if capped and self.hides(account)(str(rec.platform), str(rec.title_id)):
             return None
-        return rec.data
+        return {**rec.data, "user": rec.user} if admin_sees and rec.user is not None else rec.data
+
+    def _visible_message(self, account: Account, rec: Recorded) -> JSONObject | None:
+        """The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an
+        admin, with whose conversation it is, when a message was written."""
+        data = {k: v for k, v in rec.data.items() if k != "unread"}
+        counts = rec.data.get("unread")
+        unread = counts.get(self.owner(account)) if isinstance(counts, dict) else None
+        mine = unread is not None and "messages" in account.scopes
+        admin = "id" in data and "admin" in account.scopes
+        if not mine and not admin:
+            return None
+        if admin and rec.user is not None:
+            data["user"] = rec.user
+        if mine:
+            data["unread"] = unread
+        return data
 
     def _event_start(self, since: str | None) -> int:
         """The event a stream or a long poll starts after: `since`'s, or now's; 400 for a token never given,
@@ -966,7 +1234,7 @@ class AppBase:
         if size is None and "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
                 if (platform is None or e.platform == platform) and not ratings.hidden(e.ratings, account.rating_cap):
-                    size = next((p.size for p in [e.package, *(e.packages or [])] if p.sha256 == sha), size)
+                    size = next((p.size for p in packages_of(e) if p.sha256 == sha), size)
         if size is None:
             raise not_found("No such file for this caller.")
         exp = int(time.time()) + self.grant_lifetime
@@ -1001,9 +1269,7 @@ class AppBase:
         if not found and "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
                 if (platform is None or e.platform == platform) and not ratings.hidden(e.ratings, account.rating_cap):
-                    found = found or any(
-                        p.sha256 == sha and p.chunks is not None for p in [e.package, *(e.packages or [])]
-                    )
+                    found = found or any(p.sha256 == sha and p.chunks is not None for p in packages_of(e))
         raw = self.library.chunk_index(sha) if found and isinstance(self.library, ChunkSource) else None
         if raw is None:
             raise not_found("This file has no chunk index: read it whole.")

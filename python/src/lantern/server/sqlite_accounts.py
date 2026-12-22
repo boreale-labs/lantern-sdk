@@ -10,7 +10,8 @@ the administration API shows it again; the file is created readable by its owner
 The file carries its `schema` as SQLite's `user_version`. A file of a newer schema is not opened (`AccountsSchemaError`)
 and nothing is written to it; a column or a table this version does not know is left as it is. A file of the
 schema before (1) gets the two columns schema 2 adds (an account's rating cap, a device's suspension) when it is
-opened.
+opened; one of schema 2 written before a device had an `app` (its client's name and version) gets that column, which
+changes no schema: whoever does not know it, the toolkits of the other languages included, reads the rest as before.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from lantern._generated.models import RatingCap
+from lantern._generated.models import ClientApp, RatingCap
 from lantern.server.accounts import (
     ACCOUNT_NAME,
     INVITATION_SYMBOLS,
@@ -71,7 +72,8 @@ CREATE TABLE devices (
     invitation TEXT,
     expires TEXT,
     last_used TEXT,
-    suspended INTEGER NOT NULL DEFAULT 0
+    suspended INTEGER NOT NULL DEFAULT 0,
+    app TEXT
 );
 CREATE INDEX devices_by_user ON devices(user);
 CREATE TABLE invitations (
@@ -89,7 +91,9 @@ CREATE TABLE invitations (
 """
 
 _USER = "name, scopes, state, created, rating_cap"
-_DEVICE = "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended"
+_DEVICE = (
+    "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app"
+)
 _INVITATION = "id, code, user, scopes, expires, devices, used, rating_cap, note, created"
 
 
@@ -103,6 +107,10 @@ def _cap_text(cap: RatingCap | None) -> str | None:
 
 def _cap(text: str | None) -> RatingCap | None:
     return None if text is None else RatingCap.from_json(json.loads(text))
+
+
+def _app_text(app: ClientApp | None) -> str | None:
+    return None if app is None else json.dumps(app.to_json(), ensure_ascii=False)
 
 
 def _user(row: tuple[object, ...]) -> User:
@@ -130,6 +138,7 @@ def _device(row: tuple[object, ...]) -> Device:
         expires=row[9] if isinstance(row[9], str) else None,
         last_used=row[10] if isinstance(row[10], str) else None,
         suspended=bool(row[11]),
+        app=ClientApp.from_json(json.loads(row[12])) if isinstance(row[12], str) else None,
     )
 
 
@@ -201,6 +210,10 @@ class SqliteAccounts:
                     self._add_column("users", "rating_cap", "TEXT")
                     self._add_column("devices", "suspended", "INTEGER NOT NULL DEFAULT 0")
                 self._db.execute(f"PRAGMA user_version = {SCHEMA}")
+        # A file of schema 2 without `app`: written before 0.6.0, or by another language's toolkit, which may still
+        # write some. Goes when all of them create it.
+        with self._transaction():
+            self._add_column("devices", "app", "TEXT")
 
     def _add_column(self, table: str, column: str, definition: str) -> None:
         names = {str(r[1]) for r in self._db.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -315,11 +328,20 @@ class SqliteAccounts:
         rating_cap: RatingCap | None = None,
         invitation: str | None = None,
         lifetime: float | None = None,
+        app: ClientApp | None = None,
     ) -> tuple[str, Device]:
         token = new_token()
         expires = utc(datetime.now(UTC) + timedelta(seconds=lifetime)) if lifetime else None
         record = self._keep(
-            token, user, device, scopes, key=key, rating_cap=rating_cap, invitation=invitation, expires=expires
+            token,
+            user,
+            device,
+            scopes,
+            key=key,
+            rating_cap=rating_cap,
+            invitation=invitation,
+            expires=expires,
+            app=app,
         )
         return token, record
 
@@ -347,6 +369,7 @@ class SqliteAccounts:
         rating_cap: RatingCap | None,
         invitation: str | None,
         expires: str | None,
+        app: ClientApp | None = None,
     ) -> Device:
         record = Device(
             id=new_device_id(),
@@ -359,11 +382,12 @@ class SqliteAccounts:
             rating_cap=rating_cap,
             invitation=invitation,
             expires=expires,
+            app=app,
         )
         with self._transaction() as db:
             db.execute(
                 "INSERT INTO devices (id, token_hash, user, device, scopes, created, key, rating_cap, invitation, "
-                "expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "expires, app) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record.id,
                     record.token_hash,
@@ -375,6 +399,7 @@ class SqliteAccounts:
                     _cap_text(record.rating_cap),
                     record.invitation,
                     record.expires,
+                    _app_text(record.app),
                 ),
             )
         return record
@@ -395,6 +420,7 @@ class SqliteAccounts:
         scopes: Sequence[str] | None = None,
         rating_cap: RatingCap | None | _Unset = UNSET,
         suspended: bool | None = None,
+        app: ClientApp | None = None,
     ) -> Device:
         with self._transaction() as db:
             row = db.execute(f"SELECT {_DEVICE} FROM devices WHERE id = ?", (device_id,)).fetchone()  # noqa: S608
@@ -409,17 +435,24 @@ class SqliteAccounts:
                 record = replace(record, rating_cap=rating_cap)
             if suspended is not None:
                 record = replace(record, suspended=suspended)
+            if app is not None:
+                record = replace(record, app=app)
             db.execute(
-                "UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ? WHERE id = ?",
+                "UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ?, app = ? WHERE id = ?",
                 (
                     record.device,
                     json.dumps(record.scopes),
                     _cap_text(record.rating_cap),
                     int(record.suspended),
+                    _app_text(record.app),
                     device_id,
                 ),
             )
         return record
+
+    def used(self, device_id: str, when: str) -> None:
+        with self._transaction() as db:
+            db.execute("UPDATE devices SET last_used = ? WHERE id = ?", (when, device_id))
 
     def revoke(self, device_id: str) -> bool:
         with self._transaction() as db:

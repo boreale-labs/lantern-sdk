@@ -51,6 +51,7 @@ from lantern._net import LAN_PREFIX, UdpListeners
 from lantern.digest import sha256_file
 from lantern.discovery import PEER_SERVICE, PORT, IPVersion, dnssd_addresses, open_zeroconf
 from lantern.grants import grant_key, is_private, read_grant
+from lantern.homebrew import packages_of
 from lantern.http import Headers
 from lantern.limits import DATAGRAM, NAME, clip
 from lantern.server.files import FileRef, file_response
@@ -369,7 +370,7 @@ def server_files(client: Any) -> tuple[str, bytes, set[tuple[str, int]]]:
         wanted |= {(a.sha256, a.size) for a in client.iter_apps(page_size=500)}
     if client.offers("homebrew"):
         for e in client.iter_homebrew(page_size=500):
-            wanted |= {(p.sha256, p.size) for p in [e.package, *(e.packages or [])]}
+            wanted |= {(p.sha256, p.size) for p in packages_of(e)}
     return hello.uid, key, wanted
 
 

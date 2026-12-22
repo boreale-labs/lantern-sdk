@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 23).
+specification's **draft 0.11** (C API version 24).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -672,6 +672,11 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 24 of the API only added to version 23: the accessors of the fields draft 0.11
+gained in the documents it already read: the handshake's `about` (its icon and website), `features.account`,
+`features.messages` and their limits, the consoles of an app and of a homebrew's packages, and a device's `app`.
+The accounts' own documents and the messages have no functions yet.
 
 Version 23 of the API only added to version 22: `lantern_peer_trust`,
 `lantern_peer_identity`, the two `_with_trust()` functions,

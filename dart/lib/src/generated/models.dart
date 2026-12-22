@@ -39,6 +39,8 @@ const List<String> scopes = <String>[
   'admin',
   'sync.read',
   'sync.write',
+  'account',
+  'messages',
 ];
 
 /// A save's kinds (SPEC.md § 9.1).
@@ -110,34 +112,122 @@ sealed class RequiredData {
   Map<String, Object?> toJson();
 }
 
-/// GET \<base\>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
+/// GET \<base\>/v1/account: the caller's own account and device (SPEC.md § 5.8).
 ///
-/// From `admin-devices`.
-final class AdminDevices {
-  final int? schema;
-  final List<AdminDevice> items;
-  final int? total;
-  final String? next;
+/// From `account`.
+final class AccountDetails {
+  final int schema;
+  final String name;
+  final String state;
+  final String? created;
+  final List<String>? scopes;
+  final AccountDevice device;
+  final AccountTotals totals;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
-  const AdminDevices({
-    this.schema,
-    required this.items,
-    this.total,
-    required this.next,
+  const AccountDetails({
+    required this.schema,
+    required this.name,
+    required this.state,
+    this.created,
+    this.scopes,
+    required this.device,
+    required this.totals,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'items', 'total', 'next'};
+  static const Set<String> keys = <String>{'schema', 'name', 'state', 'created', 'scopes', 'device', 'totals'};
 
-  factory AdminDevices.fromJson(Object? data, [String where = 'AdminDevices']) {
+  factory AccountDetails.fromJson(Object? data, [String where = 'AccountDetails']) {
     final o = asObject(data, where);
-    return AdminDevices(
+    return AccountDetails(
+      schema: req<int>(o, 'schema', where, asInt),
+      name: req<String>(o, 'name', where, asString),
+      state: req<String>(o, 'state', where, asString),
+      created: opt<String>(o, 'created', where, asString),
+      scopes: opt<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
+      device: req<AccountDevice>(o, 'device', where, AccountDevice.fromJson),
+      totals: req<AccountTotals>(o, 'totals', where, AccountTotals.fromJson),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = name;
+    out['name'] = f1;
+    final f2 = state;
+    out['state'] = f2;
+    final f3 = created;
+    if (f3 != null) {
+      out['created'] = f3;
+    }
+    final f4 = scopes;
+    if (f4 != null) {
+      out['scopes'] = [for (final e1 in f4) e1];
+    }
+    final f5 = device;
+    out['device'] = f5.toJson();
+    final f6 = totals;
+    out['totals'] = f6.toJson();
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// A device of the caller's account (SPEC.md § 5.8): never an address, a token or a key.
+///
+/// From `common.json#/$defs/account_device`.
+final class AccountDevice {
+  final int? schema;
+  final String id;
+  final String device;
+  final bool? current;
+  final ClientApp? app;
+  final List<String> scopes;
+  final bool bound;
+  final String created;
+  final String? lastUsed;
+  final String? expires;
+  final RatingCap? ratingCap;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AccountDevice({
+    this.schema,
+    required this.id,
+    required this.device,
+    this.current,
+    this.app,
+    required this.scopes,
+    required this.bound,
+    required this.created,
+    this.lastUsed,
+    this.expires,
+    this.ratingCap,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'id', 'device', 'current', 'app', 'scopes', 'bound', 'created', 'last_used', 'expires', 'rating_cap'};
+
+  factory AccountDevice.fromJson(Object? data, [String where = 'AccountDevice']) {
+    final o = asObject(data, where);
+    return AccountDevice(
       schema: opt<int>(o, 'schema', where, asInt),
-      items: req<List<AdminDevice>>(o, 'items', where, (v, w) => asList<AdminDevice>(v, w, AdminDevice.fromJson)),
-      total: opt<int>(o, 'total', where, asInt),
-      next: req<String?>(o, 'next', where, (v, w) => asNullable<String>(v, w, asString)),
+      id: req<String>(o, 'id', where, asString),
+      device: req<String>(o, 'device', where, asString),
+      current: opt<bool>(o, 'current', where, asBool),
+      app: opt<ClientApp>(o, 'app', where, ClientApp.fromJson),
+      scopes: req<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
+      bound: req<bool>(o, 'bound', where, asBool),
+      created: req<String>(o, 'created', where, asString),
+      lastUsed: opt<String>(o, 'last_used', where, asString),
+      expires: opt<String>(o, 'expires', where, asString),
+      ratingCap: opt<RatingCap>(o, 'rating_cap', where, RatingCap.fromJson),
       extra: extras(o, keys),
     );
   }
@@ -149,68 +239,63 @@ final class AdminDevices {
     if (f0 != null) {
       out['schema'] = f0;
     }
-    final f1 = items;
-    out['items'] = [for (final e2 in f1) e2.toJson()];
-    final f2 = total;
-    if (f2 != null) {
-      out['total'] = f2;
+    final f1 = id;
+    out['id'] = f1;
+    final f2 = device;
+    out['device'] = f2;
+    final f3 = current;
+    if (f3 != null) {
+      out['current'] = f3;
     }
-    final f3 = next;
-    out['next'] = switch (f3) { final e3? => e3, _ => null };
+    final f4 = app;
+    if (f4 != null) {
+      out['app'] = f4.toJson();
+    }
+    final f5 = scopes;
+    out['scopes'] = [for (final e2 in f5) e2];
+    final f6 = bound;
+    out['bound'] = f6;
+    final f7 = created;
+    out['created'] = f7;
+    final f8 = lastUsed;
+    if (f8 != null) {
+      out['last_used'] = f8;
+    }
+    final f9 = expires;
+    if (f9 != null) {
+      out['expires'] = f9;
+    }
+    final f10 = ratingCap;
+    if (f10 != null) {
+      out['rating_cap'] = f10.toJson();
+    }
     out.addAll(extra);
     return out;
   }
 }
 
-/// A paired device and its token, as the administration API shows it (SPEC.md § 5.7).
+/// What a client says of itself (SPEC.md § 5.2): for people, never a proof.
 ///
-/// From `common.json#/$defs/admin_device`.
-final class AdminDevice {
-  final String id;
-  final String user;
-  final String device;
-  final List<String> scopes;
-  final String created;
-  final String? expires;
-  final bool bound;
-  final String? key;
-  final RatingCap? ratingCap;
-  final String? invitation;
-  final String? lastUsed;
+/// From `common.json#/$defs/client_app`.
+final class ClientApp {
+  final String name;
+  final String version;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
-  const AdminDevice({
-    required this.id,
-    required this.user,
-    required this.device,
-    required this.scopes,
-    required this.created,
-    this.expires,
-    required this.bound,
-    this.key,
-    this.ratingCap,
-    this.invitation,
-    this.lastUsed,
+  const ClientApp({
+    required this.name,
+    required this.version,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'id', 'user', 'device', 'scopes', 'created', 'expires', 'bound', 'key', 'rating_cap', 'invitation', 'last_used'};
+  static const Set<String> keys = <String>{'name', 'version'};
 
-  factory AdminDevice.fromJson(Object? data, [String where = 'AdminDevice']) {
+  factory ClientApp.fromJson(Object? data, [String where = 'ClientApp']) {
     final o = asObject(data, where);
-    return AdminDevice(
-      id: req<String>(o, 'id', where, asString),
-      user: req<String>(o, 'user', where, asString),
-      device: req<String>(o, 'device', where, asString),
-      scopes: req<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
-      created: req<String>(o, 'created', where, asString),
-      expires: opt<String>(o, 'expires', where, asString),
-      bound: req<bool>(o, 'bound', where, asBool),
-      key: opt<String>(o, 'key', where, asString),
-      ratingCap: opt<RatingCap>(o, 'rating_cap', where, RatingCap.fromJson),
-      invitation: opt<String>(o, 'invitation', where, asString),
-      lastUsed: opt<String>(o, 'last_used', where, asString),
+    return ClientApp(
+      name: req<String>(o, 'name', where, asString),
+      version: req<String>(o, 'version', where, asString),
       extra: extras(o, keys),
     );
   }
@@ -218,38 +303,10 @@ final class AdminDevice {
   /// The document as JSON, with the fields it did not know.
   Map<String, Object?> toJson() {
     final out = <String, Object?>{};
-    final f0 = id;
-    out['id'] = f0;
-    final f1 = user;
-    out['user'] = f1;
-    final f2 = device;
-    out['device'] = f2;
-    final f3 = scopes;
-    out['scopes'] = [for (final e1 in f3) e1];
-    final f4 = created;
-    out['created'] = f4;
-    final f5 = expires;
-    if (f5 != null) {
-      out['expires'] = f5;
-    }
-    final f6 = bound;
-    out['bound'] = f6;
-    final f7 = key;
-    if (f7 != null) {
-      out['key'] = f7;
-    }
-    final f8 = ratingCap;
-    if (f8 != null) {
-      out['rating_cap'] = f8.toJson();
-    }
-    final f9 = invitation;
-    if (f9 != null) {
-      out['invitation'] = f9;
-    }
-    final f10 = lastUsed;
-    if (f10 != null) {
-      out['last_used'] = f10;
-    }
+    final f0 = name;
+    out['name'] = f0;
+    final f1 = version;
+    out['version'] = f1;
     out.addAll(extra);
     return out;
   }
@@ -311,6 +368,779 @@ final class RatingCap {
   }
 }
 
+/// What the token may list, counted.
+///
+/// From `account/totals`.
+final class AccountTotals {
+  final int? devices;
+  final int? saves;
+  final int? requests;
+  final int? messages;
+  final int? unread;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AccountTotals({
+    this.devices,
+    this.saves,
+    this.requests,
+    this.messages,
+    this.unread,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'devices', 'saves', 'requests', 'messages', 'unread'};
+
+  factory AccountTotals.fromJson(Object? data, [String where = 'AccountTotals']) {
+    final o = asObject(data, where);
+    return AccountTotals(
+      devices: opt<int>(o, 'devices', where, asInt),
+      saves: opt<int>(o, 'saves', where, asInt),
+      requests: opt<int>(o, 'requests', where, asInt),
+      messages: opt<int>(o, 'messages', where, asInt),
+      unread: opt<int>(o, 'unread', where, asInt),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = devices;
+    if (f0 != null) {
+      out['devices'] = f0;
+    }
+    final f1 = saves;
+    if (f1 != null) {
+      out['saves'] = f1;
+    }
+    final f2 = requests;
+    if (f2 != null) {
+      out['requests'] = f2;
+    }
+    final f3 = messages;
+    if (f3 != null) {
+      out['messages'] = f3;
+    }
+    final f4 = unread;
+    if (f4 != null) {
+      out['unread'] = f4;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// GET \<base\>/v1/account/activity: what the server remembers of the account's devices, newest first (SPEC.md § 5.8).
+///
+/// From `account-activity`.
+final class AccountActivity {
+  final int schema;
+  final List<ActivityItem> items;
+  final int? total;
+  final String? next;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AccountActivity({
+    required this.schema,
+    required this.items,
+    this.total,
+    required this.next,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'items', 'total', 'next'};
+
+  factory AccountActivity.fromJson(Object? data, [String where = 'AccountActivity']) {
+    final o = asObject(data, where);
+    return AccountActivity(
+      schema: req<int>(o, 'schema', where, asInt),
+      items: req<List<ActivityItem>>(o, 'items', where, (v, w) => asList<ActivityItem>(v, w, ActivityItem.fromJson)),
+      total: opt<int>(o, 'total', where, asInt),
+      next: req<String?>(o, 'next', where, (v, w) => asNullable<String>(v, w, asString)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = items;
+    out['items'] = [for (final e3 in f1) e3.toJson()];
+    final f2 = total;
+    if (f2 != null) {
+      out['total'] = f2;
+    }
+    final f3 = next;
+    out['next'] = switch (f3) { final e4? => e4, _ => null };
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// ActivityItem.
+///
+/// From `account-activity/items[]`.
+final class ActivityItem {
+  final String id;
+  final String kind;
+  final String time;
+  final String device;
+  final String? platform;
+  final String? titleId;
+  final String? homebrew;
+  final String? name;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const ActivityItem({
+    required this.id,
+    required this.kind,
+    required this.time,
+    required this.device,
+    this.platform,
+    this.titleId,
+    this.homebrew,
+    this.name,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'id', 'kind', 'time', 'device', 'platform', 'title_id', 'homebrew', 'name'};
+
+  factory ActivityItem.fromJson(Object? data, [String where = 'ActivityItem']) {
+    final o = asObject(data, where);
+    return ActivityItem(
+      id: req<String>(o, 'id', where, asString),
+      kind: req<String>(o, 'kind', where, asString),
+      time: req<String>(o, 'time', where, asString),
+      device: req<String>(o, 'device', where, asString),
+      platform: opt<String>(o, 'platform', where, asString),
+      titleId: opt<String>(o, 'title_id', where, asString),
+      homebrew: opt<String>(o, 'homebrew', where, asString),
+      name: opt<String>(o, 'name', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = id;
+    out['id'] = f0;
+    final f1 = kind;
+    out['kind'] = f1;
+    final f2 = time;
+    out['time'] = f2;
+    final f3 = device;
+    out['device'] = f3;
+    final f4 = platform;
+    if (f4 != null) {
+      out['platform'] = f4;
+    }
+    final f5 = titleId;
+    if (f5 != null) {
+      out['title_id'] = f5;
+    }
+    final f6 = homebrew;
+    if (f6 != null) {
+      out['homebrew'] = f6;
+    }
+    final f7 = name;
+    if (f7 != null) {
+      out['name'] = f7;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// PATCH \<base\>/v1/account/devices/current: a new name for the device, its client's version, or both (SPEC.md § 5.8).
+///
+/// From `account-device-update`.
+final class AccountDeviceUpdate {
+  final int schema;
+  final String? device;
+  final ClientApp? app;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AccountDeviceUpdate({
+    required this.schema,
+    this.device,
+    this.app,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'device', 'app'};
+
+  factory AccountDeviceUpdate.fromJson(Object? data, [String where = 'AccountDeviceUpdate']) {
+    final o = asObject(data, where);
+    return AccountDeviceUpdate(
+      schema: req<int>(o, 'schema', where, asInt),
+      device: opt<String>(o, 'device', where, asString),
+      app: opt<ClientApp>(o, 'app', where, ClientApp.fromJson),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = device;
+    if (f1 != null) {
+      out['device'] = f1;
+    }
+    final f2 = app;
+    if (f2 != null) {
+      out['app'] = f2.toJson();
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// GET \<base\>/v1/account/devices: the account's devices, the last paired first (SPEC.md § 5.8).
+///
+/// From `account-devices`.
+final class AccountDevices {
+  final int schema;
+  final List<AccountDevice> items;
+  final int? total;
+  final String? next;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AccountDevices({
+    required this.schema,
+    required this.items,
+    this.total,
+    required this.next,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'items', 'total', 'next'};
+
+  factory AccountDevices.fromJson(Object? data, [String where = 'AccountDevices']) {
+    final o = asObject(data, where);
+    return AccountDevices(
+      schema: req<int>(o, 'schema', where, asInt),
+      items: req<List<AccountDevice>>(o, 'items', where, (v, w) => asList<AccountDevice>(v, w, AccountDevice.fromJson)),
+      total: opt<int>(o, 'total', where, asInt),
+      next: req<String?>(o, 'next', where, (v, w) => asNullable<String>(v, w, asString)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = items;
+    out['items'] = [for (final e5 in f1) e5.toJson()];
+    final f2 = total;
+    if (f2 != null) {
+      out['total'] = f2;
+    }
+    final f3 = next;
+    out['next'] = switch (f3) { final e6? => e6, _ => null };
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// GET \<base\>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
+///
+/// From `admin-devices`.
+final class AdminDevices {
+  final int? schema;
+  final List<AdminDevice> items;
+  final int? total;
+  final String? next;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AdminDevices({
+    this.schema,
+    required this.items,
+    this.total,
+    required this.next,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'items', 'total', 'next'};
+
+  factory AdminDevices.fromJson(Object? data, [String where = 'AdminDevices']) {
+    final o = asObject(data, where);
+    return AdminDevices(
+      schema: opt<int>(o, 'schema', where, asInt),
+      items: req<List<AdminDevice>>(o, 'items', where, (v, w) => asList<AdminDevice>(v, w, AdminDevice.fromJson)),
+      total: opt<int>(o, 'total', where, asInt),
+      next: req<String?>(o, 'next', where, (v, w) => asNullable<String>(v, w, asString)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    if (f0 != null) {
+      out['schema'] = f0;
+    }
+    final f1 = items;
+    out['items'] = [for (final e8 in f1) e8.toJson()];
+    final f2 = total;
+    if (f2 != null) {
+      out['total'] = f2;
+    }
+    final f3 = next;
+    out['next'] = switch (f3) { final e9? => e9, _ => null };
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// A paired device and its token, as the administration API shows it (SPEC.md § 5.7).
+///
+/// From `common.json#/$defs/admin_device`.
+final class AdminDevice {
+  final String id;
+  final String user;
+  final String device;
+  final List<String> scopes;
+  final String created;
+  final String? expires;
+  final bool bound;
+  final String? key;
+  final RatingCap? ratingCap;
+  final String? invitation;
+  final String? lastUsed;
+  final ClientApp? app;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AdminDevice({
+    required this.id,
+    required this.user,
+    required this.device,
+    required this.scopes,
+    required this.created,
+    this.expires,
+    required this.bound,
+    this.key,
+    this.ratingCap,
+    this.invitation,
+    this.lastUsed,
+    this.app,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'id', 'user', 'device', 'scopes', 'created', 'expires', 'bound', 'key', 'rating_cap', 'invitation', 'last_used', 'app'};
+
+  factory AdminDevice.fromJson(Object? data, [String where = 'AdminDevice']) {
+    final o = asObject(data, where);
+    return AdminDevice(
+      id: req<String>(o, 'id', where, asString),
+      user: req<String>(o, 'user', where, asString),
+      device: req<String>(o, 'device', where, asString),
+      scopes: req<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
+      created: req<String>(o, 'created', where, asString),
+      expires: opt<String>(o, 'expires', where, asString),
+      bound: req<bool>(o, 'bound', where, asBool),
+      key: opt<String>(o, 'key', where, asString),
+      ratingCap: opt<RatingCap>(o, 'rating_cap', where, RatingCap.fromJson),
+      invitation: opt<String>(o, 'invitation', where, asString),
+      lastUsed: opt<String>(o, 'last_used', where, asString),
+      app: opt<ClientApp>(o, 'app', where, ClientApp.fromJson),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = id;
+    out['id'] = f0;
+    final f1 = user;
+    out['user'] = f1;
+    final f2 = device;
+    out['device'] = f2;
+    final f3 = scopes;
+    out['scopes'] = [for (final e7 in f3) e7];
+    final f4 = created;
+    out['created'] = f4;
+    final f5 = expires;
+    if (f5 != null) {
+      out['expires'] = f5;
+    }
+    final f6 = bound;
+    out['bound'] = f6;
+    final f7 = key;
+    if (f7 != null) {
+      out['key'] = f7;
+    }
+    final f8 = ratingCap;
+    if (f8 != null) {
+      out['rating_cap'] = f8.toJson();
+    }
+    final f9 = invitation;
+    if (f9 != null) {
+      out['invitation'] = f9;
+    }
+    final f10 = lastUsed;
+    if (f10 != null) {
+      out['last_used'] = f10;
+    }
+    final f11 = app;
+    if (f11 != null) {
+      out['app'] = f11.toJson();
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// POST \<base\>/v1/admin/messages (SPEC.md § 5.9, § 5.7).
+///
+/// From `admin-message-create`.
+final class AdminMessageCreate {
+  final int schema;
+  final String clientId;
+  final String body;
+  final String? language;
+  final String? replyTo;
+  final MessageSubject? subject;
+  final String? user;
+  final bool? everyone;
+  final String? level;
+  final String? expires;
+  final String? author;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AdminMessageCreate({
+    required this.schema,
+    required this.clientId,
+    required this.body,
+    this.language,
+    this.replyTo,
+    this.subject,
+    this.user,
+    this.everyone,
+    this.level,
+    this.expires,
+    this.author,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'client_id', 'body', 'language', 'reply_to', 'subject', 'user', 'everyone', 'level', 'expires', 'author'};
+
+  factory AdminMessageCreate.fromJson(Object? data, [String where = 'AdminMessageCreate']) {
+    final o = asObject(data, where);
+    return AdminMessageCreate(
+      schema: req<int>(o, 'schema', where, asInt),
+      clientId: req<String>(o, 'client_id', where, asString),
+      body: req<String>(o, 'body', where, asString),
+      language: opt<String>(o, 'language', where, asString),
+      replyTo: opt<String>(o, 'reply_to', where, asString),
+      subject: opt<MessageSubject>(o, 'subject', where, MessageSubject.fromJson),
+      user: opt<String>(o, 'user', where, asString),
+      everyone: opt<bool>(o, 'everyone', where, asBool),
+      level: opt<String>(o, 'level', where, asString),
+      expires: opt<String>(o, 'expires', where, asString),
+      author: opt<String>(o, 'author', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = clientId;
+    out['client_id'] = f1;
+    final f2 = body;
+    out['body'] = f2;
+    final f3 = language;
+    if (f3 != null) {
+      out['language'] = f3;
+    }
+    final f4 = replyTo;
+    if (f4 != null) {
+      out['reply_to'] = f4;
+    }
+    final f5 = subject;
+    if (f5 != null) {
+      out['subject'] = f5.toJson();
+    }
+    final f6 = user;
+    if (f6 != null) {
+      out['user'] = f6;
+    }
+    final f7 = everyone;
+    if (f7 != null) {
+      out['everyone'] = f7;
+    }
+    final f8 = level;
+    if (f8 != null) {
+      out['level'] = f8;
+    }
+    final f9 = expires;
+    if (f9 != null) {
+      out['expires'] = f9;
+    }
+    final f10 = author;
+    if (f10 != null) {
+      out['author'] = f10;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// What a message is about (SPEC.md § 5.9).
+///
+/// From `common.json#/$defs/message_subject`.
+final class MessageSubject {
+  final String kind;
+  final String? platform;
+  final String? titleId;
+  final String? homebrew;
+  final String? name;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const MessageSubject({
+    required this.kind,
+    this.platform,
+    this.titleId,
+    this.homebrew,
+    this.name,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'kind', 'platform', 'title_id', 'homebrew', 'name'};
+
+  factory MessageSubject.fromJson(Object? data, [String where = 'MessageSubject']) {
+    final o = asObject(data, where);
+    return MessageSubject(
+      kind: req<String>(o, 'kind', where, asString),
+      platform: opt<String>(o, 'platform', where, asString),
+      titleId: opt<String>(o, 'title_id', where, asString),
+      homebrew: opt<String>(o, 'homebrew', where, asString),
+      name: opt<String>(o, 'name', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = kind;
+    out['kind'] = f0;
+    final f1 = platform;
+    if (f1 != null) {
+      out['platform'] = f1;
+    }
+    final f2 = titleId;
+    if (f2 != null) {
+      out['title_id'] = f2;
+    }
+    final f3 = homebrew;
+    if (f3 != null) {
+      out['homebrew'] = f3;
+    }
+    final f4 = name;
+    if (f4 != null) {
+      out['name'] = f4;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// GET \<base\>/v1/admin/messages (SPEC.md § 5.9, § 5.7): the newest first, each with its user, or an announcement.
+///
+/// From `admin-messages`.
+final class AdminMessages {
+  final int schema;
+  final List<Message> items;
+  final int? total;
+  final String? next;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AdminMessages({
+    required this.schema,
+    required this.items,
+    this.total,
+    required this.next,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'items', 'total', 'next'};
+
+  factory AdminMessages.fromJson(Object? data, [String where = 'AdminMessages']) {
+    final o = asObject(data, where);
+    return AdminMessages(
+      schema: req<int>(o, 'schema', where, asInt),
+      items: req<List<Message>>(o, 'items', where, (v, w) => asList<Message>(v, w, Message.fromJson)),
+      total: opt<int>(o, 'total', where, asInt),
+      next: req<String?>(o, 'next', where, (v, w) => asNullable<String>(v, w, asString)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = items;
+    out['items'] = [for (final e10 in f1) e10.toJson()];
+    final f2 = total;
+    if (f2 != null) {
+      out['total'] = f2;
+    }
+    final f3 = next;
+    out['next'] = switch (f3) { final e11? => e11, _ => null };
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// A message between an account and the server's administrators, or from them to everyone (SPEC.md § 5.9).
+///
+/// From `common.json#/$defs/message`.
+final class Message {
+  final int? schema;
+  final String id;
+  final String from;
+  final bool? announcement;
+  final String? author;
+  final String body;
+  final String? language;
+  final String created;
+  final String? level;
+  final String? expires;
+  final String? replyTo;
+  final MessageSubject? subject;
+  final bool? read;
+  final String? device;
+  final String? user;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const Message({
+    this.schema,
+    required this.id,
+    required this.from,
+    this.announcement,
+    this.author,
+    required this.body,
+    this.language,
+    required this.created,
+    this.level,
+    this.expires,
+    this.replyTo,
+    this.subject,
+    this.read,
+    this.device,
+    this.user,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'id', 'from', 'announcement', 'author', 'body', 'language', 'created', 'level', 'expires', 'reply_to', 'subject', 'read', 'device', 'user'};
+
+  factory Message.fromJson(Object? data, [String where = 'Message']) {
+    final o = asObject(data, where);
+    return Message(
+      schema: opt<int>(o, 'schema', where, asInt),
+      id: req<String>(o, 'id', where, asString),
+      from: req<String>(o, 'from', where, asString),
+      announcement: opt<bool>(o, 'announcement', where, asBool),
+      author: opt<String>(o, 'author', where, asString),
+      body: req<String>(o, 'body', where, asString),
+      language: opt<String>(o, 'language', where, asString),
+      created: req<String>(o, 'created', where, asString),
+      level: opt<String>(o, 'level', where, asString),
+      expires: opt<String>(o, 'expires', where, asString),
+      replyTo: opt<String>(o, 'reply_to', where, asString),
+      subject: opt<MessageSubject>(o, 'subject', where, lenient(MessageSubject.fromJson)),
+      read: opt<bool>(o, 'read', where, asBool),
+      device: opt<String>(o, 'device', where, asString),
+      user: opt<String>(o, 'user', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    if (f0 != null) {
+      out['schema'] = f0;
+    }
+    final f1 = id;
+    out['id'] = f1;
+    final f2 = from;
+    out['from'] = f2;
+    final f3 = announcement;
+    if (f3 != null) {
+      out['announcement'] = f3;
+    }
+    final f4 = author;
+    if (f4 != null) {
+      out['author'] = f4;
+    }
+    final f5 = body;
+    out['body'] = f5;
+    final f6 = language;
+    if (f6 != null) {
+      out['language'] = f6;
+    }
+    final f7 = created;
+    out['created'] = f7;
+    final f8 = level;
+    if (f8 != null) {
+      out['level'] = f8;
+    }
+    final f9 = expires;
+    if (f9 != null) {
+      out['expires'] = f9;
+    }
+    final f10 = replyTo;
+    if (f10 != null) {
+      out['reply_to'] = f10;
+    }
+    final f11 = subject;
+    if (f11 != null) {
+      out['subject'] = f11.toJson();
+    }
+    final f12 = read;
+    if (f12 != null) {
+      out['read'] = f12;
+    }
+    final f13 = device;
+    if (f13 != null) {
+      out['device'] = f13;
+    }
+    final f14 = user;
+    if (f14 != null) {
+      out['user'] = f14;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
 /// POST \<base\>/v1/admin/pairings/{id} (SPEC.md § 5.7).
 ///
 /// From `admin-pairing-decision`.
@@ -361,7 +1191,7 @@ final class AdminPairingDecision {
     }
     final f3 = scopes;
     if (f3 != null) {
-      out['scopes'] = [for (final e4 in f3) e4];
+      out['scopes'] = [for (final e12 in f3) e12];
     }
     final f4 = ratingCap;
     if (f4 != null) {
@@ -412,13 +1242,13 @@ final class AdminPairings {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e6 in f1) e6.toJson()];
+    out['items'] = [for (final e14 in f1) e14.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e7? => e7, _ => null };
+    out['next'] = switch (f3) { final e15? => e15, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -435,6 +1265,7 @@ final class AdminPairing {
   final String? key;
   final String? created;
   final String expires;
+  final ClientApp? app;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -446,10 +1277,11 @@ final class AdminPairing {
     this.key,
     this.created,
     required this.expires,
+    this.app,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'id', 'code', 'device', 'scopes', 'key', 'created', 'expires'};
+  static const Set<String> keys = <String>{'id', 'code', 'device', 'scopes', 'key', 'created', 'expires', 'app'};
 
   factory AdminPairing.fromJson(Object? data, [String where = 'AdminPairing']) {
     final o = asObject(data, where);
@@ -461,6 +1293,7 @@ final class AdminPairing {
       key: opt<String>(o, 'key', where, asString),
       created: opt<String>(o, 'created', where, asString),
       expires: req<String>(o, 'expires', where, asString),
+      app: opt<ClientApp>(o, 'app', where, ClientApp.fromJson),
       extra: extras(o, keys),
     );
   }
@@ -475,7 +1308,7 @@ final class AdminPairing {
     final f2 = device;
     out['device'] = f2;
     final f3 = scopes;
-    out['scopes'] = [for (final e5 in f3) e5];
+    out['scopes'] = [for (final e13 in f3) e13];
     final f4 = key;
     if (f4 != null) {
       out['key'] = f4;
@@ -486,6 +1319,10 @@ final class AdminPairing {
     }
     final f6 = expires;
     out['expires'] = f6;
+    final f7 = app;
+    if (f7 != null) {
+      out['app'] = f7.toJson();
+    }
     out.addAll(extra);
     return out;
   }
@@ -578,13 +1415,13 @@ final class AdminRequests {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e8 in f1) e8.toJson()];
+    out['items'] = [for (final e16 in f1) e16.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e9? => e9, _ => null };
+    out['next'] = switch (f3) { final e17? => e17, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -728,7 +1565,7 @@ final class AdminUser {
     final f2 = state;
     out['state'] = f2;
     final f3 = scopes;
-    out['scopes'] = [for (final e10 in f3) e10];
+    out['scopes'] = [for (final e18 in f3) e18];
     final f4 = devices;
     if (f4 != null) {
       out['devices'] = f4;
@@ -784,7 +1621,7 @@ final class AdminUserCreate {
     final f1 = name;
     out['name'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e11 in f2) e11];
+    out['scopes'] = [for (final e19 in f2) e19];
     final f3 = state;
     if (f3 != null) {
       out['state'] = f3;
@@ -836,7 +1673,7 @@ final class AdminUserUpdate {
     }
     final f2 = scopes;
     if (f2 != null) {
-      out['scopes'] = [for (final e12 in f2) e12];
+      out['scopes'] = [for (final e20 in f2) e20];
     }
     out.addAll(extra);
     return out;
@@ -883,13 +1720,13 @@ final class AdminUsers {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e13 in f1) e13.toJson()];
+    out['items'] = [for (final e21 in f1) e21.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e14? => e14, _ => null };
+    out['next'] = switch (f3) { final e22? => e22, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -933,13 +1770,13 @@ final class AppsPage {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e18 in f1) e18.toJson()];
+    out['items'] = [for (final e27 in f1) e27.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e19? => e19, _ => null };
+    out['next'] = switch (f3) { final e28? => e28, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -969,6 +1806,7 @@ final class App {
   final MinSystem? minSystem;
   final List<Mirror>? mirrors;
   final ChunksRef? chunks;
+  final List<String>? consoles;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -993,10 +1831,11 @@ final class App {
     this.minSystem,
     this.mirrors,
     this.chunks,
+    this.consoles,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'id', 'platform', 'title_id', 'app_id', 'type', 'version_code', 'version_name', 'name', 'size', 'format', 'requires', 'includes', 'sha256', 'added', 'file', 'atlas', 'installed_size', 'min_system', 'mirrors', 'chunks'};
+  static const Set<String> keys = <String>{'id', 'platform', 'title_id', 'app_id', 'type', 'version_code', 'version_name', 'name', 'size', 'format', 'requires', 'includes', 'sha256', 'added', 'file', 'atlas', 'installed_size', 'min_system', 'mirrors', 'chunks', 'consoles'};
 
   factory App.fromJson(Object? data, [String where = 'App']) {
     final o = asObject(data, where);
@@ -1021,6 +1860,7 @@ final class App {
       minSystem: opt<MinSystem>(o, 'min_system', where, lenient(MinSystem.fromJson)),
       mirrors: opt<List<Mirror>>(o, 'mirrors', where, (v, w) => asList<Mirror>(v, w, Mirror.fromJson)),
       chunks: opt<ChunksRef>(o, 'chunks', where, ChunksRef.fromJson),
+      consoles: opt<List<String>>(o, 'consoles', where, lenient((v, w) => asList<String>(v, w, asString))),
       extra: extras(o, keys),
     );
   }
@@ -1054,11 +1894,11 @@ final class App {
     out['format'] = f9;
     final f10 = requires;
     if (f10 != null) {
-      out['requires'] = [for (final e15 in f10) e15];
+      out['requires'] = [for (final e23 in f10) e23];
     }
     final f11 = includes;
     if (f11 != null) {
-      out['includes'] = [for (final e16 in f11) e16.toJson()];
+      out['includes'] = [for (final e24 in f11) e24.toJson()];
     }
     final f12 = sha256;
     out['sha256'] = f12;
@@ -1082,11 +1922,15 @@ final class App {
     }
     final f18 = mirrors;
     if (f18 != null) {
-      out['mirrors'] = [for (final e17 in f18) e17.toJson()];
+      out['mirrors'] = [for (final e25 in f18) e25.toJson()];
     }
     final f19 = chunks;
     if (f19 != null) {
       out['chunks'] = f19.toJson();
+    }
+    final f20 = consoles;
+    if (f20 != null) {
+      out['consoles'] = [for (final e26 in f20) e26];
     }
     out.addAll(extra);
     return out;
@@ -1286,14 +2130,14 @@ final class Changes {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = added;
-    out['added'] = [for (final e20 in f1) e20.toJson()];
+    out['added'] = [for (final e29 in f1) e29.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e21 in f2) e21];
+    out['removed'] = [for (final e30 in f2) e30];
     final f3 = since;
     out['since'] = f3;
     final f4 = events;
     if (f4 != null) {
-      out['events'] = [for (final e22 in f4) e22.toJson()];
+      out['events'] = [for (final e31 in f4) e31.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -1565,7 +2409,7 @@ final class CheatSets {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = cheats;
-    out['cheats'] = [for (final e23 in f1) e23.toJson()];
+    out['cheats'] = [for (final e32 in f1) e32.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -1618,7 +2462,7 @@ final class ChunkIndex {
     final f3 = chunker;
     out['chunker'] = f3.toJson();
     final f4 = chunks;
-    out['chunks'] = [for (final e25 in f4) [for (final e24 in e25) e24]];
+    out['chunks'] = [for (final e34 in f4) [for (final e33 in e34) e33]];
     out.addAll(extra);
     return out;
   }
@@ -1719,7 +2563,7 @@ final class Discovery {
     final f5 = base;
     out['base'] = f5;
     final f6 = versions;
-    out['versions'] = [for (final e26 in f6) e26];
+    out['versions'] = [for (final e35 in f6) e35];
     out.addAll(extra);
     return out;
   }
@@ -1799,7 +2643,7 @@ final class DiscoveryPeer {
     final f8 = slots;
     out['slots'] = f8;
     final f9 = servers;
-    out['servers'] = [for (final e27 in f9) e27];
+    out['servers'] = [for (final e36 in f9) e36];
     out.addAll(extra);
     return out;
   }
@@ -1922,6 +2766,7 @@ final class Handshake {
   final HandshakeAuth? auth;
   final HandshakePeers? peers;
   final HandshakeStatic? static;
+  final About? about;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -1941,10 +2786,11 @@ final class Handshake {
     this.auth,
     this.peers,
     this.static,
+    this.about,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'uid', 'name', 'software', 'base', 'versions', 'platforms', 'motd', 'account', 'features', 'limits', 'language', 'auth', 'peers', 'static'};
+  static const Set<String> keys = <String>{'schema', 'uid', 'name', 'software', 'base', 'versions', 'platforms', 'motd', 'account', 'features', 'limits', 'language', 'auth', 'peers', 'static', 'about'};
 
   factory Handshake.fromJson(Object? data, [String where = 'Handshake']) {
     final o = asObject(data, where);
@@ -1964,6 +2810,7 @@ final class Handshake {
       auth: opt<HandshakeAuth>(o, 'auth', where, HandshakeAuth.fromJson),
       peers: opt<HandshakePeers>(o, 'peers', where, HandshakePeers.fromJson),
       static: opt<HandshakeStatic>(o, 'static', where, HandshakeStatic.fromJson),
+      about: opt<About>(o, 'about', where, lenient(About.fromJson)),
       extra: extras(o, keys),
     );
   }
@@ -1984,9 +2831,9 @@ final class Handshake {
     final f4 = base;
     out['base'] = f4;
     final f5 = versions;
-    out['versions'] = [for (final e28 in f5) e28];
+    out['versions'] = [for (final e37 in f5) e37];
     final f6 = platforms;
-    out['platforms'] = [for (final e29 in f6) e29];
+    out['platforms'] = [for (final e38 in f6) e38];
     final f7 = motd;
     if (f7 != null) {
       out['motd'] = f7;
@@ -1994,7 +2841,7 @@ final class Handshake {
     final f8 = account;
     out['account'] = f8.toJson();
     final f9 = features;
-    out['features'] = {for (final e31 in f9.entries) e31.key: e31.value};
+    out['features'] = {for (final e40 in f9.entries) e40.key: e40.value};
     final f10 = limits;
     if (f10 != null) {
       out['limits'] = f10.toJson();
@@ -2014,6 +2861,10 @@ final class Handshake {
     final f14 = static;
     if (f14 != null) {
       out['static'] = f14.toJson();
+    }
+    final f15 = about;
+    if (f15 != null) {
+      out['about'] = f15.toJson();
     }
     out.addAll(extra);
     return out;
@@ -2107,7 +2958,7 @@ final class Account {
     final f1 = state;
     out['state'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e30 in f2) e30];
+    out['scopes'] = [for (final e39 in f2) e39];
     final f3 = bound;
     if (f3 != null) {
       out['bound'] = f3;
@@ -2133,6 +2984,12 @@ final class Limits {
   final int? eventStreams;
   final int? wait;
   final int? syncItems;
+  final int? activityDays;
+  final int? messageSize;
+  final int? messagesPerMinute;
+  final int? messagesPerDay;
+  final int? messagesKept;
+  final int? messageDays;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -2145,10 +3002,16 @@ final class Limits {
     this.eventStreams,
     this.wait,
     this.syncItems,
+    this.activityDays,
+    this.messageSize,
+    this.messagesPerMinute,
+    this.messagesPerDay,
+    this.messagesKept,
+    this.messageDays,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'page_size', 'save_body', 'save_size', 'saves_kept_per_title', 'heartbeat', 'event_streams', 'wait', 'sync_items'};
+  static const Set<String> keys = <String>{'page_size', 'save_body', 'save_size', 'saves_kept_per_title', 'heartbeat', 'event_streams', 'wait', 'sync_items', 'activity_days', 'message_size', 'messages_per_minute', 'messages_per_day', 'messages_kept', 'message_days'};
 
   factory Limits.fromJson(Object? data, [String where = 'Limits']) {
     final o = asObject(data, where);
@@ -2161,6 +3024,12 @@ final class Limits {
       eventStreams: opt<int>(o, 'event_streams', where, asInt),
       wait: opt<int>(o, 'wait', where, asInt),
       syncItems: opt<int>(o, 'sync_items', where, asInt),
+      activityDays: opt<int>(o, 'activity_days', where, asInt),
+      messageSize: opt<int>(o, 'message_size', where, asInt),
+      messagesPerMinute: opt<int>(o, 'messages_per_minute', where, asInt),
+      messagesPerDay: opt<int>(o, 'messages_per_day', where, asInt),
+      messagesKept: opt<int>(o, 'messages_kept', where, asInt),
+      messageDays: opt<int>(o, 'message_days', where, asInt),
       extra: extras(o, keys),
     );
   }
@@ -2199,6 +3068,30 @@ final class Limits {
     final f7 = syncItems;
     if (f7 != null) {
       out['sync_items'] = f7;
+    }
+    final f8 = activityDays;
+    if (f8 != null) {
+      out['activity_days'] = f8;
+    }
+    final f9 = messageSize;
+    if (f9 != null) {
+      out['message_size'] = f9;
+    }
+    final f10 = messagesPerMinute;
+    if (f10 != null) {
+      out['messages_per_minute'] = f10;
+    }
+    final f11 = messagesPerDay;
+    if (f11 != null) {
+      out['messages_per_day'] = f11;
+    }
+    final f12 = messagesKept;
+    if (f12 != null) {
+      out['messages_kept'] = f12;
+    }
+    final f13 = messageDays;
+    if (f13 != null) {
+      out['message_days'] = f13;
     }
     out.addAll(extra);
     return out;
@@ -2319,6 +3212,160 @@ final class HandshakeStatic {
   }
 }
 
+/// How a server presents itself (SPEC.md § 4.2): the same for every caller; it proves nothing.
+///
+/// From `common.json#/$defs/about`.
+final class About {
+  final String? provider;
+  final String? text;
+  final ServerIcon? icon;
+  final Website? website;
+  final String? accountUrl;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const About({
+    this.provider,
+    this.text,
+    this.icon,
+    this.website,
+    this.accountUrl,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'provider', 'text', 'icon', 'website', 'account_url'};
+
+  factory About.fromJson(Object? data, [String where = 'About']) {
+    final o = asObject(data, where);
+    return About(
+      provider: opt<String>(o, 'provider', where, asString),
+      text: opt<String>(o, 'text', where, asString),
+      icon: opt<ServerIcon>(o, 'icon', where, ServerIcon.fromJson),
+      website: opt<Website>(o, 'website', where, Website.fromJson),
+      accountUrl: opt<String>(o, 'account_url', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = provider;
+    if (f0 != null) {
+      out['provider'] = f0;
+    }
+    final f1 = text;
+    if (f1 != null) {
+      out['text'] = f1;
+    }
+    final f2 = icon;
+    if (f2 != null) {
+      out['icon'] = f2.toJson();
+    }
+    final f3 = website;
+    if (f3 != null) {
+      out['website'] = f3.toJson();
+    }
+    final f4 = accountUrl;
+    if (f4 != null) {
+      out['account_url'] = f4;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// A server's logo (SPEC.md § 4.2): a square PNG or JPEG on the server's origin, which a client checks before it decodes it.
+///
+/// From `common.json#/$defs/server_icon`.
+final class ServerIcon {
+  final String url;
+  final String sha256;
+  final String type;
+  final int width;
+  final int size;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const ServerIcon({
+    required this.url,
+    required this.sha256,
+    required this.type,
+    required this.width,
+    required this.size,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'url', 'sha256', 'type', 'width', 'size'};
+
+  factory ServerIcon.fromJson(Object? data, [String where = 'ServerIcon']) {
+    final o = asObject(data, where);
+    return ServerIcon(
+      url: req<String>(o, 'url', where, asString),
+      sha256: req<String>(o, 'sha256', where, asString),
+      type: req<String>(o, 'type', where, asString),
+      width: req<int>(o, 'width', where, asInt),
+      size: req<int>(o, 'size', where, asInt),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = url;
+    out['url'] = f0;
+    final f1 = sha256;
+    out['sha256'] = f1;
+    final f2 = type;
+    out['type'] = f2;
+    final f3 = width;
+    out['width'] = f3;
+    final f4 = size;
+    out['size'] = f4;
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// Website.
+///
+/// From `common.json#/$defs/about/website`.
+final class Website {
+  final String url;
+  final bool external;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const Website({
+    required this.url,
+    required this.external,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'url', 'external'};
+
+  factory Website.fromJson(Object? data, [String where = 'Website']) {
+    final o = asObject(data, where);
+    return Website(
+      url: req<String>(o, 'url', where, asString),
+      external: req<bool>(o, 'external', where, asBool),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = url;
+    out['url'] = f0;
+    final f1 = external;
+    out['external'] = f1;
+    out.addAll(extra);
+    return out;
+  }
+}
+
 /// A homebrew (SPEC.md § 8.1).
 ///
 /// From `common.json#/$defs/homebrew`.
@@ -2346,6 +3393,7 @@ final class Homebrew {
   final String? updated;
   final Package package;
   final List<Package>? packages;
+  final List<Package>? consolePackages;
   final Signature? signature;
   final Port? port;
   final String? atlas;
@@ -2377,6 +3425,7 @@ final class Homebrew {
     this.updated,
     required this.package,
     this.packages,
+    this.consolePackages,
     this.signature,
     this.port,
     this.atlas,
@@ -2384,7 +3433,7 @@ final class Homebrew {
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'id', 'system_id', 'platform', 'kind', 'name', 'author', 'genres', 'tags', 'version', 'build', 'license', 'assets_license', 'source', 'language', 'summary', 'description', 'icon', 'screenshots', 'requires', 'updated', 'package', 'packages', 'signature', 'port', 'atlas', 'ratings'};
+  static const Set<String> keys = <String>{'schema', 'id', 'system_id', 'platform', 'kind', 'name', 'author', 'genres', 'tags', 'version', 'build', 'license', 'assets_license', 'source', 'language', 'summary', 'description', 'icon', 'screenshots', 'requires', 'updated', 'package', 'packages', 'console_packages', 'signature', 'port', 'atlas', 'ratings'};
 
   factory Homebrew.fromJson(Object? data, [String where = 'Homebrew']) {
     final o = asObject(data, where);
@@ -2412,6 +3461,7 @@ final class Homebrew {
       updated: opt<String>(o, 'updated', where, asString),
       package: req<Package>(o, 'package', where, Package.fromJson),
       packages: opt<List<Package>>(o, 'packages', where, (v, w) => asList<Package>(v, w, Package.fromJson)),
+      consolePackages: opt<List<Package>>(o, 'console_packages', where, lenient((v, w) => asList<Package>(v, w, Package.fromJson))),
       signature: opt<Signature>(o, 'signature', where, Signature.fromJson),
       port: opt<Port>(o, 'port', where, Port.fromJson),
       atlas: opt<String>(o, 'atlas', where, asString),
@@ -2447,11 +3497,11 @@ final class Homebrew {
     }
     final f7 = genres;
     if (f7 != null) {
-      out['genres'] = [for (final e32 in f7) e32];
+      out['genres'] = [for (final e41 in f7) e41];
     }
     final f8 = tags;
     if (f8 != null) {
-      out['tags'] = [for (final e33 in f8) e33];
+      out['tags'] = [for (final e42 in f8) e42];
     }
     final f9 = version;
     out['version'] = f9;
@@ -2487,7 +3537,7 @@ final class Homebrew {
     }
     final f18 = screenshots;
     if (f18 != null) {
-      out['screenshots'] = [for (final e34 in f18) e34.toJson()];
+      out['screenshots'] = [for (final e43 in f18) e43.toJson()];
     }
     final f19 = requires;
     if (f19 != null) {
@@ -2501,23 +3551,27 @@ final class Homebrew {
     out['package'] = f21.toJson();
     final f22 = packages;
     if (f22 != null) {
-      out['packages'] = [for (final e41 in f22) e41.toJson()];
+      out['packages'] = [for (final e51 in f22) e51.toJson()];
     }
-    final f23 = signature;
+    final f23 = consolePackages;
     if (f23 != null) {
-      out['signature'] = f23.toJson();
+      out['console_packages'] = [for (final e52 in f23) e52.toJson()];
     }
-    final f24 = port;
+    final f24 = signature;
     if (f24 != null) {
-      out['port'] = f24.toJson();
+      out['signature'] = f24.toJson();
     }
-    final f25 = atlas;
+    final f25 = port;
     if (f25 != null) {
-      out['atlas'] = f25;
+      out['port'] = f25.toJson();
     }
-    final f26 = ratings;
+    final f26 = atlas;
     if (f26 != null) {
-      out['ratings'] = [for (final e47 in f26) e47.toJson()];
+      out['atlas'] = f26;
+    }
+    final f27 = ratings;
+    if (f27 != null) {
+      out['ratings'] = [for (final e58 in f27) e58.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -2635,15 +3689,15 @@ final class Requires {
     out['text'] = f0;
     final f1 = min;
     if (f1 != null) {
-      out['min'] = {for (final e35 in f1.entries) e35.key: e35.value};
+      out['min'] = {for (final e44 in f1.entries) e44.key: e44.value};
     }
     final f2 = gpu;
     if (f2 != null) {
-      out['gpu'] = [for (final e36 in f2) e36];
+      out['gpu'] = [for (final e45 in f2) e45];
     }
     final f3 = homebrew;
     if (f3 != null) {
-      out['homebrew'] = [for (final e37 in f3) e37.toJson()];
+      out['homebrew'] = [for (final e46 in f3) e46.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -2705,6 +3759,7 @@ final class Package {
   final int? installedSize;
   final List<Mirror>? mirrors;
   final ChunksRef? chunks;
+  final List<String>? consoles;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -2722,10 +3777,11 @@ final class Package {
     this.installedSize,
     this.mirrors,
     this.chunks,
+    this.consoles,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'format', 'file', 'size', 'sha256', 'manifest_sha256', 'path', 'manifest', 'arch', 'signature', 'signer_sha256', 'installed_size', 'mirrors', 'chunks'};
+  static const Set<String> keys = <String>{'format', 'file', 'size', 'sha256', 'manifest_sha256', 'path', 'manifest', 'arch', 'signature', 'signer_sha256', 'installed_size', 'mirrors', 'chunks', 'consoles'};
 
   factory Package.fromJson(Object? data, [String where = 'Package']) {
     final o = asObject(data, where);
@@ -2743,6 +3799,7 @@ final class Package {
       installedSize: opt<int>(o, 'installed_size', where, asInt),
       mirrors: opt<List<Mirror>>(o, 'mirrors', where, (v, w) => asList<Mirror>(v, w, Mirror.fromJson)),
       chunks: opt<ChunksRef>(o, 'chunks', where, ChunksRef.fromJson),
+      consoles: opt<List<String>>(o, 'consoles', where, lenient((v, w) => asList<String>(v, w, asString))),
       extra: extras(o, keys),
     );
   }
@@ -2766,11 +3823,11 @@ final class Package {
     }
     final f6 = manifest;
     if (f6 != null) {
-      out['manifest'] = [for (final e38 in f6) e38.toJson()];
+      out['manifest'] = [for (final e47 in f6) e47.toJson()];
     }
     final f7 = arch;
     if (f7 != null) {
-      out['arch'] = [for (final e39 in f7) e39];
+      out['arch'] = [for (final e48 in f7) e48];
     }
     final f8 = signature;
     if (f8 != null) {
@@ -2786,11 +3843,15 @@ final class Package {
     }
     final f11 = mirrors;
     if (f11 != null) {
-      out['mirrors'] = [for (final e40 in f11) e40.toJson()];
+      out['mirrors'] = [for (final e49 in f11) e49.toJson()];
     }
     final f12 = chunks;
     if (f12 != null) {
       out['chunks'] = f12.toJson();
+    }
+    final f13 = consoles;
+    if (f13 != null) {
+      out['consoles'] = [for (final e50 in f13) e50];
     }
     out.addAll(extra);
     return out;
@@ -2930,7 +3991,7 @@ final class Port {
     final f3 = assets;
     out['assets'] = f3;
     final f4 = requiresData;
-    out['requires_data'] = [for (final e46 in f4) e46.toJson()];
+    out['requires_data'] = [for (final e57 in f4) e57.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -2992,7 +4053,7 @@ final class PortOriginal {
     }
     final f3 = stores;
     if (f3 != null) {
-      out['stores'] = [for (final e42 in f3) e42.toJson()];
+      out['stores'] = [for (final e53 in f3) e53.toJson()];
     }
     final f4 = title;
     if (f4 != null) {
@@ -3186,7 +4247,7 @@ final class RequiredFile implements RequiredData {
     }
     final f2 = accept;
     if (f2 != null) {
-      out['accept'] = [for (final e43 in f2) e43.toJson()];
+      out['accept'] = [for (final e54 in f2) e54.toJson()];
     }
     final f3 = hint;
     out['hint'] = f3;
@@ -3283,7 +4344,7 @@ final class RequiredDataGroup implements RequiredData {
   Map<String, Object?> toJson() {
     final out = <String, Object?>{};
     final f0 = oneOf;
-    out['one_of'] = [for (final e45 in f0) [for (final e44 in e45) e44.toJson()]];
+    out['one_of'] = [for (final e56 in f0) [for (final e55 in e56) e55.toJson()]];
     final f1 = optional;
     if (f1 != null) {
       out['optional'] = f1;
@@ -3369,13 +4430,13 @@ final class HomebrewPage {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e48 in f1) e48.toJson()];
+    out['items'] = [for (final e59 in f1) e59.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e49? => e49, _ => null };
+    out['next'] = switch (f3) { final e60? => e60, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -3413,7 +4474,7 @@ final class HomebrewUpdatesRequest {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = installed;
-    out['installed'] = [for (final e50 in f1) e50.toJson()];
+    out['installed'] = [for (final e61 in f1) e61.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -3529,7 +4590,7 @@ final class Invitation {
     final f4 = user;
     out['user'] = f4;
     final f5 = scopes;
-    out['scopes'] = [for (final e51 in f5) e51];
+    out['scopes'] = [for (final e62 in f5) e62];
     final f6 = expires;
     out['expires'] = f6;
     final f7 = devices;
@@ -3604,7 +4665,7 @@ final class InvitationCreate {
     final f1 = user;
     out['user'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e52 in f2) e52];
+    out['scopes'] = [for (final e63 in f2) e63];
     final f3 = expires;
     out['expires'] = f3;
     final f4 = devices;
@@ -3662,13 +4723,170 @@ final class Invitations {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e53 in f1) e53.toJson()];
+    out['items'] = [for (final e64 in f1) e64.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e54? => e54, _ => null };
+    out['next'] = switch (f3) { final e65? => e65, _ => null };
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// POST \<base\>/v1/messages (SPEC.md § 5.9).
+///
+/// From `message-create`.
+final class MessageCreate {
+  final int schema;
+  final String clientId;
+  final String body;
+  final String? language;
+  final String? replyTo;
+  final MessageSubject? subject;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const MessageCreate({
+    required this.schema,
+    required this.clientId,
+    required this.body,
+    this.language,
+    this.replyTo,
+    this.subject,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'client_id', 'body', 'language', 'reply_to', 'subject'};
+
+  factory MessageCreate.fromJson(Object? data, [String where = 'MessageCreate']) {
+    final o = asObject(data, where);
+    return MessageCreate(
+      schema: req<int>(o, 'schema', where, asInt),
+      clientId: req<String>(o, 'client_id', where, asString),
+      body: req<String>(o, 'body', where, asString),
+      language: opt<String>(o, 'language', where, asString),
+      replyTo: opt<String>(o, 'reply_to', where, asString),
+      subject: opt<MessageSubject>(o, 'subject', where, MessageSubject.fromJson),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = clientId;
+    out['client_id'] = f1;
+    final f2 = body;
+    out['body'] = f2;
+    final f3 = language;
+    if (f3 != null) {
+      out['language'] = f3;
+    }
+    final f4 = replyTo;
+    if (f4 != null) {
+      out['reply_to'] = f4;
+    }
+    final f5 = subject;
+    if (f5 != null) {
+      out['subject'] = f5.toJson();
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// POST \<base\>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.
+///
+/// From `message-read`.
+final class MessageRead {
+  final int schema;
+  final String upTo;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const MessageRead({
+    required this.schema,
+    required this.upTo,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'up_to'};
+
+  factory MessageRead.fromJson(Object? data, [String where = 'MessageRead']) {
+    final o = asObject(data, where);
+    return MessageRead(
+      schema: req<int>(o, 'schema', where, asInt),
+      upTo: req<String>(o, 'up_to', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = upTo;
+    out['up_to'] = f1;
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// GET \<base\>/v1/messages: the account's conversation and the announcements, the newest first (SPEC.md § 5.9).
+///
+/// From `messages`.
+final class Messages {
+  final int schema;
+  final List<Message> items;
+  final int? total;
+  final int unread;
+  final String? next;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const Messages({
+    required this.schema,
+    required this.items,
+    this.total,
+    required this.unread,
+    required this.next,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'items', 'total', 'unread', 'next'};
+
+  factory Messages.fromJson(Object? data, [String where = 'Messages']) {
+    final o = asObject(data, where);
+    return Messages(
+      schema: req<int>(o, 'schema', where, asInt),
+      items: req<List<Message>>(o, 'items', where, (v, w) => asList<Message>(v, w, Message.fromJson)),
+      total: opt<int>(o, 'total', where, asInt),
+      unread: req<int>(o, 'unread', where, asInt),
+      next: req<String?>(o, 'next', where, (v, w) => asNullable<String>(v, w, asString)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = items;
+    out['items'] = [for (final e66 in f1) e66.toJson()];
+    final f2 = total;
+    if (f2 != null) {
+      out['total'] = f2;
+    }
+    final f3 = unread;
+    out['unread'] = f3;
+    final f4 = next;
+    out['next'] = switch (f4) { final e67? => e67, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -3715,16 +4933,16 @@ final class MissingRequest {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = installed;
-    out['installed'] = [for (final e55 in f1) e55.toJson()];
+    out['installed'] = [for (final e68 in f1) e68.toJson()];
     final f2 = want;
-    out['want'] = [for (final e56 in f2) e56];
+    out['want'] = [for (final e69 in f2) e69];
     final f3 = formats;
     if (f3 != null) {
-      out['formats'] = [for (final e57 in f3) e57];
+      out['formats'] = [for (final e70 in f3) e70];
     }
     final f4 = satisfies;
     if (f4 != null) {
-      out['satisfies'] = [for (final e58 in f4) e58];
+      out['satisfies'] = [for (final e71 in f4) e71];
     }
     out.addAll(extra);
     return out;
@@ -3841,6 +5059,7 @@ final class PairingRequest {
   final List<String> scopes;
   final DeviceKey? key;
   final String? invitation;
+  final ClientApp? app;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -3850,10 +5069,11 @@ final class PairingRequest {
     required this.scopes,
     this.key,
     this.invitation,
+    this.app,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'device', 'scopes', 'key', 'invitation'};
+  static const Set<String> keys = <String>{'schema', 'device', 'scopes', 'key', 'invitation', 'app'};
 
   factory PairingRequest.fromJson(Object? data, [String where = 'PairingRequest']) {
     final o = asObject(data, where);
@@ -3863,6 +5083,7 @@ final class PairingRequest {
       scopes: req<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
       key: opt<DeviceKey>(o, 'key', where, DeviceKey.fromJson),
       invitation: opt<String>(o, 'invitation', where, asString),
+      app: opt<ClientApp>(o, 'app', where, ClientApp.fromJson),
       extra: extras(o, keys),
     );
   }
@@ -3875,7 +5096,7 @@ final class PairingRequest {
     final f1 = device;
     out['device'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e59 in f2) e59];
+    out['scopes'] = [for (final e72 in f2) e72];
     final f3 = key;
     if (f3 != null) {
       out['key'] = f3.toJson();
@@ -3883,6 +5104,10 @@ final class PairingRequest {
     final f4 = invitation;
     if (f4 != null) {
       out['invitation'] = f4;
+    }
+    final f5 = app;
+    if (f5 != null) {
+      out['app'] = f5.toJson();
     }
     out.addAll(extra);
     return out;
@@ -3973,7 +5198,7 @@ final class PairingToken {
     final f1 = token;
     out['token'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e60 in f2) e60];
+    out['scopes'] = [for (final e73 in f2) e73];
     final f3 = expires;
     if (f3 != null) {
       out['expires'] = f3;
@@ -4139,7 +5364,7 @@ final class TitleRequests {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = requests;
-    out['requests'] = [for (final e61 in f1) e61.toJson()];
+    out['requests'] = [for (final e74 in f1) e74.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -4329,7 +5554,7 @@ final class Saves {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = saves;
-    out['saves'] = [for (final e62 in f1) e62.toJson()];
+    out['saves'] = [for (final e75 in f1) e75.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -4367,7 +5592,7 @@ final class Sections {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = sections;
-    out['sections'] = [for (final e64 in f1) e64.toJson()];
+    out['sections'] = [for (final e77 in f1) e77.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -4410,7 +5635,7 @@ final class Section {
     final f1 = title;
     out['title'] = f1;
     final f2 = apps;
-    out['apps'] = [for (final e63 in f2) e63];
+    out['apps'] = [for (final e76 in f2) e76];
     out.addAll(extra);
     return out;
   }
@@ -4460,7 +5685,7 @@ final class Sync {
       out['device'] = f2;
     }
     final f3 = collections;
-    out['collections'] = {for (final e65 in f3.entries) e65.key: e65.value.toJson()};
+    out['collections'] = {for (final e78 in f3.entries) e78.key: e78.value.toJson()};
     out.addAll(extra);
     return out;
   }
@@ -4558,10 +5783,10 @@ final class SyncCollection {
     final f3 = rev;
     out['rev'] = f3;
     final f4 = items;
-    out['items'] = [for (final e66 in f4) e66.toJson()];
+    out['items'] = [for (final e79 in f4) e79.toJson()];
     final f5 = next;
     if (f5 != null || nulls.contains('next')) {
-      out['next'] = switch (f5) { final e67? => e67, _ => null };
+      out['next'] = switch (f5) { final e80? => e80, _ => null };
     }
     out.addAll(extra);
     return out;
@@ -4668,7 +5893,7 @@ final class SyncWrite {
     final f1 = generation;
     out['generation'] = f1;
     final f2 = items;
-    out['items'] = [for (final e68 in f2) e68.toJson()];
+    out['items'] = [for (final e81 in f2) e81.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -4792,11 +6017,11 @@ final class Title {
     }
     final f9 = genres;
     if (f9 != null) {
-      out['genres'] = [for (final e69 in f9) e69];
+      out['genres'] = [for (final e82 in f9) e82];
     }
     final f10 = tags;
     if (f10 != null) {
-      out['tags'] = [for (final e70 in f10) e70];
+      out['tags'] = [for (final e83 in f10) e83];
     }
     final f11 = players;
     if (f11 != null) {
@@ -4804,11 +6029,11 @@ final class Title {
     }
     final f12 = ratings;
     if (f12 != null) {
-      out['ratings'] = [for (final e71 in f12) e71.toJson()];
+      out['ratings'] = [for (final e84 in f12) e84.toJson()];
     }
     final f13 = languages;
     if (f13 != null) {
-      out['languages'] = [for (final e72 in f13) e72];
+      out['languages'] = [for (final e85 in f13) e85];
     }
     final f14 = summary;
     if (f14 != null) {
@@ -4828,7 +6053,7 @@ final class Title {
     }
     final f18 = screenshots;
     if (f18 != null) {
-      out['screenshots'] = [for (final e73 in f18) e73.toJson()];
+      out['screenshots'] = [for (final e86 in f18) e86.toJson()];
     }
     final f19 = video;
     if (f19 != null) {
@@ -4983,9 +6208,9 @@ final class TitleChanges {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e74 in f1) e74.toJson()];
+    out['titles'] = [for (final e87 in f1) e87.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e75 in f2) e75.toJson()];
+    out['removed'] = [for (final e88 in f2) e88.toJson()];
     final f3 = since;
     out['since'] = f3;
     final f4 = more;
@@ -5075,12 +6300,12 @@ final class Titles {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e76 in f1) e76.toJson()];
+    out['titles'] = [for (final e89 in f1) e89.toJson()];
     final f2 = unknown;
-    out['unknown'] = [for (final e77 in f2) e77];
+    out['unknown'] = [for (final e90 in f2) e90];
     final f3 = next;
     if (f3 != null || nulls.contains('next')) {
-      out['next'] = switch (f3) { final e78? => e78, _ => null };
+      out['next'] = switch (f3) { final e91? => e91, _ => null };
     }
     out.addAll(extra);
     return out;
@@ -5231,8 +6456,22 @@ final class UploadRequest {
 /// Throws a [FormatException] when the document does not have the shape of its schema.
 Map<String, Object?>? roundTrip(String document, Object? value) {
   switch (document) {
+    case 'account':
+      return AccountDetails.fromJson(value).toJson();
+    case 'account-activity':
+      return AccountActivity.fromJson(value).toJson();
+    case 'account-device':
+      return AccountDevice.fromJson(value).toJson();
+    case 'account-device-update':
+      return AccountDeviceUpdate.fromJson(value).toJson();
+    case 'account-devices':
+      return AccountDevices.fromJson(value).toJson();
     case 'admin-devices':
       return AdminDevices.fromJson(value).toJson();
+    case 'admin-message-create':
+      return AdminMessageCreate.fromJson(value).toJson();
+    case 'admin-messages':
+      return AdminMessages.fromJson(value).toJson();
     case 'admin-pairing-decision':
       return AdminPairingDecision.fromJson(value).toJson();
     case 'admin-pairings':
@@ -5285,6 +6524,14 @@ Map<String, Object?>? roundTrip(String document, Object? value) {
       return InvitationCreate.fromJson(value).toJson();
     case 'invitations':
       return Invitations.fromJson(value).toJson();
+    case 'message':
+      return Message.fromJson(value).toJson();
+    case 'message-create':
+      return MessageCreate.fromJson(value).toJson();
+    case 'message-read':
+      return MessageRead.fromJson(value).toJson();
+    case 'messages':
+      return Messages.fromJson(value).toJson();
     case 'missing-request':
       return MissingRequest.fromJson(value).toJson();
     case 'pairing-code':

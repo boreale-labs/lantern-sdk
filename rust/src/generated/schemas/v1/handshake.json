@@ -148,6 +148,14 @@
         "deltas": {
           "type": "integer",
           "minimum": 0
+        },
+        "account": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "messages": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -198,12 +206,45 @@
           "minimum": 1,
           "maximum": 100000,
           "description": "Items a sync collection holds at most (SPEC.md § 20.5)."
+        },
+        "activity_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 90,
+          "description": "Days an account's activity is kept, 0 for none (SPEC.md § 5.8)."
+        },
+        "message_size": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 4096,
+          "description": "The largest body of a message, in bytes of UTF-8 (SPEC.md § 5.9)."
+        },
+        "messages_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Messages an account writes in a minute (SPEC.md § 5.9)."
+        },
+        "messages_per_day": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Messages an account writes in a day (SPEC.md § 5.9)."
+        },
+        "messages_kept": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Messages kept per conversation, and announcements (SPEC.md § 5.9)."
+        },
+        "message_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "description": "Days a message is kept (SPEC.md § 5.9)."
         }
       }
     },
     "language": {
       "$ref": "common.json#/$defs/language",
-      "description": "The language of motd (SPEC.md § 2.2)."
+      "description": "The language of motd and of about's text (SPEC.md § 2.2)."
     },
     "auth": {
       "type": "object",
@@ -261,6 +302,9 @@
         "generated",
         "page_size"
       ]
+    },
+    "about": {
+      "$ref": "common.json#/$defs/about"
     }
   },
   "required": [
@@ -299,6 +343,72 @@
               "heartbeat",
               "event_streams",
               "wait"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "account": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "account"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "activity_days"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "messages": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "messages"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "message_size",
+              "messages_per_minute",
+              "messages_per_day",
+              "messages_kept",
+              "message_days"
             ]
           }
         },
@@ -380,7 +490,18 @@
               },
               "sync": {
                 "const": 0
+              },
+              "account": {
+                "const": 0
+              },
+              "messages": {
+                "const": 0
               }
+            }
+          },
+          "about": {
+            "properties": {
+              "account_url": false
             }
           }
         }

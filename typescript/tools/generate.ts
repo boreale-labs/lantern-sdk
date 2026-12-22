@@ -55,13 +55,24 @@ const NAMES: Record<string, string> = {
   "homebrew-updates-request/installed[]": "InstalledHomebrew",
   cheats: "CheatSets",
   requests: "TitleRequests",
+  account: "AccountDetails",
+  "account/totals": "AccountTotals",
+  "account-activity/items[]": "ActivityItem",
+  "common#about/website": "Website",
 };
 // Fields a reader takes even when a writer must give them (SPEC.md § 8.1: a
 // kind it does not know, or none, is an app).
 const LENIENT = new Set(["Homebrew.kind"]);
 // Fields a reader ignores (reads as absent) when they are not of their form, rather than refusing the document
 // (SPEC.md § 6.1: an app whose `min_system` it does not understand is installed as it would be without the field).
-const IGNORED = new Set(["App.min_system"]);
+const IGNORED = new Set([
+  "App.min_system",
+  "App.consoles",
+  "Package.consoles",
+  "Homebrew.console_packages",
+  "Handshake.about",
+  "Message.subject",
+]);
 // The vocabularies the schemas enumerate, by where they are.
 const VOCABULARIES: Record<string, [string, string[], string]> = {
   GENRES: ["common", ["$defs", "genre", "enum"], "Genres of a title or a homebrew (SPEC.md § 7.1)."],
@@ -218,6 +229,7 @@ class Generator {
     const required = new Set(Array.isArray(node["required"]) ? (node["required"] as string[]) : []);
     const properties = isNode(node["properties"]) ? node["properties"] : {};
     for (const [key, prop] of Object.entries(properties)) {
+      if (prop === false) continue; // must not be there
       if (isNode(prop) && isNode(prop["not"]) && Object.keys(prop["not"]).length === 0) continue; // must not be there
       const type = this.typeOf(prop, `${where}/${key}`);
       model.fields.push({ key, type, required: required.has(key) && !LENIENT.has(`${name}.${key}`) });
@@ -232,7 +244,7 @@ class Generator {
       if (typeof node["$ref"] === "string") {
         const [where, target] = this.ref(node["$ref"]);
         this.documents.set(name, this.model(where, target));
-      } else if (Array.isArray(node["allOf"]) && !isNode(node["properties"])) {
+      } else if (Array.isArray(node["allOf"]) && Object.keys(node["properties"] ?? {}).every((k) => k === "schema")) {
         // A document is a definition of common.json (a $ref) or an object of its own, and then the part that
         // adds its `schema`.
         const parts = (node["allOf"] as unknown[]).filter(isNode);

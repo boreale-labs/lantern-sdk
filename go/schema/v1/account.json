@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account.json",
+  "title": "Account",
+  "description": "GET <base>/v1/account: the caller's own account and device (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "name": {
+      "$ref": "common.json#/$defs/name"
+    },
+    "state": {
+      "const": "active"
+    },
+    "created": {
+      "$ref": "common.json#/$defs/time"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "$ref": "common.json#/$defs/scope"
+      },
+      "uniqueItems": true,
+      "description": "The account's, for a token that holds the scope account."
+    },
+    "device": {
+      "$ref": "common.json#/$defs/account_device",
+      "required": [
+        "current"
+      ]
+    },
+    "totals": {
+      "type": "object",
+      "description": "What the token may list, counted.",
+      "properties": {
+        "devices": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "saves": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "requests": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "messages": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "unread": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "Messages of the server not read yet (SPEC.md § 5.9)."
+        }
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "state",
+    "device",
+    "totals"
+  ]
+}

@@ -4,7 +4,7 @@ pairing and signing need (DeviceSigner, Pairing, invitation links)."""
 
 from lantern.client.aio import AsyncLanternClient
 from lantern.client.auth import DeviceSigner, InvitationLink, Pairing, invitation_link
-from lantern.client.core import Deprecation, what_fits
+from lantern.client.core import Deprecation, new_client_id, what_fits
 from lantern.client.stdlib import StdlibTransport
 from lantern.client.streams import AsyncEventStream, EventStream
 from lantern.client.sync import LanternClient
@@ -38,5 +38,6 @@ __all__ = [
     "StdlibTransport",
     "Transport",
     "invitation_link",
+    "new_client_id",
     "what_fits",
 ]

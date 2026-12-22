@@ -12,8 +12,15 @@ from lantern import _files, e2e
 from lantern import sync as syncing
 from lantern._base import LanternError
 from lantern._generated.models import (
+    AccountActivity,
+    AccountDetails,
+    AccountDevice,
+    AccountDevices,
+    ActivityItem,
     AdminDevice,
     AdminDevices,
+    AdminMessageCreate,
+    AdminMessages,
     AdminPairing,
     AdminPairings,
     AdminRequests,
@@ -24,6 +31,7 @@ from lantern._generated.models import (
     Changes,
     CheatSet,
     CheatSets,
+    ClientApp,
     Encryption,
     Grant,
     Handshake,
@@ -33,6 +41,9 @@ from lantern._generated.models import (
     Invitation,
     InvitationCreate,
     Invitations,
+    Message,
+    Messages,
+    MessageSubject,
     Package,
     PairingToken,
     RatingCap,
@@ -61,9 +72,11 @@ from lantern.client.core import (
     chunked,
     events_of,
     item_of,
+    known_activity,
     merge_titles,
     next_cursor,
     retry_signature,
+    signed_out_by,
     token_record,
 )
 from lantern.client.delta import (
@@ -107,9 +120,11 @@ from lantern.errors import (
     Gone,
     IntegrityError,
     SlowDown,
+    TransportError,
     UnexpectedResponse,
 )
 from lantern.events import ServerEvent
+from lantern.icon import icon_problem
 from lantern.limits import CHEAT_SET
 from lantern.peer_trust import MemoryPeerPins, PeerChooser, PeerPins, VettedPeer, vet_peers
 from lantern.pinning import ServerRecord, ServerStore
@@ -1033,16 +1048,18 @@ class LanternClient:
         *,
         key: DeviceKey | None | bool = True,
         invitation: str | None = None,
+        app: ClientApp | None = None,
     ) -> Pairing:
         """Asks to pair: makes a device key (`key=True`, a new one; a DeviceKey
         given; or False for a bearer-only token), sends it with the device's
-        name, the scopes asked for and an invitation's code when there is one,
+        name, the scopes asked for, an invitation's code when there is one and
+        the app (`app`, its name and version, that the account's user will see),
         and gives what the device shows. The key of the server's connection is
         pinned from then on when no CA vouched for it."""
         if self.core.hello is None:
             self.handshake()
         device_key = DeviceKey.generate() if key is True else key if isinstance(key, DeviceKey) else None
-        doc = self._send(self.core.pairing(device, scopes, device_key, invitation))
+        doc = self._send(self.core.pairing(device, scopes, device_key, invitation, app))
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki
         self._pin_seen(spki)
@@ -1092,7 +1109,14 @@ class LanternClient:
 
     @classmethod
     def from_invitation(
-        cls, link: str, device: str, scopes: Sequence[str], *, store: ServerStore | None = None, **options: object
+        cls,
+        link: str,
+        device: str,
+        scopes: Sequence[str],
+        *,
+        store: ServerStore | None = None,
+        app: ClientApp | None = None,
+        **options: object,
     ) -> tuple[LanternClient, ServerRecord]:
         """Redeems an invitation's link (SPEC.md § 5.5): the key it names is pinned without asking the user,
         and the pairing is approved at once."""
@@ -1100,7 +1124,7 @@ class LanternClient:
         if found.spki is not None and "transport" not in options:
             options["pin"] = found.spki
         client = cls(found.url, **options)  # type: ignore[arg-type]
-        pairing = client.pair(device, scopes, invitation=found.code)
+        pairing = client.pair(device, scopes, invitation=found.code, app=app)
         return client, client.wait_for_pairing(pairing, store=store, sleep=lambda s: time.sleep(min(s, 1.0)))
 
     # Saves (SPEC.md § 9).
@@ -1261,6 +1285,126 @@ class LanternClient:
             self.handshake()
         self._send(self.core.delete(self.core.v1("/requests/" + _segment(request_id)), "request"))
 
+    # One's own account (SPEC.md § 5.8).
+
+    def account(self) -> AccountDetails:
+        """The account this device is of, and the device itself (SPEC.md § 5.8): for any active token, with the
+        counts and the scopes its scopes let it read."""
+        return self._send(self.core.account())
+
+    def account_devices(self, *, page_size: int | None = None, cursor: str | None = None) -> AccountDevices:
+        """The account's devices, the last paired first; `current` is true on this one alone (scope account)."""
+        return self._send(self.core.account_devices(page_size, cursor))
+
+    def iter_account_devices(self, *, page_size: int | None = None) -> Iterator[AccountDevice]:
+        return self._pages(self.core.account_devices(page_size, None), lambda p: p.items, lambda p: p.next)
+
+    def update_current_device(self, *, device: str | None = None, app: ClientApp | None = None) -> AccountDevice:
+        """Renames this device (`device`), says which app it runs now (`app`), or both; its token stays."""
+        return self._send(self.core.account_update_device(device, app))
+
+    def sign_out(self) -> bool:
+        """Signs this device out: asks the server to revoke its token, then forgets the token and the key here,
+        whatever the answer and even without one (L-5.8-8). Whatever `features.account` says, the server is asked.
+        True when no access is left on the server; False when it may still exist: tell the user, and where to
+        remove it (L-5.8-9). Erase the ServerRecord too: the store is the app's own."""
+        try:
+            self._send(self.core.account_sign_out())
+        except LanternError as e:
+            return signed_out_by(e)
+        finally:
+            self.set_token(None)
+        return True
+
+    def account_activity(self, *, page_size: int | None = None, cursor: str | None = None) -> AccountActivity:
+        """What the account's devices did, the newest first, for `limits.activity_days` days (scope account). Skip an
+        item whose `kind` is not known (L-5.8-10); iter_account_activity() does."""
+        return self._send(self.core.account_activity(page_size, cursor))
+
+    def iter_account_activity(self, *, page_size: int | None = None) -> Iterator[ActivityItem]:
+        """Every item of the activity of a kind this library knows (L-5.8-10)."""
+        return self._pages(self.core.account_activity(page_size, None), known_activity, lambda p: p.next)
+
+    def erase_activity(self) -> None:
+        """Erases the account's activity, of every device, at once."""
+        self._send(self.core.account_erase_activity())
+
+    # Messages (SPEC.md § 5.9). Show `body` and `author` as plain text, open no address they hold unless the user
+    # asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23).
+
+    def messages(self, *, page_size: int | None = None, cursor: str | None = None) -> Messages:
+        """The account's conversation with the administrators and their announcements, the newest first, with the
+        count of those not read (scope messages)."""
+        return self._send(self.core.messages(page_size, cursor))
+
+    def iter_messages(self, *, page_size: int | None = None) -> Iterator[Message]:
+        return self._pages(self.core.messages(page_size, None), lambda p: p.items, lambda p: p.next)
+
+    def send_message(
+        self,
+        body: str,
+        *,
+        client_id: str,
+        language: str | None = None,
+        reply_to: str | None = None,
+        subject: MessageSubject | None = None,
+    ) -> Message:
+        """Writes to the administrators. `client_id` is drawn once per message, with new_client_id(): after a cut,
+        send again with the same one, and the server keeps one message (L-5.9-8). Conflict (409) when it is
+        another message's; SlowDown (429) past the server's limits. A `body` above `limits.message_size` bytes of
+        UTF-8 is a ValueError once the handshake is read, TooLarge (413) otherwise."""
+        return self._send(self.core.message_send(body, client_id, language, reply_to, subject))
+
+    def mark_messages_read(self, up_to: str) -> None:
+        """Marks as read the message `up_to` and all before it, on every device of the account."""
+        self._send(self.core.messages_read(up_to))
+
+    def remove_message(self, message_id: str) -> None:
+        """Removes a message from the account's view, on every device; the administrators keep theirs."""
+        self._send(self.core.message_remove(message_id))
+
+    def admin_messages(
+        self, *, user: str | None = None, page_size: int | None = None, cursor: str | None = None
+    ) -> AdminMessages:
+        """Every conversation and the announcements, the newest first, or the conversation of `user` alone (scope
+        admin)."""
+        return self._send(self.core.admin_messages(user, page_size, cursor))
+
+    def iter_admin_messages(self, *, user: str | None = None, page_size: int | None = None) -> Iterator[Message]:
+        return self._pages(self.core.admin_messages(user, page_size, None), lambda p: p.items, lambda p: p.next)
+
+    def send_admin_message(
+        self,
+        body: str,
+        *,
+        client_id: str,
+        user: str | None = None,
+        everyone: bool = False,
+        language: str | None = None,
+        reply_to: str | None = None,
+        subject: MessageSubject | None = None,
+        level: str | None = None,
+        expires: str | None = None,
+        author: str | None = None,
+    ) -> Message:
+        """Writes as the administrators (scope admin) to the account `user`, or to `everyone`. `level` is `info` or
+        `important`, `expires` the RFC 3339 time it goes, `author` the name it is signed with. `client_id` as in
+        send_message()."""
+        doc = AdminMessageCreate(
+            schema=1,
+            client_id=client_id,
+            body=body,
+            user=user,
+            everyone=True if everyone else None,
+            language=language,
+            reply_to=reply_to,
+            subject=subject,
+            level=level,
+            expires=expires,
+            author=author,
+        )
+        return self._send(self.core.admin_message_send(doc))
+
     # Administration (SPEC.md § 5.7, scope admin).
 
     def admin_users(self, *, page_size: int | None = None, cursor: str | None = None) -> AdminUsers:
@@ -1368,6 +1512,30 @@ class LanternClient:
         self._send(self.core.delete(self.core.v1("/admin/invitations/" + _segment(invitation_id)), "invitation"))
 
     # Files (SPEC.md § 6.6).
+
+    def server_icon(self) -> bytes | None:
+        """The server's icon (SPEC.md § 4.2, `about.icon`), checked before anything decodes it: its size, its SHA-256,
+        a PNG or a JPEG that is not animated and is as said (L-4.2-13, L-4.2-15). None when the server has none, or
+        one that fails: show something of your own, and no error. Asked without a token. It proves nothing of who
+        the server is: never show it as a sign of trust."""
+        if self.core.hello is None:
+            self.handshake()
+        asked = self.core.icon_request()
+        if asked is None:
+            return None
+        icon, request = asked
+        try:
+            with self.transport.send(request, timeout=self.timeout) as response:
+                if response.status != 200:
+                    return None
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    data += chunk
+                    if len(data) > icon.size:
+                        return None
+        except (TransportError, UnexpectedResponse):
+            return None
+        return bytes(data) if icon_problem(icon, bytes(data)) is None else None
 
     def fetch(self, url: str, *, sha256: str, size: int) -> bytes:
         """A small file, whole in memory, checked against its SHA-256 and size."""

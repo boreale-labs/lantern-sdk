@@ -37,6 +37,8 @@ export const SCOPES = [
   "admin",
   "sync.read",
   "sync.write",
+  "account",
+  "messages",
 ] as const;
 
 /** A save's kinds (SPEC.md § 9.1). */
@@ -94,6 +96,219 @@ export const REQUEST_STATUSES = [
 ] as const;
 
 /**
+ * GET <base>/v1/account: the caller's own account and device (SPEC.md § 5.8).
+ *
+ * From account.
+ */
+export interface AccountDetails {
+  schema: number;
+  name: string;
+  state: string;
+  created?: string;
+  scopes?: string[];
+  device: AccountDevice;
+  totals: AccountTotals;
+}
+
+export function readAccountDetails(value: unknown, where = "AccountDetails"): AccountDetails {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "name", where, m.str);
+  m.req(o, "state", where, m.str);
+  m.opt(o, "created", where, m.str);
+  m.opt(o, "scopes", where, m.list(m.str));
+  m.req(o, "device", where, readAccountDevice);
+  m.req(o, "totals", where, readAccountTotals);
+  return o as unknown as AccountDetails;
+}
+
+/**
+ * A device of the caller's account (SPEC.md § 5.8): never an address, a token or a key.
+ *
+ * From common.json#/$defs/account_device.
+ */
+export interface AccountDevice {
+  schema?: number;
+  id: string;
+  device: string;
+  current?: boolean;
+  app?: ClientApp;
+  scopes: string[];
+  bound: boolean;
+  created: string;
+  last_used?: string;
+  expires?: string;
+  rating_cap?: RatingCap;
+}
+
+export function readAccountDevice(value: unknown, where = "AccountDevice"): AccountDevice {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "id", where, m.str);
+  m.req(o, "device", where, m.str);
+  m.opt(o, "current", where, m.bool);
+  m.opt(o, "app", where, readClientApp);
+  m.req(o, "scopes", where, m.list(m.str));
+  m.req(o, "bound", where, m.bool);
+  m.req(o, "created", where, m.str);
+  m.opt(o, "last_used", where, m.str);
+  m.opt(o, "expires", where, m.str);
+  m.opt(o, "rating_cap", where, readRatingCap);
+  return o as unknown as AccountDevice;
+}
+
+/**
+ * What a client says of itself (SPEC.md § 5.2): for people, never a proof.
+ *
+ * From common.json#/$defs/client_app.
+ */
+export interface ClientApp {
+  name: string;
+  version: string;
+}
+
+export function readClientApp(value: unknown, where = "ClientApp"): ClientApp {
+  const o = m.obj(value, where);
+  m.req(o, "name", where, m.str);
+  m.req(o, "version", where, m.str);
+  return o as unknown as ClientApp;
+}
+
+/**
+ * A rating cap a token carries (SPEC.md § 5.6): an age, or a rating of one system; unrated says what becomes of what has no rating the table reads.
+ *
+ * From common.json#/$defs/rating_cap.
+ */
+export interface RatingCap {
+  age?: number;
+  system?: string;
+  rating?: string;
+  unrated?: string;
+}
+
+export function readRatingCap(value: unknown, where = "RatingCap"): RatingCap {
+  const o = m.obj(value, where);
+  m.opt(o, "age", where, m.int);
+  m.opt(o, "system", where, m.str);
+  m.opt(o, "rating", where, m.str);
+  m.opt(o, "unrated", where, m.str);
+  return o as unknown as RatingCap;
+}
+
+/**
+ * What the token may list, counted.
+ *
+ * From account/totals.
+ */
+export interface AccountTotals {
+  devices?: number;
+  saves?: number;
+  requests?: number;
+  messages?: number;
+  unread?: number;
+}
+
+export function readAccountTotals(value: unknown, where = "AccountTotals"): AccountTotals {
+  const o = m.obj(value, where);
+  m.opt(o, "devices", where, m.int);
+  m.opt(o, "saves", where, m.int);
+  m.opt(o, "requests", where, m.int);
+  m.opt(o, "messages", where, m.int);
+  m.opt(o, "unread", where, m.int);
+  return o as unknown as AccountTotals;
+}
+
+/**
+ * GET <base>/v1/account/activity: what the server remembers of the account's devices, newest first (SPEC.md § 5.8).
+ *
+ * From account-activity.
+ */
+export interface AccountActivity {
+  schema: number;
+  items: ActivityItem[];
+  total?: number;
+  next: string | null;
+}
+
+export function readAccountActivity(value: unknown, where = "AccountActivity"): AccountActivity {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readActivityItem));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as AccountActivity;
+}
+
+/**
+ * ActivityItem.
+ *
+ * From account-activity/items[].
+ */
+export interface ActivityItem {
+  id: string;
+  kind: string;
+  time: string;
+  device: string;
+  platform?: string;
+  title_id?: string;
+  homebrew?: string;
+  name?: string;
+}
+
+export function readActivityItem(value: unknown, where = "ActivityItem"): ActivityItem {
+  const o = m.obj(value, where);
+  m.req(o, "id", where, m.str);
+  m.req(o, "kind", where, m.str);
+  m.req(o, "time", where, m.str);
+  m.req(o, "device", where, m.str);
+  m.opt(o, "platform", where, m.str);
+  m.opt(o, "title_id", where, m.str);
+  m.opt(o, "homebrew", where, m.str);
+  m.opt(o, "name", where, m.str);
+  return o as unknown as ActivityItem;
+}
+
+/**
+ * PATCH <base>/v1/account/devices/current: a new name for the device, its client's version, or both (SPEC.md § 5.8).
+ *
+ * From account-device-update.
+ */
+export interface AccountDeviceUpdate {
+  schema: number;
+  device?: string;
+  app?: ClientApp;
+}
+
+export function readAccountDeviceUpdate(value: unknown, where = "AccountDeviceUpdate"): AccountDeviceUpdate {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.opt(o, "device", where, m.str);
+  m.opt(o, "app", where, readClientApp);
+  return o as unknown as AccountDeviceUpdate;
+}
+
+/**
+ * GET <base>/v1/account/devices: the account's devices, the last paired first (SPEC.md § 5.8).
+ *
+ * From account-devices.
+ */
+export interface AccountDevices {
+  schema: number;
+  items: AccountDevice[];
+  total?: number;
+  next: string | null;
+}
+
+export function readAccountDevices(value: unknown, where = "AccountDevices"): AccountDevices {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readAccountDevice));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as AccountDevices;
+}
+
+/**
  * GET <base>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
  *
  * From admin-devices.
@@ -131,6 +346,7 @@ export interface AdminDevice {
   rating_cap?: RatingCap;
   invitation?: string;
   last_used?: string;
+  app?: ClientApp;
 }
 
 export function readAdminDevice(value: unknown, where = "AdminDevice"): AdminDevice {
@@ -146,28 +362,130 @@ export function readAdminDevice(value: unknown, where = "AdminDevice"): AdminDev
   m.opt(o, "rating_cap", where, readRatingCap);
   m.opt(o, "invitation", where, m.str);
   m.opt(o, "last_used", where, m.str);
+  m.opt(o, "app", where, readClientApp);
   return o as unknown as AdminDevice;
 }
 
 /**
- * A rating cap a token carries (SPEC.md § 5.6): an age, or a rating of one system; unrated says what becomes of what has no rating the table reads.
+ * POST <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7).
  *
- * From common.json#/$defs/rating_cap.
+ * From admin-message-create.
  */
-export interface RatingCap {
-  age?: number;
-  system?: string;
-  rating?: string;
-  unrated?: string;
+export interface AdminMessageCreate {
+  schema: number;
+  client_id: string;
+  body: string;
+  language?: string;
+  reply_to?: string;
+  subject?: MessageSubject;
+  user?: string;
+  everyone?: boolean;
+  level?: string;
+  expires?: string;
+  author?: string;
 }
 
-export function readRatingCap(value: unknown, where = "RatingCap"): RatingCap {
+export function readAdminMessageCreate(value: unknown, where = "AdminMessageCreate"): AdminMessageCreate {
   const o = m.obj(value, where);
-  m.opt(o, "age", where, m.int);
-  m.opt(o, "system", where, m.str);
-  m.opt(o, "rating", where, m.str);
-  m.opt(o, "unrated", where, m.str);
-  return o as unknown as RatingCap;
+  m.req(o, "schema", where, m.int);
+  m.req(o, "client_id", where, m.str);
+  m.req(o, "body", where, m.str);
+  m.opt(o, "language", where, m.str);
+  m.opt(o, "reply_to", where, m.str);
+  m.opt(o, "subject", where, readMessageSubject);
+  m.opt(o, "user", where, m.str);
+  m.opt(o, "everyone", where, m.bool);
+  m.opt(o, "level", where, m.str);
+  m.opt(o, "expires", where, m.str);
+  m.opt(o, "author", where, m.str);
+  return o as unknown as AdminMessageCreate;
+}
+
+/**
+ * What a message is about (SPEC.md § 5.9).
+ *
+ * From common.json#/$defs/message_subject.
+ */
+export interface MessageSubject {
+  kind: string;
+  platform?: string;
+  title_id?: string;
+  homebrew?: string;
+  name?: string;
+}
+
+export function readMessageSubject(value: unknown, where = "MessageSubject"): MessageSubject {
+  const o = m.obj(value, where);
+  m.req(o, "kind", where, m.str);
+  m.opt(o, "platform", where, m.str);
+  m.opt(o, "title_id", where, m.str);
+  m.opt(o, "homebrew", where, m.str);
+  m.opt(o, "name", where, m.str);
+  return o as unknown as MessageSubject;
+}
+
+/**
+ * GET <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7): the newest first, each with its user, or an announcement.
+ *
+ * From admin-messages.
+ */
+export interface AdminMessages {
+  schema: number;
+  items: Message[];
+  total?: number;
+  next: string | null;
+}
+
+export function readAdminMessages(value: unknown, where = "AdminMessages"): AdminMessages {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readMessage));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as AdminMessages;
+}
+
+/**
+ * A message between an account and the server's administrators, or from them to everyone (SPEC.md § 5.9).
+ *
+ * From common.json#/$defs/message.
+ */
+export interface Message {
+  schema?: number;
+  id: string;
+  from: string;
+  announcement?: boolean;
+  author?: string;
+  body: string;
+  language?: string;
+  created: string;
+  level?: string;
+  expires?: string;
+  reply_to?: string;
+  subject?: MessageSubject;
+  read?: boolean;
+  device?: string;
+  user?: string;
+}
+
+export function readMessage(value: unknown, where = "Message"): Message {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "id", where, m.str);
+  m.req(o, "from", where, m.str);
+  m.opt(o, "announcement", where, m.bool);
+  m.opt(o, "author", where, m.str);
+  m.req(o, "body", where, m.str);
+  m.opt(o, "language", where, m.str);
+  m.req(o, "created", where, m.str);
+  m.opt(o, "level", where, m.str);
+  m.opt(o, "expires", where, m.str);
+  m.opt(o, "reply_to", where, m.str);
+  m.lenient(o, "subject", where, readMessageSubject);
+  m.opt(o, "read", where, m.bool);
+  m.opt(o, "device", where, m.str);
+  m.opt(o, "user", where, m.str);
+  return o as unknown as Message;
 }
 
 /**
@@ -227,6 +545,7 @@ export interface AdminPairing {
   key?: string;
   created?: string;
   expires: string;
+  app?: ClientApp;
 }
 
 export function readAdminPairing(value: unknown, where = "AdminPairing"): AdminPairing {
@@ -238,6 +557,7 @@ export function readAdminPairing(value: unknown, where = "AdminPairing"): AdminP
   m.opt(o, "key", where, m.str);
   m.opt(o, "created", where, m.str);
   m.req(o, "expires", where, m.str);
+  m.opt(o, "app", where, readClientApp);
   return o as unknown as AdminPairing;
 }
 
@@ -447,6 +767,7 @@ export interface App {
   min_system?: MinSystem;
   mirrors?: Mirror[];
   chunks?: ChunksRef;
+  consoles?: string[];
 }
 
 export function readApp(value: unknown, where = "App"): App {
@@ -471,6 +792,7 @@ export function readApp(value: unknown, where = "App"): App {
   m.lenient(o, "min_system", where, readMinSystem);
   m.opt(o, "mirrors", where, m.list(readMirror));
   m.opt(o, "chunks", where, readChunksRef);
+  m.lenient(o, "consoles", where, m.list(m.str));
   return o as unknown as App;
 }
 
@@ -839,6 +1161,7 @@ export interface Handshake {
   auth?: HandshakeAuth;
   peers?: HandshakePeers;
   static?: HandshakeStatic;
+  about?: About;
 }
 
 export function readHandshake(value: unknown, where = "Handshake"): Handshake {
@@ -858,6 +1181,7 @@ export function readHandshake(value: unknown, where = "Handshake"): Handshake {
   m.opt(o, "auth", where, readHandshakeAuth);
   m.opt(o, "peers", where, readHandshakePeers);
   m.opt(o, "static", where, readHandshakeStatic);
+  m.lenient(o, "about", where, readAbout);
   return o as unknown as Handshake;
 }
 
@@ -915,6 +1239,12 @@ export interface Limits {
   event_streams?: number;
   wait?: number;
   sync_items?: number;
+  activity_days?: number;
+  message_size?: number;
+  messages_per_minute?: number;
+  messages_per_day?: number;
+  messages_kept?: number;
+  message_days?: number;
 }
 
 export function readLimits(value: unknown, where = "Limits"): Limits {
@@ -927,6 +1257,12 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "event_streams", where, m.int);
   m.opt(o, "wait", where, m.int);
   m.opt(o, "sync_items", where, m.int);
+  m.opt(o, "activity_days", where, m.int);
+  m.opt(o, "message_size", where, m.int);
+  m.opt(o, "messages_per_minute", where, m.int);
+  m.opt(o, "messages_per_day", where, m.int);
+  m.opt(o, "messages_kept", where, m.int);
+  m.opt(o, "message_days", where, m.int);
   return o as unknown as Limits;
 }
 
@@ -982,6 +1318,69 @@ export function readHandshakeStatic(value: unknown, where = "HandshakeStatic"): 
 }
 
 /**
+ * How a server presents itself (SPEC.md § 4.2): the same for every caller; it proves nothing.
+ *
+ * From common.json#/$defs/about.
+ */
+export interface About {
+  provider?: string;
+  text?: string;
+  icon?: ServerIcon;
+  website?: Website;
+  account_url?: string;
+}
+
+export function readAbout(value: unknown, where = "About"): About {
+  const o = m.obj(value, where);
+  m.opt(o, "provider", where, m.str);
+  m.opt(o, "text", where, m.str);
+  m.opt(o, "icon", where, readServerIcon);
+  m.opt(o, "website", where, readWebsite);
+  m.opt(o, "account_url", where, m.str);
+  return o as unknown as About;
+}
+
+/**
+ * A server's logo (SPEC.md § 4.2): a square PNG or JPEG on the server's origin, which a client checks before it decodes it.
+ *
+ * From common.json#/$defs/server_icon.
+ */
+export interface ServerIcon {
+  url: string;
+  sha256: string;
+  type: string;
+  width: number;
+  size: number;
+}
+
+export function readServerIcon(value: unknown, where = "ServerIcon"): ServerIcon {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.req(o, "sha256", where, m.str);
+  m.req(o, "type", where, m.str);
+  m.req(o, "width", where, m.int);
+  m.req(o, "size", where, m.int);
+  return o as unknown as ServerIcon;
+}
+
+/**
+ * Website.
+ *
+ * From common.json#/$defs/about/website.
+ */
+export interface Website {
+  url: string;
+  external: boolean;
+}
+
+export function readWebsite(value: unknown, where = "Website"): Website {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.req(o, "external", where, m.bool);
+  return o as unknown as Website;
+}
+
+/**
  * A homebrew (SPEC.md § 8.1).
  *
  * From common.json#/$defs/homebrew.
@@ -1010,6 +1409,7 @@ export interface Homebrew {
   updated?: string;
   package: Package;
   packages?: Package[];
+  console_packages?: Package[];
   signature?: Signature;
   port?: Port;
   atlas?: string;
@@ -1041,6 +1441,7 @@ export function readHomebrew(value: unknown, where = "Homebrew"): Homebrew {
   m.opt(o, "updated", where, m.str);
   m.req(o, "package", where, readPackage);
   m.opt(o, "packages", where, m.list(readPackage));
+  m.lenient(o, "console_packages", where, m.list(readPackage));
   m.opt(o, "signature", where, readSignature);
   m.opt(o, "port", where, readPort);
   m.opt(o, "atlas", where, m.str);
@@ -1128,6 +1529,7 @@ export interface Package {
   installed_size?: number;
   mirrors?: Mirror[];
   chunks?: ChunksRef;
+  consoles?: string[];
 }
 
 export function readPackage(value: unknown, where = "Package"): Package {
@@ -1145,6 +1547,7 @@ export function readPackage(value: unknown, where = "Package"): Package {
   m.opt(o, "installed_size", where, m.int);
   m.opt(o, "mirrors", where, m.list(readMirror));
   m.opt(o, "chunks", where, readChunksRef);
+  m.lenient(o, "consoles", where, m.list(m.str));
   return o as unknown as Package;
 }
 
@@ -1508,6 +1911,71 @@ export function readInvitations(value: unknown, where = "Invitations"): Invitati
 }
 
 /**
+ * POST <base>/v1/messages (SPEC.md § 5.9).
+ *
+ * From message-create.
+ */
+export interface MessageCreate {
+  schema: number;
+  client_id: string;
+  body: string;
+  language?: string;
+  reply_to?: string;
+  subject?: MessageSubject;
+}
+
+export function readMessageCreate(value: unknown, where = "MessageCreate"): MessageCreate {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "client_id", where, m.str);
+  m.req(o, "body", where, m.str);
+  m.opt(o, "language", where, m.str);
+  m.opt(o, "reply_to", where, m.str);
+  m.opt(o, "subject", where, readMessageSubject);
+  return o as unknown as MessageCreate;
+}
+
+/**
+ * POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.
+ *
+ * From message-read.
+ */
+export interface MessageRead {
+  schema: number;
+  up_to: string;
+}
+
+export function readMessageRead(value: unknown, where = "MessageRead"): MessageRead {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "up_to", where, m.str);
+  return o as unknown as MessageRead;
+}
+
+/**
+ * GET <base>/v1/messages: the account's conversation and the announcements, the newest first (SPEC.md § 5.9).
+ *
+ * From messages.
+ */
+export interface Messages {
+  schema: number;
+  items: Message[];
+  total?: number;
+  unread: number;
+  next: string | null;
+}
+
+export function readMessages(value: unknown, where = "Messages"): Messages {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readMessage));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "unread", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as Messages;
+}
+
+/**
  * POST <base>/v1/apps/missing, with a platform (SPEC.md § 6.3).
  *
  * From missing-request.
@@ -1585,6 +2053,7 @@ export interface PairingRequest {
   scopes: string[];
   key?: DeviceKey;
   invitation?: string;
+  app?: ClientApp;
 }
 
 export function readPairingRequest(value: unknown, where = "PairingRequest"): PairingRequest {
@@ -1594,6 +2063,7 @@ export function readPairingRequest(value: unknown, where = "PairingRequest"): Pa
   m.req(o, "scopes", where, m.list(m.str));
   m.opt(o, "key", where, readDeviceKey);
   m.opt(o, "invitation", where, m.str);
+  m.opt(o, "app", where, readClientApp);
   return o as unknown as PairingRequest;
 }
 
@@ -2136,7 +2606,14 @@ export function readRequiredData(value: unknown, where = "RequiredData"): Requir
 
 /** Each document of spec/schemas/v1, by its file's name, and its type. */
 export interface Documents {
+  "account": AccountDetails;
+  "account-activity": AccountActivity;
+  "account-device": AccountDevice;
+  "account-device-update": AccountDeviceUpdate;
+  "account-devices": AccountDevices;
   "admin-devices": AdminDevices;
+  "admin-message-create": AdminMessageCreate;
+  "admin-messages": AdminMessages;
   "admin-pairing-decision": AdminPairingDecision;
   "admin-pairings": AdminPairings;
   "admin-request-decision": AdminRequestDecision;
@@ -2163,6 +2640,10 @@ export interface Documents {
   "invitation": Invitation;
   "invitation-create": InvitationCreate;
   "invitations": Invitations;
+  "message": Message;
+  "message-create": MessageCreate;
+  "message-read": MessageRead;
+  "messages": Messages;
   "missing-request": MissingRequest;
   "pairing-code": PairingCode;
   "pairing-request": PairingRequest;
@@ -2186,7 +2667,14 @@ export interface Documents {
 
 /** Each document's reader, by its file's name. */
 export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]> } = {
+  "account": readAccountDetails,
+  "account-activity": readAccountActivity,
+  "account-device": readAccountDevice,
+  "account-device-update": readAccountDeviceUpdate,
+  "account-devices": readAccountDevices,
   "admin-devices": readAdminDevices,
+  "admin-message-create": readAdminMessageCreate,
+  "admin-messages": readAdminMessages,
   "admin-pairing-decision": readAdminPairingDecision,
   "admin-pairings": readAdminPairings,
   "admin-request-decision": readAdminRequestDecision,
@@ -2213,6 +2701,10 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "invitation": readInvitation,
   "invitation-create": readInvitationCreate,
   "invitations": readInvitations,
+  "message": readMessage,
+  "message-create": readMessageCreate,
+  "message-read": readMessageRead,
+  "messages": readMessages,
   "missing-request": readMissingRequest,
   "pairing-code": readPairingCode,
   "pairing-request": readPairingRequest,

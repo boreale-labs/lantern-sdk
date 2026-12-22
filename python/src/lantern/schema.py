@@ -2,7 +2,7 @@
 dependency: the subset of JSON Schema 2020-12 that spec/schemas/v1 uses
 ($ref, allOf, anyOf, oneOf, not, if/then/else, properties, required,
 additionalProperties, propertyNames, items, enum, const, pattern, lengths,
-bounds, prefixItems, uniqueItems, and the formats date-time, date and uuid).
+bounds, prefixItems, uniqueItems, contains, and the formats date-time, date and uuid).
 
     from lantern import schema
     problems = schema.validate("homebrew", document)   # [] when valid
@@ -169,6 +169,10 @@ class _Validator:
             seen = [json.dumps(v, sort_keys=True) for v in value]
             if len(set(seen)) != len(seen):
                 out.append(f"{path}: an item twice")
+        if "contains" in schema:
+            found = sum(not self.errors(v, schema["contains"], path, base) for v in value)
+            if not schema.get("minContains", 1) <= found <= schema.get("maxContains", len(value)):
+                out.append(f"{path}: {found} items of the form it counts")
         prefix = schema.get("prefixItems", ())
         for i, sub in enumerate(prefix[: len(value)]):
             out += self.errors(value[i], sub, f"{path}[{i}]", base)

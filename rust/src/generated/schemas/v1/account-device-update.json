@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-device-update.json",
+  "title": "Account device update",
+  "description": "PATCH <base>/v1/account/devices/current: a new name for the device, its client's version, or both (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "device": {
+      "$ref": "common.json#/$defs/name",
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*[^\\u0000-\\u0020\\u007f][^\\u0000-\\u001f\\u007f]*$"
+    },
+    "app": {
+      "$ref": "common.json#/$defs/client_app"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "device"
+      ]
+    },
+    {
+      "required": [
+        "app"
+      ]
+    }
+  ]
+}

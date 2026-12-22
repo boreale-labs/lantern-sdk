@@ -1,9 +1,10 @@
 """The contracts of the stores a server plugs into LanternApp, as checks a server runs against its own.
 
-A server that keeps its accounts, requests, change log, sync data or file hashes in its own database writes an
-`Accounts`, a `RequestStore`, a `ChangeLog`, a `SyncStore` or an `IndexStore` (SPEC.md § 5.5, § 5.7, § 6.4, § 11,
-§ 20). Each check here takes a fresh, empty store and fails with an AssertionError when the store does not behave as
-the toolkit's own do, which it relies on (a SyncStore is made with `limit=3`, a ChangeLog with `keep=3`):
+A server that keeps its accounts, their activity, messages, requests, change log, sync data or file hashes in its own
+database writes an `Accounts`, an `ActivityStore`, a `MessageStore`, a `RequestStore`, a `ChangeLog`, a `SyncStore` or
+an `IndexStore` (SPEC.md § 5.5, § 5.7 to § 5.9, § 6.4, § 11, § 20).
+Each check here takes a fresh, empty store and fails with an AssertionError when the store does not behave as the
+toolkit's own do, which it relies on (a SyncStore is made with `limit=3`, a ChangeLog with `keep=3`):
 
     @pytest.mark.parametrize("check", ACCOUNTS_CONTRACT)
     def test_my_accounts(check, tmp_path):
@@ -15,17 +16,20 @@ create, with the names `lea` and `ada`, so they need an empty store.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
 from lantern import sync as syncing
-from lantern.models import RatingCap
+from lantern.models import ClientApp, RatingCap
 from lantern.server.accounts import AccountError, Accounts, token_hash, typed_code
+from lantern.server.activity import ACTIVITY_LIMIT, ActivityStore, StoredActivity
 from lantern.server.file_index import Entry, IndexStore
 from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
+from lantern.server.messages import MessageStore, StoredMessage, Subject
 from lantern.server.sync import SyncStore
 from lantern.server.title_requests import RequestStore, StoredRequest
 
@@ -188,6 +192,24 @@ def codes_are_distinct(accounts: Accounts) -> None:
     assert len(codes) == 50
 
 
+def a_device_says_its_app_and_when_it_came(accounts: Accounts) -> None:
+    accounts.create_user("lea", ["library"])
+    app = ClientApp(name="Paper Shelf", version="2.1.0")
+    token, device = accounts.issue("lea", "console", ["library"], app=app)
+    _, plain = accounts.issue("lea", "phone", ["library"])
+    assert device.app == app and plain.app is None and device.last_used is None
+    found = accounts.device_of(token)
+    assert found is not None and found.app == app
+    newer = ClientApp(name="Paper Shelf", version="2.2.0")
+    changed = accounts.update_device(device.id, app=newer)
+    assert changed.app == newer and changed.device == "console"
+    assert accounts.update_device(device.id, device="Salon").app == newer  # not named: left as it is
+    accounts.used(device.id, "2026-12-22T09:41:00Z")
+    accounts.used("d_0000000000000000", "2026-12-22T09:41:00Z")  # revoked meanwhile: nothing to say
+    came = {d.id: d.last_used for d in accounts.devices("lea")}
+    assert came == {device.id: "2026-12-22T09:41:00Z", plain.id: None}
+
+
 ACCOUNTS_CONTRACT: tuple[Callable[[Accounts], None], ...] = (
     users,
     updating_an_account_cuts_its_devices_back,
@@ -200,6 +222,7 @@ ACCOUNTS_CONTRACT: tuple[Callable[[Accounts], None], ...] = (
     an_expired_invitation_is_not_redeemed,
     revoking_an_invitation,
     codes_are_distinct,
+    a_device_says_its_app_and_when_it_came,
 )
 
 
@@ -422,10 +445,173 @@ INDEX_CONTRACT: tuple[Callable[[IndexStore], None], ...] = (
     rehashing_queues_files_first,
 )
 
+# Activity (SPEC.md § 5.8).
+
+
+def _deed(n: int, user: str = "lea", at: str = "2026-12-22T09:00:00Z", **more: str) -> StoredActivity:
+    made = StoredActivity(
+        id=f"a_{n:016d}", user=user, kind="save", time=at, device="console", device_id="d_1", platform="switch"
+    )
+    return dataclasses.replace(made, **more)  # type: ignore[arg-type]
+
+
+def activity_is_kept_per_account(store: ActivityStore) -> None:
+    long_ago = "2026-01-01T00:00:00Z"
+    first = _deed(1, title_id="0100ABCD00010000", name="Frostline Tales")
+    assert store.add(first, long_ago) is True
+    assert store.add(_deed(2, kind="signed_in"), long_ago) is True
+    assert store.add(_deed(3, "ada", homebrew="org.example.paperlamp"), long_ago) is True
+    found = store.activity("lea", long_ago)
+    assert [i.id for i in found] == ["a_0000000000000002", "a_0000000000000001"]  # the newest first
+    assert found[0].seq > found[1].seq and found[1].to_json() == first.to_json()
+    store.forget("lea")
+    assert list(store.activity("lea", long_ago)) == [] and len(store.activity("ada", long_ago)) == 1
+
+
+def a_download_is_kept_once_a_day(store: ActivityStore) -> None:
+    """L-5.8-11"""
+    get = {"kind": "download", "title_id": "0100ABCD00010000"}
+    assert store.add(_deed(1, **get), "2026-12-21T09:00:00Z") is True
+    assert store.add(_deed(2, **get), "2026-12-21T09:00:00Z") is False
+    assert store.add(_deed(3, **{**get, "device_id": "d_2"}), "2026-12-21T09:00:00Z") is True
+    assert store.add(_deed(4, **{**get, "title_id": "0100ABCD00020000"}), "2026-12-21T09:00:00Z") is True
+    assert store.add(_deed(5, "ada", **get), "2026-12-21T09:00:00Z") is True
+    assert store.add(_deed(6, **{**get, "kind": "save"}), "2026-12-21T09:00:00Z") is True
+    assert store.add(_deed(7, at="2026-12-23T10:00:00Z", **get), "2026-12-22T10:00:00Z") is True
+
+
+def activity_is_erased_in_time(store: ActivityStore) -> None:
+    """L-5.8-12"""
+    store.add(_deed(1, at="2026-12-20T09:00:00Z"), "")
+    store.add(_deed(2, at="2026-12-22T09:00:00Z"), "")
+    assert [i.time for i in store.activity("lea", "2026-12-20T09:00:00Z")] == ["2026-12-22T09:00:00Z"]
+    assert len(store.activity("lea", "")) == 2
+    store.purge("2026-12-20T09:00:00Z")
+    assert [i.time for i in store.activity("lea", "")] == ["2026-12-22T09:00:00Z"]
+
+
+def activity_is_bounded(store: ActivityStore) -> None:
+    store.add(_deed(0, "ada"), "")
+    for n in range(1, ACTIVITY_LIMIT + 3):
+        store.add(_deed(n), "")
+    found = store.activity("lea", "")
+    assert len(found) == ACTIVITY_LIMIT and found[-1].id == "a_0000000000000003"
+    assert len(store.activity("ada", "")) == 1
+
+
+ACTIVITY_CONTRACT: tuple[Callable[[ActivityStore], None], ...] = (
+    activity_is_kept_per_account,
+    a_download_is_kept_once_a_day,
+    activity_is_erased_in_time,
+    activity_is_bounded,
+)
+
+
+# Messages (SPEC.md § 5.9).
+
+
+def _letter(n: int, user: str | None = "lea", sender: str = "account", **more: object) -> StoredMessage:
+    made = StoredMessage(
+        id=f"m_{n:016d}",
+        sender=sender,
+        by=user or "ada" if sender == "account" else "ada",
+        user=user,
+        client_id=f"client-{n:016d}",
+        created="2026-12-22T09:00:00Z",
+        body=f"Message {n}\nof two lines",
+    )
+    return dataclasses.replace(made, **more)  # type: ignore[arg-type]
+
+
+def _ids(found: Sequence[StoredMessage]) -> list[int]:
+    return [int(m.id[2:]) for m in found]
+
+
+def a_message_is_kept_whole_and_once(store: MessageStore) -> None:
+    """L-5.9-7, L-5.9-9"""
+    full = _letter(
+        1,
+        sender="server",
+        language="fr",
+        reply_to="m_0",
+        subject=Subject("title", "switch", "0100ABCD00010000"),
+        level="important",
+        expires="2027-01-01T00:00:00Z",
+        author="Ada",
+        device="console",
+    )
+    kept = store.add(full)
+    assert kept == dataclasses.replace(full, seq=kept.seq) and kept.seq > 0
+    assert store.add(dataclasses.replace(full, id="m_other", body="else")) == kept
+    assert store.find("server", "ada", full.client_id) == kept
+    assert store.find("account", "ada", full.client_id) is None and store.find("server", "lea", full.client_id) is None
+    assert store.add(_letter(2)).seq > kept.seq
+    assert _ids(store.view("lea")) == [1, 2] and list(store.view("ada")) == []
+
+
+def an_announcement_reaches_the_accounts_there_are(store: MessageStore) -> None:
+    """L-5.9-17"""
+    store.add(_letter(1, None, "server"), ["lea", "ada"])
+    store.add(_letter(2))
+    assert _ids(store.view("lea")) == [1, 2] and _ids(store.view("ada")) == [1] and list(store.view("bob")) == []
+    assert _ids(store.every()) == [1, 2] and _ids(store.every("lea")) == [2]
+
+
+def removing_and_reading_are_the_accounts_own(store: MessageStore) -> None:
+    """L-5.9-14, L-5.9-15"""
+    everyone = store.add(_letter(1, None, "server"), ["lea", "ada"])
+    mine = store.add(_letter(2))
+    assert store.read_up_to("lea") == 0
+    assert store.mark_read("lea", mine.seq) is True and store.mark_read("lea", everyone.seq) is False
+    assert store.read_up_to("lea") == mine.seq and store.read_up_to("ada") == 0
+    store.hide("lea", everyone.id)
+    store.hide("ada", mine.id)  # not its own: nothing
+    assert _ids(store.view("lea")) == [2] and _ids(store.view("ada")) == [1]
+    store.hide("lea", mine.id)
+    assert list(store.view("lea")) == [] and _ids(store.every()) == [1, 2]
+
+
+def messages_are_erased_in_number_and_in_time(store: MessageStore) -> None:
+    """L-5.9-19"""
+    for n in range(1, 5):
+        store.add(_letter(n))
+        store.add(_letter(10 + n, None, "server"), ["lea"])
+    store.trim("lea", 2)
+    assert _ids(store.every()) == [11, 12, 3, 13, 4, 14]
+    store.trim(None, 1)
+    assert _ids(store.every()) == [3, 4, 14]
+    store.add(_letter(5, created="2026-12-23T09:00:00Z", expires="2026-12-24T00:00:00Z"))
+    store.purge("2026-12-22T09:00:00Z", "2026-12-23T23:59:59Z")
+    assert _ids(store.every()) == [5]
+    store.purge("2026-12-22T09:00:00Z", "2026-12-24T00:00:00Z")
+    assert list(store.every()) == []
+    assert store.find("account", "lea", _letter(5).client_id) is None
+
+
+def an_account_deleted_leaves_no_message(store: MessageStore) -> None:
+    store.add(_letter(1))
+    last = store.add(_letter(2, None, "server"), ["lea", "ada"])
+    store.mark_read("lea", last.seq)
+    store.forget("lea")
+    assert list(store.view("lea")) == [] and store.read_up_to("lea") == 0
+    assert _ids(store.view("ada")) == [2] and _ids(store.every()) == [2]
+
+
+MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
+    a_message_is_kept_whole_and_once,
+    an_announcement_reaches_the_accounts_there_are,
+    removing_and_reading_are_the_accounts_own,
+    messages_are_erased_in_number_and_in_time,
+    an_account_deleted_leaves_no_message,
+)
+
+
 __all__ = [
     "ACCOUNTS_CONTRACT",
+    "ACTIVITY_CONTRACT",
     "CHANGELOG_CONTRACT",
     "INDEX_CONTRACT",
+    "MESSAGES_CONTRACT",
     "REQUESTS_CONTRACT",
     "SYNC_CONTRACT",
     "run_contract",

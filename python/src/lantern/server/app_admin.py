@@ -14,7 +14,7 @@ from lantern._generated.models import (
     InvitationCreate,
     PairingRequest,
 )
-from lantern.limits import NAME, NOTE, printable
+from lantern.limits import NOTE, printable
 from lantern.server.accounts import (
     ACCOUNT_NAME,
     SCOPES,
@@ -26,7 +26,15 @@ from lantern.server.accounts import (
     utc,
 )
 from lantern.server.app_base import AppBase
-from lantern.server.app_common import INVITATION_DAYS, INVITATIONS_LIMIT, _cap, _device_key, _no_content
+from lantern.server.app_common import (
+    INVITATION_DAYS,
+    INVITATIONS_LIMIT,
+    _cap,
+    _client_app,
+    _device_key,
+    _device_name,
+    _no_content,
+)
 from lantern.server.http import (
     ProblemError,
     ServerRequest,
@@ -61,10 +69,10 @@ class AdminRoutes(AppBase):
         try:
             doc = PairingRequest.from_json(raw, "the body")
         except DocumentError as e:
-            raise bad_request(f"A pairing request is {{schema, device, scopes, key?, invitation?}}: {e}") from None
-        device = doc.device.strip()
-        if not device or printable(device, NAME) != device:
-            raise bad_request("device is the device's name, 512 bytes at most, without control characters.")
+            raise bad_request(
+                f"A pairing request is {{schema, device, scopes, key?, invitation?, app?}}: {e}"
+            ) from None
+        device, app = _device_name(doc.device), _client_app(doc.app)
         known = ordered_scopes(doc.scopes)
         if not known:
             raise bad_request("scopes names none of " + ", ".join(SCOPES) + ".")
@@ -92,7 +100,7 @@ class AdminRoutes(AppBase):
                 raise ProblemError(
                     410, "gone", "This invitation is unknown, expired, revoked or used up.", title="Invitation gone"
                 )
-        entry = self.desk.start(device, known, key, waiting=invitation is None)
+        entry = self.desk.start(device, known, key, waiting=invitation is None, app=app)
         if invitation is not None:  # approved at once, as the invitation says (SPEC.md § 5.5)
             self.desk.approve(entry, invitation.user, invitation.scopes, invitation.rating_cap, invitation.id)
         verify = self.verify_url(request)
@@ -191,9 +199,9 @@ class AdminRoutes(AppBase):
 
     def delete_account(self, name: str) -> None:
         """Deletes an account and what is kept for it (SPEC.md § 5.7): its devices, invitations, pairings not yet
-        collected, save backups, requests and sync data go at once, and its streams end at their next wake. For a
-        server's own pages; the administration API's DELETE does the same after its checks. AccountError 404 for an
-        unknown account, 409 for one the store will not delete."""
+        collected, save backups, requests, activity, messages and sync data go at once, and its streams end at their
+        next wake. For a server's own pages; the administration API's DELETE does the same after its checks.
+        AccountError 404 for an unknown account, 409 for one the store will not delete."""
         assert self.accounts is not None
         self.accounts.delete_user(name)
         if self.desk is not None:
@@ -206,13 +214,18 @@ class AdminRoutes(AppBase):
         if self.requests is not None:
             with self._requests_lock:
                 self.requests.forget(name)
+        if self.activity is not None:
+            self.activity.forget(name)
+        if self.messages is not None:
+            with self._messages_lock:
+                self.messages.forget(name)
         if self.hub is not None:
             self.hub.wake()
 
     def delete_user(self, request: ServerRequest, account: Account, name: str) -> ServerResponse:
         """DELETE an account (SPEC.md § 5.7): confirmed by its name (400 otherwise), never the caller's own
-        (409); its devices, invitations, pairings not yet collected, save backups, requests and sync data
-        go at once, and its streams end at their next wake (L-5.7-6, L-5.7-7, L-18.1-8)."""
+        (409); its devices, invitations, pairings not yet collected, save backups, requests, activity, messages
+        and sync data go at once, and its streams end at their next wake (L-5.7-6, L-5.7-7, L-18.1-8)."""
         assert self.accounts is not None
         if self.accounts.user(name) is None:
             raise not_found("No such account.")
@@ -241,6 +254,8 @@ class AdminRoutes(AppBase):
             doc["key"] = sig.short_fingerprint(device.key)
         if device.rating_cap is not None:
             doc["rating_cap"] = device.rating_cap.to_json()
+        if device.app is not None:
+            doc["app"] = device.app.to_json()
         for k, v in (("invitation", device.invitation), ("expires", device.expires), ("last_used", device.last_used)):
             if v is not None:
                 doc[k] = v
@@ -259,7 +274,7 @@ class AdminRoutes(AppBase):
 
     def h_admin_device(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         assert self.accounts is not None
-        if not self.accounts.revoke(args[0]):
+        if not self.revoke_device(args[0]):
             raise not_found("No such device.")
         return _no_content(request)
 
@@ -277,6 +292,8 @@ class AdminRoutes(AppBase):
             }
             if e.key is not None:
                 doc["key"] = sig.short_fingerprint(e.key)
+            if e.app is not None:
+                doc["app"] = e.app.to_json()
             docs.append(doc)
         return self._admin_page(
             request, docs, self.cursors.scope("admin-pairings"), lambda d: (str(d["created"]), str(d["id"]))

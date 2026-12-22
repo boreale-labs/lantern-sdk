@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/message-read.json",
+  "title": "Read up to a message",
+  "description": "POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "up_to": {
+      "$ref": "common.json#/$defs/opaque"
+    }
+  },
+  "required": [
+    "schema",
+    "up_to"
+  ]
+}

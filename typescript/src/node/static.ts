@@ -327,6 +327,11 @@ export class StaticWriter {
           for (const pkg of full.packages) made.push(await this.#file(pkg, input));
           full.packages = made;
         }
+        if (full.console_packages !== undefined) {
+          const made: Package[] = [];
+          for (const pkg of full.console_packages) made.push(await this.#file(pkg, input));
+          full.console_packages = made;
+        }
         await this.#put(layoutPath("entry", { platform: p, id: e.id }), { schema: SCHEMA, ...full });
         const strip = (pkg: Package): Package => {
           const { manifest: _m, ...out } = pkg;
@@ -334,6 +339,7 @@ export class StaticWriter {
         };
         const short: Homebrew = { ...full, package: strip(full.package) };
         if (full.packages !== undefined) short.packages = full.packages.map(strip);
+        if (full.console_packages !== undefined) short.console_packages = full.console_packages.map(strip);
         listed.push(short);
       }
       const brewPages = pages(listed, this.pageSize);
@@ -505,9 +511,10 @@ export async function clientInput(client: LanternClient & { downloadToFile?: unk
     },
     // The index as the server serves it, checked (SPEC.md § 22.3): one it cannot use is left out.
     chunkIndex: async (doc) => {
-      const file = [...apps, ...homebrew.flatMap((e) => [e.package, ...(e.packages ?? [])])].find(
-        (x) => x.sha256 === doc.sha256,
-      );
+      const file = [
+        ...apps,
+        ...homebrew.flatMap((e) => [e.package, ...(e.packages ?? []), ...(e.console_packages ?? [])]),
+      ].find((x) => x.sha256 === doc.sha256);
       return file === undefined || !offers("deltas") ? undefined : client.chunkIndexBytes(file);
     },
   };

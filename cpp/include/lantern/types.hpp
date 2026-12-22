@@ -163,6 +163,8 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> sync;
     std::optional<std::uint64_t> encrypted_saves;
     std::optional<std::uint64_t> deltas;
+    std::optional<std::uint64_t> account;
+    std::optional<std::uint64_t> messages;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -187,6 +189,8 @@ struct HandshakeFeatures
           sync(other.sync),
           encrypted_saves(other.encrypted_saves),
           deltas(other.deltas),
+          account(other.account),
+          messages(other.messages),
           extra(other.extra, allocator)
     {
     }
@@ -207,6 +211,8 @@ struct HandshakeFeatures
           sync(other.sync),
           encrypted_saves(other.encrypted_saves),
           deltas(other.deltas),
+          account(other.account),
+          messages(other.messages),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -229,6 +235,12 @@ struct HandshakeLimits
     std::optional<std::uint64_t> event_streams;
     std::optional<std::uint64_t> wait;
     std::optional<std::uint64_t> sync_items;
+    std::optional<std::uint64_t> activity_days;
+    std::optional<std::uint64_t> message_size;
+    std::optional<std::uint64_t> messages_per_minute;
+    std::optional<std::uint64_t> messages_per_day;
+    std::optional<std::uint64_t> messages_kept;
+    std::optional<std::uint64_t> message_days;
 
     HandshakeLimits() : HandshakeLimits(allocator_type{}) {}
     explicit HandshakeLimits(const allocator_type& /*allocator*/) {}
@@ -240,7 +252,13 @@ struct HandshakeLimits
           heartbeat(other.heartbeat),
           event_streams(other.event_streams),
           wait(other.wait),
-          sync_items(other.sync_items)
+          sync_items(other.sync_items),
+          activity_days(other.activity_days),
+          message_size(other.message_size),
+          messages_per_minute(other.messages_per_minute),
+          messages_per_day(other.messages_per_day),
+          messages_kept(other.messages_kept),
+          message_days(other.message_days)
     {
     }
     HandshakeLimits(const HandshakeLimits&)            = default;
@@ -332,6 +350,116 @@ struct HandshakeStatic
     ~HandshakeStatic()                          = default;
 };
 
+// A server's logo.
+struct ServerIcon
+{
+    using allocator_type = Allocator;
+
+    String url;
+    Digest sha256{};
+    String type;
+    std::uint64_t width = 0;
+    std::uint64_t size = 0;
+
+    ServerIcon() : ServerIcon(allocator_type{}) {}
+    explicit ServerIcon(const allocator_type& allocator)
+        : url(allocator),
+          type(allocator)
+    {
+    }
+    ServerIcon(const ServerIcon& other, const allocator_type& allocator)
+        : url(other.url, allocator),
+          sha256(other.sha256),
+          type(other.type, allocator),
+          width(other.width),
+          size(other.size)
+    {
+    }
+    ServerIcon(ServerIcon&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator),
+          sha256(other.sha256),
+          type(std::move(other.type), allocator),
+          width(other.width),
+          size(other.size)
+    {
+    }
+    ServerIcon(const ServerIcon&)            = default;
+    ServerIcon(ServerIcon&&) noexcept        = default;
+    ServerIcon& operator=(const ServerIcon&) = default;
+    ServerIcon& operator=(ServerIcon&&)      = default;
+    ~ServerIcon()                          = default;
+};
+
+struct Website
+{
+    using allocator_type = Allocator;
+
+    String url;
+    bool external = false;
+
+    Website() : Website(allocator_type{}) {}
+    explicit Website(const allocator_type& allocator)
+        : url(allocator)
+    {
+    }
+    Website(const Website& other, const allocator_type& allocator)
+        : url(other.url, allocator),
+          external(other.external)
+    {
+    }
+    Website(Website&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator),
+          external(other.external)
+    {
+    }
+    Website(const Website&)            = default;
+    Website(Website&&) noexcept        = default;
+    Website& operator=(const Website&) = default;
+    Website& operator=(Website&&)      = default;
+    ~Website()                          = default;
+};
+
+// How a server presents itself.
+struct About
+{
+    using allocator_type = Allocator;
+
+    String provider;
+    String text;
+    std::optional<ServerIcon> icon;
+    std::optional<Website> website;
+    String account_url;
+
+    About() : About(allocator_type{}) {}
+    explicit About(const allocator_type& allocator)
+        : provider(allocator),
+          text(allocator),
+          account_url(allocator)
+    {
+    }
+    About(const About& other, const allocator_type& allocator)
+        : provider(other.provider, allocator),
+          text(other.text, allocator),
+          icon(with_allocator(other.icon, allocator)),
+          website(with_allocator(other.website, allocator)),
+          account_url(other.account_url, allocator)
+    {
+    }
+    About(About&& other, const allocator_type& allocator)
+        : provider(std::move(other.provider), allocator),
+          text(std::move(other.text), allocator),
+          icon(with_allocator(std::move(other.icon), allocator)),
+          website(with_allocator(std::move(other.website), allocator)),
+          account_url(std::move(other.account_url), allocator)
+    {
+    }
+    About(const About&)            = default;
+    About(About&&) noexcept        = default;
+    About& operator=(const About&) = default;
+    About& operator=(About&&)      = default;
+    ~About()                          = default;
+};
+
 // GET /.well-known/lantern and GET <base>/v1/.
 struct Handshake
 {
@@ -351,6 +479,7 @@ struct Handshake
     std::optional<HandshakeAuth> auth;
     std::optional<HandshakePeers> peers;
     std::optional<HandshakeStatic> static_;
+    std::optional<About> about;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -379,7 +508,8 @@ struct Handshake
           language(other.language, allocator),
           auth(with_allocator(other.auth, allocator)),
           peers(with_allocator(other.peers, allocator)),
-          static_(with_allocator(other.static_, allocator))
+          static_(with_allocator(other.static_, allocator)),
+          about(with_allocator(other.about, allocator))
     {
     }
     Handshake(Handshake&& other, const allocator_type& allocator)
@@ -396,7 +526,8 @@ struct Handshake
           language(std::move(other.language), allocator),
           auth(with_allocator(std::move(other.auth), allocator)),
           peers(with_allocator(std::move(other.peers), allocator)),
-          static_(with_allocator(std::move(other.static_), allocator))
+          static_(with_allocator(std::move(other.static_), allocator)),
+          about(with_allocator(std::move(other.about), allocator))
     {
     }
     Handshake(const Handshake&)            = default;
@@ -596,6 +727,7 @@ struct App
     std::optional<AppMinSystem> min_system;
     Vector<Mirror> mirrors;
     std::optional<AppChunks> chunks;
+    Vector<String> consoles;
 
     App() : App(allocator_type{}) {}
     explicit App(const allocator_type& allocator)
@@ -612,7 +744,8 @@ struct App
           added(allocator),
           file(allocator),
           atlas(allocator),
-          mirrors(allocator)
+          mirrors(allocator),
+          consoles(allocator)
     {
     }
     App(const App& other, const allocator_type& allocator)
@@ -635,7 +768,8 @@ struct App
           installed_size(other.installed_size),
           min_system(with_allocator(other.min_system, allocator)),
           mirrors(other.mirrors, allocator),
-          chunks(with_allocator(other.chunks, allocator))
+          chunks(with_allocator(other.chunks, allocator)),
+          consoles(other.consoles, allocator)
     {
     }
     App(App&& other, const allocator_type& allocator)
@@ -658,7 +792,8 @@ struct App
           installed_size(other.installed_size),
           min_system(with_allocator(std::move(other.min_system), allocator)),
           mirrors(std::move(other.mirrors), allocator),
-          chunks(with_allocator(std::move(other.chunks), allocator))
+          chunks(with_allocator(std::move(other.chunks), allocator)),
+          consoles(std::move(other.consoles), allocator)
     {
     }
     App(const App&)            = default;
@@ -1346,6 +1481,7 @@ struct Package
     std::optional<std::uint64_t> installed_size;
     Vector<Mirror> mirrors;
     std::optional<AppChunks> chunks;
+    Vector<String> consoles;
 
     Package() : Package(allocator_type{}) {}
     explicit Package(const allocator_type& allocator)
@@ -1354,7 +1490,8 @@ struct Package
           path(allocator),
           manifest(allocator),
           arch(allocator),
-          mirrors(allocator)
+          mirrors(allocator),
+          consoles(allocator)
     {
     }
     Package(const Package& other, const allocator_type& allocator)
@@ -1370,7 +1507,8 @@ struct Package
           signer_sha256(other.signer_sha256),
           installed_size(other.installed_size),
           mirrors(other.mirrors, allocator),
-          chunks(with_allocator(other.chunks, allocator))
+          chunks(with_allocator(other.chunks, allocator)),
+          consoles(other.consoles, allocator)
     {
     }
     Package(Package&& other, const allocator_type& allocator)
@@ -1386,7 +1524,8 @@ struct Package
           signer_sha256(other.signer_sha256),
           installed_size(other.installed_size),
           mirrors(std::move(other.mirrors), allocator),
-          chunks(with_allocator(std::move(other.chunks), allocator))
+          chunks(with_allocator(std::move(other.chunks), allocator)),
+          consoles(std::move(other.consoles), allocator)
     {
     }
     Package(const Package&)            = default;
@@ -1731,6 +1870,7 @@ struct Homebrew
     String updated;
     Package package;
     Vector<Package> packages;
+    Vector<Package> console_packages;
     std::optional<Signature> signature;
     std::optional<Port> port;
     String atlas;
@@ -1757,6 +1897,7 @@ struct Homebrew
           updated(allocator),
           package(allocator),
           packages(allocator),
+          console_packages(allocator),
           atlas(allocator),
           ratings(allocator)
     {
@@ -1784,6 +1925,7 @@ struct Homebrew
           updated(other.updated, allocator),
           package(other.package, allocator),
           packages(other.packages, allocator),
+          console_packages(other.console_packages, allocator),
           signature(with_allocator(other.signature, allocator)),
           port(with_allocator(other.port, allocator)),
           atlas(other.atlas, allocator),
@@ -1813,6 +1955,7 @@ struct Homebrew
           updated(std::move(other.updated), allocator),
           package(std::move(other.package), allocator),
           packages(std::move(other.packages), allocator),
+          console_packages(std::move(other.console_packages), allocator),
           signature(with_allocator(std::move(other.signature), allocator)),
           port(with_allocator(std::move(other.port), allocator)),
           atlas(std::move(other.atlas), allocator),
@@ -2403,6 +2546,37 @@ struct AdminUsers
     ~AdminUsers()                          = default;
 };
 
+// What a client says of itself.
+struct ClientApp
+{
+    using allocator_type = Allocator;
+
+    String name;
+    String version;
+
+    ClientApp() : ClientApp(allocator_type{}) {}
+    explicit ClientApp(const allocator_type& allocator)
+        : name(allocator),
+          version(allocator)
+    {
+    }
+    ClientApp(const ClientApp& other, const allocator_type& allocator)
+        : name(other.name, allocator),
+          version(other.version, allocator)
+    {
+    }
+    ClientApp(ClientApp&& other, const allocator_type& allocator)
+        : name(std::move(other.name), allocator),
+          version(std::move(other.version), allocator)
+    {
+    }
+    ClientApp(const ClientApp&)            = default;
+    ClientApp(ClientApp&&) noexcept        = default;
+    ClientApp& operator=(const ClientApp&) = default;
+    ClientApp& operator=(ClientApp&&)      = default;
+    ~ClientApp()                          = default;
+};
+
 // A paired device and its token, as the administration API shows it.
 struct AdminDevice
 {
@@ -2419,6 +2593,7 @@ struct AdminDevice
     std::optional<RatingCap> rating_cap;
     String invitation;
     String last_used;
+    std::optional<ClientApp> app;
 
     AdminDevice() : AdminDevice(allocator_type{}) {}
     explicit AdminDevice(const allocator_type& allocator)
@@ -2444,7 +2619,8 @@ struct AdminDevice
           key(other.key, allocator),
           rating_cap(with_allocator(other.rating_cap, allocator)),
           invitation(other.invitation, allocator),
-          last_used(other.last_used, allocator)
+          last_used(other.last_used, allocator),
+          app(with_allocator(other.app, allocator))
     {
     }
     AdminDevice(AdminDevice&& other, const allocator_type& allocator)
@@ -2458,7 +2634,8 @@ struct AdminDevice
           key(std::move(other.key), allocator),
           rating_cap(with_allocator(std::move(other.rating_cap), allocator)),
           invitation(std::move(other.invitation), allocator),
-          last_used(std::move(other.last_used), allocator)
+          last_used(std::move(other.last_used), allocator),
+          app(with_allocator(std::move(other.app), allocator))
     {
     }
     AdminDevice(const AdminDevice&)            = default;
@@ -2514,6 +2691,7 @@ struct AdminPairing
     String key;
     String created;
     String expires;
+    std::optional<ClientApp> app;
 
     AdminPairing() : AdminPairing(allocator_type{}) {}
     explicit AdminPairing(const allocator_type& allocator)
@@ -2533,7 +2711,8 @@ struct AdminPairing
           scopes(other.scopes, allocator),
           key(other.key, allocator),
           created(other.created, allocator),
-          expires(other.expires, allocator)
+          expires(other.expires, allocator),
+          app(with_allocator(other.app, allocator))
     {
     }
     AdminPairing(AdminPairing&& other, const allocator_type& allocator)
@@ -2543,7 +2722,8 @@ struct AdminPairing
           scopes(std::move(other.scopes), allocator),
           key(std::move(other.key), allocator),
           created(std::move(other.created), allocator),
-          expires(std::move(other.expires), allocator)
+          expires(std::move(other.expires), allocator),
+          app(with_allocator(std::move(other.app), allocator))
     {
     }
     AdminPairing(const AdminPairing&)            = default;
@@ -2911,6 +3091,7 @@ struct PairingRequest
     Vector<String> scopes;
     std::optional<PublicKeyInfo> key;
     String invitation;
+    std::optional<ClientApp> app;
 
     PairingRequest() : PairingRequest(allocator_type{}) {}
     explicit PairingRequest(const allocator_type& allocator)
@@ -2923,14 +3104,16 @@ struct PairingRequest
         : device(other.device, allocator),
           scopes(other.scopes, allocator),
           key(with_allocator(other.key, allocator)),
-          invitation(other.invitation, allocator)
+          invitation(other.invitation, allocator),
+          app(with_allocator(other.app, allocator))
     {
     }
     PairingRequest(PairingRequest&& other, const allocator_type& allocator)
         : device(std::move(other.device), allocator),
           scopes(std::move(other.scopes), allocator),
           key(with_allocator(std::move(other.key), allocator)),
-          invitation(std::move(other.invitation), allocator)
+          invitation(std::move(other.invitation), allocator),
+          app(with_allocator(std::move(other.app), allocator))
     {
     }
     PairingRequest(const PairingRequest&)            = default;
@@ -3602,6 +3785,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, HandshakeAuth& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakePeers& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeStatic& out);
+[[nodiscard]] bool bind(BindContext& c, ServerIcon& out);
+[[nodiscard]] bool bind(BindContext& c, Website& out);
+[[nodiscard]] bool bind(BindContext& c, About& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);
@@ -3651,6 +3837,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, TitleRequests& out);
 [[nodiscard]] bool bind(BindContext& c, AdminUser& out);
 [[nodiscard]] bool bind(BindContext& c, AdminUsers& out);
+[[nodiscard]] bool bind(BindContext& c, ClientApp& out);
 [[nodiscard]] bool bind(BindContext& c, AdminDevice& out);
 [[nodiscard]] bool bind(BindContext& c, AdminDevices& out);
 [[nodiscard]] bool bind(BindContext& c, AdminPairing& out);
@@ -3756,6 +3943,7 @@ void write(json::Writer& w, const InstalledHomebrew& value);
 void write(json::Writer& w, const HomebrewUpdatesRequest& value);
 void write(json::Writer& w, const DiscoveryRequest& value);
 void write(json::Writer& w, const PublicKeyInfo& value);
+void write(json::Writer& w, const ClientApp& value);
 void write(json::Writer& w, const PairingRequest& value);
 void write(json::Writer& w, const SaveEncryption& value);
 void write(json::Writer& w, const UploadRequest& value);

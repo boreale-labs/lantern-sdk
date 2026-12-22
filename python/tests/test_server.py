@@ -88,6 +88,8 @@ def test_handshake(app: LanternApp) -> None:
         "sync": 0,
         "encrypted_saves": 0,
         "deltas": 1,
+        "account": 0,
+        "messages": 0,
     }
     assert hello["platforms"] == ["3ds", "android", "linux", "switch"]
     mine = body(call(app, "GET", "/.well-known/lantern", Authorization=f"Bearer {DEMO_TOKEN}"))

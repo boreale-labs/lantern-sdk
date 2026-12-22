@@ -184,6 +184,7 @@ class SaveRoutes(AppBase):
         if save.device is not None:
             data["device"] = save.device
         self.emit("save", data, user=owner, platform=save.platform, title_id=save.title_id)
+        self._note(account, "save", save.platform, title_id=save.title_id)
 
     def h_save_post(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         title_id = args[0]

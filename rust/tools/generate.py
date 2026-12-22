@@ -29,11 +29,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Fields read leniently: one that is not of its form is read as absent and the
-# document is still read (SPEC.md § 6.1: a `min_system` the client cannot read
-# says nothing, and the app installs as it would without the field).
-LENIENT_TYPES = {"MinSystem"}
-
 # Fields that are secrets: the model's `Debug` prints them as `<redacted>`.
 SECRET_FIELDS = {
     "PairingToken": ["token"],
@@ -54,6 +49,12 @@ assert _spec is not None and _spec.loader is not None
 py = importlib.util.module_from_spec(_spec)
 sys.modules["lantern_python_generate"] = py
 _spec.loader.exec_module(py)
+
+# Fields read leniently: one that is not of its form is read as absent and the
+# document is still read (SPEC.md § 6.1: a `min_system` the client cannot read
+# says nothing, and the app installs as it would without the field), and so for
+# the others: the Python generator's list.
+LENIENT = py.IGNORED
 
 KEYWORDS = {
     "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for", "if", "impl",
@@ -220,7 +221,7 @@ class RustGenerator(py.Generator):  # type: ignore[misc]
                 out.append(f"    pub {name}: Option<Option<{inner}>>,")
             else:
                 parts = ["default", 'skip_serializing_if = "Option::is_none"']
-                if annotation.removesuffix(" | None") in LENIENT_TYPES:
+                if (model.name, f.key) in LENIENT:
                     parts.insert(1, 'deserialize_with = "crate::lenient"')
                 if rename:
                     parts.insert(0, rename)

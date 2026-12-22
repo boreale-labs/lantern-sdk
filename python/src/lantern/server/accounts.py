@@ -25,14 +25,25 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from lantern._generated.models import RatingCap
+from lantern._generated.models import ClientApp, RatingCap
 
 #: The pairing alphabet (SPEC.md § 5.2): no 0, O, 1 or I.
 CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 #: An account's name (SPEC.md § 5.7).
 ACCOUNT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
 #: The scopes, in the order the handshake lists them (SPEC.md § 4.2).
-SCOPES = ("library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write")
+SCOPES = (
+    "library",
+    "saves",
+    "cheats",
+    "cheats.write",
+    "requests",
+    "admin",
+    "sync.read",
+    "sync.write",
+    "account",
+    "messages",
+)
 INVITATION_SYMBOLS = 16  # 80 bits (SPEC.md § 5.5)
 
 
@@ -133,7 +144,10 @@ class Device:
     rating_cap: RatingCap | None = None
     invitation: str | None = None
     expires: str | None = None
+    #: When a request last came with its token, to the minute (SPEC.md § 5.8, L-5.8-4).
     last_used: str | None = None
+    #: The client's name and version, as it says them (SPEC.md § 5.2).
+    app: ClientApp | None = None
     #: Held back by the server's owner: the device stays paired, and is answered as a frozen account until it is
     #: lifted. Not in the specification; the wire shows it as `frozen` (SPEC.md § 5.1, § 5.7).
     suspended: bool = False
@@ -221,6 +235,7 @@ class Accounts(Protocol):
         rating_cap: RatingCap | None = None,
         invitation: str | None = None,
         lifetime: float | None = None,
+        app: ClientApp | None = None,
     ) -> tuple[str, Device]:
         """A new token for a device, and the device as kept (its hash only)."""
         ...
@@ -235,10 +250,17 @@ class Accounts(Protocol):
         scopes: Sequence[str] | None = None,
         rating_cap: RatingCap | None | _Unset = UNSET,
         suspended: bool | None = None,
+        app: ClientApp | None = None,
     ) -> Device:
         """A device changed, at once, token and key kept; AccountError 404 when there is none. `device` is its
         name, `scopes` the ones it keeps (never more than it has: the others are ignored), `rating_cap` None
-        removes its own cap (its account's still holds), `suspended` holds it back or lifts that."""
+        removes its own cap (its account's still holds), `suspended` holds it back or lifts that, `app` is its
+        client's name and version."""
+        ...
+
+    def used(self, device_id: str, when: str) -> None:
+        """A request came with the device's token at `when`, to the minute: its `last_used`. Called once a minute per
+        device at most; nothing for a device that is not there."""
         ...
 
     def revoke(self, device_id: str) -> bool:
@@ -349,6 +371,7 @@ class MemoryAccounts:
         rating_cap: RatingCap | None = None,
         invitation: str | None = None,
         lifetime: float | None = None,
+        app: ClientApp | None = None,
     ) -> tuple[str, Device]:
         token = new_token()
         digest = token_hash(token)
@@ -364,6 +387,7 @@ class MemoryAccounts:
             rating_cap=rating_cap,
             invitation=invitation,
             expires=expires,
+            app=app,
         )
         with self._lock:
             self._devices[digest] = record
@@ -407,6 +431,7 @@ class MemoryAccounts:
         scopes: Sequence[str] | None = None,
         rating_cap: RatingCap | None | _Unset = UNSET,
         suspended: bool | None = None,
+        app: ClientApp | None = None,
     ) -> Device:
         with self._lock:
             found = next(((h, d) for h, d in self._devices.items() if d.id == device_id), None)
@@ -421,8 +446,17 @@ class MemoryAccounts:
                 record = replace(record, rating_cap=rating_cap)
             if suspended is not None:
                 record = replace(record, suspended=suspended)
+            if app is not None:
+                record = replace(record, app=app)
             self._devices[digest] = record
             return record
+
+    def used(self, device_id: str, when: str) -> None:
+        with self._lock:
+            for digest, record in self._devices.items():
+                if record.id == device_id:
+                    self._devices[digest] = replace(record, last_used=when)
+                    return
 
     def revoke(self, device_id: str) -> bool:
         with self._lock:

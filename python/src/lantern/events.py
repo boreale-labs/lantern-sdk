@@ -30,7 +30,7 @@ from lantern._base import SCHEMA, DocumentError, JSONObject
 from lantern.limits import load_json
 
 #: The events of this version (SPEC.md § 18.2); a later one may add others, which a reader skips.
-KNOWN_EVENTS = ("ready", "library", "request", "pairing", "save", "sync", "shutdown")
+KNOWN_EVENTS = ("ready", "library", "request", "pairing", "save", "sync", "message", "shutdown")
 #: An event's `data` (SPEC.md § 13), and a line of the stream, in bytes.
 DATA_LIMIT = 4096
 LINE_LIMIT = DATA_LIMIT + 64

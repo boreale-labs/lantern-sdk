@@ -40,6 +40,7 @@ from demo import (
     serve,
 )
 from lantern import ed25519, static
+from lantern.homebrew import packages_of
 from lantern.models import Title
 from lantern.peer import Peer
 from lantern.server.discovery import DiscoveryResponder
@@ -219,7 +220,7 @@ WITH_TOKEN = [
     "pairing.rate-limit",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
-LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +admin +events +peers +sync +encrypted_saves +deltas"
+LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas"  # noqa: E501
 
 
 def suite() -> ModuleType:
@@ -245,7 +246,7 @@ def demo_peer(lib: object) -> Peer:
     for a in lib.apps():  # type: ignore[attr-defined]
         files[a.sha256] = lib.file(a.file.rsplit("/", 1)[1])  # type: ignore[attr-defined]
     for e in lib.homebrew(()):  # type: ignore[attr-defined]
-        for p in [e.package, *(e.packages or [])]:
+        for p in packages_of(e):
             files[p.sha256] = lib.file(p.file.rsplit("/", 1)[1])  # type: ignore[attr-defined]
     return Peer(("127.0.0.1", 0), files, {UID: ed25519.public_key(GRANT_SEED)}, name="Noor's console")
 

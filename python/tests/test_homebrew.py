@@ -286,7 +286,7 @@ def test_refused_arches_of_the_specification() -> None:
     with pytest.raises(DocumentError):
         Homebrew.from_json(refused("arch-not-a-list"))
     e = Homebrew.from_json(refused("unknown-arch-format"))
-    assert not all(hb.arch_ok(p, e.platform) for p in [e.package, *(e.packages or [])])
+    assert not all(hb.arch_ok(p, e.platform) for p in hb.packages_of(e))
 
 
 # Ports (SPEC.md § 8.6).

@@ -18,7 +18,8 @@ a token. Two ways:
 seed (base64) where the conformance suite's `--key` reads it. Both curate
 sections, take cheat sets written with cheats.write, stream events (a
 heartbeat of 5 s), give grants (GRANT_SEED), and keep save backups
-(encrypted ones among them), requests and sync data in memory. `--static
+(encrypted ones among them), requests, sync data, the accounts' activity and
+their messages in memory. `--static
 OUT` writes the demo's library as a static library (lantern.static), for
 the suite's `--static`, and exits.
 """
@@ -34,6 +35,7 @@ import sys
 import threading
 import time
 import zipfile
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -63,7 +65,10 @@ from lantern.server import (
     DELTAS_MIN,
     Account,
     LanternApp,
+    MemoryActivity,
     MemoryLibrary,
+    MemoryMessages,
+    ServerAbout,
     ServerRequest,
     make_package,
 )
@@ -104,7 +109,7 @@ def sign(entry: Homebrew) -> None:
         return Signature(alg="ed25519", public_key=public, value=base64.b64encode(value).decode())
 
     entry.signature = sig(entry.package)
-    for p in entry.packages or []:
+    for p in hb.packages_of(entry)[1:]:
         p.signature = sig(p)
 
 
@@ -492,6 +497,30 @@ def demo_accounts() -> MemoryAccounts:
     return accounts
 
 
+def demo_png(side: int = 96) -> bytes:
+    """A square PNG of one colour, drawn here: the demo's icon."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    rows = (b"\0" + b"\xf2\xa9\x3b" * side) * side
+    header = side.to_bytes(4, "big") * 2 + b"\x08\x02\0\0\0"
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def demo_about() -> ServerAbout:
+    return ServerAbout(
+        provider="Mira",
+        text={
+            "en": "A small shelf of games that do not exist.",
+            "fr": "Une petite étagère de jeux qui n'existent pas.",
+        },
+        icon=demo_png(),
+        website="https://shelf.example.org/",
+        account_url="https://shelf.example.org/account",
+    )
+
+
 def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> LanternApp:
     """The demo: its library, events (a heartbeat of 5 s, the shortest, for quick runs), grants with
     GRANT_SEED, and save backups, requests and sync held in memory."""
@@ -502,6 +531,10 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
     options.setdefault("sync", MemorySync())
     options.setdefault("saves", MemorySaveStore())
     options.setdefault("requests", MemoryRequests())
+    options.setdefault("about", demo_about())
+    if options.get("accounts") is not None:
+        options.setdefault("activity", MemoryActivity())
+        options.setdefault("messages", MemoryMessages())
     return LanternApp(
         library or build_library(),
         uid=UID,

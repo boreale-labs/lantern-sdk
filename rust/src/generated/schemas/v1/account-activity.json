@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-activity.json",
+  "title": "Account activity",
+  "description": "GET <base>/v1/account/activity: what the server remembers of the account's devices, newest first (SPEC.md § 5.8).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "common.json#/$defs/opaque"
+          },
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "description": "signed_in, signed_out, download, save or request; a reader skips one it does not know."
+          },
+          "time": {
+            "$ref": "common.json#/$defs/time"
+          },
+          "device": {
+            "$ref": "common.json#/$defs/name"
+          },
+          "platform": {
+            "$ref": "common.json#/$defs/platform"
+          },
+          "title_id": {
+            "$ref": "common.json#/$defs/id"
+          },
+          "homebrew": {
+            "$ref": "common.json#/$defs/id"
+          },
+          "name": {
+            "$ref": "common.json#/$defs/name"
+          },
+          "address": false,
+          "ip": false
+        },
+        "required": [
+          "id",
+          "kind",
+          "time",
+          "device"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "save",
+                    "request"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "platform",
+                "title_id"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "download"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "platform"
+              ],
+              "oneOf": [
+                {
+                  "required": [
+                    "title_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "homebrew"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}

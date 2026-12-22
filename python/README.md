@@ -18,11 +18,13 @@ encrypted on the device, and static libraries. The server toolkit offers every f
 of the draft: it pairs devices, checks signed requests, serves the read
 routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
-invitations, rating caps and the administration API, events, grants and
+invitations, rating caps and the administration API, shows each account
+its devices and what they did, carries messages between accounts and
+administrators, sends events, makes grants, keeps
 sync, chunk indexes for differential updates, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
-+cheats +requests +admin +events +peers +sync +encrypted_saves +deltas**,
-every level of the draft,
++cheats +requests +admin +events +peers +sync +encrypted_saves +deltas
++account +messages**, every level of the draft,
 in the specification's conformance suite, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). Nothing is published on
@@ -171,6 +173,44 @@ rating_cap=…)`, `refuse_pairing()`, `create_invitation()`,
 `revoke_invitation()`.
 
 Each call that writes is in `AsyncLanternClient` too, awaited.
+
+### The account, its devices and its messages
+
+Any active device reads its own account (§ 5.8); the devices of the account and what they did ask for the scope
+`account`, messages with the administrators (§ 5.9) for the scope `messages`.
+
+```python
+from lantern.client import new_client_id
+from lantern.models import ClientApp, MessageSubject
+
+pairing = client.pair("Lea's console", ["library", "account", "messages"], app=ClientApp("Paper Shelf", "2.1.0"))
+...
+me = client.account()  # its name, its state, this device, and the counts its scopes let it read
+client.update_current_device(device="Living room", app=ClientApp("Paper Shelf", "2.2.0"))
+for device in client.iter_account_devices():  # `current` is true on this one
+    ...
+for item in client.iter_account_activity():  # downloads, backups, requests, sign-ins; client.erase_activity()
+    ...
+if not client.sign_out():  # the token and the key are forgotten here whatever the answer (L-5.8-8)
+    warn("This device may still have access: remove it from the server's page")  # L-5.8-9
+store.forget(record.uid)
+
+draft_id = new_client_id()  # kept with the draft: after a cut, the same one again gives one message (L-5.9-8)
+client.send_message("Is it coming?", client_id=draft_id, subject=MessageSubject("title", "switch", title_id))
+page = client.messages()  # the newest first, with `unread`; client.iter_messages() for all of them
+client.mark_messages_read(page.items[0].id)  # it and every older one, on every device
+client.remove_message(message_id)  # from the account's view alone
+```
+
+A message's size is counted in bytes of UTF-8 (`hello.limits.message_size`), not in characters. Show `body` and
+`author` as plain text, open no address found in them unless the user asks, and do nothing because of what they
+say (L-5.9-21 to L-5.9-23). With the scope `admin`, `iter_admin_messages(user=…)` reads the conversations and
+`send_admin_message(body, client_id=…, user="lea")` (or `everyone=True`) answers; the event `message` says when to
+read again, and never holds the text.
+
+What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
+`client.server_icon()` gives its icon's bytes once checked, or `None`: then show something of your own. It proves
+nothing of who the server is.
 
 ### Events
 
@@ -338,6 +378,24 @@ out (None sends nothing; an empty list filters everything that needs one),
 but the client checks anyway. `included(app, installed)` is the L-6.1-5
 test alone.
 
+### Which console a package is for
+
+An app, and a homebrew's package, may say the consoles they are made for (`consoles`, § 6.1: `switch1`, `switch2`).
+Absent, it is not known, never the first one; a name the client does not know is another console. What the file
+itself states holds over the field.
+
+```python
+from lantern.consoles import console_check, pick_for_console, program_console
+
+package = pick_for_console(entry, "switch2")  # of `package` and `console_packages`, the one for this console
+if console_check(package, "switch2") == "other":  # "listed", or "unsaid": nothing to say
+    ...  # say so before the download, then refuse or let the user choose
+stated = program_console(head)  # the first bytes of the .nro received: a console, or None
+console_check(package, "switch2", stated)  # again, after it
+```
+
+`prefer_variant(variants, console="switch2")` puts first the variants of an app made for this console.
+
 ### Sync
 
 ```python
@@ -483,6 +541,9 @@ free space (`installed_size`, § 6.3).
   (§ 5.3); `lantern.ratings`: rating caps (§ 5.6). The specification's
   vectors (`signatures`, `ed25519-refused`, `spki`, `rating-caps`) pass byte
   for byte.
+- `lantern.consoles`: the console a package is made for (§ 6.1), and what a
+  program states of it; `lantern.icon`: a server's icon checked before it is
+  decoded (§ 4.2). The vectors `consoles` and `server-icon` pass.
 - `lantern.store`: files kept by the `schema` rule (a newer file is never
   written over; unknown keys are kept).
 - `lantern.events`: the Server-Sent Events parser, bounded, and the reading
@@ -540,6 +601,25 @@ trusted_proxies=[…])`). The limiters of pairing and of event streams then key 
 address, as far as these proxies vouch for it; by default none is trusted and the socket's address is the key,
 so without this every client shares the proxy's allowance, and a client's own header never picks its key.
 
+### What the server says of itself
+
+```python
+from lantern.server import LanternApp, ServerAbout
+
+about = ServerAbout(
+    provider="Lea",
+    text={"en": "The games I lend.", "fr": "Les jeux que je prête."},
+    icon=Path("shelf.png").read_bytes(),  # a square PNG or JPEG, not animated, 64 to 512 pixels, 256 KiB at most
+    website="https://lea.example.org/",
+    account_url="https://lea.example.org/account",
+)
+app = LanternApp(library, uid=SERVER_UID, name="Living room shelf", about=about, motd={"en": "Closed on Sunday."})
+```
+
+It is in the handshake of every caller, with or without a token (§ 4.2): put in it only what may be public. The
+icon is served at an address that holds its SHA-256, without a token. `motd` and `text` are one text, in `language`,
+or one per language, given in the best the caller accepts.
+
 ### Tokens issued by the toolkit
 
 Rather than an `authenticate` hook over tokens of its own, a server can let
@@ -575,7 +655,8 @@ app = LanternApp(
 ```
 
 A store of your own is checked against the contract the toolkit's stores pass,
-`lantern.server.contracts` (`ACCOUNTS_CONTRACT`, `REQUESTS_CONTRACT`,
+`lantern.server.contracts` (`ACCOUNTS_CONTRACT`, `ACTIVITY_CONTRACT`,
+`MESSAGES_CONTRACT`, `REQUESTS_CONTRACT`,
 `CHANGELOG_CONTRACT`, `SYNC_CONTRACT`, `INDEX_CONTRACT`): each
 check takes a fresh, empty store and raises `AssertionError` when it behaves
 otherwise.
@@ -691,6 +772,41 @@ ETags depend on the filters. `lantern.missing.missing()` and the static
 generator (`requires` and `includes` in `lantern-static.json`) follow the
 same rules.
 
+### Each account's devices, activity and messages
+
+```python
+from lantern.server import LanternApp, MessageLimits, SqliteActivity, SqliteMessages
+
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    activity=SqliteActivity("activity.sqlite3"),  # or MemoryActivity(), or an ActivityStore of the server's own
+    activity_days=30,
+    messages=SqliteMessages("messages.sqlite3"),  # or MemoryMessages(), or a MessageStore of the server's own
+    message_limits=MessageLimits(size=2048, per_minute=10, per_day=100, kept=500, days=90),
+)
+app.write_message("It arrives on Friday.", user="lea", author="Ada")  # from the server's own pages
+```
+
+- the account (§ 5.8) comes with `accounts`: `GET /account` for any active token, its devices and its activity for
+  the scope `account`, the device's new name, and signing out, a frozen account's device too. When each device last
+  came is kept to the minute; its key and its address are never shown;
+- activity is kept only with an `activity` store: pairings, sign-outs, files read (once a day per device and
+  title), backups and requests, for `activity_days` days (0 to 90), erased by its account at any time. Without a
+  store the list is empty and `limits.activity_days` is 0;
+- messages (§ 5.9), with `messages`, between the accounts with the scope `messages` and those with the scope
+  `admin`: the same `client_id` sent again gives the message already kept, `429 slow_down` past the limits, what is
+  old or expired erased, an announcement seen by the accounts there are when it is written. The event `message`
+  gives each account its own count of unread ones, and never the text. `every_message()`, `write_message()` and
+  `message_counts()` are for the server's own pages;
+- give both scopes to the accounts that should have them: `accounts.update_user("lea", scopes=[…, "account",
+  "messages"])`; a device paired before asks for them by pairing again.
+
+`revoke_device(device_id)` signs a device out from the server's side and notes it. Deleting an account erases its
+activity and its messages with the rest.
+
 ### Save backups, requests, cheat sets written, sections
 
 ```python
@@ -771,7 +887,7 @@ lantern-static ./shelf --out ./site     # or python -m lantern.static; reads ./s
 builds a static library (§ 21) from a folder of files and a metadata file
 (its form is in `lantern/static.py`), or, in a program, from any `Library`
 (`lantern.static.export(library, out, uid=…, name=…)`): the handshake with
-`static`, the pages of apps, titles and homebrew per platform, each title,
+`static`, `about` (the metadata's, or `about=`) with its icon among the files, the pages of apps, titles and homebrew per platform, each title,
 entry and cheat set, every file by its SHA-256, and the chunk index of each
 file the library cut (`features.deltas`). It never writes over a
 `lantern.json` of a newer schema and keeps the keys it does not know of
@@ -894,7 +1010,9 @@ that a harness checks what its client sent. The TLS scenarios need the
 - Event streams, and the locks of saves and requests, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,
-  `SqliteRequests`, `SqliteJournal`, `SqliteSyncStore`, which processes share.
+  `SqliteActivity`, `SqliteMessages`, `SqliteRequests`, `SqliteJournal`,
+  `SqliteSyncStore`, which processes share (each counts an account's messages
+  a minute and a day on its own).
 - Drawing the QR code of `verify_complete`: the client gives its text; an
   app draws it with its own toolkit (SPEC.md § 5.2 wants no image from the
   server, and the library takes no drawing dependency for it).
@@ -929,7 +1047,7 @@ runs the specification's conformance suite against the demo server
 (`tests/demo.py`), through Flask and FastAPI, anonymously and with a token
 bound to its key, with a peer of the toolkit and LAN discovery: it reaches
 Lantern Core +titles +homebrew +saves +cheats +requests +admin +events
-+peers +sync +encrypted_saves +deltas, every level of the draft 0.11, the
++peers +sync +encrypted_saves +deltas +account +messages, every level of the draft 0.11, the
 origin of a page being allowed for the browser checks (`--origin`); and
 against the static library the generator writes (`--static`): Lantern
 Static. `tests/test_hostile.py` runs the client against the malicious test

@@ -38,6 +38,8 @@ public static partial class Vocabulary
         "admin",
         "sync.read",
         "sync.write",
+        "account",
+        "messages",
     ];
 
     /// <summary>A save's kinds (SPEC.md § 9.1).</summary>

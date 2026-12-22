@@ -81,7 +81,7 @@ SUFFIXES = {"cpp": {".hpp"}, "c": {".h"}, "python": {".py"}, "typescript": {".ts
 EXAMPLES = {"cpp": ("cpp/examples", {".cpp"}), "c": ("c/examples", {".c"}), "python": ("python/examples", {".py"}),
             "typescript": ("typescript/examples", {".ts"}), "dart": ("dart/example", {".dart"}), "dotnet": ("dotnet/examples", {".cs"})}
 LEVEL_FILES = {
-    "python": ("python/tests/test_conformance.py", r'^LEVELS = "(.*)"$'),
+    "python": ("python/tests/test_conformance.py", r'^LEVELS = "(.*)"(?:  # noqa: E501)?$'),
     "typescript": ("typescript/test/integration/conformance.test.ts", r'^const LEVELS =\s*"(.*)";$'),
     "go": ("go/server/conformance_test.go", r'^const LEVELS = "(.*)"$'),
     "rust": ("rust/tests/server_conformance.rs", r'^const LEVELS: &str = "(.*)";$'),

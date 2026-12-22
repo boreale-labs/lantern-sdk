@@ -147,6 +147,57 @@ inline lantern_handshake_static* wrap_mutable(lantern::HandshakeStatic* value) n
     return reinterpret_cast<lantern_handshake_static*>(value);
 }
 
+inline const lantern::ServerIcon* as(const lantern_server_icon* value) noexcept
+{
+    return reinterpret_cast<const lantern::ServerIcon*>(value);
+}
+inline lantern::ServerIcon* as_mutable(lantern_server_icon* value) noexcept
+{
+    return reinterpret_cast<lantern::ServerIcon*>(value);
+}
+inline const lantern_server_icon* wrap(const lantern::ServerIcon* value) noexcept
+{
+    return reinterpret_cast<const lantern_server_icon*>(value);
+}
+inline lantern_server_icon* wrap_mutable(lantern::ServerIcon* value) noexcept
+{
+    return reinterpret_cast<lantern_server_icon*>(value);
+}
+
+inline const lantern::Website* as(const lantern_website* value) noexcept
+{
+    return reinterpret_cast<const lantern::Website*>(value);
+}
+inline lantern::Website* as_mutable(lantern_website* value) noexcept
+{
+    return reinterpret_cast<lantern::Website*>(value);
+}
+inline const lantern_website* wrap(const lantern::Website* value) noexcept
+{
+    return reinterpret_cast<const lantern_website*>(value);
+}
+inline lantern_website* wrap_mutable(lantern::Website* value) noexcept
+{
+    return reinterpret_cast<lantern_website*>(value);
+}
+
+inline const lantern::About* as(const lantern_about* value) noexcept
+{
+    return reinterpret_cast<const lantern::About*>(value);
+}
+inline lantern::About* as_mutable(lantern_about* value) noexcept
+{
+    return reinterpret_cast<lantern::About*>(value);
+}
+inline const lantern_about* wrap(const lantern::About* value) noexcept
+{
+    return reinterpret_cast<const lantern_about*>(value);
+}
+inline lantern_about* wrap_mutable(lantern::About* value) noexcept
+{
+    return reinterpret_cast<lantern_about*>(value);
+}
+
 inline const lantern::Handshake* as(const lantern_handshake* value) noexcept
 {
     return reinterpret_cast<const lantern::Handshake*>(value);
@@ -978,6 +1029,23 @@ inline const lantern_admin_users* wrap(const lantern::AdminUsers* value) noexcep
 inline lantern_admin_users* wrap_mutable(lantern::AdminUsers* value) noexcept
 {
     return reinterpret_cast<lantern_admin_users*>(value);
+}
+
+inline const lantern::ClientApp* as(const lantern_client_app* value) noexcept
+{
+    return reinterpret_cast<const lantern::ClientApp*>(value);
+}
+inline lantern::ClientApp* as_mutable(lantern_client_app* value) noexcept
+{
+    return reinterpret_cast<lantern::ClientApp*>(value);
+}
+inline const lantern_client_app* wrap(const lantern::ClientApp* value) noexcept
+{
+    return reinterpret_cast<const lantern_client_app*>(value);
+}
+inline lantern_client_app* wrap_mutable(lantern::ClientApp* value) noexcept
+{
+    return reinterpret_cast<lantern_client_app*>(value);
 }
 
 inline const lantern::AdminDevice* as(const lantern_admin_device* value) noexcept

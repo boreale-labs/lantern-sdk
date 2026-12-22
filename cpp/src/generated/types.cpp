@@ -203,6 +203,16 @@ bool bind(BindContext& c, HandshakeFeatures& out)
             if (!c.once(seen, 15, "HandshakeFeatures.deltas") || !c.u64(out.deltas, 0U, UINT64_MAX, "HandshakeFeatures.deltas"))
                 return false;
         }
+        else if (key == "account")
+        {
+            if (!c.once(seen, 16, "HandshakeFeatures.account") || !c.u64(out.account, 0U, UINT64_MAX, "HandshakeFeatures.account"))
+                return false;
+        }
+        else if (key == "messages")
+        {
+            if (!c.once(seen, 17, "HandshakeFeatures.messages") || !c.u64(out.messages, 0U, UINT64_MAX, "HandshakeFeatures.messages"))
+                return false;
+        }
         else if (!c.keep_member(out.extra, key, "HandshakeFeatures"))
             return false;
     }
@@ -257,6 +267,36 @@ bool bind(BindContext& c, HandshakeLimits& out)
         else if (key == "sync_items")
         {
             if (!c.once(seen, 7, "HandshakeLimits.sync_items") || !c.u64(out.sync_items, 1U, 100000U, "HandshakeLimits.sync_items"))
+                return false;
+        }
+        else if (key == "activity_days")
+        {
+            if (!c.once(seen, 8, "HandshakeLimits.activity_days") || !c.u64(out.activity_days, 0U, 90U, "HandshakeLimits.activity_days"))
+                return false;
+        }
+        else if (key == "message_size")
+        {
+            if (!c.once(seen, 9, "HandshakeLimits.message_size") || !c.u64(out.message_size, 512U, 4096U, "HandshakeLimits.message_size"))
+                return false;
+        }
+        else if (key == "messages_per_minute")
+        {
+            if (!c.once(seen, 10, "HandshakeLimits.messages_per_minute") || !c.u64(out.messages_per_minute, 1U, UINT64_MAX, "HandshakeLimits.messages_per_minute"))
+                return false;
+        }
+        else if (key == "messages_per_day")
+        {
+            if (!c.once(seen, 11, "HandshakeLimits.messages_per_day") || !c.u64(out.messages_per_day, 1U, UINT64_MAX, "HandshakeLimits.messages_per_day"))
+                return false;
+        }
+        else if (key == "messages_kept")
+        {
+            if (!c.once(seen, 12, "HandshakeLimits.messages_kept") || !c.u64(out.messages_kept, 1U, UINT64_MAX, "HandshakeLimits.messages_kept"))
+                return false;
+        }
+        else if (key == "message_days")
+        {
+            if (!c.once(seen, 13, "HandshakeLimits.message_days") || !c.u64(out.message_days, 1U, 365U, "HandshakeLimits.message_days"))
                 return false;
         }
         else if (!c.skip())
@@ -357,6 +397,128 @@ bool bind(BindContext& c, HandshakeStatic& out)
     return true;
 }
 
+bool bind(BindContext& c, ServerIcon& out)
+{
+    if (!c.begin_object("ServerIcon"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "url")
+        {
+            if (!c.once(seen, 0, "ServerIcon.url") || !c.string(out.url, 4096, "ServerIcon.url"))
+                return false;
+        }
+        else if (key == "sha256")
+        {
+            if (!c.once(seen, 1, "ServerIcon.sha256") || !c.digest(out.sha256, "ServerIcon.sha256"))
+                return false;
+        }
+        else if (key == "type")
+        {
+            if (!c.once(seen, 2, "ServerIcon.type") || !c.string(out.type, 4096, "ServerIcon.type"))
+                return false;
+        }
+        else if (key == "width")
+        {
+            if (!c.once(seen, 3, "ServerIcon.width") || !c.u64(out.width, 64U, 512U, "ServerIcon.width"))
+                return false;
+        }
+        else if (key == "size")
+        {
+            if (!c.once(seen, 4, "ServerIcon.size") || !c.u64(out.size, 1U, 262144U, "ServerIcon.size"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "ServerIcon.url", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "ServerIcon.sha256", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "ServerIcon.type", "missing");
+    if ((seen & (std::uint64_t{1} << 3U)) == 0)
+        return c.fail(Category::invalid_response, "ServerIcon.width", "missing");
+    if ((seen & (std::uint64_t{1} << 4U)) == 0)
+        return c.fail(Category::invalid_response, "ServerIcon.size", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, Website& out)
+{
+    if (!c.begin_object("Website"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "url")
+        {
+            if (!c.once(seen, 0, "Website.url") || !c.string(out.url, 4096, "Website.url"))
+                return false;
+        }
+        else if (key == "external")
+        {
+            if (!c.once(seen, 1, "Website.external") || !c.boolean(out.external, "Website.external"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "Website.url", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "Website.external", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, About& out)
+{
+    if (!c.begin_object("About"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "provider")
+        {
+            if (!c.once(seen, 0, "About.provider") || !c.string(out.provider, 512, "About.provider"))
+                return false;
+        }
+        else if (key == "text")
+        {
+            if (!c.once(seen, 1, "About.text") || !c.string(out.text, 4096, "About.text"))
+                return false;
+        }
+        else if (key == "icon")
+        {
+            if (!c.once(seen, 2, "About.icon") || !(out.icon.emplace(c.allocator()), bind(c, *out.icon)))
+                return false;
+        }
+        else if (key == "website")
+        {
+            if (!c.once(seen, 3, "About.website") || !(out.website.emplace(c.allocator()), bind(c, *out.website)))
+                return false;
+        }
+        else if (key == "account_url")
+        {
+            if (!c.once(seen, 4, "About.account_url") || !c.string(out.account_url, 4096, "About.account_url"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    return true;
+}
+
 bool bind(BindContext& c, Handshake& out)
 {
     if (!c.begin_object("Handshake"))
@@ -433,6 +595,11 @@ bool bind(BindContext& c, Handshake& out)
         else if (key == "static")
         {
             if (!c.once(seen, 13, "Handshake.static") || !(out.static_.emplace(c.allocator()), bind(c, *out.static_)))
+                return false;
+        }
+        else if (key == "about")
+        {
+            if (!c.once(seen, 14, "Handshake.about") || !(out.about.emplace(c.allocator()), bind(c, *out.about)))
                 return false;
         }
         else if (!c.skip())
@@ -741,6 +908,11 @@ bool bind(BindContext& c, App& out)
         else if (key == "chunks")
         {
             if (!c.once(seen, 19, "App.chunks") || !(out.chunks.emplace(c.allocator()), bind(c, *out.chunks)))
+                return false;
+        }
+        else if (key == "consoles")
+        {
+            if (!c.once(seen, 20, "App.consoles") || !c.strings(out.consoles, 8, 4096, "App.consoles"))
                 return false;
         }
         else if (!c.skip())
@@ -1543,6 +1715,11 @@ bool bind(BindContext& c, Package& out)
             if (!c.once(seen, 12, "Package.chunks") || !(out.chunks.emplace(c.allocator()), bind(c, *out.chunks)))
                 return false;
         }
+        else if (key == "consoles")
+        {
+            if (!c.once(seen, 13, "Package.consoles") || !c.strings(out.consoles, 8, 4096, "Package.consoles"))
+                return false;
+        }
         else if (!c.skip())
             return false;
     }
@@ -2005,24 +2182,29 @@ bool bind(BindContext& c, Homebrew& out)
             if (!c.once(seen, 21, "Homebrew.packages") || !c.array(out.packages, 16, "Homebrew.packages", [&](Package& item) { return bind(c, item); }))
                 return false;
         }
+        else if (key == "console_packages")
+        {
+            if (!c.once(seen, 22, "Homebrew.console_packages") || !c.array(out.console_packages, 8, "Homebrew.console_packages", [&](Package& item) { return bind(c, item); }))
+                return false;
+        }
         else if (key == "signature")
         {
-            if (!c.once(seen, 22, "Homebrew.signature") || !(out.signature.emplace(c.allocator()), bind(c, *out.signature)))
+            if (!c.once(seen, 23, "Homebrew.signature") || !(out.signature.emplace(c.allocator()), bind(c, *out.signature)))
                 return false;
         }
         else if (key == "port")
         {
-            if (!c.once(seen, 23, "Homebrew.port") || !(out.port.emplace(c.allocator()), bind(c, *out.port)))
+            if (!c.once(seen, 24, "Homebrew.port") || !(out.port.emplace(c.allocator()), bind(c, *out.port)))
                 return false;
         }
         else if (key == "atlas")
         {
-            if (!c.once(seen, 24, "Homebrew.atlas") || !c.string(out.atlas, 4096, "Homebrew.atlas"))
+            if (!c.once(seen, 25, "Homebrew.atlas") || !c.string(out.atlas, 4096, "Homebrew.atlas"))
                 return false;
         }
         else if (key == "ratings")
         {
-            if (!c.once(seen, 25, "Homebrew.ratings") || !c.array(out.ratings, SIZE_MAX, "Homebrew.ratings", [&](Rating& item) { return bind(c, item); }))
+            if (!c.once(seen, 26, "Homebrew.ratings") || !c.array(out.ratings, SIZE_MAX, "Homebrew.ratings", [&](Rating& item) { return bind(c, item); }))
                 return false;
         }
         else if (!c.skip())
@@ -2695,6 +2877,36 @@ bool bind(BindContext& c, AdminUsers& out)
     return true;
 }
 
+bool bind(BindContext& c, ClientApp& out)
+{
+    if (!c.begin_object("ClientApp"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "name")
+        {
+            if (!c.once(seen, 0, "ClientApp.name") || !c.string(out.name, 512, "ClientApp.name"))
+                return false;
+        }
+        else if (key == "version")
+        {
+            if (!c.once(seen, 1, "ClientApp.version") || !c.string(out.version, 512, "ClientApp.version"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "ClientApp.name", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "ClientApp.version", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, AdminDevice& out)
 {
     if (!c.begin_object("AdminDevice"))
@@ -2756,6 +2968,11 @@ bool bind(BindContext& c, AdminDevice& out)
         else if (key == "last_used")
         {
             if (!c.once(seen, 10, "AdminDevice.last_used") || !c.string(out.last_used, 4096, "AdminDevice.last_used"))
+                return false;
+        }
+        else if (key == "app")
+        {
+            if (!c.once(seen, 11, "AdminDevice.app") || !(out.app.emplace(c.allocator()), bind(c, *out.app)))
                 return false;
         }
         else if (!c.skip())
@@ -2854,6 +3071,11 @@ bool bind(BindContext& c, AdminPairing& out)
         else if (key == "expires")
         {
             if (!c.once(seen, 6, "AdminPairing.expires") || !c.string(out.expires, 4096, "AdminPairing.expires"))
+                return false;
+        }
+        else if (key == "app")
+        {
+            if (!c.once(seen, 7, "AdminPairing.app") || !(out.app.emplace(c.allocator()), bind(c, *out.app)))
                 return false;
         }
         else if (!c.skip())
@@ -3273,6 +3495,11 @@ bool bind(BindContext& c, PairingRequest& out)
         else if (key == "invitation")
         {
             if (!c.once(seen, 3, "PairingRequest.invitation") || !c.string(out.invitation, 4096, "PairingRequest.invitation"))
+                return false;
+        }
+        else if (key == "app")
+        {
+            if (!c.once(seen, 4, "PairingRequest.app") || !(out.app.emplace(c.allocator()), bind(c, *out.app)))
                 return false;
         }
         else if (!c.skip())
@@ -4271,6 +4498,16 @@ void write(json::Writer& w, const PublicKeyInfo& value)
     w.end_object();
 }
 
+void write(json::Writer& w, const ClientApp& value)
+{
+    w.begin_object();
+    w.key("name");
+    w.string(value.name);
+    w.key("version");
+    w.string(value.version);
+    w.end_object();
+}
+
 void write(json::Writer& w, const PairingRequest& value)
 {
     w.begin_object();
@@ -4294,6 +4531,11 @@ void write(json::Writer& w, const PairingRequest& value)
     {
         w.key("invitation");
         w.string(value.invitation);
+    }
+    if (value.app)
+    {
+        w.key("app");
+        write(w, *value.app);
     }
     w.end_object();
 }

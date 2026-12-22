@@ -356,10 +356,11 @@ for (const adapter of ["node:http", "fetchHandler"]) {
         ]) {
           assert.equal(status.get(check), "PASS", `${check}\n${report}`);
         }
-        // Plain HTTP on loopback is the one warning.
+        // Plain HTTP on loopback; and, pending, the family `account` (§ 5.8), which this server does not offer yet to
+        // the tokens it issues: it goes from here once it does.
         assert.deepEqual(
           [...status].filter(([, s]) => s === "WARN").map(([c]) => c),
-          ["transport.https"],
+          ["transport.https", ...(token ? ["account.offered"] : [])],
           report,
         );
         if (token) assert.ok(report.includes(`Levels reached (SPEC.md § 17, draft 0.11): ${LEVELS}`), report);

@@ -56,6 +56,8 @@ const List<String> notStatic = <String>[
   'events',
   'peers',
   'sync',
+  'account',
+  'messages',
 ];
 
 /// The most a path may hold (SPEC.md § 21.1, L-21.1-2).
@@ -569,7 +571,11 @@ final class StaticLibrary<S extends StaticSource> {
 
   static void _checkEntry(Homebrew entry) {
     final what = 'homebrew ${clip(entry.id, 80)}';
-    for (final package in [entry.package, ...?entry.packages]) {
+    for (final package in [
+      entry.package,
+      ...?entry.packages,
+      ...?entry.consolePackages,
+    ]) {
       _checkFile(package.file, what);
     }
   }
