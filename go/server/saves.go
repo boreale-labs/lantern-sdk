@@ -436,6 +436,7 @@ func (s *Server) kept(r *http.Request, owner string, save lantern.Save) error {
 	// a backup kept (SPEC.md § 18.2): the account's streams are told of it
 	s.emit("save", map[string]any{"schema": lantern.Schema, "platform": save.Platform, "title_id": save.TitleID, "save_id": save.SaveID,
 		"created": save.Created, "device": deviceOf(r, save)}, owner, save.Platform, save.TitleID)
+	s.noteTitle(r, "save", save.Platform, save.TitleID)
 	return nil
 }
 

@@ -283,6 +283,7 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) *Problem
 		return s.fail(r, err)
 	}
 	s.requestEvent(made, false)
+	s.noteTitle(r, "request", platform, doc.TitleID)
 	out := made.doc(false)
 	out.Schema = ptr(int64(lantern.Schema))
 	s.writeJSON(w, r, http.StatusCreated, out)

@@ -127,7 +127,7 @@ export abstract class AppSaves extends AppCheats {
       created: save.created,
     };
     if (save.device !== undefined) data["device"] = save.device;
-    await this.emit("save", data, { user, platform: save.platform });
+    await this.emit("save", data, { user, platform: save.platform, titleId: save.title_id });
     await this.note(account, "save", save.platform, save.title_id);
   }
 

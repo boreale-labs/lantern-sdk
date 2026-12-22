@@ -76,7 +76,7 @@ func (s *Server) fileFor(ctx context.Context, r *http.Request, c *caller, platfo
 			if (platform != "" && e.Platform != platform) || (c.cap != nil && lantern.HiddenByCap(e.Ratings, c.cap)) {
 				continue
 			}
-			for _, p := range append([]lantern.Package{e.Package}, e.Packages...) {
+			for _, p := range lantern.PackagesOf(&e) {
 				if p.SHA256 == sha {
 					size, found = p.Size, true
 					chunked = chunked || p.Chunks != nil

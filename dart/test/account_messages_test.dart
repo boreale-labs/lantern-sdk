@@ -771,6 +771,31 @@ void main() {
       expect((await events('lea')).single.containsKey('user'), isFalse);
     });
 
+    test('a backup of a title above the rating cap gives no event', () async {
+      // L-18.2-1
+      final s = await Shelf.start(events: const EventOptions());
+      s.pair('lea', 'child', cap: const RatingCap(age: 3));
+      final since = (await s.call('lea', 'GET', '/changes')).json['since'];
+      final client = clientOf(s.running)..setToken('tok_lea');
+      for (final title in [game, absent]) {
+        await client.saveUpload(
+          title,
+          utf8.encode('PK\u0003\u0004 a fictional archive'),
+        );
+      }
+      Future<List<Object?>> saved(String who) async {
+        final from = Uri.encodeQueryComponent(since! as String);
+        final r = await s.call(who, 'GET', '/changes?wait=0&since=$from');
+        return [
+          for (final e in r.json['events']! as List<Object?>)
+            map(map(e)['data'])['title_id'],
+        ];
+      }
+
+      expect(await saved('lea'), [game, absent]);
+      expect(await saved('child'), [absent]);
+    });
+
     test("a server's own pages write", () async {
       final s = await Shelf.start();
       final made = await s.server.writeMessage(
