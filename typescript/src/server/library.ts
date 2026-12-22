@@ -33,6 +33,7 @@ import { definition } from "../schema.ts";
 import { trimTrailingSlashes } from "../text.ts";
 import { uniqueTokens } from "../variants.ts";
 import { utc } from "./accounts.ts";
+import { packageConsoles } from "./consoles.ts";
 import type { LibraryChange } from "./events.ts";
 import { FileRef } from "./files.ts";
 import type { ServerRequest } from "./http.ts";
@@ -166,7 +167,7 @@ export function zipManifest(data: Uint8Array): ManifestEntry[] {
  */
 export async function checkHomebrew(entry: Homebrew): Promise<string[]> {
   const problems = definition("homebrew", entry).map((p) => `schema: ${p}`);
-  for (const p of [entry.package, ...(entry.packages ?? [])]) {
+  for (const p of hb.packagesOf(entry)) {
     problems.push(...hb.manifestProblems(hb.manifestOf(p)));
     if (hb.manifestSha256(hb.manifestOf(p)) !== p.manifest_sha256)
       problems.push("manifest_sha256 is not the digest of the manifest");
@@ -182,7 +183,7 @@ export async function checkHomebrew(entry: Homebrew): Promise<string[]> {
     if (entry.signature !== undefined && (await hb.verifySignature(entry, p)) !== true)
       problems.push("a signature that does not verify");
   }
-  problems.push(...hb.portProblems(entry), ...hb.requiresProblems(entry));
+  problems.push(...hb.portProblems(entry), ...hb.requiresProblems(entry), ...hb.consoleProblems(entry));
   return problems;
 }
 
@@ -350,6 +351,14 @@ export class MemoryLibrary implements Library, Journal {
       else app.requires = uniqueTokens(app.requires);
     }
     if (Array.isArray(app.includes) && app.includes.length === 0) delete app.includes;
+    // `consoles`: what the package itself states, where the profile names several (L-6.1-10, L-6.1-11).
+    if (Array.isArray(app.consoles)) {
+      const known = profile(app.platform)?.consoles ?? [];
+      if (app.consoles.some((c) => !known.includes(c)))
+        throw new RangeError(`app ${app.id}: consoles are ${known.join(", ") || "none"} on ${app.platform}`);
+      if (app.consoles.length === 0) delete app.consoles;
+      else app.consoles = [...new Set(app.consoles)];
+    }
     const problems = definition("app", app);
     if (problems.length > 0) throw new RangeError(`app ${app.id}: ${problems.slice(0, 3).join("; ")}`);
     this.#apps.set(app.id, app);
@@ -405,7 +414,7 @@ export class MemoryLibrary implements Library, Journal {
    * library. A RangeError when checkHomebrew() finds a reason, or a file is not its package's.
    */
   async addHomebrew(entry: Homebrew, files: ReadonlyMap<string, FileRef> = new Map()): Promise<Homebrew> {
-    for (const p of [entry.package, ...(entry.packages ?? [])]) {
+    for (const p of hb.packagesOf(entry)) {
       const file = files.get(p.file);
       if (file !== undefined) {
         if (file.size !== p.size || file.sha256 !== p.sha256)
@@ -570,7 +579,8 @@ export class MemoryLibrary implements Library, Journal {
  * archive's manifest read from it, a single file's path given by the profile
  * (Annex A), none for a format the platform's installer installs. Its `file` is
  * a placeholder that MemoryLibrary.addHomebrew() replaces: pass
- * new Map([[package.file, file]]) as its `files`.
+ * new Map([[package.file, file]]) as its `files`. Its `consoles` are what its programs state, when they do
+ * (SPEC.md § 6.1, Annex A.1).
  */
 export function makePackage(
   data: Uint8Array,
@@ -581,6 +591,8 @@ export function makePackage(
   const placeholder = `sha256:${ref.sha256}`;
   const base: Package = { format, file: placeholder, size: ref.size, sha256: ref.sha256, manifest_sha256: "" };
   if (options.arch !== undefined) base.arch = options.arch;
+  const consoles = packageConsoles(options.platform, format, data);
+  if (consoles !== undefined) base.consoles = consoles;
   if (format === "zip") {
     const manifest = zipManifest(data);
     return [{ ...base, manifest_sha256: hb.manifestSha256(manifest), manifest }, ref];

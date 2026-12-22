@@ -113,7 +113,8 @@ export abstract class AppSaves extends AppCheats {
   }
 
   /** A backup kept: the oldest of its title beyond limits.saves_kept_per_title dropped, and its event (§ 18.2). */
-  protected async saved(user: string, save: Save): Promise<void> {
+  protected async saved(account: Account, save: Save): Promise<void> {
+    const user = AppBase.owner(account);
     const same = (await this.saves.saves(user)).filter(
       (s) => s.platform === save.platform && s.title_id === save.title_id,
     );
@@ -127,6 +128,7 @@ export abstract class AppSaves extends AppCheats {
     };
     if (save.device !== undefined) data["device"] = save.device;
     await this.emit("save", data, { user, platform: save.platform });
+    await this.note(account, "save", save.platform, save.title_id);
   }
 
   async hSaves(request: ServerRequest, account: Account): Promise<ServerResponse> {
@@ -191,7 +193,7 @@ export abstract class AppSaves extends AppCheats {
       createHash("sha256").update(request.body).digest("hex"),
     );
     await this.saves.add(user, save, request.body);
-    await this.saved(user, save);
+    await this.saved(account, save);
     return jsonResponse(request, { schema: SCHEMA, ...save }, 201);
   }
 
@@ -295,7 +297,7 @@ export abstract class AppSaves extends AppCheats {
         },
       );
     }
-    await this.saved(user, save);
+    await this.saved(account, save);
     const response = jsonResponse(request, { schema: SCHEMA, ...save }, 201);
     response.headers.set("Upload-Offset", String(at));
     return response;

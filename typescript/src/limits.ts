@@ -18,6 +18,10 @@ export const MANIFEST_FILES = 4096;
 export const PATH = 1024;
 export const PATH_PART = 255;
 export const PACKAGES = 16;
+/** The `consoles` of an app or a package (SPEC.md § 6.1). */
+export const CONSOLES = 8;
+/** A homebrew's `console_packages` (SPEC.md § 8.2). */
+export const CONSOLE_PACKAGES = 8;
 export const TAGS = 32;
 export const TAG = 64;
 export const REQUIRED_DATA = 256;
@@ -34,6 +38,7 @@ const LIST_BOUNDS: Readonly<Record<string, number>> = {
   items: PAGE_ITEMS,
   manifest: MANIFEST_FILES,
   packages: PACKAGES,
+  console_packages: CONSOLE_PACKAGES,
   tags: TAGS,
   accept: ACCEPT,
 };

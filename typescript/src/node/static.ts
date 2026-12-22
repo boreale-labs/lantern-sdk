@@ -15,7 +15,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { DocumentError, SCHEMA } from "../base.ts";
 import type { LanternClient } from "../client/client.ts";
 import { NewerSchema } from "../errors.ts";
-import type { App, CheatSet, ChunksRef, Homebrew, Image, Package, Title } from "../generated/models.ts";
+import type { About, App, CheatSet, ChunksRef, Homebrew, Image, Package, Title } from "../generated/models.ts";
+import { packagesOf } from "../homebrew.ts";
+import type { ServerAbout } from "../server/about.ts";
 import type { Library } from "../server/library.ts";
 import { sha256Hex } from "../sha256.ts";
 import { HANDSHAKE, layoutPath, relativeOk, type StaticSource } from "../static.ts";
@@ -99,6 +101,11 @@ export interface StaticInput {
   uid: string;
   name: string;
   software?: { name: string; version: string };
+  /**
+   * What the library says of itself (SPEC.md § 4.2), and its icon's bytes, written among the files; the
+   * `account_url` is left out: a static library has no accounts.
+   */
+  about?: { document: About; icon?: Uint8Array };
   platforms: string[];
   apps: App[];
   titles: Title[];
@@ -226,6 +233,21 @@ export class StaticWriter {
     }
     out.chunks = { ...ref, url: layoutPath("chunks", { id: doc.sha256 }) };
     return out;
+  }
+
+  /** The handshake's `about`, its icon among the files. */
+  async #about(about: { document: About; icon?: Uint8Array }): Promise<About> {
+    const { account_url: _account, icon, ...out } = about.document;
+    if (icon === undefined || about.icon === undefined) return out;
+    const rel = layoutPath("blob", { id: icon.sha256 });
+    if (!this.#written.has(rel)) {
+      const target = this.#at(rel);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFileAtomic(target, about.icon, 0o644);
+      this.#written.add(rel);
+      this.#files++;
+    }
+    return { ...out, icon: { ...icon, url: rel } };
   }
 
   async write(input: StaticInput): Promise<{ documents: number; files: number; indexes: number; platforms: string[] }> {
@@ -396,8 +418,9 @@ export class StaticWriter {
       limits: { page_size: this.pageSize },
       static: { generated, page_size: this.pageSize },
     });
+    if (input.about !== undefined) hello["about"] = await this.#about(input.about);
     if (previous !== null) {
-      const known = new Set([...Object.keys(hello), "software"]); // software: left out when not given
+      const known = new Set([...Object.keys(hello), "software", "about"]); // these two: left out when not given
       for (const [k, v] of Object.entries(previous)) if (!known.has(k)) hello[k] = v; // keys this writer does not know
     }
     // The earlier `v1/` goes only once the new one is whole; the handshake last: a reader never sees one before its pages.
@@ -422,7 +445,13 @@ export function writeStatic(
 /** A toolkit Library as a static library's input: its files copied from where they are, checked by their SHA-256. */
 export async function libraryInput(
   library: Library,
-  options: { uid: string; name: string; software?: { name: string; version: string }; language?: string },
+  options: {
+    uid: string;
+    name: string;
+    software?: { name: string; version: string };
+    language?: string;
+    about?: ServerAbout;
+  },
 ): Promise<StaticInput> {
   const languages = [options.language ?? "en"];
   const has = (f: string): boolean => library.families.has(f);
@@ -459,6 +488,13 @@ export async function libraryInput(
     chunkIndex: async (doc) => (has("deltas") ? library.chunks?.(doc.sha256) : undefined),
   };
   if (options.software !== undefined) input.software = options.software;
+  if (options.about !== undefined) {
+    const icon = options.about.iconFile?.data;
+    input.about = {
+      document: options.about.document("", options.language ?? "en"),
+      ...(icon !== undefined ? { icon } : {}),
+    };
+  }
   return input;
 }
 
@@ -511,14 +547,15 @@ export async function clientInput(client: LanternClient & { downloadToFile?: unk
     },
     // The index as the server serves it, checked (SPEC.md § 22.3): one it cannot use is left out.
     chunkIndex: async (doc) => {
-      const file = [
-        ...apps,
-        ...homebrew.flatMap((e) => [e.package, ...(e.packages ?? []), ...(e.console_packages ?? [])]),
-      ].find((x) => x.sha256 === doc.sha256);
+      const file = [...apps, ...homebrew.flatMap(packagesOf)].find((x) => x.sha256 === doc.sha256);
       return file === undefined || !offers("deltas") ? undefined : client.chunkIndexBytes(file);
     },
   };
   const { name, version } = hello.software ?? {};
   if (name !== undefined && version !== undefined) input.software = { name, version };
+  if (hello.about !== undefined) {
+    const icon = await client.serverIcon();
+    input.about = { document: hello.about, ...(icon !== undefined ? { icon } : {}) };
+  }
   return input;
 }

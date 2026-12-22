@@ -14,6 +14,8 @@ export { canonicalBytes, canonicalJson } from "./canonical.ts";
 export * as chacha from "./chacha.ts";
 export * as chunks from "./chunks.ts";
 export {
+  ACTIVITY_KINDS,
+  type AdminMessageOptions,
   type AppsOptions,
   type ClientOptions,
   type DeltaOptions,
@@ -22,7 +24,9 @@ export {
   type HomebrewOptions,
   LanternClient,
   type ListOptions,
+  type MessageOptions,
   type MissingOptions,
+  newClientId,
   type SaveOptions,
   type SourceOptions,
   type TransportFactory,
@@ -54,6 +58,8 @@ export {
   type TransportRequest,
   type TransportResponse,
 } from "./client/transport.ts";
+export * as consoles from "./consoles.ts";
+export { type ConsoleCheck, consoleCheck, consolesOf, pickForConsole, programConsole } from "./consoles.ts";
 export { contentDigest, digestSha256, formatDigest, parseDigest } from "./digest.ts";
 export * as discovery from "./discovery.ts";
 export * as dnssd from "./dnssd.ts";
@@ -67,6 +73,7 @@ export * as events from "./events.ts";
 export * from "./generated/models.ts";
 export * as homebrew from "./homebrew.ts";
 export * as http from "./http.ts";
+export * as icon from "./icon.ts";
 export * as limits from "./limits.ts";
 export { type MissingFilters, missing } from "./missing.ts";
 export type { Check } from "./model.ts";

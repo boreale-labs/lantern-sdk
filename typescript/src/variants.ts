@@ -5,6 +5,7 @@
  * the `requires` of a Switch `.nsp` stored with the firmware's compression layer.
  */
 
+import { type ConsoleCheck, consoleCheck } from "./consoles.ts";
 import type { App } from "./generated/models.ts";
 
 /** A package format (SPEC.md § 6.1): the words of `formats`, and of the listing's `format` filter. */
@@ -35,7 +36,7 @@ export interface NupFile {
 
 /** The apps' fields these helpers read: a document as listed, or less. */
 export type VariantApp = Pick<App, "app_id" | "version_code" | "size" | "id"> &
-  Partial<Pick<App, "type" | "format" | "requires" | "includes">>;
+  Partial<Pick<App, "type" | "format" | "requires" | "includes" | "consoles">>;
 
 export interface InstallDecision {
   decision: "install" | "unavailable";
@@ -77,24 +78,31 @@ export function installDecision(
   return reasons.length > 0 ? { decision: "unavailable", reasons } : { decision: "install", reasons };
 }
 
+const BY_CONSOLE: Readonly<Record<ConsoleCheck, number>> = { listed: 0, unsaid: 1, other: 2 };
+
 function quote(value: string | undefined): string {
   return value === undefined ? "None" : `'${value}'`;
 }
 
 /**
- * The variant a client installs by default among apps that share an app_id and a version_code (Annex B.15): the
- * fewest `requires`, then the smallest `size`, then the smaller `id`, so that two clients agree. A RangeError for no variant.
+ * The variant a client installs by default among apps that share an app_id and a version_code (Annex B.15): on the
+ * device's `console` (`switch2`; undefined when the client cannot tell), one whose `consoles` lists it, then one
+ * without `consoles`, then the others (which consoleCheck() warns of); among those, the fewest `requires`, then the
+ * smallest `size`, then the smaller `id`, so that two clients agree. A RangeError for no variant.
  */
-export function preferVariant<T extends VariantApp>(variants: Iterable<T>): T {
+export function preferVariant<T extends VariantApp>(variants: Iterable<T>, console?: string): T {
+  const rank = (v: T): [number, number, number] => [
+    BY_CONSOLE[consoleCheck(v, console)],
+    v.requires?.length ?? 0,
+    v.size,
+  ];
+  const before = (v: T, w: T): boolean => {
+    const [a, b] = [rank(v), rank(w)];
+    const i = a.findIndex((n, k) => n !== b[k]);
+    return i < 0 ? v.id < w.id : (a[i] ?? 0) < (b[i] ?? 0);
+  };
   let best: T | undefined;
-  for (const v of variants) {
-    if (best === undefined) best = v;
-    else {
-      const a = [v.requires?.length ?? 0, v.size] as const;
-      const b = [best.requires?.length ?? 0, best.size] as const;
-      if (a[0] < b[0] || (a[0] === b[0] && (a[1] < b[1] || (a[1] === b[1] && v.id < best.id)))) best = v;
-    }
-  }
+  for (const v of variants) if (best === undefined || before(v, best)) best = v;
   if (best === undefined) throw new RangeError("no variant to choose from");
   return best;
 }
