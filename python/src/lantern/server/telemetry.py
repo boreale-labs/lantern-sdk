@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -240,6 +241,8 @@ class TelemetryRecords:
 
     `devices(user)` gives the ids of the devices of an account, or of everyone's, that still have a token: what another
     one sent goes (L-5.10-33). `exists(user)` says whether there is such an account. `now` is the clock.
+    `unchosen(entry)` is called when the use `messages` of an entry stops, by whatever way, before anything of it is
+    erased: the messages chosen by it name its console no more (L-5.9-51).
 
     Whoever is not the account itself reads through `entries(use=...)`, `document(..., use=...)` and
     `history(..., use=...)`, which give only what that use is in effect for (L-5.10-27); a server's own pages alone do.
@@ -253,9 +256,10 @@ class TelemetryRecords:
         devices: Callable[[str | None], Collection[str]],
         exists: Callable[[str], bool],
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        unchosen: Callable[[StoredTelemetry], None] = lambda entry: None,
     ) -> None:
         self.store, self.now = store, now
-        self._devices, self._exists = devices, exists
+        self._devices, self._exists, self._unchosen = devices, exists, unchosen
         self._lock = threading.RLock()
         self._swept: datetime | None = None
         self._settings = settings or TelemetrySettings()
@@ -311,6 +315,15 @@ class TelemetryRecords:
         if self._changed or self._swept is None or abs(self.now() - self._swept) >= timedelta(minutes=1):
             self.sweep()
 
+    def settle(self, user: str | None = None) -> None:
+        """Erases what is to go of an account's telemetry, or, once a minute at most, of everyone's: for what depends
+        on it."""
+        with self._lock:
+            if user is None:
+                self._sweep_when_due()
+            else:
+                self._of(user)
+
     def _of(self, user: str) -> list[StoredTelemetry]:
         """The account's entries as they stand now, the last received first."""
         self._sweep_when_due()
@@ -326,7 +339,7 @@ class TelemetryRecords:
         s = self._settings
         if e.device_id not in known:  # signed out or revoked: as if all was stopped (L-5.10-33)
             if self._exists(e.user):
-                self.store.drop(e.key, e.consent)
+                self._drop(e, e.consent)
             else:
                 self.store.forget(e.user)
             return None
@@ -334,7 +347,7 @@ class TelemetryRecords:
         days = _shorter(e.history_days, s.history_days)
         endless = "history" in uses and e.since is not None and days is None
         if e.received < f"{self.now() - timedelta(days=s.days):%Y-%m-%dT%H:%M:00Z}" and not endless:  # L-5.10-34
-            self.store.drop(e.key)
+            self._drop(e)
             return None
         # A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the document; the
         # entry stays, for what was stopped is left out as long as the agreement is the same (L-5.10-30).
@@ -351,7 +364,7 @@ class TelemetryRecords:
         if e.since is not None and "history" in uses:
             held = self.store.history(e.key) or TelemetryHistory()
             history, since = self._trimmed(_without(held, unwanted), e.since, days)
-        return self._save(replace(e, uses=uses, since=since), document, history)
+        return self._save(replace(e, uses=uses, since=since), document, history, was=e)
 
     def _first(self, days: int | None) -> str | None:
         """The first day a history of `days` holds; None without a limit."""
@@ -372,7 +385,21 @@ class TelemetryRecords:
             {w: m for w, m in history.play.items() if held(w)},
         ), max(since, first)
 
-    def _save(self, entry: StoredTelemetry, document: JSONObject, history: TelemetryHistory | None) -> StoredTelemetry:
+    def _drop(self, e: StoredTelemetry, ended: str | None = None) -> None:
+        if "messages" in e.uses:
+            self._unchosen(e)
+        self.store.drop(e.key, ended)
+
+    def _save(
+        self,
+        entry: StoredTelemetry,
+        document: JSONObject,
+        history: TelemetryHistory | None,
+        *,
+        was: StoredTelemetry | None,
+    ) -> StoredTelemetry:
+        if was is not None and "messages" in was.uses and "messages" not in entry.uses:
+            self._unchosen(was)
         return self.store.save(
             replace(
                 entry,
@@ -420,6 +447,15 @@ class TelemetryRecords:
             if e is None or e.since is None or (use is not None and use not in e.uses):
                 return None
             return self.store.history(e.key)
+
+    @contextmanager
+    def chosen(self, user: str, entries: Iterable[StoredTelemetry]) -> Iterator[list[StoredTelemetry]]:
+        """Those of an account's `entries` that a message may still be chosen by, as they stand now: the use `messages`
+        is in effect, under the agreement they were read with. None stops until the block is left, so that a message is
+        written whole before, or not for it (L-5.9-51)."""
+        asked = {(e.key, e.consent) for e in entries}
+        with self._lock:
+            yield [e for e in self._of(user) if (e.key, e.consent) in asked and "messages" in e.uses]
 
     def entry_json(self, e: StoredTelemetry) -> JSONObject:
         """An entry as its account reads it."""
@@ -485,7 +521,7 @@ class TelemetryRecords:
                 entry = replace(entry, history_days=days if isinstance(days, int) else None)
                 history, since = self._history(old, entry, document)
                 entry = replace(entry, since=since)
-            return self._save(entry, document, history), old is None
+            return self._save(entry, document, history, was=old), old is None
 
     def _history(
         self, old: StoredTelemetry | None, entry: StoredTelemetry, document: JSONObject
@@ -526,7 +562,7 @@ class TelemetryRecords:
         with self._lock:
             for e in self._of(user):
                 if console is None or (e.console, e.homebrew) == (console, homebrew):
-                    self.store.drop(e.key, e.consent)
+                    self._drop(e, e.consent)
 
     def stop_choice(self, user: str, console: str, homebrew: str, choice: str) -> bool:
         """Stops a use or a section, and erases what was kept for it alone (L-5.10-28); False without such an entry."""
@@ -536,7 +572,7 @@ class TelemetryRecords:
                 return False
             uses = _in_effect([u for u in e.uses if u != choice], self._settings.uses)
             if choice in e.uses and not uses:
-                self.store.drop(e.key, e.consent)
+                self._drop(e, e.consent)
                 return True
             document = self.store.document(e.key) or {}
             history = self.store.history(e.key) if "history" in uses else None
@@ -548,6 +584,7 @@ class TelemetryRecords:
                 replace(e, uses=uses, stopped=stopped, since=e.since if history is not None else None),
                 document,
                 history,
+                was=e,
             )
             return True
 
@@ -556,7 +593,7 @@ class TelemetryRecords:
         with self._lock:
             for e in self.store.entries(user):
                 if e.device_id == device_id:
-                    self.store.drop(e.key, e.consent)
+                    self._drop(e, e.consent)
 
     def forget(self, user: str) -> None:
         """An account deleted (SPEC.md § 5.7): even what it stopped."""
