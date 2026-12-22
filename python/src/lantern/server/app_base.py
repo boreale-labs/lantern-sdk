@@ -92,7 +92,13 @@ from lantern.server.saves import (
     SaveStore,
 )
 from lantern.server.sync import SyncStore
-from lantern.server.telemetry import TELEMETRY_MOST, TelemetryRecords, TelemetrySettings, TelemetryStore
+from lantern.server.telemetry import (
+    TELEMETRY_MOST,
+    StoredTelemetry,
+    TelemetryRecords,
+    TelemetrySettings,
+    TelemetryStore,
+)
 from lantern.server.title_requests import RequestStore, StoredRequest
 from lantern.spki import short as spki_short
 from lantern.text import caseless
@@ -241,6 +247,7 @@ class AppBase:
                 telemetry_settings,
                 devices=lambda user: {d.id for d in accounts.devices(user)},
                 exists=lambda user: accounts.user(user) is not None,
+                unchosen=self._unchosen,
             )
             if telemetry is not None and accounts is not None
             else None
@@ -250,6 +257,8 @@ class AppBase:
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
         self._messages_lock = threading.RLock()
         self.message_parts = message_parts or MessageParts.none()
+        if messages is not None and self.telemetry is None:  # nothing is shared any more (L-5.9-51)
+            messages.untarget()
         self._saves_lock = threading.RLock()
         self._app_backups_lock = threading.RLock()
         self._requests_lock = threading.RLock()
@@ -870,6 +879,13 @@ class AppBase:
         if self._due("messages", now):
             self._message_store().purge(self._ago(self.message_limits.days * 86400), utc())
             self._sweep_message_images()
+
+    def _unchosen(self, entry: StoredTelemetry) -> None:
+        """A console may be chosen no more: the messages that were for it say so no longer (L-5.9-51). Called under the
+        telemetry's lock, which is therefore always taken before the messages'."""
+        if self.messages is not None:
+            with self._messages_lock:
+                self.messages.untarget(entry.user, entry.console, entry.homebrew)
 
     def _sweep_message_images(self) -> None:
         """Erases the images whose last message is gone, and those no message named within a day (L-5.9-36)."""

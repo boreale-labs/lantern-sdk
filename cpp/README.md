@@ -16,7 +16,8 @@ draft 0.9, variants of one game and packages a device cannot use (`requires`,
 `includes`, the `format` filter, `formats` and `satisfies`), and, since
 draft 0.11, a TLS floor of 1.2 in both transports, `is_valid_server_uid()`
 (a `uid` is a lower case UUID, version 4 or 7), one's own account and its messages
-with the administrators, what a server says of itself, and the consoles a package is made for. Of a
+with the administrators, the telemetry its user agreed to, what a server says of
+itself, and the consoles a package is made for. Of a
 server, a peer's side, and the first slices of a server core
 (Lantern Core, read-only, with its changes, sections, titles, homebrew and
 cheat sets, the
@@ -76,6 +77,10 @@ for peers and the sync: see
 - **Messages** (§ 5.9) with those who run the server, sent once however many
   times a cut makes the app send them, and an administrator's answers and
   announcements; the event `message` says when to read again.
+- **Telemetry** (§ 5.10, `telemetry.hpp`): what this console says of itself (its system,
+  its games, its homebrew, the minutes played by week) to a server that asks for it, once
+  its user agreed to each section and each use; nothing leaves outside of that agreement.
+  The client's side only: the server core does not take telemetry yet.
 - **What a server says of itself** (§ 4.2, `icon.hpp`): `about` in the
   handshake, and its icon, checked before anything decodes it.
 - **The consoles a package is made for** (§ 6.1, § 8.2, `consoles.hpp`): said
@@ -1017,6 +1022,81 @@ the text.
 What a server says of itself is the handshake's `about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client->server_icon()` gives its icon's bytes once checked (size, SHA-256, PNG or JPEG, a square of 64 to 512
 pixels, not animated), or nothing: then show something of your own. It proves nothing of who the server is.
+
+## Telemetry
+
+What a console says of itself, to a server that asks for it and once its user agreed, each section and each use on
+its own (§ 5.10). `telemetry.hpp` holds the rules and does no input or output; the client sends nothing outside of
+them. All of it asks for the scope `account`, sending included: ask for it when pairing.
+
+```cpp
+constexpr std::string_view app = "org.example.shelf";   // the app's own homebrew id
+if (kept.console.empty())
+    kept.console = *lantern::new_console_id(random);    // drawn at random, never from the hardware: keep it
+lantern::TelemetryAgreement agreed;                     // nothing agreed to yet
+if (!kept.agreement.empty())
+{
+    const auto read = lantern::read_telemetry_agreement(kept.agreement);
+    if (!read || !*read)
+        return;                                         // unreadable, or a newer version's: send nothing, write nothing over it
+    agreed = **read;
+}
+
+auto plan = client->plan_telemetry(agreed);             // after the handshake
+if (plan->ask)                                          // what is new alone; what was refused is not asked again
+{
+    // The screen names the server, each section, each use, how long a history is kept (ask->history_days: nothing
+    // is no limit) and who reads it; no choice is ticked beforehand, and refusing is as easy as accepting
+    const Answer answer = my_screen(*plan->ask);
+    agreed = *plan->answered(answer.sections, answer.uses, random);   // both empty: refused, for good
+    keep(agreed);                                       // lantern::write_telemetry_agreement()
+    plan = client->plan_telemetry(agreed);
+}
+
+if (plan->send)                                         // once a day at most
+{
+    lantern::Telemetry document(&memory);
+    document.app.name    = "Paper Shelf";
+    document.app.version = "2.7.0";
+    if (plan->send->sections.contains(lantern::TelemetrySection::play))   // read only what may leave
+    {
+        auto& play      = document.play.emplace(&memory);
+        play.first_week = lantern::iso_week(monday);    // a day in the console's own time zone
+        play.last_week  = lantern::iso_week(today);
+        play.partial.push_back(play.last_week);         // the week that is not over
+        auto& title     = play.titles.emplace_back();
+        title.title_id  = "0100ABCD00010000";
+        title.weeks.emplace_back(play.last_week, 95);   // minutes
+    }
+    if (lantern::prepare_telemetry(*plan, document).value_or(false))
+    {
+        const auto entry = client->send_telemetry(kept.console, app, document, agreed);
+        if (entry && *entry)
+            agreed.take(**entry);                       // stopped from elsewhere: their choice here too
+        else if (!entry && entry.error().effective_code() == lantern::Code::gone)
+            agreed.stop_all();                          // all of it was: nothing asks again
+        keep(agreed);
+    }
+}
+
+agreed.stop(lantern::TelemetrySection::play);           // one section or one use
+keep(agreed);
+client->stop_telemetry(kept.console, app, lantern::TelemetrySection::play);   // before anything else is sent
+```
+
+- `prepare_telemetry()` completes the document in place, without a copy: it removes each section that was not agreed
+  to, writes what was refused, and gives `Category::usage` for what a server would not take. A section left absent is
+  not known, which is not the same as an empty one.
+- `send_telemetry()` checks the document against the agreement and the handshake again: `Category::refused` for more
+  than was agreed to, `limit` above `limits.telemetry_size`.
+- `stop_telemetry(console, app)` stops all of the app's, `stop_all_telemetry()` every console's and every app's.
+  `telemetry()` and `telemetry_entry()` give back what the server keeps, and `minutes_played()` tells a week that is
+  not known from 0.
+- What only the app can do is the app's: the screen, telling the server of a stop made offline as soon as it can
+  (L-5.10-12), and forgetting the agreement and the console's id at sign-out.
+- Memory: a document of 600 apps and 300 games over 12 weeks takes 340 KB, and its JSON
+  135 KB; checking it takes 12 KB more, and writing it brings the peak to 710 KB, all from the app's allocator.
+  Measured on a 64-bit desktop, not on a console: release the document as soon as it is sent.
 
 ## Which console a package is for
 

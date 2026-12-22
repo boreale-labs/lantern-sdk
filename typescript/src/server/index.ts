@@ -8,8 +8,9 @@
  * events, signs grants, serves chunk indexes (differential updates, § 22),
  * answers a browser's page (CORS, § 2.5), and keeps sync data, save backups (encrypted ones as
  * sent; MemorySaveStore, FileSaveStore), requests (MemoryRequestStore), each
- * account's activity (MemoryActivityStore) and its messages with the
- * administrators (MemoryMessageStore);
+ * account's activity (MemoryActivityStore), its messages with the
+ * administrators (MemoryMessageStore) and what its consoles say of themselves
+ * once their user agreed (telemetry, MemoryTelemetryStore);
  * PeerServer is a console's sharing (§ 19.4). The
  * pieces it is made of (problem+json, cursors, files with ranges and digests,
  * the platform filter, the pairing desk, LAN discovery) are usable on their own.
@@ -131,4 +132,19 @@ export {
   type UploadState,
 } from "./saves.ts";
 export { MemorySyncStore, publicItem, type SentItem, type StoredItem, type SyncStore } from "./sync.ts";
+export {
+  historyOf,
+  MemoryTelemetryStore,
+  type StoredTelemetry,
+  TELEMETRY_MOST,
+  type TelemetryAccounts,
+  type TelemetryChange,
+  type TelemetryHistory,
+  type TelemetryKey,
+  TelemetryRecords,
+  type TelemetrySender,
+  type TelemetrySettings,
+  type TelemetryStore,
+  telemetrySettings,
+} from "./telemetry.ts";
 export { readZip, writeZip, type ZipFile } from "./zip.ts";

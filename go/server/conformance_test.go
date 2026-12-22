@@ -18,14 +18,16 @@ import (
 	"testing"
 	"time"
 
+	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/internal/demo"
 	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
 	"github.com/boreale-labs/lantern-sdk/go/server"
+	"github.com/boreale-labs/lantern-sdk/go/server/sqlitestore"
 )
 
 // LEVELS are the conformance levels the demo server reaches (SPEC.md § 17), to a caller with a token that may read
 // cheat sets: tools/site_data.py reads them from here for the site. Anonymously, it reaches ANONYMOUS_LEVELS.
-const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas"
+const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas"
 
 const anonymousLevels = "Lantern Core +titles +homebrew +peers +deltas"
 
@@ -84,6 +86,12 @@ var accountChecks = []string{
 	"account.sign-out", "messages.limits", "messages.list", "messages.refused",
 }
 
+// telemetryChecks are the checks of the telemetry of a server that makes every use of it.
+var telemetryChecks = []string{
+	"telemetry.limits", "telemetry.list", "telemetry.refused", "telemetry.cycle", "telemetry.uses", "telemetry.stop",
+	"telemetry.end", "telemetry.history", "telemetry.erase",
+}
+
 // pairingChecks are the checks that a server which pairs adds: its codes, the page they open, the polls, the
 // keys and the signatures of requests.
 var pairingChecks = []string{
@@ -96,13 +104,37 @@ var pairingChecks = []string{
 // A private server: the library for a device whose token is bound to its key only, and pairing for everyone. The
 // suite calls with the token and signs every request with the key, and asks for codes without either.
 func TestConformancePrivate(t *testing.T) {
-	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks), []string{"--admin-writes"})
+	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks, telemetryChecks), []string{"--admin-writes"})
 }
 
 // A public server that pairs too: the library for everyone, pairing for what lies beyond.
 func TestConformancePublicPairing(t *testing.T) {
 	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, Public: true, CheatWrites: true}, true,
-		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks), nil)
+		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks, telemetryChecks), nil)
+}
+
+// A server that makes other uses of telemetry, or none any more: what the run of every level does not reach.
+// L-5.10-5, L-5.10-23, L-5.10-36
+func TestConformanceOfOtherTelemetry(t *testing.T) {
+	for name, c := range map[string]struct{ uses, expected []string }{
+		"view and history": {[]string{"view", "history"}, telemetryChecks},
+		"statistics":       {[]string{"statistics"}, []string{"telemetry.limits", "telemetry.cycle", "telemetry.uses", "telemetry.stop", "telemetry.end"}},
+		"off":              {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, err := sqlitestore.OpenTelemetry(filepath.Join(t.TempDir(), "telemetry"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			levels := LEVELS
+			if c.uses == nil {
+				levels = strings.Replace(LEVELS, " +telemetry", "", 1)
+			}
+			runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true, Telemetry: store,
+				TelemetrySettings: server.TelemetrySettings{Uses: c.uses, HistoryDays: lantern.NoLimit, Size: 1 << 16}}, true, levels, c.expected, nil)
+		})
+	}
 }
 
 // runSuite serves the demo library with opts, with accounts when withAccounts (a token bound to its key is given
@@ -127,7 +159,11 @@ func runSuite(t *testing.T, opts server.Options, withAccounts bool, levels strin
 		t.Fatal(err)
 	}
 	opts.UID, opts.Name, opts.Base, opts.Motd = demo.UID, "Demo shelf", demo.Base, "A fictional library, for tests."
+	telemetry, settings := opts.Telemetry, opts.TelemetrySettings
 	demo.Serve(&opts, withAccounts)
+	if telemetry != nil {
+		opts.Telemetry, opts.TelemetrySettings = telemetry, settings
+	}
 	args := []string{suite, "--fetch-mirrors"}
 	if withAccounts {
 		accounts, creds, err := demo.Accounts()
