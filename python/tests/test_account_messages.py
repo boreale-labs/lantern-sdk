@@ -226,6 +226,7 @@ def test_a_conversation() -> None:
     assert schema.validate("messages", page) == []
     assert [m["id"] for m in page["items"]] == [back["id"], mine["id"]] and page["unread"] == 1
     assert page["items"][0]["read"] is False and "user" not in page["items"][0]
+    assert code(shelf("lea", "POST", "/messages/read", {"schema": 1})) == "bad_request"
     assert shelf("lea", "POST", "/messages/read", {"schema": 1, "up_to": back["id"]}).status == 204
     assert shelf("lea", "POST", "/messages/read", {"schema": 1, "up_to": mine["id"]}).status == 204  # never back
     assert read(shelf("lea", "GET", "/messages"))["unread"] == 0
