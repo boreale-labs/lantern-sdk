@@ -10,6 +10,7 @@
 //! [`MemoryActivity`]: super::MemoryActivity
 //! [`MemoryMessages`]: super::MemoryMessages
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -17,10 +18,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use super::activity::{ACTIVITY_LIMIT, ActivityStore, StoredActivity};
 use super::auth::StoreError;
-use super::messages::{MessageStore, StoredMessage, Subject};
+use super::messages::{MessageStore, NoSuchImage, Recipient, StoredImage, StoredMessage, Subject};
 use super::time::{format_rfc3339, parse_rfc3339};
 
 /// The file was written by a newer version, whose schema this one does not
@@ -97,12 +100,14 @@ struct SqliteFile {
 }
 
 impl SqliteFile {
-    /// Opens `path`, and makes the tables of `schema` in a file that has none.
+    /// Opens `path`, and makes the tables of `schema` in a file that has none,
+    /// then those `added` since, which it may already have.
     fn open(
         path: &Path,
         what: &'static str,
         schema: i64,
         tables: &str,
+        added: &str,
     ) -> Result<Self, StoreError> {
         create_private(path)?;
         let mut db = Connection::open(path)?;
@@ -132,6 +137,7 @@ impl SqliteFile {
             change.execute_batch(tables)?;
             change.pragma_update(None, "user_version", schema)?;
         }
+        change.execute_batch(added)?;
         change.commit()?;
         Ok(Self { db: Mutex::new(db) })
     }
@@ -151,6 +157,29 @@ impl SqliteFile {
         transaction.commit()?;
         Ok(done)
     }
+}
+
+/// A time that may be absent.
+fn seconds_or_none(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<i64>> {
+    match row.get_ref(at)? {
+        rusqlite::types::ValueRef::Null => Ok(None),
+        _ => seconds(row, at).map(Some),
+    }
+}
+
+/// What a column keeps as JSON.
+fn from_json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<T>> {
+    let text: Option<String> = row.get(at)?;
+    text.map(|text| {
+        serde_json::from_str(&text).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, error.into())
+        })
+    })
+    .transpose()
+}
+
+fn to_json<T: Serialize>(value: Option<&T>) -> Result<Option<String>, StoreError> {
+    Ok(value.map(serde_json::to_string).transpose()?)
 }
 
 /// A time as the files keep it, in RFC 3339, to Unix seconds.
@@ -201,7 +230,13 @@ impl SqliteActivity {
     /// (a [`StoreSchemaError`]).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         Ok(Self {
-            file: SqliteFile::open(path.as_ref(), "activity", ACTIVITY_SCHEMA, ACTIVITY_TABLES)?,
+            file: SqliteFile::open(
+                path.as_ref(),
+                "activity",
+                ACTIVITY_SCHEMA,
+                ACTIVITY_TABLES,
+                "",
+            )?,
         })
     }
 }
@@ -332,6 +367,49 @@ CREATE INDEX message_to_by_user ON message_to(user);
 CREATE TABLE message_read (user TEXT PRIMARY KEY, seq INTEGER NOT NULL)
 ";
 
+/// What came after the tables above, with the messages that hold more than a
+/// text. They are made when they are not there, and the schema stays: a version
+/// that does not know them opens the file as before, reads the texts, and what
+/// hangs on a message goes with it.
+const MESSAGES_ADDED: &str = "
+CREATE TABLE IF NOT EXISTS message_parts (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    display TEXT,
+    rich TEXT,
+    image TEXT,
+    actions TEXT
+);
+CREATE TABLE IF NOT EXISTS message_removed (
+    message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user TEXT NOT NULL,
+    PRIMARY KEY (message, user)
+);
+CREATE TABLE IF NOT EXISTS message_answers (
+    message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user TEXT NOT NULL,
+    choice TEXT NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (message, user)
+);
+CREATE TABLE IF NOT EXISTS message_seen (
+    message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user TEXT NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (message, user)
+);
+CREATE TABLE IF NOT EXISTS message_views (user TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS message_images (
+    sha256 TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    added TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    data BLOB NOT NULL
+)
+";
+
 /// A [`MessageStore`] in a `SQLite` file, safe from several threads of one
 /// process. Give it to [`Options::messages`](super::Options::messages).
 #[derive(Debug)]
@@ -348,7 +426,13 @@ impl SqliteMessages {
     /// (a [`StoreSchemaError`]).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         Ok(Self {
-            file: SqliteFile::open(path.as_ref(), "messages", MESSAGES_SCHEMA, MESSAGES_TABLES)?,
+            file: SqliteFile::open(
+                path.as_ref(),
+                "messages",
+                MESSAGES_SCHEMA,
+                MESSAGES_TABLES,
+                MESSAGES_ADDED,
+            )?,
         })
     }
 }
@@ -362,10 +446,6 @@ fn message_of(row: &Row<'_>) -> rusqlite::Result<StoredMessage> {
         }),
         _ => None,
     };
-    let expires = match row.get_ref(13)? {
-        rusqlite::types::ValueRef::Null => None,
-        _ => Some(seconds(row, 13)?),
-    };
     Ok(StoredMessage {
         id: row.get(0)?,
         sender: row.get(1)?,
@@ -378,10 +458,14 @@ fn message_of(row: &Row<'_>) -> rusqlite::Result<StoredMessage> {
         reply_to: row.get(8)?,
         subject,
         level: row.get(12)?,
-        expires,
+        expires: seconds_or_none(row, 13)?,
         author: row.get(14)?,
         device: row.get(15)?,
         seq: row.get(16)?,
+        display: row.get(17)?,
+        rich: from_json(row, 18)?,
+        image: row.get(19)?,
+        actions: from_json(row, 20)?,
     })
 }
 
@@ -393,8 +477,9 @@ fn select(
 ) -> Result<Vec<StoredMessage>, StoreError> {
     let mut found = db.prepare(&format!(
         "SELECT id, sender, by, user, client_id, created, body, language, reply_to, \
-         subject_kind, subject_platform, subject_ident, level, expires, author, device, seq \
-         FROM messages m WHERE {filter} ORDER BY seq"
+         subject_kind, subject_platform, subject_ident, level, expires, author, device, seq, \
+         p.display, p.rich, p.image, p.actions \
+         FROM messages m LEFT JOIN message_parts p ON p.message = m.id WHERE {filter} ORDER BY seq"
     ))?;
     let messages = found.query_map(args, message_of)?;
     Ok(messages.collect::<rusqlite::Result<_>>()?)
@@ -425,11 +510,27 @@ fn read_by(db: &Connection, user: &str) -> Result<i64, StoreError> {
     Ok(seq.unwrap_or(0))
 }
 
+/// Whether an account says which messages it saw.
+fn shares(db: &Connection, user: &str) -> Result<bool, StoreError> {
+    let found = db
+        .query_row("SELECT 1 FROM message_views WHERE user = ?", [user], |_| {
+            Ok(())
+        })
+        .optional()?;
+    Ok(found.is_some())
+}
+
 impl MessageStore for SqliteMessages {
     fn add(&self, mut message: StoredMessage, to: &[String]) -> Result<StoredMessage, StoreError> {
         self.file.write(|db| {
             if let Some(old) = sent(db, &message.sender, &message.by, &message.client_id)? {
                 return Ok(old);
+            }
+            if let Some(image) = &message.image {
+                let used = "UPDATE message_images SET used = 1 WHERE sha256 = ?";
+                if db.execute(used, [image])? == 0 {
+                    return Err(NoSuchImage.into());
+                }
             }
             let subject = message.subject.as_ref();
             db.execute(
@@ -461,6 +562,16 @@ impl MessageStore for SqliteMessages {
                 for user in to {
                     reach.execute([&message.id, user])?;
                 }
+            }
+            let rich = to_json(message.rich.as_ref())?;
+            let actions = to_json(message.actions.as_ref())?;
+            let parts = [&message.display, &rich, &message.image, &actions];
+            if parts.iter().any(|part| part.is_some()) {
+                let [display, rich, image, actions] = parts;
+                db.execute(
+                    "INSERT INTO message_parts VALUES (?, ?, ?, ?, ?)",
+                    params![message.id, display, rich, image, actions],
+                )?;
             }
             Ok(message)
         })
@@ -516,10 +627,13 @@ impl MessageStore for SqliteMessages {
                 "UPDATE messages SET hidden = 1 WHERE id = ? AND user = ?",
                 [id, user],
             )?;
-            db.execute(
+            let reached = db.execute(
                 "DELETE FROM message_to WHERE message = ? AND user = ?",
                 [id, user],
             )?;
+            if reached > 0 {
+                db.execute("INSERT INTO message_removed VALUES (?, ?)", [id, user])?;
+            }
             Ok(())
         })
     }
@@ -547,9 +661,164 @@ impl MessageStore for SqliteMessages {
 
     fn forget(&self, user: &str) -> Result<(), StoreError> {
         self.file.write(|db| {
-            for table in ["messages", "message_to", "message_read"] {
+            for table in [
+                "messages",
+                "message_to",
+                "message_read",
+                "message_removed",
+                "message_answers",
+                "message_seen",
+                "message_views",
+            ] {
                 db.execute(&format!("DELETE FROM {table} WHERE user = ?"), [user])?;
             }
+            Ok(())
+        })
+    }
+
+    fn answer(&self, user: &str, id: &str, choice: &str, time: i64) -> Result<bool, StoreError> {
+        self.file.write(|db| {
+            let changed = db.execute(
+                "INSERT INTO message_answers SELECT id, ?, ?, ? FROM messages WHERE id = ? \
+                 ON CONFLICT(message, user) DO UPDATE SET choice = excluded.choice, \
+                 time = excluded.time WHERE choice != excluded.choice",
+                params![user, choice, format_rfc3339(time), id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    fn answers(&self, user: &str) -> Result<HashMap<String, String>, StoreError> {
+        let db = self.file.lock();
+        let mut found = db.prepare("SELECT message, choice FROM message_answers WHERE user = ?")?;
+        let answers = found.query_map([user], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(answers.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn share_views(&self, user: &str, share: bool) -> Result<(), StoreError> {
+        self.file.write(|db| {
+            if share {
+                db.execute("INSERT OR IGNORE INTO message_views VALUES (?)", [user])?;
+            } else {
+                db.execute("DELETE FROM message_views WHERE user = ?", [user])?;
+                db.execute("DELETE FROM message_seen WHERE user = ?", [user])?;
+            }
+            Ok(())
+        })
+    }
+
+    fn shares_views(&self, user: &str) -> Result<bool, StoreError> {
+        shares(&self.file.lock(), user)
+    }
+
+    fn stop_views(&self) -> Result<(), StoreError> {
+        self.file.write(|db| {
+            db.execute("DELETE FROM message_views", [])?;
+            db.execute("DELETE FROM message_seen", [])?;
+            Ok(())
+        })
+    }
+
+    fn saw(&self, user: &str, ids: &[String], time: i64) -> Result<(), StoreError> {
+        self.file.write(|db| {
+            if !shares(db, user)? {
+                return Ok(());
+            }
+            let mut saw = db.prepare(
+                "INSERT INTO message_seen SELECT id, ?, ? FROM messages WHERE id = ? \
+                 ON CONFLICT(message, user) DO NOTHING",
+            )?;
+            for id in ids {
+                saw.execute(params![user, format_rfc3339(time), id])?;
+            }
+            Ok(())
+        })
+    }
+
+    fn recipients(&self, id: &str) -> Result<Vec<Recipient>, StoreError> {
+        let db = self.file.lock();
+        let mut found = db.prepare(
+            "SELECT u.user, v.user IS NOT NULL, s.time, a.choice, a.time FROM (\
+             SELECT user FROM messages WHERE id = ?1 AND user IS NOT NULL UNION \
+             SELECT user FROM message_to WHERE message = ?1 UNION \
+             SELECT user FROM message_removed WHERE message = ?1) u \
+             LEFT JOIN message_views v ON v.user = u.user \
+             LEFT JOIN message_seen s ON s.message = ?1 AND s.user = u.user \
+             LEFT JOIN message_answers a ON a.message = ?1 AND a.user = u.user ORDER BY u.user",
+        )?;
+        let recipients = found.query_map([id], |row| {
+            Ok(Recipient {
+                user: row.get(0)?,
+                views: row.get(1)?,
+                seen: seconds_or_none(row, 2)?,
+                choice: row.get(3)?,
+                answered: seconds_or_none(row, 4)?,
+            })
+        })?;
+        Ok(recipients.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn keep_image(&self, image: &StoredImage, data: &[u8], time: i64) -> Result<(), StoreError> {
+        self.file.write(|db| {
+            db.execute(
+                "INSERT INTO message_images (sha256, type, width, height, size, added, data) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(sha256) DO UPDATE SET added = excluded.added",
+                params![
+                    image.sha256,
+                    image.media_type,
+                    image.width,
+                    image.height,
+                    i64::try_from(image.size)?,
+                    format_rfc3339(time),
+                    data
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn image(&self, sha256: &str) -> Result<Option<StoredImage>, StoreError> {
+        let found = self
+            .file
+            .lock()
+            .query_row(
+                "SELECT sha256, type, width, height, size FROM message_images WHERE sha256 = ?",
+                [sha256],
+                |row| {
+                    Ok(StoredImage {
+                        sha256: row.get(0)?,
+                        media_type: row.get(1)?,
+                        width: row.get(2)?,
+                        height: row.get(3)?,
+                        size: usize::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    fn image_data(&self, sha256: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let found = self
+            .file
+            .lock()
+            .query_row(
+                "SELECT data FROM message_images WHERE sha256 = ?",
+                [sha256],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    fn sweep_images(&self, before: i64) -> Result<(), StoreError> {
+        self.file.write(|db| {
+            db.execute(
+                "DELETE FROM message_images WHERE (used OR added < ?) AND NOT EXISTS \
+                 (SELECT 1 FROM message_parts p WHERE p.image = message_images.sha256)",
+                [format_rfc3339(before)],
+            )?;
             Ok(())
         })
     }
