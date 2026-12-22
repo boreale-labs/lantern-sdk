@@ -3,6 +3,9 @@
 #include <lantern/peer_trust.hpp>
 
 #include <algorithm>
+#include <array>
+#include <span>
+#include <string_view>
 
 #include <lantern/tls.hpp>
 
@@ -12,6 +15,11 @@ namespace lantern
 PeerAssessment assess_peer(const std::optional<PeerPin>& pin, const PeerObservation& seen) noexcept
 {
     PeerAssessment out;
+    if (seen.no_uid) // nothing to pin it to (L-19.5-6, L-19.6-10)
+    {
+        out.state = seen.tls ? PeerState::unpinnable : PeerState::unprotected;
+        return out;
+    }
     const bool pinned_tls = pin && pin->mode == PeerPinMode::tls && pin->spki;
     if (!seen.tls)
     {
@@ -56,8 +64,26 @@ std::string_view peer_state_name(PeerState state) noexcept
     return "unprotected";
 }
 
-std::string_view peer_state_words(PeerState state) noexcept
+std::span<const PeerChoice> peer_choices(bool has_uid) noexcept
 {
+    static constexpr std::array<PeerChoice, 3> all { PeerChoice::trust_once, PeerChoice::pin,
+        PeerChoice::refuse };
+    static constexpr std::array<PeerChoice, 2> without_pin { PeerChoice::trust_once, PeerChoice::refuse };
+    return has_uid ? std::span<const PeerChoice>(all) : std::span<const PeerChoice>(without_pin);
+}
+
+std::string_view peer_state_words(PeerState state, bool has_uid) noexcept
+{
+    if (!has_uid)
+    {
+        if (state == PeerState::unprotected)
+            return "This console does not say which console it is, and does not encrypt its connection: "
+                   "nothing can be kept about it, and the file and your download permission would cross "
+                   "the network in the clear.";
+        if (state == PeerState::unpinnable)
+            return "This console does not say which console it is: nothing proves who it is, and nothing "
+                   "can be kept about it.";
+    }
     switch (state)
     {
         case PeerState::known:
@@ -82,20 +108,24 @@ std::string_view peer_state_words(PeerState state) noexcept
 
 Result<void> PeerTrust::admit(const PeerEndpoint& peer, const std::optional<Digest>& presented)
 {
-    if (!is_peer_uid(peer.uid))
-        return fail(Category::usage,
-            "a peer is known by the uid its discovery reply gives, which a DNS-SD record does not (SPEC.md "
-            "19.6)");
     if (peer.tls && !presented)
         return fail(Category::usage, "a peer over HTTPS is judged by the key its connection shows");
-    const auto pin = store_->load(peer.uid);
-    if (!pin)
-        return std::unexpected(pin.error());
+    // L-19.5-6: no pin is looked up or kept for a peer with no uid; a uid that is no UUID is none
+    const bool has_uid = is_peer_uid(peer.uid);
+    std::optional<PeerPin> pin;
+    if (has_uid)
+    {
+        auto loaded = store_->load(peer.uid);
+        if (!loaded)
+            return std::unexpected(loaded.error());
+        pin = *loaded;
+    }
     PeerObservation seen;
+    seen.no_uid                     = !has_uid;
     seen.tls                        = peer.tls;
     seen.announced                  = peer.tls ? peer.spki : std::nullopt;
     seen.presented                  = peer.tls ? presented : std::nullopt;
-    const PeerAssessment assessment = assess_peer(*pin, seen);
+    const PeerAssessment assessment = assess_peer(pin, seen);
     last_                           = assessment.state;
     if (assessment.state == PeerState::known)
         return {};
@@ -106,23 +136,28 @@ Result<void> PeerTrust::admit(const PeerEndpoint& peer, const std::optional<Dige
         keep.spki = presented;
         return store_->store(peer.uid, keep);
     }
-    if (once_ && std::ranges::equal(once_->uid, peer.uid)
-        && once_->spki.has_value() == seen.presented.has_value()
-        && (!seen.presented || same_digest(*once_->spki, *seen.presented)))
+    if (once_ && once_->spki.has_value() == seen.presented.has_value()
+        && (!seen.presented || same_digest(*once_->spki, *seen.presented))
+        && (has_uid ? std::ranges::equal(once_->uid, peer.uid)
+                    : (std::ranges::all_of(once_->uid, [](char c) { return c == '\0'; })
+                          && once_->host_size == peer.host.size()
+                          && std::string_view(once_->host.data(), once_->host_size) == peer.host
+                          && once_->port == peer.port)))
         return {};
     // L-19.6-5: nobody to ask, or no answer, is a refusal
     PeerChoice choice = PeerAssessment::default_choice();
     if (prompter_ != nullptr)
     {
         PeerPrompt prompt;
-        prompt.uid       = peer.uid;
+        prompt.uid       = has_uid ? peer.uid : std::string_view {};
         prompt.state     = assessment.state;
-        prompt.words     = peer_state_words(assessment.state);
+        prompt.words     = peer_state_words(assessment.state, has_uid);
+        prompt.choices   = peer_choices(has_uid);
         prompt.tls       = peer.tls;
         prompt.presented = seen.presented;
         prompt.announced = seen.announced;
-        if (*pin && (*pin)->mode == PeerPinMode::tls)
-            prompt.pinned = (*pin)->spki;
+        if (pin && pin->mode == PeerPinMode::tls)
+            prompt.pinned = pin->spki;
         choice = prompter_->choose(prompt);
     }
     switch (choice)
@@ -130,13 +165,24 @@ Result<void> PeerTrust::admit(const PeerEndpoint& peer, const std::optional<Dige
         case PeerChoice::trust_once:
         {
             Once once;
-            std::ranges::copy(peer.uid, once.uid.begin());
+            if (has_uid)
+                std::ranges::copy(peer.uid, once.uid.begin());
+            else if (peer.host.size() <= once.host.size())
+            {
+                std::ranges::copy(peer.host, once.host.begin());
+                once.host_size = peer.host.size();
+                once.port      = peer.port;
+            }
+            else
+                return {}; // a host too long to remember: this connection only
             once.spki = seen.presented;
             once_     = once;
             return {};
         }
         case PeerChoice::pin:
         {
+            if (!has_uid) // a peer with no uid has no pin to keep: a refusal (L-19.6-10)
+                break;
             PeerPin keep;
             keep.mode = peer.tls ? PeerPinMode::tls : PeerPinMode::plain;
             if (peer.tls)

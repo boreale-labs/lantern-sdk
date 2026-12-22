@@ -22,6 +22,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -84,6 +85,11 @@ enum class PeerChoice : std::uint8_t
     refuse, // the file comes from its server or another source (§ 19.1); the default
 };
 
+// The choices a state that asks offers, the default last (L-19.6-4): all three,
+// or for a peer with no uid, which has no pin to keep, trust once and refuse
+// (L-19.6-10).
+[[nodiscard]] std::span<const PeerChoice> peer_choices(bool has_uid) noexcept;
+
 // What the client saw of a peer: its reply (§ 19.5) and, over HTTPS, the
 // certificate of the connection it will use.
 struct PeerObservation
@@ -91,6 +97,9 @@ struct PeerObservation
     bool tls = false; // the peer speaks HTTPS
     std::optional<Digest> announced; // the reply's (or TXT record's) `spki`
     std::optional<Digest> presented; // the certificate's, computed by the client
+    // The peer has no uid (§ 19.5, L-19.5-6): nothing to pin it to, so it is in Unpinnable (HTTPS)
+    // or Unprotected (plain HTTP) whatever the pin table says (L-19.6-10).
+    bool no_uid = false;
 };
 
 struct PeerAssessment
@@ -113,14 +122,18 @@ struct PeerAssessment
 // "first sight", "unpinnable"… as the specification writes them.
 [[nodiscard]] std::string_view peer_state_name(PeerState state) noexcept;
 // What is wrong, in a sentence for the user (L-19.6-3); known and first sight say it is fine.
-[[nodiscard]] std::string_view peer_state_words(PeerState state) noexcept;
+// `has_uid` false: the peer does not say which console it is (L-19.6-10).
+[[nodiscard]] std::string_view peer_state_words(PeerState state, bool has_uid = true) noexcept;
 
 // What the app shows when a state asks. The views live while choose() runs.
 struct PeerPrompt
 {
-    std::string_view uid;
+    std::string_view uid; // empty for a peer with no uid
     PeerState state = PeerState::unpinnable;
-    std::string_view words; // peer_state_words(state)
+    std::string_view words; // peer_state_words(state, has_uid)
+    // The choices to show, the default last: peer_choices(has_uid). A `pin`
+    // answered to a peer with no uid is a refusal.
+    std::span<const PeerChoice> choices;
     bool tls = false;
     std::optional<Digest> pinned; // the `tls` pin, when there is one
     std::optional<Digest>
@@ -172,7 +185,10 @@ class PeerTrust
   private:
     struct Once
     {
-        std::array<char, 36> uid {};
+        std::array<char, 36> uid {}; // all zero for a peer with no uid, known by host and port
+        std::array<char, 64> host {};
+        std::size_t host_size = 0;
+        std::uint16_t port    = 0;
         std::optional<Digest> spki;
     };
 

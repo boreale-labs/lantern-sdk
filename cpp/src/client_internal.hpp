@@ -14,10 +14,49 @@
 #include <lantern/client.hpp>
 #include <lantern/encoding.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/system.hpp>
 #include <lantern/transport.hpp>
 
 namespace lantern
 {
+
+// A download's say about the device's system (SPEC.md § 6.1, L-6.1-8): the
+// outermost download call of a Client says it once, before it reads anything;
+// the calls it makes (a mirror, a peer, the server) say nothing more. An exact
+// version the device is below is refused when nobody decides (L-6.1-9).
+struct Client::SystemScope
+{
+    explicit SystemScope(Client& client) noexcept
+        : client_(&client)
+        , outer_(client.system_depth_++ == 0)
+    {
+    }
+    SystemScope(const SystemScope&)            = delete;
+    SystemScope& operator=(const SystemScope&) = delete;
+    SystemScope(SystemScope&&)                 = delete;
+    SystemScope& operator=(SystemScope&&)      = delete;
+    ~SystemScope() { --client_->system_depth_; }
+
+    [[nodiscard]] Result<void> check(const DownloadTarget& target) const
+    {
+        if (!outer_ || target.min_system == nullptr)
+            return {};
+        const SystemCheck said = check_min_system(*target.min_system, client_->system_, client_->allocator_);
+        if (said.decision == SystemDecision::ok)
+            return {};
+        const bool go = client_->system_decide_ != nullptr
+            ? client_->system_decide_->proceed(said, *target.min_system)
+            : said.decision != SystemDecision::refusable;
+        if (go)
+            return {};
+        return fail(
+            Category::refused, "the device's system is older than the app's min_system (SPEC.md 6.1)");
+    }
+
+  private:
+    Client* client_;
+    bool outer_;
+};
 
 // One request, as the client's routes describe it.
 struct Client::Call

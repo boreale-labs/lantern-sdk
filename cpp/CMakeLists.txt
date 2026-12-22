@@ -93,7 +93,9 @@ add_library(lantern
     src/profiles.cpp
     src/requests.cpp
     src/requires.cpp
+    src/lenient.cpp
     src/saves.cpp
+    src/system.cpp
     src/variants.cpp
     src/server.cpp
     src/server_admin.cpp

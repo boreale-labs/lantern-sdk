@@ -89,18 +89,31 @@ struct PeerEndpoint
     std::uint16_t port = 0;
     std::string_view base; // "/lantern"
     bool tls = false;
-    // The peer's own uid (its reply's, § 19.5): a pin belongs to it, not to
-    // the address (L-19.6-6). A DNS-SD record gives none.
+    // The peer's own uid (§ 19.5, L-19.5-5): the `uid=` of its DNS-SD record
+    // or its reply's, from peer_identity(); never its instance name, `name`
+    // or its address. Empty when the peer cannot be identified (an older
+    // peer, a uid that is not a UUID, two that disagree): it has no pin
+    // (L-19.6-6, L-19.6-10), and only "trust once" or "refuse".
     std::string_view uid {}; // NOLINT(readability-redundant-member-init)
     // The fingerprint its reply or TXT record announces (§ 19.5), HTTPS only.
     std::optional<Digest> spki {}; // NOLINT(readability-redundant-member-init)
 };
 
-// Whether `uid` is a peer's uid (a UUID, 36 characters).
+// Whether `uid` is the form of a peer's uid (§ 4.2, § 19.5): a UUID in lower case.
 [[nodiscard]] bool is_peer_uid(std::string_view uid) noexcept;
+// The uid of a peer found by DNS-SD (§ 19.5, L-19.5-5, L-19.5-6): the TXT key
+// `uid` (`txt`, nothing when the record has none) or, when it has none, the
+// uid of a reply from the peer's address (`reply`, empty when none was asked
+// or given). Empty when the peer cannot be identified: a record whose uid is
+// not a UUID, a record and a reply that disagree, or no uid at all. The
+// instance name is a label and no argument here (vectors/peer-pinning.json,
+// "identity").
+[[nodiscard]] std::string_view peer_identity(
+    std::optional<std::string_view> txt, std::string_view reply = {}) noexcept;
 
 // A datagram read as a peer's reply (§ 19.5): absent for a newer schema; an
-// error for one that is not a peer's reply of § 19.5's form.
+// error for one that is not a peer's reply of § 19.5's form. A reply whose
+// `uid` is not a UUID in lower case is a peer with no uid: `uid` is empty.
 [[nodiscard]] Read<PeerReply> read_peer_datagram(
     std::span<const std::byte> datagram, const DecodeOptions& options = {});
 // What a peer announces of itself (§ 19.5), in its discovery reply and, as

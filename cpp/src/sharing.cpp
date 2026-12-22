@@ -58,6 +58,9 @@ Read<Grant> Client::grant(const Digest& sha256)
 Result<void> Client::download_from_mirror(
     std::string_view mirror, const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
 {
+    const SystemScope scope(*this);
+    if (const auto said = scope.check(target); !said)
+        return std::unexpected(said.error());
     const auto parts = split_url(mirror);
     if (!parts)
         return std::unexpected(parts.error());
@@ -72,6 +75,9 @@ Result<void> Client::download_from_mirror(
 Result<void> Client::download_with_mirrors(
     std::span<const Mirror> mirrors, const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
 {
+    const SystemScope scope(*this);
+    if (const auto said = scope.check(target); !said)
+        return std::unexpected(said.error());
     std::size_t tried = 0;
     for (const Mirror& mirror : mirrors)
     {
@@ -142,6 +148,9 @@ Result<bool> Client::peer_holds(const PeerEndpoint& peer, const Grant& grant, Pe
 Result<void> Client::download_from_peer(const PeerEndpoint& peer, const Grant& grant,
     const DownloadTarget& target, DownloadState& state, DownloadSink& sink, PeerTrust& trust)
 {
+    const SystemScope scope(*this);
+    if (const auto said = scope.check(target); !said)
+        return std::unexpected(said.error());
     if (!same_digest(grant.sha256, target.sha256) || grant.size != target.size)
         return fail(Category::usage, "a grant for another file than the one downloaded");
     if (!header_value(grant.grant))

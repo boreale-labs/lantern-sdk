@@ -730,7 +730,7 @@ bool bind(BindContext& c, App& out)
         }
         else if (key == "min_system")
         {
-            if (!c.once(seen, 17, "App.min_system") || !(out.min_system.emplace(c.allocator()), bind(c, *out.min_system)))
+            if (!c.once(seen, 17, "App.min_system") || !bind_lenient(c, out.min_system))
                 return false;
         }
         else if (key == "mirrors")

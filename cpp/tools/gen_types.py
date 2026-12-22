@@ -423,6 +423,9 @@ def bind_call(field, target, where, depth=0):
     if kind == "object":
         if field.required:
             return f"bind(c, {target})"
+        if where == "App.min_system":
+            # SPEC.md § 6.1: a min_system that is not of its form is ignored, never a reason to refuse the app
+            return f"bind_lenient(c, {target})"
         return f"({target}.emplace(c.allocator()), bind(c, *{target}))"
     if kind == "array":
         if field.present and depth == 0 and target.startswith("out."):
@@ -679,6 +682,8 @@ def generate():
     header.append("// Binding, member by member (BindContext, document.hpp).")
     for name in order:
         header.append(f"[[nodiscard]] bool bind(BindContext& c, {name}& out);")
+    header.append("// An app's `min_system` (§ 6.1): one that is not {version, exact} is ignored (src/lenient.cpp).")
+    header.append("[[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);")
     header.append("")
     header.append("// The documents, read with the `schema` rule: an empty optional for a newer schema.")
     writes = []

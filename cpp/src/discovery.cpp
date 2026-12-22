@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <string>
 
 #include <lantern/url.hpp>
 
@@ -157,10 +158,18 @@ Result<void> discover(UdpSocket& socket, const DiscoveryOptions& options, Discov
                 if (!peer || !*peer)
                     continue;
                 const PeerReply& found = **peer;
-                if (std::ranges::any_of(peers_seen, [&](const String& uid) { return uid == found.uid; })
+                // A peer with no uid is told apart by its address and port
+                String key(found.uid, allocator);
+                if (key.empty())
+                {
+                    key.assign(datagram.address_view());
+                    key.push_back('#');
+                    key.append(std::to_string(found.port));
+                }
+                if (std::ranges::any_of(peers_seen, [&](const String& seen_key) { return seen_key == key; })
                     || peers_seen.size() >= max_servers)
                     continue;
-                peers_seen.emplace_back(found.uid);
+                peers_seen.emplace_back(std::move(key));
                 DiscoveredPeer out;
                 out.address       = datagram.address_view();
                 out.reply         = &found;

@@ -13,6 +13,7 @@
 #include <lantern/error.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/sha256.hpp>
+#include <lantern/types.hpp>
 
 namespace lantern
 {
@@ -60,6 +61,10 @@ struct DownloadTarget
     std::string_view url; // the entry's `file`, a path on the server or an absolute URL
     std::uint64_t size = 0;
     Digest sha256 {};
+    // The app's `min_system` (§ 6.1), when the entry has one and the app wants
+    // it checked: Client says it before it reads anything (ClientConfig::system),
+    // once per call. It must outlive the call.
+    const AppMinSystem* min_system = nullptr;
 };
 
 // A download in progress: what was received and its hash so far. Kept by
