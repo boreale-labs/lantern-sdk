@@ -20,7 +20,7 @@ export const EVENT_DATA = 4096;
 /** A line of the stream at most: an event's data and its field's name, with room. */
 export const EVENT_LINE = EVENT_DATA + 1024;
 /** The events of this version (SPEC.md § 18.2); a reader ignores the others. */
-export const EVENT_TYPES = ["ready", "library", "request", "pairing", "save", "sync", "shutdown"] as const;
+export const EVENT_TYPES = ["ready", "library", "request", "pairing", "save", "sync", "message", "shutdown"] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 /** What the stream gave between two empty lines: an event's fields, or `retry` alone. */

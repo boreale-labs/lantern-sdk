@@ -96,6 +96,7 @@ export abstract class AppRequests extends AppSaves {
     };
     await this.requests.add(made);
     await this.requestEvent(made);
+    await this.note(account, "request", platform, made.title_id);
     const [created] = await this.requestDocs(account, [made]);
     return jsonResponse(request, { schema: SCHEMA, ...created }, 201);
   }

@@ -11,11 +11,13 @@
  *
  * The file carries its `schema` as SQLite's `user_version`. A file of a newer schema is not opened
  * (StoreSchemaError) and nothing is written to it; a column or a table this version does not know is left as it
- * is. The layout is the Python store's: the same file opens on both sides.
+ * is. The layout is the Python store's: the same file opens on both sides. A file of schema 2 written before a
+ * device had an `app` (its client's name and version) gets that column, which changes no schema: whoever does not
+ * know it reads the rest as before.
  */
 
 import type { DatabaseSync } from "node:sqlite";
-import type { RatingCap } from "../generated/models.ts";
+import type { ClientApp, RatingCap } from "../generated/models.ts";
 import {
   ACCOUNT_NAME,
   AccountError,
@@ -64,7 +66,8 @@ CREATE TABLE devices (
     invitation TEXT,
     expires TEXT,
     last_used TEXT,
-    suspended INTEGER NOT NULL DEFAULT 0
+    suspended INTEGER NOT NULL DEFAULT 0,
+    app TEXT
 );
 CREATE INDEX devices_by_user ON devices(user);
 CREATE TABLE invitations (
@@ -81,12 +84,14 @@ CREATE TABLE invitations (
 )`;
 
 const USER = "name, scopes, state, created, rating_cap";
-const DEVICE = "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, suspended";
+const DEVICE =
+  "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app";
 const INVITATION = "id, code, user, scopes, expires, devices, used, rating_cap, note, created";
 
 const capText = (cap: RatingCap | undefined): string | null => (cap === undefined ? null : JSON.stringify(cap));
 const capOf = (value: unknown): RatingCap | undefined =>
   typeof value === "string" ? (JSON.parse(value) as RatingCap) : undefined;
+const appText = (app: ClientApp | undefined): string | null => (app === undefined ? null : JSON.stringify(app));
 const list = (value: unknown): string[] => JSON.parse(String(value)) as string[];
 
 function user(row: SqlRow): User {
@@ -117,7 +122,11 @@ function device(row: SqlRow): Device {
   if (invitation !== undefined) out.invitation = invitation;
   const expires = text(row["expires"]);
   if (expires !== undefined) out.expires = expires;
+  const lastUsed = text(row["last_used"]);
+  if (lastUsed !== undefined) out.lastUsed = lastUsed;
   if (Number(row["suspended"]) === 1) out.suspended = true;
+  const app = text(row["app"]);
+  if (app !== undefined) out.app = JSON.parse(app) as ClientApp;
   return out;
 }
 
@@ -162,6 +171,9 @@ export class SqliteAccounts implements Accounts {
         }
       },
     });
+    // A file of schema 2 without `app`: written before 0.6.0, or by another language's toolkit, which may still
+    // write some. Goes when all of them create it.
+    this.#file.transaction((db) => addColumn(db, "devices", "app", "TEXT"));
   }
 
   close(): void {
@@ -270,13 +282,14 @@ export class SqliteAccounts implements Accounts {
     };
     if (options.key !== undefined) record.key = options.key;
     if (options.ratingCap !== undefined) record.ratingCap = options.ratingCap;
+    if (options.app !== undefined) record.app = options.app;
     if (issued) {
       if (options.lifetime) record.expires = utc(new Date(Date.now() + options.lifetime * 1000));
       if (options.invitation !== undefined) record.invitation = options.invitation;
     }
     this.#file.transaction((db) =>
       db
-        .prepare(`INSERT INTO devices (${DEVICE}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+        .prepare(`INSERT INTO devices (${DEVICE}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)`)
         .run(
           record.id,
           record.tokenHash,
@@ -288,6 +301,7 @@ export class SqliteAccounts implements Accounts {
           capText(record.ratingCap),
           record.invitation ?? null,
           record.expires ?? null,
+          appText(record.app),
         ),
     );
     return record;
@@ -318,15 +332,21 @@ export class SqliteAccounts implements Accounts {
         if (change.suspended) record.suspended = true;
         else delete record.suspended;
       }
-      db.prepare("UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ? WHERE id = ?").run(
+      if (change.app !== undefined) record.app = change.app;
+      db.prepare("UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ?, app = ? WHERE id = ?").run(
         record.device,
         JSON.stringify(record.scopes),
         capText(record.ratingCap),
         record.suspended === true ? 1 : 0,
+        appText(record.app),
         deviceId,
       );
       return record;
     });
+  }
+
+  used(deviceId: string, when: string): void {
+    this.#file.transaction((db) => db.prepare("UPDATE devices SET last_used = ? WHERE id = ?").run(when, deviceId));
   }
 
   revoke(deviceId: string): boolean {

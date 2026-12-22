@@ -90,6 +90,28 @@ for (const [kind, make] of accountStores) {
         await assert.rejects(async () => accounts.createUser(bad, ["library"]), { status: 400 });
     });
 
+    test("a device says its app and when it came", async () => {
+      const accounts = make();
+      await accounts.createUser("lea", ["library"]);
+      const app = { name: "Paper Shelf", version: "2.1.0" };
+      const [token, device] = await accounts.issue("lea", "console", ["library"], { app });
+      const [, plain] = await accounts.issue("lea", "phone", ["library"]);
+      assert.deepEqual(device.app, app);
+      assert.equal(plain.app, undefined);
+      assert.equal(device.lastUsed, undefined);
+      assert.deepEqual((await accounts.deviceOf(token))?.app, app);
+      const newer = { name: "Paper Shelf", version: "2.2.0" };
+      const changed = await accounts.updateDevice(device.id, { app: newer });
+      assert.deepEqual(changed.app, newer);
+      assert.equal(changed.device, "console");
+      assert.deepEqual((await accounts.updateDevice(device.id, { device: "Salon" })).app, newer); // left as it is
+      await accounts.used?.(device.id, "2026-12-22T09:41:00Z");
+      await accounts.used?.("d_0000000000000000", "2026-12-22T09:41:00Z"); // revoked meanwhile: nothing to say
+      const came = new Map((await accounts.devices("lea")).map((d) => [d.id, d.lastUsed]));
+      assert.equal(came.get(device.id), "2026-12-22T09:41:00Z");
+      assert.equal(came.get(plain.id), undefined);
+    });
+
     test("updating an account cuts its devices back", async () => {
       const accounts = make();
       await accounts.createUser("lea", ["library", "saves", "cheats"]);
@@ -330,6 +352,27 @@ describe("SqliteAccounts, what a file adds", () => {
     }));
     assert.ok(names.users.includes("rating_cap") && names.devices.includes("suspended"));
     assert.equal(names.version, 2);
+  });
+
+  test("a file without the apps gets their column and keeps its schema", () => {
+    // Another language's toolkit, which knows schema 2 without `app`, still opens the file.
+    const path = file("accounts");
+    const store = new SqliteAccounts(path);
+    store.createUser("lea", ["library"]);
+    const [token] = store.issue("lea", "console", ["library"]);
+    store.close();
+    raw(path, (db) => db.exec("ALTER TABLE devices DROP COLUMN app"));
+    const again = new SqliteAccounts(path);
+    const device = again.deviceOf(token);
+    assert.ok(device !== undefined && device.app === undefined);
+    const app = { name: "Paper Shelf", version: "2" };
+    assert.deepEqual(again.updateDevice(device.id, { app }).app, app);
+    assert.deepEqual(again.deviceOf(token)?.app, app);
+    again.close();
+    assert.equal(
+      raw(path, (db) => db.prepare("PRAGMA user_version").get()?.["user_version"]),
+      2,
+    );
   });
 
   test("a newer schema is refused and left alone", () => {

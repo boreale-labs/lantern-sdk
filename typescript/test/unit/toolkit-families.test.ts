@@ -136,6 +136,7 @@ describe("the handshake of the families that write", () => {
         save_body: 1000,
         save_size: 5000,
         saves_kept_per_title: 3,
+        activity_days: 30,
       },
     );
     const anon = (await call(app, "GET", "/api/lantern/v1/")).json["features"] as Record<string, number>;
