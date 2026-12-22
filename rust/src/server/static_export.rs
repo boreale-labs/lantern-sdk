@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::about::{Presented, ServerAbout};
 use super::library::{File, Library};
 use crate::documents::SCHEMA;
 use crate::error::{Error, Result};
@@ -204,6 +205,9 @@ pub struct StaticExportOptions {
     /// When it was generated, UTC: `2026-12-04T10:00:00Z`. The core has no clock: the application
     /// gives the time.
     pub generated: String,
+    /// What the library says of itself (SPEC.md § 4.2), its text in `language`; its icon is
+    /// written with the files, and `account_url` is left out: files have no account.
+    pub about: Option<ServerAbout>,
     /// The software that wrote it: this crate's when `None`.
     pub software: Option<(String, Option<String>)>,
     /// The platforms to write; empty: every one the library has something for.
@@ -221,6 +225,7 @@ impl StaticExportOptions {
             name: name.to_owned(),
             language: "en".to_owned(),
             generated: generated.to_owned(),
+            about: None,
             software: None,
             platforms: Vec::new(),
             page_size: 100,
@@ -233,7 +238,7 @@ impl StaticExportOptions {
 pub struct StaticExportSummary {
     /// JSON documents, `lantern.json` included.
     pub documents: usize,
-    /// Packages and cheat texts copied.
+    /// Packages and cheat texts copied, and the icon.
     pub files: usize,
     /// Chunk indexes.
     pub indexes: usize,
@@ -338,6 +343,7 @@ struct Exporter<'a> {
     library: &'a dyn Library,
     sink: &'a mut dyn StaticSink,
     options: &'a StaticExportOptions,
+    about: Option<Presented>,
     previous: Option<Map<String, Value>>,
     tree: bool,
     apps: Vec<App>,
@@ -749,6 +755,13 @@ impl Exporter<'_> {
                 ..Limits::default()
             }),
             language: Some(self.options.language.clone()),
+            about: self.about.as_ref().map(|about| {
+                let mut said = about.document(&self.options.language, |icon| {
+                    format!("v1/blobs/sha256/{}", icon.file.sha256)
+                });
+                said.account_url = None;
+                said
+            }),
             r#static: Some(HandshakeStatic {
                 generated: self.options.generated.clone(),
                 page_size: i64::try_from(self.options.page_size).unwrap_or(i64::MAX),
@@ -758,7 +771,7 @@ impl Exporter<'_> {
         };
         // What an earlier export's lantern.json held that this does not know, kept as it was
         if let Some(previous) = &self.previous {
-            const KNOWN: [&str; 15] = [
+            const KNOWN: [&str; 16] = [
                 "schema",
                 "uid",
                 "name",
@@ -773,6 +786,7 @@ impl Exporter<'_> {
                 "language",
                 "auth",
                 "peers",
+                "about",
                 "static",
             ];
             for (key, value) in previous {
@@ -861,6 +875,16 @@ impl Exporter<'_> {
             let size = file.size;
             self.copy(&format!("v1/blobs/sha256/{hex}"), &file, size, hex)?;
         }
+        let icon = self
+            .about
+            .as_ref()
+            .and_then(Presented::icon)
+            .map(|icon| icon.file.clone())
+            .filter(|icon| !blobs.contains_key(&icon.sha256));
+        if let Some(icon) = &icon {
+            let (size, sha256) = (icon.size, icon.sha256.as_str());
+            self.copy(&format!("v1/blobs/sha256/{sha256}"), icon, size, sha256)?;
+        }
         let texts = std::mem::take(&mut self.texts);
         for (id, path) in &texts {
             let file = self
@@ -876,7 +900,7 @@ impl Exporter<'_> {
         self.put(HANDSHAKE, &hello)?;
         Ok(StaticExportSummary {
             documents: docs.len() + 1,
-            files: blobs.len() + texts.len(),
+            files: blobs.len() + texts.len() + usize::from(icon.is_some()),
             indexes: self.indexes.len(),
             platforms: self.chosen.clone(),
         })
@@ -913,6 +937,12 @@ pub fn export_static_library(
         library,
         sink,
         options,
+        about: options
+            .about
+            .clone()
+            .map(Presented::new)
+            .transpose()
+            .map_err(|(field, expected)| Error::field(expected, field))?,
         previous: None,
         tree: false,
         apps: Vec::new(),

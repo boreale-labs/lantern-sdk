@@ -61,7 +61,7 @@ export abstract class AppRequests extends AppSaves {
     const data: Record<string, unknown> = { id: r.id, platform: r.platform, title_id: r.title_id };
     if (deleted) data["deleted"] = true;
     else data["status"] = r.status;
-    await this.emit("request", data, { user: r.user, platform: r.platform });
+    await this.emit("request", data, { user: r.user, platform: r.platform, titleId: r.title_id });
   }
 
   async hRequests(request: ServerRequest, account: Account): Promise<ServerResponse> {

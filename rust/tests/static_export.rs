@@ -335,3 +335,33 @@ fn a_part_that_is_a_link_is_replaced_and_what_it_points_to_is_left_alone() {
     assert_eq!(fs::read(&victim).unwrap(), b"keep");
     assert_eq!(fs::read(site.join("page.json")).unwrap(), b"new");
 }
+
+#[test]
+fn what_the_library_says_of_itself_and_its_icon() {
+    // L-21.2-1, L-4.2-13, L-4.2-15: `about` in the export's language, without a page of accounts
+    let folder = Folder::new();
+    let mut options = options(100);
+    options.language = "fr".to_owned();
+    options.about = Some(demo::about());
+    export(&folder, &library(), &options);
+    let read = StaticLibrary::open(FolderSource::new(&folder.0).unwrap()).unwrap();
+    let about = read.handshake().about.as_ref().unwrap();
+    assert!(about.text.as_deref().unwrap().starts_with("Une petite"));
+    assert_eq!(about.provider.as_deref(), Some("Mira"));
+    assert!(about.account_url.is_none());
+    assert_eq!(read.server_icon(), Some(demo::png(96)));
+    let icon = about.icon.as_ref().unwrap();
+    fs::write(folder.0.join(&icon.url), b"not an icon").unwrap();
+    assert_eq!(read.server_icon(), None);
+    // Written again without one, nothing of it stays
+    options.about = None;
+    export(&folder, &library(), &options);
+    let read = StaticLibrary::open(FolderSource::new(&folder.0).unwrap()).unwrap();
+    assert!(read.handshake().about.is_none());
+    assert_eq!(read.server_icon(), None);
+    let mut bad = demo::about();
+    bad.icon = Some(demo::png(32));
+    options.about = Some(bad);
+    let mut sink = FolderSink::new(&folder.0).unwrap();
+    assert!(export_static_library(&library(), &mut sink, &options).is_err());
+}

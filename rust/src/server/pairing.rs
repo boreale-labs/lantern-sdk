@@ -4,6 +4,7 @@
 //! the server's routes.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -15,7 +16,8 @@ use super::{Body, Problem, Reply, Request, Server, document};
 use crate::bytes::{from_base64, to_hex};
 use crate::client::Entropy;
 use crate::documents::SCHEMA;
-use crate::generated::models::{PairingCode, PairingToken, RatingCap, SCOPES};
+use crate::generated::models::{ClientApp, PairingCode, PairingToken, RatingCap, SCOPES};
+use crate::limits::NAME;
 use crate::signatures::{short_fingerprint, to_base64url};
 use crate::transport::Headers;
 use crate::vocabulary::CODE_ALPHABET;
@@ -26,7 +28,7 @@ const PENDING_LIMIT: usize = 1000;
 const CODE_SYMBOLS: usize = 8;
 
 /// A pairing that waits for its user (SPEC.md § 5.2), as the application sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PendingPairing {
     /// Its id for the application's calls and the administration (SPEC.md
@@ -44,6 +46,8 @@ pub struct PendingPairing {
     pub created: i64,
     /// When its code expires, Unix seconds.
     pub expires: i64,
+    /// The client's name and version, as it says them (SPEC.md § 5.2): trusted for nothing.
+    pub app: Option<ClientApp>,
 }
 
 enum Phase {
@@ -66,6 +70,7 @@ struct Entry {
     created: i64,
     until: i64,
     polled: Option<i64>,
+    app: Option<ClientApp>,
 }
 
 impl Entry {
@@ -78,19 +83,20 @@ impl Entry {
             key_fingerprint: self.key.as_deref().map(short_fingerprint),
             created: self.created,
             expires: self.until,
+            app: self.app.clone(),
         }
     }
 }
 
-/// At most `count` events per `window` seconds for each address.
-struct Limiter {
+/// At most `count` events per `window` seconds for each key (an address, an account).
+pub(super) struct Limiter<K> {
     count: usize,
     window: i64,
-    events: HashMap<Option<IpAddr>, VecDeque<i64>>,
+    events: HashMap<K, VecDeque<i64>>,
 }
 
-impl Limiter {
-    fn new(count: usize, window: i64) -> Self {
+impl<K: Eq + Hash> Limiter<K> {
+    pub(super) fn new(count: usize, window: i64) -> Self {
         Self {
             count,
             window,
@@ -99,13 +105,13 @@ impl Limiter {
     }
 
     /// Seconds to wait before the next event, 0 when it may happen now.
-    fn wait(&mut self, key: Option<IpAddr>, now: i64) -> i64 {
+    pub(super) fn wait(&mut self, key: &K, now: i64) -> i64 {
         if self.events.len() > 10_000 {
             let window = self.window;
             self.events
                 .retain(|_, times| times.back().is_some_and(|t| now - t < window));
         }
-        let Some(times) = self.events.get_mut(&key) else {
+        let Some(times) = self.events.get_mut(key) else {
             return 0;
         };
         while times.front().is_some_and(|t| now - t >= self.window) {
@@ -117,12 +123,12 @@ impl Limiter {
         }
     }
 
-    fn record(&mut self, key: Option<IpAddr>, now: i64) {
+    pub(super) fn record(&mut self, key: K, now: i64) {
         self.events.entry(key).or_default().push_back(now);
     }
 
-    fn hit(&mut self, key: Option<IpAddr>, now: i64) -> i64 {
-        let wait = self.wait(key, now);
+    fn hit(&mut self, key: K, now: i64) -> i64 {
+        let wait = self.wait(&key, now);
         if wait == 0 {
             self.record(key, now);
         }
@@ -132,8 +138,8 @@ impl Limiter {
 
 struct Table {
     entries: HashMap<String, Entry>,
-    rate: Limiter,
-    attempts: Limiter,
+    rate: Limiter<Option<IpAddr>>,
+    attempts: Limiter<Option<IpAddr>>,
 }
 
 /// The pairings waiting, and the limits on asking for them.
@@ -224,6 +230,33 @@ fn device_key(value: &Value) -> Option<Vec<u8>> {
     (key.to_bytes() == raw && !key.is_weak()).then(|| raw.to_vec())
 }
 
+/// A device's name as its user gives it (SPEC.md § 5.2, § 5.8), or 400.
+pub(super) fn device_name(text: &str) -> Result<String, Problem> {
+    let name = text.trim();
+    if name.is_empty() || name.len() > NAME || name.chars().any(char::is_control) {
+        return Err(Problem::bad_request(
+            "device is the device's name, 512 bytes at most, without control characters.",
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn app_problem() -> Problem {
+    Problem::bad_request(
+        "app is {name, version}, two texts of 512 bytes at most, without control characters.",
+    )
+}
+
+/// What a client says of itself (SPEC.md § 5.2), or 400.
+pub(super) fn client_app(app: &ClientApp) -> Result<ClientApp, Problem> {
+    for text in [&app.name, &app.version] {
+        if text.trim().is_empty() || text.len() > NAME || text.chars().any(char::is_control) {
+            return Err(app_problem());
+        }
+    }
+    Ok(ClientApp::new(app.name.trim(), app.version.trim()))
+}
+
 fn html_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -283,7 +316,7 @@ impl Server {
         let wanted = typed(code);
         let mut table = gate.pairings.lock();
         table.purge(now);
-        let wait = table.attempts.wait(from, now);
+        let wait = table.attempts.wait(&from, now);
         if wait > 0 {
             return Err(slow_down(
                 wait,
@@ -359,6 +392,7 @@ impl Server {
             entry.key.clone(),
             rating_cap.clone(),
             None,
+            entry.app.clone(),
         )?;
         entry.phase = Phase::Approved {
             token,
@@ -380,6 +414,7 @@ impl Server {
         key: Option<Vec<u8>>,
         rating_cap: Option<RatingCap>,
         invitation: Option<String>,
+        app: Option<ClientApp>,
     ) -> Result<String, Problem> {
         let now = self.now();
         let token = format!(
@@ -400,7 +435,10 @@ impl Server {
             key,
             rating_cap,
             invitation,
+            app,
+            last_used: None,
         };
+        let id = record.id.clone();
         gate.auth
             .tokens
             .insert(&token_hash(&token), record)
@@ -408,6 +446,7 @@ impl Server {
                 let request = Request::internal();
                 self.failed(&request, &error.to_string())
             })?;
+        self.note_device(account, &id, device, "signed_in");
         Ok(token)
     }
 
@@ -458,14 +497,15 @@ impl Server {
         let device = raw
             .get("device")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|d| !d.is_empty() && d.len() <= 512 && !d.chars().any(char::is_control))
-            .ok_or_else(|| {
-                Problem::bad_request(
-                    "device is the device's name, 512 bytes at most, without control characters.",
-                )
-            })?
-            .to_owned();
+            .map_or_else(|| device_name(""), device_name)?;
+        let app = match raw.get("app").filter(|v| !v.is_null()) {
+            None => None,
+            Some(value) => {
+                let app: ClientApp =
+                    serde_json::from_value(value.clone()).map_err(|_| app_problem())?;
+                Some(client_app(&app)?)
+            }
+        };
         let asked: Vec<&str> = raw
             .get("scopes")
             .and_then(Value::as_array)
@@ -513,7 +553,7 @@ impl Server {
             let code = typed(code.as_str().ok_or_else(|| {
                 Problem::bad_request("invitation is the code an admin gave (SPEC.md § 5.5).")
             })?);
-            let wait = table.attempts.wait(from, now);
+            let wait = table.attempts.wait(&from, now);
             if wait > 0 {
                 return Err(slow_down(
                     wait,
@@ -575,6 +615,7 @@ impl Server {
                     key.clone(),
                     redeemed.rating_cap.clone(),
                     Some(redeemed.invitation),
+                    app.clone(),
                 )?,
                 granted: redeemed.scopes,
                 rating_cap: redeemed.rating_cap,
@@ -590,6 +631,7 @@ impl Server {
             created: now,
             until: now + gate.pairings.expires,
             polled: None,
+            app,
         };
         let waiting = matches!(entry.phase, Phase::Waiting).then(|| entry.view());
         table.entries.insert(poll.clone(), entry);
@@ -802,6 +844,13 @@ fieldset{{margin:1rem 0}}button{{font:inherit;margin-right:.5rem}}</style>\
                     html_escape(&pairing.device),
                     html_escape(&pairing.scopes.join(", ")),
                 ));
+                if let Some(app) = &pairing.app {
+                    body.push_str(&format!(
+                        "<dt>App</dt><dd>{} {}</dd>",
+                        html_escape(&app.name),
+                        html_escape(&app.version)
+                    ));
+                }
                 if let Some(key) = &pairing.key_fingerprint {
                     body.push_str(&format!("<dt>Device key</dt><dd>{}</dd>", html_escape(key)));
                 }

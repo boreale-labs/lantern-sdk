@@ -76,6 +76,22 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "peers": ["grant", "download_via"],
         "sync": ["syncer", "pull", "push"],
         "deltas": ["download_with_seeds"],
+        "account": [
+            "account",
+            "account_devices",
+            "update_current_device",
+            "sign_out",
+            "account_activity",
+            "erase_activity",
+        ],
+        "messages": [
+            "messages",
+            "send_message",
+            "mark_messages_read",
+            "remove_message",
+            "admin_messages",
+            "send_admin_message",
+        ],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],

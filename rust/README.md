@@ -91,6 +91,40 @@ README says what is there.
   list has its `all_admin_*` that follows the pages. What the specification
   refuses (a name, a scope, a state, a limit) is refused before it is sent.
 
+- **One's own account** (SPEC.md § 5.8): `account` (who this device is signed
+  in as, for any token), `account_devices`, `update_current_device` (its name,
+  the `ClientApp` it runs, also told at pairing: `pair`'s last argument),
+  `account_activity` and `erase_activity` (scope `account`).
+  `all_account_activity` skips the kinds this version does not know.
+  `sign_out` asks the server to revoke the token, then forgets the token and
+  the key here whatever the answer; it gives `false` when the access may still
+  exist on the server: tell the user, and where to remove it
+  (`about.account_url`). Erasing what the application stored is its own.
+
+- **Messages** (SPEC.md § 5.9, scope `messages`): `messages`, `send_message`,
+  `mark_messages_read`, `remove_message`, and for the administrators
+  `admin_messages` and `send_admin_message`. A message is the document
+  `MessageCreate::new(text, client_id)` (`AdminMessageCreate::to` or
+  `::to_everyone`) and its optional fields. Draw its `client_id` once with
+  `new_client_id`, keep it with the draft, and send the same document again
+  after a cut: the server keeps one message. The size is in bytes of UTF-8,
+  checked against `limits.message_size` before it is sent. Show a message as
+  plain text and open no address it holds by yourself.
+
+- **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
+  and `server_icon`, the icon read without the token, on the server's origin
+  alone, and checked before anything decodes it (`icon::icon_problem`: size,
+  SHA-256, a still PNG or JPEG, its sides); `None` when there is none or it
+  fails, never an error. A name and an icon prove nothing: show them as no
+  verification.
+
+- **The console a package is for** (SPEC.md §§ 6.1, 8.2):
+  `consoles::console_check` says, before a download and again from the file's
+  first bytes (`program_console`), whether a package is for this console,
+  another, or does not say; `pick_for_console` takes the package of an entry
+  with `console_packages`, `homebrew::packages_of` gives all of them, and
+  `variants::prefer_variant` takes the console too.
+
 - **Events** (SPEC.md § 18): `Client::events` is the stream (an iterator),
   resumed with `Last-Event-ID` after a cut, waiting the server's `retry`
   and backing off while connecting fails, `410` and `429` and `shutdown`
@@ -310,6 +344,28 @@ README says what is there.
     SPEC.md § 5.7): accounts, devices, waiting pairings, invitations and every
     account's requests. Deleting an account revokes its tokens and invitations
     and erases its backups and requests.
+  - **What it says of itself** (`Options::about`, `ServerAbout`; SPEC.md
+    § 4.2): who runs it, a text, its icon (a square PNG or JPEG of 64 to 512
+    pixels, 256 KiB at most, checked when the server is made), a website, the
+    page of the accounts. The text, as `Options::motd`, is one `Text` or one
+    by language (`Text::by_language`), given in the caller's.
+  - **Each account's devices and activity** (SPEC.md § 5.8): with `auth`, a
+    device reads its account, renames itself and signs out, even frozen, which
+    ends its streams at once. `Tokens` keeps the app a device says it runs and
+    when it last came, to the minute (`update_device`, `used`). With
+    `Options::activity` (`ActivityStore`, `MemoryActivity`), the server keeps
+    `activity_days` days (30 by default, 90 at most) of what the devices did:
+    signed in or out, a download (once a day for a file and a device), a
+    backup, a request; the account reads and erases it, the administrators do
+    not see it. `Server::revoke_device` is for the application's own pages.
+  - **Messages with the administrators** (`Options::messages`,
+    `MessageStore`, `MemoryMessages`, `message_limits`; SPEC.md § 5.9): a
+    conversation for each account and announcements to those that exist when
+    they are written; one message for a `client_id`, `409` for the same with
+    another content, `429` past the limits by minute and by day, erased in
+    number and in time and with the account. `Server::write_message` writes
+    from the application's own pages. Announcements need `Auth::with_admin`,
+    which lists the accounts.
   - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`; SPEC.md § 9): one
     request, or a resumable upload with the offset and the final digest, the
     most recent backups kept per title, and encrypted ones (§ 9.4) kept as
@@ -321,12 +377,12 @@ README says what is there.
   - **Events** (`Options::events`, `EventOptions`; SPEC.md § 18): the stream
     at `<base>/v1/events` (`Body::Stream`: a reader that waits, read by a
     thread of its own, which `axum_adapter` does; `retry`, `ready`, `id`s that
-    are tokens of `changes`, `Last-Event-ID` or `?since=`, a heartbeat, an end
+    are tokens of `changes`, as those of `changes` start a stream, `Last-Event-ID` or `?since=`, a heartbeat, an end
     at the lifetime or when the token is revoked or the account frozen) and
     the long poll (`changes?since=&wait=`). `library` events come from the
     library (`Library::on_change`, which `MemoryLibrary` calls; a library that
-    does not calls `Server::library_changed`), `request`, `save` and
-    `pairing` events from the server itself, each told only to the callers
+    does not calls `Server::library_changed`), `request`, `save`,
+    `message` (ids and counts, never the text) and `pairing` events from the server itself, each told only to the callers
     that may see it (scope, account, platform, rating cap).
     `Server::shutdown` tells the streams and ends them. A client that is gone
     frees its slot at once (`Body::Stream::close`). The event `sync` tells
@@ -363,7 +419,8 @@ README says what is there.
     a folder, written under another name and renamed): pages of
     `page_size`, sorted as a server sorts, every file at
     `v1/blobs/sha256/<hex>` checked once copied, the chunk indexes, the
-    cheat sets' texts, `lantern.json` last. It replaces the files of an earlier
+    cheat sets' texts, `about` with its icon when `options` has one,
+    `lantern.json` last. It replaces the files of an earlier
     export and nothing else, writes nothing over a `lantern.json` of a newer
     `schema` or beside a `v1/` no export wrote, and keeps the members of the
     earlier `lantern.json` it does not know. Checked by the suite's `--static`

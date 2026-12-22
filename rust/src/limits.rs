@@ -31,6 +31,10 @@ pub const PATH: usize = 1024;
 pub const PATH_PART: usize = 255;
 /// Packages in a homebrew.
 pub const PACKAGES: usize = 16;
+/// Consoles a package names (SPEC.md § 6.1).
+pub const CONSOLES: usize = 8;
+/// Packages for other consoles in a homebrew (SPEC.md § 8.2).
+pub const CONSOLE_PACKAGES: usize = 8;
 /// Tags on a title.
 pub const TAGS: usize = 32;
 /// A tag, in bytes.
@@ -71,6 +75,7 @@ const LIST_BOUNDS: &[(&str, usize)] = &[
     ("items", PAGE_ITEMS),
     ("manifest", MANIFEST_FILES),
     ("packages", PACKAGES),
+    ("console_packages", CONSOLE_PACKAGES),
     ("tags", TAGS),
     ("accept", ACCEPT),
 ];
@@ -88,11 +93,19 @@ fn lookup(table: &[(&str, usize)], key: Option<&str>) -> Option<usize> {
 #[must_use]
 pub fn problems(document: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    walk(document, 1, None, "$", &mut out);
+    walk(document, 1, None, "$", None, &mut out);
     out
 }
 
-fn walk(value: &Value, depth: usize, key: Option<&str>, path: &str, out: &mut Vec<String>) {
+/// `free` is the key of a string another check bounds.
+fn walk(
+    value: &Value,
+    depth: usize,
+    key: Option<&str>,
+    path: &str,
+    free: Option<&str>,
+    out: &mut Vec<String>,
+) {
     if out.len() > 20 {
         return;
     }
@@ -110,7 +123,14 @@ fn walk(value: &Value, depth: usize, key: Option<&str>, path: &str, out: &mut Ve
                 key
             };
             for (index, item) in items.iter().enumerate() {
-                walk(item, depth + 1, inner, &format!("{path}[{index}]"), out);
+                walk(
+                    item,
+                    depth + 1,
+                    inner,
+                    &format!("{path}[{index}]"),
+                    free,
+                    out,
+                );
             }
         }
         Value::Object(members) => {
@@ -120,6 +140,7 @@ fn walk(value: &Value, depth: usize, key: Option<&str>, path: &str, out: &mut Ve
                     depth + 1,
                     Some(name),
                     &format!("{path}.{name}"),
+                    free,
                     out,
                 );
             }
@@ -149,7 +170,7 @@ fn walk(value: &Value, depth: usize, key: Option<&str>, path: &str, out: &mut Ve
             } else {
                 lookup(STRING_CAPS, key).unwrap_or(STRING)
             };
-            if text.len() > cap {
+            if text.len() > cap && (key.is_none() || key != free) {
                 out.push(format!("{path}: {} bytes, above {cap}", text.len()));
             }
         }
@@ -268,6 +289,16 @@ pub fn ijson_problem(text: &str) -> Option<String> {
 ///
 /// [`Error::Document`] for anything else.
 pub fn load_json(raw: &[u8], limit: usize, location: &str) -> Result<Value> {
+    load_json_but(raw, limit, location, None)
+}
+
+/// As [`load_json`], but for the strings of the key `free`, which the caller bounds itself.
+pub(crate) fn load_json_but(
+    raw: &[u8],
+    limit: usize,
+    location: &str,
+    free: Option<&str>,
+) -> Result<Value> {
     if raw.len() > limit {
         return Err(Error::field(
             format!("{} bytes, above {limit}", raw.len()),
@@ -291,7 +322,8 @@ pub fn load_json(raw: &[u8], limit: usize, location: &str) -> Result<Value> {
     if let Some(reason) = ijson_problem(text) {
         return Err(Error::field(format!("not I-JSON ({reason})"), location));
     }
-    let found = problems(&document);
+    let mut found = Vec::new();
+    walk(&document, 1, None, "$", free, &mut found);
     if !found.is_empty() {
         let shown: Vec<&str> = found.iter().take(3).map(String::as_str).collect();
         return Err(Error::field(

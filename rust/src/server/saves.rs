@@ -588,6 +588,17 @@ impl Server {
                 Some(&save.title_id),
             ),
         );
+        self.note_title(caller, "save", &save.platform, &save.title_id);
+    }
+
+    /// How many backups an account has.
+    pub(super) fn count_saves(&self, request: &Request, owner: &str) -> Result<usize, Problem> {
+        let _only_one = self.lock_saves();
+        self.saves_of()?
+            .store
+            .saves(owner)
+            .map(|found| found.len())
+            .map_err(|e| self.saves_failed(request, &e))
     }
 
     fn owner(caller: &Caller) -> Result<&str, Problem> {

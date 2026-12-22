@@ -1,6 +1,8 @@
 //! Downloads (SPEC.md § 6.6): a file into a sink, resumed and checked.
 
+use crate::icon::{ICON_LIMIT, icon_problem};
 use crate::system::DeviceSystem;
+use crate::transport::read_body;
 
 use super::{Call, Client, DownloadSink, Error, Expected, Result, Transport, run_download};
 
@@ -85,5 +87,55 @@ impl<T: Transport> Client<T> {
     ) -> Result<()> {
         device.require(app.min_system.as_ref())?;
         self.download_app(app, sink)
+    }
+
+    /// The server's icon (SPEC.md § 4.2, `about.icon`), checked before anything
+    /// decodes it: its size, its SHA-256, a PNG or a JPEG that is not animated
+    /// and is as said (L-4.2-13, L-4.2-15). `None` when the server has none, or
+    /// one that fails or does not come: show something of your own, and no error.
+    ///
+    /// It is asked without a token, on the server's origin alone. It proves
+    /// nothing of who the server is: never show it as a sign of trust (L-4.2-16).
+    ///
+    /// # Errors
+    ///
+    /// Any error of the handshake, when it was not read yet.
+    pub fn server_icon(&mut self) -> Result<Option<Vec<u8>>> {
+        if self.hello.is_none() {
+            self.handshake()?;
+        }
+        let Some(icon) = self
+            .hello
+            .as_ref()
+            .and_then(|h| h.about.as_ref())
+            .and_then(|a| a.icon.clone())
+        else {
+            return Ok(None);
+        };
+        let Some(size) = usize::try_from(icon.size)
+            .ok()
+            .filter(|n| (1..=ICON_LIMIT).contains(n))
+        else {
+            return Ok(None);
+        };
+        let Ok(url) = self.on_origin_url(&icon.url, "icon") else {
+            return Ok(None);
+        };
+        let mut call = Call::get("icon", "");
+        call.anonymous = true;
+        call.headers.push(("Accept", icon.r#type.clone()));
+        let Ok(request) = self.prepare(&call, &url) else {
+            return Ok(None);
+        };
+        let Ok(mut response) = self.transport.send(&request, self.options.timeout) else {
+            return Ok(None);
+        };
+        self.last_spki.clone_from(&response.spki);
+        if response.status != 200 {
+            return Ok(None);
+        }
+        Ok(read_body(&mut response.body, size, "icon")
+            .ok()
+            .filter(|data| icon_problem(&icon, data).is_none()))
     }
 }

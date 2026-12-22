@@ -13,6 +13,7 @@
 //! of a file are made from its name, so they are the same on each run, and are
 //! no real game's.
 
+use std::io::Write as _;
 use std::sync::Arc;
 
 use lantern_protocol::client::Entropy;
@@ -20,7 +21,7 @@ use lantern_protocol::generated::models::{
     App, AppIncludes, Homebrew, Image, ManifestEntry, Package, Players, Rating, Title,
 };
 use lantern_protocol::homebrew::manifest_digest;
-use lantern_protocol::server::{CheatDraft, File, MemoryLibrary, media_path};
+use lantern_protocol::server::{CheatDraft, File, MemoryLibrary, ServerAbout, Text, media_path};
 use sha2::{Digest, Sha256};
 
 /// The demo server's `uid`.
@@ -40,6 +41,58 @@ pub fn blob(label: &str, size: usize) -> Vec<u8> {
     }
     out.truncate(size);
     out
+}
+
+/// Every scope of the specification an account of the demo holds.
+pub const SCOPES: [&str; 8] = [
+    "library",
+    "saves",
+    "requests",
+    "account",
+    "messages",
+    "admin",
+    "sync.read",
+    "sync.write",
+];
+
+/// A flat square PNG of `side` pixels, grey: a logo no one owns.
+pub fn png(side: u32) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        let body = [kind, data].concat();
+        out.extend_from_slice(&body);
+        let mut crc = flate2::Crc::new();
+        crc.update(&body);
+        out.extend_from_slice(&crc.sum().to_be_bytes());
+    }
+    // Each line: a byte of filter, then a byte of grey per pixel
+    let line = [vec![0u8], vec![0x60; side as usize]].concat();
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    zlib.write_all(&line.repeat(side as usize)).unwrap();
+    let zlib = zlib.finish().unwrap();
+    let mut header = Vec::new();
+    header.extend_from_slice(&side.to_be_bytes());
+    header.extend_from_slice(&side.to_be_bytes());
+    header.extend_from_slice(&[8, 0, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &zlib);
+    chunk(&mut out, b"IEND", b"");
+    out
+}
+
+/// What the demo says of itself (SPEC.md § 4.2).
+pub fn about() -> ServerAbout {
+    let mut about = ServerAbout::default();
+    about.provider = Some("Mira".to_owned());
+    about.text = Text::by_language([
+        ("en", "A small shelf of fictional games, for tests."),
+        ("fr", "Une petite étagère de jeux fictifs, pour les tests."),
+    ]);
+    about.icon = Some(png(96));
+    about.website = Some("https://shelf.example.org/".to_owned());
+    about.account_url = Some("https://shelf.example.org/account".to_owned());
+    about
 }
 
 fn app(

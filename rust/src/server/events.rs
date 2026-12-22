@@ -151,6 +151,16 @@ impl LibraryChange {
 /// it (0 without a journal): see [`Library::on_change`].
 pub type ChangeListener = Arc<dyn Fn(u64, Vec<LibraryChange>) + Send + Sync>;
 
+/// The scopes that events are about: a stream is for who holds one of them (SPEC.md § 18).
+const EVENT_SCOPES: [&str; 6] = [
+    "library",
+    "requests",
+    "saves",
+    "admin",
+    "sync.read",
+    "messages",
+];
+
 /// The scope each event asks for (SPEC.md § 18.2); `ready` and `shutdown` go to every stream.
 fn event_scope(event: &str) -> &'static str {
     match event {
@@ -159,6 +169,7 @@ fn event_scope(event: &str) -> &'static str {
         "save" => "saves",
         "pairing" => "admin",
         "sync" => "sync.read",
+        "message" => "messages",
         _ => "",
     }
 }
@@ -173,6 +184,8 @@ pub(super) struct Recorded {
     platform: Option<String>,
     title_id: Option<String>,
     changes: Vec<LibraryChange>,
+    /// The `unread` of a `message`: each account's own count, given to it alone (SPEC.md § 18.2).
+    unread: HashMap<String, i64>,
 }
 
 impl Recorded {
@@ -187,6 +200,7 @@ impl Recorded {
             platform: None,
             title_id: None,
             changes: Vec::new(),
+            unread: HashMap::new(),
         }
     }
 
@@ -211,6 +225,8 @@ struct HubState {
     floor: u64,
     events: VecDeque<Arc<Recorded>>,
     streams: HashMap<String, usize>,
+    /// How many times the streams were told to check their tokens.
+    wakes: u64,
     stopping: bool,
 }
 
@@ -232,6 +248,8 @@ enum Wait {
     Closed,
     Stopping,
     Timeout,
+    /// A token was revoked: a stream checks its own.
+    Woken,
 }
 
 /// Keeps the events and wakes the streams and the long polls.
@@ -258,7 +276,7 @@ impl Hub {
 
     /// The token that is the id of the event `seq` (L-18.1-1): the journal's epoch and
     /// position, and the events' epoch and sequence number.
-    fn id(&self, epoch: &str, position: u64, seq: u64) -> String {
+    pub(super) fn id(&self, epoch: &str, position: u64, seq: u64) -> String {
         self.since
             .give_event(epoch, position, &self.opts.epoch, seq)
     }
@@ -280,7 +298,7 @@ impl Hub {
     }
 
     /// The last sequence number and the floor.
-    fn state(&self) -> (u64, u64) {
+    pub(super) fn state(&self) -> (u64, u64) {
         let state = self.lock();
         (state.seq, state.floor)
     }
@@ -291,12 +309,25 @@ impl Hub {
     }
 
     /// The events after `seq`, once there are some, or what ends the wait first: the
-    /// server stopping, `closed` (nobody reads any more), or `until`.
-    fn wait_for(&self, seq: u64, until: Instant, closed: &AtomicBool) -> Wait {
+    /// server stopping, `closed` (nobody reads any more), a wake after the `wakes` seen
+    /// (`None` for who does not check its token), or `until`.
+    fn wait_for(
+        &self,
+        seq: u64,
+        until: Instant,
+        closed: &AtomicBool,
+        mut wakes: Option<&mut u64>,
+    ) -> Wait {
         let mut state = self.lock();
         loop {
             if closed.load(Ordering::SeqCst) {
                 return Wait::Closed;
+            }
+            if let Some(seen) = wakes.as_deref_mut()
+                && *seen != state.wakes
+            {
+                *seen = state.wakes;
+                return Wait::Woken;
             }
             // What happened before the server stopped is told first.
             let found = Self::after(&state, seq);
@@ -346,6 +377,12 @@ impl Hub {
             hub: self,
             key: key.to_owned(),
         })
+    }
+
+    /// Has every stream check that its token still holds.
+    pub(super) fn wake(&self) {
+        self.lock().wakes += 1;
+        self.changed.notify_all();
     }
 
     pub(super) fn stop(&self) {
@@ -422,6 +459,9 @@ fn can_see(
     if rec.event == "ready" || rec.event == "shutdown" {
         return Some(rec.data.clone());
     }
+    if rec.event == "message" {
+        return message_seen(seer, rec);
+    }
     let scope = event_scope(rec.event);
     // An administrator sees every account's requests (SPEC.md § 11, L-11-6).
     let admin_sees = rec.event == "request" && seer.holds("admin");
@@ -476,6 +516,28 @@ fn can_see(
     let mut data = rec.data.clone();
     if admin_sees && let Some(user) = &rec.user {
         // An administrator is told whose request it is.
+        data.insert("user".to_owned(), json!(user));
+    }
+    Some(data)
+}
+
+/// The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its
+/// own count; to an administrator, with whose conversation it is, when a message was written.
+fn message_seen(seer: &Seer, rec: &Recorded) -> Option<Map<String, Value>> {
+    let unread = seer
+        .name
+        .as_ref()
+        .filter(|_| seer.holds("messages"))
+        .and_then(|name| rec.unread.get(name));
+    let admin = rec.data.contains_key("id") && seer.holds("admin");
+    if unread.is_none() && !admin {
+        return None;
+    }
+    let mut data = rec.data.clone();
+    if let Some(unread) = unread {
+        data.insert("unread".to_owned(), json!(unread));
+    }
+    if admin && let Some(user) = &rec.user {
         data.insert("user".to_owned(), json!(user));
     }
     Some(data)
@@ -537,6 +599,7 @@ pub(super) struct EventStream {
     platform: Option<String>,
     alive: Option<Alive>,
     last: u64,
+    wakes: u64,
     ready: String,
     started: bool,
     done: bool,
@@ -587,8 +650,12 @@ impl EventStream {
             return;
         }
         let until = self.beat_at.min(self.ends_at);
-        match self.hub.wait_for(self.last, until, &self.slot.closed) {
+        match self
+            .hub
+            .wait_for(self.last, until, &self.slot.closed, Some(&mut self.wakes))
+        {
             Wait::Closed => self.done = true,
+            Wait::Woken => self.done = !self.holds(),
             Wait::Stopping => {
                 let (epoch, position) = journal_point(self.lib.as_ref());
                 let (seq, _) = self.hub.state();
@@ -655,7 +722,7 @@ impl Drop for EventStream {
 }
 
 impl Server {
-    fn hub(&self) -> Result<&Arc<Hub>, Problem> {
+    pub(super) fn hub(&self) -> Result<&Arc<Hub>, Problem> {
         self.events
             .as_ref()
             .ok_or_else(|| Problem::not_found("This server does not offer it."))
@@ -689,6 +756,13 @@ impl Server {
         }
     }
 
+    /// Has the streams of a token that was revoked end at once (SPEC.md § 5.8, L-5.8-6).
+    pub(super) fn wake_streams(&self) {
+        if let Some(hub) = &self.events {
+            hub.wake();
+        }
+    }
+
     /// Tells every stream that the server stops (`shutdown`, L-18.2-2) and ends them: call it
     /// before the application stops on purpose. A stream opened after it ends at once.
     pub fn shutdown(&self) {
@@ -717,11 +791,17 @@ impl Server {
                 "account_frozen",
                 "This account may do nothing for now.",
             )),
-            _ if caller.scopes.is_empty() => Err(Problem::new(
-                403,
-                "forbidden",
-                "This token holds no scope that events are about.",
-            )),
+            _ if !caller
+                .scopes
+                .iter()
+                .any(|s| EVENT_SCOPES.contains(&s.as_str())) =>
+            {
+                Err(Problem::new(
+                    403,
+                    "forbidden",
+                    "This token holds no scope that events are about.",
+                ))
+            }
             _ => Ok(()),
         }
     }
@@ -833,6 +913,7 @@ impl Server {
             platform,
             alive,
             last,
+            wakes: 0,
             ready,
             started: false,
             done: false,
@@ -904,7 +985,7 @@ impl Server {
         let mut examined = start;
         let mut found: Vec<Event> = Vec::new();
         let never = AtomicBool::new(false);
-        while let Wait::Events(events) = hub.wait_for(examined, until, &never) {
+        while let Wait::Events(events) = hub.wait_for(examined, until, &never, None) {
             for event in events {
                 examined = event.seq;
                 if let Some(data) = can_see(&seer, platform.as_deref(), &mut hiding, &event)
@@ -999,6 +1080,20 @@ pub(super) fn sync_data(collection: &str, rev: i64) -> Recorded {
     )
 }
 
+/// The data of a message event (SPEC.md § 18.2): the id and the side of a message written, or
+/// nothing when only what is read or removed changed; with each account's count of unread ones.
+pub(super) fn message_data(
+    written: Option<(&str, &str)>,
+    unread: HashMap<String, i64>,
+) -> Recorded {
+    let pairs = written.map_or_else(Vec::new, |(id, from)| {
+        vec![("id", json!(id)), ("from", json!(from))]
+    });
+    let mut event = Recorded::new("message", document(&pairs));
+    event.unread = unread;
+    event
+}
+
 /// The data of a save event (SPEC.md § 18.2).
 pub(super) fn save_data(save: &crate::generated::models::Save, device: Option<&str>) -> Recorded {
     let mut pairs = vec![
@@ -1031,6 +1126,9 @@ pub(super) fn pairing_data(pairing: &super::PendingPairing) -> Recorded {
     ];
     if let Some(key) = &pairing.key_fingerprint {
         pairs.push(("key", json!(key)));
+    }
+    if let Some(app) = &pairing.app {
+        pairs.push(("app", json!(app)));
     }
     Recorded::new("pairing", document(&pairs))
 }

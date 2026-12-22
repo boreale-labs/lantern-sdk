@@ -57,6 +57,8 @@ pub struct Profile {
     pub data_areas: Option<&'static [&'static str]>,
     /// The architectures of `arch`; `None` on a platform of one architecture, where a package has none.
     pub arches: Option<&'static [&'static str]>,
+    /// The consoles `consoles` may name (SPEC.md § 6.1), the first one first; empty where the platform has one.
+    pub consoles: &'static [&'static str],
     /// The platform's own keys of `requires.min` (SPEC.md § 8.7).
     pub requires_min: &'static [&'static str],
     /// The platform's own id of installed software (SPEC.md § 8.1).
@@ -103,6 +105,7 @@ fn base(platform: &'static str, draft: bool) -> Profile {
         consent_roots: &[],
         data_areas: Some(&[]),
         arches: None,
+        consoles: &[],
         requires_min: &[],
         system_id: false,
         save_kinds: &[],
@@ -128,6 +131,7 @@ fn switch() -> Profile {
         free_roots: &["/switch/{id}/", "/config/{id}/"],
         consent_roots: &["/atmosphere/", "/switch/.overlays/"],
         data_areas: Some(&["/switch/", "/config/"]),
+        consoles: &["switch1", "switch2"],
         requires_min: &["firmware", "atmosphere"],
         save_kinds: &["account", "device", "bcat", "cache", "other"],
         cheats: Some(Cheats {

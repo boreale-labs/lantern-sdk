@@ -17,9 +17,9 @@ use super::{BODY_LIMIT, Body, Journal, Problem, Reply, Request, Server, arg, doc
 use crate::documents::SCHEMA;
 use crate::generated::models::{
     Changes, CheatSet, CheatSets, CheatWrite, Homebrew, HomebrewPage, HomebrewUpdatesRequest,
-    Package, Section, Sections, Title, TitleChanges, Titles,
+    Section, Sections, Title, TitleChanges, Titles,
 };
-use crate::homebrew::caseless_key;
+use crate::homebrew::{caseless_key, packages_of_mut};
 use crate::limits::{CHEAT_SET, NOTE, TITLES_AT_ONCE, printable};
 use crate::profiles::{profile, title_id_ok};
 use crate::transport::Headers;
@@ -69,7 +69,9 @@ pub(super) fn scope_of(family: &str) -> &str {
         "requests" => "requests",
         "sync" => "sync.read",
         "sync.write" => "sync.write",
-        "admin" | "admin.requests" => "admin",
+        "account.read" => "account",
+        "messages" => "messages",
+        "admin" | "admin.requests" | "admin.messages" => "admin",
         _ => "library",
     }
 }
@@ -105,6 +107,9 @@ impl Server {
                 .as_ref()
                 .is_some_and(|gate| gate.auth.admin.is_some()),
             "admin.requests" => self.offers("admin") && self.requests.is_some(),
+            "account" | "account.read" | "sign_out" => self.gate.is_some(),
+            "messages" => self.gate.is_some() && self.messages.is_some(),
+            "admin.messages" => self.offers("admin") && self.messages.is_some(),
             "events" => self.events.is_some(),
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
@@ -198,6 +203,34 @@ impl Server {
                     s.handle_request_delete(r, c, arg(a, 1))
                 })]
             }
+            ["account"] => vec![route("account", READ, |s, r, c, _| s.handle_account(r, c))],
+            ["account", "devices"] => vec![route("account.read", READ, |s, r, c, _| {
+                s.handle_account_devices(r, c)
+            })],
+            ["account", "devices", "current"] => vec![
+                route("account", &["PATCH"], |s, r, c, _| {
+                    s.handle_account_device_update(r, c)
+                }),
+                route("sign_out", &["DELETE"], |s, r, c, _| {
+                    s.handle_sign_out(r, c)
+                }),
+            ],
+            ["account", "activity"] => vec![route(
+                "account.read",
+                &["GET", "HEAD", "DELETE"],
+                |s, r, c, _| s.handle_account_activity(r, c),
+            )],
+            ["messages"] => vec![route("messages", &["GET", "HEAD", "POST"], |s, r, c, _| {
+                s.handle_messages(r, c)
+            })],
+            ["messages", "read"] => vec![route("messages", &["POST"], |s, r, c, _| {
+                s.handle_messages_read(r, c)
+            })],
+            ["messages", id] if !id.is_empty() => {
+                vec![route("messages", &["DELETE"], |s, r, c, a| {
+                    s.handle_message_delete(r, c, arg(a, 1))
+                })]
+            }
             ["grants", "sha256", sha256] if !sha256.is_empty() => {
                 vec![route("peers", READ, |s, r, c, a| {
                     s.handle_grant(r, c, arg(a, 2))
@@ -227,7 +260,7 @@ impl Server {
         }
     }
 
-    fn languages(request: &Request) -> Vec<String> {
+    pub(super) fn languages(request: &Request) -> Vec<String> {
         crate::http::accept_languages(request.headers.get("Accept-Language"))
     }
 
@@ -242,8 +275,14 @@ impl Server {
         let q = query(request)?;
         let platform = platform_of(request, &q, false)?;
         let journal = self.journal()?;
+        // The events first: one that comes in between is told again, not lost. The token is an event's
+        // id too (L-18.1-1), for a long poll to start from.
+        let events = self.hub().ok().map(|hub| (hub, hub.state().0));
         let current = journal.position();
-        let token = self.since.give("s", &journal.epoch(), current);
+        let token = match events {
+            Some((hub, seq)) => hub.id(&journal.epoch(), current, seq),
+            None => self.since.give("s", &journal.epoch(), current),
+        };
         let mut document = Changes {
             schema: SCHEMA,
             since: token,
@@ -471,9 +510,7 @@ impl Server {
 
     /// An entry as a listing shows it: without its manifests (SPEC.md § 8.2).
     fn listed(mut entry: Homebrew) -> Homebrew {
-        let bare = |p: &mut Package| p.manifest = None;
-        bare(&mut entry.package);
-        entry.packages.iter_mut().flatten().for_each(bare);
+        packages_of_mut(&mut entry).for_each(|p| p.manifest = None);
         entry.schema = None;
         entry
     }

@@ -13,8 +13,9 @@ use std::sync::Arc;
 use lantern_protocol::client::Entropy;
 use lantern_protocol::generated::models::Handshake;
 use lantern_protocol::server::{
-    AccountInfo, Auth, EventOptions, MemoryAccounts, MemoryRequests, MemorySaves, MemorySync,
-    MemoryTokens, Options, PeersOptions, Request, SaveOptions, Server,
+    AccountInfo, Auth, EventOptions, MemoryAccounts, MemoryActivity, MemoryMessages,
+    MemoryRequests, MemorySaves, MemorySync, MemoryTokens, Options, PeersOptions, Request,
+    SaveOptions, Server,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::transport::Headers;
@@ -71,17 +72,7 @@ fn main() -> Result<(), String> {
     // A private library with an account that holds every scope, and a paired device:
     // what the families of the demo's conformance run are offered to.
     let accounts = Arc::new(MemoryAccounts::new());
-    accounts.insert(AccountInfo::new(
-        "lea",
-        &[
-            "library",
-            "saves",
-            "requests",
-            "admin",
-            "sync.read",
-            "sync.write",
-        ],
-    ));
+    accounts.insert(AccountInfo::new("lea", &demo::SCOPES));
     let mut auth = Auth::new(
         Arc::clone(&accounts) as _,
         Arc::new(MemoryTokens::new()),
@@ -94,6 +85,8 @@ fn main() -> Result<(), String> {
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(entropy.as_ref()));
     options.sync = Some(Arc::new(MemorySync::new()));
+    options.activity = Some(Arc::new(MemoryActivity::new()));
+    options.messages = Some(Arc::new(MemoryMessages::new()));
     let mut grant_seed = [0u8; 32];
     entropy.fill(&mut grant_seed);
     options.peers = Some(PeersOptions::new(DeviceKey::from_seed(grant_seed)));
@@ -103,7 +96,7 @@ fn main() -> Result<(), String> {
     entropy.fill(&mut seed);
     let key = DeviceKey::from_seed(seed);
     let body = serde_json::to_vec(&serde_json::json!({
-        "schema": 1, "device": "Families", "scopes": ["library", "saves", "requests", "admin", "sync.read", "sync.write"],
+        "schema": 1, "device": "Families", "scopes": demo::SCOPES,
         "key": key.document()
     }))
     .map_err(|e| e.to_string())?;

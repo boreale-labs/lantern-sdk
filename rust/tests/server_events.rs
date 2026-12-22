@@ -425,12 +425,6 @@ fn an_id_that_is_unknown_foreign_or_gone_is_refused_before_the_stream() {
         (400, "bad_request")
     );
     let start = ready_id(&r.stream(Some(&lea), "", &[]).text);
-    // A token of `changes` is no event's id: it is too old for the events.
-    let plain = r.get("/changes", &lea).json()["since"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(reply(&format!("?since={plain}")).status, 410);
     // Another server's id, sealed with another secret, is one this server never gave.
     let other = rig();
     let foreign = ready_id(&other.stream(Some(&other.token("lea", None)), "", &[]).text);
@@ -765,12 +759,9 @@ fn a_long_poll_answers_at_once_when_it_has_events_and_its_changes_too() {
         .as_str()
         .unwrap()
         .to_owned();
-    // A plain token is no event id.
-    assert_eq!(
-        r.get(&format!("/changes?since={start}&wait=0"), &lea)
-            .status,
-        410
-    );
+    // A token of `changes` waits from where it was read: nothing happened since.
+    let none = r.get(&format!("/changes?since={start}&wait=0"), &lea);
+    assert_eq!((none.status, &none.json()["events"]), (200, &json!([])));
     let ready = ready_id(&r.stream(Some(&lea), "", &[]).text);
     let added = r.add_app(MOTH);
     r.add_app(DRIFT);
@@ -788,6 +779,10 @@ fn a_long_poll_answers_at_once_when_it_has_events_and_its_changes_too() {
     );
     let events = doc["events"].as_array().unwrap();
     assert_eq!(events.len(), 2);
+    let from_changes = r
+        .get(&format!("/changes?since={start}&wait=0"), &lea)
+        .json();
+    assert_eq!(from_changes["events"], doc["events"], "none is lost");
     assert_eq!(events[0]["event"], "library");
     assert_eq!(events[0]["data"]["families"], json!(["apps"]));
     // It resumes after the last of them, and then waits for nothing.

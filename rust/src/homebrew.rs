@@ -15,7 +15,7 @@ use crate::bytes::{from_base64, from_hex};
 use crate::digest::sha256_hex;
 use crate::error::{Error, Result};
 use crate::generated::models::{Homebrew, ManifestEntry, Package, Signature};
-use crate::limits::{PATH, PATH_PART};
+use crate::limits::{CONSOLE_PACKAGES, PATH, PATH_PART};
 use crate::profiles::{profile, roots};
 use crate::signatures::{ed25519_verify, short_fingerprint};
 
@@ -284,6 +284,56 @@ pub fn packages_for<'a>(entry: &'a Homebrew, arch: &str) -> Vec<&'a Package> {
         .chain(entry.packages.iter().flatten())
         .filter(|p| p.arch.as_ref().is_none_or(|a| a.iter().any(|x| x == arch)))
         .collect()
+}
+
+/// Every package of `entry`: `package`, those of other architectures
+/// (`packages`) and those for other consoles (`console_packages`).
+pub fn packages_of(entry: &Homebrew) -> impl Iterator<Item = &Package> {
+    std::iter::once(&entry.package)
+        .chain(entry.packages.iter().flatten())
+        .chain(entry.console_packages.iter().flatten())
+}
+
+/// [`packages_of`], to change them.
+pub fn packages_of_mut(entry: &mut Homebrew) -> impl Iterator<Item = &mut Package> {
+    std::iter::once(&mut entry.package)
+        .chain(entry.packages.iter_mut().flatten())
+        .chain(entry.console_packages.iter_mut().flatten())
+}
+
+/// Every way an entry's `consoles` and `console_packages` break SPEC.md § 8.2
+/// (L-6.1-11, L-8.2-11).
+#[must_use]
+pub fn console_problems(entry: &Homebrew) -> Vec<String> {
+    let others = entry.console_packages.as_deref().unwrap_or_default();
+    let named: Vec<&str> = packages_of(entry)
+        .flat_map(|p| p.consoles.iter().flatten())
+        .map(String::as_str)
+        .collect();
+    let mut out = Vec::new();
+    if named.is_empty() && others.is_empty() {
+        return out;
+    }
+    if profile(&entry.platform).is_some_and(|p| p.consoles.is_empty()) {
+        out.push(format!(
+            "consoles on {}, whose profile names none",
+            entry.platform
+        ));
+    }
+    if others.len() > CONSOLE_PACKAGES {
+        out.push(format!("more than {CONSOLE_PACKAGES} console_packages"));
+    }
+    if others
+        .iter()
+        .any(|p| p.consoles.as_ref().is_none_or(Vec::is_empty))
+    {
+        out.push("a package of console_packages without consoles".to_owned());
+    }
+    let distinct: HashSet<&str> = named.iter().copied().collect();
+    if !others.is_empty() && distinct.len() != named.len() {
+        out.push("a console in two packages".to_owned());
+    }
+    out
 }
 
 /// What pinning says about the key an entry offers (SPEC.md § 8.4).

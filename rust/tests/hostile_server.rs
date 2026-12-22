@@ -425,7 +425,7 @@ fn pairing_elsewhere(name: &str) {
     let h = Hostile::start(name);
     let mut c = h.client_with(None, false, false);
     let err = c
-        .pair("Lea's console", &["library"], None, None)
+        .pair("Lea's console", &["library"], None, None, None)
         .unwrap_err();
     assert!(
         matches!(err, Error::Document { .. }),
@@ -451,7 +451,7 @@ fn pairing_interval(name: &str) {
     // 0, -1, 61, 86400 and 1 TiB seconds, one per request: each one refused, none polled
     for i in 0..5 {
         let err = c
-            .pair("Lea's console", &["library"], None, None)
+            .pair("Lea's console", &["library"], None, None, None)
             .unwrap_err();
         assert!(
             matches!(err, Error::Document { .. }),
