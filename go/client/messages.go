@@ -112,7 +112,7 @@ func (c *Client) SendMessage(ctx context.Context, id, body string, opts MessageO
 
 // MarkMessagesRead marks as read the message upTo and all before it, on every device of the account.
 func (c *Client) MarkMessagesRead(ctx context.Context, upTo string) error {
-	return c.noContent(ctx, &call{method: http.MethodPost, path: "/messages/read", body: &lantern.MessageRead{Schema: lantern.Schema, UpTo: upTo}, what: "messages read"})
+	return c.noContent(ctx, &call{method: http.MethodPost, path: "/messages/read", body: &lantern.MessageRead{Schema: lantern.Schema, UpTo: &upTo}, what: "messages read"})
 }
 
 // RemoveMessage removes a message from the account's view, on every device; the administrators keep theirs.

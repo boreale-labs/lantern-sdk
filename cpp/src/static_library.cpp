@@ -42,7 +42,7 @@ bool offers_none_it_cannot(const HandshakeFeatures& f) noexcept
 {
     const std::array families { &f.changes, &f.sections, &f.saves, &f.encrypted_saves, &f.requests,
         &f.pairing, &f.signatures, &f.admin, &f.events, &f.peers, &f.sync, &f.account, &f.messages,
-        &f.app_backups };
+        &f.app_backups, &f.telemetry };
     return std::ranges::all_of(
         families, [](const std::optional<std::uint64_t>* value) { return value->value_or(0) == 0; });
 }

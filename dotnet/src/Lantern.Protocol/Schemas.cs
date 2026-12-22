@@ -11,7 +11,7 @@ namespace Lantern;
 /// Checks documents against the specification's JSON Schemas, without a dependency: the subset of JSON Schema
 /// 2020-12 that <c>spec/schemas/v1</c> uses (<c>$ref</c>, <c>allOf</c>, <c>anyOf</c>, <c>oneOf</c>, <c>not</c>,
 /// <c>if</c>/<c>then</c>/<c>else</c>, <c>properties</c>, <c>required</c>, <c>additionalProperties</c>,
-/// <c>propertyNames</c>, <c>items</c>, <c>enum</c>, <c>const</c>, <c>pattern</c>, lengths, bounds,
+/// <c>dependentRequired</c>, <c>maxProperties</c>, <c>propertyNames</c>, <c>items</c>, <c>enum</c>, <c>const</c>, <c>pattern</c>, lengths, bounds,
 /// <c>prefixItems</c>, <c>uniqueItems</c>, <c>contains</c>, and the formats <c>date-time</c>, <c>date</c> and <c>uuid</c>).
 /// <code>
 /// var problems = Schemas.Validate("homebrew", document); // none when valid
@@ -336,6 +336,22 @@ public static partial class Schemas
                     errors.Add($"{p}: no {key.GetString()}");
                 }
             }
+        }
+
+        if (s.TryGetProperty("dependentRequired", out var dependent) && dependent.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var entry in dependent.EnumerateObject().Where(e => value.TryGetProperty(e.Name, out _)))
+            {
+                foreach (var other in entry.Value.EnumerateArray().Where(o => !value.TryGetProperty(o.GetString()!, out _)))
+                {
+                    errors.Add($"{p}: {entry.Name} without {other.GetString()}");
+                }
+            }
+        }
+
+        if (Int(s, "maxProperties", out var most) && value.EnumerateObject().Count() > most)
+        {
+            errors.Add(Text.Format($"{p}: more than {most} members"));
         }
 
         var hasProps = s.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object;

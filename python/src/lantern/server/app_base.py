@@ -91,6 +91,7 @@ from lantern.server.saves import (
     SaveStore,
 )
 from lantern.server.sync import SyncStore
+from lantern.server.telemetry import TELEMETRY_MOST, TelemetryRecords, TelemetrySettings, TelemetryStore
 from lantern.server.title_requests import RequestStore, StoredRequest
 from lantern.spki import short as spki_short
 from lantern.text import caseless
@@ -156,6 +157,8 @@ class AppBase:
         app_backups: AppBackupStore | None = None,
         app_backups_mode: str = "off",
         app_backup_limits: AppBackupLimits | None = None,
+        telemetry: TelemetryStore | None = None,
+        telemetry_settings: TelemetrySettings | None = None,
         cheat_writes: bool = True,
         cors_origins: Iterable[str] = (),
         hsts: bool = False,
@@ -179,8 +182,10 @@ class AppBase:
             raise ValueError("grant_seed is an Ed25519 seed of 32 bytes")
         if not 1 <= grant_lifetime <= LIFETIME_LIMIT:
             raise ValueError("grant_lifetime is 1 to 900 seconds (SPEC.md § 19.3)")
-        if accounts is None and (activity is not None or messages is not None or app_backups is not None):
-            raise ValueError("activity, messages and app_backups are an account's: give accounts too")
+        if accounts is None and any(s is not None for s in (activity, messages, app_backups, telemetry)):
+            raise ValueError("activity, messages, app_backups and telemetry are an account's: give accounts too")
+        if telemetry is None and telemetry_settings is not None:
+            raise ValueError("telemetry_settings needs telemetry, a store")
         if not 0 <= activity_days <= ACTIVITY_DAYS_LIMIT:
             raise ValueError(f"activity_days is 0 to {ACTIVITY_DAYS_LIMIT} (SPEC.md § 5.8)")
         origins = frozenset(cors_origins)
@@ -227,6 +232,17 @@ class AppBase:
         self._message_day = Limiter(self.message_limits.per_day, 86400.0)
         self.app_backups, self.app_backup_limits = app_backups, app_backup_limits or AppBackupLimits()
         self.app_backups_mode = app_backups_mode
+        #: The telemetry of the accounts (SPEC.md § 5.10), for this server's own pages too; None without a store.
+        self.telemetry = (
+            TelemetryRecords(
+                telemetry,
+                telemetry_settings,
+                devices=lambda user: {d.id for d in accounts.devices(user)},
+                exists=lambda user: accounts.user(user) is not None,
+            )
+            if telemetry is not None and accounts is not None
+            else None
+        )
         self._used: tuple[str, set[str]] = ("", set())  # the devices whose last_used is this minute already
         self._purged: dict[str, float] = {}
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
@@ -532,6 +548,8 @@ class AppBase:
             return self.messages is not None
         if family == "app_backups":  # until the server's owner turns it on, nothing (L-9.5-1)
             return self.app_backups is not None and self.app_backups_mode != "off"
+        if family == "telemetry":  # off, at 0 only once nothing is kept (L-5.10-5)
+            return self.telemetry is not None and self.telemetry.offered()
         if family == "icon":
             return self.about is not None and self.about.icon is not None
         if family == "changes":
@@ -661,6 +679,9 @@ class AppBase:
             limits.update(app_backup_size=self.app_backup_limits.size, app_backups_kept=self.app_backup_limits.kept)
             if self.app_backups_mode == "closed":
                 limits["app_backups_new"] = False
+        if self.telemetry is not None and features["telemetry"]:
+            limits.update(self.telemetry.limits())
+            doc["telemetry"] = self.telemetry.announce()
         doc["limits"] = limits
         return doc
 
@@ -745,14 +766,17 @@ class AppBase:
         self.note_activity(device.user, device.id, device.device, "signed_in")
 
     def revoke_device(self, device_id: str) -> bool:
-        """Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6). Notes it in its
-        account's activity. For a server's own pages too; False when there is no such device."""
+        """Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6); the telemetry it
+        sent last goes with it (L-5.10-33). Notes it in its account's activity. For a server's own pages too; False
+        when there is no such device."""
         assert self.accounts is not None
         device = next((d for d in self.accounts.devices() if d.id == device_id), None)
         if not self.accounts.revoke(device_id):
             return False
         if device is not None:
             self.note_activity(device.user, device.id, device.device, "signed_out")
+            if self.telemetry is not None:
+                self.telemetry.device_gone(device.user, device.id)
         if self.hub is not None:
             self.hub.wake()
         return True
@@ -1318,6 +1342,8 @@ class AppBase:
             limit = max(limit, self.save_limits.body, self.save_limits.chunk)
         if self.app_backups is not None:  # whatever the mode, which may change later
             limit = max(limit, self.app_backup_limits.size)
+        if self.telemetry is not None:  # the most the settings, which may change later, can say
+            limit = max(limit, TELEMETRY_MOST)
         if self.offered("cheats.write"):
             limit = max(limit, CHEAT_BODY)
         return limit

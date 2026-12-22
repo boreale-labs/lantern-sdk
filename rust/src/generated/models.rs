@@ -114,6 +114,8 @@ pub struct AccountDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
     pub device: AccountDevice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<bool>,
     pub totals: AccountTotals,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
@@ -197,7 +199,11 @@ pub struct AccountTotals {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_quiet: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -274,6 +280,19 @@ pub struct AccountDevices {
     pub extra: Map<String, Value>,
 }
 
+/// PATCH \<base\>/v1/account (SPEC.md § 5.8, § 5.9): whether it tells which messages it saw.
+///
+/// From `account-update`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AccountUpdate {
+    pub schema: i64,
+    pub views: bool,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// GET \<base\>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
 ///
 /// From `admin-devices`.
@@ -345,6 +364,14 @@ pub struct AdminMessageCreate {
     pub expires: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich: Option<Vec<MessageBlock>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<AdminMessageCreateImage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<MessageAction>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -365,6 +392,91 @@ pub struct MessageSubject {
     pub homebrew: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A block of a message's rich text (SPEC.md § 5.9).
+///
+/// From `common.json#/$defs/message_block`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MessageBlock {
+    pub kind: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An image sent before.
+///
+/// From `admin-message-create/image`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminMessageCreateImage {
+    pub sha256: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A button of a message (SPEC.md § 5.9), which does nothing until it is pressed.
+///
+/// From `common.json#/$defs/message_action`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MessageAction {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/admin/messages/{id}/recipients (SPEC.md § 5.9).
+///
+/// From `admin-message-recipients`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminMessageRecipients {
+    pub schema: i64,
+    pub items: Vec<MessageRecipient>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    pub next: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// MessageRecipient.
+///
+/// From `admin-message-recipients/items[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MessageRecipient {
+    pub user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<MessageRecipientAnswer>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// MessageRecipientAnswer.
+///
+/// From `admin-message-recipients/items[]/answer`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MessageRecipientAnswer {
+    pub choice: String,
+    pub time: String,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -418,6 +530,48 @@ pub struct Message {
     pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub rich: Option<Vec<MessageBlock>>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub image: Option<MessageImage>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<MessageAction>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targeted: Option<bool>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<MessageTarget>>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A message's image (SPEC.md § 5.9), on the server's origin, which a client checks before it decodes it.
+///
+/// From `common.json#/$defs/message_image`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MessageImage {
+    pub url: String,
+    pub sha256: String,
+    pub r#type: String,
+    pub width: i64,
+    pub height: i64,
+    pub size: i64,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A console a message was chosen for by its telemetry (SPEC.md § 5.9, § 5.10).
+///
+/// From `common.json#/$defs/message_target`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MessageTarget {
+    pub console: String,
+    pub device: String,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1023,6 +1177,8 @@ pub struct Handshake {
     pub r#static: Option<HandshakeStatic>,
     #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
     pub about: Option<About>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<HandshakeTelemetry>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1097,11 +1253,29 @@ pub struct Limits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_days: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_levels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_displays: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_actions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_rich: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_image: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_views: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backup_size: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups_kept: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups_new: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_history_days: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1191,6 +1365,19 @@ pub struct ServerIcon {
 pub struct Website {
     pub url: String,
     pub external: bool,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The sections of telemetry the server wants and what it does with them; without a use, it takes no document (SPEC.md § 5.10).
+///
+/// From `handshake/telemetry`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HandshakeTelemetry {
+    pub sections: Vec<String>,
+    pub uses: Vec<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1643,6 +1830,19 @@ pub struct Invitations {
     pub extra: Map<String, Value>,
 }
 
+/// PUT \<base\>/v1/messages/{id}/answer (SPEC.md § 5.9): one of its choices, in place of the answer before.
+///
+/// From `message-answer`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MessageAnswer {
+    pub schema: i64,
+    pub choice: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// POST \<base\>/v1/messages (SPEC.md § 5.9).
 ///
 /// From `message-create`.
@@ -1663,14 +1863,17 @@ pub struct MessageCreate {
     pub extra: Map<String, Value>,
 }
 
-/// POST \<base\>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.
+/// POST \<base\>/v1/messages/read (SPEC.md § 5.9): up_to and everything before it, for every device; and seen, those shown whole, from an account that agreed to say it.
 ///
 /// From `message-read`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MessageRead {
     pub schema: i64,
-    pub up_to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Vec<String>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1687,6 +1890,8 @@ pub struct Messages {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<i64>,
     pub unread: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_quiet: Option<i64>,
     pub next: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
@@ -2054,6 +2259,207 @@ pub struct SyncWrite {
     pub extra: Map<String, Value>,
 }
 
+/// What a console tells a server about itself (SPEC.md § 5.10), once its user agreed.
+///
+/// From `common.json#/$defs/telemetry`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Telemetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<i64>,
+    pub consent: String,
+    pub uses: Vec<String>,
+    #[serde(default, with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub history_days: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Vec<String>>,
+    pub app: ClientApp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<TelemetrySystem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<Vec<TelemetryApp>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homebrew: Option<Vec<TelemetryHomebrew>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<TelemetryPlay>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A console's system (SPEC.md § 5.10).
+///
+/// From `common.json#/$defs/telemetry_system`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetrySystem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<TelemetrySystemCustom>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modules: Option<Vec<TelemetryModule>>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The modified system, its name a word of the profile.
+///
+/// From `common.json#/$defs/telemetry_system/custom`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetrySystemCustom {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What runs in the background of a console (SPEC.md § 5.10).
+///
+/// From `common.json#/$defs/telemetry_module`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryModule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An app installed on a console (SPEC.md § 5.10, § 6.1).
+///
+/// From `common.json#/$defs/telemetry_app`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryApp {
+    pub title_id: String,
+    pub app_id: String,
+    pub r#type: String,
+    pub version_code: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_name: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A homebrew on a console (SPEC.md § 5.10): by its id or, without one, its name.
+///
+/// From `common.json#/$defs/telemetry_homebrew`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryHomebrew {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Minutes played, by game and by week (SPEC.md § 5.10): a week not covered is not known, never 0.
+///
+/// From `common.json#/$defs/telemetry_play`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryPlay {
+    pub first_week: String,
+    pub last_week: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<Vec<String>>,
+    pub titles: Vec<TelemetryPlayTitles>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// TelemetryPlayTitles.
+///
+/// From `common.json#/$defs/telemetry_play/titles[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryPlayTitles {
+    pub title_id: String,
+    pub weeks: BTreeMap<String, i64>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).
+///
+/// From `telemetry-entries`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryEntries {
+    pub schema: i64,
+    pub items: Vec<TelemetryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    pub next: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What a server keeps of one console and app (SPEC.md § 5.10), without the document.
+///
+/// From `common.json#/$defs/telemetry_entry`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<i64>,
+    pub platform: String,
+    pub console: String,
+    pub homebrew: String,
+    pub received: String,
+    pub size: i64,
+    pub device: String,
+    pub device_id: String,
+    pub uses: Vec<String>,
+    pub sections: Vec<String>,
+    pub refused: Vec<String>,
+    pub stopped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<TelemetryEntryHistory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<Telemetry>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// TelemetryEntryHistory.
+///
+/// From `common.json#/$defs/telemetry_entry/history`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryEntryHistory {
+    pub since: String,
+    pub days: Option<i64>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// What the server knows about a game on one platform (SPEC.md § 7.1).
 ///
 /// From `common.json#/$defs/title`.
@@ -2250,8 +2656,10 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "account-device" => go::<AccountDevice>(value),
         "account-device-update" => go::<AccountDeviceUpdate>(value),
         "account-devices" => go::<AccountDevices>(value),
+        "account-update" => go::<AccountUpdate>(value),
         "admin-devices" => go::<AdminDevices>(value),
         "admin-message-create" => go::<AdminMessageCreate>(value),
+        "admin-message-recipients" => go::<AdminMessageRecipients>(value),
         "admin-messages" => go::<AdminMessages>(value),
         "admin-pairing-decision" => go::<AdminPairingDecision>(value),
         "admin-pairings" => go::<AdminPairings>(value),
@@ -2282,6 +2690,7 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "invitation-create" => go::<InvitationCreate>(value),
         "invitations" => go::<Invitations>(value),
         "message" => go::<Message>(value),
+        "message-answer" => go::<MessageAnswer>(value),
         "message-create" => go::<MessageCreate>(value),
         "message-read" => go::<MessageRead>(value),
         "messages" => go::<Messages>(value),
@@ -2299,6 +2708,9 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "sync" => go::<Sync>(value),
         "sync-collection" => go::<SyncCollection>(value),
         "sync-write" => go::<SyncWrite>(value),
+        "telemetry" => go::<Telemetry>(value),
+        "telemetry-entries" => go::<TelemetryEntries>(value),
+        "telemetry-entry" => go::<TelemetryEntry>(value),
         "title" => go::<Title>(value),
         "title-changes" => go::<TitleChanges>(value),
         "titles" => go::<Titles>(value),

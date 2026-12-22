@@ -265,6 +265,15 @@ LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handsh
     return true;
 }
 
+LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshake_features* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->telemetry)
+        return false;
+    *out = *v->telemetry;
+    return true;
+}
+
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value)
 {
     const auto* v = as(value);
@@ -409,6 +418,75 @@ LANTERN_API bool lantern_handshake_limits_get_message_days(const lantern_handsha
     return true;
 }
 
+LANTERN_API size_t lantern_handshake_limits_get_message_levels_count(const lantern_handshake_limits* value)
+{
+    const auto* v = as(value);
+    return v ? v->message_levels.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_handshake_limits_get_message_levels_at(const lantern_handshake_limits* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->message_levels.size())
+        return empty_str();
+    return view(v->message_levels[index]);
+}
+
+LANTERN_API size_t lantern_handshake_limits_get_message_displays_count(const lantern_handshake_limits* value)
+{
+    const auto* v = as(value);
+    return v ? v->message_displays.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_handshake_limits_get_message_displays_at(const lantern_handshake_limits* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->message_displays.size())
+        return empty_str();
+    return view(v->message_displays[index]);
+}
+
+LANTERN_API size_t lantern_handshake_limits_get_message_actions_count(const lantern_handshake_limits* value)
+{
+    const auto* v = as(value);
+    return v ? v->message_actions.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_handshake_limits_get_message_actions_at(const lantern_handshake_limits* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->message_actions.size())
+        return empty_str();
+    return view(v->message_actions[index]);
+}
+
+LANTERN_API bool lantern_handshake_limits_get_message_rich(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->message_rich)
+        return false;
+    *out = *v->message_rich;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_message_image(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->message_image)
+        return false;
+    *out = *v->message_image;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_message_views(const lantern_handshake_limits* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->message_views)
+        return false;
+    *out = *v->message_views;
+    return true;
+}
+
 LANTERN_API bool lantern_handshake_limits_get_app_backup_size(const lantern_handshake_limits* value, uint64_t* out)
 {
     const auto* v = as(value);
@@ -433,6 +511,33 @@ LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_hand
     if (v == nullptr || out == nullptr || !v->app_backups_new)
         return false;
     *out = *v->app_backups_new;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->telemetry_size)
+        return false;
+    *out = *v->telemetry_size;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_telemetry_days(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->telemetry_days)
+        return false;
+    *out = *v->telemetry_days;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_telemetry_history_days(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->telemetry_history_days)
+        return false;
+    *out = *v->telemetry_history_days;
     return true;
 }
 
@@ -568,6 +673,34 @@ LANTERN_API lantern_str lantern_about_get_account_url(const lantern_about* value
     return v ? view(v->account_url) : empty_str();
 }
 
+LANTERN_API size_t lantern_handshake_telemetry_get_sections_count(const lantern_handshake_telemetry* value)
+{
+    const auto* v = as(value);
+    return v ? v->sections.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_handshake_telemetry_get_sections_at(const lantern_handshake_telemetry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->sections.size())
+        return empty_str();
+    return view(v->sections[index]);
+}
+
+LANTERN_API size_t lantern_handshake_telemetry_get_uses_count(const lantern_handshake_telemetry* value)
+{
+    const auto* v = as(value);
+    return v ? v->uses.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_handshake_telemetry_get_uses_at(const lantern_handshake_telemetry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->uses.size())
+        return empty_str();
+    return view(v->uses[index]);
+}
+
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value)
 {
     const auto* v = as(value);
@@ -675,6 +808,12 @@ LANTERN_API const lantern_about* lantern_handshake_get_about(const lantern_hands
 {
     const auto* v = as(value);
     return v && v->about ? wrap(&*v->about) : nullptr;
+}
+
+LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(const lantern_handshake* value)
+{
+    const auto* v = as(value);
+    return v && v->telemetry ? wrap(&*v->telemetry) : nullptr;
 }
 
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value)
@@ -3170,12 +3309,30 @@ LANTERN_API bool lantern_account_totals_get_unread(const lantern_account_totals*
     return true;
 }
 
+LANTERN_API bool lantern_account_totals_get_unread_quiet(const lantern_account_totals* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->unread_quiet)
+        return false;
+    *out = *v->unread_quiet;
+    return true;
+}
+
 LANTERN_API bool lantern_account_totals_get_app_backups(const lantern_account_totals* value, uint64_t* out)
 {
     const auto* v = as(value);
     if (v == nullptr || out == nullptr || !v->app_backups)
         return false;
     *out = *v->app_backups;
+    return true;
+}
+
+LANTERN_API bool lantern_account_totals_get_telemetry(const lantern_account_totals* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->telemetry)
+        return false;
+    *out = *v->telemetry;
     return true;
 }
 
@@ -3215,6 +3372,15 @@ LANTERN_API const lantern_account_device* lantern_account_details_get_device(con
 {
     const auto* v = as(value);
     return v ? wrap(&v->device) : nullptr;
+}
+
+LANTERN_API bool lantern_account_details_get_views(const lantern_account_details* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->views)
+        return false;
+    *out = *v->views;
+    return true;
 }
 
 LANTERN_API const lantern_account_totals* lantern_account_details_get_totals(const lantern_account_details* value)
@@ -3359,6 +3525,84 @@ LANTERN_API lantern_str lantern_message_subject_get_name(const lantern_message_s
     return v ? view(v->name) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_message_rich_get_kind(const lantern_message_rich* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->kind) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_message_image_get_url(const lantern_message_image* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->url) : empty_str();
+}
+
+LANTERN_API bool lantern_message_image_get_sha256(const lantern_message_image* value, uint8_t out[32])
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    copy_digest(v->sha256, out);
+    return true;
+}
+
+LANTERN_API lantern_str lantern_message_image_get_type(const lantern_message_image* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->type) : empty_str();
+}
+
+LANTERN_API bool lantern_message_image_get_width(const lantern_message_image* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->width;
+    return true;
+}
+
+LANTERN_API bool lantern_message_image_get_height(const lantern_message_image* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->height;
+    return true;
+}
+
+LANTERN_API bool lantern_message_image_get_size(const lantern_message_image* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->size;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_message_action_get_kind(const lantern_message_action* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->kind) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_message_action_get_name(const lantern_message_action* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_message_target_get_console(const lantern_message_target* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->console) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_message_target_get_device(const lantern_message_target* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->device) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_message_get_id(const lantern_message* value)
 {
     const auto* v = as(value);
@@ -3449,6 +3693,69 @@ LANTERN_API lantern_str lantern_message_get_user(const lantern_message* value)
     return v ? view(v->user) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_message_get_display(const lantern_message* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->display) : empty_str();
+}
+
+LANTERN_API size_t lantern_message_get_rich_count(const lantern_message* value)
+{
+    const auto* v = as(value);
+    return v ? v->rich.size() : 0;
+}
+
+LANTERN_API const lantern_message_rich* lantern_message_get_rich_at(const lantern_message* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->rich.size())
+        return nullptr;
+    return wrap(&v->rich[index]);
+}
+
+LANTERN_API const lantern_message_image* lantern_message_get_image(const lantern_message* value)
+{
+    const auto* v = as(value);
+    return v && v->image ? wrap(&*v->image) : nullptr;
+}
+
+LANTERN_API size_t lantern_message_get_actions_count(const lantern_message* value)
+{
+    const auto* v = as(value);
+    return v ? v->actions.size() : 0;
+}
+
+LANTERN_API const lantern_message_action* lantern_message_get_actions_at(const lantern_message* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->actions.size())
+        return nullptr;
+    return wrap(&v->actions[index]);
+}
+
+LANTERN_API bool lantern_message_get_targeted(const lantern_message* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->targeted)
+        return false;
+    *out = *v->targeted;
+    return true;
+}
+
+LANTERN_API size_t lantern_message_get_targets_count(const lantern_message* value)
+{
+    const auto* v = as(value);
+    return v ? v->targets.size() : 0;
+}
+
+LANTERN_API const lantern_message_target* lantern_message_get_targets_at(const lantern_message* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->targets.size())
+        return nullptr;
+    return wrap(&v->targets[index]);
+}
+
 LANTERN_API size_t lantern_messages_get_items_count(const lantern_messages* value)
 {
     const auto* v = as(value);
@@ -3478,6 +3785,15 @@ LANTERN_API bool lantern_messages_get_unread(const lantern_messages* value, uint
     if (v == nullptr || out == nullptr)
         return false;
     *out = v->unread;
+    return true;
+}
+
+LANTERN_API bool lantern_messages_get_unread_quiet(const lantern_messages* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->unread_quiet)
+        return false;
+    *out = *v->unread_quiet;
     return true;
 }
 

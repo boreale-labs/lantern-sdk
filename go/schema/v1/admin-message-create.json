@@ -31,9 +31,11 @@
     },
     "level": {
       "enum": [
+        "quiet",
         "info",
         "important"
-      ]
+      ],
+      "description": "One of limits.message_levels."
     },
     "expires": {
       "$ref": "common.json#/$defs/time"
@@ -41,7 +43,72 @@
     "author": {
       "$ref": "common.json#/$defs/name",
       "minLength": 1
-    }
+    },
+    "display": {
+      "enum": [
+        "list",
+        "brief",
+        "banner",
+        "poster"
+      ],
+      "description": "One of limits.message_displays."
+    },
+    "rich": {
+      "$ref": "common.json#/$defs/message_rich",
+      "items": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "heading",
+              "paragraph",
+              "list"
+            ]
+          }
+        }
+      },
+      "description": "Its plain text is body."
+    },
+    "image": {
+      "type": "object",
+      "description": "An image sent before.",
+      "properties": {
+        "sha256": {
+          "$ref": "common.json#/$defs/sha256"
+        }
+      },
+      "required": [
+        "sha256"
+      ]
+    },
+    "actions": {
+      "$ref": "common.json#/$defs/message_actions",
+      "items": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "open_title",
+              "open_homebrew",
+              "get_title",
+              "open_screen",
+              "answer",
+              "link"
+            ]
+          },
+          "screen": {
+            "enum": [
+              "updates",
+              "downloads",
+              "requests",
+              "account",
+              "telemetry"
+            ]
+          }
+        }
+      },
+      "description": "Of the kinds in limits.message_actions."
+    },
+    "targeted": false,
+    "targets": false
   },
   "required": [
     "schema",
@@ -60,6 +127,47 @@
       ],
       "properties": {
         "reply_to": false
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "display": {
+            "enum": [
+              "banner",
+              "poster"
+            ]
+          }
+        },
+        "required": [
+          "display"
+        ]
+      },
+      "then": {
+        "required": [
+          "expires"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "level": {
+            "const": "quiet"
+          }
+        },
+        "required": [
+          "level"
+        ]
+      },
+      "then": {
+        "properties": {
+          "display": {
+            "const": "list"
+          }
+        }
       }
     }
   ]

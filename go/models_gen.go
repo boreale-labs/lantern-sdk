@@ -106,6 +106,7 @@ type AccountDetails struct {
 	Created *string       `json:"created"`
 	Scopes  []string      `json:"scopes"`
 	Device  AccountDevice `json:"device" lantern:"required"`
+	Views   *bool         `json:"views"`
 	Totals  AccountTotals `json:"totals" lantern:"required"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
@@ -180,12 +181,14 @@ func (m RatingCap) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From account/totals.
 type AccountTotals struct {
-	Devices    *int64 `json:"devices"`
-	Saves      *int64 `json:"saves"`
-	Requests   *int64 `json:"requests"`
-	Messages   *int64 `json:"messages"`
-	Unread     *int64 `json:"unread"`
-	AppBackups *int64 `json:"app_backups"`
+	Devices     *int64 `json:"devices"`
+	Saves       *int64 `json:"saves"`
+	Requests    *int64 `json:"requests"`
+	Messages    *int64 `json:"messages"`
+	Unread      *int64 `json:"unread"`
+	UnreadQuiet *int64 `json:"unread_quiet"`
+	AppBackups  *int64 `json:"app_backups"`
+	Telemetry   *int64 `json:"telemetry"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -271,6 +274,22 @@ func (m *AccountDevices) UnmarshalJSON(data []byte) error { return model.Decode(
 // MarshalJSON writes AccountDevices with the fields it kept.
 func (m AccountDevices) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// AccountUpdate is PATCH <base>/v1/account (SPEC.md § 5.8, § 5.9): whether it tells which messages it saw.
+//
+// From account-update.
+type AccountUpdate struct {
+	Schema int64 `json:"schema" lantern:"required"`
+	Views  bool  `json:"views" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads AccountUpdate, keeping the fields it does not know.
+func (m *AccountUpdate) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes AccountUpdate with the fields it kept.
+func (m AccountUpdate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // AdminDevices is GET <base>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
 //
 // From admin-devices.
@@ -319,17 +338,21 @@ func (m AdminDevice) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From admin-message-create.
 type AdminMessageCreate struct {
-	Schema   int64           `json:"schema" lantern:"required"`
-	ClientID string          `json:"client_id" lantern:"required"`
-	Body     string          `json:"body" lantern:"required"`
-	Language *string         `json:"language"`
-	ReplyTo  *string         `json:"reply_to"`
-	Subject  *MessageSubject `json:"subject"`
-	User     *string         `json:"user"`
-	Everyone *bool           `json:"everyone"`
-	Level    *string         `json:"level"`
-	Expires  *string         `json:"expires"`
-	Author   *string         `json:"author"`
+	Schema   int64                    `json:"schema" lantern:"required"`
+	ClientID string                   `json:"client_id" lantern:"required"`
+	Body     string                   `json:"body" lantern:"required"`
+	Language *string                  `json:"language"`
+	ReplyTo  *string                  `json:"reply_to"`
+	Subject  *MessageSubject          `json:"subject"`
+	User     *string                  `json:"user"`
+	Everyone *bool                    `json:"everyone"`
+	Level    *string                  `json:"level"`
+	Expires  *string                  `json:"expires"`
+	Author   *string                  `json:"author"`
+	Display  *string                  `json:"display"`
+	Rich     []MessageBlock           `json:"rich"`
+	Image    *AdminMessageCreateImage `json:"image"`
+	Actions  []MessageAction          `json:"actions"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -358,6 +381,104 @@ func (m *MessageSubject) UnmarshalJSON(data []byte) error { return model.Decode(
 
 // MarshalJSON writes MessageSubject with the fields it kept.
 func (m MessageSubject) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// MessageBlock is A block of a message's rich text (SPEC.md § 5.9).
+//
+// From common.json#/$defs/message_block.
+type MessageBlock struct {
+	Kind string `json:"kind" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MessageBlock, keeping the fields it does not know.
+func (m *MessageBlock) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MessageBlock with the fields it kept.
+func (m MessageBlock) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// AdminMessageCreateImage is an image sent before.
+//
+// From admin-message-create/image.
+type AdminMessageCreateImage struct {
+	SHA256 string `json:"sha256" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads AdminMessageCreateImage, keeping the fields it does not know.
+func (m *AdminMessageCreateImage) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes AdminMessageCreateImage with the fields it kept.
+func (m AdminMessageCreateImage) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// MessageAction is A button of a message (SPEC.md § 5.9), which does nothing until it is pressed.
+//
+// From common.json#/$defs/message_action.
+type MessageAction struct {
+	Kind string  `json:"kind" lantern:"required"`
+	Name *string `json:"name"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MessageAction, keeping the fields it does not know.
+func (m *MessageAction) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MessageAction with the fields it kept.
+func (m MessageAction) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// AdminMessageRecipients is GET <base>/v1/admin/messages/{id}/recipients (SPEC.md § 5.9).
+//
+// From admin-message-recipients.
+type AdminMessageRecipients struct {
+	Schema int64              `json:"schema" lantern:"required"`
+	Items  []MessageRecipient `json:"items" lantern:"required"`
+	Total  *int64             `json:"total"`
+	Next   *string            `json:"next" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads AdminMessageRecipients, keeping the fields it does not know.
+func (m *AdminMessageRecipients) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes AdminMessageRecipients with the fields it kept.
+func (m AdminMessageRecipients) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// MessageRecipient is messageRecipient.
+//
+// From admin-message-recipients/items[].
+type MessageRecipient struct {
+	User   string                  `json:"user" lantern:"required"`
+	Views  *bool                   `json:"views"`
+	Seen   *string                 `json:"seen"`
+	Answer *MessageRecipientAnswer `json:"answer"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MessageRecipient, keeping the fields it does not know.
+func (m *MessageRecipient) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MessageRecipient with the fields it kept.
+func (m MessageRecipient) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// MessageRecipientAnswer is messageRecipientAnswer.
+//
+// From admin-message-recipients/items[]/answer.
+type MessageRecipientAnswer struct {
+	Choice string `json:"choice" lantern:"required"`
+	Time   string `json:"time" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MessageRecipientAnswer, keeping the fields it does not know.
+func (m *MessageRecipientAnswer) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MessageRecipientAnswer with the fields it kept.
+func (m MessageRecipientAnswer) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // AdminMessages is GET <base>/v1/admin/messages (SPEC.md § 5.9, § 5.7): the newest first, each with its user, or an announcement.
 //
@@ -396,6 +517,12 @@ type Message struct {
 	Read         *bool           `json:"read"`
 	Device       *string         `json:"device"`
 	User         *string         `json:"user"`
+	Display      *string         `json:"display" lantern:"tolerant"`
+	Rich         []MessageBlock  `json:"rich" lantern:"tolerant"`
+	Image        *MessageImage   `json:"image" lantern:"tolerant"`
+	Actions      []MessageAction `json:"actions" lantern:"tolerant"`
+	Targeted     *bool           `json:"targeted"`
+	Targets      []MessageTarget `json:"targets" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -405,6 +532,42 @@ func (m *Message) UnmarshalJSON(data []byte) error { return model.Decode(data, m
 
 // MarshalJSON writes Message with the fields it kept.
 func (m Message) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// MessageImage is A message's image (SPEC.md § 5.9), on the server's origin, which a client checks before it decodes it.
+//
+// From common.json#/$defs/message_image.
+type MessageImage struct {
+	URL    string `json:"url" lantern:"required"`
+	SHA256 string `json:"sha256" lantern:"required"`
+	Type   string `json:"type" lantern:"required"`
+	Width  int64  `json:"width" lantern:"required"`
+	Height int64  `json:"height" lantern:"required"`
+	Size   int64  `json:"size" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MessageImage, keeping the fields it does not know.
+func (m *MessageImage) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MessageImage with the fields it kept.
+func (m MessageImage) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// MessageTarget is A console a message was chosen for by its telemetry (SPEC.md § 5.9, § 5.10).
+//
+// From common.json#/$defs/message_target.
+type MessageTarget struct {
+	Console string `json:"console" lantern:"required"`
+	Device  string `json:"device" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MessageTarget, keeping the fields it does not know.
+func (m *MessageTarget) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MessageTarget with the fields it kept.
+func (m MessageTarget) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // AdminPairingDecision is POST <base>/v1/admin/pairings/{id} (SPEC.md § 5.7).
 //
@@ -1004,22 +1167,23 @@ func (m Grant) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From handshake.
 type Handshake struct {
-	Schema    int64            `json:"schema" lantern:"required"`
-	UID       string           `json:"uid" lantern:"required"`
-	Name      string           `json:"name" lantern:"required"`
-	Software  *Software        `json:"software"`
-	Base      string           `json:"base" lantern:"required"`
-	Versions  []int64          `json:"versions" lantern:"required"`
-	Platforms []string         `json:"platforms" lantern:"required"`
-	Motd      *string          `json:"motd"`
-	Account   Account          `json:"account" lantern:"required"`
-	Features  map[string]int64 `json:"features" lantern:"required"`
-	Limits    *Limits          `json:"limits"`
-	Language  *string          `json:"language"`
-	Auth      *HandshakeAuth   `json:"auth"`
-	Peers     *HandshakePeers  `json:"peers"`
-	Static    *HandshakeStatic `json:"static"`
-	About     *About           `json:"about" lantern:"tolerant"`
+	Schema    int64               `json:"schema" lantern:"required"`
+	UID       string              `json:"uid" lantern:"required"`
+	Name      string              `json:"name" lantern:"required"`
+	Software  *Software           `json:"software"`
+	Base      string              `json:"base" lantern:"required"`
+	Versions  []int64             `json:"versions" lantern:"required"`
+	Platforms []string            `json:"platforms" lantern:"required"`
+	Motd      *string             `json:"motd"`
+	Account   Account             `json:"account" lantern:"required"`
+	Features  map[string]int64    `json:"features" lantern:"required"`
+	Limits    *Limits             `json:"limits"`
+	Language  *string             `json:"language"`
+	Auth      *HandshakeAuth      `json:"auth"`
+	Peers     *HandshakePeers     `json:"peers"`
+	Static    *HandshakeStatic    `json:"static"`
+	About     *About              `json:"about" lantern:"tolerant"`
+	Telemetry *HandshakeTelemetry `json:"telemetry"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1069,23 +1233,32 @@ func (m Account) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From handshake/limits.
 type Limits struct {
-	PageSize          *int64 `json:"page_size"`
-	SaveBody          *int64 `json:"save_body"`
-	SaveSize          *int64 `json:"save_size"`
-	SavesKeptPerTitle *int64 `json:"saves_kept_per_title"`
-	Heartbeat         *int64 `json:"heartbeat"`
-	EventStreams      *int64 `json:"event_streams"`
-	Wait              *int64 `json:"wait"`
-	SyncItems         *int64 `json:"sync_items"`
-	ActivityDays      *int64 `json:"activity_days"`
-	MessageSize       *int64 `json:"message_size"`
-	MessagesPerMinute *int64 `json:"messages_per_minute"`
-	MessagesPerDay    *int64 `json:"messages_per_day"`
-	MessagesKept      *int64 `json:"messages_kept"`
-	MessageDays       *int64 `json:"message_days"`
-	AppBackupSize     *int64 `json:"app_backup_size"`
-	AppBackupsKept    *int64 `json:"app_backups_kept"`
-	AppBackupsNew     *bool  `json:"app_backups_new"`
+	PageSize             *int64   `json:"page_size"`
+	SaveBody             *int64   `json:"save_body"`
+	SaveSize             *int64   `json:"save_size"`
+	SavesKeptPerTitle    *int64   `json:"saves_kept_per_title"`
+	Heartbeat            *int64   `json:"heartbeat"`
+	EventStreams         *int64   `json:"event_streams"`
+	Wait                 *int64   `json:"wait"`
+	SyncItems            *int64   `json:"sync_items"`
+	ActivityDays         *int64   `json:"activity_days"`
+	MessageSize          *int64   `json:"message_size"`
+	MessagesPerMinute    *int64   `json:"messages_per_minute"`
+	MessagesPerDay       *int64   `json:"messages_per_day"`
+	MessagesKept         *int64   `json:"messages_kept"`
+	MessageDays          *int64   `json:"message_days"`
+	MessageLevels        []string `json:"message_levels"`
+	MessageDisplays      []string `json:"message_displays"`
+	MessageActions       []string `json:"message_actions"`
+	MessageRich          *int64   `json:"message_rich"`
+	MessageImage         *int64   `json:"message_image"`
+	MessageViews         *bool    `json:"message_views"`
+	AppBackupSize        *int64   `json:"app_backup_size"`
+	AppBackupsKept       *int64   `json:"app_backups_kept"`
+	AppBackupsNew        *bool    `json:"app_backups_new"`
+	TelemetrySize        *int64   `json:"telemetry_size"`
+	TelemetryDays        *int64   `json:"telemetry_days"`
+	TelemetryHistoryDays *int64   `json:"telemetry_history_days"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1197,6 +1370,22 @@ func (m *Website) UnmarshalJSON(data []byte) error { return model.Decode(data, m
 
 // MarshalJSON writes Website with the fields it kept.
 func (m Website) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// HandshakeTelemetry is the sections of telemetry the server wants and what it does with them; without a use, it takes no document (SPEC.md § 5.10).
+//
+// From handshake/telemetry.
+type HandshakeTelemetry struct {
+	Sections []string `json:"sections" lantern:"required"`
+	Uses     []string `json:"uses" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads HandshakeTelemetry, keeping the fields it does not know.
+func (m *HandshakeTelemetry) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes HandshakeTelemetry with the fields it kept.
+func (m HandshakeTelemetry) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Homebrew is A homebrew (SPEC.md § 8.1).
 //
@@ -1666,6 +1855,22 @@ func (m *Invitations) UnmarshalJSON(data []byte) error { return model.Decode(dat
 // MarshalJSON writes Invitations with the fields it kept.
 func (m Invitations) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// MessageAnswer is PUT <base>/v1/messages/{id}/answer (SPEC.md § 5.9): one of its choices, in place of the answer before.
+//
+// From message-answer.
+type MessageAnswer struct {
+	Schema int64  `json:"schema" lantern:"required"`
+	Choice string `json:"choice" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads MessageAnswer, keeping the fields it does not know.
+func (m *MessageAnswer) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes MessageAnswer with the fields it kept.
+func (m MessageAnswer) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // MessageCreate is POST <base>/v1/messages (SPEC.md § 5.9).
 //
 // From message-create.
@@ -1686,12 +1891,13 @@ func (m *MessageCreate) UnmarshalJSON(data []byte) error { return model.Decode(d
 // MarshalJSON writes MessageCreate with the fields it kept.
 func (m MessageCreate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// MessageRead is POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.
+// MessageRead is POST <base>/v1/messages/read (SPEC.md § 5.9): up_to and everything before it, for every device; and seen, those shown whole, from an account that agreed to say it.
 //
 // From message-read.
 type MessageRead struct {
-	Schema int64  `json:"schema" lantern:"required"`
-	UpTo   string `json:"up_to" lantern:"required"`
+	Schema int64    `json:"schema" lantern:"required"`
+	UpTo   *string  `json:"up_to"`
+	Seen   []string `json:"seen"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1706,11 +1912,12 @@ func (m MessageRead) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From messages.
 type Messages struct {
-	Schema int64     `json:"schema" lantern:"required"`
-	Items  []Message `json:"items" lantern:"required"`
-	Total  *int64    `json:"total"`
-	Unread int64     `json:"unread" lantern:"required"`
-	Next   *string   `json:"next" lantern:"required,nullable"`
+	Schema      int64     `json:"schema" lantern:"required"`
+	Items       []Message `json:"items" lantern:"required"`
+	Total       *int64    `json:"total"`
+	Unread      int64     `json:"unread" lantern:"required"`
+	UnreadQuiet *int64    `json:"unread_quiet"`
+	Next        *string   `json:"next" lantern:"required,nullable"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2072,6 +2279,217 @@ func (m *SyncWrite) UnmarshalJSON(data []byte) error { return model.Decode(data,
 // MarshalJSON writes SyncWrite with the fields it kept.
 func (m SyncWrite) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// Telemetry is what a console tells a server about itself (SPEC.md § 5.10), once its user agreed.
+//
+// From common.json#/$defs/telemetry.
+type Telemetry struct {
+	Schema      *int64              `json:"schema"`
+	Consent     string              `json:"consent" lantern:"required"`
+	Uses        []string            `json:"uses" lantern:"required"`
+	HistoryDays *int64              `json:"history_days" lantern:"nullable"`
+	Refused     []string            `json:"refused"`
+	App         ClientApp           `json:"app" lantern:"required"`
+	System      *TelemetrySystem    `json:"system"`
+	Apps        []TelemetryApp      `json:"apps"`
+	Homebrew    []TelemetryHomebrew `json:"homebrew"`
+	Play        *TelemetryPlay      `json:"play"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+	// Nulls holds the optional fields that were given as null, so that they are written back as null.
+	Nulls map[string]bool `json:"-"`
+}
+
+// UnmarshalJSON reads Telemetry, keeping the fields it does not know.
+func (m *Telemetry) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Telemetry with the fields it kept.
+func (m Telemetry) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetrySystem is A console's system (SPEC.md § 5.10).
+//
+// From common.json#/$defs/telemetry_system.
+type TelemetrySystem struct {
+	Model   *string                `json:"model"`
+	Version *string                `json:"version"`
+	Custom  *TelemetrySystemCustom `json:"custom"`
+	Modules []TelemetryModule      `json:"modules"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetrySystem, keeping the fields it does not know.
+func (m *TelemetrySystem) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetrySystem with the fields it kept.
+func (m TelemetrySystem) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetrySystemCustom is the modified system, its name a word of the profile.
+//
+// From common.json#/$defs/telemetry_system/custom.
+type TelemetrySystemCustom struct {
+	Name    string  `json:"name" lantern:"required"`
+	Version *string `json:"version"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetrySystemCustom, keeping the fields it does not know.
+func (m *TelemetrySystemCustom) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetrySystemCustom with the fields it kept.
+func (m TelemetrySystemCustom) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryModule is what runs in the background of a console (SPEC.md § 5.10).
+//
+// From common.json#/$defs/telemetry_module.
+type TelemetryModule struct {
+	ID      *string `json:"id"`
+	Name    string  `json:"name" lantern:"required"`
+	Version *string `json:"version"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryModule, keeping the fields it does not know.
+func (m *TelemetryModule) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryModule with the fields it kept.
+func (m TelemetryModule) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryApp is an app installed on a console (SPEC.md § 5.10, § 6.1).
+//
+// From common.json#/$defs/telemetry_app.
+type TelemetryApp struct {
+	TitleID     string  `json:"title_id" lantern:"required"`
+	AppID       string  `json:"app_id" lantern:"required"`
+	Type        string  `json:"type" lantern:"required"`
+	VersionCode int64   `json:"version_code" lantern:"required"`
+	VersionName *string `json:"version_name"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryApp, keeping the fields it does not know.
+func (m *TelemetryApp) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryApp with the fields it kept.
+func (m TelemetryApp) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryHomebrew is A homebrew on a console (SPEC.md § 5.10): by its id or, without one, its name.
+//
+// From common.json#/$defs/telemetry_homebrew.
+type TelemetryHomebrew struct {
+	ID      *string `json:"id"`
+	Name    *string `json:"name"`
+	Version *string `json:"version"`
+	Build   *int64  `json:"build"`
+	Source  *string `json:"source"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryHomebrew, keeping the fields it does not know.
+func (m *TelemetryHomebrew) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryHomebrew with the fields it kept.
+func (m TelemetryHomebrew) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryPlay is minutes played, by game and by week (SPEC.md § 5.10): a week not covered is not known, never 0.
+//
+// From common.json#/$defs/telemetry_play.
+type TelemetryPlay struct {
+	FirstWeek string                `json:"first_week" lantern:"required"`
+	LastWeek  string                `json:"last_week" lantern:"required"`
+	Partial   []string              `json:"partial"`
+	Titles    []TelemetryPlayTitles `json:"titles" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryPlay, keeping the fields it does not know.
+func (m *TelemetryPlay) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryPlay with the fields it kept.
+func (m TelemetryPlay) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryPlayTitles is telemetryPlayTitles.
+//
+// From common.json#/$defs/telemetry_play/titles[].
+type TelemetryPlayTitles struct {
+	TitleID string           `json:"title_id" lantern:"required"`
+	Weeks   map[string]int64 `json:"weeks" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryPlayTitles, keeping the fields it does not know.
+func (m *TelemetryPlayTitles) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryPlayTitles with the fields it kept.
+func (m TelemetryPlayTitles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryEntries is GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).
+//
+// From telemetry-entries.
+type TelemetryEntries struct {
+	Schema int64            `json:"schema" lantern:"required"`
+	Items  []TelemetryEntry `json:"items" lantern:"required"`
+	Total  *int64           `json:"total"`
+	Next   *string          `json:"next" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryEntries, keeping the fields it does not know.
+func (m *TelemetryEntries) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryEntries with the fields it kept.
+func (m TelemetryEntries) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryEntry is what a server keeps of one console and app (SPEC.md § 5.10), without the document.
+//
+// From common.json#/$defs/telemetry_entry.
+type TelemetryEntry struct {
+	Schema    *int64                 `json:"schema"`
+	Platform  string                 `json:"platform" lantern:"required"`
+	Console   string                 `json:"console" lantern:"required"`
+	Homebrew  string                 `json:"homebrew" lantern:"required"`
+	Received  string                 `json:"received" lantern:"required"`
+	Size      int64                  `json:"size" lantern:"required"`
+	Device    string                 `json:"device" lantern:"required"`
+	DeviceID  string                 `json:"device_id" lantern:"required"`
+	Uses      []string               `json:"uses" lantern:"required"`
+	Sections  []string               `json:"sections" lantern:"required"`
+	Refused   []string               `json:"refused" lantern:"required"`
+	Stopped   []string               `json:"stopped" lantern:"required"`
+	History   *TelemetryEntryHistory `json:"history"`
+	Telemetry *Telemetry             `json:"telemetry"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryEntry, keeping the fields it does not know.
+func (m *TelemetryEntry) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryEntry with the fields it kept.
+func (m TelemetryEntry) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryEntryHistory is telemetryEntryHistory.
+//
+// From common.json#/$defs/telemetry_entry/history.
+type TelemetryEntryHistory struct {
+	Since string `json:"since" lantern:"required"`
+	Days  *int64 `json:"days" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryEntryHistory, keeping the fields it does not know.
+func (m *TelemetryEntryHistory) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryEntryHistory with the fields it kept.
+func (m TelemetryEntryHistory) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // Title is what the server knows about a game on one platform (SPEC.md § 7.1).
 //
 // From common.json#/$defs/title.
@@ -2302,8 +2720,10 @@ var DocumentNames = []string{
 	"account-device",
 	"account-device-update",
 	"account-devices",
+	"account-update",
 	"admin-devices",
 	"admin-message-create",
+	"admin-message-recipients",
 	"admin-messages",
 	"admin-pairing-decision",
 	"admin-pairings",
@@ -2334,6 +2754,7 @@ var DocumentNames = []string{
 	"invitation-create",
 	"invitations",
 	"message",
+	"message-answer",
 	"message-create",
 	"message-read",
 	"messages",
@@ -2351,6 +2772,9 @@ var DocumentNames = []string{
 	"sync",
 	"sync-collection",
 	"sync-write",
+	"telemetry",
+	"telemetry-entries",
+	"telemetry-entry",
 	"title",
 	"title-changes",
 	"titles",
@@ -2371,10 +2795,14 @@ func NewDocument(name string) any {
 		return new(AccountDeviceUpdate)
 	case "account-devices":
 		return new(AccountDevices)
+	case "account-update":
+		return new(AccountUpdate)
 	case "admin-devices":
 		return new(AdminDevices)
 	case "admin-message-create":
 		return new(AdminMessageCreate)
+	case "admin-message-recipients":
+		return new(AdminMessageRecipients)
 	case "admin-messages":
 		return new(AdminMessages)
 	case "admin-pairing-decision":
@@ -2435,6 +2863,8 @@ func NewDocument(name string) any {
 		return new(Invitations)
 	case "message":
 		return new(Message)
+	case "message-answer":
+		return new(MessageAnswer)
 	case "message-create":
 		return new(MessageCreate)
 	case "message-read":
@@ -2469,6 +2899,12 @@ func NewDocument(name string) any {
 		return new(SyncCollection)
 	case "sync-write":
 		return new(SyncWrite)
+	case "telemetry":
+		return new(Telemetry)
+	case "telemetry-entries":
+		return new(TelemetryEntries)
+	case "telemetry-entry":
+		return new(TelemetryEntry)
 	case "title":
 		return new(Title)
 	case "title-changes":

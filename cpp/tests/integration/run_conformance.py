@@ -113,7 +113,7 @@ ADMIN = [
 # the long poll of changes (§ 18.3).
 EVENTS = [
     "features.events", "events.stream", "events.resume", "events.bad-token", "events.heartbeat", "events.limit",
-    "events.revoked", "events.long-poll",
+    "events.revoked", "events.long-poll", "events.rating-cap",
 ]
 # Grants for peers (§ 19.3), read with the scope library: the grant key in the handshake, grants that verify.
 # The mirrors it announces (§ 19.2) are read too: the demo runs one, a second server of the same files with no

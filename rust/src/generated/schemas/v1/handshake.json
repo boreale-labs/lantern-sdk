@@ -160,6 +160,10 @@
         "app_backups": {
           "type": "integer",
           "minimum": 0
+        },
+        "telemetry": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -244,6 +248,67 @@
           "maximum": 365,
           "description": "Days a message is kept (SPEC.md § 5.9)."
         },
+        "message_levels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "info"
+              }
+            },
+            {
+              "contains": {
+                "const": "important"
+              }
+            }
+          ],
+          "description": "The levels of a message the server takes; absent, info and important (SPEC.md § 5.9)."
+        },
+        "message_displays": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The values of display it takes; absent, none (SPEC.md § 5.9)."
+        },
+        "message_actions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The kinds of buttons it takes; absent, none (SPEC.md § 5.9)."
+        },
+        "message_rich": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "description": "The most blocks in a message's rich text; absent, it takes none (SPEC.md § 5.9)."
+        },
+        "message_image": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 524288,
+          "description": "The largest image of a message, in bytes; absent, it takes none (SPEC.md § 5.9)."
+        },
+        "message_views": {
+          "const": true,
+          "description": "The server keeps which messages were seen, for the accounts that agree; absent, it does not (SPEC.md § 5.9)."
+        },
         "app_backup_size": {
           "type": "integer",
           "minimum": 1048576,
@@ -258,6 +323,23 @@
         "app_backups_new": {
           "type": "boolean",
           "description": "Whether the server takes new backups of apps; absent, true. At false, those it has are still read and erased (SPEC.md § 9.5)."
+        },
+        "telemetry_size": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 4194304,
+          "description": "The largest telemetry document, in bytes (SPEC.md § 5.10)."
+        },
+        "telemetry_days": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 366,
+          "description": "Days without news after which telemetry is erased (SPEC.md § 5.10)."
+        },
+        "telemetry_history_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Days a console's history is kept; absent where history is offered, without a limit (SPEC.md § 5.10)."
         }
       }
     },
@@ -324,6 +406,32 @@
     },
     "about": {
       "$ref": "common.json#/$defs/about"
+    },
+    "telemetry": {
+      "type": "object",
+      "description": "The sections of telemetry the server wants and what it does with them; without a use, it takes no document (SPEC.md § 5.10).",
+      "properties": {
+        "sections": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_section"
+          }
+        },
+        "uses": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_use"
+          }
+        }
+      },
+      "required": [
+        "sections",
+        "uses"
+      ]
     }
   },
   "required": [
@@ -473,6 +581,39 @@
         "properties": {
           "features": {
             "properties": {
+              "telemetry": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "telemetry"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "telemetry_size",
+              "telemetry_days"
+            ]
+          }
+        },
+        "required": [
+          "limits",
+          "telemetry"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
               "peers": {
                 "minimum": 1
               }
@@ -549,6 +690,9 @@
                 "const": 0
               },
               "app_backups": {
+                "const": 0
+              },
+              "telemetry": {
                 "const": 0
               }
             }

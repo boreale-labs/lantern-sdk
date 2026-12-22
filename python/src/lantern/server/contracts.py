@@ -1,8 +1,8 @@
 """The contracts of the stores a server plugs into LanternApp, as checks a server runs against its own.
 
-A server that keeps its accounts, their activity, messages, requests, change log, sync data or file hashes in its own
-database writes an `Accounts`, an `ActivityStore`, a `MessageStore`, a `RequestStore`, a `ChangeLog`, a `SyncStore` or
-an `IndexStore` (SPEC.md § 5.5, § 5.7 to § 5.9, § 6.4, § 11, § 20).
+A server that keeps its accounts, their activity, messages, telemetry, requests, change log, sync data or file hashes
+in its own database writes an `Accounts`, an `ActivityStore`, a `MessageStore`, a `TelemetryStore`, a `RequestStore`, a
+`ChangeLog`, a `SyncStore` or an `IndexStore` (SPEC.md § 5.5, § 5.7 to § 5.10, § 6.4, § 11, § 20).
 Each check here takes a fresh, empty store and fails with an AssertionError when the store does not behave as the
 toolkit's own do, which it relies on (a SyncStore is made with `limit=3`, a ChangeLog with `keep=3`):
 
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from lantern import sync as syncing
+from lantern._base import JSONObject
 from lantern.digest import sha256_hex
 from lantern.models import AppBackup, AppEncryption, ClientApp, RatingCap
 from lantern.server.accounts import AccountError, Accounts, token_hash, typed_code
@@ -34,6 +35,7 @@ from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
 from lantern.server.messages import MessageStore, StoredMessage, Subject
 from lantern.server.sync import SyncStore
+from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
 from lantern.server.title_requests import RequestStore, StoredRequest
 
 S = TypeVar("S")
@@ -681,6 +683,96 @@ APP_BACKUPS_CONTRACT: tuple[Callable[[AppBackupStore], None], ...] = (
 )
 
 
+# Telemetry (SPEC.md § 5.10).
+
+_TELEMETRY = StoredTelemetry(
+    user="lea",
+    console="Q7rT2mXv9KpLw4ZsB1nYcE",
+    homebrew="org.example.shelf",
+    platform="switch",
+    consent="Zk3vQ0s1T9bXhR7mWc2LpA",
+    received="2026-12-22T19:30:00Z",
+    device="Living room Switch",
+    device_id="d_1",
+    uses=("view", "history"),
+    sections=("system",),
+    refused=("play",),
+    stopped=("messages",),
+    size=64,
+    since="2026-12-01",
+    history_days=None,
+    history_size=32,
+)
+_TELEMETRY_DOCUMENT: JSONObject = {"app": {"name": "Étagère", "version": "2.7.0"}, "system": {"version": "23.0.1"}}
+_TELEMETRY_HISTORY = TelemetryHistory(
+    ({"day": "2026-12-01", "part": "system", "after": {"version": "23.0.1"}},), {"2026-W51": {"0100ABCD00010000": 340}}
+)
+
+
+def an_entry_is_kept_whole(store: TelemetryStore) -> None:
+    kept = store.save(_TELEMETRY, _TELEMETRY_DOCUMENT, _TELEMETRY_HISTORY)
+    assert kept.seq > 0
+    assert kept == dataclasses.replace(_TELEMETRY, seq=kept.seq)
+    assert [*store.entries()] == [*store.entries("lea")] == [kept]
+    assert [*store.entries("ada")] == []
+    assert store.document(kept.key) == _TELEMETRY_DOCUMENT
+    assert store.history(kept.key) == _TELEMETRY_HISTORY
+    other = ("ada", *kept.key[1:])
+    assert store.document(other) is None
+    assert store.history(other) is None
+    limited = dataclasses.replace(kept, history_days=30, since=None, refused=(), stopped=())
+    assert store.save(limited, {"app": {}}, None) == limited
+    assert [*store.entries()] == [limited]
+    assert store.document(kept.key) == {"app": {}}
+    assert store.history(kept.key) is None
+
+
+def an_entry_received_again_comes_last(store: TelemetryStore) -> None:
+    first = store.save(_TELEMETRY, {}, None)
+    second = store.save(dataclasses.replace(_TELEMETRY, homebrew="org.example.frostline"), {}, None)
+    assert second.seq > first.seq
+    changed = store.save(dataclasses.replace(first, uses=("view",)), {}, None)  # a choice stopped: received no later
+    assert [e.seq for e in store.entries()] == [first.seq, second.seq]
+    again = store.save(dataclasses.replace(changed, seq=0), {}, None)
+    assert again.seq > second.seq
+    assert [e.homebrew for e in store.entries("lea")] == ["org.example.frostline", "org.example.shelf"]
+    store.drop(again.key)
+    assert store.save(_TELEMETRY, {}, None).seq > again.seq, "an order given once is not given again"
+
+
+def an_agreement_that_ended_is_remembered(store: TelemetryStore) -> None:
+    key = store.save(_TELEMETRY, _TELEMETRY_DOCUMENT, _TELEMETRY_HISTORY).key
+    store.drop(key)
+    assert store.ended(key) is None
+    store.save(_TELEMETRY, _TELEMETRY_DOCUMENT, _TELEMETRY_HISTORY)
+    store.drop(key, _TELEMETRY.consent)
+    assert [*store.entries()] == []
+    assert store.document(key) is None
+    assert store.history(key) is None
+    assert store.ended(key) == _TELEMETRY.consent
+    assert store.ended(("ada", *key[1:])) is None
+    store.save(dataclasses.replace(_TELEMETRY, consent="b8NwYf6JrD1uEo5SaHi7Mg"), {}, None)
+    assert store.ended(key) is None
+
+
+def an_account_deleted_leaves_no_telemetry(store: TelemetryStore) -> None:
+    key = store.save(_TELEMETRY, {}, None).key
+    store.save(dataclasses.replace(_TELEMETRY, homebrew="org.example.frostline"), {}, None)
+    hers = store.save(dataclasses.replace(_TELEMETRY, user="ada"), {}, None)
+    store.drop(key, _TELEMETRY.consent)
+    store.forget("lea")
+    assert [*store.entries()] == [hers]
+    assert store.ended(key) is None
+
+
+TELEMETRY_CONTRACT: tuple[Callable[[TelemetryStore], None], ...] = (
+    an_entry_is_kept_whole,
+    an_entry_received_again_comes_last,
+    an_agreement_that_ended_is_remembered,
+    an_account_deleted_leaves_no_telemetry,
+)
+
+
 __all__ = [
     "ACCOUNTS_CONTRACT",
     "ACTIVITY_CONTRACT",
@@ -690,5 +782,6 @@ __all__ = [
     "MESSAGES_CONTRACT",
     "REQUESTS_CONTRACT",
     "SYNC_CONTRACT",
+    "TELEMETRY_CONTRACT",
     "run_contract",
 ]

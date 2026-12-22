@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/telemetry.json",
+  "title": "Telemetry",
+  "description": "The body of PUT <base>/v1/telemetry/{console}/{homebrew} (SPEC.md § 5.10).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/telemetry"
+    }
+  ]
+}

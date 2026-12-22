@@ -166,8 +166,9 @@ RAW_VALUES = {"EventData"}
 # Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
 # `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1), a
 # server is shown without what it says of itself (§ 4.2), and a message without a subject of a later kind (§ 5.9,
-# L-5.9-3). The other generators have the same list; min_system has its own reader (src/lenient.cpp).
-IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject"}
+# L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list; min_system has its own reader (src/lenient.cpp).
+IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject",
+           "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets"}
 
 KEEP_MEMBERS = {"Requires"}
 # Arrays whose absence differs from an empty array: std::optional<Vector<…>>.

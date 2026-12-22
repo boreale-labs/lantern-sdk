@@ -208,6 +208,7 @@ const WITH_TOKEN = [
   "events.heartbeat",
   "events.limit",
   "events.revoked",
+  "events.rating-cap",
   "peers.handshake",
   "peers.grant",
   "peer.refused",

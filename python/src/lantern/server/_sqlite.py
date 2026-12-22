@@ -7,12 +7,30 @@ import contextlib
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 
 class StoreSchemaError(Exception):
     """The file was written by a newer version (its `schema` is above this one's): it is left as it is."""
+
+
+def write_ahead(db: sqlite3.Connection, seconds: float = 5.0) -> None:
+    """Turns WAL on. SQLite does not wait here as `busy_timeout` says: of two processes that create the same file at
+    once, the second is told at once that it is locked. So it is asked again, for as long as a write waits."""
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode = WAL").fetchall()
+            return
+        except sqlite3.OperationalError as e:
+            # The primary code of an extended one (SQLITE_BUSY_RECOVERY, SQLITE_BUSY_SNAPSHOT…)
+            if e.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.02)
 
 
 class SqliteFile:
@@ -28,19 +46,16 @@ class SqliteFile:
         self.lock = threading.RLock()
         self.db = sqlite3.connect(name, check_same_thread=False, isolation_level=None)
         try:
-            version = int(self.db.execute("PRAGMA user_version").fetchone()[0])
-            if version > schema:
-                raise StoreSchemaError(
-                    f"This {what} file is of schema {version}, newer than the {schema} this version knows: "
-                    "it is left as it is."
-                )
             self.db.execute("PRAGMA busy_timeout = 5000")
-            self.db.execute("PRAGMA journal_mode = WAL")
+            version = self._version(what, schema)
+            write_ahead(self.db)
             # In WAL, NORMAL syncs at checkpoints, not at each commit: a crash may lose the last commits but
             # never corrupts the file; the default (FULL) costs an fsync per write transaction.
             self.db.execute("PRAGMA synchronous = NORMAL")
             if version == 0:
                 with self.transaction():
+                    # Read again: another process may have created it meanwhile
+                    self._version(what, schema)
                     if self.db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (sentinel,)).fetchone() is None:
                         for statement in tables.split(";"):
                             if statement.strip():
@@ -49,6 +64,16 @@ class SqliteFile:
         except BaseException:
             self.db.close()
             raise
+
+    def _version(self, what: str, schema: int) -> int:
+        """The file's schema; StoreSchemaError when it is newer than `schema`, and nothing was written."""
+        version = int(self.db.execute("PRAGMA user_version").fetchone()[0])
+        if version > schema:
+            raise StoreSchemaError(
+                f"This {what} file is of schema {version}, newer than the {schema} this version knows: "
+                "it is left as it is."
+            )
+        return version
 
     def close(self) -> None:
         with self.lock:
