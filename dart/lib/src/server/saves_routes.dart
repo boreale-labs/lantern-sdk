@@ -364,6 +364,7 @@ extension _Backups on LanternServer {
       await _prune(owner, save);
     });
     _savedEvent(owner, save);
+    await _note(caller, 'save', save.platform, titleId: save.titleId);
     return _jsonReply(request, 201, _saveDocument(save));
   }
 
@@ -499,13 +500,14 @@ extension _Backups on LanternServer {
             ..set('Lantern-Chunk-Size', '${saves.limits.chunk}'); // § 9.3
           return reply;
         default:
-          return _uploadChunk(request, saves, session);
+          return _uploadChunk(request, caller, saves, session);
       }
     });
   }
 
   Future<ServerReply> _uploadChunk(
     ServerRequest request,
+    Caller caller,
     SaveOptions saves,
     UploadSession session,
   ) async {
@@ -585,6 +587,7 @@ extension _Backups on LanternServer {
     await saves.store.keepUpload(session.id, done);
     await _prune(session.user, done);
     _savedEvent(session.user, done);
+    await _note(caller, 'save', done.platform, titleId: done.titleId);
     final reply = await _jsonReply(request, 201, _saveDocument(done));
     reply.headers.set('Upload-Offset', '$received');
     return reply;

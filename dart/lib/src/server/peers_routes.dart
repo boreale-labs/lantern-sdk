@@ -48,7 +48,7 @@ extension _PeerRoutes on LanternServer {
             hider.hidesRated(e.ratings)) {
           continue;
         }
-        for (final p in [e.package, ...?e.packages]) {
+        for (final p in packagesOf(e)) {
           if (p.sha256 == sha) {
             return p.size;
           }

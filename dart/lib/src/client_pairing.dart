@@ -7,7 +7,8 @@ part of 'client.dart';
 extension ClientPairing on Client {
   /// Starts a pairing: the device asks [scopes], with a [key] that binds the
   /// token to it when one is given, and an [invitation]'s code when it was
-  /// invited. Show the code, then poll ([pollPairing]).
+  /// invited. [app] is the client's own name and version, which the user sees
+  /// among their devices. Show the code, then poll ([pollPairing]).
   ///
   /// Throws a [DocumentException] when the request is not one the
   /// specification allows, or the server's code fails the checks of § 5.2
@@ -18,6 +19,7 @@ extension ClientPairing on Client {
     List<String> scopes, {
     SigningKey? key,
     String? invitation,
+    ClientApp? app,
   }) async {
     if (_hello == null) {
       await handshake();
@@ -31,6 +33,7 @@ extension ClientPairing on Client {
     if (scopes.isEmpty) {
       throw const DocumentException('ask for one scope at least', 'scopes');
     }
+    _checkApp(app);
     final unique = scopes.toSet().toList();
     final call = _Call('pairing', '/pairing')
       ..method = 'POST'
@@ -42,6 +45,7 @@ extension ClientPairing on Client {
         'scopes': unique,
         'key': ?key?.document,
         'invitation': ?invitation,
+        'app': ?app?.toJson(),
       })
       ..jsonBody = true;
     final reply = await _send(call);

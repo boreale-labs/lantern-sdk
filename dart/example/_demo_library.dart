@@ -7,6 +7,7 @@
 // real game's.
 
 import 'dart:convert';
+import 'dart:io' show zlib;
 import 'dart:typed_data';
 
 import 'package:lantern_protocol/lantern_protocol.dart';
@@ -237,6 +238,41 @@ Future<MemoryLibrary> demoLibrary({
   await _addExtras(library, android);
   return library;
 }
+
+/// A square PNG of one color, [side] pixels wide: the demo's icon.
+Uint8List demoPng([int side = 96]) {
+  final out = BytesBuilder()
+    ..add(const [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  List<int> number(int n) => [n >> 24, n >> 16 & 255, n >> 8 & 255, n & 255];
+  void chunk(String kind, List<int> data) {
+    final body = [...ascii.encode(kind), ...data];
+    out
+      ..add(number(data.length))
+      ..add(body)
+      ..add(number(_crc32(body)));
+  }
+
+  final row = [
+    0,
+    for (var i = 0; i < side; i++) ...const [0xf2, 0xa9, 0x3b],
+  ];
+  chunk('IHDR', [...number(side), ...number(side), 8, 2, 0, 0, 0]);
+  chunk('IDAT', zlib.encode([for (var i = 0; i < side; i++) ...row]));
+  chunk('IEND', const []);
+  return out.takeBytes();
+}
+
+/// What the demo says of itself (SPEC.md § 4.2).
+ServerAbout demoAbout() => ServerAbout(
+  provider: 'Mira',
+  texts: const {
+    'en': 'A small shelf of games that do not exist.',
+    'fr': "Une petite étagère de jeux qui n'existent pas.",
+  },
+  icon: demoPng(),
+  website: 'https://shelf.example.org/',
+  accountUrl: 'https://shelf.example.org/account',
+);
 
 /// A 1 by 1 PNG: the demo's cover art, which is no game's.
 const List<int> _pixel = [
