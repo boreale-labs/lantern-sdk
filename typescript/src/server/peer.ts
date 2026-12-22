@@ -33,6 +33,7 @@ import { isObject } from "../base.ts";
 import { fromUtf8, utf8 } from "../bytes.ts";
 import type { LanternClient } from "../client/client.ts";
 import { PEER_SERVICE } from "../dnssd.ts";
+import { packagesOf } from "../homebrew.ts";
 import { DATAGRAM, NAME, printable } from "../limits.ts";
 import { GRANT_HEADER, grantKey, plainHttpToPeer, verifyGrant } from "../peers.ts";
 import { short, spkiSha256 } from "../spki.ts";
@@ -357,7 +358,7 @@ export async function peerFiles(
     for await (const a of client.iterApps({ pageSize: 500 })) wanted.add(`${a.sha256}/${a.size}`);
   if (await client.offers("homebrew")) {
     for await (const e of client.iterHomebrew({ pageSize: 500 })) {
-      for (const p of [e.package, ...(e.packages ?? [])]) wanted.add(`${p.sha256}/${p.size}`);
+      for (const p of packagesOf(e)) wanted.add(`${p.sha256}/${p.size}`);
     }
   }
   const files = new Map<string, { path: string; size: number }>();

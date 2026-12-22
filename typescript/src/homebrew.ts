@@ -7,7 +7,8 @@
  *   and the canonical bytes of § 8.2 and § 8.4;
  * - verifySignature() and keyFingerprint(): § 8.4's signature;
  * - installPlan(): where a manifest writes, by the profile's roots (Annex A);
- * - archOk() and pickPackage(): the package of the device's architecture;
+ * - archOk() and pickPackage(): the package of the device's architecture (of its
+ *   console: consoles.ts); packagesOf(): all of them;
  * - portProblems() and launchCheck(): a port's data (§ 8.6);
  * - requiresProblems() and offer(): the requirements of § 8.7.
  *
@@ -243,6 +244,29 @@ export function archOk(p: Package, platform: string, mine?: string): boolean {
   return mine === undefined || ((ARCH_NAMES as readonly string[]).includes(mine) && arch.includes(mine));
 }
 
+/**
+ * Every package of an entry (SPEC.md § 8.2): `package`, those of other architectures (`packages`), those of other
+ * consoles (`console_packages`).
+ */
+export function packagesOf(entry: Homebrew): Package[] {
+  return [entry.package, ...(entry.packages ?? []), ...(entry.console_packages ?? [])];
+}
+
+/** Every way an entry's `consoles` and `console_packages` break SPEC.md § 8.2 (L-6.1-11, L-8.2-11). */
+export function consoleProblems(entry: Homebrew): string[] {
+  const others = entry.console_packages ?? [];
+  const named = packagesOf(entry).flatMap((p) => p.consoles ?? []);
+  if (named.length === 0 && others.length === 0) return [];
+  const out: string[] = [];
+  const prof = profile(entry.platform);
+  if (prof !== undefined && prof.consoles.length === 0)
+    out.push(`consoles on ${entry.platform}, whose profile names none`);
+  if (others.length > limits.CONSOLE_PACKAGES) out.push(`more than ${limits.CONSOLE_PACKAGES} console_packages`);
+  if (others.some((p) => (p.consoles?.length ?? 0) === 0)) out.push("a package of console_packages without consoles");
+  if (others.length > 0 && new Set(named).size !== named.length) out.push("a console in two packages");
+  return out;
+}
+
 /** The package a device of architecture `mine` installs (SPEC.md § 8.2): one whose arch lists it, else one without arch. */
 export function pickPackage(entry: Homebrew, mine: string | undefined): Package | undefined {
   const packages = [entry.package, ...(entry.packages ?? [])];
@@ -297,7 +321,7 @@ export function portProblems(entry: Homebrew): string[] {
     .filter(isGroup)
     .flatMap((d) => d.one_of.map((option) => [...single, ...option.map((f) => f.path)]));
   if ([single, ...groups].some((g) => new Set(g).size !== g.length)) out.push("a data path twice");
-  const served = [entry.package, ...(entry.packages ?? [])];
+  const served = packagesOf(entry);
   const shipped = new Set(served.flatMap((p) => manifestOf(p).map((m) => m.path)));
   const hashes = new Set([
     ...served.map((p) => p.sha256),

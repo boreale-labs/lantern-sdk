@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|journal|requests|sync PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|journal|requests|sync PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|requests|sync PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|requests|sync PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -11,6 +11,7 @@ test expects to read. Every name, key and game in it is fictional.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from datetime import UTC, datetime
@@ -19,9 +20,13 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "python" / "src"))
 
-from lantern._generated.models import RatingCap  # noqa: E402
+from lantern._generated.models import ClientApp, RatingCap  # noqa: E402
+from lantern.server.activity import StoredActivity  # noqa: E402
+from lantern.server.messages import StoredMessage, Subject  # noqa: E402
 from lantern.server.sqlite_accounts import SqliteAccounts  # noqa: E402
+from lantern.server.sqlite_activity import SqliteActivity  # noqa: E402
 from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
+from lantern.server.sqlite_messages import SqliteMessages  # noqa: E402
 from lantern.server.sqlite_requests import SqliteRequests  # noqa: E402
 from lantern.server.sqlite_sync import SqliteSync  # noqa: E402
 from lantern.server.title_requests import StoredRequest  # noqa: E402
@@ -52,6 +57,8 @@ def read_accounts(path: str) -> object:
                     "key": None if d.key is None else d.key.hex(),
                     "rating_cap": cap(d.rating_cap),
                     "suspended": d.suspended,
+                    "app": None if d.app is None else d.app.to_json(),
+                    "last_used": d.last_used,
                     "token_hash": d.token_hash,
                 }
                 for d in accounts.devices()
@@ -68,9 +75,10 @@ def write_accounts(path: str) -> None:
         accounts.create_user("lea", ["saves", "library"])
         accounts.update_user("lea", rating_cap=RatingCap(age=7, unrated="hide"))
         accounts.create_user("ada", ["library"], "frozen")
-        accounts.issue("lea", "console", ["library", "saves"], key=KEY, rating_cap=RatingCap(age=12))
+        accounts.issue("lea", "console", ["library", "saves"], key=KEY, rating_cap=RatingCap(age=12), app=ClientApp(name="Paper Shelf", version="2.1.0"))
         _, other = accounts.issue("ada", "tablet", ["library"])
         accounts.update_device(other.id, suspended=True, device="tablet 2")
+        accounts.used(other.id, "2026-11-07T11:59:00Z")
         accounts.create_invitation("lea", ["library"], LATER, 2, rating_cap=RatingCap(age=10), note="for Noor")
 
 
@@ -129,8 +137,89 @@ def write_sync(path: str) -> None:
         )
 
 
-READ = {"accounts": read_accounts, "journal": read_journal, "requests": read_requests, "sync": read_sync}
-WRITE = {"accounts": write_accounts, "journal": write_journal, "requests": write_requests, "sync": write_sync}
+def read_activity(path: str) -> object:
+    with SqliteActivity(path) as store:
+        return [i.to_json() | {"user": i.user, "device_id": i.device_id} for i in store.activity("lea", "")]
+
+
+def write_activity(path: str) -> None:
+    with SqliteActivity(path) as store:
+        made = StoredActivity(
+            id="a_1",
+            user="lea",
+            kind="download",
+            time="2026-11-07T11:00:00Z",
+            device="console",
+            device_id="d_1",
+            platform="switch",
+            title_id="0100000000000001",
+            name="Frostline",
+        )
+        store.add(made, "")
+        store.add(StoredActivity("a_2", "lea", "signed_out", "2026-11-07T11:30:00Z", "tablet", "d_2"), "")
+
+
+def read_messages(path: str) -> object:
+    with SqliteMessages(path) as store:
+        return {
+            "every": [dataclasses.asdict(m) for m in store.every()],
+            "lea": [m.id for m in store.view("lea")],
+            "ada": [m.id for m in store.view("ada")],
+            "read": store.read_up_to("lea"),
+        }
+
+
+def write_messages(path: str) -> None:
+    with SqliteMessages(path) as store:
+        store.add(
+            StoredMessage(
+                id="m_1",
+                sender="account",
+                by="lea",
+                user="lea",
+                client_id="client-0000000001",
+                created="2026-11-07T11:00:00Z",
+                body="Is it coming?\nThanks",
+                language="en",
+                subject=Subject("title", "switch", "0100000000000001"),
+                device="console",
+            )
+        )
+        store.add(
+            StoredMessage(
+                id="m_2",
+                sender="server",
+                by="ada",
+                user=None,
+                client_id="client-0000000002",
+                created="2026-11-07T11:30:00Z",
+                body="Tonight.",
+                level="important",
+                expires=LATER,
+                author="Ada",
+            ),
+            ["lea", "ada"],
+        )
+        store.mark_read("lea", 1)
+        store.hide("lea", "m_1")
+
+
+READ = {
+    "activity": read_activity,
+    "messages": read_messages,
+    "accounts": read_accounts,
+    "journal": read_journal,
+    "requests": read_requests,
+    "sync": read_sync,
+}
+WRITE = {
+    "activity": write_activity,
+    "messages": write_messages,
+    "accounts": write_accounts,
+    "journal": write_journal,
+    "requests": write_requests,
+    "sync": write_sync,
+}
 
 if __name__ == "__main__":
     action, kind, path = sys.argv[1:4]

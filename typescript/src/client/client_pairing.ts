@@ -1,11 +1,10 @@
 import { SCHEMA } from "../base.ts";
-import { utf8Length } from "../bytes.ts";
 import { Gone, SlowDown } from "../errors.ts";
-import type { PairingCode, PairingToken } from "../generated/models.ts";
+import type { ClientApp, PairingCode, PairingToken } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import type { ServerRecord, ServerStore } from "../pinning.ts";
 import { DeviceKey } from "../signatures.ts";
-import type { Call, ClientOptions } from "./client_common.ts";
+import { type Call, type ClientOptions, deviceText } from "./client_common.ts";
 import { ClientTitles } from "./client_titles.ts";
 import { checkPairingCode, invitationLink, Pairing } from "./pairing.ts";
 import { DeviceSigner } from "./transport.ts";
@@ -17,18 +16,18 @@ export abstract class ClientPairing extends ClientTitles {
   /**
    * Asks to pair: makes a device key (`key: true`, a new one; a DeviceKey given;
    * or false for a bearer-only token), sends it with the device's name, the
-   * scopes asked for and an invitation's code when there is one, and gives what
-   * the device shows. The key of the server's connection is pinned from then on
+   * scopes asked for, an invitation's code when there is one and the app (`app`,
+   * its name and version, that the account's user will see), and gives what the
+   * device shows. The key of the server's connection is pinned from then on
    * when no CA vouched for it.
    */
   async pair(
     device: string,
     scopes: readonly string[],
-    options: { key?: DeviceKey | boolean; invitation?: string } = {},
+    options: { key?: DeviceKey | boolean; invitation?: string; app?: ClientApp } = {},
   ): Promise<Pairing> {
     if (this.hello === undefined) await this.handshake();
-    if (!device.trim() || utf8Length(device) > 512)
-      throw new RangeError("device is the device's name, 512 bytes at most");
+    deviceText(device);
     if (scopes.length === 0) throw new RangeError("ask for one scope at least");
     const want = options.key ?? true;
     const key =
@@ -36,6 +35,7 @@ export abstract class ClientPairing extends ClientTitles {
     const body: Record<string, unknown> = { schema: SCHEMA, device, scopes: [...new Set(scopes)] };
     if (key !== undefined) body["key"] = key.document();
     if (options.invitation !== undefined) body["invitation"] = options.invitation;
+    if (options.app !== undefined) body["app"] = options.app;
     const doc = await this.send<PairingCode>({
       method: "POST",
       path: "/pairing",
@@ -122,15 +122,18 @@ export abstract class ClientPairing extends ClientTitles {
     link: string,
     device: string,
     scopes: readonly string[],
-    options: ClientOptions & { store?: ServerStore } = {},
+    options: ClientOptions & { store?: ServerStore; app?: ClientApp } = {},
   ): Promise<[C, ServerRecord]> {
     const found = invitationLink(link);
-    const { store, ...rest } = options;
+    const { store, app, ...rest } = options;
     const client = new this(
       found.url,
       found.spki !== undefined && rest.transport === undefined ? { ...rest, pin: found.spki } : rest,
     );
-    const pairing = await client.pair(device, scopes, { invitation: found.code });
+    const pairing = await client.pair(device, scopes, {
+      invitation: found.code,
+      ...(app !== undefined ? { app } : {}),
+    });
     const record = await client.waitForPairing(pairing, {
       ...(store !== undefined ? { store } : {}),
       sleep: (s) => new Promise((r) => setTimeout(r, Math.min(s, 1) * 1000)),

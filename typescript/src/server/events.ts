@@ -36,7 +36,10 @@ export interface LibraryChange {
   ratings?: readonly { system: string; rating: string }[];
 }
 
-/** An event kept: its place in the journal, its type, its data, and who may see it. */
+/**
+ * An event kept: its place in the journal, its type, its data, and who may see it. The `unread` of a `message` holds
+ * each account's own count, by its name: whoever reads it is given theirs alone (§ 18.2).
+ */
 export interface HubEvent {
   seq: number;
   event: string;
@@ -54,6 +57,7 @@ export const EVENT_SCOPES: Readonly<Record<string, string>> = {
   save: "saves",
   pairing: "admin",
   sync: "sync.read",
+  message: "messages",
 };
 
 /**

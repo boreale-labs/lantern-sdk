@@ -8,8 +8,9 @@
  *     python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --token et_demo-… --key /tmp/demo.key
  *
  * It offers events (a heartbeat every 5 seconds), grants of a fixed key,
- * sync, save backups (encrypted ones too) and requests in memory, cheat writes
- * and two shelves (sections). Its accounts are the toolkit's own: mira holds every scope it serves, and
+ * sync, save backups (encrypted ones too), requests, the accounts' activity and
+ * their messages in memory, cheat writes and two shelves (sections). It says
+ * who it is (a provider, a text in two languages, an icon drawn here). Its accounts are the toolkit's own: mira holds every scope it serves, and
  * DEMO_TOKEN, her console's, is bound to the device key DEMO_KEY: every
  * request it carries is signed. `--key-file` writes DEMO_KEY's seed (base64)
  * where the conformance suite's `--key` reads it. It prints one JSON line
@@ -19,6 +20,7 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import * as zlib from "node:zlib";
 import * as ed25519 from "../src/ed25519.ts";
 import { bytes, DeviceKey, type Homebrew, homebrew as hb, type Package, type Title } from "../src/index.ts";
 import {
@@ -29,6 +31,7 @@ import {
   MemoryAccounts,
   MemoryLibrary,
   makePackage,
+  ServerAbout,
   writeZip,
 } from "../src/server/index.ts";
 
@@ -46,6 +49,8 @@ export const EVERY_SCOPE = [
   "admin",
   "sync.read",
   "sync.write",
+  "account",
+  "messages",
 ];
 /** The demo's grant key (SPEC.md § 19.3), from a fixed phrase: the demo's alone. */
 export const GRANT_SEED = new Uint8Array(createHash("sha256").update("Demo shelf's fictional grant key").digest());
@@ -77,7 +82,7 @@ async function sign(entry: Homebrew): Promise<void> {
     value: bytes.toBase64(await ed25519.sign(author.privateKey, hb.signedMessage(entry, p))),
   });
   entry.signature = await signature(entry.package);
-  for (const p of entry.packages ?? []) p.signature = await signature(p);
+  for (const p of hb.packagesOf(entry).slice(1)) p.signature = await signature(p);
 }
 
 /**
@@ -476,6 +481,41 @@ export async function demoAccounts(): Promise<MemoryAccounts> {
   return accounts;
 }
 
+/** A square PNG of one colour, drawn here: the demo's icon. */
+export function demoPng(side = 96): Uint8Array {
+  const u32 = (n: number): Buffer => {
+    const out = Buffer.alloc(4);
+    out.writeUInt32BE(n >>> 0);
+    return out;
+  };
+  const chunk = (kind: string, data: Uint8Array): Buffer => {
+    const named = Buffer.concat([Buffer.from(kind, "latin1"), data]);
+    return Buffer.concat([u32(data.length), named, u32(zlib.crc32(named))]);
+  };
+  const row = Buffer.concat([Buffer.of(0), ...Array<Buffer>(side).fill(Buffer.of(0xf2, 0xa9, 0x3b))]);
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+      chunk("IHDR", Buffer.concat([u32(side), u32(side), Buffer.of(8, 2, 0, 0, 0)])),
+      chunk("IDAT", zlib.deflateSync(Buffer.concat(Array<Buffer>(side).fill(row)))),
+      chunk("IEND", new Uint8Array()),
+    ]),
+  );
+}
+
+export function demoAbout(): ServerAbout {
+  return new ServerAbout({
+    provider: "Mira",
+    text: {
+      en: "A small shelf of games that do not exist.",
+      fr: "Une petite étagère de jeux qui n'existent pas.",
+    },
+    icon: demoPng(),
+    website: "https://shelf.example.org/",
+    accountUrl: "https://shelf.example.org/account",
+  });
+}
+
 export async function makeLantern(
   options: Partial<LanternAppOptions> = {},
   extras: { deltas?: boolean; variants?: boolean } = {},
@@ -486,12 +526,16 @@ export async function makeLantern(
     base: BASE,
     software: ["lantern-protocol demo (TypeScript)", "0.1"],
     accounts: await demoAccounts(),
-    // Events with the shortest heartbeat (the suite waits for one), grants, and in memory sync, saves and requests.
+    // Events with the shortest heartbeat (the suite waits for one), grants, and in memory sync, saves, requests, activity and
+    // messages.
     events: { heartbeat: 5 },
     peers: { seed: GRANT_SEED },
     sync: true,
     saves: true,
     requests: true,
+    about: demoAbout(),
+    activity: true,
+    messages: true,
     corsOrigins: [DEMO_ORIGIN],
     ...options,
   });
