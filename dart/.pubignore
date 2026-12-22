@@ -3,3 +3,5 @@
 # and the lock file is not a library's.
 /tools/
 pubspec.lock
+# The package of the SQLite stores is another one
+/sqlite/

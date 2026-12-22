@@ -270,9 +270,16 @@ there.
   as a program (Lantern Core with titles, homebrew and cheats), and, with a
   device paired and the scopes of a household, over the families of accounts
   (`example/serve_accounts.dart` shows them: an invitation, an admin's token,
-  activity and messages). The stores the library brings are in memory: a server
-  that must keep its state across a restart implements the interfaces over its
-  own database.
+  activity and messages). The stores the library brings are in memory. The
+  package [`lantern_protocol_sqlite`](sqlite/README.md), apart so that SQLite
+  stays optional, keeps the activity and the messages in files that survive a
+  restart (`SqliteActivity.open`, `SqliteMessages.open`), the same files as the
+  Python, TypeScript, Rust and Go stores. For the rest, a server that must keep
+  its state implements the interfaces over its own database: every field of a
+  `TokenRecord`, a `StoredRequest`, an `UploadSession` and an
+  `AccountInvitation` is given to its constructor, so it can make again what it
+  reads. Give them all: an `expires`, a `key` or a `ratingCap` left out gives a
+  device more than was approved.
   Past the library and the accounts, the server also offers `events` (SPEC.md
   § 18: the stream `GET /events` and the long poll `GET /changes?wait=`, each
   event seen only by a caller whose scope and rating cap allow it, from the
