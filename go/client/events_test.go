@@ -22,6 +22,7 @@ func stream(w http.ResponseWriter, text string) {
 	w.(http.Flusher).Flush()
 }
 
+// L-18.1-5, L-18.1-9
 func TestEventsResumeWithTheLastIDAfterRetry(t *testing.T) {
 	d, c := newDepot(t)
 	var n atomic.Int32
@@ -96,6 +97,7 @@ func TestEventsRefuseAnOversizedEventAfterGivingWhatCameBefore(t *testing.T) {
 	}
 }
 
+// L-18.1-9
 func TestEventsGiveUpAfterFailuresInARow(t *testing.T) {
 	d, c := newDepot(t)
 	var n atomic.Int32

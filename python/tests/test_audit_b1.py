@@ -107,10 +107,29 @@ def test_an_endless_or_odd_number_is_not_a_crash() -> None:
     assert _seconds("30") == 30
 
 
-def test_a_range_of_thousands_of_digits_is_ignored() -> None:
+# A position of any length is a number (RFC 9110 § 14.1.2): read as past the end of the file, as the other languages do.
+@pytest.mark.parametrize("digits", [19, 20, 5000])
+def test_a_range_of_many_digits_is_a_range(digits: int) -> None:
     from lantern.server.files import parse_range
 
-    assert parse_range("bytes=" + "1" * 5000 + "-", 100) is None
+    huge = "9" * digits
+    assert parse_range(f"bytes={huge}-", 100) == "unsatisfiable"
+    assert parse_range(f"bytes=0-{huge}", 100) == (0, 99)
+    assert parse_range(f"bytes=-{huge}", 100) == (0, 99)
+    assert parse_range(f"bytes={huge}-5", 100) is None
+    assert parse_range(f"bytes={'0' * digits}2-5", 100) == (2, 5)
+
+
+@pytest.mark.parametrize("header", ["bytes={}x", "bytes=1-{}x", "bytes=1{}x"])
+def test_a_long_run_of_blanks_in_a_range_is_read_once(header: str) -> None:
+    from lantern.server.files import parse_range
+
+    assert parse_range(header.format(" " * 60000), 100) is None  # seconds when the pattern goes back over them
+
+
+def test_a_range_is_written_in_ascii_digits() -> None:
+    from lantern.server.files import parse_range
+
     assert parse_range("bytes=٣-", 100) is None  # an Arabic-Indic digit
     assert parse_range("bytes=2-5", 100) == (2, 5)
 

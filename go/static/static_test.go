@@ -105,6 +105,7 @@ func TestLayoutVectors(t *testing.T) {
 
 // A library written then read gives the documents it was given, the way a server's would: its handshake,
 // its pages and files, what is missing, the homebrew to update, the chunk indexes, a download.
+// L-21.1-1
 func TestRoundTrip(t *testing.T) {
 	out, src := export(t, 0)
 	ctx := context.Background()
@@ -488,6 +489,7 @@ func TestExportKeepsAndRefuses(t *testing.T) {
 }
 
 // A library that is not what its documents say is refused, as a server's files would be.
+// L-21.1-2, L-21.3-2
 func TestReadingHostileLibraries(t *testing.T) {
 	ctx := context.Background()
 	out, _ := export(t, 2)

@@ -178,6 +178,7 @@ func TestPeerReplyAndTXTAnnounceSPKI(t *testing.T) {
 
 // The vectors of SPEC.md § 19.5 (vectors/peer-pinning.json, "identity"): a peer's uid is the record's
 // or a reply's, never the instance name (L-19.5-4 to 6).
+// L-19.5-5
 func TestPeerIdentityVectors(t *testing.T) {
 	var v struct {
 		Identity []struct {

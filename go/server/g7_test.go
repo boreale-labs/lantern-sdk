@@ -146,6 +146,7 @@ func TestFamiliesAreOffered(t *testing.T) {
 	sh.get("/cheats").problem(t, 401, "unauthorized")
 }
 
+// L-5.6-1
 func TestRatingCapHidesEverywhere(t *testing.T) {
 	sh := newShelf(t, server.Options{CheatWrites: true})
 	mature := sh.apps[matureTitle]
@@ -244,6 +245,7 @@ func TestRatingCapHidesEverywhere(t *testing.T) {
 	}
 }
 
+// L-6.4-1, L-6.4-2, L-7.3-1
 func TestChangesAndTitleChanges(t *testing.T) {
 	sh := newShelf(t, server.Options{})
 	var changes lantern.Changes
@@ -302,6 +304,7 @@ func TestChangesAndTitleChanges(t *testing.T) {
 	}
 }
 
+// L-6.4-2
 func TestJournalForgets(t *testing.T) {
 	lib := server.NewMemoryLibrary("/api/lantern", server.WithJournal(2))
 	f := newFixtureOver(t, lib, server.Options{})
@@ -333,6 +336,7 @@ func TestJournalForgets(t *testing.T) {
 	}
 }
 
+// L-4.3-8, L-7.1-1, L-7.2-1
 func TestTitlesRoutes(t *testing.T) {
 	lib := server.NewMemoryLibrary("/api/lantern")
 	for _, p := range []string{"android", "linux"} {
@@ -373,6 +377,7 @@ func TestTitlesRoutes(t *testing.T) {
 	}
 }
 
+// L-4.3-4, L-8.1-4, L-8.5-1, L-8.5-2, L-8.5-3
 func TestHomebrewRoutes(t *testing.T) {
 	f := newFixture(t, server.Options{})
 	var page lantern.HomebrewPage
@@ -522,6 +527,7 @@ func TestCheatWrites(t *testing.T) {
 	readOnly.as("et_grown", "DELETE", "/cheats/anything", nil).problem(t, 405, "bad_request")
 }
 
+// L-5.1-6
 func TestCheatWritesNeedTheScope(t *testing.T) {
 	lib := server.NewMemoryLibrary("/api/lantern")
 	if _, err := lib.AddCheat("switch", kidsTitle, "0123456789ABCDEF", "Test", "", "[x]\n"); err != nil {

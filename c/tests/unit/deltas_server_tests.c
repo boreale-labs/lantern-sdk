@@ -378,6 +378,7 @@ static bool body_has(const lantern_server_response* response, const char* part)
     return body.data != NULL && strstr(body.data, part) != NULL;
 }
 
+/* L-22.1-1, L-22.1-2 */
 static void chunks_and_mirrors_are_listed_and_the_index_is_served(void)
 {
     rig r;

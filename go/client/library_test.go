@@ -410,6 +410,7 @@ func TestDownloadIsChecked(t *testing.T) {
 	}
 }
 
+// L-6.6-5
 func TestDownloadRefusesWhatIsNotTheFile(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {

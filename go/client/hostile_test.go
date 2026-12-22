@@ -190,6 +190,7 @@ func deviceKey(t *testing.T) *lantern.SigningKey {
 	return key
 }
 
+// L-5.3-4
 func TestReferenceHostilePinned(t *testing.T) {
 	covers("spki-wrong", "key-changed")
 	t.Run("spki-wrong: a key other than the pinned one is refused before a byte is sent", func(t *testing.T) {

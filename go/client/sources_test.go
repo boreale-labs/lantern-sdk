@@ -145,6 +145,7 @@ func (s *source) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "f", time.Time{}, bytesReader(data))
 }
 
+// L-19.1-1, L-19.1-2, L-19.1-3
 func TestDownloadViaPassesBadSourcesByAndSendsThemNoCredential(t *testing.T) {
 	g, c := newGranter(t)
 	c.SetToken("secret-token", nil)

@@ -274,6 +274,7 @@ static bool body_has(const lantern_server_response* response, const char* part)
     return body.data != NULL && strstr(body.data, part) != NULL;
 }
 
+/* L-8.1-4, L-8.2-5 */
 static void homebrew_is_listed_and_read(void)
 {
     rig r;

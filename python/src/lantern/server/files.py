@@ -14,7 +14,8 @@ from lantern.digest import format_digest, sha256_file, sha256_hex
 from lantern.server.http import FileBody, ProblemError, ServerRequest, ServerResponse, caching_headers
 from lantern.vocabulary import SHA256
 
-_RANGE = re.compile(r"\s*bytes\s*=\s*([0-9]{0,18})\s*-\s*([0-9]{0,18})\s*")
+# The digits and the blanks around them never overlap, so a long run of blanks cannot make it backtrack
+_RANGE = re.compile(r"\s*bytes\s*=\s*(?:([0-9]+)\s*)?-\s*(?:([0-9]+)\s*)?")
 
 
 @dataclass(frozen=True)
@@ -53,18 +54,25 @@ class FileRef:
         return f'"{self.sha256[:32]}"'
 
 
+def _position(digits: str) -> int:
+    """A byte position. One of more digits than any size of a file has is only read as past its end: int()
+    refuses thousands of digits, and the client chooses how many it sends."""
+    digits = digits.lstrip("0")
+    return int(digits or "0") if len(digits) <= 19 else 10**19
+
+
 def parse_range(header: str, size: int) -> tuple[int, int] | str | None:
     """(first, last) byte of a single range (RFC 9110 § 14), "unsatisfiable",
     or None to ignore it (another unit, several ranges, nonsense)."""
     m = _RANGE.fullmatch(header)
-    if not m or (m.group(1) == "" and m.group(2) == ""):
+    if not m or (m[1] is None and m[2] is None):
         return None
-    if m.group(1) == "":
-        n = int(m.group(2))
+    if m[1] is None:
+        n = _position(m[2])
         return (max(0, size - n), size - 1) if n and size else "unsatisfiable"
-    first = int(m.group(1))
-    last = int(m.group(2)) if m.group(2) else size - 1
-    if m.group(2) and last < first:
+    first = _position(m[1])
+    last = _position(m[2]) if m[2] else size - 1
+    if m[2] and last < first:
         return None
     if first >= size:
         return "unsatisfiable"

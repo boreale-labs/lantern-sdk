@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <system_error>
 
 namespace lantern
@@ -11,10 +12,15 @@ namespace lantern
 namespace
 {
 
+// Digits; a number 64 bits do not hold is the largest they do, which is past the end of any file.
 bool number(std::string_view text, std::uint64_t& out) noexcept
 {
     const auto result = std::from_chars(text.data(), text.data() + text.size(), out);
-    return !text.empty() && result.ec == std::errc {} && result.ptr == text.data() + text.size();
+    if (result.ec == std::errc::result_out_of_range)
+        out = std::numeric_limits<std::uint64_t>::max();
+    else if (result.ec != std::errc {})
+        return false;
+    return result.ptr == text.data() + text.size();
 }
 
 } // namespace

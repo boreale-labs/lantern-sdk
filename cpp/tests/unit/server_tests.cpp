@@ -1109,6 +1109,11 @@ TEST_CASE("server: a Range header is read as RFC 9110 and § 6.6 want")
     CHECK(parse("bytes=0-9", 100).verdict == RangeVerdict::satisfiable);
     CHECK(parse("bytes=0-9", 100).last == 9);
     CHECK(parse("bytes=90-", 100).first == 90);
+    // More digits than 64 bits hold: past the end, not nonsense
+    CHECK(parse("bytes=90-99999999999999999999999", 100).last == 99);
+    CHECK(parse("bytes=-99999999999999999999999", 100).first == 0);
+    CHECK(parse("bytes=99999999999999999999999-", 100).verdict == RangeVerdict::unsatisfiable);
+    CHECK(parse("bytes=9-99999999999999999999999x", 100).verdict == RangeVerdict::ignored);
     CHECK(parse("bytes=90-", 100).last == 99);
     CHECK(parse("bytes=-10", 100).first == 90);
     CHECK(parse("bytes=-1000", 100).first == 0);

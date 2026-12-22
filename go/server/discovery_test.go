@@ -16,6 +16,7 @@ import (
 	"github.com/boreale-labs/lantern-sdk/go/server"
 )
 
+// L-4.1-1
 func TestDiscoveryReply(t *testing.T) {
 	f := newFixture(t, server.Options{Name: "Living room shelf"})
 	d := server.NewDiscovery(f.s, 8443)
@@ -48,6 +49,7 @@ func TestDiscoveryReply(t *testing.T) {
 	}
 }
 
+// L-4.1-2
 func TestDiscoveryOnlyLocalAddresses(t *testing.T) {
 	d := server.NewDiscovery(newFixture(t, server.Options{}).s, 443)
 	for _, a := range []string{"192.168.1.20", "10.0.0.1", "172.16.5.5", "127.0.0.1", "::1", "fe80::1", "fd00::1", "169.254.1.1", "100.64.1.1", "::ffff:192.168.1.1"} {
@@ -182,6 +184,7 @@ func txtOf(rdata []byte) map[string]string {
 	return out
 }
 
+// L-4.1-4
 func TestDNSSD(t *testing.T) {
 	f := newFixture(t, server.Options{Name: "Living room: shelf"})
 	d := server.NewDNSSD(f.s, 8443, "nas-box", netip.MustParseAddr("192.168.1.20"))

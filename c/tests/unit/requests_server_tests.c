@@ -416,6 +416,7 @@ static bool first_id(const lantern_server_response* response, char* out, size_t 
     return true;
 }
 
+/* L-11-1, L-11-2, L-11-4, L-11-5 */
 static void exercise_a_store(rig* r)
 {
     lantern_server_response* response = NULL;

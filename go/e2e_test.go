@@ -112,6 +112,7 @@ func archiveOf(t *testing.T, b e2eBackup) []byte {
 	return out
 }
 
+// L-9.4-1
 func TestEncryptedBackupsVectors(t *testing.T) {
 	var v e2eVectors
 	testutil.Vectors(t, "encrypted-saves", &v)

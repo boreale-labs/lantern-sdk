@@ -258,6 +258,43 @@ static bool has_header(const lantern_server_response* response, const char* name
     return false;
 }
 
+/* A header's value, NUL-terminated, in `out` */
+static bool header_copy(const lantern_server_response* response, const char* name, char* out, size_t size)
+{
+    for (size_t i = 0; i < lantern_server_response_header_count(response); ++i)
+    {
+        const lantern_header header = lantern_server_response_header(response, i);
+        if (!same_name(header.name, name) || header.value.size >= size)
+            continue;
+        memcpy(out, header.value.data, header.value.size);
+        out[header.value.size] = '\0';
+        return true;
+    }
+    return false;
+}
+
+/* Whether a header's comma-separated list holds `word`, its case ignored */
+static bool header_lists(const lantern_server_response* response, const char* name, const char* word)
+{
+    char value[1024];
+    if (!header_copy(response, name, value, sizeof(value)))
+        return false;
+    for (char* part = strtok(value, ", "); part != NULL; part = strtok(NULL, ", "))
+    {
+        const lantern_str one = { part, strlen(part) };
+        if (same_name(one, word))
+            return true;
+    }
+    return false;
+}
+
+static long header_number(const lantern_server_response* response, const char* name)
+{
+    char value[32];
+    return header_copy(response, name, value, sizeof(value)) ? strtol(value, NULL, 10) : -1;
+}
+
+/* L-4.2-1 */
 static void the_handshake(void)
 {
     rig r;
@@ -274,14 +311,21 @@ static void the_handshake(void)
     CHECK(has_header(response, "Content-Length", NULL));
     CHECK(!lantern_server_response_file(response, NULL));
     CHECK(STR_EQ(lantern_server_base(r.server), BASE));
-    lantern_server_response_free(response);
-    /* The same, at <base>/v1 */
-    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1", NULL, 0, &response), LANTERN_OK);
-    CHECK(lantern_server_response_status(response) == 200);
+    /* The same document, at <base>/v1 and <base>/v1/ */
+    static const char* const others[] = { BASE "/v1", BASE "/v1/" };
+    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); ++i)
+    {
+        lantern_server_response* other = NULL;
+        REQUIRE_STATUS(ask(&r, "GET", others[i], NULL, 0, &other), LANTERN_OK);
+        CHECK(lantern_server_response_status(other) == 200);
+        CHECK(STR_EQ(lantern_server_response_body(other), lantern_server_response_body(response).data));
+        lantern_server_response_free(other);
+    }
     lantern_server_response_free(response);
     rig_close(&r);
 }
 
+/* L-4.3-2 */
 static void the_apps_of_a_library(void)
 {
     rig r;
@@ -331,6 +375,7 @@ static void read_all(lantern_server_response* response, char* out, size_t room, 
     CHECK(got == 0);
 }
 
+/* L-6.6-1, L-6.6-3, L-6.6-4 */
 static void a_file_whole_and_in_ranges(void)
 {
     rig r;
@@ -379,6 +424,7 @@ static void a_file_whole_and_in_ranges(void)
     rig_close(&r);
 }
 
+/* L-12-1, L-12-2 */
 static void errors_are_problems(void)
 {
     rig r;
@@ -405,6 +451,7 @@ static void errors_are_problems(void)
     rig_close(&r);
 }
 
+/* L-2.5-1, L-2.5-5 */
 static void a_page_of_the_origin_is_let_in(void)
 {
     rig r;
@@ -419,6 +466,156 @@ static void a_page_of_the_origin_is_let_in(void)
     REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/platforms", stranger, 1, &response), LANTERN_OK);
     CHECK(!has_header(response, "Access-Control-Allow-Origin", NULL));
     lantern_server_response_free(response);
+    rig_close(&r);
+}
+
+/* L-2.5-2, L-2.5-3, L-2.5-4 */
+static void a_page_may_read_and_send_the_protocols_headers(void)
+{
+    rig r;
+    REQUIRE(rig_open(&r));
+    static const char* const exposed[] = { "Date", "ETag", "Content-Range", "Accept-Ranges", "Repr-Digest",
+        "Retry-After", "WWW-Authenticate", "Accept-Signature", "Upload-Offset", "Upload-Length",
+        "Lantern-Chunk-Size", "Allow", "Deprecation", "Sunset", "Link" };
+    const char* const page[][2]        = { { "Origin", "https://app.example.org" } };
+    lantern_server_response* response  = NULL;
+    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/platforms", page, 1, &response), LANTERN_OK);
+    for (size_t i = 0; i < sizeof(exposed) / sizeof(exposed[0]); ++i)
+        CHECK(header_lists(response, "Access-Control-Expose-Headers", exposed[i]));
+    lantern_server_response_free(response);
+
+    /* The question a browser asks first */
+    const char* const preflight[][2] = { { "Origin", "https://app.example.org" },
+        { "Access-Control-Request-Method", "PATCH" },
+        { "Access-Control-Request-Headers", "authorization, signature, if-match, upload-offset, x-other" } };
+    REQUIRE_STATUS(ask(&r, "OPTIONS", BASE "/v1/apps", preflight, 3, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 204);
+    CHECK(has_header(response, "Access-Control-Allow-Origin", "https://app.example.org"));
+    CHECK(header_lists(response, "Access-Control-Allow-Methods", "PATCH"));
+    static const char* const allowed[] = { "Authorization", "Signature", "If-Match", "Upload-Offset" };
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i)
+        CHECK(header_lists(response, "Access-Control-Allow-Headers", allowed[i]));
+    CHECK(!header_lists(response, "Access-Control-Allow-Headers", "x-other"));
+    CHECK(!header_lists(response, "Access-Control-Allow-Headers", "*"));
+    CHECK(header_number(response, "Access-Control-Max-Age") >= 600);
+    lantern_server_response_free(response);
+    rig_close(&r);
+}
+
+/* L-6.6-2, L-6.6-6, L-6.6-7 */
+static void a_file_resumed_keeps_its_digest_and_its_tag(void)
+{
+    rig r;
+    REQUIRE(rig_open(&r));
+    lantern_server_response* response = NULL;
+    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/files/f_frostline", NULL, 0, &response), LANTERN_OK);
+    char digest[96], etag[96];
+    REQUIRE(header_copy(response, "Repr-Digest", digest, sizeof(digest)));
+    REQUIRE(header_copy(response, "ETag", etag, sizeof(etag)));
+    CHECK(etag[0] == '"'); /* a strong one */
+    lantern_server_response_free(response);
+
+    /* The digest of the whole file, on a range and on HEAD */
+    const char* const same[][2] = { { "Range", "bytes=2-5" }, { "If-Range", etag } };
+    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/files/f_frostline", same, 2, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 206);
+    CHECK(has_header(response, "Repr-Digest", digest));
+    lantern_server_response_free(response);
+    REQUIRE_STATUS(ask(&r, "HEAD", BASE "/v1/files/f_frostline", NULL, 0, &response), LANTERN_OK);
+    CHECK(has_header(response, "Repr-Digest", digest));
+    lantern_server_response_free(response);
+
+    /* Another file since: the whole of it */
+    const char* const changed[][2] = { { "Range", "bytes=2-5" }, { "If-Range", "\"another\"" } };
+    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/files/f_frostline", changed, 2, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 200);
+    CHECK(has_header(response, "Content-Length", "16"));
+    lantern_server_response_free(response);
+
+    /* Several ranges: the whole file, never multipart; more digits than a number holds: past the end */
+    const char* const several[][2] = { { "Range", "bytes=0-1, 5-6" } };
+    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/files/f_frostline", several, 1, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 200);
+    CHECK(has_header(response, "Content-Length", "16"));
+    lantern_server_response_free(response);
+    const char* const huge[][2] = { { "Range", "bytes=10-99999999999999999999" } };
+    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/files/f_frostline", huge, 1, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 206);
+    CHECK(has_header(response, "Content-Range", "bytes 10-15/16"));
+    lantern_server_response_free(response);
+    const char* const beyond[][2] = { { "Range", "bytes=99999999999999999999-" } };
+    REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/files/f_frostline", beyond, 1, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 416);
+    lantern_server_response_free(response);
+    rig_close(&r);
+}
+
+/* L-2.3-7, L-2.4-3, L-2.4-4, L-2.4-5, L-2.4-6, L-4.3-2, L-4.3-3, L-4.3-5 */
+static void a_listings_parameters_are_read_as_written(void)
+{
+    static const struct
+    {
+        const char* target;
+        const char* platform; /* Lantern-Platform, or NULL */
+        int status;
+        bool listed;
+    } cases[] = {
+        { BASE "/v1/apps?platform=&type=", NULL, 200, true }, /* empty: absent */
+        { BASE "/v1/apps?of-a-later-version=1", NULL, 200, true }, /* unknown: ignored */
+        { BASE "/v1/apps?platform=switch", "android", 200, true }, /* the query overrides the header */
+        { BASE "/v1/apps", "android", 200, false }, /* nothing for it: empty, no error */
+        { BASE "/v1/apps?type=base&type=dlc", NULL, 400, false }, /* given twice */
+        { BASE "/v1/apps?platform=Not%20a%20platform", NULL, 400, false }, /* no platform's name */
+    };
+    rig r;
+    REQUIRE(rig_open(&r));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        const char* const platform[][2]   = { { "Lantern-Platform", cases[i].platform } };
+        const size_t count                = cases[i].platform != NULL ? 1 : 0;
+        lantern_server_response* response = NULL;
+        REQUIRE_STATUS(ask(&r, "GET", cases[i].target, platform, count, &response), LANTERN_OK);
+        CHECK(lantern_server_response_status(response) == cases[i].status);
+        CHECK(body_has(response, "a_frostline") == cases[i].listed);
+        if (cases[i].status == 200 && !cases[i].listed)
+            CHECK(body_has(response, "\"items\":[]") && body_has(response, "\"next\":null"));
+        char etag[96] = "";
+        CHECK(header_copy(response, "ETag", etag, sizeof(etag)) == (cases[i].status == 200));
+        lantern_server_response_free(response);
+
+        /* HEAD: the same status and headers, no body */
+        REQUIRE_STATUS(ask(&r, "HEAD", cases[i].target, platform, count, &response), LANTERN_OK);
+        CHECK(lantern_server_response_status(response) == cases[i].status);
+        CHECK(lantern_server_response_body(response).size == 0);
+        if (cases[i].status == 200)
+            CHECK(has_header(response, "ETag", etag));
+        lantern_server_response_free(response);
+    }
+    rig_close(&r);
+}
+
+/* L-5.1-1, L-5.1-5 */
+static void no_other_scheme_than_bearer(void)
+{
+    static const char* const given[]
+        = { "Basic bWlyYTpzZWNyZXQ=", "Digest username=\"mira\"", "Bearer nobody" };
+    rig r;
+    REQUIRE(rig_open(&r));
+    for (size_t i = 0; i < sizeof(given) / sizeof(given[0]); ++i)
+    {
+        const char* const headers[][2]    = { { "Authorization", given[i] } };
+        lantern_server_response* response = NULL;
+        REQUIRE_STATUS(ask(&r, "GET", BASE "/v1/apps", headers, 1, &response), LANTERN_OK);
+        CHECK(lantern_server_response_status(response) == 401);
+        char challenge[160];
+        REQUIRE(header_copy(response, "WWW-Authenticate", challenge, sizeof(challenge)));
+        CHECK(strncmp(challenge, "Bearer", 6) == 0);
+        /* Said of a token alone */
+        CHECK(
+            (strstr(challenge, "error=\"invalid_token\"") != NULL) == (strncmp(given[i], "Bearer", 6) == 0));
+        CHECK(strstr(challenge, "Basic") == NULL);
+        lantern_server_response_free(response);
+    }
     rig_close(&r);
 }
 
@@ -669,7 +866,12 @@ const test_case server_tests[] = {
     { "server: the handshake", the_handshake },
     { "server: the apps of a library of callbacks", the_apps_of_a_library },
     { "server: a file whole, in a range, by HEAD, and unknown", a_file_whole_and_in_ranges },
+    { "server: a file resumed keeps its digest and its tag", a_file_resumed_keeps_its_digest_and_its_tag },
+    { "server: a listing's parameters are read as written", a_listings_parameters_are_read_as_written },
     { "server: errors are problems", errors_are_problems },
+    { "server: no other scheme than Bearer", no_other_scheme_than_bearer },
+    { "server: a page may read and send the protocol's headers",
+        a_page_may_read_and_send_the_protocols_headers },
     { "server: CORS for the allowed origin only", a_page_of_the_origin_is_let_in },
     { "server: a failing library is a 500, a failing reader its status", a_failing_library_is_a_500 },
     { "server: a bad app of the library is refused", a_library_that_gives_a_bad_app_is_told },

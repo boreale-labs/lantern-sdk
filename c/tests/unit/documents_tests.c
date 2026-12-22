@@ -104,6 +104,7 @@ static char* schema_member(char* text)
     return at != NULL ? at : strstr(text, "\"schema\":1");
 }
 
+/* L-3.2-2, L-3.2-3 */
 static void every_reader_and_the_schema_rule(void)
 {
     for (size_t i = 0; i < sizeof(documents) / sizeof(documents[0]); ++i)

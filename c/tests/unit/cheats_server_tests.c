@@ -412,6 +412,7 @@ static int status_of(
     "{\"schema\":1,\"platform\":\"switch\",\"title_id\":\"0100EF5600030000\",\"build_id\":"                  \
     "\"0123456789ABCDEF\",\"source\":\"Mira\",\"note\":\"Tide\",\"text\":\"" text "\"}"
 
+/* L-10-1, L-10-2 */
 static void cheat_sets_are_listed_and_read(void)
 {
     rig r;

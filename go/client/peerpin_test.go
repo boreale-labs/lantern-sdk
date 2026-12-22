@@ -91,6 +91,7 @@ func TestPeerFirstSightPinsAndKnownGoesOn(t *testing.T) {
 	}
 }
 
+// L-19.6-1, L-19.6-3, L-19.6-5
 func TestPeerStatesThatAskRefuseByDefaultAndSendNoGrant(t *testing.T) {
 	older := newPeerFixture(t, true) // an older peer: HTTPS, no announced fingerprint
 	older.peer.SPKI = ""
@@ -128,6 +129,7 @@ func TestPeerStatesThatAskRefuseByDefaultAndSendNoGrant(t *testing.T) {
 	}
 }
 
+// L-19.6-4, L-19.6-7
 func TestPeerChoices(t *testing.T) {
 	// trust once: the file comes, nothing is kept, the next transfer asks again
 	f := newPeerFixture(t, true)
@@ -176,6 +178,7 @@ func TestPeerChoices(t *testing.T) {
 	}
 }
 
+// L-19.6-6
 func TestPeerPinBelongsToItsUidAndTheServerGetsTheFile(t *testing.T) {
 	f := newPeerFixture(t, true)
 	if err := f.open(); err != nil { // pinned for p1

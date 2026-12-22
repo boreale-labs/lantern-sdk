@@ -456,6 +456,7 @@ static void patch(rig* r, const char* collection, const char* generation, const 
         lantern_server_response_free(response);
 }
 
+/* L-20.4-1, L-20.4-2, L-20.4-4, L-20.4-6, L-20.5-1 */
 static void exercise_a_store(rig* r)
 {
     lantern_server_response* response = NULL;
@@ -508,6 +509,12 @@ static void exercise_a_store(rig* r)
     CHECK(body_has(response, "\"deleted\":true"));
     lantern_server_response_free(response);
     CHECK(status_of(r, "GET", BASE "/v1/sync/wishes?since=9", MIRA, NULL) == 400);
+    /* A device whose clock runs ahead: the server's own time is kept (2026-09-21T14:13:20Z) */
+    patch(r, "wishes", generation, WISH("switch/" MOON, MOON, "2100-01-01T00:00:00.000Z"), MIRA, 200,
+        &response);
+    CHECK(body_has(response, "\"updated\":\"2026-09-21T14:13:20.000Z\""));
+    CHECK(!body_has(response, "2100-01-01"));
+    lantern_server_response_free(response);
     /* Erasing gives the account a new generation, and the old one is refused */
     patch(r, "wishes", generation, WISH(WISH_KEY, LAMP, "2026-09-04T10:00:00.000Z"), MIRA, 200, NULL);
     CHECK(status_of(r, "DELETE", BASE "/v1/sync", MIRA, NULL) == 204);
@@ -515,8 +522,9 @@ static void exercise_a_store(rig* r)
     REQUIRE(generation_of(r, fresh, sizeof(fresh)));
     CHECK(strcmp(generation, fresh) != 0);
     patch(r, "wishes", generation, WISH(WISH_KEY, LAMP, "2026-09-05T10:00:00.000Z"), MIRA, 409, NULL);
-    REQUIRE_STATUS(ask(r, "GET", BASE "/v1/sync/wishes", MIRA, NULL, &response), LANTERN_OK);
-    CHECK(!body_has(response, WISH_KEY));
+    REQUIRE_STATUS(ask(r, "GET", BASE "/v1/sync/wishes?since=0", MIRA, NULL, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 200);
+    CHECK(body_has(response, "\"items\":[]")); /* the deletions went too */
     lantern_server_response_free(response);
     /* One collection alone: the other keeps its items */
     patch(r, "wishes", fresh, WISH(WISH_KEY, LAMP, "2026-09-06T10:00:00.000Z"), MIRA, 200, NULL);
@@ -537,7 +545,7 @@ static void the_apps_callbacks_keep_the_sync_data(void)
     exercise_a_store(&r);
     CHECK(r.state.overviews >= 4);
     CHECK(r.state.reads >= 4);
-    CHECK(r.state.writes == 4);
+    CHECK(r.state.writes == 5);
     CHECK(r.state.erased == 2);
     /* Deleting an account erases its sync data (§ 20.5, L-20.5-3) */
     CHECK(status_of(&r, "DELETE", BASE "/v1/admin/users/noor?confirm=noor", MIRA, NULL) == 204);
@@ -554,6 +562,7 @@ static void the_librarys_own_store_keeps_it_in_memory(void)
     rig_close(&r);
 }
 
+/* L-20.5-4 */
 static void a_collection_holds_the_items_the_limit_allows(void)
 {
     rig r;
