@@ -7,6 +7,9 @@
 # playground, which bundles the TypeScript library), so its checks pass.
 # Merging it creates the vX.Y.Z tag and the GitHub release, which starts
 # release.yml: the packages built, attested and published.
+#
+# By hand on another branch, or with "dry-run", it only writes in the run's
+# summary what it would do with that branch's configuration.
 name: release-please
 
 on:
@@ -14,12 +17,18 @@ on:
     branches: [ main ]
   # Again by hand, e.g. after a failure of GitHub's API
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Only say what it would do (always so on another branch than main)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  pull-requests: read   # the dry run's; the rest is done with the release app's token
 
 concurrency:
-  group: release-please
+  group: release-please-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -27,26 +36,17 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      # A token of the release GitHub App, not GITHUB_TOKEN: the release it
-      # creates starts release.yml (one GITHUB_TOKEN creates starts nothing),
-      # and its pushes to the release pull request start the checks. Without
-      # the app (not set up yet: RELEASING.md), nothing is released.
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app-token
-        if: vars.RELEASE_APP_CLIENT_ID != '' || vars.RELEASE_APP_ID != ''
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID || vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+      # Shared by the repositories of the organisation: the release app's token
+      # (the release it creates starts release.yml, and its pushes to the release
+      # pull request start the checks, which GITHUB_TOKEN's would not), a second
+      # try after a failure, an error when the app is missing.
+      - uses: boreale-labs/.github/.github/actions/release-please@4d54434b6147c3b9073f744654766576316976db
         id: release
-        if: vars.RELEASE_APP_CLIENT_ID != '' || vars.RELEASE_APP_ID != ''
         with:
-          token: ${{ steps.app-token.outputs.token }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-      - name: Without the release app
-        if: vars.RELEASE_APP_CLIENT_ID == '' && vars.RELEASE_APP_ID == ''
-        run: echo "No RELEASE_APP_CLIENT_ID (or RELEASE_APP_ID) variable, so no release pull request (RELEASING.md says how to set it up)." >> "$GITHUB_STEP_SUMMARY"
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          target-branch: ${{ github.ref_name }}
+          dry-run: ${{ inputs.dry-run || github.ref != 'refs/heads/main' }}
 
       # The release pull request, as release-please left it
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,6 +90,15 @@ jobs:
           else
             echo "Nothing to bring along." >> "$GITHUB_STEP_SUMMARY"
           fi
+      # The app's token again, which the shared action keeps to itself: only to
+      # commit to this repository
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        if: steps.files.outputs.any == 'true'
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
       # The token only here: the step above runs scripts of the pull
       # request's branch. The files go to jq as files, not arguments: the ABI
       # dump and sdk.json are over the limit of one (.github/scripts/test_release_commit.sh).

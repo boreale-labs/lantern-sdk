@@ -4,6 +4,7 @@
 # Dependabot keeps in step) every week, and each language's dependencies every month, in one PR per language.
 # The pins of the tools run from the workflows (`STATICCHECK_VERSION`, `GOLANGCI_LINT_VERSION`...) are not seen
 # by Dependabot: they go with the release of the SDK concerned.
+# Every title has a scope, which pr-title.yml requires: `ci(deps): …`, `build(go): …`.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -12,6 +13,7 @@ updates:
       interval: weekly
     commit-message:
       prefix: "ci"
+      include: scope
     groups:
       actions:
         patterns: ["*"]
