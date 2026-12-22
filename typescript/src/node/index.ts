@@ -58,6 +58,7 @@ export { JOURNAL_SCHEMA, SqliteJournal } from "./sqlite-journal.ts";
 export { MESSAGES_SCHEMA, SqliteMessageStore } from "./sqlite-messages.ts";
 export { REQUESTS_SCHEMA, SqliteRequestStore } from "./sqlite-requests.ts";
 export { SqliteSyncStore, SYNC_SCHEMA } from "./sqlite-sync.ts";
+export { SqliteTelemetryStore, TELEMETRY_SCHEMA } from "./sqlite-telemetry.ts";
 export { NodeTransport, type NodeTransportOptions, socketSpki } from "./transport.ts";
 export { nodeSha256 };
 

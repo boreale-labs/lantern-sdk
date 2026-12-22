@@ -70,6 +70,7 @@ import { approvalPage, Limiter, PairingDesk, slowDown } from "./pairing.ts";
 import { MemoryRequestStore, type RequestStore } from "./requests.ts";
 import { MemorySaveStore, type SaveStore } from "./saves.ts";
 import { MemorySyncStore, type SyncStore } from "./sync.ts";
+import { MemoryTelemetryStore, TELEMETRY_MOST, TelemetryRecords } from "./telemetry.ts";
 
 /** What a file is of: an app's title, or a homebrew. */
 type Downloaded = Pick<NewActivity, "platform" | "titleId" | "homebrew" | "name">;
@@ -124,6 +125,8 @@ export abstract class AppBase {
   readonly activityDays: number;
   readonly messageStore: MessageStore | undefined;
   readonly messageLimits: MessageLimits;
+  /** The accounts' telemetry (SPEC.md § 5.10), for this server's own pages too; undefined without a store. */
+  readonly telemetry: TelemetryRecords | undefined;
   protected readonly messageMinute: Limiter;
   protected readonly messageDay: Limiter;
   /** The devices whose `lastUsed` is this minute already. */
@@ -244,6 +247,20 @@ export abstract class AppBase {
     this.messageMinute = new Limiter(this.messageLimits.perMinute, 60);
     this.messageDay = new Limiter(this.messageLimits.perDay, 86400);
     this.#messageParts = partsOffered(options.messageParts);
+    const { accounts } = options;
+    if (options.telemetry !== undefined && accounts === undefined)
+      throw new TypeError("telemetry is an account's: give accounts too");
+    if (options.telemetry === undefined && options.telemetrySettings !== undefined)
+      throw new TypeError("telemetrySettings needs telemetry, a store");
+    if (options.telemetry !== undefined && accounts !== undefined)
+      this.telemetry = new TelemetryRecords(
+        options.telemetry === true ? new MemoryTelemetryStore() : options.telemetry,
+        {
+          devices: async (user) => new Set((await accounts.devices(user)).map((d) => d.id)),
+          exists: async (user) => (await accounts.user(user)) !== undefined,
+        },
+        options.telemetrySettings,
+      );
     void this.stopUnsharedViews().catch((e) => this.onError(e));
     for (const origin of options.corsOrigins ?? []) {
       if (origin !== "*" && !ORIGIN.test(origin))
@@ -291,6 +308,8 @@ export abstract class AppBase {
     let limit = BODY_LIMIT;
     if (this.library.writeCheat !== undefined) limit = Math.max(limit, CHEAT_BODY);
     if (this.saveStore !== undefined) limit = Math.max(limit, this.saveBody, this.saveChunk);
+    // The most its settings, which may change while the server runs, can say.
+    if (this.telemetry !== undefined) limit = Math.max(limit, TELEMETRY_MOST);
     return limit + 1024;
   }
 
@@ -694,6 +713,7 @@ export abstract class AppBase {
         r.pattern.every((p, i) => p === segments[i] || (p === "{}" && segments[i] !== "")),
     ).map((r) => ({ route: r, args: segments.filter((_, i) => r.pattern[i] === "{}") }));
     if (matched.length === 0) throw notFound("No such route on this server.");
+    if (matched.some((m) => m.route.family === "telemetry")) await this.telemetry?.refresh();
     matched = matched.filter((m) => this.offered(m.route.family));
     if (matched.length === 0) throw notFound("This server does not offer it.");
     // A literal segment beats a wildcard one: GET /homebrew/updates is the POST route's (405), not an entry named
@@ -832,6 +852,7 @@ export abstract class AppBase {
     if (family === "messages" || family === "admin.messages") return this.messageStore !== undefined;
     if (family === "messages.image" || family === "admin.messages.image")
       return this.messageStore !== undefined && this.messageParts.image > 0;
+    if (family === "telemetry") return this.telemetry?.offered === true; // off, 0 once nothing is kept (L-5.10-5)
     if (family === "icon") return this.about?.iconFile !== undefined;
     if (family === "changes") return this.library.families.has("library") && this.library.journal() !== undefined;
     return this.library.families.has(family);
@@ -924,6 +945,7 @@ export abstract class AppBase {
     if (text) doc["language"] = language; // one language for both (SPEC.md § 4.2)
     if (this.about !== undefined)
       doc["about"] = this.about.document(`${this.base}/v1/server/icon/${this.about.iconName}`, language);
+    await this.telemetry?.refresh();
     const features = this.features(account);
     doc["account"] = acc;
     doc["features"] = features;
@@ -952,6 +974,10 @@ export abstract class AppBase {
       limits["messages_kept"] = m.kept;
       limits["message_days"] = m.days;
       Object.assign(limits, partsLimits(this.messageParts));
+    }
+    if (this.telemetry !== undefined && features["telemetry"]) {
+      Object.assign(limits, this.telemetry.limits());
+      doc["telemetry"] = this.telemetry.announce();
     }
     doc["limits"] = limits;
     return doc;
@@ -1018,20 +1044,22 @@ export abstract class AppBase {
   }
 
   /**
-   * Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6). Notes it in its
-   * account's activity. For a server's own pages too; false when there is no such device.
+   * Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6); the telemetry it sent
+   * last goes with it (L-5.10-33). Notes it in its account's activity. For a server's own pages too; false when there is no such device.
    */
   async revokeDevice(deviceId: string): Promise<boolean> {
     if (this.accounts === undefined) throw new TypeError("this server keeps no accounts");
     const device: Device | undefined = (await this.accounts.devices()).find((d) => d.id === deviceId);
     if (!(await this.accounts.revoke(deviceId))) return false;
-    if (device !== undefined)
+    if (device !== undefined) {
+      await this.telemetry?.deviceGone(device.user, device.id);
       await this.noteActivity({
         user: device.user,
         deviceId: device.id,
         device: device.device,
         kind: "signed_out",
       });
+    }
     this.hub?.wake(); // its streams end (SPEC.md § 18.1)
     return true;
   }

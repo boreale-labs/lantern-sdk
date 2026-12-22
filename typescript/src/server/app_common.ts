@@ -21,6 +21,7 @@ import type { MessageLimits, MessageStore } from "./messages.ts";
 import type { RequestStore } from "./requests.ts";
 import type { SaveStore } from "./saves.ts";
 import type { SyncStore } from "./sync.ts";
+import type { TelemetrySettings, TelemetryStore } from "./telemetry.ts";
 
 export const SCOPE_OF: Readonly<Record<string, string>> = {
   library: "library",
@@ -40,6 +41,7 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   sync: "sync.read",
   "account.read": "account",
   messages: "messages",
+  telemetry: "account",
 };
 /** Browsers (SPEC.md § 2.5): an origin's form, what a preflight may ask for and what a page may read of an answer. */
 export const ORIGIN = /^https?:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/;
@@ -101,6 +103,7 @@ export const ACCOUNT_FAMILIES = new Set([
   "account",
   "account.read",
   "messages",
+  "telemetry",
 ]);
 /** Save kinds (SPEC.md § 9.1), and a slot's form. */
 export const SAVE_KINDS = ["account", "device", "bcat", "cache", "other"];
@@ -201,6 +204,14 @@ export const ROUTES: Route[] = [
     family: "admin.messages.image",
     handler: "hAdminMessageImage",
   },
+  { pattern: ["telemetry"], methods: ["GET", "HEAD", "DELETE"], family: "telemetry", handler: "hTelemetry" },
+  {
+    pattern: ["telemetry", "{}", "{}"],
+    methods: ["GET", "HEAD", "PUT", "DELETE"],
+    family: "telemetry",
+    handler: "hTelemetryOne",
+  },
+  { pattern: ["telemetry", "{}", "{}", "{}"], methods: ["DELETE"], family: "telemetry", handler: "hTelemetryChoice" },
   { pattern: ["pairing"], methods: ["POST"], family: "pairing", handler: "hPairStart" },
   { pattern: ["pairing", "{}"], methods: ["GET"], family: "pairing", handler: "hPairPoll" },
   { pattern: ["admin", "users"], methods: ["GET", "HEAD", "POST"], family: "admin", handler: "hAdminUsers" },
@@ -463,6 +474,17 @@ export interface LanternAppOptions {
    * true for everything, or what differs from it (`{ views: false }`). Without it, a text alone.
    */
   messageParts?: Partial<MessageParts> | true;
+  /**
+   * What the accounts' consoles say of themselves, once their user agreed (SPEC.md § 5.10): where it is kept (true:
+   * MemoryTelemetryStore; `SqliteTelemetryStore` of `lantern-protocol/node` in a file). `app.telemetry` gives it to
+   * this server's own pages.
+   */
+  telemetry?: TelemetryStore | true;
+  /**
+   * The sections the server wants, every use it makes of them (none by default: telemetry is then off), its size and
+   * how long it is kept; `app.telemetry.setSettings()` changes them while the server runs.
+   */
+  telemetrySettings?: Partial<TelemetrySettings>;
   /**
    * Browsers (SPEC.md § 2.5): the origins whose pages may read this server (`https://app.example.org`: a scheme,
    * a host and a port, no path), or `["*"]` for every one. None by default: no origin is allowed until the owner

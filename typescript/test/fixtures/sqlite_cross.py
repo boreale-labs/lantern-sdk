@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|requests|sync PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|requests|sync PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|requests|sync|telemetry PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|requests|sync|telemetry PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -30,6 +30,8 @@ from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
 from lantern.server.sqlite_messages import SqliteMessages  # noqa: E402
 from lantern.server.sqlite_requests import SqliteRequests  # noqa: E402
 from lantern.server.sqlite_sync import SqliteSync  # noqa: E402
+from lantern.server.sqlite_telemetry import SqliteTelemetry  # noqa: E402
+from lantern.server.telemetry import StoredTelemetry, TelemetryHistory  # noqa: E402
 from lantern.server.title_requests import StoredRequest  # noqa: E402
 from lantern.sync import Item  # noqa: E402
 
@@ -255,6 +257,47 @@ def write_rich_messages(path: str) -> None:
         store.hide("lea", "m_1")
 
 
+def read_telemetry(path: str) -> object:
+    with SqliteTelemetry(path) as store:
+        found = [(e, store.history(e.key)) for e in store.entries()]
+        return {
+            "entries": [dataclasses.asdict(e) for e, _ in found],
+            "documents": [store.document(e.key) for e, _ in found],
+            "histories": [None if h is None else h.to_json() for _, h in found],
+            "ended": store.ended(("lea", "Hq3mUe5YpB0dWt6KoGx9Cr", "org.example.exampleshelf")),
+        }
+
+
+def write_telemetry(path: str) -> None:
+    with SqliteTelemetry(path) as store:
+        entry = StoredTelemetry(
+            user="lea",
+            console="k7Xc2Rj9TqLw4VbZs81NfA",
+            homebrew="org.example.exampleshelf",
+            platform="switch",
+            consent="Zk3vQ0s1T9bXhR7mWc2LpA",
+            received="2026-12-22T19:30:00Z",
+            device="Console du salon",
+            device_id="d_1",
+            uses=("view", "history"),
+            sections=("system",),
+            refused=("apps", "play"),
+            stopped=("messages",),
+            size=75,
+            since="2026-12-01",
+            history_days=None,
+            history_size=120,
+        )
+        document = {"app": {"name": "Étagère", "version": "2.7.0"}, "system": {"version": "23.0.1"}}
+        changes = ({"day": "2026-12-01", "part": "system", "after": {"version": "23.0.1"}},)
+        store.save(entry, document, TelemetryHistory(changes, {"2026-W51": {"0100ABCD00010000": 340}}))
+        plain = dataclasses.replace(entry, homebrew="org.example.frostline-notes", since=None, history_days=30, history_size=0)
+        store.save(plain, {"app": {}}, None)
+        gone = dataclasses.replace(entry, console="Hq3mUe5YpB0dWt6KoGx9Cr")
+        store.save(gone, document, None)
+        store.drop(gone.key, gone.consent)
+
+
 READ = {
     "activity": read_activity,
     "messages": read_messages,
@@ -263,6 +306,7 @@ READ = {
     "journal": read_journal,
     "requests": read_requests,
     "sync": read_sync,
+    "telemetry": read_telemetry,
 }
 WRITE = {
     "activity": write_activity,
@@ -272,6 +316,7 @@ WRITE = {
     "journal": write_journal,
     "requests": write_requests,
     "sync": write_sync,
+    "telemetry": write_telemetry,
 }
 
 if __name__ == "__main__":

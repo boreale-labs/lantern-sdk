@@ -1,7 +1,7 @@
 /**
  * The same SQLite file opens on both sides: what the TypeScript stores of `lantern-protocol/node` write, the
  * Python library's stores read as it is, and the other way round (accounts, activity, journal, messages,
- * requests, sync). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
+ * requests, sync, telemetry). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
  * `SqliteEventHub`'s table is TypeScript's own, and has no Python side to read.
  */
 
@@ -20,8 +20,15 @@ import {
   SqliteMessageStore,
   SqliteRequestStore,
   SqliteSyncStore,
+  SqliteTelemetryStore,
 } from "../../src/node/index.ts";
-import type { NewActivity, NewMessage, StoredImage } from "../../src/server/index.ts";
+import type {
+  NewActivity,
+  NewMessage,
+  StoredImage,
+  StoredTelemetry,
+  TelemetryHistory,
+} from "../../src/server/index.ts";
 import { PACKAGE, PYTHON } from "../helpers.ts";
 
 const run = promisify(execFile);
@@ -125,6 +132,38 @@ const RICH: NewMessage = {
   ],
 };
 const [SEEN, ANSWERED] = ["2026-11-07T11:31:00Z", "2026-11-07T11:32:00Z"];
+
+/** What write_telemetry of the Python side keeps: an entry with its history, one without, and one that ended. */
+const ENTRY: Omit<StoredTelemetry, "seq"> = {
+  user: "lea",
+  console: "k7Xc2Rj9TqLw4VbZs81NfA",
+  homebrew: "org.example.exampleshelf",
+  platform: "switch",
+  consent: "Zk3vQ0s1T9bXhR7mWc2LpA",
+  received: "2026-12-22T19:30:00Z",
+  device: "Console du salon",
+  deviceId: "d_1",
+  uses: ["view", "history"],
+  sections: ["system"],
+  refused: ["apps", "play"],
+  stopped: ["messages"],
+  size: 75,
+  since: "2026-12-01",
+  historyDays: null,
+  historySize: 120,
+};
+const { since: _since, ...LIMITED } = {
+  ...ENTRY,
+  homebrew: "org.example.frostline-notes",
+  historyDays: 30,
+  historySize: 0,
+};
+const ENDED = { ...ENTRY, console: "Hq3mUe5YpB0dWt6KoGx9Cr" };
+const DOCUMENT = { app: { name: "Étagère", version: "2.7.0" }, system: { version: "23.0.1" } };
+const PAST: TelemetryHistory = {
+  changes: [{ day: "2026-12-01", part: "system", after: { version: "23.0.1" } }],
+  play: { "2026-W51": { "0100ABCD00010000": 340 } },
+};
 
 describe("a file of the TypeScript stores is read by Python's", () => {
   test("accounts: caps, suspension, keys and invitations", async () => {
@@ -353,6 +392,32 @@ describe("a file of the TypeScript stores is read by Python's", () => {
       lea: { m_1: "yes" },
     });
   });
+
+  test("telemetry: an entry, its document and its history, and an agreement that ended", async () => {
+    const path = file("telemetry");
+    const store = new SqliteTelemetryStore(path);
+    store.save({ ...ENTRY, seq: 0 }, DOCUMENT, PAST);
+    store.save({ ...LIMITED, seq: 0 }, { app: {} });
+    store.save({ ...ENDED, seq: 0 }, DOCUMENT);
+    store.drop(ENDED, ENDED.consent);
+    store.close();
+    const asPython = ({ deviceId, historyDays, historySize, since, ...e }: Omit<StoredTelemetry, "seq">) => ({
+      ...e,
+      device_id: deviceId,
+      history_days: historyDays,
+      history_size: historySize,
+      since: since ?? null,
+    });
+    assert.deepEqual(await python("read", "telemetry", path), {
+      entries: [
+        { ...asPython(ENTRY), seq: 1 },
+        { ...asPython(LIMITED), seq: 2 },
+      ],
+      documents: [DOCUMENT, { app: {} }],
+      histories: [PAST, null],
+      ended: ENDED.consent,
+    });
+  });
 });
 
 describe("a file of Python's stores is read by the TypeScript ones", () => {
@@ -497,6 +562,23 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
         { user: "lea", views: true, seen: SEEN, answer: { choice: "yes", time: ANSWERED } },
       ]);
       assert.deepEqual([...store.answers("lea")], [["m_1", "yes"]]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("telemetry: an entry, its document and its history, and an agreement that ended", async () => {
+    const path = file("telemetry");
+    await python("write", "telemetry", path);
+    const store = new SqliteTelemetryStore(path);
+    try {
+      assert.deepEqual(store.entries(), [
+        { ...ENTRY, seq: 1 },
+        { ...LIMITED, seq: 2 },
+      ]);
+      assert.deepEqual([store.document(ENTRY), store.document(LIMITED)], [DOCUMENT, { app: {} }]);
+      assert.deepEqual([store.history(ENTRY), store.history(LIMITED)], [PAST, undefined]);
+      assert.deepEqual([store.ended(ENDED), store.ended(ENTRY)], [ENDED.consent, undefined]);
     } finally {
       store.close();
     }
