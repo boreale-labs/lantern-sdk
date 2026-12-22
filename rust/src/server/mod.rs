@@ -95,6 +95,8 @@ mod problem;
 mod requests;
 mod respond;
 mod saves;
+#[cfg(feature = "sqlite")]
+mod sqlite;
 pub mod static_export;
 mod sync;
 mod time;
@@ -119,6 +121,8 @@ pub use peers::{GRANT_LIFETIME, PeersOptions};
 pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
 pub use saves::{MemorySaves, SAVE_SCHEME, SaveLimits, SaveOptions, SaveStore, UploadSession};
+#[cfg(feature = "sqlite")]
+pub use sqlite::{SqliteActivity, SqliteMessages, StoreSchemaError};
 pub use sync::{
     MemorySync, SYNC_ITEMS, SYNC_ITEMS_LIMIT, SyncError, SyncOverview, SyncRead, SyncStore,
     SyncWriteRequest,

@@ -36,6 +36,7 @@ brotli = { version = "9", default-features = false, features = ["std", "safe"], 
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "net"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -60,6 +61,9 @@ webpki-roots = ["dep:webpki-roots"]
 server = ["dep:hmac", "dep:flate2", "dep:ruzstd", "dep:brotli"]
 # The server over axum (and so tower and tokio): a Router an application mounts
 axum = ["server", "dep:axum", "dep:tokio", "dep:futures-util"]
+
+# The server's activity and messages kept in SQLite files (SQLite is built with the crate)
+sqlite = ["server", "dep:rusqlite"]
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "macros"] }
