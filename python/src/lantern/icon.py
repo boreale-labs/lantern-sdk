@@ -9,10 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from lantern._generated.models import ServerIcon
+from lantern._generated.models import MessageImage, ServerIcon
 from lantern.digest import sha256_hex
 
-__all__ = ["ICON_LIMIT", "ICON_SIDES", "IconProblem", "ImageShape", "icon_problem", "image_shape"]
+__all__ = ["ICON_LIMIT", "ICON_SIDES", "IconProblem", "ImageShape", "icon_problem", "image_shape", "picture_problem"]
 
 #: The largest icon, in bytes, and its smallest and largest side, in pixels.
 ICON_LIMIT = 256 * 1024
@@ -65,18 +65,25 @@ def image_shape(data: bytes) -> ImageShape | None:
     return None
 
 
+def picture_problem(said: ServerIcon | MessageImage, data: bytes, limit: int) -> IconProblem | ImageShape:
+    """The first thing wrong with the bytes `data` of an image a document describes, its dimensions apart; its shape
+    when nothing is."""
+    if len(data) != said.size or len(data) > limit:
+        return "size"
+    if sha256_hex(data) != said.sha256:
+        return "sha256"
+    shape = image_shape(data)
+    if shape is None or shape.type != said.type:
+        return "type"
+    return "animated" if shape.animated else shape
+
+
 def icon_problem(icon: ServerIcon, data: bytes) -> IconProblem | None:
     """The first thing wrong with the bytes `data` an icon's address gave, before anything decodes them; None when
     a client may show it. With a problem it shows something of its own, and no error."""
-    if len(data) != icon.size or len(data) > ICON_LIMIT:
-        return "size"
-    if sha256_hex(data) != icon.sha256:
-        return "sha256"
-    shape = image_shape(data)
-    if shape is None or shape.type != icon.type:
-        return "type"
-    if shape.animated:
-        return "animated"
-    if not (shape.width == shape.height == icon.width and ICON_SIDES[0] <= shape.width <= ICON_SIDES[1]):
+    found = picture_problem(icon, data, ICON_LIMIT)
+    if not isinstance(found, ImageShape):
+        return found
+    if not (found.width == found.height == icon.width and ICON_SIDES[0] <= found.width <= ICON_SIDES[1]):
         return "dimensions"
     return None

@@ -11,7 +11,7 @@ import pytest
 
 import lantern
 from fakes import FakeTransport
-from hostile_server import FILE, FILE_SHA256, SCENARIOS, HostileServer
+from hostile_server import FILE, FILE_SHA256, SCENARIOS, HostileServer, message_picture, scenarios
 from lantern import homebrew as hb
 from lantern.client import LanternClient
 from lantern.discovery import FoundPeer
@@ -77,11 +77,15 @@ COVERED = {
     "static-newer-schema",
     "public-peer",
     "upload-chunk-size",
+    "message-image",
 }
 
 
 def test_every_scenario_is_tested() -> None:
     assert set(SCENARIOS) == COVERED
+    # What `--list` gives runs in every library; a scenario some do not have yet is left out of it.
+    listed, every = ({s["name"] for s in scenarios(every=e)} for e in (False, True))
+    assert every == COVERED and every - listed == {s.name for s in SCENARIOS.values() if s.awaited}
 
 
 @pytest.mark.parametrize("hostile", ["spki-wrong"], indirect=True)
@@ -331,3 +335,15 @@ def test_a_chunk_size_beyond_the_bound(hostile: HostileServer, tmp_path: Path) -
         with pytest.raises(lantern.UnexpectedResponse):
             c.upload_save("0100ABCD00010000", source, resume=hostile.url + "api/lantern/v1/uploads/u_hostile")
     assert not [r for r in hostile.requests if r["method"] == "PATCH"]
+
+
+@pytest.mark.parametrize("hostile", ["message-image"], indirect=True)
+def test_a_message_whose_image_is_not_the_one_said(hostile: HostileServer) -> None:
+    """L-5.9-38: the message is shown without it, and no error."""
+    with client(hostile) as c:
+        found = c.messages().items
+        assert len(found) == 6 and all(m.body and m.image is not None for m in found)
+        shown = {m.id: c.message_image(m.image) for m in found if m.image is not None}
+    assert shown.pop("m_right") == message_picture()
+    assert set(shown.values()) == {None}
+    assert not any(r["path"].startswith("/elsewhere/") for r in hostile.requests)

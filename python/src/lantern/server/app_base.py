@@ -83,6 +83,7 @@ from lantern.server.http import (
     unauthorized,
 )
 from lantern.server.library import Account, Authenticate, CheatWriter, ChunkSource, Library, SectionSource
+from lantern.server.message_parts import MessageParts
 from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
 from lantern.server.paging import Cursors, Sealer, SinceTokens, SortKey, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page, slow_down
@@ -154,6 +155,7 @@ class AppBase:
         activity_days: int = ACTIVITY_DAYS,
         messages: MessageStore | None = None,
         message_limits: MessageLimits | None = None,
+        message_parts: MessageParts | None = None,
         app_backups: AppBackupStore | None = None,
         app_backups_mode: str = "off",
         app_backup_limits: AppBackupLimits | None = None,
@@ -247,6 +249,7 @@ class AppBase:
         self._purged: dict[str, float] = {}
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
         self._messages_lock = threading.RLock()
+        self.message_parts = message_parts or MessageParts.none()
         self._saves_lock = threading.RLock()
         self._app_backups_lock = threading.RLock()
         self._requests_lock = threading.RLock()
@@ -271,6 +274,20 @@ class AppBase:
         if mode != "off" and self.app_backups is None:
             raise ValueError("app_backups_mode needs app_backups, a store")
         self._app_backups_mode = mode
+
+    @property
+    def message_parts(self) -> MessageParts:
+        """What the administrators' messages may hold beyond a text (SPEC.md § 5.9), and whether views are taken. It may
+        be set while the server runs: a part turned off leaves every message, those written before included (L-5.9-25),
+        and turning `views` off erases every view and every agreement to give them (L-5.9-58)."""
+        return self._message_parts
+
+    @message_parts.setter
+    def message_parts(self, parts: MessageParts) -> None:
+        with self._messages_lock:
+            self._message_parts = parts
+            if self.messages is not None and not parts.views:
+                self.messages.stop_views()
 
     # Dispatch.
 
@@ -546,6 +563,8 @@ class AppBase:
             return self.accounts is not None
         if family in ("messages", "admin.messages"):
             return self.messages is not None
+        if family in ("messages.image", "admin.messages.image"):
+            return self.messages is not None and self.message_parts.image > 0
         if family == "app_backups":  # until the server's owner turns it on, nothing (L-9.5-1)
             return self.app_backups is not None and self.app_backups_mode != "off"
         if family == "telemetry":  # off, at 0 only once nothing is kept (L-5.10-5)
@@ -588,6 +607,10 @@ class AppBase:
                 raise ProblemError(403, "forbidden", "This account may read no event.")
             return
         if family == "account":  # whatever the token's scopes (SPEC.md § 5.8)
+            return
+        if family == "messages.image":  # who may see a message with it (L-5.9-37)
+            if not {"messages", "admin"} & account.scopes:
+                raise ProblemError(403, "forbidden", "This account lacks the scope messages.")
             return
         if SCOPE_OF[family] not in account.scopes:
             raise ProblemError(403, "forbidden", f"This account lacks the scope {SCOPE_OF[family]}.")
@@ -674,6 +697,7 @@ class AppBase:
                 messages_per_day=m.per_day,
                 messages_kept=m.kept,
                 message_days=m.days,
+                **self.message_parts.limits(),
             )
         if self._may(account, "app_backups"):
             limits.update(app_backup_size=self.app_backup_limits.size, app_backups_kept=self.app_backup_limits.kept)
@@ -845,6 +869,11 @@ class AppBase:
         """Erases what is older than `message_days` or past its `expires` (L-5.9-19)."""
         if self._due("messages", now):
             self._message_store().purge(self._ago(self.message_limits.days * 86400), utc())
+            self._sweep_message_images()
+
+    def _sweep_message_images(self) -> None:
+        """Erases the images whose last message is gone, and those no message named within a day (L-5.9-36)."""
+        self._message_store().sweep_images(self._ago(86400))
 
     def _live(self, found: Iterable[StoredMessage]) -> list[StoredMessage]:
         """Those not yet to be erased: none is shown past its time, whenever it is erased."""
@@ -866,9 +895,16 @@ class AppBase:
 
     def message_counts(self, user: str) -> tuple[int, int]:
         """(the messages an account sees, those of the server it has not read)."""
+        total, unread, _ = self._message_totals(user)
+        return total, unread
+
+    def _message_totals(self, user: str) -> tuple[int, int, int | None]:
+        """message_counts(), then those of the level `quiet` among the unread ones: None on a server without it."""
         with self._messages_lock:
             seen, read = self.messages_of(user), self._message_store().read_up_to(user)
-        return len(seen), sum(m.sender == "server" and m.seq > read for m in seen)
+        unread = [m for m in seen if m.sender == "server" and m.seq > read]
+        quiet = sum(m.level == "quiet" for m in unread) if self.message_parts.quiet else None
+        return len(seen), len(unread), quiet
 
     # Rating caps (SPEC.md § 5.6).
 
@@ -1152,9 +1188,10 @@ class AppBase:
     def _visible_message(self, account: Account, rec: Recorded) -> JSONObject | None:
         """The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an
         admin, with whose conversation it is, when a message was written."""
-        data = {k: v for k, v in rec.data.items() if k != "unread"}
-        counts = rec.data.get("unread")
-        unread = counts.get(self.owner(account)) if isinstance(counts, dict) else None
+        counts = {k: v for k, v in rec.data.items() if k in ("unread", "unread_quiet")}
+        data = {k: v for k, v in rec.data.items() if k not in counts}
+        own = {k: v.get(self.owner(account)) if isinstance(v, dict) else None for k, v in counts.items()}
+        unread = own.get("unread")
         mine = unread is not None and "messages" in account.scopes
         admin = "id" in data and "admin" in account.scopes
         if not mine and not admin:
@@ -1162,7 +1199,7 @@ class AppBase:
         if admin and rec.user is not None:
             data["user"] = rec.user
         if mine:
-            data["unread"] = unread
+            data.update({k: v for k, v in own.items() if v is not None})
         return data
 
     def _event_start(self, since: str | None) -> int:

@@ -225,6 +225,7 @@ class AdminRoutes(AppBase):
         if self.messages is not None:
             with self._messages_lock:
                 self.messages.forget(name)
+                self._sweep_message_images()
         if self.hub is not None:
             self.hub.wake()
 

@@ -97,6 +97,12 @@ def test_the_handshake_of_0_5(app: LanternApp) -> None:
         "messages_per_day": 100,
         "messages_kept": 500,
         "message_days": 90,
+        "message_levels": ["quiet", "info", "important"],
+        "message_displays": ["list", "brief", "banner", "poster"],
+        "message_rich": 32,
+        "message_image": 512 << 10,
+        "message_actions": ["open_title", "open_homebrew", "get_title", "open_screen", "answer", "link"],
+        "message_views": True,
         "app_backup_size": 8 << 20,
         "app_backups_kept": 10,
         "telemetry_size": 1 << 20,
@@ -326,7 +332,7 @@ def test_grants(app: LanternApp) -> None:
 
 
 def test_sync(app: LanternApp) -> None:
-    def sync(method: str, path: str, body: Any = None, **h: str) -> ServerResponse:
+    def sync(method: str, path: str, body: Any = None, **h: Any) -> ServerResponse:
         return call(app, method, "/api/lantern/v1/sync" + path, token=DEMO_TOKEN, key=DEMO_KEY, body=body, **h)
 
     problem(call(app, "GET", "/api/lantern/v1/sync"), 401, "unauthorized")

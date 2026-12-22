@@ -37,12 +37,12 @@ def call(
     path: str,
     *,
     body: Any = None,
+    raw: bytes = b"",
     token: str | None = None,
     key: sig.DeviceKey | None = None,
     remote: str = "192.0.2.7",
     **headers: str,
 ) -> ServerResponse:
-    raw = b""
     if body is not None:
         raw = json.dumps(body).encode()
         headers.setdefault("Content-Type", "application/json")
