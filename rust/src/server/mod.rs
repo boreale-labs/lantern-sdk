@@ -87,6 +87,7 @@ mod families;
 mod files;
 mod library;
 pub mod mdns;
+mod message_parts;
 mod messages;
 mod paging;
 mod pairing;
@@ -115,7 +116,11 @@ pub use events::{ChangeListener, EventOptions, LibraryChange};
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
 };
-pub use messages::{MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject};
+pub use message_parts::MessageParts;
+pub use messages::{
+    MemoryMessages, MessageLimits, MessageStore, NoSuchImage, Recipient, StoredImage,
+    StoredMessage, Subject,
+};
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
 pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
@@ -345,6 +350,12 @@ pub struct Options {
     pub messages: Option<Arc<dyn MessageStore>>,
     /// The limits of the messages.
     pub message_limits: MessageLimits,
+    /// What the administrators' messages may hold beyond a text (SPEC.md § 5.9):
+    /// levels, displays, blocks, an image, buttons, who saw them.
+    /// [`MessageParts::none`], the default, takes a text alone;
+    /// [`MessageParts::default`] is everything. [`Server::set_message_parts`]
+    /// changes it while the server runs.
+    pub message_parts: MessageParts,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -385,6 +396,7 @@ impl Options {
             activity_days: 30,
             messages: None,
             message_limits: MessageLimits::default(),
+            message_parts: MessageParts::none(),
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -498,7 +510,11 @@ impl Server {
                 "activity_days",
             ));
         }
-        if let Err((field, expected)) = options.message_limits.valid() {
+        if let Err((field, expected)) = options
+            .message_limits
+            .valid()
+            .and_then(|()| options.message_parts.valid())
+        {
             return Err(Error::field(expected, field));
         }
         let about = options
@@ -585,7 +601,11 @@ impl Server {
             activity: activity::Activity::new(options.activity, options.activity_days),
             messages: options
                 .messages
-                .map(|store| messages::Mailbox::new(store, options.message_limits)),
+                .map(|store| {
+                    messages::Mailbox::new(store, options.message_limits, options.message_parts)
+                })
+                .transpose()
+                .map_err(|error| Error::Io(error.to_string()))?,
             limit: options.page_limit,
             size: options.default_page_size,
             fixed,
@@ -901,6 +921,9 @@ impl Server {
             Self::permit(caller, "messages").is_ok() || Self::permit(caller, "admin").is_ok()
         });
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        // A part that is off is absent (SPEC.md § 5.9).
+        let parts = mail.map(|_| self.parts_now());
+        let parts = parts.as_deref();
         let hello = Handshake {
             schema: SCHEMA,
             uid: self.uid.clone(),
@@ -964,6 +987,18 @@ impl Server {
                 messages_per_day: mail.map(|m| count(m.per_day)),
                 messages_kept: mail.map(|m| count(m.kept)),
                 message_days: mail.map(|m| i64::from(m.days)),
+                message_levels: parts
+                    .filter(|p| p.quiet)
+                    .map(|p| p.levels().into_iter().map(str::to_owned).collect()),
+                message_displays: parts
+                    .map(|p| p.displays.clone())
+                    .filter(|displays| !displays.is_empty()),
+                message_actions: parts
+                    .map(|p| p.actions.clone())
+                    .filter(|actions| !actions.is_empty()),
+                message_rich: parts.map(|p| count(p.rich)).filter(|n| *n > 0),
+                message_image: parts.map(|p| count(p.image)).filter(|n| *n > 0),
+                message_views: parts.filter(|p| p.views).map(|_| true),
                 ..Limits::default()
             }),
             peers: self.peers_document(),

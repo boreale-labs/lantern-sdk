@@ -6,6 +6,17 @@ use crate::transport::read_body;
 
 use super::{Call, Client, DownloadSink, Error, Expected, Result, Transport, run_download};
 
+/// An image a document of the server points to.
+pub(super) struct Picture<'a> {
+    pub what: &'static str,
+    pub url: &'a str,
+    pub size: i64,
+    pub media_type: &'a str,
+    pub limit: usize,
+    /// Whether it is asked without the token.
+    pub anonymous: bool,
+}
+
 impl<T: Transport> Client<T> {
     /// Downloads `url` (a route of this server, or another host: credentials
     /// go to the server's origin alone) into `sink`: resumed with a `Range`
@@ -112,30 +123,35 @@ impl<T: Transport> Client<T> {
         else {
             return Ok(None);
         };
-        let Some(size) = usize::try_from(icon.size)
+        let picture = Picture {
+            what: "icon",
+            url: &icon.url,
+            size: icon.size,
+            media_type: &icon.r#type,
+            limit: ICON_LIMIT,
+            anonymous: true,
+        };
+        Ok(self
+            .picture(&picture)
+            .filter(|data| icon_problem(&icon, data).is_none()))
+    }
+
+    /// The bytes of an image of this server, from its origin alone, no redirect
+    /// followed, and no more than said; `None` for whatever goes wrong.
+    pub(super) fn picture(&mut self, picture: &Picture<'_>) -> Option<Vec<u8>> {
+        let size = usize::try_from(picture.size)
             .ok()
-            .filter(|n| (1..=ICON_LIMIT).contains(n))
-        else {
-            return Ok(None);
-        };
-        let Ok(url) = self.on_origin_url(&icon.url, "icon") else {
-            return Ok(None);
-        };
-        let mut call = Call::get("icon", "");
-        call.anonymous = true;
-        call.headers.push(("Accept", icon.r#type.clone()));
-        let Ok(request) = self.prepare(&call, &url) else {
-            return Ok(None);
-        };
-        let Ok(mut response) = self.transport.send(&request, self.options.timeout) else {
-            return Ok(None);
-        };
+            .filter(|n| (1..=picture.limit).contains(n))?;
+        let url = self.on_origin_url(picture.url, picture.what).ok()?;
+        let mut call = Call::get(picture.what, "");
+        call.anonymous = picture.anonymous;
+        call.headers.push(("Accept", picture.media_type.to_owned()));
+        let request = self.prepare(&call, &url).ok()?;
+        let mut response = self.transport.send(&request, self.options.timeout).ok()?;
         self.last_spki.clone_from(&response.spki);
         if response.status != 200 {
-            return Ok(None);
+            return None;
         }
-        Ok(read_body(&mut response.body, size, "icon")
-            .ok()
-            .filter(|data| icon_problem(&icon, data).is_none()))
+        read_body(&mut response.body, size, picture.what).ok()
     }
 }

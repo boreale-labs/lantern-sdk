@@ -13,7 +13,7 @@ use super::{Problem, Reply, Request, Server};
 use crate::documents::SCHEMA;
 use crate::generated::models::{
     AccountActivity, AccountDetails, AccountDevice, AccountDeviceUpdate, AccountDevices,
-    AccountTotals, SCOPES,
+    AccountTotals, AccountUpdate, SCOPES,
 };
 use crate::ratings::{hidden_by_cap, stricter_cap};
 
@@ -107,10 +107,13 @@ impl Server {
         if may("requests") {
             totals.requests = Some(count(self.count_requests(request, &account.name)?));
         }
+        let mut views = None;
         if may("messages") {
-            let (messages, unread) = self.message_counts(request, &account.name)?;
-            totals.messages = Some(messages);
-            totals.unread = Some(unread);
+            let found = self.message_totals(request, &account.name)?;
+            totals.messages = Some(found.messages);
+            totals.unread = Some(found.unread);
+            totals.unread_quiet = found.quiet;
+            views = self.shares_views(request, &account.name)?;
         }
         json_reply(
             request,
@@ -123,9 +126,23 @@ impl Server {
                 scopes,
                 device: Self::own_device(caller, &account, device),
                 totals,
+                views,
                 ..AccountDetails::default()
             },
         )
+    }
+
+    /// `PATCH <base>/v1/account`: `views`, whether the account says which messages
+    /// it saw (SPEC.md § 5.9), which it alone sets (L-5.9-53).
+    pub(super) fn handle_account_update(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<Reply, Problem> {
+        query(request)?;
+        let change: AccountUpdate = typed_document(request, "A change is {schema, views}.")?;
+        self.share_views(request, Self::owner_of(caller)?, change.views)?;
+        self.handle_account(request, caller)
     }
 
     /// `GET <base>/v1/account/devices`: the account's own, and no other's (L-5.8-3).
@@ -269,6 +286,11 @@ impl Server {
     pub(super) fn permit(caller: &Caller, family: &str) -> Result<(), Problem> {
         match family {
             "events" => Self::allow_events(caller),
+            // Who may see a message with it (L-5.9-37).
+            "messages.image" if caller.scopes.iter().any(|s| s == "admin") => {
+                Self::allow(caller, "admin")
+            }
+            "messages.image" => Self::allow(caller, "messages"),
             "account" | "sign_out" => match caller.state {
                 State::Active => Ok(()),
                 State::Frozen if family == "sign_out" => Ok(()),

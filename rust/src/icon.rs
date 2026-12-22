@@ -14,11 +14,12 @@ pub const ICON_LIMIT: usize = 256 * 1024;
 /// An icon's smallest and largest side, in pixels.
 pub const ICON_SIDES: (u32, u32) = (64, 512);
 
-/// The first thing wrong with an icon, in the order a client looks.
+/// The first thing wrong with an icon, or with a message's image, in the order
+/// a client looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IconProblem {
-    /// Not the size said, or above [`ICON_LIMIT`].
+    /// Not the size said, or above the most ([`ICON_LIMIT`] for an icon).
     Size,
     /// Not the SHA-256 said.
     Sha256,
@@ -26,7 +27,8 @@ pub enum IconProblem {
     Type,
     /// An animated image.
     Animated,
-    /// Not a square of the width said, or outside [`ICON_SIDES`].
+    /// Not the dimensions said, or outside those allowed (for an icon, a square
+    /// within [`ICON_SIDES`]).
     Dimensions,
 }
 
@@ -128,23 +130,49 @@ pub fn image_shape(data: &[u8]) -> Option<ImageShape> {
     }
 }
 
+/// What a document says of an image it points to.
+pub(crate) struct Said<'a> {
+    pub size: i64,
+    pub sha256: &'a str,
+    pub media_type: &'a str,
+}
+
+/// The shape of the image `data`, or the first thing wrong with it but its
+/// dimensions: `limit` bytes at most, as said, and not animated.
+pub(crate) fn picture_problem(
+    said: &Said<'_>,
+    data: &[u8],
+    limit: usize,
+) -> Result<ImageShape, IconProblem> {
+    if usize::try_from(said.size) != Ok(data.len()) || data.len() > limit {
+        return Err(IconProblem::Size);
+    }
+    if sha256_hex(data) != said.sha256 {
+        return Err(IconProblem::Sha256);
+    }
+    let shape = image_shape(data)
+        .filter(|s| s.media_type == said.media_type)
+        .ok_or(IconProblem::Type)?;
+    if shape.animated {
+        return Err(IconProblem::Animated);
+    }
+    Ok(shape)
+}
+
 /// The first thing wrong with the bytes `data` an icon's address gave, before
 /// anything decodes them; `None` when a client may show it. With a problem it
 /// shows something of its own, and no error.
 #[must_use]
 pub fn icon_problem(icon: &ServerIcon, data: &[u8]) -> Option<IconProblem> {
-    if usize::try_from(icon.size) != Ok(data.len()) || data.len() > ICON_LIMIT {
-        return Some(IconProblem::Size);
-    }
-    if sha256_hex(data) != icon.sha256 {
-        return Some(IconProblem::Sha256);
-    }
-    let Some(shape) = image_shape(data).filter(|s| s.media_type == icon.r#type) else {
-        return Some(IconProblem::Type);
+    let said = Said {
+        size: icon.size,
+        sha256: &icon.sha256,
+        media_type: &icon.r#type,
     };
-    if shape.animated {
-        return Some(IconProblem::Animated);
-    }
+    let shape = match picture_problem(&said, data, ICON_LIMIT) {
+        Ok(shape) => shape,
+        Err(problem) => return Some(problem),
+    };
     let square = shape.width == shape.height && i64::from(shape.width) == icon.width;
     if !square || !(ICON_SIDES.0..=ICON_SIDES.1).contains(&shape.width) {
         return Some(IconProblem::Dimensions);

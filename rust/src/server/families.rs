@@ -71,7 +71,7 @@ pub(super) fn scope_of(family: &str) -> &str {
         "sync.write" => "sync.write",
         "account.read" => "account",
         "messages" => "messages",
-        "admin" | "admin.requests" | "admin.messages" => "admin",
+        "admin" | "admin.requests" | "admin.messages" | "admin.messages.image" => "admin",
         _ => "library",
     }
 }
@@ -110,6 +110,8 @@ impl Server {
             "account" | "account.read" | "sign_out" => self.gate.is_some(),
             "messages" => self.gate.is_some() && self.messages.is_some(),
             "admin.messages" => self.offers("admin") && self.messages.is_some(),
+            "messages.image" => self.offers("messages") && self.parts_now().image > 0,
+            "admin.messages.image" => self.offers("admin.messages") && self.parts_now().image > 0,
             "events" => self.events.is_some(),
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
@@ -203,7 +205,12 @@ impl Server {
                     s.handle_request_delete(r, c, arg(a, 1))
                 })]
             }
-            ["account"] => vec![route("account", READ, |s, r, c, _| s.handle_account(r, c))],
+            ["account"] => vec![
+                route("account", READ, |s, r, c, _| s.handle_account(r, c)),
+                route("messages", &["PATCH"], |s, r, c, _| {
+                    s.handle_account_update(r, c)
+                }),
+            ],
             ["account", "devices"] => vec![route("account.read", READ, |s, r, c, _| {
                 s.handle_account_devices(r, c)
             })],
@@ -229,6 +236,16 @@ impl Server {
             ["messages", id] if !id.is_empty() => {
                 vec![route("messages", &["DELETE"], |s, r, c, a| {
                     s.handle_message_delete(r, c, arg(a, 1))
+                })]
+            }
+            ["messages", id, "answer"] if !id.is_empty() => {
+                vec![route("messages", &["PUT"], |s, r, c, a| {
+                    s.handle_message_answer(r, c, arg(a, 1))
+                })]
+            }
+            ["messages", "images", sha256] if !sha256.is_empty() => {
+                vec![route("messages.image", READ, |s, r, c, a| {
+                    s.handle_message_image(r, c, arg(a, 2))
                 })]
             }
             ["grants", "sha256", sha256] if !sha256.is_empty() => {

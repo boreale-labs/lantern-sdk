@@ -3,8 +3,9 @@
 //! (`python/tools/hostile_server.py`), started from its command line as any
 //! language's CI does: for each one, the client refuses what it must, and
 //! sends nothing it must not. The scenarios are read from the server's
-//! `--list`: each one listed has its test here, and a scenario this file has
-//! no test for fails by its name, what it does and what a client must do
+//! `--list`: each one listed has its test here, as have those some languages
+//! are still awaited for (`--list --all`) that this file knows, and a scenario
+//! this file has no test for fails by its name, what it does and what a client must do
 //! (`every_scenario_of_the_hostile_server_is_tested`).
 //!
 //! It needs a Python with the `cryptography` package (`LANTERN_PYTHON` names
@@ -27,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lantern_protocol::client::{
-    AppsOptions, Client, ClientOptions, Entropy, EventsOptions, Source, Sources,
+    AdminList, AppsOptions, Client, ClientOptions, Entropy, EventsOptions, Source, Sources,
 };
 use lantern_protocol::download::FileSink;
 use lantern_protocol::error::Error;
@@ -240,6 +241,7 @@ fn case(name: &str) -> Option<fn(&str)> {
         "public-peer" => public_peer,
         "static-newer-schema" => static_newer_schema,
         "upload-chunk-size" => upload_chunk_size,
+        "message-image" => message_image,
         _ => return None,
     })
 }
@@ -652,6 +654,32 @@ fn static_newer_schema(name: &str) {
     );
 }
 
+fn message_image(name: &str) {
+    let h = Hostile::start(name);
+    let mut c = h.client();
+    let page = c.messages(&AdminList::default()).unwrap();
+    assert_eq!(page.items.len(), 6);
+    for message in &page.items {
+        assert!(!message.body.is_empty(), "{}", message.id);
+        let image = c.message_image(message.image.as_ref().unwrap()).unwrap();
+        // the image of `m_right` alone, and no error for the others
+        assert_eq!(
+            image.is_some(),
+            message.id == "m_right",
+            "{}: {}",
+            message.id,
+            h.expect()
+        );
+    }
+    // the handshake, the page, and the five images of this origin
+    let seen = h.wait_for(7);
+    assert!(
+        seen.iter().all(|r| !r.path.starts_with("/elsewhere/")),
+        "{seen:?}: {}",
+        h.expect()
+    );
+}
+
 #[derive(Deserialize)]
 struct Listed {
     name: String,
@@ -670,14 +698,22 @@ fn every_scenario_of_the_hostile_server_is_tested() {
         eprintln!("LANTERN_PYTHON is not set: no hostile server to start");
         return;
     };
-    let output = Command::new(python)
-        .arg(tool())
-        .arg("--list")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let listed: Vec<Listed> = serde_json::from_slice(&output.stdout).unwrap();
+    let list = |more: &[&str]| -> Vec<Listed> {
+        let mut command = Command::new(&python);
+        let output = command.arg(tool()).arg("--list").args(more).output();
+        let output = output.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let mut listed = list(&[]);
     assert!(!listed.is_empty(), "the server lists no scenario");
+    // those awaited in some languages (`--all`), when they have their test here
+    for awaited in list(&["--all"]) {
+        if case(&awaited.name).is_some() && listed.iter().all(|s| s.name != awaited.name) {
+            listed.push(awaited);
+        }
+    }
+    assert!(listed.iter().any(|s| s.name == "message-image"));
     // a scenario this file has no test for fails by its name, what it does and what a client must do
     let missing: Vec<String> = listed
         .iter()
