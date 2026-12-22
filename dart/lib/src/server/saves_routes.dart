@@ -206,13 +206,21 @@ extension _Backups on LanternServer {
 
   /// A backup kept: its event (SPEC.md § 18.2).
   void _savedEvent(String owner, Save save) {
-    _record('save', {
-      'platform': save.platform,
-      'title_id': save.titleId,
-      'save_id': save.saveId,
-      'created': save.created,
-      if (save.device != null) 'device': save.device,
-    }, EventAudience(user: owner, platform: save.platform));
+    _record(
+      'save',
+      {
+        'platform': save.platform,
+        'title_id': save.titleId,
+        'save_id': save.saveId,
+        'created': save.created,
+        if (save.device != null) 'device': save.device,
+      },
+      EventAudience(
+        user: owner,
+        platform: save.platform,
+        titleId: save.titleId,
+      ),
+    );
   }
 
   /// Follows a backup that was kept: the oldest beyond `kept` per title and
