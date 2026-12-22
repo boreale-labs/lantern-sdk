@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|requests|sync PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|requests|sync PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|requests|sync PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|requests|sync PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -12,6 +12,7 @@ test expects to read. Every name, key and game in it is fictional.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import sys
 from datetime import UTC, datetime
@@ -22,7 +23,7 @@ sys.path.insert(0, str(REPOSITORY / "python" / "src"))
 
 from lantern._generated.models import ClientApp, RatingCap  # noqa: E402
 from lantern.server.activity import StoredActivity  # noqa: E402
-from lantern.server.messages import StoredMessage, Subject  # noqa: E402
+from lantern.server.messages import StoredImage, StoredMessage, Subject  # noqa: E402
 from lantern.server.sqlite_accounts import SqliteAccounts  # noqa: E402
 from lantern.server.sqlite_activity import SqliteActivity  # noqa: E402
 from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
@@ -210,9 +211,54 @@ def write_messages(path: str) -> None:
         store.hide("lea", "m_1")
 
 
+def read_rich_messages(path: str) -> object:
+    """What messages hold beyond a text: their parts, their image, and what the accounts said of them."""
+    with SqliteMessages(path) as store:
+        said = store.every()
+        return {
+            "parts": [{"display": m.display, "rich": m.rich, "image": m.image, "actions": m.actions} for m in said],
+            "images": [
+                {**dataclasses.asdict(kept), "data": (store.image_data(kept.sha256) or b"").decode()}
+                for m in said
+                if m.image is not None and (kept := store.image(m.image)) is not None
+            ],
+            "recipients": [[dataclasses.asdict(r) for r in store.recipients(m.id)] for m in said],
+            "lea": store.answers("lea"),
+        }
+
+
+def write_rich_messages(path: str) -> None:
+    with SqliteMessages(path) as store:
+        data = b"a picture"
+        image = StoredImage(hashlib.sha256(data).hexdigest(), "image/png", 128, 72, len(data))
+        store.keep_image(image, data, "2026-11-07T11:00:00Z")
+        store.add(
+            StoredMessage(
+                id="m_1",
+                sender="server",
+                by="ada",
+                user=None,
+                client_id="client-0000000001",
+                created="2026-11-07T11:30:00Z",
+                body="Été",
+                level="quiet",
+                display="list",
+                rich=[{"kind": "paragraph", "runs": [{"text": "Été", "bold": True}]}],
+                image=image.sha256,
+                actions=[{"kind": "answer", "choices": [{"id": "yes", "label": "Oui"}, {"id": "no", "label": "Non"}]}],
+            ),
+            ["lea", "ada"],
+        )
+        store.share_views("lea", True)
+        store.saw("lea", ["m_1"], "2026-11-07T11:31:00Z")
+        store.answer("lea", "m_1", "yes", "2026-11-07T11:32:00Z")
+        store.hide("lea", "m_1")
+
+
 READ = {
     "activity": read_activity,
     "messages": read_messages,
+    "rich-messages": read_rich_messages,
     "accounts": read_accounts,
     "journal": read_journal,
     "requests": read_requests,
@@ -221,6 +267,7 @@ READ = {
 WRITE = {
     "activity": write_activity,
     "messages": write_messages,
+    "rich-messages": write_rich_messages,
     "accounts": write_accounts,
     "journal": write_journal,
     "requests": write_requests,

@@ -7,6 +7,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ import {
   SqliteRequestStore,
   SqliteSyncStore,
 } from "../../src/node/index.ts";
-import type { NewActivity, NewMessage } from "../../src/server/index.ts";
+import type { NewActivity, NewMessage, StoredImage } from "../../src/server/index.ts";
 import { PACKAGE, PYTHON } from "../helpers.ts";
 
 const run = promisify(execFile);
@@ -92,6 +93,38 @@ const SAID: NewMessage = {
   expires: LATER,
   author: "Ada",
 };
+
+/** A message that holds more than a text, and its image. */
+const PICTURE = new TextEncoder().encode("a picture");
+const IMAGE: StoredImage = {
+  sha256: createHash("sha256").update(PICTURE).digest("hex"),
+  type: "image/png",
+  width: 128,
+  height: 72,
+  size: PICTURE.length,
+};
+const RICH: NewMessage = {
+  id: "m_1",
+  sender: "server",
+  by: "ada",
+  clientId: "client-0000000001",
+  created: "2026-11-07T11:30:00Z",
+  body: "Été",
+  level: "quiet",
+  display: "list",
+  rich: [{ kind: "paragraph", runs: [{ text: "Été", bold: true }] }],
+  image: IMAGE.sha256,
+  actions: [
+    {
+      kind: "answer",
+      choices: [
+        { id: "yes", label: "Oui" },
+        { id: "no", label: "Non" },
+      ],
+    },
+  ],
+};
+const [SEEN, ANSWERED] = ["2026-11-07T11:31:00Z", "2026-11-07T11:32:00Z"];
 
 describe("a file of the TypeScript stores is read by Python's", () => {
   test("accounts: caps, suspension, keys and invitations", async () => {
@@ -296,6 +329,30 @@ describe("a file of the TypeScript stores is read by Python's", () => {
       ],
     });
   });
+
+  test("messages that hold more than a text", async () => {
+    const path = file("rich-messages");
+    const store = new SqliteMessageStore(path);
+    store.keepImage(IMAGE, PICTURE, RICH.created);
+    store.add(RICH, ["lea", "ada"]);
+    store.shareViews("lea", true);
+    store.saw("lea", ["m_1"], SEEN);
+    store.answer("lea", "m_1", "yes", ANSWERED);
+    store.hide("lea", "m_1");
+    store.close();
+    const { display, rich, image, actions } = RICH;
+    assert.deepEqual(await python("read", "rich-messages", path), {
+      parts: [{ display, rich, image, actions }],
+      images: [{ ...IMAGE, data: "a picture" }],
+      recipients: [
+        [
+          { user: "ada", views: false, seen: null, choice: null, answered: null },
+          { user: "lea", views: true, seen: SEEN, choice: "yes", answered: ANSWERED },
+        ],
+      ],
+      lea: { m_1: "yes" },
+    });
+  });
 });
 
 describe("a file of Python's stores is read by the TypeScript ones", () => {
@@ -421,6 +478,25 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
         ],
       );
       assert.deepEqual((await store.overview("mira", ["wishes"])).collections["wishes"], { rev: 2, items: 2 });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("messages that hold more than a text", async () => {
+    const path = file("rich-messages");
+    await python("write", "rich-messages", path);
+    const store = new SqliteMessageStore(path);
+    try {
+      assert.deepEqual(store.every(), [{ ...RICH, seq: 1 }]);
+      assert.deepEqual(store.view("lea"), []);
+      assert.deepEqual(store.image(IMAGE.sha256), IMAGE);
+      assert.deepEqual(Uint8Array.from(store.imageData(IMAGE.sha256) ?? []), PICTURE);
+      assert.deepEqual(store.recipients("m_1"), [
+        { user: "ada", views: false },
+        { user: "lea", views: true, seen: SEEN, answer: { choice: "yes", time: ANSWERED } },
+      ]);
+      assert.deepEqual([...store.answers("lea")], [["m_1", "yes"]]);
     } finally {
       store.close();
     }

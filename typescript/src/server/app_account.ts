@@ -10,6 +10,7 @@ import { fileResponse } from "./files.ts";
 import {
   badRequest,
   emptyResponse,
+  HttpProblem,
   IMMUTABLE,
   jsonResponse,
   notFound,
@@ -79,10 +80,25 @@ export abstract class AppAccount extends AppRequests {
     }
     if (this.may(account, "saves")) totals.saves = (await this.saves.saves(user.name)).length;
     if (this.may(account, "requests")) totals.requests = (await this.requests.requests(user.name)).length;
-    if (this.may(account, "messages")) Object.assign(totals, await this.messageCounts(user.name));
+    if (this.may(account, "messages")) {
+      const { messages, unread, unreadQuiet } = await this.messageCounts(user.name);
+      Object.assign(totals, { messages, unread, ...(unreadQuiet !== undefined ? { unread_quiet: unreadQuiet } : {}) });
+      if (this.messageParts.views) doc["views"] = await this.messages.sharesViews(user.name);
+    }
     doc["device"] = AppAccount.ownDevice(account, user, device);
     doc["totals"] = totals;
     return jsonResponse(request, doc);
+  }
+
+  /** `views`: whether the account says which messages it saw (SPEC.md § 5.9), which it alone sets (L-5.9-53). */
+  async hAccountUpdate(request: ServerRequest, account: Account): Promise<ServerResponse> {
+    const { views } = parse(models.readAccountUpdate, readDocument(request), "A change is {schema, views}");
+    await this.writingMessages(async () => {
+      if (views && !this.messageParts.views)
+        throw new HttpProblem(403, "forbidden", "This server does not keep which messages were seen.");
+      await this.messages.shareViews(AppBase.owner(account), views);
+    });
+    return this.hAccount(request, account);
   }
 
   async hAccountDevices(request: ServerRequest, account: Account): Promise<ServerResponse> {

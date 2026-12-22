@@ -98,6 +98,7 @@ export {
   makePackage,
   zipManifest,
 } from "./library.ts";
+export { type MessageParts, messageParts } from "./message_parts.ts";
 export {
   MemoryMessageStore,
   type MessageLimits,
@@ -105,6 +106,8 @@ export {
   messageLimits,
   type NewMessage,
   newMessageId,
+  type Recipient,
+  type StoredImage,
   type StoredMessage,
   type Subject,
   sameContent,

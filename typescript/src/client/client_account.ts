@@ -7,6 +7,8 @@ import type {
   AccountDevices,
   ActivityItem,
   ClientApp,
+  MessageImage,
+  ServerIcon,
 } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import { ICON_LIMIT, iconProblem } from "../icon.ts";
@@ -28,14 +30,25 @@ export abstract class ClientAccount extends ClientRequests {
   async serverIcon(): Promise<Uint8Array | undefined> {
     const icon = (this.hello ?? (await this.handshake())).about?.icon;
     if (icon === undefined || !(icon.size > 0 && icon.size <= ICON_LIMIT)) return undefined;
+    const data = await this.image(icon, "icon", true);
+    return data !== undefined && iconProblem(icon, data) === undefined ? data : undefined;
+  }
+
+  /**
+   * The bytes of an image a document describes, `size` at most, from this server's origin alone, no redirect followed;
+   * undefined for any failure.
+   */
+  protected async image(
+    said: ServerIcon | MessageImage,
+    what: string,
+    anonymous: boolean,
+  ): Promise<Uint8Array | undefined> {
     try {
-      const url = this.onOrigin(icon.url, "icon");
-      const request = await this.prepare("GET", url, { headers: { Accept: icon.type }, anonymous: true });
+      const url = this.onOrigin(said.url, what);
+      const request = await this.prepare("GET", url, { headers: { Accept: said.type }, anonymous });
       const response = await this.transport.send(request, { timeout: this.timeout });
       try {
-        if (response.status !== 200) return undefined;
-        const data = await readBody(response, icon.size, url);
-        return iconProblem(icon, data) === undefined ? data : undefined;
+        return response.status === 200 ? await readBody(response, said.size, url) : undefined;
       } finally {
         await response.cancel();
       }
@@ -52,6 +65,21 @@ export abstract class ClientAccount extends ClientRequests {
    */
   account(): Promise<AccountDetails> {
     return this.send({ method: "GET", path: "/account", what: "account", read: models.readAccountDetails });
+  }
+
+  /**
+   * Says whether the account agrees to tell which messages it saw (§ 5.9; `views` in account(), `false` at first). Ask
+   * its user as for telemetry, naming it, and take no other agreement for it (L-5.9-54, L-5.9-55). `false` erases what
+   * the server kept. Forbidden (403) for `true` on a server without `limits.message_views`.
+   */
+  shareViews(share: boolean): Promise<AccountDetails> {
+    return this.send({
+      method: "PATCH",
+      path: "/account",
+      what: "account",
+      body: { schema: SCHEMA, views: share },
+      read: models.readAccountDetails,
+    });
   }
 
   protected _accountDevices(o: ListOptions): Call<AccountDevices> {

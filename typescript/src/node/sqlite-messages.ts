@@ -1,6 +1,7 @@
 /** Messages kept in a SQLite file (SPEC.md § 5.9): what `MemoryMessageStore` is, surviving a restart. */
 
-import type { MessageStore, NewMessage, StoredMessage } from "../server/messages.ts";
+import type { MessageButton, RichBlock } from "../messages.ts";
+import type { MessageStore, NewMessage, Recipient, StoredImage, StoredMessage } from "../server/messages.ts";
 import { SqliteFile, type SqlRow, type SqlValue, text } from "./sqlite.ts";
 
 /** The schema this version writes (SQLite's `user_version`). */
@@ -37,6 +38,49 @@ CREATE TABLE message_to (
 CREATE INDEX message_to_by_user ON message_to(user);
 CREATE TABLE message_read (user TEXT PRIMARY KEY, seq INTEGER NOT NULL)`;
 
+/**
+ * What came after the tables above, with the messages that hold more than a text. They are made when they are not
+ * there, and the schema stays: a version that does not know them opens the file as before, reads the texts, and what
+ * hangs on a message goes with it.
+ */
+const ADDED = `
+CREATE TABLE IF NOT EXISTS message_parts (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    display TEXT,
+    rich TEXT,
+    image TEXT,
+    actions TEXT
+);
+CREATE TABLE IF NOT EXISTS message_removed (
+    message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user TEXT NOT NULL,
+    PRIMARY KEY (message, user)
+);
+CREATE TABLE IF NOT EXISTS message_answers (
+    message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user TEXT NOT NULL,
+    choice TEXT NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (message, user)
+);
+CREATE TABLE IF NOT EXISTS message_seen (
+    message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user TEXT NOT NULL,
+    time TEXT NOT NULL,
+    PRIMARY KEY (message, user)
+);
+CREATE TABLE IF NOT EXISTS message_views (user TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS message_images (
+    sha256 TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    added TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    data BLOB NOT NULL
+)`;
+
 const COLUMNS =
   "id, sender, by, user, client_id, created, body, language, reply_to, subject_kind, subject_platform, subject_ident, level, expires, author, device";
 
@@ -49,6 +93,8 @@ const OPTIONAL = {
   expires: "expires",
   author: "author",
   device: "device",
+  display: "display",
+  image: "image",
 } as const;
 
 function message(row: SqlRow): StoredMessage {
@@ -70,7 +116,15 @@ function message(row: SqlRow): StoredMessage {
   const ident = text(row["subject_ident"]);
   if ((kind === "title" || kind === "homebrew") && platform !== undefined && ident !== undefined)
     out.subject = { kind, platform, ident };
+  const rich = text(row["rich"]);
+  const actions = text(row["actions"]);
+  if (rich !== undefined) out.rich = JSON.parse(rich) as RichBlock[];
+  if (actions !== undefined) out.actions = JSON.parse(actions) as MessageButton[];
   return out;
+}
+
+function json(value: unknown): string | null {
+  return value !== undefined ? JSON.stringify(value) : null;
 }
 
 /** The same messages as `MemoryMessageStore`, in a SQLite file. */
@@ -85,20 +139,35 @@ export class SqliteMessageStore implements MessageStore {
       tables: TABLES,
       sentinel: "messages",
     });
-    this.#file.db.exec("PRAGMA foreign_keys = ON"); // an announcement's accounts go with it
+    try {
+      this.#file.db.exec("PRAGMA foreign_keys = ON"); // an announcement's accounts go with it
+      if (this.#file.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'message_images'").get() === undefined)
+        this.#file.transaction((db) => db.exec(ADDED));
+    } catch (e) {
+      this.#file.close();
+      throw e;
+    }
   }
 
   #select(where: string, ...args: SqlValue[]): StoredMessage[] {
     return this.#file.db
-      .prepare(`SELECT ${COLUMNS}, seq FROM messages m WHERE ${where} ORDER BY seq`)
+      .prepare(
+        `SELECT ${COLUMNS}, seq, p.display, p.rich, p.image, p.actions FROM messages m
+         LEFT JOIN message_parts p ON p.message = m.id WHERE ${where} ORDER BY seq`,
+      )
       .all(...args)
       .map(message);
   }
 
-  add(m: NewMessage, to: readonly string[] = []): StoredMessage {
+  add(m: NewMessage, to: readonly string[] = []): StoredMessage | undefined {
     return this.#file.transaction((db) => {
       const old = this.find(m.sender, m.by, m.clientId);
       if (old !== undefined) return old;
+      if (
+        m.image !== undefined &&
+        db.prepare("UPDATE message_images SET used = 1 WHERE sha256 = ?").run(m.image).changes === 0
+      )
+        return undefined;
       db.prepare(`INSERT INTO messages (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         m.id,
         m.sender,
@@ -121,7 +190,13 @@ export class SqliteMessageStore implements MessageStore {
         const reach = db.prepare("INSERT INTO message_to (message, user) VALUES (?, ?)");
         for (const user of new Set(to)) reach.run(m.id, user);
       }
-      return this.#select("id = ?", m.id)[0] as StoredMessage;
+      const parts = [m.display ?? null, json(m.rich), m.image ?? null, json(m.actions)];
+      if (parts.some((p) => p !== null))
+        db.prepare("INSERT INTO message_parts (message, display, rich, image, actions) VALUES (?, ?, ?, ?, ?)").run(
+          m.id,
+          ...parts,
+        );
+      return this.#select("id = ?", m.id)[0];
     });
   }
 
@@ -159,7 +234,8 @@ export class SqliteMessageStore implements MessageStore {
   hide(user: string, messageId: string): void {
     this.#file.transaction((db) => {
       db.prepare("UPDATE messages SET hidden = 1 WHERE id = ? AND user = ?").run(messageId, user);
-      db.prepare("DELETE FROM message_to WHERE message = ? AND user = ?").run(messageId, user);
+      if (db.prepare("DELETE FROM message_to WHERE message = ? AND user = ?").run(messageId, user).changes !== 0)
+        db.prepare("INSERT INTO message_removed (message, user) VALUES (?, ?)").run(messageId, user);
     });
   }
 
@@ -184,9 +260,114 @@ export class SqliteMessageStore implements MessageStore {
   forget(user: string): void {
     this.#file.transaction((db) => {
       db.prepare("DELETE FROM messages WHERE user = ?").run(user);
-      db.prepare("DELETE FROM message_to WHERE user = ?").run(user);
-      db.prepare("DELETE FROM message_read WHERE user = ?").run(user);
+      for (const table of ["to", "read", "removed", "answers", "seen", "views"])
+        db.prepare(`DELETE FROM message_${table} WHERE user = ?`).run(user);
     });
+  }
+
+  answer(user: string, messageId: string, choice: string, time: string): boolean {
+    return this.#file.transaction((db) => {
+      const { changes } = db
+        .prepare(
+          `INSERT INTO message_answers (message, user, choice, time) SELECT id, ?, ?, ? FROM messages WHERE id = ?
+           ON CONFLICT(message, user) DO UPDATE SET choice = excluded.choice, time = excluded.time
+           WHERE choice != excluded.choice`,
+        )
+        .run(user, choice, time, messageId);
+      return changes !== 0;
+    });
+  }
+
+  answers(user: string): Map<string, string> {
+    const rows = this.#file.db.prepare("SELECT message, choice FROM message_answers WHERE user = ?").all(user);
+    return new Map(rows.map((row) => [String(row["message"]), String(row["choice"])]));
+  }
+
+  shareViews(user: string, share: boolean): void {
+    this.#file.transaction((db) => {
+      if (share) db.prepare("INSERT OR IGNORE INTO message_views (user) VALUES (?)").run(user);
+      else for (const table of ["views", "seen"]) db.prepare(`DELETE FROM message_${table} WHERE user = ?`).run(user);
+    });
+  }
+
+  sharesViews(user: string): boolean {
+    return this.#file.db.prepare("SELECT 1 FROM message_views WHERE user = ?").get(user) !== undefined;
+  }
+
+  stopViews(): void {
+    this.#file.transaction((db) => db.exec("DELETE FROM message_views; DELETE FROM message_seen"));
+  }
+
+  saw(user: string, messageIds: readonly string[], time: string): void {
+    this.#file.transaction((db) => {
+      if (!this.sharesViews(user)) return;
+      const see = db.prepare(
+        `INSERT INTO message_seen (message, user, time) SELECT id, ?, ? FROM messages WHERE id = ?
+         ON CONFLICT(message, user) DO NOTHING`,
+      );
+      for (const id of messageIds) see.run(user, time, id);
+    });
+  }
+
+  recipients(messageId: string): Recipient[] {
+    const rows = this.#file.db
+      .prepare(
+        `SELECT u.user, v.user IS NOT NULL AS views, s.time AS seen, a.choice, a.time AS answered FROM (
+           SELECT user FROM messages WHERE id = $id AND user IS NOT NULL UNION
+           SELECT user FROM message_to WHERE message = $id UNION
+           SELECT user FROM message_removed WHERE message = $id) u
+         LEFT JOIN message_views v ON v.user = u.user
+         LEFT JOIN message_seen s ON s.message = $id AND s.user = u.user
+         LEFT JOIN message_answers a ON a.message = $id AND a.user = u.user ORDER BY u.user`,
+      )
+      .all({ $id: messageId });
+    return rows.map((row) => {
+      const seen = text(row["seen"]);
+      const choice = text(row["choice"]);
+      const time = text(row["answered"]);
+      return {
+        user: String(row["user"]),
+        views: row["views"] === 1,
+        ...(seen !== undefined ? { seen } : {}),
+        ...(choice !== undefined && time !== undefined ? { answer: { choice, time } } : {}),
+      };
+    });
+  }
+
+  keepImage(image: StoredImage, data: Uint8Array, time: string): void {
+    this.#file.transaction((db) =>
+      db
+        .prepare(
+          `INSERT INTO message_images (sha256, type, width, height, size, added, data) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(sha256) DO UPDATE SET added = excluded.added`,
+        )
+        .run(image.sha256, image.type, image.width, image.height, image.size, time, data),
+    );
+  }
+
+  image(sha256: string): StoredImage | undefined {
+    const row = this.#file.db
+      .prepare("SELECT type, width, height, size FROM message_images WHERE sha256 = ?")
+      .get(sha256);
+    if (row === undefined) return undefined;
+    const [width, height, size] = [Number(row["width"]), Number(row["height"]), Number(row["size"])];
+    return { sha256, type: String(row["type"]), width, height, size };
+  }
+
+  imageData(sha256: string): Uint8Array | undefined {
+    const data = this.#file.db.prepare("SELECT data FROM message_images WHERE sha256 = ?").get(sha256)?.["data"];
+    return data instanceof Uint8Array ? data : undefined;
+  }
+
+  sweepImages(before: string): void {
+    this.#file.transaction((db) =>
+      db
+        .prepare(
+          `DELETE FROM message_images WHERE (used OR added < ?) AND NOT EXISTS
+           (SELECT 1 FROM message_parts p WHERE p.image = message_images.sha256)`,
+        )
+        .run(before),
+    );
   }
 
   close(): void {

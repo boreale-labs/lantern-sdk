@@ -9,7 +9,7 @@
  *
  * It offers events (a heartbeat every 5 seconds), grants of a fixed key,
  * sync, save backups (encrypted ones too), requests, the accounts' activity and
- * their messages in memory, cheat writes and two shelves (sections). It says
+ * their messages in memory (with all they may hold), cheat writes and two shelves (sections). It says
  * who it is (a provider, a text in two languages, an icon drawn here). Its accounts are the toolkit's own: mira holds every scope it serves, and
  * DEMO_TOKEN, her console's, is bound to the device key DEMO_KEY: every
  * request it carries is signed. `--key-file` writes DEMO_KEY's seed (base64)
@@ -536,6 +536,7 @@ export async function makeLantern(
     about: demoAbout(),
     activity: true,
     messages: true,
+    messageParts: true,
     corsOrigins: [DEMO_ORIGIN],
     ...options,
   });
