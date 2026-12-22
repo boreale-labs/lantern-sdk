@@ -20,6 +20,7 @@ import 'error.dart' show DocumentException;
 import 'generated/models.dart';
 import 'homebrew.dart' show caselessKey;
 import 'safe_files.dart';
+import 'server/about.dart';
 import 'server/library.dart';
 import 'static_library.dart';
 import 'vocabulary.dart' show families;
@@ -35,6 +36,10 @@ final class StaticInput {
 
   /// The software that wrote it, when it says.
   final ({String name, String version})? software;
+
+  /// What the library says of itself (SPEC.md § 4.2); its `account_url` is left
+  /// out, a static library having no accounts.
+  final ServerAbout? about;
 
   /// The platforms.
   final List<String> platforms;
@@ -69,6 +74,7 @@ final class StaticInput {
     required this.uid,
     required this.name,
     this.software,
+    this.about,
     required this.platforms,
     required this.apps,
     required this.titles,
@@ -373,6 +379,16 @@ final class StaticWriter {
         'cheats': byTitle.isNotEmpty ? 1 : 0,
         'deltas': _indexes.isNotEmpty ? 1 : 0,
       });
+    Map<String, Object?>? about;
+    if (input.about case final ServerAbout says) {
+      final icon = says.icon;
+      final rel = icon == null ? '' : Layout.blob(says.iconFile!.sha256);
+      if (icon != null && _written.add(rel)) {
+        await writeAtomic(_at(rel), icon);
+        _files++;
+      }
+      about = says.document(rel, language).toJson()..remove('account_url');
+    }
     final generated =
         '${DateTime.now().toUtc().toIso8601String().substring(0, 19)}Z';
     final hello = <String, Object?>{
@@ -388,6 +404,7 @@ final class StaticWriter {
       'versions': [1],
       'platforms': platforms,
       'language': language,
+      if (about != null && about.isNotEmpty) 'about': about,
       'account': {
         'state': 'anonymous',
         'scopes': byTitle.isNotEmpty ? ['library', 'cheats'] : ['library'],
@@ -416,6 +433,7 @@ Future<StaticInput> libraryInput(
   required String uid,
   required String name,
   ({String name, String version})? software,
+  ServerAbout? about,
   String language = 'en',
 }) async {
   final languages = [language];
@@ -455,6 +473,7 @@ Future<StaticInput> libraryInput(
     uid: uid,
     name: name,
     software: software,
+    about: about,
     platforms: platforms.toList(),
     apps: apps,
     titles: titles,
@@ -488,6 +507,7 @@ Future<StaticSummary> exportStatic(
   required String uid,
   required String name,
   ({String name, String version})? software,
+  ServerAbout? about,
   String language = 'en',
   int pageSize = 100,
 }) async => StaticWriter(out, pageSize: pageSize, language: language).write(
@@ -496,6 +516,7 @@ Future<StaticSummary> exportStatic(
     uid: uid,
     name: name,
     software: software,
+    about: about,
     language: language,
   ),
 );

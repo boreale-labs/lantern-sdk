@@ -131,7 +131,6 @@ void main() {
     test('skips what it does not know', () {
       for (final raw in [
         const RawEvent('weather', '{"schema":1}', null),
-        const RawEvent('message', '{"schema":1}', null),
         const RawEvent('save', '{"schema":2}', null),
         const RawEvent('save', '{"schema":0}', null),
         const RawEvent('save', '{"x":1}', null),
@@ -151,6 +150,7 @@ void main() {
         'pairing',
         'save',
         'sync',
+        'message',
         'shutdown',
       ]);
     });

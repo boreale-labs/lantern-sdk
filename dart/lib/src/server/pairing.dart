@@ -33,6 +33,9 @@ final class PendingPairing {
   /// When the code ends, Unix seconds.
   final int expires;
 
+  /// What the device says of its client (SPEC.md § 5.2), or `null`.
+  final ClientApp? app;
+
   /// A pending pairing.
   const PendingPairing({
     required this.id,
@@ -42,6 +45,7 @@ final class PendingPairing {
     this.keyFingerprint,
     required this.created,
     required this.expires,
+    this.app,
   });
 }
 
@@ -73,6 +77,7 @@ final class _Entry {
   final String device;
   final List<String> scopes;
   final Uint8List? key;
+  final ClientApp? app;
   _Phase phase;
   final int created;
   final int until;
@@ -84,6 +89,7 @@ final class _Entry {
     required this.device,
     required this.scopes,
     required this.key,
+    required this.app,
     required this.phase,
     required this.created,
     required this.until,
@@ -97,6 +103,7 @@ final class _Entry {
     keyFingerprint: key == null ? null : shortKeyFingerprint(key!),
     created: created,
     expires: until,
+    app: app,
   );
 }
 
@@ -160,6 +167,20 @@ final class _Gate {
   final ServerAuth auth;
   final NonceCache nonces;
   final _Pairings pairings;
+
+  /// The tokens whose `lastUsed` is [_minute] already.
+  final Set<String> _used = <String>{};
+  int _minute = 0;
+
+  /// Whether [minute] is still to be written as the token [hash]'s last use:
+  /// once a minute at most.
+  bool comes(String hash, int minute) {
+    if (_minute != minute) {
+      _minute = minute;
+      _used.clear();
+    }
+    return _used.add(hash);
+  }
 
   _Gate(this.auth)
     : nonces = NonceCache(keep: 2.0 * auth.skew, limit: auth.nonceLimit),
@@ -322,6 +343,10 @@ List<int>? _v6Groups(String text) {
   return [...head, ...List.filled(8 - head.length - tail.length, 0), ...tail];
 }
 
+/// What only an account has: a public library's anonymous caller is asked for a
+/// token there.
+const Set<String> _accountsOnly = {_anyToken, _ownToken, 'account', 'messages'};
+
 /// Who calls (SPEC.md § 5.1, § 5.4), and what they may do.
 mixin _AuthPart on _Core {
   Caller _anonymous(bool public) => Caller(
@@ -366,7 +391,8 @@ mixin _AuthPart on _Core {
       'Unknown, revoked or expired token.',
       invalidToken: true,
     );
-    final record = await gate.auth.tokens.find(tokenHash(token));
+    final hash = tokenHash(token);
+    final record = await gate.auth.tokens.find(hash);
     if (record == null) {
       throw invalid;
     }
@@ -395,6 +421,10 @@ mixin _AuthPart on _Core {
     }
     if (signed) {
       _checkDigest(request, _bodyMax);
+      final minute = _now() ~/ 60 * 60;
+      if (gate.comes(hash, minute)) {
+        await gate.auth.tokens.update(hash, lastUsed: minute); // L-5.8-4
+      }
     }
     return Caller(
       state: account.frozen ? CallerState.frozen : CallerState.active,
@@ -512,10 +542,14 @@ mixin _AuthPart on _Core {
   }
 
   void _allow(Caller caller, String family) {
-    if (caller.state == CallerState.anonymous && caller.scopes.isEmpty) {
+    if (caller.state == CallerState.anonymous &&
+        (caller.scopes.isEmpty || _accountsOnly.contains(family))) {
       throw ServerProblem.unauthorized(
         'This server asks for a token: pair this device first.',
       );
+    }
+    if (family == _ownToken) {
+      return; // a frozen account's device signs out too (L-5.8-7)
     }
     if (caller.state == CallerState.frozen) {
       throw ServerProblem(
@@ -523,6 +557,9 @@ mixin _AuthPart on _Core {
         'account_frozen',
         'This account may do nothing for now.',
       );
+    }
+    if (family == _anyToken) {
+      return; // whatever its scopes (SPEC.md § 5.8)
     }
     if (family == 'events') {
       // Whoever may read one kind of event (SPEC.md § 18.2)
@@ -660,13 +697,14 @@ mixin _PairingPart on _AuthPart {
         'The account holds none of the scopes this device asks for.',
       );
     }
-    final (token, stored) = _issueToken(
+    final (token, deviceId, stored) = _issueToken(
       gate,
       holder.name,
       entry.device,
       granted,
       entry.key,
       ratingCap,
+      app: entry.app,
     );
     // The phase changes before anything is awaited: a second approval of the
     // same pairing finds it no longer waiting.
@@ -677,18 +715,21 @@ mixin _PairingPart on _AuthPart {
       entry.phase = const _Waiting();
       throw _failed(ServerRequest(method: '', path: ''), error);
     }
+    await _signedIn(holder.name, deviceId, entry.device);
     return granted;
   }
 
-  (String, Future<void>) _issueToken(
+  /// A token for a device, its id, and when it is kept.
+  (String, String, Future<void>) _issueToken(
     _Gate gate,
     String account,
     String device,
     List<String> granted,
     Uint8List? key,
-    RatingCap? ratingCap, [
+    RatingCap? ratingCap, {
     String? invitation,
-  ]) {
+    ClientApp? app,
+  }) {
     final now = _now();
     final token = 'et_${toBase64Url(_random(gate.auth.entropy, 32))}';
     final lifetime = gate.auth.tokenLifetime;
@@ -702,13 +743,14 @@ mixin _PairingPart on _AuthPart {
       key: key,
       ratingCap: ratingCap,
       invitation: invitation,
+      app: app,
     );
     final stored = Future<void>.sync(
       () => gate.auth.tokens.insert(tokenHash(token), record),
     );
     // Whoever does not await it must not bring the isolate down
     unawaited(stored.then<void>((_) {}, onError: (Object _) {}));
-    return (token, stored);
+    return (token, record.id, stored);
   }
 
   /// Refuses the pairing [id]: the device is told so at its next poll. Whether
@@ -766,6 +808,14 @@ mixin _PairingPart on _AuthPart {
         );
       }
     }
+    final app = raw['app'] == null
+        ? null
+        : _clientApp(
+            _model(
+              'app is {name, version}.',
+              () => ClientApp.fromJson(raw['app']),
+            ),
+          );
     if (key == null && !gate.auth.bearerOnly) {
       throw ServerProblem(
         400,
@@ -835,16 +885,18 @@ mixin _PairingPart on _AuthPart {
     _Phase phase = const _Waiting();
     final redeemed = invited;
     if (redeemed != null) {
-      final (token, stored) = _issueToken(
+      final (token, deviceId, stored) = _issueToken(
         gate,
         redeemed.account,
         device,
         redeemed.scopes,
         key,
         redeemed.ratingCap,
-        redeemed.invitation,
+        invitation: redeemed.invitation,
+        app: app,
       );
       await stored;
+      await _signedIn(redeemed.account, deviceId, device);
       phase = _Approved(token, redeemed.scopes, redeemed.ratingCap, stored);
     }
     table.entries[poll] = _Entry(
@@ -853,6 +905,7 @@ mixin _PairingPart on _AuthPart {
       device: device,
       scopes: wanted,
       key: key,
+      app: app,
       phase: phase,
       created: now,
       until: now + table.expires,

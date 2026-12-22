@@ -171,6 +171,13 @@ extension _Requests on LanternServer {
       );
       await store.add(made);
       _requestEvent(made);
+      await _note(
+        caller,
+        'request',
+        platform,
+        titleId: made.titleId,
+        name: made.name,
+      );
       return _jsonReply(
         request,
         201,

@@ -18,6 +18,7 @@ export 'src/bytes.dart';
 export 'src/canonical.dart';
 export 'src/chunks.dart';
 export 'src/client.dart';
+export 'src/consoles.dart';
 export 'src/digest.dart';
 export 'src/discovery.dart';
 export 'src/documents.dart';
@@ -29,6 +30,7 @@ export 'src/generated/generated.dart';
 export 'src/homebrew.dart';
 export 'src/http.dart'
     show Origin, isLoopback, jsonType, onOrigin, originOf, plainHttpAllowed;
+export 'src/icon.dart';
 export 'src/json.dart' show JsonObject;
 export 'src/limits.dart'
     show clip, ijsonProblem, jsonDepth, loadJson, printable, utf8Length;

@@ -11,10 +11,12 @@ import 'dart:typed_data';
 
 import '../chunks.dart' show buildChunkIndex, chunksRefFor;
 import '../client.dart' show Entropy, secureEntropy;
+import '../consoles.dart' show consoleName;
 import '../digest.dart' show Sha256Sink, sha256Hex;
 import '../error.dart' show DocumentException;
 import '../generated/models.dart';
-import '../homebrew.dart' show checkPackage, manifestOf;
+import '../homebrew.dart'
+    show checkPackage, consoleProblems, manifestOf, packagesOf;
 import '../limits.dart' as limits;
 import '../profiles.dart' show profile, titleIdOk;
 import '../signatures.dart' show toBase64Url;
@@ -272,6 +274,19 @@ void _checkApp(App app) {
   if (app.versionCode < 0) {
     throw ArgumentError('version_code is not negative');
   }
+  final named = app.consoles;
+  if (named != null) {
+    final known = profile(app.platform)?.consoles ?? const <String>[];
+    if (named.isEmpty ||
+        named.length > limits.consoles ||
+        named.toSet().length != named.length ||
+        !named.every(known.contains)) {
+      throw ArgumentError(
+        'consoles are some of the platform\'s, each once: '
+        '${known.isEmpty ? 'none' : known.join(', ')} on ${app.platform}',
+      );
+    }
+  }
 }
 
 App _rebuilt(
@@ -302,6 +317,8 @@ App _rebuilt(
   installedSize: a.installedSize,
   mirrors: a.mirrors,
   chunks: chunks ?? a.chunks,
+  minSystem: a.minSystem,
+  consoles: a.consoles,
   extra: a.extra,
 );
 
@@ -577,6 +594,10 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     if (entry.packages != null) {
       json['packages'] = [for (final p in others) p.toJson()];
     }
+    final consoles = entry.consolePackages;
+    if (consoles != null) {
+      json['console_packages'] = [for (final p in consoles) placed(p).toJson()];
+    }
     if (entry.updated == null) {
       json['updated'] = formatRfc3339(_clock());
     }
@@ -598,7 +619,7 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     final key = '${placedEntry.platform}/${placedEntry.id}';
     final old = _homebrew[key];
     if (old != null) {
-      for (final p in [old.package, ...?old.packages]) {
+      for (final p in packagesOf(old)) {
         _files.remove(p.file.split('/').last);
       }
     }
@@ -618,7 +639,7 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
   void removeHomebrew(String platform, String id) {
     final old = _homebrew.remove('$platform/$id');
     if (old != null) {
-      for (final p in [old.package, ...?old.packages]) {
+      for (final p in packagesOf(old)) {
         _files.remove(p.file.split('/').last);
       }
       _announce(LibraryChange('homebrew', platform, ratings: old.ratings));
@@ -881,7 +902,28 @@ Future<void> _checkEntry(Homebrew entry) async {
         r.replaceAll('{id}', entry.id),
     ],
   ];
-  for (final package in [entry.package, ...?entry.packages]) {
+  for (final problem in consoleProblems(entry)) {
+    throw ArgumentError('$problem (SPEC.md § 8.2)');
+  }
+  final others = entry.consolePackages ?? const <Package>[];
+  if (entry.signature != null && others.any((p) => p.signature == null)) {
+    throw ArgumentError(
+      'each package of `console_packages` has a signature when the entry is '
+      'signed',
+    );
+  }
+  for (final package in packagesOf(entry)) {
+    final names = package.consoles;
+    if (names != null &&
+        (names.isEmpty ||
+            names.length > limits.consoles ||
+            names.any(
+              (c) =>
+                  !consoleName.hasMatch(c) ||
+                  (known != null && !known.consoles.contains(c)),
+            ))) {
+      throw ArgumentError('$names are not consoles of $platform');
+    }
     final listed = manifestOf(package);
     if (known != null) {
       for (final f in listed) {
