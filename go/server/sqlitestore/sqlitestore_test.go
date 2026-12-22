@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: MIT
+
+package sqlitestore_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/boreale-labs/lantern-sdk/go/internal/storetest"
+	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
+	"github.com/boreale-labs/lantern-sdk/go/server"
+	"github.com/boreale-labs/lantern-sdk/go/server/sqlitestore"
+)
+
+func TestTheContracts(t *testing.T) {
+	storetest.Activity(t, openActivity(t, filepath.Join(t.TempDir(), "activity")))
+	storetest.Messages(t, openMessages(t, filepath.Join(t.TempDir(), "messages")))
+}
+
+var (
+	ctx = context.Background()
+	at  = time.Date(2026, 11, 7, 11, 0, 0, 0, time.UTC)
+)
+
+// What the Python side writes (typescript/test/fixtures/sqlite_cross.py), and what is written here for it to read.
+var (
+	deeds = []server.StoredActivity{ // the oldest first
+		{ID: "a_1", User: "lea", Kind: "download", Time: at, Device: "console", DeviceID: "d_1", Platform: "switch",
+			TitleID: "0100000000000001", Name: "Frostline", Seq: 1},
+		{ID: "a_2", User: "lea", Kind: "signed_out", Time: at.Add(30 * time.Minute), Device: "tablet", DeviceID: "d_2", Seq: 2},
+	}
+	letter = server.StoredMessage{ID: "m_1", Sender: "account", By: "lea", User: "lea", ClientID: "client-0000000001", Created: at,
+		Body: "Is it coming?\nThanks", Language: "en", Device: "console", Seq: 1,
+		Subject: &server.Subject{Kind: "title", Platform: "switch", ID: "0100000000000001"}}
+	notice = server.StoredMessage{ID: "m_2", Sender: "server", By: "ada", ClientID: "client-0000000002",
+		Created: at.Add(30 * time.Minute), Body: "Tonight.", Level: "important", Author: "Ada", Seq: 2,
+		Expires: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
+)
+
+func openActivity(t *testing.T, path string) *sqlitestore.Activity {
+	t.Helper()
+	store, err := sqlitestore.OpenActivity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
+
+func openMessages(t *testing.T, path string) *sqlitestore.Messages {
+	t.Helper()
+	store, err := sqlitestore.OpenMessages(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
+
+// stores opens each store, and closes it at once.
+var stores = map[string]func(path string) error{
+	"activity": func(path string) error {
+		store, err := sqlitestore.OpenActivity(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"messages": func(path string) error {
+		store, err := sqlitestore.OpenMessages(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+}
+
+func fillActivity(t *testing.T, path string) {
+	t.Helper()
+	store := openActivity(t, path)
+	for _, deed := range deeds {
+		deed.Seq = 0
+		if kept, err := store.Add(ctx, deed, time.Time{}); err != nil || !kept {
+			t.Fatal(kept, err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkActivity(t *testing.T, path string) {
+	t.Helper()
+	store := openActivity(t, path)
+	want := slices.Clone(deeds)
+	slices.Reverse(want)
+	if got, err := store.Activity(ctx, "lea", time.Time{}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("read again: %+v %v", got, err)
+	}
+	if kept, err := store.Add(ctx, deeds[0], at.Add(-time.Hour)); err != nil || kept {
+		t.Errorf("the same download, after a restart: %v %v", kept, err)
+	}
+}
+
+func fillMessages(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	for _, m := range []server.StoredMessage{letter, notice} {
+		want := m
+		m.Seq = 0
+		if got, err := store.Add(ctx, m, []string{"lea", "ada", "lea"}); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("added: %+v %v", got, err)
+		}
+	}
+	if _, err := store.MarkRead(ctx, "lea", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Hide(ctx, "lea", "m_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkMessages(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	for what, view := range map[string]struct {
+		got  func() ([]server.StoredMessage, error)
+		want []server.StoredMessage
+	}{
+		"everything": {func() ([]server.StoredMessage, error) { return store.Every(ctx, "") }, []server.StoredMessage{letter, notice}},
+		"lea's view": {func() ([]server.StoredMessage, error) { return store.View(ctx, "lea") }, []server.StoredMessage{notice}},
+		"ada's view": {func() ([]server.StoredMessage, error) { return store.View(ctx, "ada") }, []server.StoredMessage{notice}},
+		"noa's view": {func() ([]server.StoredMessage, error) { return store.View(ctx, "noa") }, nil},
+	} {
+		if got, err := view.got(); err != nil || !reflect.DeepEqual(got, view.want) {
+			t.Errorf("%s: %+v %v", what, got, err)
+		}
+	}
+	if seq, err := store.ReadUpTo(ctx, "lea"); err != nil || seq != 1 {
+		t.Errorf("read up to %d %v", seq, err)
+	}
+	// An order given once is never given again, even with nothing left.
+	if err := store.Purge(ctx, notice.Created, at); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := store.Add(ctx, letter, nil); err != nil || next.Seq != 3 {
+		t.Errorf("after a purge: %+v %v", next, err)
+	}
+}
+
+func TestWhatAFileKeepsSurvivesARestart(t *testing.T) {
+	// a name that a URI would read otherwise
+	name := "kept #1 100%41 é.sqlite3"
+	if runtime.GOOS != "windows" {
+		name = "kept? #1 100%41 é.sqlite3"
+	}
+	folder := t.TempDir()
+	activity, messages := filepath.Join(folder, "activity "+name), filepath.Join(folder, "messages "+name)
+	fillActivity(t, activity)
+	checkActivity(t, activity)
+	fillMessages(t, messages)
+	checkMessages(t, messages)
+	for _, path := range []string{activity, messages} {
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The Python library's stores read what these write, and these what the Python ones write.
+func TestTheFilesOfThePythonStores(t *testing.T) {
+	python := testutil.Python(t, "Python stores")
+	fixture := filepath.Join(repository(), "typescript", "test", "fixtures", "sqlite_cross.py")
+	run := func(action, kind, path string) string {
+		t.Helper()
+		cmd := exec.Command(python, fixture, action, kind, path)
+		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONDONTWRITEBYTECODE=1")
+		var said bytes.Buffer
+		cmd.Stderr = &said
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s %s: %v\n%s", action, kind, err, said.String())
+		}
+		return string(out)
+	}
+	for kind, store := range map[string]struct{ fill, check func(*testing.T, string) }{
+		"activity": {fillActivity, checkActivity},
+		"messages": {fillMessages, checkMessages},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			folder := t.TempDir()
+			theirs, ours := filepath.Join(folder, "python.sqlite3"), filepath.Join(folder, "go.sqlite3")
+			run("write", kind, theirs)
+			store.fill(t, ours)
+			want := run("read", kind, theirs)
+			if got := run("read", kind, ours); got != want || !strings.Contains(got, "_2") {
+				t.Errorf("Python reads of ours\n%s\nand of its own\n%s", got, want)
+			}
+			store.check(t, theirs)
+		})
+	}
+}
+
+// The layout is the Python stores' (and so the TypeScript and Rust ones', which have the same test), as read from
+// their source.
+func TestTheLayoutOfThePythonStores(t *testing.T) {
+	layout := func(path, tables string) (out []string) {
+		t.Helper()
+		db := raw(t, path)
+		if _, err := db.Exec(tables); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.Query("SELECT name || ': ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var one string
+			if err := rows.Scan(&one); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, one)
+		}
+		return out
+	}
+	for what, open := range stores {
+		source, err := os.ReadFile(filepath.Join(repository(), "python", "src", "lantern", "server", "sqlite_"+what+".py"))
+		if err != nil {
+			t.Skip("the Python library is not there:", err)
+		}
+		text := strings.ReplaceAll(string(source), "\r\n", "\n")
+		_, after, _ := strings.Cut(text, `_TABLES = """`)
+		tables, _, found := strings.Cut(after, `"""`)
+		if !found || !strings.Contains(text, "\nSCHEMA = 1\n") {
+			t.Fatalf("%s: the Python store is not as expected", what)
+		}
+		path := filepath.Join(t.TempDir(), what)
+		if err := open(path); err != nil {
+			t.Fatal(err)
+		}
+		if ours, theirs := layout(path, ""), layout(path+"-python", tables); !slices.Equal(ours, theirs) {
+			t.Errorf("%s:\n%s\nnot\n%s", what, strings.Join(ours, "\n"), strings.Join(theirs, "\n"))
+		}
+	}
+}
+
+func repository() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..", "..")
+}
+
+// raw is the file as SQLite has it.
+func raw(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestAFileOfANewerVersionIsLeftAlone(t *testing.T) {
+	for what, open := range stores {
+		path := filepath.Join(t.TempDir(), what)
+		db := raw(t, path)
+		if _, err := db.Exec("CREATE TABLE later (x); PRAGMA user_version = 99"); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		before, _ := os.ReadFile(path)
+		var newer *sqlitestore.SchemaError
+		if err := open(path); !errors.As(err, &newer) || *newer != (sqlitestore.SchemaError{What: what, Found: 99, Known: 1}) ||
+			!strings.Contains(err.Error(), "schema 99") {
+			t.Errorf("%s: %v", what, err)
+		}
+		if after, _ := os.ReadFile(path); len(before) == 0 || !bytes.Equal(before, after) {
+			t.Errorf("%s: the file changed", what)
+		}
+	}
+}
+
+func TestAFileIsItsOwnersAndNeverALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("modes and links are not Windows's")
+	}
+	for what, open := range stores {
+		folder := t.TempDir()
+		path, link, target := filepath.Join(folder, "store"), filepath.Join(folder, "link"), filepath.Join(folder, "target")
+		if err := open(path); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", what, st.Mode(), err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := open(link); err == nil || !strings.Contains(err.Error(), "is a link") {
+			t.Errorf("%s: a link: %v", what, err)
+		}
+		if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: what the link points to was made: %v", what, err)
+		}
+	}
+}
+
+func TestAFileThatCannotBeRead(t *testing.T) {
+	folder := t.TempDir()
+	other := filepath.Join(folder, "other")
+	if err := os.WriteFile(other, []byte("not a database, whatever its name says"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for what, open := range stores {
+		for _, path := range []string{filepath.Join(folder, "nowhere", "store"), folder, other} {
+			if open(path) == nil {
+				t.Errorf("%s: %s was opened", what, path)
+			}
+		}
+	}
+	path := filepath.Join(folder, "messages")
+	fillMessages(t, path)
+	if _, err := raw(t, path).Exec("UPDATE messages SET created = 'yesterday'"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := openMessages(t, path).Every(ctx, ""); err == nil {
+		t.Errorf("a time that is none: %+v", found)
+	}
+}
+
+func TestSeveralOpeningsOfAFileShareIt(t *testing.T) {
+	const openings, each = 8, 20
+	path := filepath.Join(t.TempDir(), "activity")
+	var wg sync.WaitGroup
+	for n := range openings {
+		wg.Go(func() {
+			store, err := sqlitestore.OpenActivity(path)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer store.Close()
+			for i := range each {
+				if _, err := store.Add(ctx, server.StoredActivity{ID: fmt.Sprint(n, i), User: "lea", Kind: "save", Time: at}, at); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if items, err := openActivity(t, path).Activity(ctx, "lea", time.Time{}); err != nil || len(items) != openings*each {
+		t.Errorf("%d items %v", len(items), err)
+	}
+}
+
+// What a device did is kept even when it hung up before the answer.
+func TestARequestThatEndedCutsNothingShort(t *testing.T) {
+	ended, end := context.WithCancel(ctx)
+	end()
+	store := openActivity(t, filepath.Join(t.TempDir(), "activity"))
+	if kept, err := store.Add(ended, deeds[0], time.Time{}); err != nil || !kept {
+		t.Error(kept, err)
+	}
+	if items, err := store.Activity(ended, "lea", time.Time{}); err != nil || len(items) != 1 {
+		t.Error(items, err)
+	}
+}
