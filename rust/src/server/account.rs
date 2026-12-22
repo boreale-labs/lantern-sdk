@@ -123,7 +123,7 @@ impl Server {
                 scopes,
                 device: Self::own_device(caller, &account, device),
                 totals,
-                extra: Map::new(),
+                ..AccountDetails::default()
             },
         )
     }

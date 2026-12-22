@@ -52,7 +52,7 @@ var required = []string{
 
 // eventChecks and syncChecks are the checks of the events and the sync data, which need an account's token (an event of
 // their own is a request or a wish).
-var eventChecks = []string{"events.stream", "events.resume", "events.bad-token", "events.heartbeat", "events.limit", "events.revoked", "events.long-poll"}
+var eventChecks = []string{"events.stream", "events.resume", "events.bad-token", "events.heartbeat", "events.limit", "events.revoked", "events.long-poll", "events.rating-cap"}
 var syncChecks = []string{"sync.overview", "sync.write", "sync.future", "sync.if-match", "sync.generation", "sync.installed", "sync.malformed", "sync.limits"}
 
 // The specification's conformance suite (spec/conformance/run.py) against the demo server, anonymously, over

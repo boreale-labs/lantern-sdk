@@ -36,6 +36,7 @@ FAMILIES: tuple[str, ...] = (
     "account",
     "messages",
     "app_backups",
+    "telemetry",
 )
 #: A platform's name (SPEC.md § 4.3).
 PLATFORM = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")

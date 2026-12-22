@@ -26,6 +26,10 @@ constexpr std::string_view server_level  = "info";
 constexpr std::string_view urgent_level  = "important";
 constexpr std::string_view title_kind    = "title";
 constexpr std::string_view homebrew_kind = "homebrew";
+// The parts of an administrator's message that this toolkit does not take yet, so does not announce, and what
+// no administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26).
+constexpr std::array<std::string_view, 6> untaken { "display", "rich", "image", "actions", "targeted",
+    "targets" };
 
 constexpr bool is_letter(char c) noexcept
 {
@@ -160,6 +164,13 @@ Problem read_written(const ServerState& state, const json::Value& root, Written&
 // What the administrators give besides.
 Problem read_administered(const ServerState& state, const json::Value& root, Written& out)
 {
+    for (const auto key : untaken)
+    {
+        if (const json::Value* part = member(root, key); part != nullptr && part->kind() != json::Kind::null)
+            return detail::bad_request(state,
+                "This server takes no display, rich, image, actions, targeted or targets in a message "
+                "(SPEC.md § 5.9).");
+    }
     std::optional<std::string_view> level;
     std::optional<std::string_view> expires;
     for (const auto& [key, text] :
@@ -706,7 +717,7 @@ Answer messages_read_route(const ServerState& state, const ServerRequest& reques
         return std::unexpected(prepared.error());
     auto bound = read_document<MessageRead>(prepared->text, known_schema, prepared->options,
         [](BindContext& c, MessageRead& value) { return bind(c, value); });
-    if (!bound || !*bound)
+    if (!bound || !*bound || (*bound)->up_to.empty())
         return std::unexpected(bad_request(state, "up_to is the id of the last message read."));
     bool changed = false;
     {

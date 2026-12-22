@@ -69,6 +69,7 @@ from lantern.server import (
     MemoryAppBackups,
     MemoryLibrary,
     MemoryMessages,
+    MemoryTelemetry,
     ServerAbout,
     ServerRequest,
     make_package,
@@ -76,8 +77,10 @@ from lantern.server import (
 from lantern.server.accounts import SCOPES, MemoryAccounts, User
 from lantern.server.saves import MemorySaveStore
 from lantern.server.sync import MemorySync
+from lantern.server.telemetry import TelemetrySettings
 from lantern.server.title_requests import MemoryRequests
 from lantern.signatures import DeviceKey
+from lantern.telemetry import USES
 
 UID = "3d5c7e1a-0b2f-4c6d-9e8a-1f2b3c4d5e6f"
 DEMO_TOKEN = "et_demo-0123456789abcdef0123456789abcdef"
@@ -538,6 +541,9 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
         options.setdefault("messages", MemoryMessages())
         options.setdefault("app_backups", MemoryAppBackups())
         options.setdefault("app_backups_mode", "open")
+        if "telemetry" not in options:
+            options["telemetry"] = MemoryTelemetry()
+            options.setdefault("telemetry_settings", TelemetrySettings(uses=USES))
     return LanternApp(
         library or build_library(),
         uid=UID,

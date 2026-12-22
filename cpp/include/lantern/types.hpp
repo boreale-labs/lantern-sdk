@@ -166,6 +166,7 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> account;
     std::optional<std::uint64_t> messages;
     std::optional<std::uint64_t> app_backups;
+    std::optional<std::uint64_t> telemetry;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -193,6 +194,7 @@ struct HandshakeFeatures
           account(other.account),
           messages(other.messages),
           app_backups(other.app_backups),
+          telemetry(other.telemetry),
           extra(other.extra, allocator)
     {
     }
@@ -216,6 +218,7 @@ struct HandshakeFeatures
           account(other.account),
           messages(other.messages),
           app_backups(other.app_backups),
+          telemetry(other.telemetry),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -244,13 +247,27 @@ struct HandshakeLimits
     std::optional<std::uint64_t> messages_per_day;
     std::optional<std::uint64_t> messages_kept;
     std::optional<std::uint64_t> message_days;
+    Vector<String> message_levels;
+    Vector<String> message_displays;
+    Vector<String> message_actions;
+    std::optional<std::uint64_t> message_rich;
+    std::optional<std::uint64_t> message_image;
+    std::optional<bool> message_views;
     std::optional<std::uint64_t> app_backup_size;
     std::optional<std::uint64_t> app_backups_kept;
     std::optional<bool> app_backups_new;
+    std::optional<std::uint64_t> telemetry_size;
+    std::optional<std::uint64_t> telemetry_days;
+    std::optional<std::uint64_t> telemetry_history_days;
 
     HandshakeLimits() : HandshakeLimits(allocator_type{}) {}
-    explicit HandshakeLimits(const allocator_type& /*allocator*/) {}
-    HandshakeLimits(const HandshakeLimits& other, const allocator_type& /*allocator*/)
+    explicit HandshakeLimits(const allocator_type& allocator)
+        : message_levels(allocator),
+          message_displays(allocator),
+          message_actions(allocator)
+    {
+    }
+    HandshakeLimits(const HandshakeLimits& other, const allocator_type& allocator)
         : page_size(other.page_size),
           save_body(other.save_body),
           save_size(other.save_size),
@@ -265,9 +282,47 @@ struct HandshakeLimits
           messages_per_day(other.messages_per_day),
           messages_kept(other.messages_kept),
           message_days(other.message_days),
+          message_levels(other.message_levels, allocator),
+          message_displays(other.message_displays, allocator),
+          message_actions(other.message_actions, allocator),
+          message_rich(other.message_rich),
+          message_image(other.message_image),
+          message_views(other.message_views),
           app_backup_size(other.app_backup_size),
           app_backups_kept(other.app_backups_kept),
-          app_backups_new(other.app_backups_new)
+          app_backups_new(other.app_backups_new),
+          telemetry_size(other.telemetry_size),
+          telemetry_days(other.telemetry_days),
+          telemetry_history_days(other.telemetry_history_days)
+    {
+    }
+    HandshakeLimits(HandshakeLimits&& other, const allocator_type& allocator)
+        : page_size(other.page_size),
+          save_body(other.save_body),
+          save_size(other.save_size),
+          saves_kept_per_title(other.saves_kept_per_title),
+          heartbeat(other.heartbeat),
+          event_streams(other.event_streams),
+          wait(other.wait),
+          sync_items(other.sync_items),
+          activity_days(other.activity_days),
+          message_size(other.message_size),
+          messages_per_minute(other.messages_per_minute),
+          messages_per_day(other.messages_per_day),
+          messages_kept(other.messages_kept),
+          message_days(other.message_days),
+          message_levels(std::move(other.message_levels), allocator),
+          message_displays(std::move(other.message_displays), allocator),
+          message_actions(std::move(other.message_actions), allocator),
+          message_rich(other.message_rich),
+          message_image(other.message_image),
+          message_views(other.message_views),
+          app_backup_size(other.app_backup_size),
+          app_backups_kept(other.app_backups_kept),
+          app_backups_new(other.app_backups_new),
+          telemetry_size(other.telemetry_size),
+          telemetry_days(other.telemetry_days),
+          telemetry_history_days(other.telemetry_history_days)
     {
     }
     HandshakeLimits(const HandshakeLimits&)            = default;
@@ -469,6 +524,37 @@ struct About
     ~About()                          = default;
 };
 
+// The sections of telemetry the server wants and what it does with them; without a use, it takes no document.
+struct HandshakeTelemetry
+{
+    using allocator_type = Allocator;
+
+    Vector<String> sections;
+    Vector<String> uses;
+
+    HandshakeTelemetry() : HandshakeTelemetry(allocator_type{}) {}
+    explicit HandshakeTelemetry(const allocator_type& allocator)
+        : sections(allocator),
+          uses(allocator)
+    {
+    }
+    HandshakeTelemetry(const HandshakeTelemetry& other, const allocator_type& allocator)
+        : sections(other.sections, allocator),
+          uses(other.uses, allocator)
+    {
+    }
+    HandshakeTelemetry(HandshakeTelemetry&& other, const allocator_type& allocator)
+        : sections(std::move(other.sections), allocator),
+          uses(std::move(other.uses), allocator)
+    {
+    }
+    HandshakeTelemetry(const HandshakeTelemetry&)            = default;
+    HandshakeTelemetry(HandshakeTelemetry&&) noexcept        = default;
+    HandshakeTelemetry& operator=(const HandshakeTelemetry&) = default;
+    HandshakeTelemetry& operator=(HandshakeTelemetry&&)      = default;
+    ~HandshakeTelemetry()                          = default;
+};
+
 // GET /.well-known/lantern and GET <base>/v1/.
 struct Handshake
 {
@@ -489,6 +575,7 @@ struct Handshake
     std::optional<HandshakePeers> peers;
     std::optional<HandshakeStatic> static_;
     std::optional<About> about;
+    std::optional<HandshakeTelemetry> telemetry;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -518,7 +605,8 @@ struct Handshake
           auth(with_allocator(other.auth, allocator)),
           peers(with_allocator(other.peers, allocator)),
           static_(with_allocator(other.static_, allocator)),
-          about(with_allocator(other.about, allocator))
+          about(with_allocator(other.about, allocator)),
+          telemetry(with_allocator(other.telemetry, allocator))
     {
     }
     Handshake(Handshake&& other, const allocator_type& allocator)
@@ -536,7 +624,8 @@ struct Handshake
           auth(with_allocator(std::move(other.auth), allocator)),
           peers(with_allocator(std::move(other.peers), allocator)),
           static_(with_allocator(std::move(other.static_), allocator)),
-          about(with_allocator(std::move(other.about), allocator))
+          about(with_allocator(std::move(other.about), allocator)),
+          telemetry(with_allocator(std::move(other.telemetry), allocator))
     {
     }
     Handshake(const Handshake&)            = default;
@@ -2977,7 +3066,9 @@ struct AccountTotals
     std::optional<std::uint64_t> requests;
     std::optional<std::uint64_t> messages;
     std::optional<std::uint64_t> unread;
+    std::optional<std::uint64_t> unread_quiet;
     std::optional<std::uint64_t> app_backups;
+    std::optional<std::uint64_t> telemetry;
 
     AccountTotals() : AccountTotals(allocator_type{}) {}
     explicit AccountTotals(const allocator_type& /*allocator*/) {}
@@ -2987,7 +3078,9 @@ struct AccountTotals
           requests(other.requests),
           messages(other.messages),
           unread(other.unread),
-          app_backups(other.app_backups)
+          unread_quiet(other.unread_quiet),
+          app_backups(other.app_backups),
+          telemetry(other.telemetry)
     {
     }
     AccountTotals(const AccountTotals&)            = default;
@@ -3007,6 +3100,7 @@ struct AccountDetails
     String created;
     Vector<String> scopes;
     AccountDevice device;
+    std::optional<bool> views;
     AccountTotals totals;
 
     AccountDetails() : AccountDetails(allocator_type{}) {}
@@ -3025,6 +3119,7 @@ struct AccountDetails
           created(other.created, allocator),
           scopes(other.scopes, allocator),
           device(other.device, allocator),
+          views(other.views),
           totals(other.totals, allocator)
     {
     }
@@ -3034,6 +3129,7 @@ struct AccountDetails
           created(std::move(other.created), allocator),
           scopes(std::move(other.scopes), allocator),
           device(std::move(other.device), allocator),
+          views(other.views),
           totals(std::move(other.totals), allocator)
     {
     }
@@ -3209,6 +3305,138 @@ struct MessageSubject
     ~MessageSubject()                          = default;
 };
 
+// A block of a message's rich text.
+struct MessageRich
+{
+    using allocator_type = Allocator;
+
+    String kind;
+
+    MessageRich() : MessageRich(allocator_type{}) {}
+    explicit MessageRich(const allocator_type& allocator)
+        : kind(allocator)
+    {
+    }
+    MessageRich(const MessageRich& other, const allocator_type& allocator)
+        : kind(other.kind, allocator)
+    {
+    }
+    MessageRich(MessageRich&& other, const allocator_type& allocator)
+        : kind(std::move(other.kind), allocator)
+    {
+    }
+    MessageRich(const MessageRich&)            = default;
+    MessageRich(MessageRich&&) noexcept        = default;
+    MessageRich& operator=(const MessageRich&) = default;
+    MessageRich& operator=(MessageRich&&)      = default;
+    ~MessageRich()                          = default;
+};
+
+// A message's image.
+struct MessageImage
+{
+    using allocator_type = Allocator;
+
+    String url;
+    Digest sha256{};
+    String type;
+    std::uint64_t width = 0;
+    std::uint64_t height = 0;
+    std::uint64_t size = 0;
+
+    MessageImage() : MessageImage(allocator_type{}) {}
+    explicit MessageImage(const allocator_type& allocator)
+        : url(allocator),
+          type(allocator)
+    {
+    }
+    MessageImage(const MessageImage& other, const allocator_type& allocator)
+        : url(other.url, allocator),
+          sha256(other.sha256),
+          type(other.type, allocator),
+          width(other.width),
+          height(other.height),
+          size(other.size)
+    {
+    }
+    MessageImage(MessageImage&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator),
+          sha256(other.sha256),
+          type(std::move(other.type), allocator),
+          width(other.width),
+          height(other.height),
+          size(other.size)
+    {
+    }
+    MessageImage(const MessageImage&)            = default;
+    MessageImage(MessageImage&&) noexcept        = default;
+    MessageImage& operator=(const MessageImage&) = default;
+    MessageImage& operator=(MessageImage&&)      = default;
+    ~MessageImage()                          = default;
+};
+
+// A button of a message.
+struct MessageAction
+{
+    using allocator_type = Allocator;
+
+    String kind;
+    String name;
+
+    MessageAction() : MessageAction(allocator_type{}) {}
+    explicit MessageAction(const allocator_type& allocator)
+        : kind(allocator),
+          name(allocator)
+    {
+    }
+    MessageAction(const MessageAction& other, const allocator_type& allocator)
+        : kind(other.kind, allocator),
+          name(other.name, allocator)
+    {
+    }
+    MessageAction(MessageAction&& other, const allocator_type& allocator)
+        : kind(std::move(other.kind), allocator),
+          name(std::move(other.name), allocator)
+    {
+    }
+    MessageAction(const MessageAction&)            = default;
+    MessageAction(MessageAction&&) noexcept        = default;
+    MessageAction& operator=(const MessageAction&) = default;
+    MessageAction& operator=(MessageAction&&)      = default;
+    ~MessageAction()                          = default;
+};
+
+// A console a message was chosen for by its telemetry.
+struct MessageTarget
+{
+    using allocator_type = Allocator;
+
+    String console;
+    String device;
+
+    MessageTarget() : MessageTarget(allocator_type{}) {}
+    explicit MessageTarget(const allocator_type& allocator)
+        : console(allocator),
+          device(allocator)
+    {
+    }
+    MessageTarget(const MessageTarget& other, const allocator_type& allocator)
+        : console(other.console, allocator),
+          device(other.device, allocator)
+    {
+    }
+    MessageTarget(MessageTarget&& other, const allocator_type& allocator)
+        : console(std::move(other.console), allocator),
+          device(std::move(other.device), allocator)
+    {
+    }
+    MessageTarget(const MessageTarget&)            = default;
+    MessageTarget(MessageTarget&&) noexcept        = default;
+    MessageTarget& operator=(const MessageTarget&) = default;
+    MessageTarget& operator=(MessageTarget&&)      = default;
+    ~MessageTarget()                          = default;
+};
+
 // A message between an account and the server's administrators, or from them to everyone.
 struct Message
 {
@@ -3228,6 +3456,12 @@ struct Message
     std::optional<bool> read;
     String device;
     String user;
+    String display;
+    Vector<MessageRich> rich;
+    std::optional<MessageImage> image;
+    Vector<MessageAction> actions;
+    std::optional<bool> targeted;
+    Vector<MessageTarget> targets;
 
     Message() : Message(allocator_type{}) {}
     explicit Message(const allocator_type& allocator)
@@ -3241,7 +3475,11 @@ struct Message
           expires(allocator),
           reply_to(allocator),
           device(allocator),
-          user(allocator)
+          user(allocator),
+          display(allocator),
+          rich(allocator),
+          actions(allocator),
+          targets(allocator)
     {
     }
     Message(const Message& other, const allocator_type& allocator)
@@ -3258,7 +3496,13 @@ struct Message
           subject(with_allocator(other.subject, allocator)),
           read(other.read),
           device(other.device, allocator),
-          user(other.user, allocator)
+          user(other.user, allocator),
+          display(other.display, allocator),
+          rich(other.rich, allocator),
+          image(with_allocator(other.image, allocator)),
+          actions(other.actions, allocator),
+          targeted(other.targeted),
+          targets(other.targets, allocator)
     {
     }
     Message(Message&& other, const allocator_type& allocator)
@@ -3275,7 +3519,13 @@ struct Message
           subject(with_allocator(std::move(other.subject), allocator)),
           read(other.read),
           device(std::move(other.device), allocator),
-          user(std::move(other.user), allocator)
+          user(std::move(other.user), allocator),
+          display(std::move(other.display), allocator),
+          rich(std::move(other.rich), allocator),
+          image(with_allocator(std::move(other.image), allocator)),
+          actions(std::move(other.actions), allocator),
+          targeted(other.targeted),
+          targets(std::move(other.targets), allocator)
     {
     }
     Message(const Message&)            = default;
@@ -3293,6 +3543,7 @@ struct Messages
     Vector<Message> items;
     std::optional<std::uint64_t> total;
     std::uint64_t unread = 0;
+    std::optional<std::uint64_t> unread_quiet;
     String next;
 
     Messages() : Messages(allocator_type{}) {}
@@ -3305,6 +3556,7 @@ struct Messages
         : items(other.items, allocator),
           total(other.total),
           unread(other.unread),
+          unread_quiet(other.unread_quiet),
           next(other.next, allocator)
     {
     }
@@ -3312,6 +3564,7 @@ struct Messages
         : items(std::move(other.items), allocator),
           total(other.total),
           unread(other.unread),
+          unread_quiet(other.unread_quiet),
           next(std::move(other.next), allocator)
     {
     }
@@ -4088,18 +4341,22 @@ struct MessageRead
     using allocator_type = Allocator;
 
     String up_to;
+    Vector<String> seen;
 
     MessageRead() : MessageRead(allocator_type{}) {}
     explicit MessageRead(const allocator_type& allocator)
-        : up_to(allocator)
+        : up_to(allocator),
+          seen(allocator)
     {
     }
     MessageRead(const MessageRead& other, const allocator_type& allocator)
-        : up_to(other.up_to, allocator)
+        : up_to(other.up_to, allocator),
+          seen(other.seen, allocator)
     {
     }
     MessageRead(MessageRead&& other, const allocator_type& allocator)
-        : up_to(std::move(other.up_to), allocator)
+        : up_to(std::move(other.up_to), allocator),
+          seen(std::move(other.seen), allocator)
     {
     }
     MessageRead(const MessageRead&)            = default;
@@ -4107,6 +4364,82 @@ struct MessageRead
     MessageRead& operator=(const MessageRead&) = default;
     MessageRead& operator=(MessageRead&&)      = default;
     ~MessageRead()                          = default;
+};
+
+struct AdminMessageCreateRich
+{
+    using allocator_type = Allocator;
+
+    String kind;
+
+    AdminMessageCreateRich() : AdminMessageCreateRich(allocator_type{}) {}
+    explicit AdminMessageCreateRich(const allocator_type& allocator)
+        : kind(allocator)
+    {
+    }
+    AdminMessageCreateRich(const AdminMessageCreateRich& other, const allocator_type& allocator)
+        : kind(other.kind, allocator)
+    {
+    }
+    AdminMessageCreateRich(AdminMessageCreateRich&& other, const allocator_type& allocator)
+        : kind(std::move(other.kind), allocator)
+    {
+    }
+    AdminMessageCreateRich(const AdminMessageCreateRich&)            = default;
+    AdminMessageCreateRich(AdminMessageCreateRich&&) noexcept        = default;
+    AdminMessageCreateRich& operator=(const AdminMessageCreateRich&) = default;
+    AdminMessageCreateRich& operator=(AdminMessageCreateRich&&)      = default;
+    ~AdminMessageCreateRich()                          = default;
+};
+
+// An image sent before.
+struct AdminMessageCreateImage
+{
+    using allocator_type = Allocator;
+
+    Digest sha256{};
+
+    AdminMessageCreateImage() : AdminMessageCreateImage(allocator_type{}) {}
+    explicit AdminMessageCreateImage(const allocator_type& /*allocator*/) {}
+    AdminMessageCreateImage(const AdminMessageCreateImage& other, const allocator_type& /*allocator*/)
+        : sha256(other.sha256)
+    {
+    }
+    AdminMessageCreateImage(const AdminMessageCreateImage&)            = default;
+    AdminMessageCreateImage(AdminMessageCreateImage&&) noexcept        = default;
+    AdminMessageCreateImage& operator=(const AdminMessageCreateImage&) = default;
+    AdminMessageCreateImage& operator=(AdminMessageCreateImage&&)      = default;
+    ~AdminMessageCreateImage()                          = default;
+};
+
+struct AdminMessageCreateAction
+{
+    using allocator_type = Allocator;
+
+    String kind;
+    String screen;
+
+    AdminMessageCreateAction() : AdminMessageCreateAction(allocator_type{}) {}
+    explicit AdminMessageCreateAction(const allocator_type& allocator)
+        : kind(allocator),
+          screen(allocator)
+    {
+    }
+    AdminMessageCreateAction(const AdminMessageCreateAction& other, const allocator_type& allocator)
+        : kind(other.kind, allocator),
+          screen(other.screen, allocator)
+    {
+    }
+    AdminMessageCreateAction(AdminMessageCreateAction&& other, const allocator_type& allocator)
+        : kind(std::move(other.kind), allocator),
+          screen(std::move(other.screen), allocator)
+    {
+    }
+    AdminMessageCreateAction(const AdminMessageCreateAction&)            = default;
+    AdminMessageCreateAction(AdminMessageCreateAction&&) noexcept        = default;
+    AdminMessageCreateAction& operator=(const AdminMessageCreateAction&) = default;
+    AdminMessageCreateAction& operator=(AdminMessageCreateAction&&)      = default;
+    ~AdminMessageCreateAction()                          = default;
 };
 
 // POST <base>/v1/admin/messages.
@@ -4124,6 +4457,10 @@ struct AdminMessageCreate
     String level;
     String expires;
     String author;
+    String display;
+    Vector<AdminMessageCreateRich> rich;
+    std::optional<AdminMessageCreateImage> image;
+    Vector<AdminMessageCreateAction> actions;
 
     AdminMessageCreate() : AdminMessageCreate(allocator_type{}) {}
     explicit AdminMessageCreate(const allocator_type& allocator)
@@ -4134,7 +4471,10 @@ struct AdminMessageCreate
           user(allocator),
           level(allocator),
           expires(allocator),
-          author(allocator)
+          author(allocator),
+          display(allocator),
+          rich(allocator),
+          actions(allocator)
     {
     }
     AdminMessageCreate(const AdminMessageCreate& other, const allocator_type& allocator)
@@ -4147,7 +4487,11 @@ struct AdminMessageCreate
           everyone(other.everyone),
           level(other.level, allocator),
           expires(other.expires, allocator),
-          author(other.author, allocator)
+          author(other.author, allocator),
+          display(other.display, allocator),
+          rich(other.rich, allocator),
+          image(with_allocator(other.image, allocator)),
+          actions(other.actions, allocator)
     {
     }
     AdminMessageCreate(AdminMessageCreate&& other, const allocator_type& allocator)
@@ -4160,7 +4504,11 @@ struct AdminMessageCreate
           everyone(other.everyone),
           level(std::move(other.level), allocator),
           expires(std::move(other.expires), allocator),
-          author(std::move(other.author), allocator)
+          author(std::move(other.author), allocator),
+          display(std::move(other.display), allocator),
+          rich(std::move(other.rich), allocator),
+          image(with_allocator(std::move(other.image), allocator)),
+          actions(std::move(other.actions), allocator)
     {
     }
     AdminMessageCreate(const AdminMessageCreate&)            = default;
@@ -4527,6 +4875,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, ServerIcon& out);
 [[nodiscard]] bool bind(BindContext& c, Website& out);
 [[nodiscard]] bool bind(BindContext& c, About& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeTelemetry& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);
@@ -4591,6 +4940,10 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, ActivityItem& out);
 [[nodiscard]] bool bind(BindContext& c, AccountActivity& out);
 [[nodiscard]] bool bind(BindContext& c, MessageSubject& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRich& out);
+[[nodiscard]] bool bind(BindContext& c, MessageImage& out);
+[[nodiscard]] bool bind(BindContext& c, MessageAction& out);
+[[nodiscard]] bool bind(BindContext& c, MessageTarget& out);
 [[nodiscard]] bool bind(BindContext& c, Message& out);
 [[nodiscard]] bool bind(BindContext& c, Messages& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessages& out);
@@ -4615,6 +4968,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AccountDeviceUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, MessageCreate& out);
 [[nodiscard]] bool bind(BindContext& c, MessageRead& out);
+[[nodiscard]] bool bind(BindContext& c, AdminMessageCreateRich& out);
+[[nodiscard]] bool bind(BindContext& c, AdminMessageCreateImage& out);
+[[nodiscard]] bool bind(BindContext& c, AdminMessageCreateAction& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreate& out);
 [[nodiscard]] bool bind(BindContext& c, PeerReply& out);
 [[nodiscard]] bool bind(BindContext& c, Grant& out);
@@ -4733,6 +5089,9 @@ void write(json::Writer& w, const AccountDeviceUpdate& value);
 void write(json::Writer& w, const MessageSubject& value);
 void write(json::Writer& w, const MessageCreate& value);
 void write(json::Writer& w, const MessageRead& value);
+void write(json::Writer& w, const AdminMessageCreateRich& value);
+void write(json::Writer& w, const AdminMessageCreateImage& value);
+void write(json::Writer& w, const AdminMessageCreateAction& value);
 void write(json::Writer& w, const AdminMessageCreate& value);
 void write(json::Writer& w, const SyncItem& value);
 void write(json::Writer& w, const SyncWrite& value);

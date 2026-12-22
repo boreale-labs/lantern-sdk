@@ -29,6 +29,7 @@ typedef struct lantern_handshake_static lantern_handshake_static;
 typedef struct lantern_server_icon lantern_server_icon;
 typedef struct lantern_website lantern_website;
 typedef struct lantern_about lantern_about;
+typedef struct lantern_handshake_telemetry lantern_handshake_telemetry;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
@@ -93,6 +94,10 @@ typedef struct lantern_account_devices lantern_account_devices;
 typedef struct lantern_activity_item lantern_activity_item;
 typedef struct lantern_account_activity lantern_account_activity;
 typedef struct lantern_message_subject lantern_message_subject;
+typedef struct lantern_message_rich lantern_message_rich;
+typedef struct lantern_message_image lantern_message_image;
+typedef struct lantern_message_action lantern_message_action;
+typedef struct lantern_message_target lantern_message_target;
 typedef struct lantern_message lantern_message;
 typedef struct lantern_messages lantern_messages;
 typedef struct lantern_admin_messages lantern_admin_messages;
@@ -145,6 +150,7 @@ LANTERN_API bool lantern_handshake_features_get_deltas(const lantern_handshake_f
 LANTERN_API bool lantern_handshake_features_get_account(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_messages(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value);
 LANTERN_API bool lantern_handshake_features_get_extra_at(const lantern_handshake_features* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -163,9 +169,21 @@ LANTERN_API bool lantern_handshake_limits_get_messages_per_minute(const lantern_
 LANTERN_API bool lantern_handshake_limits_get_messages_per_day(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_messages_kept(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_message_days(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API size_t lantern_handshake_limits_get_message_levels_count(const lantern_handshake_limits* value);
+LANTERN_API lantern_str lantern_handshake_limits_get_message_levels_at(const lantern_handshake_limits* value, size_t index);
+LANTERN_API size_t lantern_handshake_limits_get_message_displays_count(const lantern_handshake_limits* value);
+LANTERN_API lantern_str lantern_handshake_limits_get_message_displays_at(const lantern_handshake_limits* value, size_t index);
+LANTERN_API size_t lantern_handshake_limits_get_message_actions_count(const lantern_handshake_limits* value);
+LANTERN_API lantern_str lantern_handshake_limits_get_message_actions_at(const lantern_handshake_limits* value, size_t index);
+LANTERN_API bool lantern_handshake_limits_get_message_rich(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_message_image(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_message_views(const lantern_handshake_limits* value, bool* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backup_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backups_kept(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits* value, bool* out);
+LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_telemetry_days(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_telemetry_history_days(const lantern_handshake_limits* value, uint64_t* out);
 
 /* HandshakeAuth: Signed requests. */
 LANTERN_API bool lantern_handshake_auth_get_bearer_only(const lantern_handshake_auth* value, bool* out);
@@ -197,6 +215,12 @@ LANTERN_API const lantern_server_icon* lantern_about_get_icon(const lantern_abou
 LANTERN_API const lantern_website* lantern_about_get_website(const lantern_about* value);
 LANTERN_API lantern_str lantern_about_get_account_url(const lantern_about* value);
 
+/* HandshakeTelemetry: The sections of telemetry the server wants and what it does with them; without a use, it takes no document. */
+LANTERN_API size_t lantern_handshake_telemetry_get_sections_count(const lantern_handshake_telemetry* value);
+LANTERN_API lantern_str lantern_handshake_telemetry_get_sections_at(const lantern_handshake_telemetry* value, size_t index);
+LANTERN_API size_t lantern_handshake_telemetry_get_uses_count(const lantern_handshake_telemetry* value);
+LANTERN_API lantern_str lantern_handshake_telemetry_get_uses_at(const lantern_handshake_telemetry* value, size_t index);
+
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_name(const lantern_handshake* value);
@@ -215,6 +239,7 @@ LANTERN_API const lantern_handshake_auth* lantern_handshake_get_auth(const lante
 LANTERN_API const lantern_handshake_peers* lantern_handshake_get_peers(const lantern_handshake* value);
 LANTERN_API const lantern_handshake_static* lantern_handshake_get_static(const lantern_handshake* value);
 LANTERN_API const lantern_about* lantern_handshake_get_about(const lantern_handshake* value);
+LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(const lantern_handshake* value);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);
@@ -694,7 +719,9 @@ LANTERN_API bool lantern_account_totals_get_saves(const lantern_account_totals* 
 LANTERN_API bool lantern_account_totals_get_requests(const lantern_account_totals* value, uint64_t* out);
 LANTERN_API bool lantern_account_totals_get_messages(const lantern_account_totals* value, uint64_t* out);
 LANTERN_API bool lantern_account_totals_get_unread(const lantern_account_totals* value, uint64_t* out);
+LANTERN_API bool lantern_account_totals_get_unread_quiet(const lantern_account_totals* value, uint64_t* out);
 LANTERN_API bool lantern_account_totals_get_app_backups(const lantern_account_totals* value, uint64_t* out);
+LANTERN_API bool lantern_account_totals_get_telemetry(const lantern_account_totals* value, uint64_t* out);
 
 /* AccountDetails: GET <base>/v1/account: the caller's own account and device. */
 LANTERN_API lantern_str lantern_account_details_get_name(const lantern_account_details* value);
@@ -703,6 +730,7 @@ LANTERN_API lantern_str lantern_account_details_get_created(const lantern_accoun
 LANTERN_API size_t lantern_account_details_get_scopes_count(const lantern_account_details* value);
 LANTERN_API lantern_str lantern_account_details_get_scopes_at(const lantern_account_details* value, size_t index);
 LANTERN_API const lantern_account_device* lantern_account_details_get_device(const lantern_account_details* value);
+LANTERN_API bool lantern_account_details_get_views(const lantern_account_details* value, bool* out);
 LANTERN_API const lantern_account_totals* lantern_account_details_get_totals(const lantern_account_details* value);
 
 /* AccountDevices: GET <base>/v1/account/devices: the account's devices, the last paired first. */
@@ -734,6 +762,25 @@ LANTERN_API lantern_str lantern_message_subject_get_title_id(const lantern_messa
 LANTERN_API lantern_str lantern_message_subject_get_homebrew(const lantern_message_subject* value);
 LANTERN_API lantern_str lantern_message_subject_get_name(const lantern_message_subject* value);
 
+/* MessageRich: A block of a message's rich text. */
+LANTERN_API lantern_str lantern_message_rich_get_kind(const lantern_message_rich* value);
+
+/* MessageImage: A message's image. */
+LANTERN_API lantern_str lantern_message_image_get_url(const lantern_message_image* value);
+LANTERN_API bool lantern_message_image_get_sha256(const lantern_message_image* value, uint8_t out[32]);
+LANTERN_API lantern_str lantern_message_image_get_type(const lantern_message_image* value);
+LANTERN_API bool lantern_message_image_get_width(const lantern_message_image* value, uint64_t* out);
+LANTERN_API bool lantern_message_image_get_height(const lantern_message_image* value, uint64_t* out);
+LANTERN_API bool lantern_message_image_get_size(const lantern_message_image* value, uint64_t* out);
+
+/* MessageAction: A button of a message. */
+LANTERN_API lantern_str lantern_message_action_get_kind(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_name(const lantern_message_action* value);
+
+/* MessageTarget: A console a message was chosen for by its telemetry. */
+LANTERN_API lantern_str lantern_message_target_get_console(const lantern_message_target* value);
+LANTERN_API lantern_str lantern_message_target_get_device(const lantern_message_target* value);
+
 /* Message: A message between an account and the server's administrators, or from them to everyone. */
 LANTERN_API lantern_str lantern_message_get_id(const lantern_message* value);
 LANTERN_API lantern_str lantern_message_get_from(const lantern_message* value);
@@ -749,12 +796,22 @@ LANTERN_API const lantern_message_subject* lantern_message_get_subject(const lan
 LANTERN_API bool lantern_message_get_read(const lantern_message* value, bool* out);
 LANTERN_API lantern_str lantern_message_get_device(const lantern_message* value);
 LANTERN_API lantern_str lantern_message_get_user(const lantern_message* value);
+LANTERN_API lantern_str lantern_message_get_display(const lantern_message* value);
+LANTERN_API size_t lantern_message_get_rich_count(const lantern_message* value);
+LANTERN_API const lantern_message_rich* lantern_message_get_rich_at(const lantern_message* value, size_t index);
+LANTERN_API const lantern_message_image* lantern_message_get_image(const lantern_message* value);
+LANTERN_API size_t lantern_message_get_actions_count(const lantern_message* value);
+LANTERN_API const lantern_message_action* lantern_message_get_actions_at(const lantern_message* value, size_t index);
+LANTERN_API bool lantern_message_get_targeted(const lantern_message* value, bool* out);
+LANTERN_API size_t lantern_message_get_targets_count(const lantern_message* value);
+LANTERN_API const lantern_message_target* lantern_message_get_targets_at(const lantern_message* value, size_t index);
 
 /* Messages: GET <base>/v1/messages: the account's conversation and the announcements, the newest first. */
 LANTERN_API size_t lantern_messages_get_items_count(const lantern_messages* value);
 LANTERN_API const lantern_message* lantern_messages_get_items_at(const lantern_messages* value, size_t index);
 LANTERN_API bool lantern_messages_get_total(const lantern_messages* value, uint64_t* out);
 LANTERN_API bool lantern_messages_get_unread(const lantern_messages* value, uint64_t* out);
+LANTERN_API bool lantern_messages_get_unread_quiet(const lantern_messages* value, uint64_t* out);
 LANTERN_API lantern_str lantern_messages_get_next(const lantern_messages* value);
 
 /* AdminMessages: GET <base>/v1/admin/messages. */

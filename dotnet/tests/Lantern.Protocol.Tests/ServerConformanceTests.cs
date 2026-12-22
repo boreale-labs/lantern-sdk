@@ -40,8 +40,8 @@ public sealed partial class ServerConformanceTests
         "saves.upload-too-large", "saves.single", "saves.cleanup", "e2e.upload", "requests.list", "requests.create", "requests.delete",
         "admin.refused", "admin.users", "admin.pairings", "admin.rating-cap", "admin.refuse", "admin.devices", "admin.invitations",
         "admin.requests", "admin.users-write", "admin.users-delete", "invitations.rate-limit", "schema.refused.saves", "schema.refused.requests",
-        "events.resume", "events.heartbeat", "events.revoked", "events.long-poll", "sync.overview", "sync.write", "sync.future", "sync.if-match",
-        "sync.generation", "sync.installed", "sync.malformed", "sync.limits",
+        "events.resume", "events.heartbeat", "events.revoked", "events.long-poll", "events.rating-cap", "sync.overview", "sync.write",
+        "sync.future", "sync.if-match", "sync.generation", "sync.installed", "sync.malformed", "sync.limits",
         "account.view", "account.own", "account.devices", "account.activity", "account.download", "account.device", "account.sign-out",
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
     ];
@@ -137,14 +137,18 @@ public sealed partial class ServerConformanceTests
         }
     }
 
-    [Fact]
-    public async Task TheSuitePassesOverAPrivateLibraryWithAPairedDevicesTokenAndKey()
+    /// <summary>With what the devices did and the messages in memory, then in files.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheSuitePassesOverAPrivateLibraryWithAPairedDevicesTokenAndKey(bool inFile)
     {
         if (Python is null)
         {
             return; // LANTERN_PYTHON is not set
         }
 
+        using var stores = new Stores(inFile);
         var accounts = new MemoryAccounts();
         accounts.Insert(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages"]));
         await using var served = await Served.StartAsync(Served.Options() with
@@ -152,8 +156,8 @@ public sealed partial class ServerConformanceTests
             Auth = new ServerAuth(accounts, new MemoryTokens()) { PairInterval = 1, Admin = accounts },
             Saves = new SaveOptions(new MemorySaves()),
             Requests = new MemoryRequests(),
-            Activity = new MemoryActivity(),
-            Messages = new MemoryMessages(),
+            Activity = stores.Activity,
+            Messages = stores.Messages,
             Sync = new MemorySyncStore(),
             About = DemoAbout.About,
             Events = new EventOptions(),

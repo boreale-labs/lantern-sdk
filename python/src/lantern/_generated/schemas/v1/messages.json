@@ -43,6 +43,10 @@
       "$ref": "common.json#/$defs/uint53",
       "description": "Of the whole view, not of the page."
     },
+    "unread_quiet": {
+      "$ref": "common.json#/$defs/uint53",
+      "description": "How many of these are of the level quiet, where the server has it."
+    },
     "next": {
       "oneOf": [
         {

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lantern.Server</RootNamespace>
+    <AssemblyName>Lantern.Server.Sqlite</AssemblyName>
+    <PackageId>Lantern.Server.Sqlite</PackageId>
+    <Description>Lantern (https://lantern.boreale.dev/): keeps what a Lantern.Protocol server holds of its accounts' activity and messages in SQLite files, which survive a restart and which the other languages' libraries read.</Description>
+    <PackageTags>lantern;server;sqlite;homebrew</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lantern.Protocol/Lantern.Protocol.csproj" />
+  </ItemGroup>
+</Project>

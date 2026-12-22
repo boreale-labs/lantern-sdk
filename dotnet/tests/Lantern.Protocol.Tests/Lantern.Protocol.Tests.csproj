@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Lantern.Protocol/Lantern.Protocol.csproj" />
     <ProjectReference Include="../../src/Lantern.Server.AspNetCore/Lantern.Server.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/Lantern.Server.Sqlite/Lantern.Server.Sqlite.csproj" />
     <ProjectReference Include="../../src/Lantern.Demo/Lantern.Demo.csproj" />
   </ItemGroup>
 </Project>

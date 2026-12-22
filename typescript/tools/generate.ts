@@ -59,6 +59,8 @@ const NAMES: Record<string, string> = {
   "account/totals": "AccountTotals",
   "account-activity/items[]": "ActivityItem",
   "common#about/website": "Website",
+  "admin-message-recipients/items[]": "MessageRecipient",
+  "admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 };
 // Fields a reader takes even when a writer must give them (SPEC.md § 8.1: a
 // kind it does not know, or none, is an app).
@@ -72,6 +74,11 @@ const IGNORED = new Set([
   "Homebrew.console_packages",
   "Handshake.about",
   "Message.subject",
+  "Message.display",
+  "Message.rich",
+  "Message.image",
+  "Message.actions",
+  "Message.targets",
 ]);
 // The vocabularies the schemas enumerate, by where they are.
 const VOCABULARIES: Record<string, [string, string[], string]> = {
@@ -244,7 +251,11 @@ class Generator {
       if (typeof node["$ref"] === "string") {
         const [where, target] = this.ref(node["$ref"]);
         this.documents.set(name, this.model(where, target));
-      } else if (Array.isArray(node["allOf"]) && Object.keys(node["properties"] ?? {}).every((k) => k === "schema")) {
+      } else if (
+        Array.isArray(node["allOf"]) &&
+        (Object.keys(node["properties"] ?? {}).every((k) => k === "schema") ||
+          node["allOf"].some((p) => isNode(p) && "$ref" in p))
+      ) {
         // A document is a definition of common.json (a $ref) or an object of its own, and then the part that
         // adds its `schema`.
         const parts = (node["allOf"] as unknown[]).filter(isNode);
@@ -262,6 +273,10 @@ class Generator {
         const found = this.models.get(model);
         if (found && !found.fields.some((f) => f.key === "schema")) {
           found.fields.unshift({ key: "schema", type: scalar("integer"), required: false });
+        }
+        // What the document adds to its definition is optional there: the definition alone lacks it.
+        for (const [key, prop] of Object.entries(node["properties"] ?? {})) {
+          if (key !== "schema") found?.fields.push({ key, type: this.typeOf(prop, `${name}/${key}`), required: false });
         }
       } else {
         this.documents.set(name, this.model(name, node));

@@ -14,17 +14,18 @@ route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery; event streams and long polls, files
 from mirrors and peers, newer versions put together from older ones by
 their chunks (differential updates), sync with its user's consent, backups
-encrypted on the device, the apps' own backups, and static libraries. The server toolkit offers every family
+encrypted on the device, the apps' own backups, telemetry once its user
+agreed, and static libraries. The server toolkit offers every family
 of the draft: it pairs devices, checks signed requests, serves the read
 routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
 invitations, rating caps and the administration API, shows each account
 its devices and what they did, carries messages between accounts and
-administrators, sends events, makes grants, keeps
+administrators, keeps the telemetry its users agreed to, sends events, makes grants, keeps
 sync, chunk indexes for differential updates, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
-+app_backups +deltas +account +messages**, every level of the draft,
++app_backups +deltas +account +messages +telemetry**, every level of the draft,
 in the specification's conformance suite, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). Nothing is published on
@@ -481,6 +482,55 @@ client.delete_app_backups(APP)  # all of them, from every device
 - The scope is `app_backups`; `saves` does not give it, so a device paired
   before asks for it by pairing again.
 
+### Telemetry
+
+What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for
+it and once its user agreed, each section and each use on its own (§ 5.10). `lantern.telemetry` holds the rules, and
+does no input or output; the client sends nothing outside of them.
+
+```python
+from datetime import date
+from lantern import Gone, telemetry
+from lantern.models import ClientApp, TelemetryPlay, TelemetryPlayTitles, TelemetrySystem
+
+APP = "org.example.shelf"  # the app's own homebrew id
+console = kept.console or telemetry.new_console_id()  # drawn at random, never from the hardware: keep it
+agreed = telemetry.Agreement.from_json(kept.agreement) if kept.agreement else None
+plan = client.plan_telemetry(agreed)
+if plan.ask:  # name the server, each section, each use, how long a history is kept; nothing is ticked beforehand
+    agreed = plan.answered(*my_screen(plan.ask))  # (sections, uses) they accepted; both empty: refused, for good
+    kept.agreement = agreed.to_json()
+    plan = client.plan_telemetry(agreed)
+
+if plan.send:  # once a day at most
+    week = telemetry.week_of(date(2026, 12, 14))
+    document = telemetry.document(
+        plan,
+        ClientApp("Paper Shelf", "2.7.0"),
+        system=TelemetrySystem(model="switch-oled", version="23.0.1"),  # leaves only if its user agreed to it
+        play=TelemetryPlay(
+            first_week=week, last_week=week, titles=[TelemetryPlayTitles(title_id="0100ABCD00010000", weeks={week: 95})]
+        ),
+    )
+    try:
+        agreed = agreed.taking(client.send_telemetry(console, APP, document, agreed))
+    except Gone:  # stopped from elsewhere: their choice here too, and nothing asks again
+        agreed = agreed.ended()
+    kept.agreement = agreed.to_json()
+
+client.stop_telemetry(console, APP, "play")  # one section or use; without it, all of the app's; without any, everything
+agreed = agreed.without("play")
+```
+
+- `plan_telemetry()` asks for what is new only: a refused section is not asked again, and a longer history than the
+  one agreed to is asked once. A server that does not announce telemetry gets nothing: `ask` and `send` are `None`.
+- `document()` leaves out what was not agreed to, says what was refused, and raises `DocumentError` for what a server
+  would not take. A section not given is not known, which is not the same as an empty one.
+- All of it asks for the scope `account`, sending included: ask for it when pairing. `iter_telemetry()` and
+  `telemetry_entry(console, homebrew)` give back what the server keeps.
+- What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and
+  keeping telemetry out of its own backups.
+
 ### Static libraries
 
 ```python
@@ -696,7 +746,7 @@ app = LanternApp(
 
 A store of your own is checked against the contract the toolkit's stores pass,
 `lantern.server.contracts` (`ACCOUNTS_CONTRACT`, `ACTIVITY_CONTRACT`,
-`MESSAGES_CONTRACT`, `APP_BACKUPS_CONTRACT`, `REQUESTS_CONTRACT`,
+`MESSAGES_CONTRACT`, `APP_BACKUPS_CONTRACT`, `TELEMETRY_CONTRACT`, `REQUESTS_CONTRACT`,
 `CHANGELOG_CONTRACT`, `SYNC_CONTRACT`, `INDEX_CONTRACT`): each
 check takes a fresh, empty store and raises `AssertionError` when it behaves
 otherwise.
@@ -942,6 +992,47 @@ What a homebrew keeps of its user (§ 9.5), for the accounts with the scope
   schema is read as empty and never written over) and the bytes as sent;
   `lantern.server.contracts.APP_BACKUPS_CONTRACT` checks a store of your own.
 
+### Telemetry
+
+```python
+from lantern.server import LanternApp, SqliteTelemetry, TelemetrySettings
+
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    telemetry=SqliteTelemetry("telemetry.sqlite3"),  # or MemoryTelemetry(), or a TelemetryStore of the server's own
+    telemetry_settings=TelemetrySettings(
+        uses=("view", "statistics", "history"),  # none by default: telemetry is off until the owner says what it is for
+        days=180,
+        history_days=None,  # a history without a limit; 365 by default
+    ),
+)
+for entry in app.telemetry.entries(use="statistics"):  # of the accounts that agreed to that use, and no other
+    document = app.telemetry.document(entry.user, entry.console, entry.homebrew, use="statistics")
+app.telemetry.settings = TelemetrySettings(uses=("view",))  # later, from the server's own settings
+app.telemetry.sweep()  # once a day
+```
+
+What consoles say of themselves (§ 5.10), for the accounts that agreed:
+
+- a document is kept only for the uses and the sections both announced and agreed to; one entry by account, console
+  and app, the last document in place of the one before. The server's own pages read it with `use=`, which gives
+  nothing to a use that is not in effect;
+- `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the
+  shorter of the owner's days and the days its user agreed to (`None`: no limit); `StoredTelemetry.history_size` says
+  what it weighs;
+- stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the
+  account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent
+  last, an account's deletion, and the owner's withdrawing of a use or a section. `SqliteTelemetry` overwrites what it
+  erases, in its file and in its journal;
+- what is older than `days` goes when something is read or sent, and at `sweep()`;
+- nothing of a document is logged, or said in an error. An entry past `entries` for one account gets `413`, and none
+  is dropped;
+- turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it;
+- choosing the readers of a message by telemetry (§ 5.9) is not there yet: such a message is refused.
+
 ### A peer
 
 `lantern.peer` is a paired console's sharing (§ 19.4): the files of a
@@ -1004,8 +1095,8 @@ What `LanternApp` serves, besides what the previous section says:
   `Cache-Control` and `Vary`.
 
 The families it does not offer (sections without a library that curates
-them; saves and encrypted saves, requests, sync and the apps' own backups
-without their store;
+them; saves and encrypted saves, requests, sync, telemetry and the apps' own
+backups without their store;
 pairing, signatures and admin without `accounts`; peers without a grant
 key) are at 0 in the handshake, and their routes answer `404`; those that
 keep an account's own data (saves, requests, sync, the apps' backups, admin) answer `401`
@@ -1091,8 +1182,8 @@ that a harness checks what its client sent. The TLS scenarios need the
 - Event streams, and the locks of saves and requests, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,
-  `SqliteActivity`, `SqliteMessages`, `SqliteRequests`, `SqliteJournal`,
-  `SqliteSyncStore`, which processes share (each counts an account's messages
+  `SqliteActivity`, `SqliteMessages`, `SqliteTelemetry`, `SqliteRequests`,
+  `SqliteJournal`, `SqliteSyncStore`, which processes share (each counts an account's messages
   a minute and a day on its own).
 - Drawing the QR code of `verify_complete`: the client gives its text; an
   app draws it with its own toolkit (SPEC.md § 5.2 wants no image from the
@@ -1128,7 +1219,7 @@ runs the specification's conformance suite against the demo server
 (`tests/demo.py`), through Flask and FastAPI, anonymously and with a token
 bound to its key, with a peer of the toolkit and LAN discovery: it reaches
 Lantern Core +titles +homebrew +saves +cheats +requests +admin +events
-+peers +sync +encrypted_saves +app_backups +deltas +account +messages, every level of the draft 0.11, the
++peers +sync +encrypted_saves +app_backups +deltas +account +messages +telemetry, every level of the draft 0.11, the
 origin of a page being allowed for the browser checks (`--origin`); and
 against the static library the generator writes (`--static`): Lantern
 Static. `tests/test_hostile.py` runs the client against the malicious test

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 28).
+specification's **draft 0.11** (C API version 29).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -677,9 +677,14 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
-Version 28 of the API only added to version 27: the accessors of the apps' own backups' documents
+Version 29 of the API only added to version 28: the accessors of the apps' own backups' documents
 (`lantern_app_backup`, `lantern_app_backups`), read from their JSON by `lantern_read_…()`. The C++ client carries the
 backups; the C API's client and server have no functions for them yet.
+
+Version 28 of the API only added to version 27: the accessors of what those documents say of telemetry
+(`features.telemetry`, what the handshake announces of it and its limits, and an account's total)
+and of a message's new parts (its display, rich text, image, actions and targets, with the handshake's limits of them).
+The client and the server of the C API have no functions for telemetry yet.
 
 Version 27 of the API only added to version 26: the client's and the server's functions for the account, the
 messages, the server's icon and the consoles ([below](#the-account-its-messages-and-the-console)), and members

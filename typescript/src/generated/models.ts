@@ -108,6 +108,7 @@ export interface AccountDetails {
   created?: string;
   scopes?: string[];
   device: AccountDevice;
+  views?: boolean;
   totals: AccountTotals;
 }
 
@@ -119,6 +120,7 @@ export function readAccountDetails(value: unknown, where = "AccountDetails"): Ac
   m.opt(o, "created", where, m.str);
   m.opt(o, "scopes", where, m.list(m.str));
   m.req(o, "device", where, readAccountDevice);
+  m.opt(o, "views", where, m.bool);
   m.req(o, "totals", where, readAccountTotals);
   return o as unknown as AccountDetails;
 }
@@ -207,7 +209,9 @@ export interface AccountTotals {
   requests?: number;
   messages?: number;
   unread?: number;
+  unread_quiet?: number;
   app_backups?: number;
+  telemetry?: number;
 }
 
 export function readAccountTotals(value: unknown, where = "AccountTotals"): AccountTotals {
@@ -217,7 +221,9 @@ export function readAccountTotals(value: unknown, where = "AccountTotals"): Acco
   m.opt(o, "requests", where, m.int);
   m.opt(o, "messages", where, m.int);
   m.opt(o, "unread", where, m.int);
+  m.opt(o, "unread_quiet", where, m.int);
   m.opt(o, "app_backups", where, m.int);
+  m.opt(o, "telemetry", where, m.int);
   return o as unknown as AccountTotals;
 }
 
@@ -312,6 +318,23 @@ export function readAccountDevices(value: unknown, where = "AccountDevices"): Ac
 }
 
 /**
+ * PATCH <base>/v1/account (SPEC.md § 5.8, § 5.9): whether it tells which messages it saw.
+ *
+ * From account-update.
+ */
+export interface AccountUpdate {
+  schema: number;
+  views: boolean;
+}
+
+export function readAccountUpdate(value: unknown, where = "AccountUpdate"): AccountUpdate {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "views", where, m.bool);
+  return o as unknown as AccountUpdate;
+}
+
+/**
  * GET <base>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
  *
  * From admin-devices.
@@ -386,6 +409,10 @@ export interface AdminMessageCreate {
   level?: string;
   expires?: string;
   author?: string;
+  display?: string;
+  rich?: MessageBlock[];
+  image?: AdminMessageCreateImage;
+  actions?: MessageAction[];
 }
 
 export function readAdminMessageCreate(value: unknown, where = "AdminMessageCreate"): AdminMessageCreate {
@@ -401,6 +428,10 @@ export function readAdminMessageCreate(value: unknown, where = "AdminMessageCrea
   m.opt(o, "level", where, m.str);
   m.opt(o, "expires", where, m.str);
   m.opt(o, "author", where, m.str);
+  m.opt(o, "display", where, m.str);
+  m.opt(o, "rich", where, m.list(readMessageBlock));
+  m.opt(o, "image", where, readAdminMessageCreateImage);
+  m.opt(o, "actions", where, m.list(readMessageAction));
   return o as unknown as AdminMessageCreate;
 }
 
@@ -425,6 +456,112 @@ export function readMessageSubject(value: unknown, where = "MessageSubject"): Me
   m.opt(o, "homebrew", where, m.str);
   m.opt(o, "name", where, m.str);
   return o as unknown as MessageSubject;
+}
+
+/**
+ * A block of a message's rich text (SPEC.md § 5.9).
+ *
+ * From common.json#/$defs/message_block.
+ */
+export interface MessageBlock {
+  kind: string;
+}
+
+export function readMessageBlock(value: unknown, where = "MessageBlock"): MessageBlock {
+  const o = m.obj(value, where);
+  m.req(o, "kind", where, m.str);
+  return o as unknown as MessageBlock;
+}
+
+/**
+ * An image sent before.
+ *
+ * From admin-message-create/image.
+ */
+export interface AdminMessageCreateImage {
+  sha256: string;
+}
+
+export function readAdminMessageCreateImage(value: unknown, where = "AdminMessageCreateImage"): AdminMessageCreateImage {
+  const o = m.obj(value, where);
+  m.req(o, "sha256", where, m.str);
+  return o as unknown as AdminMessageCreateImage;
+}
+
+/**
+ * A button of a message (SPEC.md § 5.9), which does nothing until it is pressed.
+ *
+ * From common.json#/$defs/message_action.
+ */
+export interface MessageAction {
+  kind: string;
+  name?: string;
+}
+
+export function readMessageAction(value: unknown, where = "MessageAction"): MessageAction {
+  const o = m.obj(value, where);
+  m.req(o, "kind", where, m.str);
+  m.opt(o, "name", where, m.str);
+  return o as unknown as MessageAction;
+}
+
+/**
+ * GET <base>/v1/admin/messages/{id}/recipients (SPEC.md § 5.9).
+ *
+ * From admin-message-recipients.
+ */
+export interface AdminMessageRecipients {
+  schema: number;
+  items: MessageRecipient[];
+  total?: number;
+  next: string | null;
+}
+
+export function readAdminMessageRecipients(value: unknown, where = "AdminMessageRecipients"): AdminMessageRecipients {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readMessageRecipient));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as AdminMessageRecipients;
+}
+
+/**
+ * MessageRecipient.
+ *
+ * From admin-message-recipients/items[].
+ */
+export interface MessageRecipient {
+  user: string;
+  views?: boolean;
+  seen?: string;
+  answer?: MessageRecipientAnswer;
+}
+
+export function readMessageRecipient(value: unknown, where = "MessageRecipient"): MessageRecipient {
+  const o = m.obj(value, where);
+  m.req(o, "user", where, m.str);
+  m.opt(o, "views", where, m.bool);
+  m.opt(o, "seen", where, m.str);
+  m.opt(o, "answer", where, readMessageRecipientAnswer);
+  return o as unknown as MessageRecipient;
+}
+
+/**
+ * MessageRecipientAnswer.
+ *
+ * From admin-message-recipients/items[]/answer.
+ */
+export interface MessageRecipientAnswer {
+  choice: string;
+  time: string;
+}
+
+export function readMessageRecipientAnswer(value: unknown, where = "MessageRecipientAnswer"): MessageRecipientAnswer {
+  const o = m.obj(value, where);
+  m.req(o, "choice", where, m.str);
+  m.req(o, "time", where, m.str);
+  return o as unknown as MessageRecipientAnswer;
 }
 
 /**
@@ -469,6 +606,12 @@ export interface Message {
   read?: boolean;
   device?: string;
   user?: string;
+  display?: string;
+  rich?: MessageBlock[];
+  image?: MessageImage;
+  actions?: MessageAction[];
+  targeted?: boolean;
+  targets?: MessageTarget[];
 }
 
 export function readMessage(value: unknown, where = "Message"): Message {
@@ -488,7 +631,55 @@ export function readMessage(value: unknown, where = "Message"): Message {
   m.opt(o, "read", where, m.bool);
   m.opt(o, "device", where, m.str);
   m.opt(o, "user", where, m.str);
+  m.lenient(o, "display", where, m.str);
+  m.lenient(o, "rich", where, m.list(readMessageBlock));
+  m.lenient(o, "image", where, readMessageImage);
+  m.lenient(o, "actions", where, m.list(readMessageAction));
+  m.opt(o, "targeted", where, m.bool);
+  m.lenient(o, "targets", where, m.list(readMessageTarget));
   return o as unknown as Message;
+}
+
+/**
+ * A message's image (SPEC.md § 5.9), on the server's origin, which a client checks before it decodes it.
+ *
+ * From common.json#/$defs/message_image.
+ */
+export interface MessageImage {
+  url: string;
+  sha256: string;
+  type: string;
+  width: number;
+  height: number;
+  size: number;
+}
+
+export function readMessageImage(value: unknown, where = "MessageImage"): MessageImage {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.req(o, "sha256", where, m.str);
+  m.req(o, "type", where, m.str);
+  m.req(o, "width", where, m.int);
+  m.req(o, "height", where, m.int);
+  m.req(o, "size", where, m.int);
+  return o as unknown as MessageImage;
+}
+
+/**
+ * A console a message was chosen for by its telemetry (SPEC.md § 5.9, § 5.10).
+ *
+ * From common.json#/$defs/message_target.
+ */
+export interface MessageTarget {
+  console: string;
+  device: string;
+}
+
+export function readMessageTarget(value: unknown, where = "MessageTarget"): MessageTarget {
+  const o = m.obj(value, where);
+  m.req(o, "console", where, m.str);
+  m.req(o, "device", where, m.str);
+  return o as unknown as MessageTarget;
 }
 
 /**
@@ -1236,6 +1427,7 @@ export interface Handshake {
   peers?: HandshakePeers;
   static?: HandshakeStatic;
   about?: About;
+  telemetry?: HandshakeTelemetry;
 }
 
 export function readHandshake(value: unknown, where = "Handshake"): Handshake {
@@ -1256,6 +1448,7 @@ export function readHandshake(value: unknown, where = "Handshake"): Handshake {
   m.opt(o, "peers", where, readHandshakePeers);
   m.opt(o, "static", where, readHandshakeStatic);
   m.lenient(o, "about", where, readAbout);
+  m.opt(o, "telemetry", where, readHandshakeTelemetry);
   return o as unknown as Handshake;
 }
 
@@ -1319,9 +1512,18 @@ export interface Limits {
   messages_per_day?: number;
   messages_kept?: number;
   message_days?: number;
+  message_levels?: string[];
+  message_displays?: string[];
+  message_actions?: string[];
+  message_rich?: number;
+  message_image?: number;
+  message_views?: boolean;
   app_backup_size?: number;
   app_backups_kept?: number;
   app_backups_new?: boolean;
+  telemetry_size?: number;
+  telemetry_days?: number;
+  telemetry_history_days?: number;
 }
 
 export function readLimits(value: unknown, where = "Limits"): Limits {
@@ -1340,9 +1542,18 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "messages_per_day", where, m.int);
   m.opt(o, "messages_kept", where, m.int);
   m.opt(o, "message_days", where, m.int);
+  m.opt(o, "message_levels", where, m.list(m.str));
+  m.opt(o, "message_displays", where, m.list(m.str));
+  m.opt(o, "message_actions", where, m.list(m.str));
+  m.opt(o, "message_rich", where, m.int);
+  m.opt(o, "message_image", where, m.int);
+  m.opt(o, "message_views", where, m.bool);
   m.opt(o, "app_backup_size", where, m.int);
   m.opt(o, "app_backups_kept", where, m.int);
   m.opt(o, "app_backups_new", where, m.bool);
+  m.opt(o, "telemetry_size", where, m.int);
+  m.opt(o, "telemetry_days", where, m.int);
+  m.opt(o, "telemetry_history_days", where, m.int);
   return o as unknown as Limits;
 }
 
@@ -1458,6 +1669,23 @@ export function readWebsite(value: unknown, where = "Website"): Website {
   m.req(o, "url", where, m.str);
   m.req(o, "external", where, m.bool);
   return o as unknown as Website;
+}
+
+/**
+ * The sections of telemetry the server wants and what it does with them; without a use, it takes no document (SPEC.md § 5.10).
+ *
+ * From handshake/telemetry.
+ */
+export interface HandshakeTelemetry {
+  sections: string[];
+  uses: string[];
+}
+
+export function readHandshakeTelemetry(value: unknown, where = "HandshakeTelemetry"): HandshakeTelemetry {
+  const o = m.obj(value, where);
+  m.req(o, "sections", where, m.list(m.str));
+  m.req(o, "uses", where, m.list(m.str));
+  return o as unknown as HandshakeTelemetry;
 }
 
 /**
@@ -1991,6 +2219,23 @@ export function readInvitations(value: unknown, where = "Invitations"): Invitati
 }
 
 /**
+ * PUT <base>/v1/messages/{id}/answer (SPEC.md § 5.9): one of its choices, in place of the answer before.
+ *
+ * From message-answer.
+ */
+export interface MessageAnswer {
+  schema: number;
+  choice: string;
+}
+
+export function readMessageAnswer(value: unknown, where = "MessageAnswer"): MessageAnswer {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "choice", where, m.str);
+  return o as unknown as MessageAnswer;
+}
+
+/**
  * POST <base>/v1/messages (SPEC.md § 5.9).
  *
  * From message-create.
@@ -2016,19 +2261,21 @@ export function readMessageCreate(value: unknown, where = "MessageCreate"): Mess
 }
 
 /**
- * POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.
+ * POST <base>/v1/messages/read (SPEC.md § 5.9): up_to and everything before it, for every device; and seen, those shown whole, from an account that agreed to say it.
  *
  * From message-read.
  */
 export interface MessageRead {
   schema: number;
-  up_to: string;
+  up_to?: string;
+  seen?: string[];
 }
 
 export function readMessageRead(value: unknown, where = "MessageRead"): MessageRead {
   const o = m.obj(value, where);
   m.req(o, "schema", where, m.int);
-  m.req(o, "up_to", where, m.str);
+  m.opt(o, "up_to", where, m.str);
+  m.opt(o, "seen", where, m.list(m.str));
   return o as unknown as MessageRead;
 }
 
@@ -2042,6 +2289,7 @@ export interface Messages {
   items: Message[];
   total?: number;
   unread: number;
+  unread_quiet?: number;
   next: string | null;
 }
 
@@ -2051,6 +2299,7 @@ export function readMessages(value: unknown, where = "Messages"): Messages {
   m.req(o, "items", where, m.list(readMessage));
   m.opt(o, "total", where, m.int);
   m.req(o, "unread", where, m.int);
+  m.opt(o, "unread_quiet", where, m.int);
   m.req(o, "next", where, m.nullable(m.str));
   return o as unknown as Messages;
 }
@@ -2469,6 +2718,259 @@ export function readSyncWrite(value: unknown, where = "SyncWrite"): SyncWrite {
 }
 
 /**
+ * What a console tells a server about itself (SPEC.md § 5.10), once its user agreed.
+ *
+ * From common.json#/$defs/telemetry.
+ */
+export interface Telemetry {
+  schema?: number;
+  consent: string;
+  uses: string[];
+  history_days?: number | null;
+  refused?: string[];
+  app: ClientApp;
+  system?: TelemetrySystem;
+  apps?: TelemetryApp[];
+  homebrew?: TelemetryHomebrew[];
+  play?: TelemetryPlay;
+}
+
+export function readTelemetry(value: unknown, where = "Telemetry"): Telemetry {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "consent", where, m.str);
+  m.req(o, "uses", where, m.list(m.str));
+  m.opt(o, "history_days", where, m.nullable(m.int));
+  m.opt(o, "refused", where, m.list(m.str));
+  m.req(o, "app", where, readClientApp);
+  m.opt(o, "system", where, readTelemetrySystem);
+  m.opt(o, "apps", where, m.list(readTelemetryApp));
+  m.opt(o, "homebrew", where, m.list(readTelemetryHomebrew));
+  m.opt(o, "play", where, readTelemetryPlay);
+  return o as unknown as Telemetry;
+}
+
+/**
+ * A console's system (SPEC.md § 5.10).
+ *
+ * From common.json#/$defs/telemetry_system.
+ */
+export interface TelemetrySystem {
+  model?: string;
+  version?: string;
+  custom?: TelemetrySystemCustom;
+  modules?: TelemetryModule[];
+}
+
+export function readTelemetrySystem(value: unknown, where = "TelemetrySystem"): TelemetrySystem {
+  const o = m.obj(value, where);
+  m.opt(o, "model", where, m.str);
+  m.opt(o, "version", where, m.str);
+  m.opt(o, "custom", where, readTelemetrySystemCustom);
+  m.opt(o, "modules", where, m.list(readTelemetryModule));
+  return o as unknown as TelemetrySystem;
+}
+
+/**
+ * The modified system, its name a word of the profile.
+ *
+ * From common.json#/$defs/telemetry_system/custom.
+ */
+export interface TelemetrySystemCustom {
+  name: string;
+  version?: string;
+}
+
+export function readTelemetrySystemCustom(value: unknown, where = "TelemetrySystemCustom"): TelemetrySystemCustom {
+  const o = m.obj(value, where);
+  m.req(o, "name", where, m.str);
+  m.opt(o, "version", where, m.str);
+  return o as unknown as TelemetrySystemCustom;
+}
+
+/**
+ * What runs in the background of a console (SPEC.md § 5.10).
+ *
+ * From common.json#/$defs/telemetry_module.
+ */
+export interface TelemetryModule {
+  id?: string;
+  name: string;
+  version?: string;
+}
+
+export function readTelemetryModule(value: unknown, where = "TelemetryModule"): TelemetryModule {
+  const o = m.obj(value, where);
+  m.opt(o, "id", where, m.str);
+  m.req(o, "name", where, m.str);
+  m.opt(o, "version", where, m.str);
+  return o as unknown as TelemetryModule;
+}
+
+/**
+ * An app installed on a console (SPEC.md § 5.10, § 6.1).
+ *
+ * From common.json#/$defs/telemetry_app.
+ */
+export interface TelemetryApp {
+  title_id: string;
+  app_id: string;
+  type: string;
+  version_code: number;
+  version_name?: string;
+}
+
+export function readTelemetryApp(value: unknown, where = "TelemetryApp"): TelemetryApp {
+  const o = m.obj(value, where);
+  m.req(o, "title_id", where, m.str);
+  m.req(o, "app_id", where, m.str);
+  m.req(o, "type", where, m.str);
+  m.req(o, "version_code", where, m.int);
+  m.opt(o, "version_name", where, m.str);
+  return o as unknown as TelemetryApp;
+}
+
+/**
+ * A homebrew on a console (SPEC.md § 5.10): by its id or, without one, its name.
+ *
+ * From common.json#/$defs/telemetry_homebrew.
+ */
+export interface TelemetryHomebrew {
+  id?: string;
+  name?: string;
+  version?: string;
+  build?: number;
+  source?: string;
+}
+
+export function readTelemetryHomebrew(value: unknown, where = "TelemetryHomebrew"): TelemetryHomebrew {
+  const o = m.obj(value, where);
+  m.opt(o, "id", where, m.str);
+  m.opt(o, "name", where, m.str);
+  m.opt(o, "version", where, m.str);
+  m.opt(o, "build", where, m.int);
+  m.opt(o, "source", where, m.str);
+  return o as unknown as TelemetryHomebrew;
+}
+
+/**
+ * Minutes played, by game and by week (SPEC.md § 5.10): a week not covered is not known, never 0.
+ *
+ * From common.json#/$defs/telemetry_play.
+ */
+export interface TelemetryPlay {
+  first_week: string;
+  last_week: string;
+  partial?: string[];
+  titles: TelemetryPlayTitles[];
+}
+
+export function readTelemetryPlay(value: unknown, where = "TelemetryPlay"): TelemetryPlay {
+  const o = m.obj(value, where);
+  m.req(o, "first_week", where, m.str);
+  m.req(o, "last_week", where, m.str);
+  m.opt(o, "partial", where, m.list(m.str));
+  m.req(o, "titles", where, m.list(readTelemetryPlayTitles));
+  return o as unknown as TelemetryPlay;
+}
+
+/**
+ * TelemetryPlayTitles.
+ *
+ * From common.json#/$defs/telemetry_play/titles[].
+ */
+export interface TelemetryPlayTitles {
+  title_id: string;
+  weeks: Record<string, number>;
+}
+
+export function readTelemetryPlayTitles(value: unknown, where = "TelemetryPlayTitles"): TelemetryPlayTitles {
+  const o = m.obj(value, where);
+  m.req(o, "title_id", where, m.str);
+  m.req(o, "weeks", where, m.map(m.int));
+  return o as unknown as TelemetryPlayTitles;
+}
+
+/**
+ * GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).
+ *
+ * From telemetry-entries.
+ */
+export interface TelemetryEntries {
+  schema: number;
+  items: TelemetryEntry[];
+  total?: number;
+  next: string | null;
+}
+
+export function readTelemetryEntries(value: unknown, where = "TelemetryEntries"): TelemetryEntries {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readTelemetryEntry));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as TelemetryEntries;
+}
+
+/**
+ * What a server keeps of one console and app (SPEC.md § 5.10), without the document.
+ *
+ * From common.json#/$defs/telemetry_entry.
+ */
+export interface TelemetryEntry {
+  schema?: number;
+  platform: string;
+  console: string;
+  homebrew: string;
+  received: string;
+  size: number;
+  device: string;
+  device_id: string;
+  uses: string[];
+  sections: string[];
+  refused: string[];
+  stopped: string[];
+  history?: TelemetryEntryHistory;
+  telemetry?: Telemetry;
+}
+
+export function readTelemetryEntry(value: unknown, where = "TelemetryEntry"): TelemetryEntry {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "console", where, m.str);
+  m.req(o, "homebrew", where, m.str);
+  m.req(o, "received", where, m.str);
+  m.req(o, "size", where, m.int);
+  m.req(o, "device", where, m.str);
+  m.req(o, "device_id", where, m.str);
+  m.req(o, "uses", where, m.list(m.str));
+  m.req(o, "sections", where, m.list(m.str));
+  m.req(o, "refused", where, m.list(m.str));
+  m.req(o, "stopped", where, m.list(m.str));
+  m.opt(o, "history", where, readTelemetryEntryHistory);
+  m.opt(o, "telemetry", where, readTelemetry);
+  return o as unknown as TelemetryEntry;
+}
+
+/**
+ * TelemetryEntryHistory.
+ *
+ * From common.json#/$defs/telemetry_entry/history.
+ */
+export interface TelemetryEntryHistory {
+  since: string;
+  days: number | null;
+}
+
+export function readTelemetryEntryHistory(value: unknown, where = "TelemetryEntryHistory"): TelemetryEntryHistory {
+  const o = m.obj(value, where);
+  m.req(o, "since", where, m.str);
+  m.req(o, "days", where, m.nullable(m.int));
+  return o as unknown as TelemetryEntryHistory;
+}
+
+/**
  * What the server knows about a game on one platform (SPEC.md § 7.1).
  *
  * From common.json#/$defs/title.
@@ -2691,8 +3193,10 @@ export interface Documents {
   "account-device": AccountDevice;
   "account-device-update": AccountDeviceUpdate;
   "account-devices": AccountDevices;
+  "account-update": AccountUpdate;
   "admin-devices": AdminDevices;
   "admin-message-create": AdminMessageCreate;
+  "admin-message-recipients": AdminMessageRecipients;
   "admin-messages": AdminMessages;
   "admin-pairing-decision": AdminPairingDecision;
   "admin-pairings": AdminPairings;
@@ -2723,6 +3227,7 @@ export interface Documents {
   "invitation-create": InvitationCreate;
   "invitations": Invitations;
   "message": Message;
+  "message-answer": MessageAnswer;
   "message-create": MessageCreate;
   "message-read": MessageRead;
   "messages": Messages;
@@ -2740,6 +3245,9 @@ export interface Documents {
   "sync": Sync;
   "sync-collection": SyncCollection;
   "sync-write": SyncWrite;
+  "telemetry": Telemetry;
+  "telemetry-entries": TelemetryEntries;
+  "telemetry-entry": TelemetryEntry;
   "title": Title;
   "title-changes": TitleChanges;
   "titles": Titles;
@@ -2754,8 +3262,10 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "account-device": readAccountDevice,
   "account-device-update": readAccountDeviceUpdate,
   "account-devices": readAccountDevices,
+  "account-update": readAccountUpdate,
   "admin-devices": readAdminDevices,
   "admin-message-create": readAdminMessageCreate,
+  "admin-message-recipients": readAdminMessageRecipients,
   "admin-messages": readAdminMessages,
   "admin-pairing-decision": readAdminPairingDecision,
   "admin-pairings": readAdminPairings,
@@ -2786,6 +3296,7 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "invitation-create": readInvitationCreate,
   "invitations": readInvitations,
   "message": readMessage,
+  "message-answer": readMessageAnswer,
   "message-create": readMessageCreate,
   "message-read": readMessageRead,
   "messages": readMessages,
@@ -2803,6 +3314,9 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "sync": readSync,
   "sync-collection": readSyncCollection,
   "sync-write": readSyncWrite,
+  "telemetry": readTelemetry,
+  "telemetry-entries": readTelemetryEntries,
+  "telemetry-entry": readTelemetryEntry,
   "title": readTitle,
   "title-changes": readTitleChanges,
   "titles": readTitles,

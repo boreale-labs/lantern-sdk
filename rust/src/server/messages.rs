@@ -32,6 +32,10 @@ use crate::signatures::to_base64url;
 use crate::vocabulary::{WORD, is_homebrew_id, is_platform, pattern};
 
 const DAY: i64 = 86_400;
+/// The parts of an administrator's message that this toolkit does not take yet,
+/// so does not announce, and what no administrator writes (L-5.9-49): refused,
+/// never dropped in silence (L-5.9-26).
+const UNTAKEN: [&str; 6] = ["display", "rich", "image", "actions", "targeted", "targets"];
 
 /// A language tag, as § 2.2 has them.
 static LANGUAGE: LazyLock<Regex> =
@@ -722,6 +726,15 @@ impl Server {
         by: &str,
     ) -> Result<(StoredMessage, bool), Problem> {
         let gate = self.pairing_gate()?;
+        let given = serde_json::to_value(message).unwrap_or_default();
+        if let Some(other) = UNTAKEN
+            .iter()
+            .find(|key| given.get(**key).is_some_and(|part| !part.is_null()))
+        {
+            return Err(Problem::bad_request(&format!(
+                "This server takes no {other} in a message (SPEC.md § 5.9)."
+            )));
+        }
         let user = message.user.as_deref();
         if message.everyone == Some(false) || user.is_none() != (message.everyone == Some(true)) {
             return Err(Problem::bad_request(
@@ -887,7 +900,7 @@ impl Server {
             read: (server && !reader.admin).then_some(m.seq <= reader.read),
             device: m.device.clone(),
             user: m.user.clone().filter(|_| reader.admin),
-            extra: Map::new(),
+            ..Message::default()
         }
     }
 
@@ -972,7 +985,7 @@ impl Server {
                 total: Some(total),
                 unread,
                 next,
-                extra: Map::new(),
+                ..Messages::default()
             },
         )
     }
@@ -988,6 +1001,9 @@ impl Server {
         query(request)?;
         let body: MessageRead = serde_json::from_value(Value::Object(document(request)?))
             .map_err(|_| Problem::bad_request("up_to is the id of the last message read."))?;
+        let up_to = body
+            .up_to
+            .ok_or_else(|| Problem::bad_request("up_to is the id of the last message read."))?;
         let fail = self.mail_failed(request);
         let changed = {
             let mut state = mail.lock();
@@ -995,7 +1011,7 @@ impl Server {
                 .view(&mut state, user, self.now())
                 .map_err(&fail)?
                 .iter()
-                .find(|m| m.id == body.up_to)
+                .find(|m| m.id == up_to)
                 .map(|m| m.seq)
                 .ok_or_else(|| Problem::not_found("No such message."))?;
             mail.store.mark_read(user, seq).map_err(&fail)?

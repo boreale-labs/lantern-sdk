@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/telemetry-entry.json",
+  "title": "A telemetry entry",
+  "description": "The answer to PUT <base>/v1/telemetry/{console}/{homebrew}, and to GET, which adds the document in telemetry (SPEC.md § 5.10).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "telemetry": {
+      "type": "object",
+      "description": "The document kept, without its own schema: what the server does not keep of the one sent is not in it.",
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/telemetry"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/telemetry_entry"
+    }
+  ]
+}

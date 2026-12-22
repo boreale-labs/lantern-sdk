@@ -3,7 +3,7 @@
   "sdk": {
     "version": "0.5.0",
     "spec_draft": "0.11",
-    "c_api_version": 28,
+    "c_api_version": 29,
     "c_abi_version": 1,
     "release": null,
     "repository": "https://github.com/boreale-labs/lantern-sdk",
@@ -833,10 +833,47 @@
           "server": "no"
         }
       }
+    },
+    {
+      "family": "telemetry",
+      "support": {
+        "cpp": {
+          "client": "no",
+          "server": "no"
+        },
+        "c": {
+          "client": "no",
+          "server": "no"
+        },
+        "python": {
+          "client": "yes",
+          "server": "yes"
+        },
+        "typescript": {
+          "client": "no",
+          "server": "no"
+        },
+        "go": {
+          "client": "no",
+          "server": "no"
+        },
+        "rust": {
+          "client": "no",
+          "server": "no"
+        },
+        "dart": {
+          "client": "no",
+          "server": "no"
+        },
+        "dotnet": {
+          "client": "no",
+          "server": "no"
+        }
+      }
     }
   ],
   "levels": {
-    "python": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +deltas",
+    "python": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas",
     "typescript": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
     "go": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
     "rust": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",

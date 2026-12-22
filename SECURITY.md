@@ -75,7 +75,7 @@ the same files), and `dart pub get` checks each downloaded package against
 the SHA-256 pub.dev states.
 
 nuget.org keeps no attestation either: the C# packages are `Lantern.Protocol.0.5.0.nupkg` and
-`Lantern.Server.AspNetCore.0.5.0.nupkg` of the release, attested on GitHub, and what nuget.org
+`Lantern.Server.AspNetCore.0.5.0.nupkg` of the release (and `Lantern.Server.Sqlite.X.Y.Z.nupkg`, in a release that has it), attested on GitHub, and what nuget.org
 hosts is those files, published by the release (`dotnet nuget` compares the hashes the
 registry states). They carry no author signature of ours.
 

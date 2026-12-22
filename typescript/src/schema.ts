@@ -2,7 +2,7 @@
  * Documents checked against the specification's JSON Schemas, without a
  * dependency: the subset of JSON Schema 2020-12 that spec/schemas/v1 uses
  * ($ref, allOf, anyOf, oneOf, not, if/then/else, properties, required,
- * additionalProperties, propertyNames, items, prefixItems, enum, const, pattern, lengths,
+ * dependentRequired, maxProperties, additionalProperties, propertyNames, items, prefixItems, enum, const, pattern, lengths,
  * bounds, uniqueItems, contains, and the formats date-time, date and uuid).
  *
  *     import { validate } from "lantern-protocol";
@@ -192,6 +192,11 @@ class Validator {
     const out: string[] = [];
     for (const key of (s["required"] as string[] | undefined) ?? [])
       if (!Object.hasOwn(value, key)) out.push(`${path}: no ${key}`);
+    for (const [key, others] of Object.entries((s["dependentRequired"] as Record<string, string[]> | undefined) ?? {}))
+      if (Object.hasOwn(value, key))
+        for (const other of others) if (!Object.hasOwn(value, other)) out.push(`${path}: ${key} without ${other}`);
+    const most = s["maxProperties"] as number | undefined;
+    if (most !== undefined && Object.keys(value).length > most) out.push(`${path}: more than ${most} members`);
     const properties = (s["properties"] as Record<string, Schema> | undefined) ?? {};
     for (const [key, item] of Object.entries(value)) {
       if (Object.hasOwn(properties, key))

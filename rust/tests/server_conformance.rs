@@ -219,6 +219,7 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "invitations.rate-limit",
     "schema.refused.saves",
     "schema.refused.requests",
+    "events.rating-cap",
 ];
 
 struct Counter;

@@ -115,10 +115,11 @@ class AccountDetails:
     created: str | None = None
     scopes: list[str] | None = None
     device: AccountDevice
+    views: bool | None = None
     totals: AccountTotals
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "name", "state", "created", "scopes", "device", "totals"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "name", "state", "created", "scopes", "device", "views", "totals"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AccountDetails") -> AccountDetails:
@@ -130,6 +131,7 @@ class AccountDetails:
             created=_m.opt(o, "created", where, _m.as_str),
             scopes=_m.opt(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             device=_m.req(o, "device", where, AccountDevice.from_json),
+            views=_m.opt(o, "views", where, _m.as_bool),
             totals=_m.req(o, "totals", where, AccountTotals.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
@@ -144,6 +146,8 @@ class AccountDetails:
         if self.scopes is not None:
             out["scopes"] = _m.json_list(self.scopes)
         out["device"] = self.device.to_json()
+        if self.views is not None:
+            out["views"] = self.views
         out["totals"] = self.totals.to_json()
         out.update(self.extra)
         return out
@@ -294,10 +298,12 @@ class AccountTotals:
     requests: int | None = None
     messages: int | None = None
     unread: int | None = None
+    unread_quiet: int | None = None
     app_backups: int | None = None
+    telemetry: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"devices", "saves", "requests", "messages", "unread", "app_backups"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"devices", "saves", "requests", "messages", "unread", "unread_quiet", "app_backups", "telemetry"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AccountTotals") -> AccountTotals:
@@ -308,7 +314,9 @@ class AccountTotals:
             requests=_m.opt(o, "requests", where, _m.as_int),
             messages=_m.opt(o, "messages", where, _m.as_int),
             unread=_m.opt(o, "unread", where, _m.as_int),
+            unread_quiet=_m.opt(o, "unread_quiet", where, _m.as_int),
             app_backups=_m.opt(o, "app_backups", where, _m.as_int),
+            telemetry=_m.opt(o, "telemetry", where, _m.as_int),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -324,8 +332,12 @@ class AccountTotals:
             out["messages"] = self.messages
         if self.unread is not None:
             out["unread"] = self.unread
+        if self.unread_quiet is not None:
+            out["unread_quiet"] = self.unread_quiet
         if self.app_backups is not None:
             out["app_backups"] = self.app_backups
+        if self.telemetry is not None:
+            out["telemetry"] = self.telemetry
         out.update(self.extra)
         return out
 
@@ -492,6 +504,36 @@ class AccountDevices:
 
 
 @dataclass(kw_only=True, slots=True)
+class AccountUpdate:
+    """PATCH <base>/v1/account (SPEC.md § 5.8, § 5.9): whether it tells which messages it saw.
+
+    From account-update.
+    """
+
+    schema: int
+    views: bool
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "views"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AccountUpdate") -> AccountUpdate:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            views=_m.req(o, "views", where, _m.as_bool),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["views"] = self.views
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class AdminDevices:
     """GET <base>/v1/admin/devices (SPEC.md § 5.7): a page of paired devices, one token each.
 
@@ -613,9 +655,13 @@ class AdminMessageCreate:
     level: str | None = None
     expires: str | None = None
     author: str | None = None
+    display: str | None = None
+    rich: list[MessageBlock] | None = None
+    image: AdminMessageCreateImage | None = None
+    actions: list[MessageAction] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "client_id", "body", "language", "reply_to", "subject", "user", "everyone", "level", "expires", "author"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "client_id", "body", "language", "reply_to", "subject", "user", "everyone", "level", "expires", "author", "display", "rich", "image", "actions"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AdminMessageCreate") -> AdminMessageCreate:
@@ -632,6 +678,10 @@ class AdminMessageCreate:
             level=_m.opt(o, "level", where, _m.as_str),
             expires=_m.opt(o, "expires", where, _m.as_str),
             author=_m.opt(o, "author", where, _m.as_str),
+            display=_m.opt(o, "display", where, _m.as_str),
+            rich=_m.opt(o, "rich", where, lambda v, w: _m.as_list(v, w, MessageBlock.from_json)),
+            image=_m.opt(o, "image", where, AdminMessageCreateImage.from_json),
+            actions=_m.opt(o, "actions", where, lambda v, w: _m.as_list(v, w, MessageAction.from_json)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -656,6 +706,14 @@ class AdminMessageCreate:
             out["expires"] = self.expires
         if self.author is not None:
             out["author"] = self.author
+        if self.display is not None:
+            out["display"] = self.display
+        if self.rich is not None:
+            out["rich"] = _m.json_list(x.to_json() for x in self.rich)
+        if self.image is not None:
+            out["image"] = self.image.to_json()
+        if self.actions is not None:
+            out["actions"] = _m.json_list(x.to_json() for x in self.actions)
         out.update(self.extra)
         return out
 
@@ -699,6 +757,197 @@ class MessageSubject:
             out["homebrew"] = self.homebrew
         if self.name is not None:
             out["name"] = self.name
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageBlock:
+    """A block of a message's rich text (SPEC.md § 5.9).
+
+    From common.json#/$defs/message_block.
+    """
+
+    kind: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"kind"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageBlock") -> MessageBlock:
+        o = _m.obj(data, where)
+        return cls(
+            kind=_m.req(o, "kind", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["kind"] = self.kind
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AdminMessageCreateImage:
+    """An image sent before.
+
+    From admin-message-create/image.
+    """
+
+    sha256: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"sha256"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AdminMessageCreateImage") -> AdminMessageCreateImage:
+        o = _m.obj(data, where)
+        return cls(
+            sha256=_m.req(o, "sha256", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["sha256"] = self.sha256
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageAction:
+    """A button of a message (SPEC.md § 5.9), which does nothing until it is pressed.
+
+    From common.json#/$defs/message_action.
+    """
+
+    kind: str
+    name: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"kind", "name"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageAction") -> MessageAction:
+        o = _m.obj(data, where)
+        return cls(
+            kind=_m.req(o, "kind", where, _m.as_str),
+            name=_m.opt(o, "name", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["kind"] = self.kind
+        if self.name is not None:
+            out["name"] = self.name
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AdminMessageRecipients:
+    """GET <base>/v1/admin/messages/{id}/recipients (SPEC.md § 5.9).
+
+    From admin-message-recipients.
+    """
+
+    schema: int
+    items: list[MessageRecipient]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AdminMessageRecipients") -> AdminMessageRecipients:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, MessageRecipient.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageRecipient:
+    """MessageRecipient..
+
+    From admin-message-recipients/items[].
+    """
+
+    user: str
+    views: bool | None = None
+    seen: str | None = None
+    answer: MessageRecipientAnswer | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"user", "views", "seen", "answer"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageRecipient") -> MessageRecipient:
+        o = _m.obj(data, where)
+        return cls(
+            user=_m.req(o, "user", where, _m.as_str),
+            views=_m.opt(o, "views", where, _m.as_bool),
+            seen=_m.opt(o, "seen", where, _m.as_str),
+            answer=_m.opt(o, "answer", where, MessageRecipientAnswer.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["user"] = self.user
+        if self.views is not None:
+            out["views"] = self.views
+        if self.seen is not None:
+            out["seen"] = self.seen
+        if self.answer is not None:
+            out["answer"] = self.answer.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageRecipientAnswer:
+    """MessageRecipientAnswer..
+
+    From admin-message-recipients/items[]/answer.
+    """
+
+    choice: str
+    time: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"choice", "time"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageRecipientAnswer") -> MessageRecipientAnswer:
+        o = _m.obj(data, where)
+        return cls(
+            choice=_m.req(o, "choice", where, _m.as_str),
+            time=_m.req(o, "time", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["choice"] = self.choice
+        out["time"] = self.time
         out.update(self.extra)
         return out
 
@@ -762,9 +1011,15 @@ class Message:
     read: bool | None = None
     device: str | None = None
     user: str | None = None
+    display: str | None = None
+    rich: list[MessageBlock] | None = None
+    image: MessageImage | None = None
+    actions: list[MessageAction] | None = None
+    targeted: bool | None = None
+    targets: list[MessageTarget] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "from", "announcement", "author", "body", "language", "created", "level", "expires", "reply_to", "subject", "read", "device", "user"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "from", "announcement", "author", "body", "language", "created", "level", "expires", "reply_to", "subject", "read", "device", "user", "display", "rich", "image", "actions", "targeted", "targets"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Message") -> Message:
@@ -785,6 +1040,12 @@ class Message:
             read=_m.opt(o, "read", where, _m.as_bool),
             device=_m.opt(o, "device", where, _m.as_str),
             user=_m.opt(o, "user", where, _m.as_str),
+            display=_m.opt(o, "display", where, _m.ignoring(_m.as_str)),
+            rich=_m.opt(o, "rich", where, _m.ignoring(lambda v, w: _m.as_list(v, w, MessageBlock.from_json))),
+            image=_m.opt(o, "image", where, _m.ignoring(MessageImage.from_json)),
+            actions=_m.opt(o, "actions", where, _m.ignoring(lambda v, w: _m.as_list(v, w, MessageAction.from_json))),
+            targeted=_m.opt(o, "targeted", where, _m.as_bool),
+            targets=_m.opt(o, "targets", where, _m.ignoring(lambda v, w: _m.as_list(v, w, MessageTarget.from_json))),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -816,6 +1077,90 @@ class Message:
             out["device"] = self.device
         if self.user is not None:
             out["user"] = self.user
+        if self.display is not None:
+            out["display"] = self.display
+        if self.rich is not None:
+            out["rich"] = _m.json_list(x.to_json() for x in self.rich)
+        if self.image is not None:
+            out["image"] = self.image.to_json()
+        if self.actions is not None:
+            out["actions"] = _m.json_list(x.to_json() for x in self.actions)
+        if self.targeted is not None:
+            out["targeted"] = self.targeted
+        if self.targets is not None:
+            out["targets"] = _m.json_list(x.to_json() for x in self.targets)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageImage:
+    """A message's image (SPEC.md § 5.9), on the server's origin, which a client checks before it decodes it.
+
+    From common.json#/$defs/message_image.
+    """
+
+    url: str
+    sha256: str
+    type: str
+    width: int
+    height: int
+    size: int
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"url", "sha256", "type", "width", "height", "size"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageImage") -> MessageImage:
+        o = _m.obj(data, where)
+        return cls(
+            url=_m.req(o, "url", where, _m.as_str),
+            sha256=_m.req(o, "sha256", where, _m.as_str),
+            type=_m.req(o, "type", where, _m.as_str),
+            width=_m.req(o, "width", where, _m.as_int),
+            height=_m.req(o, "height", where, _m.as_int),
+            size=_m.req(o, "size", where, _m.as_int),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["url"] = self.url
+        out["sha256"] = self.sha256
+        out["type"] = self.type
+        out["width"] = self.width
+        out["height"] = self.height
+        out["size"] = self.size
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class MessageTarget:
+    """A console a message was chosen for by its telemetry (SPEC.md § 5.9, § 5.10).
+
+    From common.json#/$defs/message_target.
+    """
+
+    console: str
+    device: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"console", "device"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageTarget") -> MessageTarget:
+        o = _m.obj(data, where)
+        return cls(
+            console=_m.req(o, "console", where, _m.as_str),
+            device=_m.req(o, "device", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["console"] = self.console
+        out["device"] = self.device
         out.update(self.extra)
         return out
 
@@ -2120,9 +2465,10 @@ class Handshake:
     peers: HandshakePeers | None = None
     static: HandshakeStatic | None = None
     about: About | None = None
+    telemetry: HandshakeTelemetry | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Handshake") -> Handshake:
@@ -2144,6 +2490,7 @@ class Handshake:
             peers=_m.opt(o, "peers", where, HandshakePeers.from_json),
             static=_m.opt(o, "static", where, HandshakeStatic.from_json),
             about=_m.opt(o, "about", where, _m.ignoring(About.from_json)),
+            telemetry=_m.opt(o, "telemetry", where, HandshakeTelemetry.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2173,6 +2520,8 @@ class Handshake:
             out["static"] = self.static.to_json()
         if self.about is not None:
             out["about"] = self.about.to_json()
+        if self.telemetry is not None:
+            out["telemetry"] = self.telemetry.to_json()
         out.update(self.extra)
         return out
 
@@ -2272,12 +2621,21 @@ class Limits:
     messages_per_day: int | None = None
     messages_kept: int | None = None
     message_days: int | None = None
+    message_levels: list[str] | None = None
+    message_displays: list[str] | None = None
+    message_actions: list[str] | None = None
+    message_rich: int | None = None
+    message_image: int | None = None
+    message_views: bool | None = None
     app_backup_size: int | None = None
     app_backups_kept: int | None = None
     app_backups_new: bool | None = None
+    telemetry_size: int | None = None
+    telemetry_days: int | None = None
+    telemetry_history_days: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "app_backup_size", "app_backups_kept", "app_backups_new"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2297,9 +2655,18 @@ class Limits:
             messages_per_day=_m.opt(o, "messages_per_day", where, _m.as_int),
             messages_kept=_m.opt(o, "messages_kept", where, _m.as_int),
             message_days=_m.opt(o, "message_days", where, _m.as_int),
+            message_levels=_m.opt(o, "message_levels", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            message_displays=_m.opt(o, "message_displays", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            message_actions=_m.opt(o, "message_actions", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            message_rich=_m.opt(o, "message_rich", where, _m.as_int),
+            message_image=_m.opt(o, "message_image", where, _m.as_int),
+            message_views=_m.opt(o, "message_views", where, _m.as_bool),
             app_backup_size=_m.opt(o, "app_backup_size", where, _m.as_int),
             app_backups_kept=_m.opt(o, "app_backups_kept", where, _m.as_int),
             app_backups_new=_m.opt(o, "app_backups_new", where, _m.as_bool),
+            telemetry_size=_m.opt(o, "telemetry_size", where, _m.as_int),
+            telemetry_days=_m.opt(o, "telemetry_days", where, _m.as_int),
+            telemetry_history_days=_m.opt(o, "telemetry_history_days", where, _m.as_int),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2333,12 +2700,30 @@ class Limits:
             out["messages_kept"] = self.messages_kept
         if self.message_days is not None:
             out["message_days"] = self.message_days
+        if self.message_levels is not None:
+            out["message_levels"] = _m.json_list(self.message_levels)
+        if self.message_displays is not None:
+            out["message_displays"] = _m.json_list(self.message_displays)
+        if self.message_actions is not None:
+            out["message_actions"] = _m.json_list(self.message_actions)
+        if self.message_rich is not None:
+            out["message_rich"] = self.message_rich
+        if self.message_image is not None:
+            out["message_image"] = self.message_image
+        if self.message_views is not None:
+            out["message_views"] = self.message_views
         if self.app_backup_size is not None:
             out["app_backup_size"] = self.app_backup_size
         if self.app_backups_kept is not None:
             out["app_backups_kept"] = self.app_backups_kept
         if self.app_backups_new is not None:
             out["app_backups_new"] = self.app_backups_new
+        if self.telemetry_size is not None:
+            out["telemetry_size"] = self.telemetry_size
+        if self.telemetry_days is not None:
+            out["telemetry_days"] = self.telemetry_days
+        if self.telemetry_history_days is not None:
+            out["telemetry_history_days"] = self.telemetry_history_days
         out.update(self.extra)
         return out
 
@@ -2542,6 +2927,36 @@ class Website:
         out: JSONObject = {}
         out["url"] = self.url
         out["external"] = self.external
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class HandshakeTelemetry:
+    """The sections of telemetry the server wants and what it does with them; without a use, it takes no document (SPEC.md § 5.10).
+
+    From handshake/telemetry.
+    """
+
+    sections: list[str]
+    uses: list[str]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"sections", "uses"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "HandshakeTelemetry") -> HandshakeTelemetry:
+        o = _m.obj(data, where)
+        return cls(
+            sections=_m.req(o, "sections", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            uses=_m.req(o, "uses", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["sections"] = _m.json_list(self.sections)
+        out["uses"] = _m.json_list(self.uses)
         out.update(self.extra)
         return out
 
@@ -3519,6 +3934,36 @@ class Invitations:
 
 
 @dataclass(kw_only=True, slots=True)
+class MessageAnswer:
+    """PUT <base>/v1/messages/{id}/answer (SPEC.md § 5.9): one of its choices, in place of the answer before.
+
+    From message-answer.
+    """
+
+    schema: int
+    choice: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "choice"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "MessageAnswer") -> MessageAnswer:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            choice=_m.req(o, "choice", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["choice"] = self.choice
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class MessageCreate:
     """POST <base>/v1/messages (SPEC.md § 5.9).
 
@@ -3565,30 +4010,35 @@ class MessageCreate:
 
 @dataclass(kw_only=True, slots=True)
 class MessageRead:
-    """POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.
+    """POST <base>/v1/messages/read (SPEC.md § 5.9): up_to and everything before it, for every device; and seen, those shown whole, from an account that agreed to say it.
 
     From message-read.
     """
 
     schema: int
-    up_to: str
+    up_to: str | None = None
+    seen: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "up_to"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "up_to", "seen"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "MessageRead") -> MessageRead:
         o = _m.obj(data, where)
         return cls(
             schema=_m.req(o, "schema", where, _m.as_int),
-            up_to=_m.req(o, "up_to", where, _m.as_str),
+            up_to=_m.opt(o, "up_to", where, _m.as_str),
+            seen=_m.opt(o, "seen", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             extra=_m.extras(o, cls.KEYS),
         )
 
     def to_json(self) -> JSONObject:
         out: JSONObject = {}
         out["schema"] = self.schema
-        out["up_to"] = self.up_to
+        if self.up_to is not None:
+            out["up_to"] = self.up_to
+        if self.seen is not None:
+            out["seen"] = _m.json_list(self.seen)
         out.update(self.extra)
         return out
 
@@ -3604,10 +4054,11 @@ class Messages:
     items: list[Message]
     total: int | None = None
     unread: int
+    unread_quiet: int | None = None
     next: str | None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "unread", "next"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "unread", "unread_quiet", "next"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Messages") -> Messages:
@@ -3617,6 +4068,7 @@ class Messages:
             items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, Message.from_json)),
             total=_m.opt(o, "total", where, _m.as_int),
             unread=_m.req(o, "unread", where, _m.as_int),
+            unread_quiet=_m.opt(o, "unread_quiet", where, _m.as_int),
             next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
             extra=_m.extras(o, cls.KEYS),
         )
@@ -3628,6 +4080,8 @@ class Messages:
         if self.total is not None:
             out["total"] = self.total
         out["unread"] = self.unread
+        if self.unread_quiet is not None:
+            out["unread_quiet"] = self.unread_quiet
         out["next"] = None if self.next is None else self.next
         out.update(self.extra)
         return out
@@ -4367,6 +4821,462 @@ class SyncWrite:
 
 
 @dataclass(kw_only=True, slots=True)
+class Telemetry:
+    """What a console tells a server about itself (SPEC.md § 5.10), once its user agreed.
+
+    From common.json#/$defs/telemetry.
+    """
+
+    schema: int | None = None
+    consent: str
+    uses: list[str]
+    history_days: int | None = None
+    refused: list[str] | None = None
+    app: ClientApp
+    system: TelemetrySystem | None = None
+    apps: list[TelemetryApp] | None = None
+    homebrew: list[TelemetryHomebrew] | None = None
+    play: TelemetryPlay | None = None
+    extra: JSONObject = field(default_factory=dict)
+    nulls: frozenset[str] = frozenset()
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "consent", "uses", "history_days", "refused", "app", "system", "apps", "homebrew", "play"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Telemetry") -> Telemetry:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            consent=_m.req(o, "consent", where, _m.as_str),
+            uses=_m.req(o, "uses", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            history_days=_m.opt(o, "history_days", where, _m.nullable(_m.as_int)),
+            refused=_m.opt(o, "refused", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            app=_m.req(o, "app", where, ClientApp.from_json),
+            system=_m.opt(o, "system", where, TelemetrySystem.from_json),
+            apps=_m.opt(o, "apps", where, lambda v, w: _m.as_list(v, w, TelemetryApp.from_json)),
+            homebrew=_m.opt(o, "homebrew", where, lambda v, w: _m.as_list(v, w, TelemetryHomebrew.from_json)),
+            play=_m.opt(o, "play", where, TelemetryPlay.from_json),
+            extra=_m.extras(o, cls.KEYS),
+            nulls=_m.nulls(o, ("history_days",)),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["consent"] = self.consent
+        out["uses"] = _m.json_list(self.uses)
+        if self.history_days is not None or "history_days" in self.nulls:
+            out["history_days"] = None if self.history_days is None else self.history_days
+        if self.refused is not None:
+            out["refused"] = _m.json_list(self.refused)
+        out["app"] = self.app.to_json()
+        if self.system is not None:
+            out["system"] = self.system.to_json()
+        if self.apps is not None:
+            out["apps"] = _m.json_list(x.to_json() for x in self.apps)
+        if self.homebrew is not None:
+            out["homebrew"] = _m.json_list(x.to_json() for x in self.homebrew)
+        if self.play is not None:
+            out["play"] = self.play.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetrySystem:
+    """A console's system (SPEC.md § 5.10).
+
+    From common.json#/$defs/telemetry_system.
+    """
+
+    model: str | None = None
+    version: str | None = None
+    custom: TelemetrySystemCustom | None = None
+    modules: list[TelemetryModule] | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"model", "version", "custom", "modules"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetrySystem") -> TelemetrySystem:
+        o = _m.obj(data, where)
+        return cls(
+            model=_m.opt(o, "model", where, _m.as_str),
+            version=_m.opt(o, "version", where, _m.as_str),
+            custom=_m.opt(o, "custom", where, TelemetrySystemCustom.from_json),
+            modules=_m.opt(o, "modules", where, lambda v, w: _m.as_list(v, w, TelemetryModule.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.model is not None:
+            out["model"] = self.model
+        if self.version is not None:
+            out["version"] = self.version
+        if self.custom is not None:
+            out["custom"] = self.custom.to_json()
+        if self.modules is not None:
+            out["modules"] = _m.json_list(x.to_json() for x in self.modules)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetrySystemCustom:
+    """The modified system, its name a word of the profile.
+
+    From common.json#/$defs/telemetry_system/custom.
+    """
+
+    name: str
+    version: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"name", "version"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetrySystemCustom") -> TelemetrySystemCustom:
+        o = _m.obj(data, where)
+        return cls(
+            name=_m.req(o, "name", where, _m.as_str),
+            version=_m.opt(o, "version", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["name"] = self.name
+        if self.version is not None:
+            out["version"] = self.version
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryModule:
+    """What runs in the background of a console (SPEC.md § 5.10).
+
+    From common.json#/$defs/telemetry_module.
+    """
+
+    id: str | None = None
+    name: str
+    version: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "name", "version"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryModule") -> TelemetryModule:
+        o = _m.obj(data, where)
+        return cls(
+            id=_m.opt(o, "id", where, _m.as_str),
+            name=_m.req(o, "name", where, _m.as_str),
+            version=_m.opt(o, "version", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.id is not None:
+            out["id"] = self.id
+        out["name"] = self.name
+        if self.version is not None:
+            out["version"] = self.version
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryApp:
+    """An app installed on a console (SPEC.md § 5.10, § 6.1).
+
+    From common.json#/$defs/telemetry_app.
+    """
+
+    title_id: str
+    app_id: str
+    type: str
+    version_code: int
+    version_name: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"title_id", "app_id", "type", "version_code", "version_name"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryApp") -> TelemetryApp:
+        o = _m.obj(data, where)
+        return cls(
+            title_id=_m.req(o, "title_id", where, _m.as_str),
+            app_id=_m.req(o, "app_id", where, _m.as_str),
+            type=_m.req(o, "type", where, _m.as_str),
+            version_code=_m.req(o, "version_code", where, _m.as_int),
+            version_name=_m.opt(o, "version_name", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["title_id"] = self.title_id
+        out["app_id"] = self.app_id
+        out["type"] = self.type
+        out["version_code"] = self.version_code
+        if self.version_name is not None:
+            out["version_name"] = self.version_name
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryHomebrew:
+    """A homebrew on a console (SPEC.md § 5.10): by its id or, without one, its name.
+
+    From common.json#/$defs/telemetry_homebrew.
+    """
+
+    id: str | None = None
+    name: str | None = None
+    version: str | None = None
+    build: int | None = None
+    source: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "name", "version", "build", "source"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryHomebrew") -> TelemetryHomebrew:
+        o = _m.obj(data, where)
+        return cls(
+            id=_m.opt(o, "id", where, _m.as_str),
+            name=_m.opt(o, "name", where, _m.as_str),
+            version=_m.opt(o, "version", where, _m.as_str),
+            build=_m.opt(o, "build", where, _m.as_int),
+            source=_m.opt(o, "source", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.id is not None:
+            out["id"] = self.id
+        if self.name is not None:
+            out["name"] = self.name
+        if self.version is not None:
+            out["version"] = self.version
+        if self.build is not None:
+            out["build"] = self.build
+        if self.source is not None:
+            out["source"] = self.source
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryPlay:
+    """Minutes played, by game and by week (SPEC.md § 5.10): a week not covered is not known, never 0.
+
+    From common.json#/$defs/telemetry_play.
+    """
+
+    first_week: str
+    last_week: str
+    partial: list[str] | None = None
+    titles: list[TelemetryPlayTitles]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"first_week", "last_week", "partial", "titles"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryPlay") -> TelemetryPlay:
+        o = _m.obj(data, where)
+        return cls(
+            first_week=_m.req(o, "first_week", where, _m.as_str),
+            last_week=_m.req(o, "last_week", where, _m.as_str),
+            partial=_m.opt(o, "partial", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            titles=_m.req(o, "titles", where, lambda v, w: _m.as_list(v, w, TelemetryPlayTitles.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["first_week"] = self.first_week
+        out["last_week"] = self.last_week
+        if self.partial is not None:
+            out["partial"] = _m.json_list(self.partial)
+        out["titles"] = _m.json_list(x.to_json() for x in self.titles)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryPlayTitles:
+    """TelemetryPlayTitles..
+
+    From common.json#/$defs/telemetry_play/titles[].
+    """
+
+    title_id: str
+    weeks: dict[str, int]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"title_id", "weeks"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryPlayTitles") -> TelemetryPlayTitles:
+        o = _m.obj(data, where)
+        return cls(
+            title_id=_m.req(o, "title_id", where, _m.as_str),
+            weeks=_m.req(o, "weeks", where, lambda v, w: _m.as_map(v, w, _m.as_int)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["title_id"] = self.title_id
+        out["weeks"] = _m.json_map(self.weeks)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryEntries:
+    """GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).
+
+    From telemetry-entries.
+    """
+
+    schema: int
+    items: list[TelemetryEntry]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryEntries") -> TelemetryEntries:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, TelemetryEntry.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryEntry:
+    """What a server keeps of one console and app (SPEC.md § 5.10), without the document.
+
+    From common.json#/$defs/telemetry_entry.
+    """
+
+    schema: int | None = None
+    platform: str
+    console: str
+    homebrew: str
+    received: str
+    size: int
+    device: str
+    device_id: str
+    uses: list[str]
+    sections: list[str]
+    refused: list[str]
+    stopped: list[str]
+    history: TelemetryEntryHistory | None = None
+    telemetry: Telemetry | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "console", "homebrew", "received", "size", "device", "device_id", "uses", "sections", "refused", "stopped", "history", "telemetry"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryEntry") -> TelemetryEntry:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            platform=_m.req(o, "platform", where, _m.as_str),
+            console=_m.req(o, "console", where, _m.as_str),
+            homebrew=_m.req(o, "homebrew", where, _m.as_str),
+            received=_m.req(o, "received", where, _m.as_str),
+            size=_m.req(o, "size", where, _m.as_int),
+            device=_m.req(o, "device", where, _m.as_str),
+            device_id=_m.req(o, "device_id", where, _m.as_str),
+            uses=_m.req(o, "uses", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            sections=_m.req(o, "sections", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            refused=_m.req(o, "refused", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            stopped=_m.req(o, "stopped", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            history=_m.opt(o, "history", where, TelemetryEntryHistory.from_json),
+            telemetry=_m.opt(o, "telemetry", where, Telemetry.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["platform"] = self.platform
+        out["console"] = self.console
+        out["homebrew"] = self.homebrew
+        out["received"] = self.received
+        out["size"] = self.size
+        out["device"] = self.device
+        out["device_id"] = self.device_id
+        out["uses"] = _m.json_list(self.uses)
+        out["sections"] = _m.json_list(self.sections)
+        out["refused"] = _m.json_list(self.refused)
+        out["stopped"] = _m.json_list(self.stopped)
+        if self.history is not None:
+            out["history"] = self.history.to_json()
+        if self.telemetry is not None:
+            out["telemetry"] = self.telemetry.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryEntryHistory:
+    """TelemetryEntryHistory..
+
+    From common.json#/$defs/telemetry_entry/history.
+    """
+
+    since: str
+    days: int | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"since", "days"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryEntryHistory") -> TelemetryEntryHistory:
+        o = _m.obj(data, where)
+        return cls(
+            since=_m.req(o, "since", where, _m.as_str),
+            days=_m.req(o, "days", where, _m.nullable(_m.as_int)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["since"] = self.since
+        out["days"] = None if self.days is None else self.days
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class Title:
     """What the server knows about a game on one platform (SPEC.md § 7.1).
 
@@ -4767,8 +5677,10 @@ DOCUMENTS: dict[str, type[Any]] = {
     "account-device": AccountDevice,
     "account-device-update": AccountDeviceUpdate,
     "account-devices": AccountDevices,
+    "account-update": AccountUpdate,
     "admin-devices": AdminDevices,
     "admin-message-create": AdminMessageCreate,
+    "admin-message-recipients": AdminMessageRecipients,
     "admin-messages": AdminMessages,
     "admin-pairing-decision": AdminPairingDecision,
     "admin-pairings": AdminPairings,
@@ -4799,6 +5711,7 @@ DOCUMENTS: dict[str, type[Any]] = {
     "invitation-create": InvitationCreate,
     "invitations": Invitations,
     "message": Message,
+    "message-answer": MessageAnswer,
     "message-create": MessageCreate,
     "message-read": MessageRead,
     "messages": Messages,
@@ -4816,6 +5729,9 @@ DOCUMENTS: dict[str, type[Any]] = {
     "sync": Sync,
     "sync-collection": SyncCollection,
     "sync-write": SyncWrite,
+    "telemetry": Telemetry,
+    "telemetry-entries": TelemetryEntries,
+    "telemetry-entry": TelemetryEntry,
     "title": Title,
     "title-changes": TitleChanges,
     "titles": Titles,
@@ -4834,10 +5750,13 @@ __all__ = [
     "AccountDeviceUpdate",
     "AccountDevices",
     "AccountTotals",
+    "AccountUpdate",
     "ActivityItem",
     "AdminDevice",
     "AdminDevices",
     "AdminMessageCreate",
+    "AdminMessageCreateImage",
+    "AdminMessageRecipients",
     "AdminMessages",
     "AdminPairing",
     "AdminPairingDecision",
@@ -4878,6 +5797,7 @@ __all__ = [
     "HandshakeAuth",
     "HandshakePeers",
     "HandshakeStatic",
+    "HandshakeTelemetry",
     "Homebrew",
     "HomebrewPage",
     "HomebrewUpdatesRequest",
@@ -4890,9 +5810,16 @@ __all__ = [
     "Limits",
     "ManifestEntry",
     "Message",
+    "MessageAction",
+    "MessageAnswer",
+    "MessageBlock",
     "MessageCreate",
+    "MessageImage",
     "MessageRead",
+    "MessageRecipient",
+    "MessageRecipientAnswer",
     "MessageSubject",
+    "MessageTarget",
     "Messages",
     "MinSystem",
     "Mirror",
@@ -4932,6 +5859,17 @@ __all__ = [
     "SyncItem",
     "SyncSummary",
     "SyncWrite",
+    "Telemetry",
+    "TelemetryApp",
+    "TelemetryEntries",
+    "TelemetryEntry",
+    "TelemetryEntryHistory",
+    "TelemetryHomebrew",
+    "TelemetryModule",
+    "TelemetryPlay",
+    "TelemetryPlayTitles",
+    "TelemetrySystem",
+    "TelemetrySystemCustom",
     "Title",
     "TitleChanges",
     "TitleRequest",

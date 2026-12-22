@@ -13,6 +13,8 @@ sections (with a library that curates them), titles, homebrew and cheats
 encrypted ones kept as sent (§ 9.4); requests (with a request store, § 11);
 messages (with a message store, § 5.9); the apps' own backups, always encrypted
 on the device (with their store, once the server's owner turns them on, § 9.5);
+what the consoles say of themselves once their user agreed (telemetry, with its
+store and the uses its owner makes of it, § 5.10);
 events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
@@ -42,6 +44,7 @@ from lantern.server.app_messages import MessageRoutes
 from lantern.server.app_requests import RequestRoutes
 from lantern.server.app_saves import SaveRoutes
 from lantern.server.app_sync import SyncRoutes
+from lantern.server.app_telemetry import TelemetryRoutes
 from lantern.server.app_titles import TitleRoutes
 
 __all__ = ["ROUTES", "SCOPE_OF", "LanternApp", "Route", "check_content_digest"]
@@ -56,6 +59,7 @@ class LanternApp(
     AccountRoutes,
     MessageRoutes,
     AppBackupRoutes,
+    TelemetryRoutes,
     AdminRoutes,
     AppBase,
 ):
@@ -119,6 +123,11 @@ class LanternApp(
       with the scope app_backups only once the server's owner says so: `app_backups_mode` is "off" by default,
       "open", or "closed" (no new one; those kept are still given and erased), and may be set while the server
       runs. `app_backup_limits`: their size, how many are kept, and an account's bytes in all.
+    - `telemetry`: a TelemetryStore (MemoryTelemetry, SqliteTelemetry) for what the accounts' consoles say of
+      themselves, once their user agreed (SPEC.md § 5.10), which this server reads. `telemetry_settings`, a
+      TelemetrySettings: the sections it wants, every use it makes of them (none by default: telemetry is then off),
+      its size and how long it is kept. `app.telemetry` gives them to this server's own pages, and
+      `app.telemetry.settings` changes them while it runs.
     - `cheat_writes`: with a library that writes cheat sets (a CheatWriter,
       as MemoryLibrary is), take them from the accounts with cheats.write
       (SPEC.md § 10); without, writing answers 405.

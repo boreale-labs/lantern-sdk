@@ -238,6 +238,27 @@ internal static class GeneratedSchemas
   ]
 }
 """,
+        ["account-update"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-update.json",
+  "title": "A change to one's own account",
+  "description": "PATCH <base>/v1/account (SPEC.md § 5.8, § 5.9): whether it tells which messages it saw.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "views": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "views"
+  ]
+}
+""",
         ["account"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -272,6 +293,10 @@ internal static class GeneratedSchemas
         "current"
       ]
     },
+    "views": {
+      "type": "boolean",
+      "description": "Whether the account tells which messages it saw, for a token with the scope messages where the server has limits.message_views (SPEC.md § 5.9)."
+    },
     "totals": {
       "type": "object",
       "description": "What the token may list, counted.",
@@ -292,8 +317,16 @@ internal static class GeneratedSchemas
           "$ref": "common.json#/$defs/uint53",
           "description": "Messages of the server not read yet (SPEC.md § 5.9)."
         },
+        "unread_quiet": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "How many of these are of the level quiet."
+        },
         "app_backups": {
           "$ref": "common.json#/$defs/uint53"
+        },
+        "telemetry": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "Entries of telemetry, with the scope account (SPEC.md § 5.10)."
         }
       }
     }
@@ -391,9 +424,11 @@ internal static class GeneratedSchemas
     },
     "level": {
       "enum": [
+        "quiet",
         "info",
         "important"
-      ]
+      ],
+      "description": "One of limits.message_levels."
     },
     "expires": {
       "$ref": "common.json#/$defs/time"
@@ -401,7 +436,72 @@ internal static class GeneratedSchemas
     "author": {
       "$ref": "common.json#/$defs/name",
       "minLength": 1
-    }
+    },
+    "display": {
+      "enum": [
+        "list",
+        "brief",
+        "banner",
+        "poster"
+      ],
+      "description": "One of limits.message_displays."
+    },
+    "rich": {
+      "$ref": "common.json#/$defs/message_rich",
+      "items": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "heading",
+              "paragraph",
+              "list"
+            ]
+          }
+        }
+      },
+      "description": "Its plain text is body."
+    },
+    "image": {
+      "type": "object",
+      "description": "An image sent before.",
+      "properties": {
+        "sha256": {
+          "$ref": "common.json#/$defs/sha256"
+        }
+      },
+      "required": [
+        "sha256"
+      ]
+    },
+    "actions": {
+      "$ref": "common.json#/$defs/message_actions",
+      "items": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "open_title",
+              "open_homebrew",
+              "get_title",
+              "open_screen",
+              "answer",
+              "link"
+            ]
+          },
+          "screen": {
+            "enum": [
+              "updates",
+              "downloads",
+              "requests",
+              "account",
+              "telemetry"
+            ]
+          }
+        }
+      },
+      "description": "Of the kinds in limits.message_actions."
+    },
+    "targeted": false,
+    "targets": false
   },
   "required": [
     "schema",
@@ -422,6 +522,134 @@ internal static class GeneratedSchemas
         "reply_to": false
       }
     }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "display": {
+            "enum": [
+              "banner",
+              "poster"
+            ]
+          }
+        },
+        "required": [
+          "display"
+        ]
+      },
+      "then": {
+        "required": [
+          "expires"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "level": {
+            "const": "quiet"
+          }
+        },
+        "required": [
+          "level"
+        ]
+      },
+      "then": {
+        "properties": {
+          "display": {
+            "const": "list"
+          }
+        }
+      }
+    }
+  ]
+}
+""",
+        ["admin-message-recipients"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/admin-message-recipients.json",
+  "title": "Whom a message went to",
+  "description": "GET <base>/v1/admin/messages/{id}/recipients (SPEC.md § 5.9). Without views at true, whether the account saw it is not known, and not said.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "$ref": "common.json#/$defs/account_name"
+          },
+          "views": {
+            "type": "boolean",
+            "description": "Whether the account shares its views; absent where the server keeps none."
+          },
+          "seen": {
+            "$ref": "common.json#/$defs/minute",
+            "description": "When the server learned that it was seen, first."
+          },
+          "answer": {
+            "type": "object",
+            "properties": {
+              "choice": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,32}$"
+              },
+              "time": {
+                "$ref": "common.json#/$defs/minute"
+              }
+            },
+            "required": [
+              "choice",
+              "time"
+            ]
+          },
+          "read": false
+        },
+        "required": [
+          "user"
+        ],
+        "if": {
+          "properties": {
+            "views": {
+              "const": true
+            }
+          },
+          "required": [
+            "views"
+          ]
+        },
+        "else": {
+          "properties": {
+            "seen": false
+          }
+        }
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
   ]
 }
 """,
@@ -446,7 +674,14 @@ internal static class GeneratedSchemas
           },
           {
             "properties": {
-              "read": false
+              "read": false,
+              "actions": {
+                "items": {
+                  "properties": {
+                    "chosen": false
+                  }
+                }
+              }
             },
             "oneOf": [
               {
@@ -3832,6 +4067,504 @@ internal static class GeneratedSchemas
         "encryption"
       ]
     },
+    "week": {
+      "description": "An ISO 8601 week, of the console's own time zone (SPEC.md § 5.10).",
+      "type": "string",
+      "pattern": "^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$"
+    },
+    "telemetry_section": {
+      "description": "A section of telemetry (SPEC.md § 5.10): system, apps, homebrew or play. A later version adds some: a client sends none that it does not know.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "telemetry_use": {
+      "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, downloads or history. A later version adds some: a client agrees to none that it does not know.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "console_id": {
+      "description": "A console's id in telemetry (SPEC.md § 5.10): drawn at random by the client, for one server and account.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22,64}$"
+    },
+    "version_text": {
+      "description": "A version, as people read it (SPEC.md § 5.10, § 13: 64 bytes at most).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+    },
+    "history_days": {
+      "description": "The days a history is kept (SPEC.md § 5.10); null, without a limit.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "telemetry_module": {
+      "description": "What runs in the background of a console (SPEC.md § 5.10).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/homebrew_id"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "common.json#/$defs/version_text"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "telemetry_system": {
+      "description": "A console's system (SPEC.md § 5.10).",
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "description": "A word of the profile (Annex A)."
+        },
+        "version": {
+          "$ref": "common.json#/$defs/version_text"
+        },
+        "custom": {
+          "type": "object",
+          "description": "The modified system, its name a word of the profile.",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            },
+            "version": {
+              "$ref": "common.json#/$defs/version_text"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        },
+        "modules": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_module"
+          }
+        },
+        "serial": false,
+        "region": false,
+        "language": false
+      }
+    },
+    "telemetry_app": {
+      "description": "An app installed on a console (SPEC.md § 5.10, § 6.1).",
+      "type": "object",
+      "properties": {
+        "title_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "app_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "type": {
+          "$ref": "common.json#/$defs/app_type"
+        },
+        "version_code": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "version_name": {
+          "$ref": "common.json#/$defs/version_text"
+        }
+      },
+      "required": [
+        "title_id",
+        "app_id",
+        "type",
+        "version_code"
+      ]
+    },
+    "telemetry_homebrew": {
+      "description": "A homebrew on a console (SPEC.md § 5.10): by its id or, without one, its name.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/homebrew_id"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        },
+        "version": {
+          "$ref": "common.json#/$defs/version_text"
+        },
+        "build": {
+          "$ref": "common.json#/$defs/uint53"
+        },
+        "source": {
+          "enum": [
+            "server",
+            "manual"
+          ]
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ]
+    },
+    "telemetry_play": {
+      "description": "Minutes played, by game and by week (SPEC.md § 5.10): a week not covered is not known, never 0.",
+      "type": "object",
+      "properties": {
+        "first_week": {
+          "$ref": "common.json#/$defs/week"
+        },
+        "last_week": {
+          "$ref": "common.json#/$defs/week"
+        },
+        "partial": {
+          "type": "array",
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/week"
+          },
+          "description": "The weeks covered in part."
+        },
+        "titles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title_id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "weeks": {
+                "type": "object",
+                "maxProperties": 12,
+                "propertyNames": {
+                  "$ref": "common.json#/$defs/week"
+                },
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10080
+                }
+              },
+              "days": false,
+              "user": false
+            },
+            "required": [
+              "title_id",
+              "weeks"
+            ]
+          }
+        }
+      },
+      "required": [
+        "first_week",
+        "last_week",
+        "titles"
+      ]
+    },
+    "telemetry": {
+      "description": "What a console tells a server about itself (SPEC.md § 5.10), once its user agreed.",
+      "type": "object",
+      "properties": {
+        "consent": {
+          "$ref": "common.json#/$defs/client_id"
+        },
+        "uses": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_use"
+          },
+          "minItems": 1,
+          "contains": {
+            "enum": [
+              "view",
+              "statistics",
+              "messages"
+            ]
+          }
+        },
+        "history_days": {
+          "$ref": "common.json#/$defs/history_days"
+        },
+        "refused": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_section"
+          }
+        },
+        "app": {
+          "$ref": "common.json#/$defs/client_app"
+        },
+        "system": {
+          "$ref": "common.json#/$defs/telemetry_system"
+        },
+        "apps": {
+          "type": "array",
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_app"
+          }
+        },
+        "homebrew": {
+          "type": "array",
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_homebrew"
+          }
+        },
+        "play": {
+          "$ref": "common.json#/$defs/telemetry_play"
+        }
+      },
+      "required": [
+        "consent",
+        "uses",
+        "app"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "history"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          },
+          "then": {
+            "required": [
+              "history_days"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "refused": {
+                "contains": {
+                  "const": "system"
+                }
+              }
+            },
+            "required": [
+              "refused"
+            ]
+          },
+          "then": {
+            "properties": {
+              "system": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "refused": {
+                "contains": {
+                  "const": "apps"
+                }
+              }
+            },
+            "required": [
+              "refused"
+            ]
+          },
+          "then": {
+            "properties": {
+              "apps": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "refused": {
+                "contains": {
+                  "const": "homebrew"
+                }
+              }
+            },
+            "required": [
+              "refused"
+            ]
+          },
+          "then": {
+            "properties": {
+              "homebrew": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "refused": {
+                "contains": {
+                  "const": "play"
+                }
+              }
+            },
+            "required": [
+              "refused"
+            ]
+          },
+          "then": {
+            "properties": {
+              "play": false
+            }
+          }
+        }
+      ]
+    },
+    "telemetry_entry": {
+      "description": "What a server keeps of one console and app (SPEC.md § 5.10), without the document.",
+      "type": "object",
+      "properties": {
+        "platform": {
+          "$ref": "common.json#/$defs/platform"
+        },
+        "console": {
+          "$ref": "common.json#/$defs/console_id"
+        },
+        "homebrew": {
+          "$ref": "common.json#/$defs/homebrew_id"
+        },
+        "received": {
+          "$ref": "common.json#/$defs/minute"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 4194304,
+          "description": "Of the document kept, in bytes."
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "device_id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "uses": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_use"
+          },
+          "description": "Those in effect."
+        },
+        "sections": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_section"
+          },
+          "description": "Those kept."
+        },
+        "refused": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_section"
+          }
+        },
+        "stopped": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The uses and sections stopped at the server."
+        },
+        "history": {
+          "type": "object",
+          "properties": {
+            "since": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            "days": {
+              "$ref": "common.json#/$defs/history_days"
+            }
+          },
+          "required": [
+            "since",
+            "days"
+          ]
+        }
+      },
+      "required": [
+        "platform",
+        "console",
+        "homebrew",
+        "received",
+        "size",
+        "device",
+        "device_id",
+        "uses",
+        "sections",
+        "refused",
+        "stopped"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "history"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          },
+          "then": {
+            "required": [
+              "history"
+            ]
+          },
+          "else": {
+            "properties": {
+              "history": false
+            }
+          }
+        }
+      ]
+    },
     "sync_time": {
       "description": "When a sync item changed (SPEC.md § 20.2): UTC, to the millisecond.",
       "type": "string",
@@ -4256,7 +4989,7 @@ internal static class GeneratedSchemas
           "then": {
             "properties": {
               "data": {
-                "description": "Never the text (SPEC.md § 18.2, L-18.2-3). Without an id, only what is read or removed changed.",
+                "description": "Never the text (SPEC.md § 18.2, L-18.2-3). Without an id, only what is read, removed or answered changed.",
                 "properties": {
                   "id": {
                     "$ref": "common.json#/$defs/opaque"
@@ -4267,15 +5000,27 @@ internal static class GeneratedSchemas
                       "server"
                     ]
                   },
+                  "level": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                    "description": "On a message of the server."
+                  },
                   "unread": {
                     "$ref": "common.json#/$defs/uint53"
+                  },
+                  "unread_quiet": {
+                    "$ref": "common.json#/$defs/uint53",
+                    "description": "How many of unread are of the level quiet."
                   },
                   "user": {
                     "$ref": "common.json#/$defs/account_name"
                   },
                   "body": false,
                   "author": false,
-                  "subject": false
+                  "subject": false,
+                  "rich": false,
+                  "image": false,
+                  "actions": false
                 },
                 "anyOf": [
                   {
@@ -4645,6 +5390,454 @@ internal static class GeneratedSchemas
         }
       ]
     },
+    "message_line": {
+      "description": "A short text of one line (SPEC.md § 5.9), a button's: 80 bytes of UTF-8 at most.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "allOf": [
+        {
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+        },
+        {
+          "pattern": "\\S"
+        }
+      ]
+    },
+    "message_run": {
+      "description": "A piece of a block's text (SPEC.md § 5.9), bold or not. A line feed is for a paragraph only.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"
+        },
+        "bold": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "message_runs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "common.json#/$defs/message_run"
+      },
+      "contains": {
+        "properties": {
+          "text": {
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "message_runs_line": {
+      "description": "Runs without a line feed.",
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/message_runs"
+        },
+        {
+          "items": {
+            "properties": {
+              "text": {
+                "pattern": "^[^\\n]*$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "message_block": {
+      "description": "A block of a message's rich text (SPEC.md § 5.9). A reader that meets a kind it does not know shows body in place of the whole.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "heading"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "runs": {
+                "$ref": "common.json#/$defs/message_runs_line"
+              }
+            },
+            "required": [
+              "runs"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "paragraph"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "runs": {
+                "$ref": "common.json#/$defs/message_runs"
+              }
+            },
+            "required": [
+              "runs"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "list"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "runs": {
+                      "$ref": "common.json#/$defs/message_runs_line"
+                    }
+                  },
+                  "required": [
+                    "runs"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "items"
+            ]
+          }
+        }
+      ]
+    },
+    "message_rich": {
+      "description": "The text of body, with its shape (SPEC.md § 5.9): its plain text is body, which a schema cannot check. limits.message_rich blocks at most.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "common.json#/$defs/message_block"
+      }
+    },
+    "message_image": {
+      "description": "A message's image (SPEC.md § 5.9), on the server's origin, which a client checks before it decodes it.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^/[^/\\\\]",
+          "maxLength": 4096,
+          "description": "A path on the server's origin."
+        },
+        "sha256": {
+          "$ref": "common.json#/$defs/sha256"
+        },
+        "type": {
+          "enum": [
+            "image/png",
+            "image/jpeg"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 1280
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 720
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        }
+      },
+      "required": [
+        "url",
+        "sha256",
+        "type",
+        "width",
+        "height",
+        "size"
+      ]
+    },
+    "message_choice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,32}$"
+        },
+        "label": {
+          "$ref": "common.json#/$defs/message_line"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "message_link": {
+      "description": "The address of a message's button (SPEC.md § 5.9): HTTPS, ASCII, without a user or a password.",
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^https://(?:[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?(?:[/?#][!-\\[\\]-~]*)?$"
+    },
+    "message_action": {
+      "description": "A button of a message (SPEC.md § 5.9), which does nothing until it is pressed. A reader leaves out one of a kind it does not know.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name",
+          "description": "Of the title or the homebrew, by the server."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "open_title"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "platform": {
+                "$ref": "common.json#/$defs/platform"
+              },
+              "title_id": {
+                "$ref": "common.json#/$defs/id"
+              }
+            },
+            "required": [
+              "platform",
+              "title_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "open_homebrew"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "platform": {
+                "$ref": "common.json#/$defs/platform"
+              },
+              "homebrew": {
+                "$ref": "common.json#/$defs/homebrew_id"
+              }
+            },
+            "required": [
+              "platform",
+              "homebrew"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "get_title"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "platform": {
+                "$ref": "common.json#/$defs/platform"
+              },
+              "title_id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "app_id": {
+                "$ref": "common.json#/$defs/id",
+                "description": "One update or add-on of the title."
+              }
+            },
+            "required": [
+              "platform",
+              "title_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "open_screen"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "screen": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                "description": "updates, downloads, requests, account or telemetry; a later version adds some."
+              }
+            },
+            "required": [
+              "screen"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "answer"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "choices": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 4,
+                "items": {
+                  "$ref": "common.json#/$defs/message_choice"
+                }
+              },
+              "chosen": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,32}$",
+                "description": "The account's answer, for the account alone."
+              }
+            },
+            "required": [
+              "choices"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "link"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "url": {
+                "$ref": "common.json#/$defs/message_link"
+              },
+              "label": {
+                "$ref": "common.json#/$defs/message_line"
+              }
+            },
+            "required": [
+              "url"
+            ]
+          }
+        }
+      ]
+    },
+    "message_actions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "$ref": "common.json#/$defs/message_action"
+      },
+      "contains": {
+        "properties": {
+          "kind": {
+            "const": "answer"
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 1
+    },
+    "message_target": {
+      "description": "A console a message was chosen for by its telemetry (SPEC.md § 5.9, § 5.10).",
+      "type": "object",
+      "properties": {
+        "console": {
+          "$ref": "common.json#/$defs/console_id"
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        }
+      },
+      "required": [
+        "console",
+        "device"
+      ]
+    },
     "message": {
       "description": "A message between an account and the server's administrators, or from them to everyone (SPEC.md § 5.9).",
       "type": "object",
@@ -4679,7 +5872,7 @@ internal static class GeneratedSchemas
         "level": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,31}$",
-          "description": "info or important, on a message of the server; a reader reads another, or none, as info."
+          "description": "quiet, info or important, on a message of the server; a reader reads another, or none, as info."
         },
         "expires": {
           "$ref": "common.json#/$defs/time"
@@ -4701,6 +5894,33 @@ internal static class GeneratedSchemas
         "user": {
           "$ref": "common.json#/$defs/account_name",
           "description": "Whose conversation: in the administration API only (SPEC.md § 5.7)."
+        },
+        "display": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "description": "list, brief, banner or poster: the most the server wishes; the client decides (SPEC.md § 5.9)."
+        },
+        "rich": {
+          "$ref": "common.json#/$defs/message_rich"
+        },
+        "image": {
+          "$ref": "common.json#/$defs/message_image"
+        },
+        "actions": {
+          "$ref": "common.json#/$defs/message_actions"
+        },
+        "targeted": {
+          "const": true,
+          "description": "Chosen by what a console shares (SPEC.md § 5.10)."
+        },
+        "targets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "common.json#/$defs/message_target"
+          },
+          "description": "The account's consoles it was chosen for, without those that stopped it since."
         }
       },
       "required": [
@@ -4725,14 +5945,64 @@ internal static class GeneratedSchemas
           "author": false,
           "level": false,
           "expires": false,
-          "read": false
+          "read": false,
+          "display": false,
+          "rich": false,
+          "image": false,
+          "actions": false,
+          "targeted": false,
+          "targets": false
         }
       },
       "else": {
         "properties": {
           "device": false
         }
-      }
+      },
+      "dependentRequired": {
+        "targets": [
+          "targeted"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "announcement": {
+                "const": true
+              }
+            },
+            "required": [
+              "announcement"
+            ]
+          },
+          "then": {
+            "properties": {
+              "targeted": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "display": {
+                "enum": [
+                  "banner",
+                  "poster"
+                ]
+              }
+            },
+            "required": [
+              "display"
+            ]
+          },
+          "then": {
+            "required": [
+              "expires"
+            ]
+          }
+        }
+      ]
     }
   }
 }
@@ -5098,6 +6368,10 @@ internal static class GeneratedSchemas
         "app_backups": {
           "type": "integer",
           "minimum": 0
+        },
+        "telemetry": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -5182,6 +6456,67 @@ internal static class GeneratedSchemas
           "maximum": 365,
           "description": "Days a message is kept (SPEC.md § 5.9)."
         },
+        "message_levels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "info"
+              }
+            },
+            {
+              "contains": {
+                "const": "important"
+              }
+            }
+          ],
+          "description": "The levels of a message the server takes; absent, info and important (SPEC.md § 5.9)."
+        },
+        "message_displays": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The values of display it takes; absent, none (SPEC.md § 5.9)."
+        },
+        "message_actions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The kinds of buttons it takes; absent, none (SPEC.md § 5.9)."
+        },
+        "message_rich": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "description": "The most blocks in a message's rich text; absent, it takes none (SPEC.md § 5.9)."
+        },
+        "message_image": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 524288,
+          "description": "The largest image of a message, in bytes; absent, it takes none (SPEC.md § 5.9)."
+        },
+        "message_views": {
+          "const": true,
+          "description": "The server keeps which messages were seen, for the accounts that agree; absent, it does not (SPEC.md § 5.9)."
+        },
         "app_backup_size": {
           "type": "integer",
           "minimum": 1048576,
@@ -5196,6 +6531,23 @@ internal static class GeneratedSchemas
         "app_backups_new": {
           "type": "boolean",
           "description": "Whether the server takes new backups of apps; absent, true. At false, those it has are still read and erased (SPEC.md § 9.5)."
+        },
+        "telemetry_size": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 4194304,
+          "description": "The largest telemetry document, in bytes (SPEC.md § 5.10)."
+        },
+        "telemetry_days": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 366,
+          "description": "Days without news after which telemetry is erased (SPEC.md § 5.10)."
+        },
+        "telemetry_history_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Days a console's history is kept; absent where history is offered, without a limit (SPEC.md § 5.10)."
         }
       }
     },
@@ -5262,6 +6614,32 @@ internal static class GeneratedSchemas
     },
     "about": {
       "$ref": "common.json#/$defs/about"
+    },
+    "telemetry": {
+      "type": "object",
+      "description": "The sections of telemetry the server wants and what it does with them; without a use, it takes no document (SPEC.md § 5.10).",
+      "properties": {
+        "sections": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_section"
+          }
+        },
+        "uses": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_use"
+          }
+        }
+      },
+      "required": [
+        "sections",
+        "uses"
+      ]
     }
   },
   "required": [
@@ -5411,6 +6789,39 @@ internal static class GeneratedSchemas
         "properties": {
           "features": {
             "properties": {
+              "telemetry": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "telemetry"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "telemetry_size",
+              "telemetry_days"
+            ]
+          }
+        },
+        "required": [
+          "limits",
+          "telemetry"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
               "peers": {
                 "minimum": 1
               }
@@ -5487,6 +6898,9 @@ internal static class GeneratedSchemas
                 "const": 0
               },
               "app_backups": {
+                "const": 0
+              },
+              "telemetry": {
                 "const": 0
               }
             }
@@ -5762,6 +7176,28 @@ internal static class GeneratedSchemas
   ]
 }
 """,
+        ["message-answer"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/message-answer.json",
+  "title": "An answer to a message",
+  "description": "PUT <base>/v1/messages/{id}/answer (SPEC.md § 5.9): one of its choices, in place of the answer before.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "choice": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$"
+    }
+  },
+  "required": [
+    "schema",
+    "choice"
+  ]
+}
+""",
         ["message-create"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5801,7 +7237,7 @@ internal static class GeneratedSchemas
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/message-read.json",
   "title": "Read up to a message",
-  "description": "POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.",
+  "description": "POST <base>/v1/messages/read (SPEC.md § 5.9): up_to and everything before it, for every device; and seen, those shown whole, from an account that agreed to say it.",
   "type": "object",
   "properties": {
     "schema": {
@@ -5809,11 +7245,31 @@ internal static class GeneratedSchemas
     },
     "up_to": {
       "$ref": "common.json#/$defs/opaque"
+    },
+    "seen": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/opaque"
+      }
     }
   },
   "required": [
-    "schema",
-    "up_to"
+    "schema"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "up_to"
+      ]
+    },
+    {
+      "required": [
+        "seen"
+      ]
+    }
   ]
 }
 """,
@@ -5884,6 +7340,10 @@ internal static class GeneratedSchemas
     "unread": {
       "$ref": "common.json#/$defs/uint53",
       "description": "Of the whole view, not of the page."
+    },
+    "unread_quiet": {
+      "$ref": "common.json#/$defs/uint53",
+      "description": "How many of these are of the level quiet, where the server has it."
     },
     "next": {
       "oneOf": [
@@ -6512,6 +7972,98 @@ internal static class GeneratedSchemas
     "schema",
     "generation",
     "collections"
+  ]
+}
+""",
+        ["telemetry-entries"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/telemetry-entries.json",
+  "title": "Telemetry entries",
+  "description": "GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/telemetry_entry"
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}
+""",
+        ["telemetry-entry"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/telemetry-entry.json",
+  "title": "A telemetry entry",
+  "description": "The answer to PUT <base>/v1/telemetry/{console}/{homebrew}, and to GET, which adds the document in telemetry (SPEC.md § 5.10).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "telemetry": {
+      "type": "object",
+      "description": "The document kept, without its own schema: what the server does not keep of the one sent is not in it.",
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/telemetry"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/telemetry_entry"
+    }
+  ]
+}
+""",
+        ["telemetry"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/telemetry.json",
+  "title": "Telemetry",
+  "description": "The body of PUT <base>/v1/telemetry/{console}/{homebrew} (SPEC.md § 5.10).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/telemetry"
+    }
   ]
 }
 """,

@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using Lantern.Server;
+using Microsoft.Data.Sqlite;
+using Xunit;
+
+namespace Lantern.Tests;
+
+/// <summary>
+/// The files of <see cref="SqliteActivity"/> and <see cref="SqliteMessages"/>. What a store does, in memory or in a file,
+/// is in <see cref="ServerAccountTests"/>.
+/// </summary>
+public sealed class SqliteStoreTests
+{
+    private const long At = 1_794_049_200; // 2026-11-07T11:00:00Z
+
+    // What the Python side writes (typescript/test/fixtures/sqlite_cross.py), and what is written here for it to read
+    private static readonly StoredActivity[] Deeds =
+    [
+        new("a_1", "lea", "download", At, "console", "d_1") { Platform = "switch", TitleId = "0100000000000001", Name = "Frostline", Seq = 1 },
+        new("a_2", "lea", "signed_out", At + 1800, "tablet", "d_2") { Seq = 2 },
+    ];
+
+    private static readonly StoredMessage Letter = new("m_1", "account", "lea", "lea", "client-0000000001", At, "Is it coming?\nThanks")
+    {
+        Language = "en",
+        Device = "console",
+        Subject = new StoredSubject("title", "switch", "0100000000000001"),
+        Seq = 1,
+    };
+
+    private static readonly StoredMessage Notice = new("m_2", "server", "ada", null, "client-0000000002", At + 1800, "Tonight.")
+    {
+        Level = "important",
+        Author = "Ada",
+        Expires = 4_070_908_800, // 2099-01-01T00:00:00Z
+        Seq = 2,
+    };
+
+    public static TheoryData<string> Kinds => ["activity", "messages"];
+
+    private static void Open(string kind, string path)
+    {
+        using IDisposable store = kind == "activity" ? new SqliteActivity(path) : new SqliteMessages(path);
+    }
+
+    private static Task FillAsync(string kind, string path) => kind == "activity" ? FillActivityAsync(path) : FillMessagesAsync(path);
+
+    private static Task CheckAsync(string kind, string path) => kind == "activity" ? CheckActivityAsync(path) : CheckMessagesAsync(path);
+
+    private static async Task FillActivityAsync(string path)
+    {
+        using var store = new SqliteActivity(path);
+        foreach (var deed in Deeds)
+        {
+            Assert.True(await store.AddAsync(deed with { Seq = 0 }, 0));
+        }
+    }
+
+    private static async Task CheckActivityAsync(string path)
+    {
+        using var store = new SqliteActivity(path);
+        Assert.Equal(Deeds.AsEnumerable().Reverse(), await store.ActivityAsync("lea", 0));
+        Assert.False(await store.AddAsync(Deeds[0], At - 3600)); // the same download, after a restart
+    }
+
+    private static async Task FillMessagesAsync(string path)
+    {
+        using var store = new SqliteMessages(path);
+        foreach (var message in new[] { Letter, Notice })
+        {
+            Assert.Equal(message, await store.AddAsync(message with { Seq = 0 }, ["lea", "ada", "lea"]));
+        }
+
+        await store.MarkReadAsync("lea", 1);
+        await store.HideAsync("lea", "m_1");
+    }
+
+    private static async Task CheckMessagesAsync(string path)
+    {
+        using var store = new SqliteMessages(path);
+        Assert.Equal([Letter, Notice], await store.EveryAsync(null));
+        Assert.Equal([Notice], await store.ViewAsync("lea"));
+        Assert.Equal([Notice], await store.ViewAsync("ada"));
+        Assert.Empty(await store.ViewAsync("noa"));
+        Assert.Equal(1, await store.ReadUpToAsync("lea"));
+
+        // An order given once is never given again, even with nothing left
+        await store.PurgeAsync(Notice.Created, At);
+        Assert.Empty(await store.EveryAsync(null));
+        Assert.Equal(3, (await store.AddAsync(Letter, [])).Seq);
+    }
+
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public async Task WhatAFileKeepsSurvivesARestart(string kind)
+    {
+        using var folder = new TempFolder();
+
+        // A name that a URI or a connection string would read otherwise
+        var path = folder.File((OperatingSystem.IsWindows() ? string.Empty : "?\"") + "kept; Mode=Memory #1 100%41 'é.sqlite3");
+        await FillAsync(kind, path);
+        await CheckAsync(kind, path);
+        Assert.Equal([path], Directory.GetFiles(folder.Path)); // closed: nothing is left beside it
+    }
+
+    private static string Repository()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "dotnet", "Lantern.slnx")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        throw new DirectoryNotFoundException("the repository is not above the tests");
+    }
+
+    private static async Task<string> RunAsync(ProcessStartInfo info)
+    {
+        info.RedirectStandardOutput = true;
+        info.RedirectStandardError = true;
+        using var process = Process.Start(info)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var errors = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, await output + await errors);
+        return await output;
+    }
+
+    /// <summary>The Python library's stores read what these write, and these what the Python ones write.</summary>
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public async Task TheFilesAreThoseOfThePythonStores(string kind)
+    {
+        if (Environment.GetEnvironmentVariable("LANTERN_PYTHON") is not { } python)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        Task<string> Python(string action, string path)
+        {
+            var info = new ProcessStartInfo(python);
+            info.Environment["PYTHONUTF8"] = "1";
+            info.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+            foreach (var argument in new[] { Path.Combine(Repository(), "typescript", "test", "fixtures", "sqlite_cross.py"), action, kind, path })
+            {
+                info.ArgumentList.Add(argument);
+            }
+
+            return RunAsync(info);
+        }
+
+        using var folder = new TempFolder();
+        string theirs = folder.File("python.sqlite3"), ours = folder.File("dotnet.sqlite3");
+        await Python("write", theirs);
+        await FillAsync(kind, ours);
+        var expected = await Python("read", theirs);
+        Assert.Contains("_2", expected, StringComparison.Ordinal);
+        Assert.Equal(expected, await Python("read", ours));
+        await CheckAsync(kind, theirs);
+    }
+
+    private static List<string> Raw(string path, string sql)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ConnectionString);
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        using var rows = command.ExecuteReader();
+        var found = new List<string>();
+        while (rows.Read())
+        {
+            found.Add(rows.GetString(0));
+        }
+
+        return found;
+    }
+
+    /// <summary>The layout is the Python stores', as read from their source; the TypeScript, Rust and Go ones have the same test.</summary>
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public void TheLayoutIsThatOfThePythonStores(string kind)
+    {
+        const string Start = "_TABLES = \"\"\"", Layout = "SELECT name || ': ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name";
+        var source = File.ReadAllText(Path.Combine(Repository(), "python", "src", "lantern", "server", "sqlite_" + kind + ".py"))
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.Contains("\nSCHEMA = 1\n", source, StringComparison.Ordinal);
+        var tables = source[(source.IndexOf(Start, StringComparison.Ordinal) + Start.Length)..];
+        tables = tables[..tables.IndexOf("\"\"\"", StringComparison.Ordinal)];
+
+        using var folder = new TempFolder();
+        string ours = folder.File("dotnet"), theirs = folder.File("python");
+        Open(kind, ours);
+        Raw(theirs, tables);
+        var expected = Raw(theirs, Layout);
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, Raw(ours, Layout));
+        Assert.Equal(["1"], Raw(ours, "PRAGMA user_version"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public void AFileOfANewerVersionIsLeftAlone(string kind)
+    {
+        using var folder = new TempFolder();
+        var path = folder.File(kind);
+        Raw(path, "CREATE TABLE later (x); PRAGMA user_version = 99");
+        var before = File.ReadAllBytes(path);
+        var refused = Assert.Throws<StoreSchemaException>(() => Open(kind, path));
+        Assert.Equal((kind, 99, 1), (refused.What, refused.Found, refused.Known));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal([path], Directory.GetFiles(folder.Path));
+    }
+
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public void AFileIsItsOwnersAndNeverALink(string kind)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // modes and links are not Windows's
+        }
+
+        using var folder = new TempFolder();
+        string path = folder.File("store"), link = folder.File("link"), target = folder.File("target");
+        Open(kind, path);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        File.CreateSymbolicLink(link, target);
+        Assert.Contains("is a link", Assert.Throws<IOException>(() => Open(kind, link)).Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(target));
+        File.WriteAllText(target, string.Empty);
+        Assert.Throws<IOException>(() => Open(kind, link));
+        Assert.Equal(0, new FileInfo(target).Length);
+    }
+
+    [Fact]
+    public async Task AFileThatCannotBeReadIsAnError()
+    {
+        using var folder = new TempFolder();
+        var other = folder.File("other");
+        await File.WriteAllTextAsync(other, "not a database, whatever its name says");
+        foreach (var kind in Kinds.Select(k => k.Data))
+        {
+            foreach (var path in new[] { Path.Combine(folder.Path, "nowhere", "store"), folder.Path, other })
+            {
+                Assert.ThrowsAny<Exception>(() => Open(kind, path));
+            }
+        }
+
+        var messages = folder.File("messages");
+        await FillMessagesAsync(messages);
+        Raw(messages, "UPDATE messages SET created = 'yesterday'");
+        using var store = new SqliteMessages(messages);
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await store.EveryAsync(null));
+    }
+
+    /// <summary>What a device did is kept even when it hung up before the answer.</summary>
+    [Fact]
+    public async Task ARequestThatEndedCutsNothingShort()
+    {
+        using var folder = new TempFolder();
+        using var store = new SqliteActivity(folder.File("activity"));
+        var ended = new CancellationToken(canceled: true);
+        Assert.True(await store.AddAsync(Deeds[0], 0, ended));
+        Assert.Single(await store.ActivityAsync("lea", 0, ended));
+    }
+
+    private static StoredActivity Save(string id) => new(id, "lea", "save", At, "console", "d_1");
+
+    [Fact]
+    public async Task SeveralOpeningsOfAFileShareIt()
+    {
+        const int Openings = 8, Each = 20;
+        using var folder = new TempFolder();
+        var path = folder.File("activity");
+        await Task.WhenAll(Enumerable.Range(0, Openings).Select(n => Task.Factory.StartNew(
+            () =>
+            {
+                using var store = new SqliteActivity(path);
+                for (var i = 0; i < Each; i++)
+                {
+                    Assert.True(store.AddAsync(Save(FormattableString.Invariant($"a_{n}_{i}")), 0).AsTask().GetAwaiter().GetResult());
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default)));
+        using var all = new SqliteActivity(path);
+        Assert.Equal(Openings * Each, (await all.ActivityAsync("lea", 0)).Count);
+    }
+
+    /// <summary>For the processes that <see cref="SeveralProcessesMakeOneFile"/> starts, the folder they open files in.</summary>
+    private const string TogetherIn = "LANTERN_TEST_STORES";
+
+    private const int Rounds = 10;
+
+    /// <summary>The same between processes, all making a new file at the same moment.</summary>
+    [Fact]
+    public async Task SeveralProcessesMakeOneFile()
+    {
+        if (Environment.GetEnvironmentVariable(TogetherIn) is { } shared)
+        {
+            await OpenTogetherAsync(shared);
+            return;
+        }
+
+        const int Processes = 4;
+        using var folder = new TempFolder();
+        await Task.WhenAll(Enumerable.Range(0, Processes).Select(_ =>
+        {
+            var info = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet");
+            foreach (var argument in new[] { "exec", typeof(SqliteStoreTests).Assembly.Location, "-method", "*." + nameof(SeveralProcessesMakeOneFile) })
+            {
+                info.ArgumentList.Add(argument);
+            }
+
+            info.Environment[TogetherIn] = folder.Path;
+            return RunAsync(info);
+        }));
+        for (var round = 0; round < Rounds; round++)
+        {
+            using var store = new SqliteActivity(folder.File(round.ToString(CultureInfo.InvariantCulture)));
+            Assert.Equal(Processes, (await store.ActivityAsync("lea", 0)).Count);
+        }
+    }
+
+    /// <summary>Opens a new file every 50 ms of the clock, which every process reads alike, and keeps an item in it.</summary>
+    private static async Task OpenTogetherAsync(string folder)
+    {
+        // Each says it is there; the last one to come says when all start
+        var ready = Path.Combine(folder, "ready");
+        Directory.CreateDirectory(ready);
+        await File.WriteAllTextAsync(Path.Combine(ready, Environment.ProcessId.ToString(CultureInfo.InvariantCulture)), string.Empty);
+        while (Directory.GetFiles(ready).Length < 4)
+        {
+            await Task.Delay(5);
+        }
+
+        var start = Directory.GetFiles(ready).Max(File.GetLastWriteTimeUtc).AddMilliseconds(300);
+        for (var round = 0; round < Rounds; round++)
+        {
+            var wait = start.AddMilliseconds(50 * round) - DateTime.UtcNow;
+            await Task.Delay(wait > TimeSpan.Zero ? wait : TimeSpan.Zero);
+            using var store = new SqliteActivity(Path.Combine(folder, round.ToString(CultureInfo.InvariantCulture)));
+            Assert.True(await store.AddAsync(Save("a_" + Environment.ProcessId.ToString(CultureInfo.InvariantCulture)), 0));
+        }
+    }
+
+    /// <summary>
+    /// An application that keeps devices and their tokens, requests, uploads under way and invitations in a store of its
+    /// own makes each again from what it reads there: nothing of them is out of its reach.
+    /// </summary>
+    [Fact]
+    public void AnApplicationMakesAgainWhatItKept()
+    {
+        var cap = new RatingCap { Age = 12, Unrated = "hide" };
+        var save = new Save { SaveId = "s_1", Platform = "switch", TitleId = "0100000000000001", Size = 3, Sha256 = new string('a', 64), Created = "2026-11-07T11:00:00Z" };
+        Again(cap);
+        Again(new ClientApp { Name = "Paper Shelf", Version = "2.1.0" });
+        Again(save);
+        Again(new AccountInfo("lea", ["library"]) { Frozen = true, Created = At, RatingCap = cap });
+        Again(new TokenRecord
+        {
+            Id = "d_1",
+            Account = "lea",
+            Device = "console",
+            Scopes = ["library"],
+            Created = At,
+            Expires = At + 60,
+            Key = new byte[32],
+            RatingCap = cap,
+            App = new ClientApp { Name = "Paper Shelf", Version = "2.1.0" },
+            LastUsed = At + 30,
+            Invitation = "i_1",
+        });
+        Again(new StoredRequest("r_1", "lea", "switch", "0100000000000001", "declined", At) { Name = "Frostline", Updated = At + 60, Reason = "not this year" });
+        Again(new UploadSession("u_1", "lea", save, At + 3600) { Offset = 2 });
+        Again(new AccountInvitation
+        {
+            Id = "i_1",
+            Code = "ABCD-EFGH",
+            User = "lea",
+            Scopes = ["library"],
+            Expires = At + 60,
+            Devices = 2,
+            Used = 1,
+            RatingCap = cap,
+            Note = "for Noor",
+            Created = At,
+        });
+        foreach (var deed in Deeds)
+        {
+            Again(deed);
+        }
+
+        Again(Letter);
+        Again(Notice);
+    }
+
+    /// <summary>
+    /// Makes a value again as another assembly would, with the public constructor and the public setters alone (the tests
+    /// see what is internal, so a plain expression here would prove nothing).
+    /// </summary>
+    private static void Again<T>(T kept)
+        where T : class
+    {
+        Assert.True(typeof(T).IsPublic);
+        var properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var constructor = Assert.Single(typeof(T).GetConstructors());
+        var made = constructor.Invoke([.. constructor.GetParameters().Select(p => Assert.Single(properties, q => q.Name == p.Name).GetValue(kept))]);
+        foreach (var property in properties.Where(p => p.SetMethod is { IsPublic: true }))
+        {
+            property.SetValue(made, property.GetValue(kept));
+        }
+
+        Assert.All(properties, p => Assert.Equal(p.GetValue(kept), p.GetValue(made)));
+    }
+}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/message-read.json",
   "title": "Read up to a message",
-  "description": "POST <base>/v1/messages/read (SPEC.md § 5.9): this one and everything before it, for every device.",
+  "description": "POST <base>/v1/messages/read (SPEC.md § 5.9): up_to and everything before it, for every device; and seen, those shown whole, from an account that agreed to say it.",
   "type": "object",
   "properties": {
     "schema": {
@@ -10,10 +10,30 @@
     },
     "up_to": {
       "$ref": "common.json#/$defs/opaque"
+    },
+    "seen": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/opaque"
+      }
     }
   },
   "required": [
-    "schema",
-    "up_to"
+    "schema"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "up_to"
+      ]
+    },
+    {
+      "required": [
+        "seen"
+      ]
+    }
   ]
 }

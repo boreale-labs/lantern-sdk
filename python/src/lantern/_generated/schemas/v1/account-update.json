@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/account-update.json",
+  "title": "A change to one's own account",
+  "description": "PATCH <base>/v1/account (SPEC.md § 5.8, § 5.9): whether it tells which messages it saw.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "views": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "views"
+  ]
+}
