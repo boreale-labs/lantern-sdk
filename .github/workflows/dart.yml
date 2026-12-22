@@ -3,7 +3,8 @@
 # dart/analysis_options.yaml), the core and the client compiled to JavaScript and
 # run, and the tests on the oldest Dart the package
 # declares (its `environment`) and on the newest stable one, against the
-# specification's examples; the server (dart:io and shelf adapters) answers the
+# specification's examples; the SQLite stores (dart/sqlite, a package apart)
+# against the Python library's; the server (dart:io and shelf adapters) answers the
 # specification's conformance suite, in the tests and as a program. The newest
 # SDK's tests say what they cover.
 # The Dart SDK is the one dart.dev archives: downloaded by version and checked
@@ -56,6 +57,8 @@ jobs:
       - name: The generated classes are those of the pinned specification
         run: python3 tools/generate.py --check
       - run: dart pub get
+      - run: dart pub get
+        working-directory: dart/sqlite
       - name: dart format
         run: dart format --output=none --set-exit-if-changed .
       - name: dart analyze
@@ -112,6 +115,13 @@ jobs:
           COVERAGE: ${{ matrix.coverage && 'yes' || '' }}
         # one at a time: each scenario starts a server of its own
         run: dart test --concurrency=1 ${COVERAGE:+"--coverage-path=$RUNNER_TEMP/lantern.lcov"}
+      - name: The SQLite stores (dart/sqlite), whose files the Python library's stores read and write too, and the conformance suite over them
+        working-directory: dart/sqlite
+        env:
+          LANTERN_PYTHON: python
+        run: |
+          dart pub get
+          dart test
       # What the tests run of lib/, in the job's summary; the LCOV file as an
       # artifact
       - name: Coverage

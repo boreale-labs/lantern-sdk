@@ -43,6 +43,7 @@
         { "type": "generic", "path": "dotnet/src/Lantern.Protocol/Release.cs" },
         { "type": "generic", "path": "dart/pubspec.yaml" },
         { "type": "generic", "path": "dart/CHANGELOG.md" },
+        { "type": "generic", "path": "dart/sqlite/pubspec.yaml" },
         { "type": "generic", "path": "dart/lib/src/release.dart" }
       ]
     }

@@ -49,7 +49,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: pub
-    directory: /dart
+    directories: [ /dart, /dart/sqlite ]
     schedule:
       interval: monthly
     commit-message:

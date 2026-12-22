@@ -31,7 +31,7 @@ Where it is written, all by release-please (`release-please-config.json`,
 | TypeScript | `typescript/package.json`, and `VERSION` in `typescript/src/client/client_common.ts` (the User-Agent) |
 | Rust | `rust/Cargo.toml`, `package.version`, and its copy in `rust/Cargo.lock` |
 | Go | `go/version.go`, `Version` |
-| Dart | `dart/pubspec.yaml`, `version`, which pub.dev publishes; `lanternVersion` in `dart/lib/src/release.dart` (the User-Agent and the demo server's version, read by the code that states one) |
+| Dart | `dart/pubspec.yaml`, `version`, which pub.dev publishes; `lanternVersion` in `dart/lib/src/release.dart` (the User-Agent and the demo server's version, read by the code that states one); and `dart/sqlite/pubspec.yaml`, `version`, of the package of the SQLite stores, which the release does not publish yet |
 | C# | `dotnet/Directory.Build.props`, `Version`, which gives the NuGet packages theirs, and `Release.Version` in `dotnet/src/Lantern.Protocol/Release.cs` (the User-Agent); a test checks that they agree |
 
 Each of these lines carries an `x-release-please-version` marker (or sits
