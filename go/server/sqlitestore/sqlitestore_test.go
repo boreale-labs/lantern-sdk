@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/internal/storetest"
 	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
 	"github.com/boreale-labs/lantern-sdk/go/server"
@@ -28,6 +30,7 @@ import (
 func TestTheContracts(t *testing.T) {
 	storetest.Activity(t, openActivity(t, filepath.Join(t.TempDir(), "activity")))
 	storetest.Messages(t, openMessages(t, filepath.Join(t.TempDir(), "messages")))
+	storetest.Telemetry(t, openTelemetry(t, filepath.Join(t.TempDir(), "telemetry")))
 }
 
 var (
@@ -48,6 +51,19 @@ var (
 	notice = server.StoredMessage{ID: "m_2", Sender: "server", By: "ada", ClientID: "client-0000000002",
 		Created: at.Add(30 * time.Minute), Body: "Tonight.", Level: "important", Author: "Ada", Seq: 2,
 		Expires: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
+	console = server.StoredTelemetry{TelemetryKey: server.TelemetryKey{User: "lea", Console: "Q7rT2mXv9KpLw4ZsB1nYcE", Homebrew: "org.example.shelf"},
+		Platform: "switch", Consent: "Zk3vQ0s1T9bXhR7mWc2LpA", Received: at, Device: "console", DeviceID: "d_1",
+		Uses: []string{"view", "history"}, Sections: []string{"system"}, Refused: []string{"play"}, Stopped: []string{"messages"},
+		Size: 77, HistorySize: 146, Since: "2026-11-01", HistoryDays: lantern.NoLimit, Seq: 1}
+	handheld = server.StoredTelemetry{TelemetryKey: server.TelemetryKey{User: "lea", Console: "Hq3mUe5YpB0dWt6KoGx9Cr", Homebrew: "org.example.shelf"},
+		Platform: "switch", Consent: "b8NwYf6JrD1uEo5SaHi7Mg", Received: at.Add(30 * time.Minute), Device: "tablet", DeviceID: "d_2",
+		Uses: []string{"statistics"}, Sections: []string{}, Refused: []string{}, Stopped: []string{}, Size: 45, Seq: 2}
+)
+
+const (
+	consoleDocument = `{"app":{"name":"Étagère","version":"2.7.0"},"system":{"version":"23.0.1"}}`
+	consoleHistory  = `{"changes":[{"day":"2026-11-01","part":"system","after":{"version":"23.0.1"}}],"play":{"2026-W44":{"0100000000000001":340}}}`
+	handheldApp     = `{"app":{"name":"Paper Shelf","version":"2.1.0"}}`
 )
 
 func openActivity(t *testing.T, path string) *sqlitestore.Activity {
@@ -70,6 +86,16 @@ func openMessages(t *testing.T, path string) *sqlitestore.Messages {
 	return store
 }
 
+func openTelemetry(t *testing.T, path string) *sqlitestore.Telemetry {
+	t.Helper()
+	store, err := sqlitestore.OpenTelemetry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
+
 // stores opens each store, and closes it at once.
 var stores = map[string]func(path string) error{
 	"activity": func(path string) error {
@@ -81,6 +107,13 @@ var stores = map[string]func(path string) error{
 	},
 	"messages": func(path string) error {
 		store, err := sqlitestore.OpenMessages(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"telemetry": func(path string) error {
+		store, err := sqlitestore.OpenTelemetry(path)
 		if err != nil {
 			return err
 		}
@@ -164,6 +197,100 @@ func checkMessages(t *testing.T, path string) {
 	}
 }
 
+func fillTelemetry(t *testing.T, path string) {
+	t.Helper()
+	store := openTelemetry(t, path)
+	for _, one := range []struct {
+		entry             server.StoredTelemetry
+		document, history []byte
+	}{{console, []byte(consoleDocument), []byte(consoleHistory)}, {handheld, []byte(handheldApp), nil}} {
+		one.entry.Seq = 0
+		if _, err := store.Save(ctx, one.entry, one.document, one.history); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := console.TelemetryKey
+	gone.User = "ada"
+	if err := store.Drop(ctx, gone, console.Consent); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkTelemetry(t *testing.T, path string) {
+	t.Helper()
+	store := openTelemetry(t, path)
+	if got, err := store.Entries(ctx, "lea"); err != nil || !reflect.DeepEqual(got, []server.StoredTelemetry{console, handheld}) {
+		t.Errorf("read again: %+v %v", got, err)
+	}
+	same := func(what string, got []byte, err error, want string) {
+		t.Helper()
+		var a, b any
+		if err != nil || json.Unmarshal(got, &a) != nil || json.Unmarshal([]byte(want), &b) != nil || !reflect.DeepEqual(a, b) {
+			t.Errorf("%s: %s %v", what, got, err)
+		}
+	}
+	got, err := store.Document(ctx, console.TelemetryKey)
+	same("the document", got, err, consoleDocument)
+	got, err = store.History(ctx, console.TelemetryKey)
+	same("the history", got, err, consoleHistory)
+	if got, err := store.History(ctx, handheld.TelemetryKey); err != nil || got != nil {
+		t.Errorf("no history: %s %v", got, err)
+	}
+	gone := console.TelemetryKey
+	gone.User = "ada"
+	if ended, err := store.Ended(ctx, gone); err != nil || ended != console.Consent {
+		t.Errorf("ended: %q %v", ended, err)
+	}
+}
+
+// What is erased leaves the file: its pages and its log. L-5.10-29
+func TestTelemetryErasedLeavesTheFile(t *testing.T) {
+	folder := t.TempDir()
+	store := openTelemetry(t, filepath.Join(folder, "telemetry"))
+	held := func(marker string) bool {
+		t.Helper()
+		found, err := filepath.Glob(filepath.Join(folder, "*"))
+		if err != nil || len(found) == 0 {
+			t.Fatal(found, err)
+		}
+		for _, path := range found {
+			if raw, err := os.ReadFile(path); err != nil {
+				t.Fatal(err)
+			} else if bytes.Contains(raw, []byte(marker)) {
+				return true
+			}
+		}
+		return false
+	}
+	save := func(document string) {
+		t.Helper()
+		if _, err := store.Save(ctx, console, []byte(document), []byte(consoleHistory)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const long = 20000 // over several pages of the file
+	save(`{"system":"` + strings.Repeat("marker-of-this-console ", long/20) + `"}`)
+	if !held("marker-of-this-console") {
+		t.Fatal("not kept")
+	}
+	save(`{"app":"another-marker"}`)
+	if held("marker-of-this-console") || !held("another-marker") {
+		t.Error("what a document replaced is still in the file")
+	}
+	if err := store.Drop(ctx, console.TelemetryKey, console.Consent); err != nil {
+		t.Fatal(err)
+	}
+	if held("another-marker") || held("0100000000000001") || !held(console.Consent) {
+		t.Error("what was stopped is still in the file, or the agreement that ended is not")
+	}
+	if err := store.Forget(ctx, "lea"); err != nil || held(console.Consent) {
+		t.Error("what an account stopped is still in the file", err)
+	}
+}
+
 func TestWhatAFileKeepsSurvivesARestart(t *testing.T) {
 	// a name that a URI would read otherwise
 	name := "kept #1 100%41 é.sqlite3"
@@ -176,7 +303,10 @@ func TestWhatAFileKeepsSurvivesARestart(t *testing.T) {
 	checkActivity(t, activity)
 	fillMessages(t, messages)
 	checkMessages(t, messages)
-	for _, path := range []string{activity, messages} {
+	telemetry := filepath.Join(folder, "telemetry "+name)
+	fillTelemetry(t, telemetry)
+	checkTelemetry(t, telemetry)
+	for _, path := range []string{activity, messages, telemetry} {
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)
 		}
@@ -200,8 +330,9 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		return string(out)
 	}
 	for kind, store := range map[string]struct{ fill, check func(*testing.T, string) }{
-		"activity": {fillActivity, checkActivity},
-		"messages": {fillMessages, checkMessages},
+		"activity":  {fillActivity, checkActivity},
+		"messages":  {fillMessages, checkMessages},
+		"telemetry": {fillTelemetry, checkTelemetry},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			folder := t.TempDir()

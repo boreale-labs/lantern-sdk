@@ -854,8 +854,8 @@
           "server": "no"
         },
         "go": {
-          "client": "no",
-          "server": "no"
+          "client": "yes",
+          "server": "yes"
         },
         "rust": {
           "client": "no",
@@ -875,7 +875,7 @@
   "levels": {
     "python": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas",
     "typescript": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
-    "go": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
+    "go": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas",
     "rust": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
     "dart": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
     "dotnet": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas"

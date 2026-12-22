@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|requests|sync PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|requests|sync PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|requests|sync|telemetry PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|requests|sync|telemetry PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -29,6 +29,8 @@ from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
 from lantern.server.sqlite_messages import SqliteMessages  # noqa: E402
 from lantern.server.sqlite_requests import SqliteRequests  # noqa: E402
 from lantern.server.sqlite_sync import SqliteSync  # noqa: E402
+from lantern.server.sqlite_telemetry import SqliteTelemetry  # noqa: E402
+from lantern.server.telemetry import StoredTelemetry, TelemetryHistory  # noqa: E402
 from lantern.server.title_requests import StoredRequest  # noqa: E402
 from lantern.sync import Item  # noqa: E402
 
@@ -210,6 +212,60 @@ def write_messages(path: str) -> None:
         store.hide("lea", "m_1")
 
 
+def read_telemetry(path: str) -> object:
+    with SqliteTelemetry(path) as store:
+        histories = [store.history(e.key) for e in store.entries()]
+        return {
+            "entries": [dataclasses.asdict(e) for e in store.entries()],
+            "documents": [store.document(e.key) for e in store.entries()],
+            "histories": [None if h is None else h.to_json() for h in histories],
+            "ended": store.ended(("ada", "Q7rT2mXv9KpLw4ZsB1nYcE", "org.example.shelf")),
+        }
+
+
+def write_telemetry(path: str) -> None:
+    console = StoredTelemetry(
+        user="lea",
+        console="Q7rT2mXv9KpLw4ZsB1nYcE",
+        homebrew="org.example.shelf",
+        platform="switch",
+        consent="Zk3vQ0s1T9bXhR7mWc2LpA",
+        received="2026-11-07T11:00:00Z",
+        device="console",
+        device_id="d_1",
+        uses=("view", "history"),
+        sections=("system",),
+        refused=("play",),
+        stopped=("messages",),
+        size=77,
+        since="2026-11-01",
+        history_size=146,
+    )
+    handheld = StoredTelemetry(
+        user="lea",
+        console="Hq3mUe5YpB0dWt6KoGx9Cr",
+        homebrew="org.example.shelf",
+        platform="switch",
+        consent="b8NwYf6JrD1uEo5SaHi7Mg",
+        received="2026-11-07T11:30:00Z",
+        device="tablet",
+        device_id="d_2",
+        uses=("statistics",),
+        size=45,
+    )
+    system = {"version": "23.0.1"}
+    with SqliteTelemetry(path) as store:
+        store.save(
+            console,
+            {"app": {"name": "Étagère", "version": "2.7.0"}, "system": system},
+            TelemetryHistory(
+                ({"day": "2026-11-01", "part": "system", "after": system},), {"2026-W44": {"0100000000000001": 340}}
+            ),
+        )
+        store.save(handheld, {"app": {"name": "Paper Shelf", "version": "2.1.0"}}, None)
+        store.drop(("ada", "Q7rT2mXv9KpLw4ZsB1nYcE", "org.example.shelf"), console.consent)
+
+
 READ = {
     "activity": read_activity,
     "messages": read_messages,
@@ -217,6 +273,7 @@ READ = {
     "journal": read_journal,
     "requests": read_requests,
     "sync": read_sync,
+    "telemetry": read_telemetry,
 }
 WRITE = {
     "activity": write_activity,
@@ -225,6 +282,7 @@ WRITE = {
     "journal": write_journal,
     "requests": write_requests,
     "sync": write_sync,
+    "telemetry": write_telemetry,
 }
 
 if __name__ == "__main__":
