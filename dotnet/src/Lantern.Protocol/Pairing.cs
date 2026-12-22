@@ -71,6 +71,9 @@ public sealed record PairOptions
     /// <summary>An invitation's code (SPEC.md § 5.5).</summary>
     public string? Invitation { get; init; }
 
+    /// <summary>The application, its name and version, which whoever approves and the account's user see (SPEC.md § 5.2).</summary>
+    public ClientApp? App { get; init; }
+
     // The invitation's code is a secret: it is kept out of logs and debugger output.
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -85,19 +88,16 @@ public sealed partial class LanternClient
     /// Starts a pairing (SPEC.md § 5.2): the server gives a code, and the user approves it on the server's side.
     /// Over a connection no CA vouches for (trust on first use), the key seen is pinned from here on.
     /// </summary>
-    /// <param name="device">The device's name, 512 bytes at most.</param>
+    /// <param name="device">The device's name, 512 bytes at most, without control characters.</param>
     /// <param name="scopes">The scopes asked for.</param>
-    /// <param name="options">The device key, a bearer-only token, an invitation.</param>
+    /// <param name="options">The device key, a bearer-only token, an invitation, the application.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     public async Task<Pairing> PairAsync(string device, IEnumerable<string> scopes, PairOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(scopes);
         options ??= new PairOptions();
-        if (string.IsNullOrWhiteSpace(device) || Encoding.UTF8.GetByteCount(device) > Limits.MaxName)
-        {
-            throw new DocumentException("device", "device is the device's name, 512 bytes at most");
-        }
+        CheckDevice(device);
 
         var asked = scopes.Distinct(StringComparer.Ordinal).ToList();
         if (asked.Count == 0)
@@ -118,6 +118,7 @@ public sealed partial class LanternClient
             Scopes = asked,
             Key = key?.Document,
             Invitation = options.Invitation,
+            App = options.App,
         };
         var call = new Call("pairing", "/pairing")
         {

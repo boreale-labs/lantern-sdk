@@ -25,10 +25,16 @@ public sealed record ServerOptions
     /// <summary>Its version; empty is left out.</summary>
     public string SoftwareVersion { get; init; } = string.Empty;
 
-    /// <summary>A message for people (SPEC.md § 4.2), in <see cref="Language"/>; empty is none.</summary>
-    public string Motd { get; init; } = string.Empty;
+    /// <summary>
+    /// A message for people (SPEC.md § 4.2): a string, in <see cref="Language"/>, or one by language, of which a caller
+    /// gets the best it accepts; <c>null</c> or empty is none.
+    /// </summary>
+    public ServerText? Motd { get; init; }
 
-    /// <summary>The language of <see cref="Motd"/> (<c>en</c> by default).</summary>
+    /// <summary>What the server says of itself (SPEC.md § 4.2), its icon served without a token; <c>null</c> says nothing.</summary>
+    public ServerAbout? About { get; init; }
+
+    /// <summary>The language of <see cref="Motd"/> and of <see cref="ServerAbout.Text"/> when they are one string (<c>en</c> by default).</summary>
     public string Language { get; init; } = "en";
 
     /// <summary>The most items on a page, 1 to 1000 (500 by default).</summary>
@@ -72,6 +78,25 @@ public sealed record ServerOptions
 
     /// <summary>Where the requests for games (SPEC.md § 11) are kept. They belong to accounts, so <see cref="Auth"/> is needed.</summary>
     public IRequestStore? Requests { get; init; }
+
+    /// <summary>
+    /// Where what the accounts' devices did (SPEC.md § 5.8) is kept, for each account to read and erase; <c>null</c>
+    /// keeps nothing: the account's own list is empty, and the handshake says 0 days. It needs <see cref="Auth"/>.
+    /// </summary>
+    public IActivityStore? Activity { get; init; }
+
+    /// <summary><c>limits.activity_days</c>: how long <see cref="Activity"/> keeps an item, 0 (nothing) to 90 days (30 by default).</summary>
+    public int ActivityDays { get; init; } = 30;
+
+    /// <summary>
+    /// Messages (SPEC.md § 5.9) between the accounts with the scope <c>messages</c> and those with the scope
+    /// <c>admin</c>: where they are kept; <c>null</c> offers none. They need <see cref="Auth"/>, and announcements its
+    /// <see cref="ServerAuth.Admin"/>. <see cref="LanternServer.WriteMessageAsync"/> writes from an application's own pages.
+    /// </summary>
+    public IMessageStore? Messages { get; init; }
+
+    /// <summary>The limits of <see cref="Messages"/>.</summary>
+    public MessageLimits MessageLimits { get; init; } = new();
 
     /// <summary>
     /// Events (SPEC.md § 18): the stream and the long poll, with these limits; <c>null</c>, the default, offers none.

@@ -186,10 +186,6 @@ public sealed partial class LanternServer
 
     private string NewSaveId() => "s_" + Signatures.ToBase64Url(Random(PairingGate().Auth.Entropy, 9));
 
-    /// <summary>
-    /// Follows a backup that was kept: the oldest beyond <c>kept</c> per title and platform are dropped (SPEC.md § 9.1).
-    /// Called under the saves' lock.
-    /// </summary>
     /// <summary>A backup kept: its event (SPEC.md § 18.2).</summary>
     private void SavedEvent(string owner, Save save)
     {
@@ -208,6 +204,10 @@ public sealed partial class LanternServer
         Record("save", data, new EventAudience { User = owner, Platform = save.Platform });
     }
 
+    /// <summary>
+    /// Follows a backup that was kept: the oldest beyond <c>kept</c> per title and platform are dropped (SPEC.md § 9.1).
+    /// Called under the saves' lock.
+    /// </summary>
     private async Task PruneAsync(string owner, Save save, CancellationToken ct)
     {
         var saves = SavesOf();
@@ -326,6 +326,7 @@ public sealed partial class LanternServer
             return 0;
         }).ConfigureAwait(false);
         SavedEvent(owner, save);
+        await NotedAsync(caller, "save", save.Platform, save.TitleId).ConfigureAwait(false);
         return JsonReply(request, 201, Docs.Replied(save.ToJson()));
     }
 
@@ -438,12 +439,12 @@ public sealed partial class LanternServer
                         .Set("Lantern-Chunk-Size", Text.Format($"{saves.Limits.Chunk}")); // § 9.3
                     return reply;
                 default:
-                    return await UploadChunkAsync(request, saves, session, ct).ConfigureAwait(false);
+                    return await UploadChunkAsync(request, caller, saves, session, ct).ConfigureAwait(false);
             }
         }).ConfigureAwait(false);
     }
 
-    private async Task<ServerReply> UploadChunkAsync(ServerRequest request, SaveOptions saves, UploadSession session, CancellationToken ct)
+    private async Task<ServerReply> UploadChunkAsync(ServerRequest request, Caller caller, SaveOptions saves, UploadSession session, CancellationToken ct)
     {
         Query(request);
         var contentType = (request.Headers["Content-Type"] ?? string.Empty).Split(';')[0].Trim().ToLowerInvariant();
@@ -516,6 +517,7 @@ public sealed partial class LanternServer
         await saves.Store.KeepUploadAsync(session.Id, done, ct).ConfigureAwait(false);
         await PruneAsync(session.User, done, ct).ConfigureAwait(false);
         SavedEvent(session.User, done);
+        await NotedAsync(caller, "save", done.Platform, done.TitleId).ConfigureAwait(false);
         var reply = JsonReply(request, 201, Docs.Replied(done.ToJson()));
         reply.Headers.Set("Upload-Offset", Text.Format($"{received}"));
         return reply;
