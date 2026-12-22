@@ -108,10 +108,12 @@
 #include <utility>
 
 #include <lantern/accounts.hpp>
+#include <lantern/activity.hpp>
 #include <lantern/device_key.hpp>
 #include <lantern/error.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/messages.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/sha256.hpp>
 #include <lantern/transport.hpp>
@@ -559,6 +561,10 @@ struct AppDraft
     std::span<const std::string_view> requires_; // the tokens a device must provide, 8 at most
     std::span<const AppInclude> includes; // the versions it contains, 16 at most
     std::span<const std::string_view> mirrors; // other addresses of its bytes, 8 at most (§ 19.2)
+    // The consoles of the platform the package itself states it is made for (`switch2`, Annex A.1), where the
+    // profile names several: never guessed from a name or a missing mark (§ 6.1). package_consoles() reads
+    // what an executable or an archive states.
+    std::span<const std::string_view> consoles;
 };
 
 // How a MemoryLibrary writes chunk indexes (§ 22.1).
@@ -588,7 +594,7 @@ class MemoryLibrary final : public Library, public Journal
     explicit MemoryLibrary(std::string_view base = "/api/lantern", const Allocator& allocator = {});
 
     // Serves the package `content` as an app. Its id comes from what
-    // identifies it (platform, app_id, version_code, format, requires), so
+    // identifies it (platform, app_id, version_code, format, requires, consoles), so
     // that the same call gives the same app.
     [[nodiscard]] Result<App> add_app(const AppDraft& draft, std::span<const std::byte> content);
     // Stops serving the app of that id; false when there is none.
@@ -630,7 +636,8 @@ class MemoryLibrary final : public Library, public Journal
     // The family `homebrew`, with no entry yet (add_homebrew() offers it too).
     void offer_homebrew() noexcept { homebrew_offered_ = true; }
     // Serves the entry; one of that platform and id is replaced. `contents`
-    // holds the bytes of `entry.package`, then of each of `entry.packages`.
+    // holds the bytes of `entry.package`, then of each of `entry.packages`,
+    // then of each of `entry.console_packages`.
     // Each package has the `size` and `sha256` of its bytes (they are
     // signed, § 8.4) and the `manifest_sha256` of its manifest; the library
     // gives it the `file` it serves it at. It refuses what § 8 or Annex A do
@@ -744,7 +751,7 @@ class MemoryLibrary final : public Library, public Journal
     // Serves `content` as a file of this library, once; the address it is served at.
     String keep_file(std::span<const std::byte> content, const Digest& sha256);
     // Whether an app or a package of a homebrew is served from that file.
-    [[nodiscard]] bool uses_file(std::string_view name) const noexcept;
+    [[nodiscard]] bool uses_file(std::string_view name) const;
     // Stops serving the files only `gone` used.
     void drop_unused_files(const Homebrew& gone);
     // The `chunks` of a file of `content`, with its index kept; nothing when the file is too small or deltas
@@ -895,6 +902,32 @@ struct SaveLimits
     std::uint32_t uploads_total = 256;
 };
 
+// A text in one of the languages it is written in: `fr`, `pt-BR`.
+struct LocalizedText
+{
+    std::string_view language;
+    std::string_view text;
+};
+
+// What the server says of itself in its handshake (§ 4.2, `about`): every
+// field may be left empty. It is public, with or without a token (L-4.2-11):
+// put in it only what the server's owner chose to publish (L-4.2-12).
+struct ServerAbout
+{
+    // Who provides the server: 512 bytes at most, one line.
+    std::string_view provider;
+    // A text of 4096 bytes at most, in ServerOptions::language; or, when `texts` holds some, one per
+    // language: the caller gets the best for its Accept-Language.
+    std::string_view text;
+    std::span<const LocalizedText> texts;
+    // The bytes of a PNG or a JPEG, not animated, square, of 64 to 512 pixels a side and 256 KiB at most
+    // (L-4.2-13): the server serves them at an address that holds their SHA-256.
+    std::span<const std::byte> icon;
+    // The server's website, and the page where a person signs in to their account: HTTPS addresses.
+    std::string_view website;
+    std::string_view account_url;
+};
+
 struct ServerOptions
 {
     // The server's UUID, which never changes: lower case, version 4 or 7 (§ 4.2).
@@ -928,10 +961,16 @@ struct ServerOptions
     std::uint32_t default_page_size = 100;
     // How long a cursor lives, in seconds; then 410.
     std::uint32_t cursor_lifetime = 3600;
-    // The handshake's `software` and `motd` (whose language is English).
+    // The handshake's `software`.
     std::string_view software_name;
     std::string_view software_version;
+    // The message of the day, in `language`; or, when `motds` holds some, one per language.
     std::string_view motd;
+    std::span<const LocalizedText> motds;
+    // The language of `motd` and of `about.text` when each has one alone.
+    std::string_view language = "en";
+    // What the server says of itself; its texts are copied.
+    std::optional<ServerAbout> about;
 
     // Tokens, pairing and signatures (§ 5). The store of the accounts, the
     // devices and the pairings; without it the server is anonymous, takes
@@ -1001,6 +1040,18 @@ struct ServerOptions
     // `requests`. It must outlive the server.
     RequestStore* requests = nullptr;
 
+    // What the accounts' devices did (§ 5.8), for each account to read and erase: where it is kept, and for
+    // how many days (0 to 90; 0 keeps nothing). Needs `accounts`; without it `limits.activity_days` is 0. An
+    // item that cannot be kept fails no request. It must outlive the server.
+    ActivityStore* activity     = nullptr;
+    std::uint32_t activity_days = activity_days_default;
+
+    // Messages between an account and the administrators (§ 5.9), for the accounts with the scope
+    // `messages`: where they are kept, and the limits. Needs `accounts`; without it the server offers no
+    // `messages`. The app's own pages write with Server::write_message(). It must outlive the server.
+    MessageStore* messages = nullptr;
+    MessageLimits message_limits;
+
     // Sync (§ 20), for the accounts with the scopes `sync.read` and `sync.write`: where it is kept. Needs
     // `accounts`; without it the server offers no `sync`. It must outlive the server.
     SyncStore* sync = nullptr;
@@ -1055,6 +1106,22 @@ namespace detail
 struct ServerState;
 }
 
+// A message the administrators write (Server::write_message()): to one account, `user`, or to `everyone`.
+struct ServerMessage
+{
+    std::string_view body; // plain text: 1 to `message_limits.size` bytes, not blank
+    std::string_view user;
+    bool everyone = false; // the accounts that exist now
+    std::string_view by; // the administrator's account, when there is one: never shown
+    std::string_view client_id; // 16 to 64 letters, digits, '_' and '-'; empty: one is drawn
+    std::string_view language;
+    std::string_view reply_to; // a message of that account's conversation
+    std::optional<StoredSubject> subject;
+    std::string_view level = "info"; // or `important`
+    std::optional<std::int64_t> expires; // Unix seconds, in the future
+    std::string_view author; // the name to sign with
+};
+
 class Server
 {
   public:
@@ -1088,6 +1155,20 @@ class Server
         const Allocator& allocator = {}) const;
     // Refuses it: the device's next poll is a 410. False when no pairing waits under that code.
     [[nodiscard]] Result<bool> refuse_pairing(std::string_view code) const;
+
+    // Revokes a device's token, at once (§ 5.8): its next request is a 401 and its streams end. Its account's
+    // activity says it signed out. For the app's own pages; false when there is no such device.
+    [[nodiscard]] Result<bool> revoke_device(std::string_view id) const;
+
+    // Writes as the administrators do (§ 5.9), for the app's own pages; the account's devices and the
+    // administrators' get the event `message`. The same `client_id` again gives the message already kept.
+    // Category::usage for what POST /admin/messages refuses. Needs `messages`.
+    [[nodiscard]] Result<StoredMessage> write_message(
+        const ServerMessage& message, const Allocator& allocator = {}) const;
+    // What the administrators see, the oldest first: every conversation and the announcements when `user` is
+    // empty, or that account's conversation. Needs `messages`.
+    [[nodiscard]] Result<Vector<StoredMessage>> messages(
+        std::string_view user = {}, const Allocator& allocator = {}) const;
 
     // Marks `done` (§ 11) the open requests for a title that has an app in
     // the library now; the number marked. The library is read when asked;

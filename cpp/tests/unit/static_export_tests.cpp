@@ -15,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-#include <lantern/lantern.hpp>
+#include "support.hpp"
 
 using namespace lantern;
 
@@ -489,4 +489,58 @@ TEST_CASE("static export: the cheat sets with their texts, a document per title"
     const auto none = (*shelf)->cheats("switch", "0100AA0000020000");
     REQUIRE(none);
     CHECK((*none)->cheats.empty());
+}
+
+TEST_CASE("static export: who runs the shelf and its icon are carried, and an icon that changed is not shown")
+{
+    // The first icon of vectors/server-icon.json
+    std::vector<std::byte> icon;
+    const auto decoded = [](std::string_view text)
+    {
+        std::vector<std::uint8_t> raw(base64_decoded_size(text).value());
+        REQUIRE(base64_decode(text, raw));
+        const auto view = std::as_bytes(std::span(raw));
+        return std::vector<std::byte>(view.begin(), view.end());
+    };
+    const std::string icons_text = lantern::test::spec_file("vectors/server-icon.json");
+    const auto icons             = json::parse(icons_text);
+    REQUIRE(icons);
+    icon = decoded(icons->root().find("cases")->items().front().find("data")->text());
+
+    MemoryLibrary library("/api/lantern");
+    const std::array<std::string_view, 1> second { "switch2" };
+    AppDraft draft = draft_of("0100AA0000010000", "Tide Table");
+    draft.consoles = second;
+    REQUIRE(library.add_app(draft, bytes_of("a game for the second console")));
+    StaticExportOptions options = options_for();
+    options.about.emplace();
+    options.about->provider    = "Camille";
+    options.about->icon        = icon;
+    options.about->account_url = "https://shelf.example.org/me";
+    FolderSink sink;
+    REQUIRE(export_static_library(library, sink, options));
+    CHECK_FALSE(sink.files["lantern.json"].contains("account_url"));
+    CHECK(sink.files["v1/apps/switch/pages/1.json"].contains(R"("consoles":["switch2"])"));
+
+    std::string stored;
+    for (const auto& [path, data] : sink.files)
+    {
+        if (std::ranges::equal(std::as_bytes(std::span(data)), icon))
+            stored = path;
+    }
+    REQUIRE_FALSE(stored.empty());
+    for (const bool changed : { false, true })
+    {
+        if (changed)
+            sink.files[stored].back() ^= 1;
+        MemoryFiles files(sink.files);
+        auto shelf = StaticLibrary::open(files);
+        REQUIRE(shelf);
+        REQUIRE(*shelf);
+        REQUIRE((*shelf)->handshake().about);
+        CHECK((*shelf)->handshake().about->provider == "Camille");
+        CHECK((*shelf)->handshake().features.account == 0);
+        CHECK((*shelf)->handshake().features.messages == 0);
+        CHECK((*shelf)->server_icon().has_value() != changed);
+    }
 }

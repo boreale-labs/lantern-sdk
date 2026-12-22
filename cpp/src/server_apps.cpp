@@ -79,6 +79,14 @@ void write_app_json(json::Writer& w, const App& app)
             w.string(token);
         w.end_array();
     }
+    if (!app.consoles.empty())
+    {
+        w.key("consoles");
+        w.begin_array();
+        for (const String& console : app.consoles)
+            w.string(console);
+        w.end_array();
+    }
     if (!app.includes.empty())
     {
         w.key("includes");

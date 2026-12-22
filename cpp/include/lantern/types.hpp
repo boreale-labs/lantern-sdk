@@ -2908,6 +2908,454 @@ struct Invitations
     ~Invitations()                          = default;
 };
 
+// A device of the caller's account.
+struct AccountDevice
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String device;
+    std::optional<bool> current;
+    std::optional<ClientApp> app;
+    Vector<String> scopes;
+    bool bound = false;
+    String created;
+    String last_used;
+    String expires;
+    std::optional<RatingCap> rating_cap;
+
+    AccountDevice() : AccountDevice(allocator_type{}) {}
+    explicit AccountDevice(const allocator_type& allocator)
+        : id(allocator),
+          device(allocator),
+          scopes(allocator),
+          created(allocator),
+          last_used(allocator),
+          expires(allocator)
+    {
+    }
+    AccountDevice(const AccountDevice& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          device(other.device, allocator),
+          current(other.current),
+          app(with_allocator(other.app, allocator)),
+          scopes(other.scopes, allocator),
+          bound(other.bound),
+          created(other.created, allocator),
+          last_used(other.last_used, allocator),
+          expires(other.expires, allocator),
+          rating_cap(with_allocator(other.rating_cap, allocator))
+    {
+    }
+    AccountDevice(AccountDevice&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          device(std::move(other.device), allocator),
+          current(other.current),
+          app(with_allocator(std::move(other.app), allocator)),
+          scopes(std::move(other.scopes), allocator),
+          bound(other.bound),
+          created(std::move(other.created), allocator),
+          last_used(std::move(other.last_used), allocator),
+          expires(std::move(other.expires), allocator),
+          rating_cap(with_allocator(std::move(other.rating_cap), allocator))
+    {
+    }
+    AccountDevice(const AccountDevice&)            = default;
+    AccountDevice(AccountDevice&&) noexcept        = default;
+    AccountDevice& operator=(const AccountDevice&) = default;
+    AccountDevice& operator=(AccountDevice&&)      = default;
+    ~AccountDevice()                          = default;
+};
+
+// What the token may list, counted.
+struct AccountTotals
+{
+    using allocator_type = Allocator;
+
+    std::optional<std::uint64_t> devices;
+    std::optional<std::uint64_t> saves;
+    std::optional<std::uint64_t> requests;
+    std::optional<std::uint64_t> messages;
+    std::optional<std::uint64_t> unread;
+    std::optional<std::uint64_t> app_backups;
+
+    AccountTotals() : AccountTotals(allocator_type{}) {}
+    explicit AccountTotals(const allocator_type& /*allocator*/) {}
+    AccountTotals(const AccountTotals& other, const allocator_type& /*allocator*/)
+        : devices(other.devices),
+          saves(other.saves),
+          requests(other.requests),
+          messages(other.messages),
+          unread(other.unread),
+          app_backups(other.app_backups)
+    {
+    }
+    AccountTotals(const AccountTotals&)            = default;
+    AccountTotals(AccountTotals&&) noexcept        = default;
+    AccountTotals& operator=(const AccountTotals&) = default;
+    AccountTotals& operator=(AccountTotals&&)      = default;
+    ~AccountTotals()                          = default;
+};
+
+// GET <base>/v1/account: the caller's own account and device.
+struct AccountDetails
+{
+    using allocator_type = Allocator;
+
+    String name;
+    String state;
+    String created;
+    Vector<String> scopes;
+    AccountDevice device;
+    AccountTotals totals;
+
+    AccountDetails() : AccountDetails(allocator_type{}) {}
+    explicit AccountDetails(const allocator_type& allocator)
+        : name(allocator),
+          state(allocator),
+          created(allocator),
+          scopes(allocator),
+          device(allocator),
+          totals(allocator)
+    {
+    }
+    AccountDetails(const AccountDetails& other, const allocator_type& allocator)
+        : name(other.name, allocator),
+          state(other.state, allocator),
+          created(other.created, allocator),
+          scopes(other.scopes, allocator),
+          device(other.device, allocator),
+          totals(other.totals, allocator)
+    {
+    }
+    AccountDetails(AccountDetails&& other, const allocator_type& allocator)
+        : name(std::move(other.name), allocator),
+          state(std::move(other.state), allocator),
+          created(std::move(other.created), allocator),
+          scopes(std::move(other.scopes), allocator),
+          device(std::move(other.device), allocator),
+          totals(std::move(other.totals), allocator)
+    {
+    }
+    AccountDetails(const AccountDetails&)            = default;
+    AccountDetails(AccountDetails&&) noexcept        = default;
+    AccountDetails& operator=(const AccountDetails&) = default;
+    AccountDetails& operator=(AccountDetails&&)      = default;
+    ~AccountDetails()                          = default;
+};
+
+// GET <base>/v1/account/devices: the account's devices, the last paired first.
+struct AccountDevices
+{
+    using allocator_type = Allocator;
+
+    Vector<AccountDevice> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    AccountDevices() : AccountDevices(allocator_type{}) {}
+    explicit AccountDevices(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    AccountDevices(const AccountDevices& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    AccountDevices(AccountDevices&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    AccountDevices(const AccountDevices&)            = default;
+    AccountDevices(AccountDevices&&) noexcept        = default;
+    AccountDevices& operator=(const AccountDevices&) = default;
+    AccountDevices& operator=(AccountDevices&&)      = default;
+    ~AccountDevices()                          = default;
+};
+
+struct ActivityItem
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String kind;
+    String time;
+    String device;
+    String platform;
+    String title_id;
+    String homebrew;
+    String name;
+
+    ActivityItem() : ActivityItem(allocator_type{}) {}
+    explicit ActivityItem(const allocator_type& allocator)
+        : id(allocator),
+          kind(allocator),
+          time(allocator),
+          device(allocator),
+          platform(allocator),
+          title_id(allocator),
+          homebrew(allocator),
+          name(allocator)
+    {
+    }
+    ActivityItem(const ActivityItem& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          kind(other.kind, allocator),
+          time(other.time, allocator),
+          device(other.device, allocator),
+          platform(other.platform, allocator),
+          title_id(other.title_id, allocator),
+          homebrew(other.homebrew, allocator),
+          name(other.name, allocator)
+    {
+    }
+    ActivityItem(ActivityItem&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          kind(std::move(other.kind), allocator),
+          time(std::move(other.time), allocator),
+          device(std::move(other.device), allocator),
+          platform(std::move(other.platform), allocator),
+          title_id(std::move(other.title_id), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          name(std::move(other.name), allocator)
+    {
+    }
+    ActivityItem(const ActivityItem&)            = default;
+    ActivityItem(ActivityItem&&) noexcept        = default;
+    ActivityItem& operator=(const ActivityItem&) = default;
+    ActivityItem& operator=(ActivityItem&&)      = default;
+    ~ActivityItem()                          = default;
+};
+
+// GET <base>/v1/account/activity: what the server remembers of the account's devices, newest first.
+struct AccountActivity
+{
+    using allocator_type = Allocator;
+
+    Vector<ActivityItem> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    AccountActivity() : AccountActivity(allocator_type{}) {}
+    explicit AccountActivity(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    AccountActivity(const AccountActivity& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    AccountActivity(AccountActivity&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    AccountActivity(const AccountActivity&)            = default;
+    AccountActivity(AccountActivity&&) noexcept        = default;
+    AccountActivity& operator=(const AccountActivity&) = default;
+    AccountActivity& operator=(AccountActivity&&)      = default;
+    ~AccountActivity()                          = default;
+};
+
+// What a message is about.
+struct MessageSubject
+{
+    using allocator_type = Allocator;
+
+    String kind;
+    String platform;
+    String title_id;
+    String homebrew;
+    String name;
+
+    MessageSubject() : MessageSubject(allocator_type{}) {}
+    explicit MessageSubject(const allocator_type& allocator)
+        : kind(allocator),
+          platform(allocator),
+          title_id(allocator),
+          homebrew(allocator),
+          name(allocator)
+    {
+    }
+    MessageSubject(const MessageSubject& other, const allocator_type& allocator)
+        : kind(other.kind, allocator),
+          platform(other.platform, allocator),
+          title_id(other.title_id, allocator),
+          homebrew(other.homebrew, allocator),
+          name(other.name, allocator)
+    {
+    }
+    MessageSubject(MessageSubject&& other, const allocator_type& allocator)
+        : kind(std::move(other.kind), allocator),
+          platform(std::move(other.platform), allocator),
+          title_id(std::move(other.title_id), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          name(std::move(other.name), allocator)
+    {
+    }
+    MessageSubject(const MessageSubject&)            = default;
+    MessageSubject(MessageSubject&&) noexcept        = default;
+    MessageSubject& operator=(const MessageSubject&) = default;
+    MessageSubject& operator=(MessageSubject&&)      = default;
+    ~MessageSubject()                          = default;
+};
+
+// A message between an account and the server's administrators, or from them to everyone.
+struct Message
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String from;
+    std::optional<bool> announcement;
+    String author;
+    String body;
+    String language;
+    String created;
+    String level;
+    String expires;
+    String reply_to;
+    std::optional<MessageSubject> subject;
+    std::optional<bool> read;
+    String device;
+    String user;
+
+    Message() : Message(allocator_type{}) {}
+    explicit Message(const allocator_type& allocator)
+        : id(allocator),
+          from(allocator),
+          author(allocator),
+          body(allocator),
+          language(allocator),
+          created(allocator),
+          level(allocator),
+          expires(allocator),
+          reply_to(allocator),
+          device(allocator),
+          user(allocator)
+    {
+    }
+    Message(const Message& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          from(other.from, allocator),
+          announcement(other.announcement),
+          author(other.author, allocator),
+          body(other.body, allocator),
+          language(other.language, allocator),
+          created(other.created, allocator),
+          level(other.level, allocator),
+          expires(other.expires, allocator),
+          reply_to(other.reply_to, allocator),
+          subject(with_allocator(other.subject, allocator)),
+          read(other.read),
+          device(other.device, allocator),
+          user(other.user, allocator)
+    {
+    }
+    Message(Message&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          from(std::move(other.from), allocator),
+          announcement(other.announcement),
+          author(std::move(other.author), allocator),
+          body(std::move(other.body), allocator),
+          language(std::move(other.language), allocator),
+          created(std::move(other.created), allocator),
+          level(std::move(other.level), allocator),
+          expires(std::move(other.expires), allocator),
+          reply_to(std::move(other.reply_to), allocator),
+          subject(with_allocator(std::move(other.subject), allocator)),
+          read(other.read),
+          device(std::move(other.device), allocator),
+          user(std::move(other.user), allocator)
+    {
+    }
+    Message(const Message&)            = default;
+    Message(Message&&) noexcept        = default;
+    Message& operator=(const Message&) = default;
+    Message& operator=(Message&&)      = default;
+    ~Message()                          = default;
+};
+
+// GET <base>/v1/messages: the account's conversation and the announcements, the newest first.
+struct Messages
+{
+    using allocator_type = Allocator;
+
+    Vector<Message> items;
+    std::optional<std::uint64_t> total;
+    std::uint64_t unread = 0;
+    String next;
+
+    Messages() : Messages(allocator_type{}) {}
+    explicit Messages(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    Messages(const Messages& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          unread(other.unread),
+          next(other.next, allocator)
+    {
+    }
+    Messages(Messages&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          unread(other.unread),
+          next(std::move(other.next), allocator)
+    {
+    }
+    Messages(const Messages&)            = default;
+    Messages(Messages&&) noexcept        = default;
+    Messages& operator=(const Messages&) = default;
+    Messages& operator=(Messages&&)      = default;
+    ~Messages()                          = default;
+};
+
+// GET <base>/v1/admin/messages.
+struct AdminMessages
+{
+    using allocator_type = Allocator;
+
+    Vector<Message> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    AdminMessages() : AdminMessages(allocator_type{}) {}
+    explicit AdminMessages(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    AdminMessages(const AdminMessages& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    AdminMessages(AdminMessages&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    AdminMessages(const AdminMessages&)            = default;
+    AdminMessages(AdminMessages&&) noexcept        = default;
+    AdminMessages& operator=(const AdminMessages&) = default;
+    AdminMessages& operator=(AdminMessages&&)      = default;
+    ~AdminMessages()                          = default;
+};
+
 struct InstalledApp
 {
     using allocator_type = Allocator;
@@ -3440,6 +3888,166 @@ struct InvitationCreate
     ~InvitationCreate()                          = default;
 };
 
+// PATCH <base>/v1/account/devices/current: a new name for the device, its client's version, or both.
+struct AccountDeviceUpdate
+{
+    using allocator_type = Allocator;
+
+    String device;
+    std::optional<ClientApp> app;
+
+    AccountDeviceUpdate() : AccountDeviceUpdate(allocator_type{}) {}
+    explicit AccountDeviceUpdate(const allocator_type& allocator)
+        : device(allocator)
+    {
+    }
+    AccountDeviceUpdate(const AccountDeviceUpdate& other, const allocator_type& allocator)
+        : device(other.device, allocator),
+          app(with_allocator(other.app, allocator))
+    {
+    }
+    AccountDeviceUpdate(AccountDeviceUpdate&& other, const allocator_type& allocator)
+        : device(std::move(other.device), allocator),
+          app(with_allocator(std::move(other.app), allocator))
+    {
+    }
+    AccountDeviceUpdate(const AccountDeviceUpdate&)            = default;
+    AccountDeviceUpdate(AccountDeviceUpdate&&) noexcept        = default;
+    AccountDeviceUpdate& operator=(const AccountDeviceUpdate&) = default;
+    AccountDeviceUpdate& operator=(AccountDeviceUpdate&&)      = default;
+    ~AccountDeviceUpdate()                          = default;
+};
+
+// POST <base>/v1/messages.
+struct MessageCreate
+{
+    using allocator_type = Allocator;
+
+    String client_id;
+    String body;
+    String language;
+    String reply_to;
+    std::optional<MessageSubject> subject;
+
+    MessageCreate() : MessageCreate(allocator_type{}) {}
+    explicit MessageCreate(const allocator_type& allocator)
+        : client_id(allocator),
+          body(allocator),
+          language(allocator),
+          reply_to(allocator)
+    {
+    }
+    MessageCreate(const MessageCreate& other, const allocator_type& allocator)
+        : client_id(other.client_id, allocator),
+          body(other.body, allocator),
+          language(other.language, allocator),
+          reply_to(other.reply_to, allocator),
+          subject(with_allocator(other.subject, allocator))
+    {
+    }
+    MessageCreate(MessageCreate&& other, const allocator_type& allocator)
+        : client_id(std::move(other.client_id), allocator),
+          body(std::move(other.body), allocator),
+          language(std::move(other.language), allocator),
+          reply_to(std::move(other.reply_to), allocator),
+          subject(with_allocator(std::move(other.subject), allocator))
+    {
+    }
+    MessageCreate(const MessageCreate&)            = default;
+    MessageCreate(MessageCreate&&) noexcept        = default;
+    MessageCreate& operator=(const MessageCreate&) = default;
+    MessageCreate& operator=(MessageCreate&&)      = default;
+    ~MessageCreate()                          = default;
+};
+
+// POST <base>/v1/messages/read.
+struct MessageRead
+{
+    using allocator_type = Allocator;
+
+    String up_to;
+
+    MessageRead() : MessageRead(allocator_type{}) {}
+    explicit MessageRead(const allocator_type& allocator)
+        : up_to(allocator)
+    {
+    }
+    MessageRead(const MessageRead& other, const allocator_type& allocator)
+        : up_to(other.up_to, allocator)
+    {
+    }
+    MessageRead(MessageRead&& other, const allocator_type& allocator)
+        : up_to(std::move(other.up_to), allocator)
+    {
+    }
+    MessageRead(const MessageRead&)            = default;
+    MessageRead(MessageRead&&) noexcept        = default;
+    MessageRead& operator=(const MessageRead&) = default;
+    MessageRead& operator=(MessageRead&&)      = default;
+    ~MessageRead()                          = default;
+};
+
+// POST <base>/v1/admin/messages.
+struct AdminMessageCreate
+{
+    using allocator_type = Allocator;
+
+    String client_id;
+    String body;
+    String language;
+    String reply_to;
+    std::optional<MessageSubject> subject;
+    String user;
+    std::optional<bool> everyone;
+    String level;
+    String expires;
+    String author;
+
+    AdminMessageCreate() : AdminMessageCreate(allocator_type{}) {}
+    explicit AdminMessageCreate(const allocator_type& allocator)
+        : client_id(allocator),
+          body(allocator),
+          language(allocator),
+          reply_to(allocator),
+          user(allocator),
+          level(allocator),
+          expires(allocator),
+          author(allocator)
+    {
+    }
+    AdminMessageCreate(const AdminMessageCreate& other, const allocator_type& allocator)
+        : client_id(other.client_id, allocator),
+          body(other.body, allocator),
+          language(other.language, allocator),
+          reply_to(other.reply_to, allocator),
+          subject(with_allocator(other.subject, allocator)),
+          user(other.user, allocator),
+          everyone(other.everyone),
+          level(other.level, allocator),
+          expires(other.expires, allocator),
+          author(other.author, allocator)
+    {
+    }
+    AdminMessageCreate(AdminMessageCreate&& other, const allocator_type& allocator)
+        : client_id(std::move(other.client_id), allocator),
+          body(std::move(other.body), allocator),
+          language(std::move(other.language), allocator),
+          reply_to(std::move(other.reply_to), allocator),
+          subject(with_allocator(std::move(other.subject), allocator)),
+          user(std::move(other.user), allocator),
+          everyone(other.everyone),
+          level(std::move(other.level), allocator),
+          expires(std::move(other.expires), allocator),
+          author(std::move(other.author), allocator)
+    {
+    }
+    AdminMessageCreate(const AdminMessageCreate&)            = default;
+    AdminMessageCreate(AdminMessageCreate&&) noexcept        = default;
+    AdminMessageCreate& operator=(const AdminMessageCreate&) = default;
+    AdminMessageCreate& operator=(AdminMessageCreate&&)      = default;
+    ~AdminMessageCreate()                          = default;
+};
+
 // A peer's answer, unicast, to a discovery request that asks for peers.
 struct PeerReply
 {
@@ -3854,6 +4462,16 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AdminRequests& out);
 [[nodiscard]] bool bind(BindContext& c, Invitation& out);
 [[nodiscard]] bool bind(BindContext& c, Invitations& out);
+[[nodiscard]] bool bind(BindContext& c, AccountDevice& out);
+[[nodiscard]] bool bind(BindContext& c, AccountTotals& out);
+[[nodiscard]] bool bind(BindContext& c, AccountDetails& out);
+[[nodiscard]] bool bind(BindContext& c, AccountDevices& out);
+[[nodiscard]] bool bind(BindContext& c, ActivityItem& out);
+[[nodiscard]] bool bind(BindContext& c, AccountActivity& out);
+[[nodiscard]] bool bind(BindContext& c, MessageSubject& out);
+[[nodiscard]] bool bind(BindContext& c, Message& out);
+[[nodiscard]] bool bind(BindContext& c, Messages& out);
+[[nodiscard]] bool bind(BindContext& c, AdminMessages& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledApp& out);
 [[nodiscard]] bool bind(BindContext& c, MissingRequest& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledHomebrew& out);
@@ -3869,6 +4487,10 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AdminPairingDecision& out);
 [[nodiscard]] bool bind(BindContext& c, AdminRequestDecision& out);
 [[nodiscard]] bool bind(BindContext& c, InvitationCreate& out);
+[[nodiscard]] bool bind(BindContext& c, AccountDeviceUpdate& out);
+[[nodiscard]] bool bind(BindContext& c, MessageCreate& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRead& out);
+[[nodiscard]] bool bind(BindContext& c, AdminMessageCreate& out);
 [[nodiscard]] bool bind(BindContext& c, PeerReply& out);
 [[nodiscard]] bool bind(BindContext& c, Grant& out);
 [[nodiscard]] bool bind(BindContext& c, SyncStateCollections& out);
@@ -3936,6 +4558,20 @@ struct Installed
 [[nodiscard]] Read<Invitations> read_invitations(std::string_view text, const DecodeOptions& options = {});
 // invitation.json
 [[nodiscard]] Read<Invitation> read_invitation(std::string_view text, const DecodeOptions& options = {});
+// account.json
+[[nodiscard]] Read<AccountDetails> read_account_details(std::string_view text, const DecodeOptions& options = {});
+// account-devices.json
+[[nodiscard]] Read<AccountDevices> read_account_devices(std::string_view text, const DecodeOptions& options = {});
+// account-device.json
+[[nodiscard]] Read<AccountDevice> read_account_device(std::string_view text, const DecodeOptions& options = {});
+// account-activity.json
+[[nodiscard]] Read<AccountActivity> read_account_activity(std::string_view text, const DecodeOptions& options = {});
+// messages.json
+[[nodiscard]] Read<Messages> read_messages(std::string_view text, const DecodeOptions& options = {});
+// message.json
+[[nodiscard]] Read<Message> read_message(std::string_view text, const DecodeOptions& options = {});
+// admin-messages.json
+[[nodiscard]] Read<AdminMessages> read_admin_messages(std::string_view text, const DecodeOptions& options = {});
 // discovery-peer.json
 [[nodiscard]] Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options = {});
 // grant.json
@@ -3964,6 +4600,11 @@ void write(json::Writer& w, const RatingCap& value);
 void write(json::Writer& w, const AdminPairingDecision& value);
 void write(json::Writer& w, const AdminRequestDecision& value);
 void write(json::Writer& w, const InvitationCreate& value);
+void write(json::Writer& w, const AccountDeviceUpdate& value);
+void write(json::Writer& w, const MessageSubject& value);
+void write(json::Writer& w, const MessageCreate& value);
+void write(json::Writer& w, const MessageRead& value);
+void write(json::Writer& w, const AdminMessageCreate& value);
 void write(json::Writer& w, const SyncItem& value);
 void write(json::Writer& w, const SyncWrite& value);
 void write(json::Writer& w, const Wish& value);
@@ -3993,6 +4634,14 @@ void write_admin_pairing_decision(const AdminPairingDecision& value, String& out
 void write_admin_request_decision(const AdminRequestDecision& value, String& out);
 // invitation-create.json
 void write_invitation_create(const InvitationCreate& value, String& out);
+// account-device-update.json
+void write_account_device_update(const AccountDeviceUpdate& value, String& out);
+// message-create.json
+void write_message_create(const MessageCreate& value, String& out);
+// message-read.json
+void write_message_read(const MessageRead& value, String& out);
+// admin-message-create.json
+void write_admin_message_create(const AdminMessageCreate& value, String& out);
 // sync-write.json
 void write_sync_write(const SyncWrite& value, String& out);
 

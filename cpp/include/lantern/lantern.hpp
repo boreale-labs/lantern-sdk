@@ -8,6 +8,7 @@
 #include <lantern/caseless.hpp>
 #include <lantern/chunks.hpp>
 #include <lantern/client.hpp>
+#include <lantern/consoles.hpp>
 #include <lantern/credentials.hpp>
 #include <lantern/deflate.hpp>
 #include <lantern/device_key.hpp>
@@ -25,9 +26,11 @@
 #include <lantern/hkdf.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/icon.hpp>
 #include <lantern/inflate.hpp>
 #include <lantern/json.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/messages.hpp>
 #include <lantern/paths.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>

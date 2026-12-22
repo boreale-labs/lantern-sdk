@@ -15,14 +15,17 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "compression_cache.hpp"
 
 #include <lantern/accounts.hpp>
+#include <lantern/activity.hpp>
 #include <lantern/document.hpp>
 #include <lantern/error.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/messages.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
@@ -56,6 +59,128 @@ struct AuthRuntime
         , invitation_hits(memory)
     {
     }
+};
+
+// What the accounts' devices do (§ 5.8), behind one mutex: which ones came this minute, the app or the
+// homebrew of the files read lately, and when the old items were last erased.
+struct UsageRuntime
+{
+    struct Owner
+    {
+        String platform;
+        String title_id;
+        String homebrew;
+        String name;
+    };
+
+    std::int64_t minute = 0;
+    std::pmr::unordered_set<String> used; // the devices whose `last_used` is this minute already
+    std::pmr::unordered_map<String, Owner> owners; // by the file's name, which never names another
+    std::optional<std::int64_t> activity_purged;
+    std::mutex mutex;
+
+    explicit UsageRuntime(const Allocator& memory)
+        : used(memory)
+        , owners(memory)
+    {
+    }
+};
+
+// What the accounts wrote lately (L-5.9-13), all their devices together, under the messages' mutex.
+struct MessageRuntime
+{
+    std::pmr::unordered_map<String, Vector<std::int64_t>> minute_hits;
+    std::pmr::unordered_map<String, Vector<std::int64_t>> day_hits;
+    std::int64_t minute_swept = 0;
+    std::int64_t day_swept    = 0;
+    std::optional<std::int64_t> purged;
+
+    explicit MessageRuntime(const Allocator& memory)
+        : minute_hits(memory)
+        , day_hits(memory)
+    {
+    }
+};
+
+// A text of the server's, in each language it has.
+struct ServerText
+{
+    using allocator_type = Allocator;
+
+    String language;
+    String text;
+
+    explicit ServerText(const allocator_type& allocator)
+        : language(allocator)
+        , text(allocator)
+    {
+    }
+    ServerText(const ServerText& other, const allocator_type& allocator)
+        : language(other.language, allocator)
+        , text(other.text, allocator)
+    {
+    }
+    ServerText(ServerText&& other, const allocator_type& allocator)
+        : language(std::move(other.language), allocator)
+        , text(std::move(other.text), allocator)
+    {
+    }
+    ServerText(const ServerText&)            = default;
+    ServerText(ServerText&&)                 = default;
+    ServerText& operator=(const ServerText&) = default;
+    ServerText& operator=(ServerText&&)      = default;
+    ~ServerText()                            = default;
+};
+
+// The handshake's `about` (§ 4.2), as kept.
+struct AboutState
+{
+    String provider;
+    Vector<ServerText> texts;
+    String website;
+    String account_url;
+    std::optional<ServerIcon> icon; // its `url` is where it is served
+    String icon_name; // <sha256>.png or .jpg
+    LibraryFile icon_file;
+
+    explicit AboutState(const Allocator& memory)
+        : provider(memory)
+        , texts(memory)
+        , website(memory)
+        , account_url(memory)
+        , icon_name(memory)
+        , icon_file(memory)
+    {
+    }
+};
+
+// The messages of the server an account has not read, as the event `message` keeps them.
+struct UnreadCount
+{
+    using allocator_type = Allocator;
+
+    String user;
+    std::uint64_t unread = 0;
+
+    explicit UnreadCount(const allocator_type& allocator)
+        : user(allocator)
+    {
+    }
+    UnreadCount(const UnreadCount& other, const allocator_type& allocator)
+        : user(other.user, allocator)
+        , unread(other.unread)
+    {
+    }
+    UnreadCount(UnreadCount&& other, const allocator_type& allocator)
+        : user(std::move(other.user), allocator)
+        , unread(other.unread)
+    {
+    }
+    UnreadCount(const UnreadCount&)            = default;
+    UnreadCount(UnreadCount&&)                 = default;
+    UnreadCount& operator=(const UnreadCount&) = default;
+    UnreadCount& operator=(UnreadCount&&)      = default;
+    ~UnreadCount()                             = default;
 };
 
 // What changed in a library, as an event keeps it.
@@ -113,6 +238,7 @@ struct EventRecord
     String platform;
     String title_id;
     Vector<EventChange> changes; // the event `library`
+    Vector<UnreadCount> counts; // the event `message`: each account it is about, with its own count
     // The library journal's position when it was recorded: its id resumes `changes` from there.
     String journal_epoch;
     std::uint64_t journal_position = 0;
@@ -125,6 +251,7 @@ struct EventRecord
         , platform(allocator)
         , title_id(allocator)
         , changes(allocator)
+        , counts(allocator)
         , journal_epoch(allocator)
     {
     }
@@ -137,6 +264,7 @@ struct EventRecord
         , platform(std::move(other.platform), allocator)
         , title_id(std::move(other.title_id), allocator)
         , changes(std::move(other.changes), allocator)
+        , counts(std::move(other.counts), allocator)
         , journal_epoch(std::move(other.journal_epoch), allocator)
         , journal_position(other.journal_position)
     {
@@ -186,7 +314,9 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     String scheme;
     String software_name;
     String software_version;
-    String motd;
+    String language; // of a text of the server's that has one alone
+    Vector<ServerText> motd;
+    std::optional<AboutState> about;
     Vector<String> cors_origins;
     bool cors_any                   = false;
     bool hsts                       = false;
@@ -232,6 +362,16 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     // the library changes, cleared by the next request or step of a stream that settles.
     bool auto_settle = false;
     mutable std::atomic<bool> settle_pending { false };
+    // What the accounts' devices did (§ 5.8); `activity` is null when nothing is kept (0 days).
+    ActivityStore* activity     = nullptr;
+    std::uint32_t activity_days = 0;
+    mutable UsageRuntime usage;
+    // The messages (§ 5.9) and their store; this mutex makes the checks of a message (its `client_id`, what
+    // it answers, the limits) and its keeping one step, and guards `message_runtime`.
+    MessageStore* messages = nullptr;
+    MessageLimits message_limits;
+    mutable std::mutex messages_mutex;
+    mutable MessageRuntime message_runtime;
     // The sync data (§ 20) and its store; this mutex makes a write's checks (generation, If-Match, the
     // limit) and the changes they lead to one step.
     SyncStore* sync = nullptr;
@@ -268,11 +408,14 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
         , scheme(memory)
         , software_name(memory)
         , software_version(memory)
+        , language(memory)
         , motd(memory)
         , cors_origins(memory)
         , verify(memory)
         , runtime(memory)
         , writing(memory)
+        , usage(memory)
+        , message_runtime(memory)
         , hub(memory)
         , compressed(memory)
     {
@@ -345,9 +488,10 @@ struct RequestDocument
 };
 
 // `limit` is the body's largest size: above the usual one only for a cheat
-// set (§ 10), whose text is one string as long as the body allows.
+// set (§ 10), whose text is one string as long as the body allows; `long_texts`
+// lets one be as long under the usual limit (a message, whose size is a 413).
 [[nodiscard]] std::expected<RequestDocument, ProblemError> request_document(
-    const ServerState& state, const ServerRequest& request, std::size_t limit = 0);
+    const ServerState& state, const ServerRequest& request, std::size_t limit = 0, bool long_texts = false);
 [[nodiscard]] String number_text(std::uint64_t value, const Allocator& allocator);
 
 // Text helpers.
@@ -471,6 +615,51 @@ struct PageWindow
 
 [[nodiscard]] std::expected<PageWindow, ProblemError> page_window(const ServerState& state,
     const ServerRequest& request, std::span<const SortKey> keys, std::string_view scope);
+
+// The document of a listing: {schema, items, total, next}, `write` writing the members of an item by its
+// index, `more` those a listing adds.
+template <typename Write, typename More>
+[[nodiscard]] Answer page_of(const ServerState& state, const ServerRequest& request,
+    std::span<const SortKey> keys, std::string_view scope, Write write, More more)
+{
+    const auto window = page_window(state, request, keys, scope);
+    if (!window)
+        return std::unexpected(window.error());
+    String out(state.allocator);
+    json::Writer w(out);
+    w.begin_object();
+    w.key("schema");
+    w.number(known_schema);
+    w.key("items");
+    w.begin_array();
+    for (std::size_t i = window->from; i < window->from + window->count; ++i)
+    {
+        w.begin_object();
+        write(w, window->order[i]);
+        w.end_object();
+    }
+    w.end_array();
+    w.key("total");
+    w.number(static_cast<std::uint64_t>(keys.size()));
+    w.key("next");
+    if (window->next.empty())
+        w.null();
+    else
+        w.string(window->next);
+    more(w);
+    w.end_object();
+    return json_response(state, request, std::move(out));
+}
+
+template <typename Write>
+[[nodiscard]] Answer page_of(const ServerState& state, const ServerRequest& request,
+    std::span<const SortKey> keys, std::string_view scope, Write write)
+{
+    return page_of(state, request, keys, scope, write, [](json::Writer&) {});
+}
+
+// The sort key of a document: by `major`, then by its id.
+[[nodiscard]] SortKey key_of(std::int64_t major, std::string_view id, const Allocator& allocator);
 
 // A file of the library served whole or by range (§ 6.6), as <base>/v1/files.
 [[nodiscard]] Answer serve_library_file(
@@ -633,6 +822,82 @@ struct Caller
 [[nodiscard]] std::optional<ProblemError> check_scope(
     const ServerState& state, const Caller& caller, std::string_view scope);
 
+// A 401 (§ 5.1); `invalid_token`: for a token the server does not know.
+[[nodiscard]] ProblemError token_problem(
+    const ServerState& state, std::string_view detail, bool invalid_token);
+// A 429 with its Retry-After.
+[[nodiscard]] ProblemError slow_problem(const ServerState& state, std::int64_t wait, std::string_view detail);
+// The seconds to wait before `key` has another event, or 0 when it may, and then the event is recorded when
+// `record`: `count` events at most in `window` seconds. The caller holds the mutex of `hits`.
+[[nodiscard]] std::int64_t rate_wait(std::pmr::unordered_map<String, Vector<std::int64_t>>& hits,
+    std::int64_t& swept, std::string_view key, std::uint32_t count, std::uint32_t window, std::int64_t now,
+    bool record, const Allocator& allocator);
+
+// The texts people write in a document (§ 5.2, § 5.8), or a 400: a device's name, and what a client says of
+// itself, each without the spaces around it.
+[[nodiscard]] std::expected<String, ProblemError> device_name_of(
+    const ServerState& state, std::string_view given);
+[[nodiscard]] std::expected<std::optional<ClientApp>, ProblemError> client_app_of(
+    const ServerState& state, const std::optional<ClientApp>& given);
+void write_client_app(json::Writer& w, const ClientApp& app);
+void write_scopes(json::Writer& w, const Vector<String>& scopes);
+
+// What the server says of itself (§ 4.2): `about`, `motd` and `language` of the handshake, checked at
+// create(), and the icon, for whoever reaches the server.
+// about_of() checks `about` alone, its icon without an address, and write_about() writes it in `language`.
+[[nodiscard]] Result<AboutState> about_of(
+    const ServerAbout& given, std::string_view language, const Allocator& allocator);
+void write_about(json::Writer& w, const AboutState& about, std::string_view language);
+[[nodiscard]] Result<void> take_presentation(ServerState& state, const ServerOptions& options);
+void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request);
+[[nodiscard]] Answer icon_route(
+    const ServerState& state, const ServerRequest& request, std::string_view name);
+
+// One's own account (§ 5.8): `what` is empty for the account itself, `devices`, `current` or `activity`.
+// Whether the caller may call it is checked before.
+[[nodiscard]] Answer account_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view what);
+// Whether the caller has an account that may do something: nothing, or the problem.
+[[nodiscard]] std::optional<ProblemError> check_account(const ServerState& state, const Caller& caller);
+
+// Notes when the caller's device came, once a minute at most (L-5.8-4).
+void note_used(const ServerState& state, const Caller& caller);
+// Keeps an item of an account's activity; what cannot be kept is lost, and fails nothing.
+void note_activity(const ServerState& state, StoredActivity item);
+// The same, of the caller's device and a title.
+void note_title(const ServerState& state, const Caller& caller, std::string_view kind,
+    std::string_view platform, std::string_view title_id);
+// A device read a file of an app or of a homebrew (L-5.8-11).
+void note_download(const ServerState& state, const Caller& caller, std::string_view file_name);
+// Revokes a device's token (§ 5.8, L-5.8-6), notes it, and wakes the streams: its own end. `user`: its
+// account, when the caller knows it. False when there is none.
+[[nodiscard]] Result<bool> revoke_device(
+    const ServerState& state, std::string_view id, std::string_view user);
+
+// A title's name, from the library's titles, else its apps; empty when it knows none.
+[[nodiscard]] Result<String> title_name(
+    const ServerState& state, std::string_view platform, std::string_view title_id);
+
+// Messages (§ 5.9), for a caller with the scope `messages`: the conversation, what is read, and one message.
+[[nodiscard]] Answer messages_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer messages_read_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer message_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view id);
+// The administrators' side of them, for a caller with the scope `admin`.
+[[nodiscard]] Answer admin_messages_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+// The messages an account sees, and those of the server it has not read.
+struct MessageCounts
+{
+    std::uint64_t seen   = 0;
+    std::uint64_t unread = 0;
+};
+[[nodiscard]] Result<MessageCounts> message_counts(const ServerState& state, std::string_view user);
+// Erases an account's activity and messages (§ 5.7).
+[[nodiscard]] Result<void> forget_account_data(const ServerState& state, std::string_view user);
+
 // Events (§ 18): an event recorded for the callers who may see it. `data` is its
 // document, a JSON object; `scope` the scope a caller needs; `user`, `platform`
 // and `title_id` what it is about, each empty for none. Nothing without `events`.
@@ -644,6 +909,12 @@ void record_event(const ServerState& state, std::string_view event, std::string_
 void record_library_event(const ServerState& state, std::span<const LibraryChange> changes);
 void record_save_event(const ServerState& state, std::string_view user, const Save& save);
 void record_request_event(const ServerState& state, const StoredRequest& request, bool deleted);
+// The event `message` (§ 18.2): of a new message, or, without one, of what an account read or removed; with
+// each account's own count, given to it alone.
+void record_message_event(
+    const ServerState& state, const StoredMessage* message, std::span<const UnreadCount> counts);
+// Makes the streams look at their token again.
+void wake_streams(const ServerState& state);
 // An event as a line of the event log (persist.hpp).
 [[nodiscard]] String event_line(const EventRecord& record, const Allocator& allocator);
 // Marks `done` the open requests whose title has an app in the library now (Server::settle_requests()).

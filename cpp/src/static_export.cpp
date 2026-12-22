@@ -146,6 +146,7 @@ class Exporter
     Allocator allocator_;
 
     std::optional<json::Document> previous_;
+    std::optional<detail::AboutState> about_;
     bool tree_ = false;
     Vector<App> apps_ { allocator_ };
     Vector<Title> titles_ { allocator_ };
@@ -476,6 +477,11 @@ Result<void> Exporter::build_platform(std::string_view platform)
             if (auto ok = package_file(extra); !ok)
                 return ok;
         }
+        for (Package& extra : doc.console_packages)
+        {
+            if (auto ok = package_file(extra); !ok)
+                return ok;
+        }
         String full(allocator_);
         {
             json::Writer w(full);
@@ -573,9 +579,9 @@ String Exporter::hello() const
     // What an earlier export's lantern.json held that this does not know, kept as it was
     if (previous_)
     {
-        constexpr std::array<std::string_view, 15> known { "schema", "uid", "name", "software", "base",
+        constexpr std::array<std::string_view, 16> known { "schema", "uid", "name", "software", "base",
             "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers",
-            "static" };
+            "static", "about" };
         for (const json::Member& member : previous_->root().members())
         {
             if (!std::ranges::contains(known, member.key))
@@ -614,6 +620,8 @@ String Exporter::hello() const
     w.end_array();
     w.key("language");
     w.string(options_.language);
+    if (about_)
+        detail::write_about(w, *about_, options_.language);
     w.key("account");
     w.begin_object();
     w.key("state");
@@ -648,6 +656,8 @@ String Exporter::hello() const
     family("sync", false);
     family("encrypted_saves", false);
     family("deltas", !indexes_.empty());
+    family("account", false);
+    family("messages", false);
     w.end_object();
     w.key("limits");
     w.begin_object();
@@ -753,10 +763,22 @@ Result<void> Exporter::write_all(StaticExportSummary& summary)
         if (auto ok = copy(path, **file, (*file)->size, (*file)->sha256); !ok)
             return ok;
     }
+    bool icon = false;
+    if (about_ && about_->icon)
+    {
+        const auto hex = to_hex(about_->icon->sha256);
+        icon           = !blobs_.contains(String(std::string_view(hex.data(), hex.size()), allocator_));
+        if (icon)
+        {
+            const LibraryFile& file = about_->icon_file;
+            if (auto ok = copy(about_->icon->url, file, file.size, file.sha256); !ok)
+                return ok;
+        }
+    }
     if (auto ok = put("lantern.json", hello()); !ok)
         return ok;
     summary.documents = docs_.size() + 1;
-    summary.files     = blobs_.size() + texts_.size();
+    summary.files     = blobs_.size() + texts_.size() + (icon ? 1U : 0U);
     summary.indexes   = indexes_.size();
     return {};
 }
@@ -765,6 +787,20 @@ Result<StaticExportSummary> Exporter::run()
 {
     if (auto ok = check_options(); !ok)
         return std::unexpected(ok.error());
+    if (options_.about)
+    {
+        auto about = detail::about_of(*options_.about, options_.language, allocator_);
+        if (!about)
+            return std::unexpected(about.error());
+        about->account_url.clear();
+        if (about->icon)
+        {
+            const auto hex = to_hex(about->icon->sha256);
+            about->icon->url
+                = path_of({ v1_root, "blobs/sha256/", std::string_view(hex.data(), hex.size()) });
+        }
+        about_.emplace(std::move(*about));
+    }
     if (auto ok = read_previous(); !ok)
         return std::unexpected(ok.error());
     if (auto ok = collect(); !ok)

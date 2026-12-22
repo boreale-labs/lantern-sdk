@@ -54,12 +54,15 @@ add_library(lantern
     src/accounts.cpp
     src/durable_stores.cpp
     src/persist.cpp
+    src/activity.cpp
     src/admin.cpp
     src/byte_range.cpp
     src/caseless.cpp
     src/canonical.cpp
     src/chunks.cpp
     src/coding.cpp
+    src/consoles.cpp
+    src/account.cpp
     src/client.cpp
     src/device_key.cpp
     src/delta.cpp
@@ -81,9 +84,11 @@ add_library(lantern
     src/deflate.cpp
     src/inflate.cpp
     src/homebrew.cpp
+    src/icon.cpp
     src/http_signature.cpp
     src/json.cpp
     src/memory.cpp
+    src/messages.cpp
     src/missing.cpp
     src/pairing.cpp
     src/paths.cpp
@@ -98,6 +103,8 @@ add_library(lantern
     src/system.cpp
     src/variants.cpp
     src/server.cpp
+    src/server_about.cpp
+    src/server_account.cpp
     src/server_admin.cpp
     src/server_apps.cpp
     src/server_auth.cpp
@@ -111,6 +118,7 @@ add_library(lantern
     src/server_homebrew.cpp
     src/server_http.cpp
     src/server_library.cpp
+    src/server_messages.cpp
     src/server_missing.cpp
     src/server_params.cpp
     src/server_peers.cpp

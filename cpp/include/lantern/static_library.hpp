@@ -85,6 +85,9 @@ class StaticLibrary
 
     [[nodiscard]] const Handshake& handshake() const noexcept { return handshake_; }
 
+    // The library's icon (§ 4.2, `about.icon`), as Client::server_icon() gives a server's.
+    [[nodiscard]] std::optional<Vector<std::byte>> server_icon();
+
     // A page of a listing, from 1 (an empty cursor) or the previous page's
     // `next`; a platform of the handshake's.
     [[nodiscard]] Read<AppsPage> apps(std::string_view platform, std::string_view cursor = {});

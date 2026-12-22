@@ -249,6 +249,38 @@ Result<bool> MemoryAccountStore::revoke_device(std::string_view id)
     return true;
 }
 
+Result<std::optional<PairedDevice>> MemoryAccountStore::update_device(
+    std::string_view id, const String* name, const ClientApp* app, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found
+        = std::ranges::find_if(devices_, [&](const StoredDevice& item) { return item.device.id == id; });
+    if (found == devices_.end())
+        return std::optional<PairedDevice> {};
+    if (name != nullptr)
+        found->device.name = *name;
+    if (app != nullptr)
+        found->device.app.emplace(*app, allocator_);
+    if (auto saved = save(); !saved)
+        return std::unexpected(saved.error());
+    return std::optional<PairedDevice>(std::in_place, found->device, allocator);
+}
+
+Result<void> MemoryAccountStore::used(std::string_view id, std::int64_t when)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found
+        = std::ranges::find_if(devices_, [&](const StoredDevice& item) { return item.device.id == id; });
+    if (found == devices_.end() || found->device.last_used == when)
+        return {};
+    found->device.last_used = when;
+    // Not save(): a time that could not be written must not make the next revocation fail
+    auto saved = changed();
+    if (saved)
+        unsaved_ = false;
+    return saved;
+}
+
 Result<void> MemoryAccountStore::save()
 {
     auto saved = changed();

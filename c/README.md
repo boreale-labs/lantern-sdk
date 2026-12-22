@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 24).
+specification's **draft 0.11** (C API version 26).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -673,12 +673,17 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 26 of the API only added to version 25: the accessors of what those documents say of the apps' own backups
+(`features.app_backups`, the handshake's three limits of them, and an account's total). The client and the server of
+the C API have no functions for the backups yet.
+
+Version 25 of the API only added to version 24: the accounts' and the messages' documents (`lantern_account_details`,
+`lantern_account_devices`, `lantern_account_activity`, `lantern_messages`, `lantern_admin_messages`), read from their
+JSON by `lantern_read_…()`. The client and the server of the C API have no functions for them yet.
+
 Version 24 of the API only added to version 23: the accessors of the fields draft 0.11
 gained in the documents it already read: the handshake's `about` (its icon and website), `features.account`,
 `features.messages` and their limits, the consoles of an app and of a homebrew's packages, and a device's `app`.
-Then those of the apps' own backups in the same documents: `features.app_backups` and
-the handshake's three limits of them. The accounts' own documents, the messages and the apps' backups have no
-functions yet.
 
 Version 23 of the API only added to version 22: `lantern_peer_trust`,
 `lantern_peer_identity`, the two `_with_trust()` functions,

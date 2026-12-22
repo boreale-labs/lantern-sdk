@@ -41,7 +41,6 @@ constexpr std::size_t code_symbols       = 8; // 40 bits
 constexpr std::size_t poll_bytes         = 24; // 192 bits: whoever has it collects the token
 constexpr std::size_t id_bytes           = 9;
 constexpr std::size_t token_bytes        = 32; // 256 bits
-constexpr std::size_t max_device_name    = 512;
 // Addresses kept by the limits, then the idle ones are forgotten first
 constexpr std::size_t max_addresses = 10000;
 constexpr int code_attempts         = 8;
@@ -69,16 +68,6 @@ std::optional<ProblemError> draw(const ServerState& state, std::span<std::uint8_
     return std::nullopt;
 }
 
-bool has_control(std::string_view text) noexcept
-{
-    return std::ranges::any_of(text,
-        [](char c)
-        {
-            const auto byte = static_cast<unsigned char>(c);
-            return byte < 0x20 || byte == 0x7f;
-        });
-}
-
 // The seconds to wait before `key` has another event, or 0 when it may, and
 // then the event is recorded when `record`. A fixed number of events in a
 // window of seconds, per address. The table is bounded: it is swept of the
@@ -86,7 +75,7 @@ bool has_control(std::string_view text) noexcept
 // holds `max_addresses` live ones, an address it has not seen waits the time
 // the oldest event takes to leave the window (nothing live is evicted, as
 // with the nonces). The caller holds the mutex.
-std::int64_t limit(std::pmr::unordered_map<String, Vector<std::int64_t>>& hits, std::int64_t& swept,
+std::int64_t rate_limit(std::pmr::unordered_map<String, Vector<std::int64_t>>& hits, std::int64_t& swept,
     std::string_view key, std::uint32_t count, std::uint32_t window, std::int64_t now, bool record,
     const Allocator& allocator)
 {
@@ -358,6 +347,23 @@ String html_escape(std::string_view text, const Allocator& allocator)
 namespace detail
 {
 
+ProblemError token_problem(const ServerState& state, std::string_view detail, bool invalid_token)
+{
+    return unauthorized(state, detail, invalid_token);
+}
+
+ProblemError slow_problem(const ServerState& state, std::int64_t wait, std::string_view detail)
+{
+    return slow_down(state, wait, detail);
+}
+
+std::int64_t rate_wait(std::pmr::unordered_map<String, Vector<std::int64_t>>& hits, std::int64_t& swept,
+    std::string_view key, std::uint32_t count, std::uint32_t window, std::int64_t now, bool record,
+    const Allocator& allocator)
+{
+    return rate_limit(hits, swept, key, count, window, now, record, allocator);
+}
+
 namespace
 {
 
@@ -602,13 +608,15 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
         [](BindContext& c, PairingRequest& value) { return bind(c, value); });
     if (!bound || !*bound)
         return std::unexpected(
-            bad_request(state, "A pairing request is {schema, device, scopes, key?, invitation?}."));
+            bad_request(state, "A pairing request is {schema, device, scopes, key?, invitation?, app?}."));
     const PairingRequest& doc = **bound;
 
-    const std::string_view device = trim(doc.device);
-    if (device.empty() || device.size() > max_device_name || has_control(device))
-        return std::unexpected(bad_request(
-            state, "device is the device's name, 512 bytes at most, without control characters."));
+    const auto device = device_name_of(state, doc.device);
+    if (!device)
+        return std::unexpected(device.error());
+    auto app = client_app_of(state, doc.app);
+    if (!app)
+        return std::unexpected(std::move(app.error()));
     Vector<std::string_view> asked(state.allocator);
     for (const String& scope : doc.scopes)
         asked.push_back(scope);
@@ -616,7 +624,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     if (scopes.empty())
         return std::unexpected(bad_request(state,
             "scopes names none of library, saves, cheats, cheats.write, requests, admin, sync.read, "
-            "sync.write."));
+            "sync.write, account, messages."));
     std::optional<PublicKey> key;
     if (doc.key)
     {
@@ -637,7 +645,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     std::optional<StoredAccount> account;
     {
         const std::scoped_lock lock(state.runtime.mutex);
-        const std::int64_t wait = limit(state.runtime.pairing_hits, state.runtime.pairing_swept,
+        const std::int64_t wait = rate_limit(state.runtime.pairing_hits, state.runtime.pairing_swept,
             limiter_key(request.remote, state.allocator), state.pairing_requests, state.pairing_window, now,
             true, state.allocator);
         if (wait != 0)
@@ -646,9 +654,9 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
         // attempts that fail are limited per address, as pairing codes are
         if (!doc.invitation.empty())
         {
-            const std::int64_t attempts = limit(state.runtime.invitation_hits, state.runtime.invitation_swept,
-                limiter_key(request.remote, state.allocator), state.invitation_attempts,
-                state.invitation_window, now, false, state.allocator);
+            const std::int64_t attempts = rate_limit(state.runtime.invitation_hits,
+                state.runtime.invitation_swept, limiter_key(request.remote, state.allocator),
+                state.invitation_attempts, state.invitation_window, now, false, state.allocator);
             if (attempts != 0)
                 return std::unexpected(
                     slow_down(state, attempts, "Too many attempts at invitations from this address."));
@@ -668,7 +676,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
             }
             if (!account)
             {
-                std::ignore = limit(state.runtime.invitation_hits, state.runtime.invitation_swept,
+                std::ignore = rate_limit(state.runtime.invitation_hits, state.runtime.invitation_swept,
                     limiter_key(request.remote, state.allocator), state.invitation_attempts,
                     state.invitation_window, now, true, state.allocator);
                 return std::unexpected(make_problem(state, 410, Code::gone,
@@ -678,7 +686,8 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     }
 
     PendingPairing entry(state.allocator);
-    entry.device.assign(device);
+    entry.device   = *device;
+    entry.app      = std::move(*app);
     entry.scopes   = std::move(scopes);
     entry.key      = key;
     entry.created  = now;
@@ -863,6 +872,7 @@ Result<std::optional<Vector<String>>> approve_entry(const ServerState& state, co
     if (cap)
         device.rating_cap.emplace(*cap, allocator);
     device.invitation.assign(invitation);
+    device.app = with_allocator(entry.app, allocator);
     std::optional<std::int64_t> lifetime;
     if (state.token_lifetime != 0)
     {
@@ -887,6 +897,12 @@ Result<std::optional<Vector<String>>> approve_entry(const ServerState& state, co
             return std::unexpected(revoked.error());
         return std::optional<Vector<String>> {};
     }
+    StoredActivity paired(allocator);
+    paired.user      = device.user;
+    paired.kind      = "signed_in";
+    paired.device    = device.name;
+    paired.device_id = device.id;
+    note_activity(state, std::move(paired));
     return std::optional<Vector<String>>(std::move(granted));
 }
 

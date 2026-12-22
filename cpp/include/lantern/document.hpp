@@ -50,6 +50,7 @@ class BindContext
 
     [[nodiscard]] json::Reader& reader() noexcept { return reader_; }
     [[nodiscard]] Allocator allocator() const noexcept { return allocator_; }
+    [[nodiscard]] const json::Limits& limits() const noexcept { return reader_.limits(); }
     [[nodiscard]] const Error& error() const noexcept { return reader_.error(); }
     [[nodiscard]] bool failed() const noexcept { return reader_.failed(); }
 
@@ -144,6 +145,31 @@ class BindContext
     json::Event pending_ = json::Event::end;
     bool has_pending_    = false;
 };
+
+// An optional field a reader ignores when it is not of its form, rather than
+// refusing the document (an app's `consoles`, § 6.1; a server's `about`,
+// § 4.2): `bind(BindContext&, T&)` binds its value, and `out` keeps what it
+// was when that fails. Only a text that is not JSON fails, as everywhere.
+template <class T, class Bind>
+[[nodiscard]] bool bind_ignored(BindContext& c, T& out, std::string_view where, Bind bind)
+{
+    String text(c.allocator());
+    if (!c.raw(text, where))
+        return false;
+    const DecodeOptions options { c.limits(), c.allocator().resource() };
+    Vector<char> scratch(options.limits.max_string, options.memory);
+    BindContext inner(text, options, scratch);
+    const auto take = [&](T&& value)
+    {
+        if (bind(inner, value))
+            out = std::move(value);
+    };
+    if constexpr (requires { out.get_allocator(); })
+        take(T(c.allocator()));
+    else
+        take(T {});
+    return true;
+}
 
 // Reads a document: the `schema` first, then the binding. A newer `schema`
 // gives an empty optional without binding anything.

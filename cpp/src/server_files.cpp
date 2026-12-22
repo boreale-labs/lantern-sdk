@@ -119,7 +119,10 @@ Answer file_route(const ServerState& state, const ServerRequest& request, const 
         return std::unexpected(detail::internal_error(state));
     if (!*found)
         return std::unexpected(detail::not_found(state, "No such file; read the app again."));
-    return serve_library_file(state, request, **found);
+    auto served = serve_library_file(state, request, **found);
+    if (served && request.method == "GET")
+        note_download(state, caller, name);
+    return served;
 }
 
 // GET <base>/v1/media/<name> (§ 7.1, L-7.1-2): an image of a title, on this

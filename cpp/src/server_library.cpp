@@ -6,6 +6,7 @@
 #include <chrono>
 
 #include <lantern/chunks.hpp>
+#include <lantern/consoles.hpp>
 #include <lantern/ed25519.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/json.hpp>
@@ -194,6 +195,17 @@ Result<void> check_draft(const AppDraft& draft)
             return fail(
                 Category::usage, "a mirror is HTTPS, or HTTP at a private network's address (§ 19.2)");
     }
+    // Annex A.1: the consoles are those of the platform's profile, never guessed
+    if (draft.consoles.size() > max_consoles)
+        return fail(Category::usage, "consoles names 8 consoles at most");
+    for (std::size_t i = 0; i < draft.consoles.size(); ++i)
+    {
+        const Profile* platform = find_profile(draft.platform);
+        if (platform == nullptr || !std::ranges::contains(platform->consoles, draft.consoles[i])
+            || std::ranges::contains(draft.consoles.first(i), draft.consoles[i]))
+            return fail(Category::usage,
+                "consoles names each console once, and only on a platform whose profile names several");
+    }
     // Annex A: what the platform's profile says of ids, types and formats
     const Profile* profile = find_profile(draft.platform);
     if (profile != nullptr
@@ -328,7 +340,7 @@ Result<void> check_homebrew_fields(const Homebrew& entry)
 // One package of `entry` (the library's own copy: a signature is told apart
 // by the address of its package) and its bytes: § 8.2, § 8.3, § 8.4.
 Result<PackageSignature> check_package(
-    const Homebrew& entry, const Package& package, std::span<const std::byte> content, bool is_main)
+    const Homebrew& entry, const Package& package, std::span<const std::byte> content, bool by_arch)
 {
     if (!is_format(package.format))
         return fail(Category::usage, "a package's format is 1 to 16 letters or digits");
@@ -340,7 +352,7 @@ Result<PackageSignature> check_package(
     const Profile* profile = find_profile(entry.platform);
     if (profile != nullptr && profile->arches.empty() && !package.arch.empty())
         return fail(Category::usage, "a platform of one architecture has packages without arch (§ 8.2)");
-    if (!is_main && package.arch.empty())
+    if (by_arch && package.arch.empty())
         return fail(Category::usage, "each of packages has its arch (§ 8.2)");
     if (package.mirrors.size() > max_mirrors)
         return fail(Category::usage, "a package has 8 mirrors at most");
@@ -414,14 +426,20 @@ Result<App> MemoryLibrary::add_app(const AppDraft& draft, std::span<const std::b
     part(draft.format);
     for (const std::string_view token : draft.requires_)
         part(token);
+    // Told apart from a token by its first character, which no token has
+    for (const std::string_view console : draft.consoles)
+    {
+        identity.update(std::string_view("@", 1));
+        part(console);
+    }
     const auto identity_hex = to_hex(identity.finish());
 
     App app(allocator_);
     app.id.assign("a_");
     app.id.append(identity_hex.data(), 18);
     if (std::ranges::any_of(apps_, [&](const App& other) { return other.id == app.id; }))
-        return fail(
-            Category::usage, "an app of that platform, app_id, version_code, format and requires is there");
+        return fail(Category::usage,
+            "an app of that platform, app_id, version_code, format, requires and consoles is there");
 
     const Digest sha256 = Sha256::of(content);
     const auto file_hex = to_hex(sha256);
@@ -438,6 +456,8 @@ Result<App> MemoryLibrary::add_app(const AppDraft& draft, std::span<const std::b
     app.format.assign(draft.format);
     for (const std::string_view token : draft.requires_)
         app.requires_.emplace_back(token);
+    for (const std::string_view console : draft.consoles)
+        app.consoles.emplace_back(console);
     for (const AppInclude& include : draft.includes)
         app.includes.emplace_back(include);
     app.sha256 = sha256;
@@ -674,7 +694,7 @@ String MemoryLibrary::keep_file(std::span<const std::byte> content, const Digest
     return path;
 }
 
-bool MemoryLibrary::uses_file(std::string_view name) const noexcept
+bool MemoryLibrary::uses_file(std::string_view name) const
 {
     const auto serves = [&](std::string_view file) { return file.ends_with(name); };
     if (std::ranges::any_of(apps_, [&](const App& app) { return serves(app.file); }))
@@ -682,23 +702,19 @@ bool MemoryLibrary::uses_file(std::string_view name) const noexcept
     return std::ranges::any_of(homebrew_,
         [&](const Homebrew& entry)
         {
-            return serves(entry.package.file)
-                || std::ranges::any_of(
-                    entry.packages, [&](const Package& package) { return serves(package.file); });
+            return std::ranges::any_of(packages_of(entry, allocator_),
+                [&](const Package* package) { return serves(package->file); });
         });
 }
 
 void MemoryLibrary::drop_unused_files(const Homebrew& gone)
 {
-    const auto drop = [&](const Package& package)
+    for (const Package* package : packages_of(gone, allocator_))
     {
-        const std::string_view name = std::string_view(package.file).substr(package.file.rfind('/') + 1);
+        const std::string_view name = std::string_view(package->file).substr(package->file.rfind('/') + 1);
         if (!uses_file(name))
             std::erase_if(files_, [&](const Stored& stored) { return stored.name == name; });
-    };
-    drop(gone.package);
-    for (const Package& package : gone.packages)
-        drop(package);
+    }
     prune_indexes();
 }
 
@@ -707,16 +723,27 @@ Result<Homebrew> MemoryLibrary::add_homebrew(
 {
     if (auto checked = check_homebrew_fields(entry); !checked)
         return std::unexpected(checked.error());
-    if (entry.packages.size() > 16 || contents.size() != 1 + entry.packages.size())
+    if (const std::string_view problem = console_problem(entry); !problem.empty())
+        return fail(Category::usage, problem);
+    if (entry.packages.size() > 16
+        || contents.size() != 1 + entry.packages.size() + entry.console_packages.size())
         return fail(Category::usage, "an entry has 16 more packages at most, and the bytes of each");
     // The library's own copy: verify_package_signature() tells the package of the entry from the others by
     // address
     Homebrew result(entry, allocator_);
+    // In the order of `contents`: the package, then `packages`, then `console_packages`
+    const auto nth = [&result](std::size_t i) -> Package&
+    {
+        if (i == 0)
+            return result.package;
+        return i <= result.packages.size() ? result.packages[i - 1]
+                                           : result.console_packages[i - 1 - result.packages.size()];
+    };
     std::optional<PublicKey> signer;
     for (std::size_t i = 0; i < contents.size(); ++i)
     {
-        const Package& package = i == 0 ? result.package : result.packages[i - 1];
-        const auto checked     = check_package(result, package, contents[i], i == 0);
+        const bool by_arch = i > 0 && i <= result.packages.size();
+        const auto checked = check_package(result, nth(i), contents[i], by_arch);
         if (!checked)
             return std::unexpected(checked.error());
         if (!checked->is_signed)
@@ -737,7 +764,7 @@ Result<Homebrew> MemoryLibrary::add_homebrew(
     // Everything is right: the files are served
     for (std::size_t i = 0; i < contents.size(); ++i)
     {
-        Package& package = i == 0 ? result.package : result.packages[i - 1];
+        Package& package = nth(i);
         package.file     = keep_file(contents[i], package.sha256);
         auto chunks      = chunks_of(contents[i], package.sha256);
         if (!chunks)
@@ -1179,11 +1206,9 @@ void MemoryLibrary::prune_indexes()
         }
         for (const Homebrew& entry : homebrew_)
         {
-            if (entry.package.chunks && uses(entry.package.sha256))
-                return true;
-            for (const Package& package : entry.packages)
+            for (const Package* package : packages_of(entry, allocator_))
             {
-                if (package.chunks && uses(package.sha256))
+                if (package->chunks && uses(package->sha256))
                     return true;
             }
         }

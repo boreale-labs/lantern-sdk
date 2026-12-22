@@ -18,12 +18,12 @@ constexpr std::size_t max_requires_data = 256;
 constexpr std::size_t max_accept        = 32;
 
 // "<what>: <detail>" in a buffer an Error takes.
-struct Message
+struct MessageText
 {
     std::array<char, 200> buffer {};
     std::size_t size = 0;
 
-    Message& operator<<(std::string_view part) noexcept
+    MessageText& operator<<(std::string_view part) noexcept
     {
         const std::size_t n = std::min(part.size(), buffer.size() - size);
         std::copy_n(part.data(), n, buffer.data() + size);
@@ -35,14 +35,14 @@ struct Message
 
 std::unexpected<Error> refuse(std::string_view what, std::string_view detail)
 {
-    Message message;
+    MessageText message;
     message << what << ": " << detail;
     return fail(Category::refused, message.view());
 }
 
 std::unexpected<Error> no_profile(std::string_view platform)
 {
-    Message message;
+    MessageText message;
     message << "no profile for the platform " << platform
             << ": a client installs nothing of it (SPEC.md 4.3)";
     return fail(Category::unsupported, message.view());
@@ -160,7 +160,7 @@ Result<const Package*> pick_package(const Homebrew& entry, std::string_view devi
     }
     if (entry.package.arch.empty())
         return &entry.package;
-    Message message;
+    MessageText message;
     message << entry.id << ": no package for the architecture " << device_arch;
     return fail(Category::unsupported, message.view());
 }

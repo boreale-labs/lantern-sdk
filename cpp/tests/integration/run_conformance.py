@@ -9,28 +9,27 @@ pairing and invitation checks leave their address rate limited for a while):
 - anonymously, against the public demo;
 - with the demo console's token and its device key (--token, --key), against
   the public demo: the signed requests, the scopes, the pairing flow, the
-  requests, and the administration API (--admin-writes: the suite makes an
-  account of its own and deletes it);
+  requests, the account and its messages, and the administration API
+  (--admin-writes: the suite makes an account of its own and deletes it);
 - with the same token against the private demo (`--private`), which asks for
   a token on the library;
 - with the same token against a demo that keeps no encrypted backup
   (`--no-encrypted-saves`), which must refuse one (L-9.4-5);
 - twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores,
   persist.hpp): once on a folder that is empty, once on the folder the first left, as after a restart (the
-  accounts, the requests and the sync data of the first are there, and the checks still pass).
+  accounts, their messages, the requests and the sync data of the first are there, and the checks still pass).
 
 Each run starts the demo (examples/demo_server.cpp, on a free loopback port,
 which the demo prints as its URL), runs `run.py URL --origin ORIGIN`, and stops
 the demo. It fails when a check fails, when a check of the families the demo
 serves (the library with its titles, changes and sections, homebrew, cheats, saves with the encrypted ones,
-requests, administration with its invitations and rating caps, events with their long poll, grants for peers,
-sync, pairing, signatures) is not a pass, when an unexpected
-warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests, +admin,
-+events, +peers and +sync are not among the levels reached (without one the suite cannot check signed requests, nor
-the saves, which need the scope `saves`, and says so).
-Warnings allowed: plain HTTP on loopback, the family `account` (§ 5.8), which this server does not offer yet, and
-JSON that is not compressed with zstd or br unless the build links libzstd or libbrotli (`--compressed`:
-compression.json must then pass). Standard library only; the suite's schema checks need jsonschema and referencing
+requests, the account, messages, administration with its invitations and rating caps, events with their long poll,
+grants for peers, sync, pairing, signatures) is not a pass, when an unexpected
+warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests,
++account, +messages, +admin, +events, +peers and +sync are not among the levels reached (without one the suite cannot
+check signed requests, nor the saves, which need the scope `saves`, and says so).
+Warnings allowed: plain HTTP on loopback, and JSON that is not compressed with zstd or br unless the build links
+libzstd or libbrotli (`--compressed`: compression.json must then pass). Standard library only; the suite's schema checks need jsonschema and referencing
 (spec/tools/requirements.txt), and are left out without them.
 """
 import argparse
@@ -63,6 +62,8 @@ LIBRARY = [
     "documents.date", "language.problem", "features.library",
     "cors.preflight", "cors.max-age", "cors.responses", "cors.other-origin", "cors.credentials",
 ]
+# What the server says of itself (§ 4.2), its icon included, the same for every caller.
+ABOUT = ["handshake.about"]
 # The families the library offers beside the apps: changes (§ 6.4), sections (§ 6.5; the suite only
 # probes the route, as `features.sections`) and titles (§ 7), images and title changes included.
 CATALOG = [
@@ -87,6 +88,19 @@ SAVES = [
 ENCRYPTED_SAVES = ["e2e.upload"]
 # Requests for games (§ 11), for a token with the scope requests.
 REQUESTS = ["features.requests", "requests.list", "requests.create", "requests.delete"]
+# One's own account (§ 5.8), for a token with the scope account: what it says, its devices, its activity, the
+# calling device's name and app, a download noted once, signing out; and, with an account the suite makes, that each
+# sees its own alone.
+ACCOUNT = [
+    "features.account", "account.offered", "account.view", "account.devices", "account.activity", "account.device",
+    "account.download", "account.sign-out", "account.own",
+]
+# Messages with the administrators (§ 5.9), for a token with the scopes messages and admin: the limits, the listing,
+# what is refused, a message kept once, the answers, the event, the messages a minute.
+MESSAGES = [
+    "features.messages", "messages.limits", "messages.list", "messages.refused", "messages.write", "messages.admin",
+    "messages.event", "messages.rate-limit",
+]
 # The administration API (§ 5.5-5.7), for a token with the scope admin: accounts (the suite makes one of its own
 # and deletes it: --admin-writes), pairings approved with a rating cap that hides what is above it, refused, devices
 # revoked, an invitation redeemed, the requests of every account decided.
@@ -136,27 +150,27 @@ PRIVATE = ["auth.missing"]
 NO_ENCRYPTED = ["e2e.not-offered"]
 # Anonymous callers: writing a cheat set is refused
 ANONYMOUS = ["cheats.write"]
-# Plain HTTP on loopback, and JSON that the server does not compress (§ 2.1). account.offered is pending: this
-# server issues tokens and does not offer the family `account` yet (§ 5.8); it goes from here once it does.
-WARNINGS = ["transport.https", "compression.json", "account.offered"]
+# Plain HTTP on loopback, and JSON that the server does not compress (§ 2.1).
+WARNINGS = ["transport.https", "compression.json"]
 
-BASE = LIBRARY + CATALOG + HOMEBREW + CHEATS + DELTAS + PAIRING
-CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+requests", "+admin", "+events",
-               "+peers", "+sync", "+deltas")
+BASE = LIBRARY + ABOUT + CATALOG + HOMEBREW + CHEATS + DELTAS + PAIRING
+CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+requests", "+account",
+               "+messages", "+admin", "+events", "+peers", "+sync", "+deltas")
 
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)
 RUNS = [
     ("anonymous", [], False, (), BASE + ANONYMOUS),
     ("token", [], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
     ("private, with a token", ["--private"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ADMIN + EVENTS + PEERS + SYNC + PRIVATE),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC
+     + PRIVATE),
     ("without encrypted saves", ["--no-encrypted-saves"], True, CORE_LEVELS,
-     BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
     ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
     ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
 ]
 
 

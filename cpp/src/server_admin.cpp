@@ -45,57 +45,6 @@ bool has_control(std::string_view text) noexcept
         });
 }
 
-// The sort key of a document listed by its id alone.
-detail::SortKey key_of(std::int64_t major, std::string_view id, const Allocator& allocator)
-{
-    detail::SortKey key(allocator);
-    key.major = major;
-    key.id.assign(id);
-    return key;
-}
-
-// A page of `count` documents with the keys `keys`: `write` writes the object of one, by its index.
-template <typename Write>
-Answer page_of(const ServerState& state, const ServerRequest& request, std::span<const detail::SortKey> keys,
-    std::string_view scope, Write write)
-{
-    const auto window = detail::page_window(state, request, keys, scope);
-    if (!window)
-        return std::unexpected(window.error());
-    String out(state.allocator);
-    json::Writer w(out);
-    w.begin_object();
-    w.key("schema");
-    w.number(known_schema);
-    w.key("items");
-    w.begin_array();
-    for (std::size_t i = window->from; i < window->from + window->count; ++i)
-    {
-        w.begin_object();
-        write(w, window->order[i]);
-        w.end_object();
-    }
-    w.end_array();
-    w.key("total");
-    w.number(static_cast<std::uint64_t>(keys.size()));
-    w.key("next");
-    if (window->next.empty())
-        w.null();
-    else
-        w.string(window->next);
-    w.end_object();
-    return detail::json_response(state, request, std::move(out));
-}
-
-void write_scopes(json::Writer& w, const Vector<String>& scopes)
-{
-    w.key("scopes");
-    w.begin_array();
-    for (const String& scope : scopes)
-        w.string(scope);
-    w.end_array();
-}
-
 // An account as listed (§ 5.7), in an object the caller has opened.
 void write_user_members(
     json::Writer& w, const StoredAccount& account, std::uint64_t devices, const Allocator& allocator)
@@ -104,7 +53,7 @@ void write_user_members(
     w.string(account.name);
     w.key("state");
     w.string(account.frozen ? "frozen" : "active");
-    write_scopes(w, account.scopes);
+    detail::write_scopes(w, account.scopes);
     w.key("devices");
     w.number(devices);
     w.key("created");
@@ -151,7 +100,7 @@ std::expected<Vector<String>, ProblemError> checked_scopes(
             String why(what, state.allocator);
             why.append(
                 " is a list of scopes: library, saves, cheats, cheats.write, requests, admin, sync.read, "
-                "sync.write.");
+                "sync.write, account, messages.");
             return std::unexpected(detail::bad_request(state, why));
         }
     }
@@ -174,9 +123,9 @@ Answer users_route(const ServerState& state, const ServerRequest& request)
             return std::unexpected(detail::internal_error(state));
         Vector<detail::SortKey> keys(state.allocator);
         for (const StoredAccount& account : *accounts)
-            keys.push_back(key_of(0, account.name, state.allocator));
+            keys.push_back(detail::key_of(0, account.name, state.allocator));
         const std::array<std::string_view, 1> parts { "admin-users" };
-        return page_of(state, request, keys, detail::scope_of(parts, state.allocator),
+        return detail::page_of(state, request, keys, detail::scope_of(parts, state.allocator),
             [&](json::Writer& w, std::size_t i)
             {
                 const StoredAccount& account = (*accounts)[i];
@@ -234,7 +183,8 @@ Answer user_route(
             return std::unexpected(detail::internal_error(state));
         if (!*deleted)
             return std::unexpected(detail::not_found(state, "No such account."));
-        // Its save backups, requests and sync data go with it, at once and whole (L-5.7-7, L-20.5-3)
+        // Its save backups, requests, activity, messages and sync data go with it, at once and whole
+        // (L-5.7-7, L-20.5-3)
         if (state.saves != nullptr)
         {
             const std::scoped_lock lock(state.saves_mutex);
@@ -247,6 +197,8 @@ Answer user_route(
             if (auto erased = state.requests->forget(name); !erased)
                 return std::unexpected(detail::internal_error(state));
         }
+        if (auto erased = detail::forget_account_data(state, name); !erased)
+            return std::unexpected(detail::internal_error(state));
         if (auto erased = detail::forget_sync(state, name); !erased)
             return std::unexpected(detail::internal_error(state));
         return detail::no_content(state, request);
@@ -297,9 +249,9 @@ Answer devices_route(const ServerState& state, const ServerRequest& request)
         return std::unexpected(detail::internal_error(state));
     Vector<detail::SortKey> keys(state.allocator);
     for (const PairedDevice& device : *devices)
-        keys.push_back(key_of(device.created, device.id, state.allocator));
+        keys.push_back(detail::key_of(device.created, device.id, state.allocator));
     const std::array<std::string_view, 2> parts { "admin-devices", user };
-    return page_of(state, request, keys, detail::scope_of(parts, state.allocator),
+    return detail::page_of(state, request, keys, detail::scope_of(parts, state.allocator),
         [&](json::Writer& w, std::size_t i)
         {
             const PairedDevice& device = (*devices)[i];
@@ -309,7 +261,7 @@ Answer devices_route(const ServerState& state, const ServerRequest& request)
             w.string(device.user);
             w.key("device");
             w.string(device.name);
-            write_scopes(w, device.scopes);
+            detail::write_scopes(w, device.scopes);
             w.key("created");
             w.string(detail::utc_text(device.created, state.allocator));
             w.key("bound");
@@ -336,12 +288,19 @@ Answer devices_route(const ServerState& state, const ServerRequest& request)
                 w.key("expires");
                 w.string(detail::utc_text(*device.expires, state.allocator));
             }
+            if (device.app)
+                detail::write_client_app(w, *device.app);
+            if (device.last_used)
+            {
+                w.key("last_used");
+                w.string(detail::utc_text(*device.last_used, state.allocator));
+            }
         });
 }
 
 Answer device_route(const ServerState& state, const ServerRequest& request, std::string_view id)
 {
-    const auto revoked = state.accounts->revoke_device(id);
+    const auto revoked = detail::revoke_device(state, id, {});
     if (!revoked)
         return std::unexpected(detail::internal_error(state));
     if (!*revoked)
@@ -356,9 +315,9 @@ Answer pairings_route(const ServerState& state, const ServerRequest& request)
         return std::unexpected(detail::internal_error(state));
     Vector<detail::SortKey> keys(state.allocator);
     for (const PendingPairing& entry : *waiting)
-        keys.push_back(key_of(entry.created, entry.id, state.allocator));
+        keys.push_back(detail::key_of(entry.created, entry.id, state.allocator));
     const std::array<std::string_view, 1> parts { "admin-pairings" };
-    return page_of(state, request, keys, detail::scope_of(parts, state.allocator),
+    return detail::page_of(state, request, keys, detail::scope_of(parts, state.allocator),
         [&](json::Writer& w, std::size_t i)
         {
             const PendingPairing& entry = (*waiting)[i];
@@ -368,7 +327,9 @@ Answer pairings_route(const ServerState& state, const ServerRequest& request)
             w.string(entry.code);
             w.key("device");
             w.string(entry.device);
-            write_scopes(w, entry.scopes);
+            if (entry.app)
+                detail::write_client_app(w, *entry.app);
+            detail::write_scopes(w, entry.scopes);
             if (entry.key)
             {
                 const auto shown
@@ -469,7 +430,7 @@ void write_invitation_members(
     w.string(link);
     w.key("user");
     w.string(item.user);
-    write_scopes(w, item.scopes);
+    detail::write_scopes(w, item.scopes);
     w.key("expires");
     w.string(detail::utc_text(item.expires, allocator));
     w.key("devices");
@@ -500,7 +461,7 @@ Answer invitations_route(const ServerState& state, const ServerRequest& request)
     {
         Vector<detail::SortKey> keys(state.allocator);
         for (const StoredInvitation& item : *kept)
-            keys.push_back(key_of(item.created, item.id, state.allocator));
+            keys.push_back(detail::key_of(item.created, item.id, state.allocator));
         Vector<String> links(state.allocator);
         for (const StoredInvitation& item : *kept)
         {
@@ -510,7 +471,7 @@ Answer invitations_route(const ServerState& state, const ServerRequest& request)
             links.push_back(std::move(*link));
         }
         const std::array<std::string_view, 1> parts { "admin-invitations" };
-        return page_of(state, request, keys, detail::scope_of(parts, state.allocator),
+        return detail::page_of(state, request, keys, detail::scope_of(parts, state.allocator),
             [&](json::Writer& w, std::size_t i)
             { write_invitation_members(w, (*kept)[i], links[i], state.allocator); });
     }
@@ -623,6 +584,8 @@ std::string_view admin_methods(std::string_view resource, bool has_id) noexcept
         return has_id ? "DELETE" : "GET, HEAD, POST";
     if (resource == "requests")
         return has_id ? "POST" : "GET, HEAD";
+    if (resource == "messages" && !has_id)
+        return "GET, HEAD, POST";
     return {};
 }
 
@@ -640,6 +603,8 @@ Answer admin_route(const ServerState& state, const ServerRequest& request, const
         return has_id ? invitation_route(state, request, id) : invitations_route(state, request);
     if (resource == "requests")
         return has_id ? admin_request_route(state, request, id) : admin_requests_route(state, request);
+    if (resource == "messages")
+        return admin_messages_route(state, request, caller);
     return std::unexpected(not_found(state, "No such route on this server."));
 }
 
