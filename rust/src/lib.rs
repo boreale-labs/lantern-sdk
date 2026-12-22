@@ -10,6 +10,7 @@ pub mod bytes;
 pub mod canonical;
 pub mod chunks;
 pub mod client;
+pub mod consoles;
 pub mod digest;
 pub mod discovery;
 pub mod documents;
@@ -24,7 +25,9 @@ pub mod homebrew;
 pub mod http;
 #[cfg(feature = "http")]
 pub mod http_transport;
+pub mod icon;
 pub mod limits;
+mod messages;
 pub mod missing;
 pub mod pairing;
 pub mod peer_trust;

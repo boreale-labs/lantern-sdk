@@ -4,10 +4,12 @@ use super::{
     Call, Client, DeviceKey, Error, Pairing, PairingCode, PairingToken, Result, SCHEMA, Transport,
     Value, check_pairing_code, document, json, set,
 };
+use crate::generated::models::ClientApp;
 
 impl<T: Transport> Client<T> {
     /// Starts a pairing: the device asks `scopes`, with a key that binds the
-    /// token to it when `key` is given. Show the code, then poll.
+    /// token to it when `key` is given, and says which `app` it runs (§ 5.2),
+    /// which whoever approves is shown. Show the code, then poll.
     ///
     /// # Errors
     ///
@@ -19,6 +21,7 @@ impl<T: Transport> Client<T> {
         scopes: &[&str],
         key: Option<DeviceKey>,
         invitation: Option<&str>,
+        app: Option<&ClientApp>,
     ) -> Result<Pairing> {
         if self.hello.is_none() {
             self.handshake()?;
@@ -44,6 +47,10 @@ impl<T: Transport> Client<T> {
         }
         if let Some(i) = invitation {
             set(&mut body, "invitation", Value::String(i.to_owned()));
+        }
+        if let Some(app) = app {
+            super::account::check_app(app)?;
+            set(&mut body, "app", json!(app));
         }
         let mut call = Call::get("pairing", "/pairing");
         call.method = "POST";

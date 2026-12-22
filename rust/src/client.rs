@@ -30,6 +30,7 @@ use crate::signatures::DeviceKey;
 use crate::transport::{Headers, Request, Response, Transport, read_body, token_ok};
 use crate::vocabulary::FAMILIES;
 
+mod account;
 mod admin;
 mod cheats;
 mod delta;
@@ -37,17 +38,20 @@ mod downloads;
 mod events;
 mod homebrew;
 mod library;
+mod messages;
 mod pairing;
 mod requests;
 mod saves;
 mod sources;
 mod sync;
 
+pub use account::ACTIVITY_KINDS;
 pub use admin::{AdminDevicesOptions, AdminList, AdminRequestsOptions, Approval};
 pub use delta::DeltaReport;
 pub use events::{EventStream, EventsOptions, StopHandle, events_of};
 pub use homebrew::HomebrewOptions;
 pub use library::{AppsOptions, MissingOptions};
+pub use messages::AdminMessagesOptions;
 pub use saves::{SaveMeta, UploadState};
 pub use sources::{PeerTransport, Source, Sources};
 pub use sync::{PushOptions, SyncPull, Syncer};

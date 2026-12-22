@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use super::auth::Caller;
 use super::{Library, LibraryError, Problem, Request, Server};
 use crate::generated::models::{App, Homebrew, Rating, RatingCap};
+use crate::homebrew::packages_of;
 use crate::ratings::hidden_by_cap;
 
 /// Whether a caller's cap hides a title, by its platform and id.
@@ -95,11 +96,10 @@ impl Server {
         }
         if self.lib.offers("homebrew") {
             let entries = self.lib.homebrew(&[]).map_err(|e| self.fail(request, e))?;
-            return Ok(entries.iter().filter(|e| hider.hides_homebrew(e)).any(|e| {
-                std::iter::once(&e.package)
-                    .chain(e.packages.iter().flatten())
-                    .any(|p| p.file.ends_with(&tail))
-            }));
+            return Ok(entries
+                .iter()
+                .filter(|e| hider.hides_homebrew(e))
+                .any(|e| packages_of(e).any(|p| p.file.ends_with(&tail))));
         }
         Ok(false)
     }

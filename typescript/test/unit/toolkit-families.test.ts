@@ -340,6 +340,24 @@ describe("save backups in one request (SPEC.md § 9.2)", () => {
     ]);
     assert.deepEqual(await titles(CAPPED, capped), [["save", OWN]]);
   });
+
+  test("the event request of a title above the rating cap is not sent, to an admin either (L-11-6)", async () => {
+    const app = await lantern();
+    const scopes = [...ALL, "admin"];
+    const boss = "et_test-boss-0123456789abcdef0123456789abcdef";
+    (app.accounts as MemoryAccounts).addToken(boss, "mira", "Mira's small console", scopes, { ratingCap: { age: 3 } });
+    const from = await since(app, LEA);
+    for (const title_id of [LUMEN, OWN]) {
+      const json = { schema: 1, platform: "switch", title_id };
+      const made = await call(app, "POST", "requests", { token: LEA, platform: "switch", json });
+      assert.equal(made.status, 201);
+      const gone = await call(app, "DELETE", `requests/${made.json["id"]}`, { token: LEA, platform: "switch" });
+      assert.equal(gone.status, 204);
+    }
+    const titles = async (token: string) => (await events(app, token, from)).map((e) => e.data["title_id"]);
+    for (const token of [LEA, DEMO_TOKEN]) assert.deepEqual(await titles(token), [LUMEN, LUMEN, OWN, OWN]);
+    for (const token of [CAPPED, boss]) assert.deepEqual(await titles(token), [OWN, OWN]);
+  });
 });
 
 describe("resumable uploads (SPEC.md § 9.3)", () => {

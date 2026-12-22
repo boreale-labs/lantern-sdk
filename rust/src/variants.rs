@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::consoles::console_check;
 use crate::generated::models::App;
 use crate::vocabulary::pattern;
 
@@ -84,13 +85,22 @@ pub fn install_decision(
 }
 
 /// The variant a client installs by default among apps that share an
-/// `app_id` and a `version_code` (Annex B.15): the fewest `requires`, then the
+/// `app_id` and a `version_code` (Annex B.15): on the device's `console`
+/// (`switch2`; `None` when the client cannot tell), one whose `consoles` lists
+/// it, then one without `consoles`, then the others (which
+/// [`console_check`] warns of); among those, the fewest `requires`, then the
 /// smallest `size`, then the smaller `id`, so that two clients agree. `None`
 /// for no variant.
 #[must_use]
-pub fn prefer_variant(variants: &[App]) -> Option<&App> {
+pub fn prefer_variant<'a>(variants: &'a [App], console: Option<&str>) -> Option<&'a App> {
     variants.iter().min_by(|a, b| {
-        let key = |app: &App| (app.requires.as_ref().map_or(0, Vec::len), app.size);
+        let key = |app: &App| {
+            (
+                console_check(app, console, None),
+                app.requires.as_ref().map_or(0, Vec::len),
+                app.size,
+            )
+        };
         key(a).cmp(&key(b)).then_with(|| a.id.cmp(&b.id))
     })
 }

@@ -343,7 +343,7 @@ fn pairing_polls_until_the_token_arrives() {
     });
     let mut client = Client::new(URL, fake.clone(), options(1000.0)).unwrap();
     let pairing = client
-        .pair("Test console", &["library", "saves"], Some(key), None)
+        .pair("Test console", &["library", "saves"], Some(key), None, None)
         .unwrap();
     assert_eq!(pairing.code(), "KQ4M-7TXD");
     assert_eq!(
@@ -406,7 +406,7 @@ fn pairing_refuses_an_interval_outside_one_to_sixty() {
         });
         let mut client = Client::new(URL, fake, options(0.0)).unwrap();
         let err = client
-            .pair("Test console", &["library"], None, None)
+            .pair("Test console", &["library"], None, None, None)
             .unwrap_err();
         assert!(
             matches!(err, Error::Document { .. }),

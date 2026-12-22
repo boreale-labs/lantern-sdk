@@ -35,6 +35,7 @@ use crate::generated::models::{
 };
 use crate::homebrew::check_package;
 use crate::http::{content_range, origin, plain_http_allowed};
+use crate::icon::{ICON_LIMIT, icon_problem};
 use crate::limits::{CHEAT_SET, CHUNK_INDEX, JSON_DOCUMENT, PAGES, clip, load_json};
 use crate::missing::missing;
 use crate::transport::{Headers, Request, Transport, read_body};
@@ -632,6 +633,22 @@ impl<S: StaticSource> StaticLibrary<S> {
             .r#static
             .as_ref()
             .map_or("", |s| s.generated.as_str())
+    }
+
+    /// The library's icon (SPEC.md § 4.2, `about.icon`), checked before anything
+    /// decodes it (L-4.2-13, L-4.2-15); `None` when it has none, or one that
+    /// fails: show something of your own, and no error.
+    #[must_use]
+    pub fn server_icon(&self) -> Option<Vec<u8>> {
+        let icon = self.hello.about.as_ref()?.icon.as_ref()?;
+        let size = usize::try_from(icon.size)
+            .ok()
+            .filter(|n| (1..=ICON_LIMIT).contains(n))?;
+        if !relative_ok(&icon.url) {
+            return None;
+        }
+        let data = self.source.read(&icon.url, size).ok()??;
+        icon_problem(icon, &data).is_none().then_some(data)
     }
 
     /// The platforms it holds.

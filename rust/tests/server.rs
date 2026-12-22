@@ -39,7 +39,7 @@ impl Entropy for Counter {
 fn server_with(tune: impl FnOnce(&mut Options)) -> Server {
     let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
     options.base = demo::BASE.to_owned();
-    options.motd = "A fictional library, for tests.".to_owned();
+    options.motd = "A fictional library, for tests.".into();
     options.cors_origins = vec![demo::ORIGIN.to_owned()];
     tune(&mut options);
     Server::new(Arc::new(demo::library(Arc::new(Counter)).unwrap()), options).unwrap()

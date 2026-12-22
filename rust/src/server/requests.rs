@@ -196,6 +196,17 @@ impl Server {
         self.failed(request, &error.to_string())
     }
 
+    /// How many requests an account has.
+    pub(super) fn count_requests(&self, request: &Request, name: &str) -> Result<usize, Problem> {
+        let requests = self.requests_of()?;
+        let _only_one = requests.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        requests
+            .store
+            .requests(Some(name))
+            .map(|found| found.len())
+            .map_err(|e| self.requests_failed(request, &e))
+    }
+
     /// Erases an account's requests (SPEC.md § 5.7, L-5.7-7).
     pub(super) fn forget_requests(&self, request: &Request, name: &str) -> Result<(), Problem> {
         let Some(requests) = &self.requests else {
@@ -222,7 +233,7 @@ impl Server {
     }
 
     /// A title's name: from the library's titles, else its apps.
-    fn title_name(&self, platform: &str, title_id: &str) -> Option<String> {
+    pub(super) fn title_name(&self, platform: &str, title_id: &str) -> Option<String> {
         if self.lib.offers("titles")
             && let Ok(titles) = self.lib.titles(&[])
             && let Some(title) = titles
@@ -350,12 +361,13 @@ impl Server {
         };
         requests.store.add(made.clone()).map_err(fail)?;
         self.request_event(&made, "open");
+        self.note_title(caller, "request", &made.platform, &made.title_id);
         let mut doc = made.doc(false);
         doc.schema = Some(SCHEMA);
         json_reply(request, 201, &doc)
     }
 
-    fn owner_of(caller: &Caller) -> Result<&str, Problem> {
+    pub(super) fn owner_of(caller: &Caller) -> Result<&str, Problem> {
         caller
             .name
             .as_deref()
