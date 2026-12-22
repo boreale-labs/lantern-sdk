@@ -166,7 +166,7 @@ LANTERN_API lantern_status lantern_activity_store_create(const lantern_activity_
             return c.add != nullptr && c.activity != nullptr && c.purge != nullptr && c.forget != nullptr;
         },
         &impl, error);
-    if (status != LANTERN_OK)
+    if (status != LANTERN_OK || impl == nullptr)
         return status;
     *out = give_store(impl->resource(), impl, impl, LANTERN_DURABLE_NOTHING);
     return LANTERN_OK;

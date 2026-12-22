@@ -280,7 +280,7 @@ LANTERN_API lantern_status lantern_message_store_create(const lantern_message_ca
     *out                        = nullptr;
     CallbackMessageStore* impl  = nullptr;
     const lantern_status status = make_callbacks(callbacks, allocator, complete, &impl, error);
-    if (status != LANTERN_OK)
+    if (status != LANTERN_OK || impl == nullptr)
         return status;
     *out = give_store(impl->resource(), impl, impl, LANTERN_DURABLE_NOTHING);
     return LANTERN_OK;
