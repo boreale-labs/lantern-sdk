@@ -133,6 +133,7 @@ add_library(lantern
     src/sync.cpp
     src/sync_client.cpp
     src/sync_store.cpp
+    src/telemetry.cpp
     src/tls.cpp
     src/url.cpp
     src/writes.cpp

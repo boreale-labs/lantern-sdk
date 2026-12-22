@@ -55,6 +55,7 @@ if (LANTERN_BUILD_TESTS)
         unit/profiles_tests.cpp
         unit/requires_tests.cpp
         unit/system_tests.cpp
+        unit/telemetry_tests.cpp
         unit/server_auth_tests.cpp
         unit/server_catalog_tests.cpp
         unit/server_deltas_tests.cpp
@@ -102,7 +103,7 @@ if (LANTERN_BUILD_TESTS)
         "crypto=crypto_tests,signing_tests,encrypted_save_tests"
         "codecs=deflate_tests,inflate_tests,compression_cache_tests,coding_tests"
         "server=server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_tests,static_export_tests"
-        "client=client_tests,app_backups_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,v07_tests,v09_tests,v11_tests")
+        "client=client_tests,app_backups_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,telemetry_tests,v07_tests,v09_tests,v11_tests")
     set(LANTERN_UNIT_NAMED "")
     foreach (entry IN LISTS LANTERN_UNIT_GROUPS)
         string(REGEX MATCH "^([a-z]+)=(.*)$" unused "${entry}")
@@ -137,7 +138,7 @@ if (LANTERN_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter)
     if (Python3_FOUND AND TARGET lantern_posix_http)
         add_executable(lantern_integration_tests integration/main.cpp integration/client_tests.cpp
-            integration/app_backups_tests.cpp integration/v04_tests.cpp integration/v05_tests.cpp integration/v07_tests.cpp integration/v09_tests.cpp integration/hostile_tests.cpp)
+            integration/app_backups_tests.cpp integration/v04_tests.cpp integration/v05_tests.cpp integration/v07_tests.cpp integration/v09_tests.cpp integration/telemetry_tests.cpp integration/hostile_tests.cpp)
         target_link_libraries(lantern_integration_tests PRIVATE Lantern::lantern Lantern::posix_http lantern_doctest)
         lantern_warnings(lantern_integration_tests)
         if (LANTERN_NO_EXCEPTIONS)
