@@ -219,6 +219,18 @@ WITH_TOKEN = [
     "discovery.reply",
     "invitations.rate-limit",
     "pairing.rate-limit",
+    # Messages, and what they hold beyond a text.
+    "messages.limits",
+    "messages.list",
+    "messages.refused",
+    "messages.write",
+    "messages.admin",
+    "messages.parts",
+    "messages.quiet",
+    "messages.image",
+    "messages.answer",
+    "messages.views",
+    "messages.event",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
 LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas"  # noqa: E501

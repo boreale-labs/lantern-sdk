@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import secrets
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 
 from lantern import ratings
 from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
-from lantern._generated.models import MessageRead
+from lantern._generated.models import MessageAnswer, MessageRead
+from lantern.digest import sha256_hex
+from lantern.http import Headers
 from lantern.limits import NAME, STRING_CAPS, printable
+from lantern.messages import SEEN_AT_ONCE
 from lantern.profiles import title_id_ok
 from lantern.server.accounts import parse_time, utc
 from lantern.server.app_base import AppBase
-from lantern.server.app_common import _no_content
+from lantern.server.app_common import IMMUTABLE, _no_content
+from lantern.server.files import FileRef, file_response
 from lantern.server.http import (
     BODY_LIMIT,
     ProblemError,
@@ -27,9 +32,17 @@ from lantern.server.http import (
     read_document,
 )
 from lantern.server.library import Account
-from lantern.server.messages import CLIENT_ID, LEVELS, StoredMessage, Subject, new_message_id
+from lantern.server.message_parts import read_image, read_parts
+from lantern.server.messages import (
+    CLIENT_ID,
+    Recipient,
+    StoredImage,
+    StoredMessage,
+    Subject,
+    new_message_id,
+)
 from lantern.server.pairing import slow_down
-from lantern.vocabulary import HOMEBREW_ID, PLATFORM, WORD
+from lantern.vocabulary import HOMEBREW_ID, PLATFORM, SHA256, WORD
 
 _LANGUAGE = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z")
 #: A body above `limits.message_size` answers 413, not § 13's 400: its size is read here, not there.
@@ -61,9 +74,9 @@ def _text(doc: JSONObject, key: str) -> str | None:
     return value
 
 
-#: The parts of an administrator's message that this toolkit does not take yet, so does not announce, and what no
-#: administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26).
-UNTAKEN = ("display", "rich", "image", "actions", "targeted", "targets")
+def _this_minute() -> str:
+    """When an answer or a view came: to the minute."""
+    return utc(datetime.now(UTC).replace(second=0))
 
 
 class MessageRoutes(AppBase):
@@ -123,10 +136,14 @@ class MessageRoutes(AppBase):
                     raise slow_down(wait, f"At most {limits.per_minute} messages a minute and {limits.per_day} a day.")
                 self._message_minute.record(draft.by)
                 self._message_day.record(draft.by)
-            kept = store.add(draft, to)
+            try:
+                kept = store.add(draft, to)
+            except LookupError:
+                raise bad_request("image names an image sent before: send its bytes first (SPEC.md § 5.9).") from None
             if kept.id != draft.id:  # another process kept it meanwhile
                 return replayed(kept)
             store.trim(draft.user, self.message_limits.kept)
+            self._sweep_message_images()
         return kept, True
 
     def write_message(
@@ -143,10 +160,16 @@ class MessageRoutes(AppBase):
         level: str = "info",
         expires: str | None = None,
         author: str | None = None,
+        display: str | None = None,
+        rich: Sequence[JSONObject] | None = None,
+        image: str | None = None,
+        actions: Sequence[JSONObject] | None = None,
     ) -> StoredMessage:
         """Writes as the administrators do, for a server's own pages: to the account `user`, or to `everyone`. `by` is
         the administrator's account when there is one: it is never shown; `author` is the name they sign with. The
-        account's devices and the admins' get the event (§ 18.2). ProblemError as the route answers."""
+        account's devices and the admins' get the event (§ 18.2). `display`, `rich`, `image` and `actions` are of the
+        text's form, `image` being what keep_message_image() gave, and only of what `message_parts` offers.
+        ProblemError as the route answers."""
         doc: JSONObject = {
             "client_id": client_id or secrets.token_urlsafe(18),
             "body": body,
@@ -157,6 +180,8 @@ class MessageRoutes(AppBase):
         for key, value in (("language", language), ("reply_to", reply_to), ("expires", expires), ("author", author)):
             if value is not None:
                 doc[key] = value
+        doc.update(display=display, image={"sha256": image} if image is not None else None)
+        doc.update(rich=[*rich] if rich is not None else None, actions=[*actions] if actions is not None else None)
         if subject is not None:
             key = "title_id" if subject.kind == "title" else "homebrew"
             doc["subject"] = {"kind": subject.kind, "platform": subject.platform, key: subject.ident}
@@ -164,15 +189,16 @@ class MessageRoutes(AppBase):
 
     def _write_as_server(self, doc: JSONObject, by: str) -> tuple[StoredMessage, bool]:
         assert self.accounts is not None
-        if other := next((k for k in UNTAKEN if doc.get(k) is not None), None):
-            raise bad_request(f"This server takes no {other} in a message (SPEC.md § 5.9).")
+        if "targeted" in doc or "targets" in doc:  # L-5.9-49
+            raise bad_request("A message says that telemetry chose it when this server chose by it (SPEC.md § 5.9).")
         user, everyone, level = _text(doc, "user"), doc.get("everyone"), doc.get("level") or "info"
         if everyone not in (None, True) or (user is None) != (everyone is True):
             raise bad_request("Give user, an account's name, or everyone: true, and not both (SPEC.md § 5.9).")
         if user is not None and self.accounts.user(user) is None:
             raise bad_request(f"No account named {user[:64]}.")
-        if level not in LEVELS:
-            raise bad_request("level is info or important.")
+        levels = self.message_parts.levels
+        if not isinstance(level, str) or level not in levels:
+            raise bad_request("level is one of " + ", ".join(levels) + ".")
         author, expires = _text(doc, "author"), _text(doc, "expires")
         if author is not None:
             author = author.strip()
@@ -186,7 +212,17 @@ class MessageRoutes(AppBase):
         draft = self._draft(doc, sender="server", by=by, user=user)
         if user is None and draft.reply_to is not None:
             raise bad_request("An announcement answers no one: no reply_to with everyone (SPEC.md § 5.9).")
-        draft = draft.administered(str(level), expires, author)
+        try:
+            parts = read_parts(doc, self.message_parts, body=draft.body, level=level, expires=expires)
+        except ValueError as e:
+            raise bad_request(f"{e} (SPEC.md § 5.9)") from None
+        draft = dataclasses.replace(
+            draft.administered(level, expires, author),
+            display=parts.display,
+            rich=parts.rich,
+            image=parts.image,
+            actions=parts.actions,
+        )
         to = [u.name for u in self.accounts.users()] if user is None else [user]
         kept, new = self._keep_message(
             draft, view=lambda: self._message_store().every(user), to=to if user is None else ()
@@ -194,6 +230,35 @@ class MessageRoutes(AppBase):
         if new:
             self._message_event(to, kept)
         return kept, new
+
+    def keep_message_image(self, data: bytes) -> str:
+        """Keeps an image for the messages to come, for a day at least, and gives its SHA-256, by which a message names
+        it (L-5.9-36). ProblemError 413 above `message_parts.image` bytes, 400 for what is not a PNG or a JPEG, whole,
+        not animated, of 64x64 to 1280x720 pixels, 404 when no image is offered."""
+        most = self.message_parts.image
+        if self.messages is None or not most:
+            raise not_found("This server takes no image in a message.")
+        if len(data) > most:
+            raise ProblemError(413, "too_large", f"An image is {most} bytes at most here.")
+        try:
+            kind, width, height = read_image(data)
+        except ValueError as e:
+            raise bad_request(f"Not an image a message may hold: {e}.") from None
+        image = StoredImage(sha256_hex(data), kind, width, height, len(data))
+        with self._messages_lock:
+            self.messages.keep_image(image, data, utc())
+        return image.sha256
+
+    def message_recipients(self, message_id: str) -> list[Recipient]:
+        """Whom a message of the server was written to, of the accounts there still are, by name: their answers, and
+        what those that agreed say they saw. ProblemError 404 for another message. For a server's own pages: never show
+        as "not seen" an account that does not share its views (L-5.9-59)."""
+        assert self.accounts is not None
+        with self._messages_lock:
+            if not any(m.id == message_id and m.sender == "server" for m in self.every_message()):
+                raise not_found("No such message of the server.")
+            found = self._message_store().recipients(message_id)
+        return [r for r in found if self.accounts.user(r.user) is not None]
 
     # What is read.
 
@@ -203,7 +268,12 @@ class MessageRoutes(AppBase):
         data: JSONObject = {"schema": SCHEMA}
         if message is not None:
             data.update({"id": message.id, "from": message.sender})
-        data["unread"] = {u: self.message_counts(u)[1] for u in users}
+            if message.sender == "server":
+                data["level"] = self._level(message)
+        totals = {u: self._message_totals(u) for u in users}
+        data["unread"] = {u: unread for u, (_, unread, _) in totals.items()}
+        if self.message_parts.quiet:
+            data["unread_quiet"] = {u: quiet for u, (_, _, quiet) in totals.items()}
         self.emit("message", data, user=message.user if message is not None else None)
 
     def _subject_doc(self, account: Account, subject: Subject) -> JSONObject | None:
@@ -224,9 +294,56 @@ class MessageRoutes(AppBase):
             doc["name"] = name
         return doc
 
-    def _message_doc(self, account: Account, m: StoredMessage, *, admin: bool, read: int = 0) -> JSONObject:
+    def _level(self, m: StoredMessage) -> str:
+        """The level given of a message of the server: `info` for one that is not announced (L-5.9-25)."""
+        return m.level if m.level is not None and m.level in self.message_parts.levels else "info"
+
+    def _action_doc(self, account: Account, action: JSONObject) -> JSONObject | None:
+        """A button as this caller sees it, with the name of what it opens; None when a rating cap hides that
+        (L-5.9-20)."""
+        ident = action.get("homebrew", action.get("title_id"))
+        if ident is None:
+            return dict(action)
+        kind = "homebrew" if "homebrew" in action else "title"
+        found = self._subject_doc(account, Subject(kind, str(action["platform"]), str(ident)))
+        if found is None:
+            return None
+        return {**action, "name": found["name"]} if "name" in found else dict(action)
+
+    def _parts_doc(self, account: Account, m: StoredMessage, chosen: str | None) -> JSONObject:
+        """What a message holds beyond its text, of what this server announces now (L-5.9-25)."""
+        offered = self.message_parts
+        out: JSONObject = {}
+        if m.display is not None and m.display in offered.displays:
+            out["display"] = m.display
+        if m.rich is not None and len(m.rich) <= offered.rich:
+            out["rich"] = [*m.rich]
+        image = self._message_store().image(m.image) if m.image is not None and offered.image else None
+        if image is not None:
+            out["image"] = {
+                "url": f"{self.base}/v1/messages/images/{image.sha256}",
+                "sha256": image.sha256,
+                "type": image.type,
+                "width": image.width,
+                "height": image.height,
+                "size": image.size,
+            }
+        actions: list[JSONValue] = []
+        for action in m.actions or ():
+            doc = self._action_doc(account, action) if action["kind"] in offered.actions else None
+            if doc is not None:
+                if doc["kind"] == "answer" and chosen is not None:
+                    doc["chosen"] = chosen
+                actions.append(doc)
+        if actions:
+            out["actions"] = actions
+        return out
+
+    def _message_doc(
+        self, account: Account, m: StoredMessage, *, admin: bool, read: int = 0, chosen: str | None = None
+    ) -> JSONObject:
         """A message as its account sees it, or, `admin`, as the administrators do: with whose conversation it is,
-        and without what the account read."""
+        and without what the account read. `chosen`: the account's own answer."""
         doc: JSONObject = {"id": m.id, "from": m.sender, "created": m.created, "body": m.body}
         for key, value in (
             ("author", m.author),
@@ -242,9 +359,10 @@ class MessageRoutes(AppBase):
         elif admin:
             doc["user"] = m.user
         if m.sender == "server":
-            doc["level"] = m.level or "info"
+            doc["level"] = self._level(m)
             if not admin:
                 doc["read"] = m.seq <= read
+            doc.update(self._parts_doc(account, m, chosen))
         subject = self._subject_doc(account, m.subject) if m.subject is not None else None
         if subject is not None:
             doc["subject"] = subject
@@ -257,8 +375,12 @@ class MessageRoutes(AppBase):
         page = self.cursors.page(
             found, lambda m: (-m.seq,), size=self._size(request), cursor=request.query.get("cursor"), scope=scope
         )
-        read = 0 if admin else self._message_store().read_up_to(self.owner(account))
-        items: list[JSONValue] = [self._message_doc(account, m, admin=admin, read=read) for m in page.items]
+        store, user = self._message_store(), self.owner(account)
+        read = 0 if admin else store.read_up_to(user)
+        chosen: Mapping[str, str] = {} if admin else store.answers(user)
+        items: list[JSONValue] = [
+            self._message_doc(account, m, admin=admin, read=read, chosen=chosen.get(m.id)) for m in page.items
+        ]
         return {"schema": SCHEMA, "items": items, "total": page.total, "next": page.next}
 
     def h_messages(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
@@ -268,9 +390,12 @@ class MessageRoutes(AppBase):
                 doc = self._message_page(
                     request, account, self.messages_of(user), self.cursors.scope("messages", user), admin=False
                 )
-                doc["unread"] = self.message_counts(user)[1]
+                _, doc["unread"], quiet = self._message_totals(user)
+                if quiet is not None:
+                    doc["unread_quiet"] = quiet
             return json_response(request, doc)
-        # level, expires, author, announcement and device are not the account's to give (L-5.9-4, L-5.9-11).
+        # level, expires, author, announcement, device and the parts beyond a text are not the account's to give
+        # (L-5.9-4, L-5.9-11).
         draft = self._draft(read_document(request, caps=_CAPS), sender="account", by=user, user=user)
         kept, new = self._keep_message(draft.sent_from(account.device_name), view=lambda: self.messages_of(user))
         if new:
@@ -289,15 +414,85 @@ class MessageRoutes(AppBase):
         try:
             doc = MessageRead.from_json(read_document(request), "the body")
         except DocumentError as e:
-            raise bad_request(f"up_to is the id of the last message read: {e}") from None
-        if doc.up_to is None:
-            raise bad_request("up_to is the id of the last message read.")
-        user = self.owner(account)
+            raise bad_request(f"up_to is the id of the last message read, seen the ids of those seen: {e}") from None
+        if doc.up_to is None and doc.seen is None:
+            raise bad_request("Give up_to, the id of the last message read, seen, the ids of those seen, or both.")
+        if doc.seen is not None and not 1 <= len(doc.seen) <= SEEN_AT_ONCE:
+            raise bad_request(f"seen lists 1 to {SEEN_AT_ONCE} ids of messages.")
+        user, store, changed = self.owner(account), self._message_store(), False
         with self._messages_lock:
-            changed = self._message_store().mark_read(user, self._message_in_view(user, doc.up_to).seq)
+            if doc.up_to is not None:
+                changed = store.mark_read(user, self._message_in_view(user, doc.up_to).seq)
+            # An id that is not of a message of the server in the view is ignored: it may have gone since (L-5.9-57)
+            if doc.seen is not None and self.message_parts.views and store.shares_views(user):
+                mine = {m.id for m in self.messages_of(user) if m.sender == "server"}
+                store.saw(user, mine & set(doc.seen), _this_minute())
         if changed:
             self._message_event([user])
         return _no_content(request)
+
+    def h_message_answer(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
+        """The account's answer, the last one for all its devices (L-5.9-46)."""
+        try:
+            choice = MessageAnswer.from_json(read_document(request), "the body").choice
+        except DocumentError as e:
+            raise bad_request(f"choice is the id of one of the message's choices: {e}") from None
+        user = self.owner(account)
+        with self._messages_lock:
+            m = self._message_in_view(user, args[0])
+            asked = next((a for a in m.actions or () if a["kind"] == "answer"), None)
+            if asked is None or "answer" not in self.message_parts.actions:
+                raise bad_request("This message asks for no answer.")
+            choices = asked["choices"]
+            if not isinstance(choices, list) or all(isinstance(c, dict) and c["id"] != choice for c in choices):
+                raise bad_request("choice is the id of one of the message's choices.")
+            changed = self._message_store().answer(user, m.id, choice, _this_minute())
+        if changed:
+            self._message_event([user])  # `chosen` changed for its other devices
+        return _no_content(request)
+
+    def h_message_image(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
+        """A message's image, for an account whose view holds a message with it, and for an admin (L-5.9-37). Reading
+        it is no view, and nothing is kept of it (L-5.9-39)."""
+        store, sha256 = self._message_store(), args[0]
+        with self._messages_lock:
+            seen = "admin" in account.scopes or any(m.image == sha256 for m in self.messages_of(self.owner(account)))
+            image = store.image(sha256) if seen else None
+            data = store.image_data(sha256) if image is not None else None
+        if image is None or data is None:
+            raise not_found("No such image.")
+        file = FileRef("", image.size, image.sha256, image.type, data)
+        if file.etag in [t.strip().removeprefix("W/") for t in (request.header("If-None-Match") or "").split(",")]:
+            response = ServerResponse(304, Headers({"ETag": file.etag}))
+        else:
+            response = file_response(request, file)
+        response.headers["Cache-Control"] = "private, " + IMMUTABLE
+        return response
+
+    def h_admin_message_image(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
+        if not SHA256.match(args[0]):
+            raise not_found("Not a SHA-256.")
+        if len(request.body) <= self.message_parts.image and sha256_hex(request.body) != args[0]:
+            raise bad_request("These bytes have another SHA-256.")
+        self.keep_message_image(request.body)
+        return _no_content(request)
+
+    def h_admin_message_recipients(
+        self, request: ServerRequest, account: Account, args: Sequence[str]
+    ) -> ServerResponse:
+        docs: list[JSONObject] = []
+        for r in self.message_recipients(args[0]):
+            doc: JSONObject = {"user": r.user}
+            if self.message_parts.views:
+                doc["views"] = r.views  # and never "not seen" for who does not share them (L-5.9-59)
+                if r.views and r.seen is not None:
+                    doc["seen"] = r.seen
+            if r.choice is not None and r.answered is not None:
+                doc["answer"] = {"choice": r.choice, "time": r.answered}
+            docs.append(doc)
+        return self._admin_page(
+            request, docs, self.cursors.scope("admin-message-recipients", args[0]), lambda d: (str(d["user"]),)
+        )
 
     def h_message_delete(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         user = self.owner(account)

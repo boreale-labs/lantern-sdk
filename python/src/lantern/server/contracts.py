@@ -33,7 +33,7 @@ from lantern.server.app_backups import AppBackupStore
 from lantern.server.file_index import Entry, IndexStore
 from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
-from lantern.server.messages import MessageStore, StoredMessage, Subject
+from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
 from lantern.server.title_requests import RequestStore, StoredRequest
@@ -544,6 +544,9 @@ def a_message_is_kept_whole_and_once(store: MessageStore) -> None:
         expires="2027-01-01T00:00:00Z",
         author="Ada",
         device="console",
+        display="banner",
+        rich=[{"kind": "paragraph", "runs": [{"text": "Message 1\nof two lines", "bold": True}]}],
+        actions=[{"kind": "link", "url": "https://games.example.org/", "label": "Été"}],
     )
     kept = store.add(full)
     assert kept == dataclasses.replace(full, seq=kept.seq) and kept.seq > 0
@@ -597,9 +600,109 @@ def an_account_deleted_leaves_no_message(store: MessageStore) -> None:
     store.add(_letter(1))
     last = store.add(_letter(2, None, "server"), ["lea", "ada"])
     store.mark_read("lea", last.seq)
+    store.share_views("lea", True)
+    store.saw("lea", [last.id], MINUTES[0])
+    store.answer("lea", last.id, "yes", MINUTES[0])
+    store.hide("lea", last.id)
     store.forget("lea")
     assert list(store.view("lea")) == [] and store.read_up_to("lea") == 0
+    assert not store.shares_views("lea") and dict(store.answers("lea")) == {}
+    assert list(store.recipients(last.id)) == [Recipient("ada")]
     assert _ids(store.view("ada")) == [2] and _ids(store.every()) == [2]
+
+
+DAYS = ("2026-12-22T09:00:00Z", "2026-12-23T09:00:00Z", "2026-12-24T09:00:00Z")
+MINUTES = ("2026-12-22T18:42:00Z", "2026-12-22T18:43:00Z")
+
+
+def an_answer_is_the_accounts_last(store: MessageStore) -> None:
+    """L-5.9-46"""
+    said = store.add(_letter(1, None, "server"), ["lea", "ada"])
+    asked = store.add(_letter(2, sender="server", created=DAYS[1]))
+    assert dict(store.answers("lea")) == {}
+    assert store.answer("lea", said.id, "yes", MINUTES[0]) is True
+    assert store.answer("lea", said.id, "yes", MINUTES[1]) is False  # and its time stays
+    assert store.answer("ada", said.id, "no", MINUTES[0]) is True and store.answer("lea", asked.id, "a", MINUTES[0])
+    assert list(store.recipients(said.id)) == [
+        Recipient("ada", choice="no", answered=MINUTES[0]),
+        Recipient("lea", choice="yes", answered=MINUTES[0]),
+    ]
+    assert store.answer("lea", said.id, "no", MINUTES[1]) is True
+    assert dict(store.answers("lea")) == {said.id: "no", asked.id: "a"} and dict(store.answers("ada")) == {
+        said.id: "no"
+    }
+    assert store.answer("lea", "m_none", "yes", MINUTES[0]) is False
+    store.purge(DAYS[0], DAYS[0])
+    assert dict(store.answers("lea")) == {asked.id: "a"} and list(store.recipients(said.id)) == []
+
+
+def what_was_seen_is_kept_for_who_agreed(store: MessageStore) -> None:
+    """L-5.9-53, L-5.9-57, L-5.9-58"""
+    said = store.add(_letter(1, None, "server"), ["lea", "ada"])
+    store.saw("lea", [said.id], MINUTES[0])
+    assert store.shares_views("lea") is False
+    store.share_views("lea", True)
+    store.share_views("lea", True)
+    assert store.shares_views("lea") is True and store.shares_views("ada") is False
+    assert list(store.recipients(said.id)) == [Recipient("ada"), Recipient("lea", views=True)]
+    store.saw("lea", [said.id, "m_none"], MINUTES[0])
+    store.saw("lea", {said.id}, MINUTES[1])  # the first time alone
+    assert store.recipients(said.id)[1] == Recipient("lea", views=True, seen=MINUTES[0])
+    store.share_views("lea", False)
+    store.share_views("lea", True)
+    assert store.recipients(said.id)[1] == Recipient("lea", views=True)
+    store.saw("lea", [said.id], MINUTES[1])
+    store.share_views("ada", True)
+    store.stop_views()
+    assert not store.shares_views("lea") and not store.shares_views("ada")
+    store.share_views("lea", True)
+    assert store.recipients(said.id)[1] == Recipient("lea", views=True)
+
+
+def whom_a_message_was_written_to(store: MessageStore) -> None:
+    """L-5.9-59: who removed it is listed as any other."""
+    said = store.add(_letter(1, None, "server"), ["lea", "ada"])
+    mine = store.add(_letter(2, sender="server"))
+    store.answer("lea", said.id, "yes", MINUTES[0])
+    store.hide("lea", said.id)
+    store.hide("lea", mine.id)
+    store.hide("bob", said.id)  # it never had it
+    assert [r.user for r in store.recipients(said.id)] == ["ada", "lea"]
+    assert store.recipients(said.id)[1].choice == "yes"
+    assert [r.user for r in store.recipients(mine.id)] == ["lea"] and list(store.recipients("m_none")) == []
+
+
+def an_image_goes_with_its_last_message(store: MessageStore) -> None:
+    """L-5.9-36"""
+    day, later, last = DAYS
+    data = b"\x89PNG" + bytes(200)
+    images = [StoredImage(sha256_hex(data + bytes([n])), "image/png", 128, 72, len(data) + 1) for n in range(3)]
+    for n, image in enumerate(images[:2]):
+        store.keep_image(image, data + bytes([n]), day)
+    first, second, unknown = images
+    assert store.image(first.sha256) == first and store.image_data(first.sha256) == data + b"\0"
+    assert store.image(unknown.sha256) is None and store.image_data(unknown.sha256) is None
+    try:
+        store.add(_letter(9, sender="server", image=unknown.sha256))
+    except LookupError:
+        pass
+    else:
+        raise AssertionError("expected LookupError")
+    assert list(store.every()) == []
+    kept = store.add(_letter(1, sender="server", image=first.sha256))
+    assert kept.image == first.sha256 and list(store.view("lea")) == [kept]
+    store.add(_letter(2, None, "server", image=first.sha256, created=later), ["ada"])
+    store.sweep_images(day)
+    assert store.image(first.sha256) and store.image(second.sha256)  # it came at `day`, not before
+    store.keep_image(second, data + b"\1", later)  # it comes again: a day more
+    store.purge(day, day)
+    store.sweep_images(later)
+    assert store.image(first.sha256) and store.image(second.sha256)  # an announcement holds the first
+    store.purge(later, day)
+    store.sweep_images(day)
+    assert store.image(first.sha256) is None and store.image(second.sha256)
+    store.sweep_images(last)
+    assert store.image(second.sha256) is None and store.image_data(second.sha256) is None
 
 
 MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
@@ -608,6 +711,10 @@ MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
     removing_and_reading_are_the_accounts_own,
     messages_are_erased_in_number_and_in_time,
     an_account_deleted_leaves_no_message,
+    an_answer_is_the_accounts_last,
+    what_was_seen_is_kept_for_who_agreed,
+    whom_a_message_was_written_to,
+    an_image_goes_with_its_last_message,
 )
 
 

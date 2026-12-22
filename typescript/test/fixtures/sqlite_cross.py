@@ -159,10 +159,16 @@ def write_activity(path: str) -> None:
         store.add(StoredActivity("a_2", "lea", "signed_out", "2026-11-07T11:30:00Z", "tablet", "d_2"), "")
 
 
+def without_unset_parts(message: dict[str, object]) -> dict[str, object]:
+    """What a message holds beyond its text (§ 5.9), which the other library does not keep yet, only where there is."""
+    parts = ("display", "rich", "image", "actions")
+    return {k: v for k, v in message.items() if k not in parts or v is not None}
+
+
 def read_messages(path: str) -> object:
     with SqliteMessages(path) as store:
         return {
-            "every": [dataclasses.asdict(m) for m in store.every()],
+            "every": [without_unset_parts(dataclasses.asdict(m)) for m in store.every()],
             "lea": [m.id for m in store.view("lea")],
             "ada": [m.id for m in store.view("ada")],
             "read": store.read_up_to("lea"),

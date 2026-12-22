@@ -6,6 +6,7 @@ Python one in tests/test_hostile.py; the C++ one later, through the command
 line below).
 
     python3 tools/hostile_server.py --list                  # the scenarios, as JSON
+    python3 tools/hostile_server.py --list --all            # those some libraries do not have yet too
     python3 tools/hostile_server.py bad-digest --port 8099  # serve one
     python3 tools/hostile_server.py spki-wrong --tls        # one that needs TLS
 
@@ -43,6 +44,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -77,6 +79,9 @@ class Scenario:
     what: str
     expect: str
     tls: bool = False
+    #: Whether some libraries do not have what it attacks yet: `--list` leaves it out, for each of them to run every
+    #: scenario it gives, and `--list --all` gives it. It goes once every library has its test.
+    awaited: bool = False
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -243,6 +248,16 @@ SCENARIOS: dict[str, Scenario] = {
             "A static library at /static/ whose lantern.json and pages are of schema 2 (SPEC.md § 21).",
             "Treat it as absent (NewerSchema), and write nothing back.",
         ),
+        Scenario(
+            "message-image",
+            "Messages (SPEC.md § 5.9) whose images are, in turn, right (`m_right`), other bytes of the same size "
+            "(`m_bytes`), longer than said (`m_long`), of other dimensions (`m_wide`), a redirect to the right one "
+            "(`m_redirect`), and at another origin (`m_elsewhere`).",
+            "Show the image of `m_right` alone, and the five other messages without theirs, each with its whole text "
+            "and no error (L-5.9-38): follow no redirect (no logged request is for /elsewhere/), ask nothing of "
+            "another origin, and stop reading once past the size said.",
+            awaited=True,
+        ),
     ]
 }
 #: The grant key of the scenarios (its seed), and another one that forges (fictional, the scenarios' own).
@@ -331,6 +346,46 @@ def app(name: str = "Frostline Tales", **changes: Any) -> dict[str, Any]:
     }
     doc.update(changes)
     return doc
+
+
+def message_picture() -> bytes:
+    """A grey PNG of 128x72, made here."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    header = (128).to_bytes(4, "big") + (72).to_bytes(4, "big") + b"\x08\0\0\0\0"
+    rows = zlib.compress((b"\0" + b"\x80" * 128) * 72)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", rows) + chunk(b"IEND", b"")
+
+
+def messages() -> dict[str, Any]:
+    """The page of messages of message-image."""
+    picture = message_picture()
+    items = []
+    for name in ("m_right", "m_bytes", "m_long", "m_wide", "m_redirect", "m_elsewhere"):
+        image = {
+            "url": f"{BASE}/v1/messages/images/{name}",
+            "sha256": hashlib.sha256(picture).hexdigest(),
+            "type": "image/png",
+            "width": 1280 if name == "m_wide" else 128,
+            "height": 72,
+            "size": len(picture),
+        }
+        if name == "m_elsewhere":
+            image["url"] = "http://192.0.2.10/image"
+        items.append(
+            {
+                "id": name,
+                "from": "server",
+                "created": "2026-12-22T18:00:00Z",
+                "body": "Frostline Tales 1.3.0 is here.",
+                "level": "info",
+                "read": False,
+                "image": image,
+            }
+        )
+    return {"schema": 1, "items": items, "total": len(items), "next": None, "unread": len(items)}
 
 
 def manifest_entry(path: str, data: bytes = b"lamp") -> dict[str, Any]:
@@ -474,6 +529,12 @@ class Handler(BaseHTTPRequestHandler):
             self.file()
         elif scenario == "upload-chunk-size" and self.upload():
             return
+        elif scenario == "message-image" and path == f"{BASE}/v1/messages":
+            self.doc(messages())
+        elif scenario == "message-image" and path.startswith(f"{BASE}/v1/messages/images/"):
+            self.message_image(path.rsplit("/", 1)[1])
+        elif path.startswith("/elsewhere/"):
+            self.send(200, message_picture(), "image/png")
         elif path == f"{BASE}/v1/pairing" and self.command == "POST":
             elsewhere = "https://192.0.2.10" if scenario == "pairing-elsewhere" else ""
             host = f"http://{self.headers.get('Host') or '127.0.0.1'}"
@@ -494,6 +555,17 @@ class Handler(BaseHTTPRequestHandler):
             )
         else:
             self.problem(404, "not_found")
+
+    def message_image(self, name: str) -> None:
+        picture = message_picture()
+        if name == "m_redirect":
+            self.send(302, b"", Location="/elsewhere/image")
+        elif name == "m_bytes":
+            self.send(200, picture[:-1] + bytes([picture[-1] ^ 1]), "image/png")
+        elif name == "m_long":
+            self.send(200, picture + bytes(1 << 20), "image/png")
+        else:
+            self.send(200, picture, "image/png")
 
     def upload(self) -> bool:
         """upload-chunk-size: the start of an upload (POST), its state (HEAD), and a chunk (PATCH, never to come)."""
@@ -744,8 +816,10 @@ class HostileServer:
         }
 
 
-def scenarios() -> Iterator[dict[str, Any]]:
+def scenarios(*, every: bool = False) -> Iterator[dict[str, Any]]:
     for s in SCENARIOS.values():
+        if s.awaited and not every:
+            continue
         yield {"name": s.name, "what": s.what, "expect": s.expect, "tls": s.tls}
 
 
@@ -753,12 +827,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("scenario", nargs="?", help="the scenario to serve")
     parser.add_argument("--list", action="store_true", help="list the scenarios, as JSON, and exit")
+    parser.add_argument("--all", action="store_true", help="with --list, those some libraries do not have yet too")
     parser.add_argument("--port", type=int, default=0, help="TCP port on 127.0.0.1 (0: any)")
     parser.add_argument("--tls", action="store_true", help="serve over TLS (the TLS scenarios always do)")
     parser.add_argument("--rotate-after", type=int, default=1, help="key-changed: connections before the new key")
     args = parser.parse_args(argv)
     if args.list:
-        print(json.dumps(list(scenarios()), indent=1))
+        print(json.dumps(list(scenarios(every=args.all)), indent=1))
         return 0
     if not args.scenario:
         parser.error("name a scenario, or --list")

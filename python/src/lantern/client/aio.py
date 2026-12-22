@@ -23,6 +23,8 @@ from lantern._generated.models import (
     AdminDevice,
     AdminDevices,
     AdminMessageCreate,
+    AdminMessageCreateImage,
+    AdminMessageRecipients,
     AdminMessages,
     AdminPairing,
     AdminPairings,
@@ -47,6 +49,10 @@ from lantern._generated.models import (
     InvitationCreate,
     Invitations,
     Message,
+    MessageAction,
+    MessageBlock,
+    MessageImage,
+    MessageRecipient,
     Messages,
     MessageSubject,
     Package,
@@ -123,6 +129,7 @@ from lantern.client.transport import (
     AsyncTransport,
     BearerToken,
     Credentials,
+    Request,
     RequestSigner,
 )
 from lantern.digest import Sha256, sha256_file
@@ -139,6 +146,7 @@ from lantern.errors import (
 from lantern.events import ServerEvent
 from lantern.icon import icon_problem
 from lantern.limits import CHEAT_SET
+from lantern.messages import SEEN_AT_ONCE, message_image_problem
 from lantern.peer_trust import (
     MemoryPeerPins,
     PeerChoice,
@@ -1044,6 +1052,31 @@ class AsyncLanternClient:
         """LanternClient.mark_messages_read(), awaited."""
         await self._send(self.core.messages_read(up_to))
 
+    async def answer_message(self, message_id: str, choice: str) -> None:
+        """LanternClient.answer_message(), awaited."""
+        await self._send(self.core.message_answer(message_id, choice))
+
+    async def message_image(self, image: MessageImage) -> bytes | None:
+        """LanternClient.message_image(), awaited."""
+        if self.core.base is None:
+            await self.handshake()
+        request = self.core.message_image_request(image)
+        data = await self._image(request, image.size) if request is not None else None
+        return data if data is not None and message_image_problem(image, data) is None else None
+
+    async def share_views(self, share: bool) -> AccountDetails:
+        """LanternClient.share_views(), awaited."""
+        return await self._send(self.core.account_update(share))
+
+    async def say_seen(self, message_ids: Iterable[str]) -> bool:
+        """LanternClient.say_seen(), awaited."""
+        ids = list(dict.fromkeys(message_ids))
+        if ids and not (await self.account()).views:
+            return False
+        for at in range(0, len(ids), SEEN_AT_ONCE):
+            await self._send(self.core.messages_read(seen=ids[at : at + SEEN_AT_ONCE]))
+        return True
+
     async def remove_message(self, message_id: str) -> None:
         """LanternClient.remove_message(), awaited."""
         await self._send(self.core.message_remove(message_id))
@@ -1070,6 +1103,10 @@ class AsyncLanternClient:
         level: str | None = None,
         expires: str | None = None,
         author: str | None = None,
+        display: str | None = None,
+        rich: Sequence[MessageBlock] | None = None,
+        image: str | None = None,
+        actions: Sequence[MessageAction] | None = None,
     ) -> Message:
         """LanternClient.send_admin_message(), awaited."""
         doc = AdminMessageCreate(
@@ -1084,8 +1121,34 @@ class AsyncLanternClient:
             level=level,
             expires=expires,
             author=author,
+            display=display,
+            rich=list(rich) if rich is not None else None,
+            image=AdminMessageCreateImage(sha256=image) if image is not None else None,
+            actions=list(actions) if actions is not None else None,
         )
+        if self.core.hello is None and self.core.more_than_a_text(doc):
+            await self.handshake()
         return await self._send(self.core.admin_message_send(doc))
+
+    async def keep_message_image(self, data: bytes) -> str:
+        """LanternClient.keep_message_image(), awaited."""
+        if self.core.hello is None:
+            await self.handshake()
+        sha256, call = self.core.admin_message_image(data)
+        await self._send(call)
+        return sha256
+
+    async def admin_message_recipients(
+        self, message_id: str, *, page_size: int | None = None, cursor: str | None = None
+    ) -> AdminMessageRecipients:
+        """LanternClient.admin_message_recipients(), awaited."""
+        return await self._send(self.core.admin_message_recipients(message_id, page_size, cursor))
+
+    def iter_admin_message_recipients(
+        self, message_id: str, *, page_size: int | None = None
+    ) -> AsyncIterator[MessageRecipient]:
+        call = self.core.admin_message_recipients(message_id, page_size, None)
+        return self._pages(call, lambda p: p.items, lambda p: p.next)
 
     # Administration (SPEC.md § 5.7, scope admin).
 
@@ -1195,6 +1258,11 @@ class AsyncLanternClient:
         if asked is None:
             return None
         icon, request = asked
+        data = await self._image(request, icon.size)
+        return data if data is not None and icon_problem(icon, data) is None else None
+
+    async def _image(self, request: Request, size: int) -> bytes | None:
+        """The bytes of an image a document describes, `size` at most, no redirect followed; None for any failure."""
         try:
             async with await self.transport.send(request, timeout=self.timeout) as response:
                 if response.status != 200:
@@ -1202,11 +1270,11 @@ class AsyncLanternClient:
                 data = bytearray()
                 async for chunk in response.iter_bytes():
                     data += chunk
-                    if len(data) > icon.size:
+                    if len(data) > size:
                         return None
         except (TransportError, UnexpectedResponse):
             return None
-        return bytes(data) if icon_problem(icon, bytes(data)) is None else None
+        return bytes(data)
 
     async def fetch(self, url: str, *, sha256: str, size: int) -> bytes:
         verifier = Verifier(sha256, size, url)
