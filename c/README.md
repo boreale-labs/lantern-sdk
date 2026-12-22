@@ -93,10 +93,14 @@ run-clang-tidy -config-file .clang-tidy -p build/dev 'c/src/[^g].*\.cpp$'   # cl
 
 ## In an app
 
+<!-- x-release-please-start-version -->
+
 ```cmake
-add_subdirectory(library/lantern-sdk/c)            # or find_package(LanternC 0.5)
+add_subdirectory(library/lantern-sdk/c)            # or find_package(LanternC 0.5.0)
 target_link_libraries(my_app PRIVATE Lantern::c)   # or Lantern::c_static
 ```
+
+<!-- x-release-please-end -->
 
 `liblantern_c.so.1` (`lantern_c.dll`, `liblantern_c.1.dylib`) exports the
 functions of `lantern.h` and nothing else; the C++ library and its standard

@@ -25,8 +25,8 @@ Where it is written, all by release-please (`release-please-config.json`,
 
 | Language | Where |
 |---|---|
-| C++ | `cpp/CMakeLists.txt`, `project(Lantern VERSION …)`: the CMake package `Lantern` and its version file |
-| C | `c/include/lantern/lantern.h`, `LANTERN_VERSION_STRING` (between the markers), which `lantern_version_string()` returns and `c/CMakeLists.txt` reads for the package `LanternC` |
+| C++ | `cpp/CMakeLists.txt`, `project(Lantern VERSION …)`: the CMake package `Lantern` and its version file; and the version the README and `cpp/tests/consumer` ask `find_package` for |
+| C | `c/include/lantern/lantern.h`, `LANTERN_VERSION_STRING` (between the markers), which `lantern_version_string()` returns and `c/CMakeLists.txt` reads for the package `LanternC`; and the version the README and `c/tests/consumer` ask `find_package` for |
 | Python | `python/src/lantern/_version.py`, `__version__`, which hatchling reads for the package's version |
 | TypeScript | `typescript/package.json`, and `VERSION` in `typescript/src/client/client_common.ts` (the User-Agent) |
 | Rust | `rust/Cargo.toml`, `package.version`, and its copy in `rust/Cargo.lock` |
