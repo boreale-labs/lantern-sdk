@@ -359,11 +359,13 @@ class LoopTransport final : public Transport
             std::vector<std::byte> data(static_cast<std::size_t>(response.file->length));
             const auto got = response.file->reader->read(response.file->offset, data);
             REQUIRE(got);
-            handler.on_body(data);
+            if (!handler.on_body(data))
+                return {};
         }
         else
         {
-            handler.on_body(bytes_of(response.body));
+            if (!handler.on_body(bytes_of(response.body)))
+                return {};
         }
         return {};
     }

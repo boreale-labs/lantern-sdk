@@ -41,7 +41,6 @@ constexpr std::size_t code_symbols       = 8; // 40 bits
 constexpr std::size_t poll_bytes         = 24; // 192 bits: whoever has it collects the token
 constexpr std::size_t id_bytes           = 9;
 constexpr std::size_t token_bytes        = 32; // 256 bits
-constexpr std::size_t max_device_name    = 512;
 // Addresses kept by the limits, then the idle ones are forgotten first
 constexpr std::size_t max_addresses = 10000;
 constexpr int code_attempts         = 8;
