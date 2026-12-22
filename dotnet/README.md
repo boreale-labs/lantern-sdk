@@ -9,9 +9,9 @@
 dotnet add package Lantern.Protocol
 ```
 
-Published with each release of the SDK, one version for every language ([RELEASING.md](../RELEASING.md)); the same two packages, `Lantern.Protocol` and `Lantern.Server.AspNetCore`, are attached to the release on GitHub, attested, with their SBOMs.
+Published with each release of the SDK, one version for every language ([RELEASING.md](../RELEASING.md)); the same packages, `Lantern.Protocol`, `Lantern.Server.AspNetCore` and `Lantern.Server.Sqlite`, are attached to the release on GitHub, attested, with their SBOMs.
 
-.NET 10 or later (the LTS). One dependency, `BouncyCastle.Cryptography` (MIT), for Ed25519 and XChaCha20-Poly1305, which the base class library does not have ([notices](THIRD_PARTY_NOTICES.md)).
+.NET 10 or later (the LTS). Two dependencies, for what the base class library does not have: `BouncyCastle.Cryptography` (MIT), for Ed25519 and XChaCha20-Poly1305, and `ZstdSharp.Port` (MIT), for zstd. A program that adds `Lantern.Server.Sqlite`, and only that one, also gets `Microsoft.Data.Sqlite` (MIT) and the SQLite it carries ([notices](THIRD_PARTY_NOTICES.md)).
 
 ## What is there
 
@@ -54,6 +54,7 @@ Published with each release of the SDK, one version for every language ([RELEASI
 | `Lantern.Server.ServerAbout`, `ServerText` | What the server says of itself (SPEC.md § 4.2, `ServerOptions.About`): who provides it, a text in one or several languages, a square icon, a website, the page of the accounts; checked when the server is made |
 | `Lantern.Server.DiscoveryResponder`, `DnssdAdvertiser` | The server's announcement (SPEC.md § 4.1): the UDP datagram on port 47115 (it answers local addresses only, and not more than five a second), and the DNS-SD records of `_lantern._tcp` (probe, announce, conflict, goodbye) written to the wire by hand |
 | `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent |
+| `Lantern.Server.Sqlite` | What an account's devices did and its messages, kept in SQLite files that survive a restart: `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages` (below) |
 
 ```csharp
 using Lantern;
@@ -92,21 +93,25 @@ A message's size is counted in bytes of UTF-8 (`Handshake.Limits.MessageSize`). 
 On the server, the stores make the families:
 
 ```csharp
+using var activity = new SqliteActivity("activity.sqlite3");   // the package Lantern.Server.Sqlite
+using var messages = new SqliteMessages("messages.sqlite3");
 var server = new LanternServer(library, new ServerOptions
 {
     Uid = uid,
     Name = "Lea's shelf",
     About = new ServerAbout { Provider = "Lea", Text = "A small shelf.", Icon = File.ReadAllBytes("shelf.png") },
     Auth = new ServerAuth(accounts, tokens) { Admin = accounts },
-    Activity = new MemoryActivity(),
+    Activity = activity,               // or new MemoryActivity(), or your own IActivityStore
     ActivityDays = 30,                 // 0 to 90; its account erases it at any time
-    Messages = new MemoryMessages(),
+    Messages = messages,               // or new MemoryMessages(), or your own IMessageStore
     MessageLimits = new MessageLimits { Size = 2048, PerMinute = 10, PerDay = 100, Kept = 500, Days = 90 },
 });
 await server.WriteMessageAsync(new AdminMessageCreate { Schema = 1, ClientId = client.NewClientId(), Body = "It arrives on Friday.", User = "lea", Author = "Ada" });
 ```
 
-The stores of this library are in memory: a server that must keep activity and messages across restarts gives its own `IActivityStore` and `IMessageStore`. An `ITokens` of your own also has `UpdateAsync` (the device's name and app) and `UsedAsync` (when it last came, once a minute at most).
+**What survives a restart.** `SqliteActivity` and `SqliteMessages` keep the activity and the messages in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript, Rust and Go stores: a server written again in another language keeps its own. A link in the file's place is refused, and so is a file written by a newer version (`StoreSchemaException`), which is left as it is. Several processes may open a new file at the same moment: each waits for the others, about 5 seconds at most. Dispose the stores once the server no longer uses them. Everything named `Memory…` forgets at a restart.
+
+Accounts, tokens, requests, saves and sync have no such store here: a server that must keep them implements the interfaces over its own. Every record they hold (`TokenRecord`, `StoredRequest`, `UploadSession`, `AccountInvitation`…) can be made again from what it reads there. An `ITokens` of your own also has `UpdateAsync` (the device's name and app) and `UsedAsync` (when it last came, once a minute at most).
 
 ## Examples
 
@@ -166,6 +171,6 @@ dotnet test
 
 Warnings are errors, `dotnet format` is checked, and NuGet packages are restored from their lock files (`packages.lock.json`): a dependency is changed by restoring again (`dotnet restore --force-evaluate`) and committing the new lock file.
 
-What the tests run of the two libraries: `dotnet test --coverlet --coverlet-output-format lcov --coverlet-include '[Lantern.Protocol]*' --coverlet-include '[Lantern.Server.AspNetCore]*'`. CI writes it in the summary of its Linux tests.
+What the tests run of the libraries: `dotnet test --coverlet --coverlet-output-format lcov --coverlet-include '[Lantern.Protocol]*' --coverlet-include '[Lantern.Server.AspNetCore]*' --coverlet-include '[Lantern.Server.Sqlite]*'`. CI writes it in the summary of its Linux tests.
 
 MIT.

@@ -32,7 +32,7 @@ Where it is written, all by release-please (`release-please-config.json`,
 | Rust | `rust/Cargo.toml`, `package.version`, and its copy in `rust/Cargo.lock` |
 | Go | `go/version.go`, `Version` |
 | Dart | `dart/pubspec.yaml`, `version`, which pub.dev publishes; `lanternVersion` in `dart/lib/src/release.dart` (the User-Agent and the demo server's version, read by the code that states one); and `dart/sqlite/pubspec.yaml`, `version`, of the package of the SQLite stores, which the release does not publish yet |
-| C# | `dotnet/Directory.Build.props`, `Version`, which gives both NuGet packages theirs, and `Release.Version` in `dotnet/src/Lantern.Protocol/Release.cs` (the User-Agent); a test checks that they agree |
+| C# | `dotnet/Directory.Build.props`, `Version`, which gives the NuGet packages theirs, and `Release.Version` in `dotnet/src/Lantern.Protocol/Release.cs` (the User-Agent); a test checks that they agree |
 
 Each of these lines carries an `x-release-please-version` marker (or sits
 between `x-release-please-start-version` and `x-release-please-end`): a
@@ -79,8 +79,8 @@ version: they follow the C API's own policy (`c/README.md`).
      pub resolved for the library, dev dependencies left out; it says what
      the release was built against, the day it was built, so it is not
      rebuilt later);
-   - `dotnet`: the two NuGet packages, `Lantern.Protocol` and
-     `Lantern.Server.AspNetCore`, as they will be published (restored from
+   - `dotnet`: the three NuGet packages, `Lantern.Protocol`,
+     `Lantern.Server.AspNetCore` and `Lantern.Server.Sqlite`, as they will be published (restored from
      the lock files, `dotnet pack`, then packed again so that every entry
      carries the commit's time: `tools/repack_nupkg.py`), and an SBOM of each
      (`tools/sbom.py dotnet`, from the lock file: the packages NuGet
@@ -103,7 +103,7 @@ version: they follow the C API's own policy (`c/README.md`).
      (OIDC), in the `pub` environment: built again from the tag, and
      compared file by file with the archive that was attested (pub.dev
      takes the files, not an archive, and keeps no attestation);
-   - `nuget`: the two packages published to nuget.org by trusted
+   - `nuget`: the three packages published to nuget.org by trusted
      publishing (OIDC), in the `nuget` environment, as they were attested
      (nuget.org keeps no attestation, and the packages are not signed with
      a certificate of ours: nuget.org signs what it hosts).
@@ -222,7 +222,7 @@ What the maintainer does once, before the first release, in this order.
    environment `nuget`. Then the repository's *Settings › Secrets and
    variables › Actions › Variables*: `NUGET_USER`, the profile name on
    nuget.org (not an e-mail address). The package identifiers
-   `Lantern.Protocol` and `Lantern.Server.AspNetCore` are free to take:
+   `Lantern.Protocol`, `Lantern.Server.AspNetCore` and `Lantern.Server.Sqlite` are free to take:
    the first publication reserves them; a prefix reservation `Lantern.`
    (nuget.org, *Account › Reserved prefixes*) keeps others from publishing
    under that name.

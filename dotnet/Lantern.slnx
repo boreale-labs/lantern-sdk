@@ -3,6 +3,7 @@
     <Project Path="src/Lantern.Demo/Lantern.Demo.csproj" />
     <Project Path="src/Lantern.Protocol/Lantern.Protocol.csproj" />
     <Project Path="src/Lantern.Server.AspNetCore/Lantern.Server.AspNetCore.csproj" />
+    <Project Path="src/Lantern.Server.Sqlite/Lantern.Server.Sqlite.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Lantern.Protocol.Tests/Lantern.Protocol.Tests.csproj" />
