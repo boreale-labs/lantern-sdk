@@ -156,10 +156,14 @@ if (LANTERN_BUILD_TESTS)
                     integration/tls_${adapter}.cpp integration/hostile_tests.cpp)
                 target_compile_definitions(lantern_tls_${adapter}_tests PRIVATE LANTERN_HOSTILE_TLS)
                 if (adapter STREQUAL "mbedtls")
-                    # A server that stops reading: the send's timeout (tls_stall_server.py)
-                    target_sources(lantern_tls_mbedtls_tests PRIVATE integration/tls_stall_tests.cpp)
+                    # A server that stops reading: the send's timeout (tls_stall_server.py); the
+                    # connections kept between requests (tls_keep_server.py)
+                    target_sources(lantern_tls_mbedtls_tests PRIVATE integration/tls_stall_tests.cpp
+                        integration/tls_keep_tests.cpp)
                     target_compile_definitions(lantern_tls_mbedtls_tests PRIVATE
-                        "LANTERN_TEST_STALL_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_stall_server.py\"")
+                        "LANTERN_TEST_STALL_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_stall_server.py\""
+                        "LANTERN_TEST_KEEP_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_keep_server.py\"")
+                    target_link_libraries(lantern_tls_mbedtls_tests PRIVATE Threads::Threads)
                 endif ()
                 target_link_libraries(lantern_tls_${adapter}_tests PRIVATE
                     Lantern::lantern Lantern::${adapter} Lantern::posix_http lantern_doctest)

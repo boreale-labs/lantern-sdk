@@ -1,12 +1,18 @@
 #include "mbedtls_transport.hpp"
 
-#include <array>
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include <lantern/sha256.hpp>
 #include <lantern/url.hpp>
 
 #include "http1.hpp"
@@ -44,10 +50,13 @@ int random_bytes(void* source, unsigned char* out, std::size_t size)
 struct Verification
 {
     ServerTrust* trust     = nullptr;
+    std::mutex* guard      = nullptr; // held to ask `trust`, which every connection writes to
     ConnectionCheck* check = nullptr; // a peer's connection (SPEC.md § 19.6)
     std::uint32_t chain    = 0; // flags of the certificates above the leaf
     bool leaf_seen         = false;
     bool accepted          = false;
+    bool ca_verified       = false;
+    std::vector<std::uint8_t> spki; // the leaf's, to ask again before the connection is reused
 };
 
 // Called for each certificate of the chain, the root first and the leaf
@@ -66,6 +75,8 @@ int verify(void* data, mbedtls_x509_crt* certificate, int depth, std::uint32_t* 
         verification.leaf_seen = true;
         const auto key
             = certificate_spki(std::span<const std::uint8_t>(certificate->raw.p, certificate->raw.len));
+        if (key)
+            verification.spki.assign(key->begin(), key->end());
         verification.accepted = key && verification.check->accept(*key);
         *flags = verification.accepted ? 0U : static_cast<std::uint32_t>(MBEDTLS_X509_BADCERT_NOT_TRUSTED);
         return 0;
@@ -77,16 +88,21 @@ int verify(void* data, mbedtls_x509_crt* certificate, int depth, std::uint32_t* 
             *flags = 0; // the pin decides, not the chain
         return 0;
     }
-    verification.leaf_seen = true;
-    const bool ca_verified = (verification.chain | *flags) == 0;
+    verification.leaf_seen   = true;
+    verification.ca_verified = (verification.chain | *flags) == 0;
     if (verification.trust == nullptr)
     {
-        verification.accepted = ca_verified;
+        verification.accepted = verification.ca_verified;
         return 0;
     }
     const auto spki
         = certificate_spki(std::span<const std::uint8_t>(certificate->raw.p, certificate->raw.len));
-    verification.accepted = spki && verification.trust->accept(*spki, ca_verified);
+    if (spki)
+        verification.spki.assign(spki->begin(), spki->end());
+    {
+        const std::scoped_lock lock(*verification.guard);
+        verification.accepted = spki && verification.trust->accept(*spki, verification.ca_verified);
+    }
     if (verification.trust->mode() == ServerTrust::Mode::ca)
         return 0; // mbedTLS's own flags stand
     *flags = verification.accepted ? 0U : static_cast<std::uint32_t>(MBEDTLS_X509_BADCERT_NOT_TRUSTED);
@@ -97,6 +113,7 @@ int verify(void* data, mbedtls_x509_crt* certificate, int depth, std::uint32_t* 
 struct Bio
 {
     http1::TcpSocket* socket = nullptr;
+    bool timed_out           = false; // the peer went silent, rather than closed
 };
 
 int bio_send(void* context, const unsigned char* data, std::size_t size)
@@ -109,6 +126,7 @@ int bio_send(void* context, const unsigned char* data, std::size_t size)
         // would never end against a peer that stopped reading); only a signal is retried
         if (errno == EINTR)
             return MBEDTLS_ERR_SSL_WANT_WRITE;
+        bio.timed_out = errno == EAGAIN;
         return -1;
     }
     return static_cast<int>(sent);
@@ -123,7 +141,10 @@ int bio_receive(void* context, unsigned char* data, std::size_t size, std::uint3
     wanted.events   = POLLIN;
     const int ready = ::poll(&wanted, 1, timeout_ms == 0 ? -1 : static_cast<int>(timeout_ms));
     if (ready == 0)
+    {
+        bio.timed_out = true;
         return MBEDTLS_ERR_SSL_TIMEOUT;
+    }
     if (ready < 0)
         return errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : -1;
     const auto got = ::recv(bio.socket->fd(), data, size, 0);
@@ -192,6 +213,72 @@ class Session
     mbedtls_ssl_context ssl {};
 };
 
+using Steady = std::chrono::steady_clock;
+using Wall   = std::chrono::system_clock;
+
+// Who a connection serves: one is taken again only for an equal one.
+struct Use
+{
+    std::string host;
+    std::uint16_t port = 0;
+    bool peer          = false; // its key was a ConnectionCheck's to accept, not the ServerTrust's
+    std::uint32_t trust_generation = 0;
+    std::optional<Digest> authorization; // the SHA-256 of the request's, never the token itself
+
+    bool operator==(const Use&) const = default;
+};
+
+// A connection whose key was accepted. mbedTLS keeps pointers into it: it
+// stays where it was made.
+struct Connection
+{
+    Connection()                             = default;
+    Connection(const Connection&)            = delete;
+    Connection& operator=(const Connection&) = delete;
+    Connection(Connection&&)                 = delete;
+    Connection& operator=(Connection&&)      = delete;
+    ~Connection()
+    {
+        if (open)
+            static_cast<void>(mbedtls_ssl_close_notify(&session.ssl));
+    }
+
+    Use use;
+    Verification verification;
+    http1::TcpSocket socket;
+    Bio bio;
+    Session session; // after the socket: freed before it closes
+    bool open = false;
+    Steady::time_point idle_since;
+    Wall::time_point idle_since_wall;
+};
+
+std::unexpected<Error> refused_key(bool peer)
+{
+    return fail(Category::refused,
+        peer ? "the peer's key was not accepted (SPEC.md 19.6)"
+             : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
+}
+
+Use use_of(const UrlParts& url, const Request& request, const ServerTrust* trust)
+{
+    Use use;
+    use.host.assign(url.host);
+    use.port = url.port;
+    use.peer = request.check != nullptr;
+    if (!use.peer && trust != nullptr)
+        use.trust_generation = trust->generation();
+    for (const Header& header : request.headers)
+    {
+        constexpr std::string_view wanted = "authorization";
+        if (std::ranges::equal(header.name, wanted, [](char a, char b)
+                { return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b; }))
+            use.authorization
+                = Sha256::of(std::as_bytes(std::span(header.value.data(), header.value.size())));
+    }
+    return use;
+}
+
 } // namespace
 
 struct MbedTlsTransport::State
@@ -200,6 +287,8 @@ struct MbedTlsTransport::State
     std::string ca_pem; // mbedTLS parses a PEM with its final NUL
     mbedtls_ssl_config config {};
     mbedtls_x509_crt ca {};
+    std::mutex mutex;
+    std::vector<std::unique_ptr<Connection>> kept; // guarded by mutex; the last used at the end
 
     State() noexcept
     {
@@ -212,9 +301,18 @@ struct MbedTlsTransport::State
     State& operator=(State&&)      = delete;
     ~State()
     {
+        kept.clear(); // they read the configuration
         mbedtls_x509_crt_free(&ca);
         mbedtls_ssl_config_free(&config);
     }
+
+    // A connection made for `use`, its key accepted.
+    Result<std::unique_ptr<Connection>> connect(Use use, ConnectionCheck* check);
+    // A connection kept for `use`, still open; null when there is none.
+    std::unique_ptr<Connection> take(const Use& use);
+    // The key a kept connection showed goes through the same decision as a new one's.
+    bool accepts(const Connection& connection, ConnectionCheck* check);
+    void keep(std::unique_ptr<Connection> connection);
 };
 
 Result<MbedTlsTransport> MbedTlsTransport::create(const Options& options)
@@ -264,6 +362,120 @@ MbedTlsTransport::MbedTlsTransport(MbedTlsTransport&& other) noexcept           
 MbedTlsTransport& MbedTlsTransport::operator=(MbedTlsTransport&& other) noexcept = default;
 MbedTlsTransport::~MbedTlsTransport()                                            = default;
 
+Result<std::unique_ptr<Connection>> MbedTlsTransport::State::connect(Use use, ConnectionCheck* check)
+{
+    auto socket = http1::TcpSocket::connect(use.host, use.port, options.timeout, false);
+    if (!socket)
+        return std::unexpected(socket.error());
+    auto made                = std::make_unique<Connection>();
+    made->use                = std::move(use);
+    made->socket             = std::move(*socket);
+    made->bio.socket         = &made->socket;
+    Verification& seen       = made->verification;
+    seen.trust               = check != nullptr ? nullptr : options.trust;
+    seen.guard               = &mutex;
+    seen.check               = check;
+    mbedtls_ssl_context& ssl = made->session.ssl;
+    if (mbedtls_ssl_setup(&ssl, &config) != 0)
+        return fail(Category::transport, "mbedTLS could not set up a session");
+    // The name a certificate is checked against (an address too, with 3.x)
+    if (mbedtls_ssl_set_hostname(&ssl, made->use.host.c_str()) != 0)
+        return fail(Category::transport, "mbedTLS refused the server's name");
+    mbedtls_ssl_set_verify(&ssl, verify, &seen);
+    mbedtls_ssl_set_bio(&ssl, &made->bio, bio_send, nullptr, bio_receive);
+    int done = 0;
+    while ((done = mbedtls_ssl_handshake(&ssl)) != 0)
+    {
+        if (done == MBEDTLS_ERR_SSL_WANT_READ || done == MBEDTLS_ERR_SSL_WANT_WRITE)
+            continue;
+        if (seen.leaf_seen && !seen.accepted)
+            return refused_key(check != nullptr);
+        if (done == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && check == nullptr)
+            return fail(Category::refused,
+                "no CA the client trusts vouches for the server's certificate (SPEC.md 2)");
+        return fail(Category::transport, "the TLS handshake failed");
+    }
+    if (!seen.leaf_seen || !seen.accepted)
+        return refused_key(check != nullptr);
+    seen.check = nullptr; // the request's own: gone before the connection is
+    made->open = true;
+    return made;
+}
+
+std::unique_ptr<Connection> MbedTlsTransport::State::take(const Use& use)
+{
+    std::vector<std::unique_ptr<Connection>> dropped; // closed once the lock is released
+    const std::scoped_lock lock(mutex);
+    const auto steady = Steady::now();
+    const auto wall   = Wall::now();
+    const auto dead   = [&](const std::unique_ptr<Connection>& at)
+    {
+        return http1::idle_too_long(steady - at->idle_since, wall - at->idle_since_wall, options.idle_timeout)
+            || (!at->use.peer && options.trust != nullptr
+                && at->use.trust_generation != options.trust->generation())
+            || !at->socket.quiet();
+    };
+    for (auto at = kept.begin(); at != kept.end();)
+    {
+        if (!dead(*at))
+        {
+            ++at;
+            continue;
+        }
+        dropped.push_back(std::move(*at));
+        at = kept.erase(at);
+    }
+    for (auto at = kept.end(); at != kept.begin();)
+    {
+        --at;
+        if ((*at)->use == use)
+        {
+            auto taken = std::move(*at);
+            kept.erase(at);
+            return taken;
+        }
+    }
+    return nullptr;
+}
+
+bool MbedTlsTransport::State::accepts(const Connection& connection, ConnectionCheck* check)
+{
+    const Verification& seen = connection.verification;
+    if (check != nullptr)
+        return check->accept(seen.spki);
+    if (options.trust == nullptr)
+        return seen.ca_verified;
+    const std::scoped_lock lock(mutex);
+    return options.trust->accept(seen.spki, seen.ca_verified);
+}
+
+void MbedTlsTransport::State::keep(std::unique_ptr<Connection> connection)
+{
+    // The trust may have changed while the answer came; bytes mbedTLS holds belong to no request
+    if (options.kept_connections == 0
+        || (!connection->use.peer && options.trust != nullptr
+            && connection->use.trust_generation != options.trust->generation())
+        || mbedtls_ssl_check_pending(&connection->session.ssl) != 0)
+        return;
+    connection->idle_since      = Steady::now();
+    connection->idle_since_wall = Wall::now();
+    std::unique_ptr<Connection> oldest; // closed once the lock is released
+    const std::scoped_lock lock(mutex);
+    if (kept.size() >= options.kept_connections)
+    {
+        oldest = std::move(kept.front());
+        kept.erase(kept.begin());
+    }
+    kept.push_back(std::move(connection));
+}
+
+void MbedTlsTransport::close_idle() noexcept
+{
+    std::vector<std::unique_ptr<Connection>> dropped;
+    const std::scoped_lock lock(state_->mutex);
+    dropped.swap(state_->kept);
+}
+
 Result<void> MbedTlsTransport::send(const Request& request, ResponseHandler& handler)
 {
     const auto url = split_url(request.url);
@@ -271,48 +483,41 @@ Result<void> MbedTlsTransport::send(const Request& request, ResponseHandler& han
         return std::unexpected(url.error());
     if (url->scheme != "https")
         return fail(Category::usage, "the mbedTLS adapter speaks HTTPS only");
-    const State& state = *state_;
-    auto socket        = http1::TcpSocket::connect(url->host, url->port, state.options.timeout, false);
-    if (!socket)
-        return std::unexpected(socket.error());
+    State& state = *state_;
+    Use use      = use_of(*url, request, state.options.trust);
 
-    Verification verification;
-    verification.trust = request.check != nullptr ? nullptr : state.options.trust;
-    verification.check = request.check;
-    Bio bio { &*socket };
-    Session session;
-    if (mbedtls_ssl_setup(&session.ssl, &state.config) != 0)
-        return fail(Category::transport, "mbedTLS could not set up a session");
-    // The name a certificate is checked against (an address too, with 3.x)
-    const std::string host(url->host);
-    if (mbedtls_ssl_set_hostname(&session.ssl, host.c_str()) != 0)
-        return fail(Category::transport, "mbedTLS refused the server's name");
-    mbedtls_ssl_set_verify(&session.ssl, verify, &verification);
-    mbedtls_ssl_set_bio(&session.ssl, &bio, bio_send, nullptr, bio_receive);
-    int done = 0;
-    while ((done = mbedtls_ssl_handshake(&session.ssl)) != 0)
+    // The only requests sent twice, so the only ones a connection the server may be closing takes
+    const bool repeatable = request.method == Method::get || request.method == Method::head;
+    if (repeatable && state.options.kept_connections != 0)
     {
-        if (done == MBEDTLS_ERR_SSL_WANT_READ || done == MBEDTLS_ERR_SSL_WANT_WRITE)
-            continue;
-        if (verification.leaf_seen && !verification.accepted)
-            return fail(Category::refused,
-                request.check != nullptr
-                    ? "the peer's key was not accepted (SPEC.md 19.6)"
-                    : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
-        if (done == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && request.check == nullptr)
-            return fail(Category::refused,
-                "no CA the client trusts vouches for the server's certificate (SPEC.md 2)");
-        return fail(Category::transport, "the TLS handshake failed");
+        if (auto kept = state.take(use))
+        {
+            if (!state.accepts(*kept, request.check))
+                return refused_key(request.check != nullptr);
+            http1::Persistence after;
+            kept->bio.timed_out = false;
+            TlsStream stream(kept->session.ssl);
+            auto exchanged = http1::exchange(stream, *url, request, handler, &after);
+            // Closed by the server between two requests: once more, on a new connection. A server
+            // that went silent is not asked twice
+            const bool again = !exchanged && exchanged.error().category() == Category::transport
+                && !after.answered && !kept->bio.timed_out;
+            if (after.reusable)
+                state.keep(std::move(kept));
+            if (!again)
+                return exchanged;
+        }
     }
-    if (!verification.leaf_seen || !verification.accepted)
-        return fail(Category::refused,
-            request.check != nullptr
-                ? "the peer's key was not accepted (SPEC.md 19.6)"
-                : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
 
-    TlsStream stream(session.ssl);
-    auto exchanged = http1::exchange(stream, *url, request, handler);
-    static_cast<void>(mbedtls_ssl_close_notify(&session.ssl));
+    auto made = state.connect(std::move(use), request.check);
+    if (!made)
+        return std::unexpected(made.error());
+    http1::Persistence after;
+    TlsStream stream((*made)->session.ssl);
+    auto exchanged = http1::exchange(
+        stream, *url, request, handler, state.options.kept_connections == 0 ? nullptr : &after);
+    if (after.reusable)
+        state.keep(std::move(*made));
     return exchanged;
 }
 
