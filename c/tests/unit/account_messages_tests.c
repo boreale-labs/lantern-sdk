@@ -105,7 +105,11 @@ static void released(void* user)
     ++((app_state*)user)->released;
 }
 
-#define COPY(to, from) snprintf((to), sizeof(to), "%s", (from) != NULL ? (from) : "")
+static void copy_text(char* out, size_t room, const char* text)
+{
+    snprintf(out, room, "%s", text != NULL ? text : "");
+}
+#define COPY(to, from) copy_text((to), sizeof(to), (from))
 
 static lantern_status activity_add(
     void* user, const lantern_activity_info* item, int64_t since, bool* kept, lantern_error* error)
