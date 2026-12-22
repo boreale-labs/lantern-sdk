@@ -7,10 +7,23 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::generated::models::ClientApp;
 use crate::limits::{JSON_DOCUMENT, load_json};
 
 /// The `schema` this version of the library writes and reads.
 pub const SCHEMA: i64 = 1;
+
+impl ClientApp {
+    /// A client's `name` and `version`, as it says them when it pairs (SPEC.md § 5.2).
+    #[must_use]
+    pub fn new(name: &str, version: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            extra: serde_json::Map::new(),
+        }
+    }
+}
 
 /// A document's `schema`: an integer, 1 or more.
 ///

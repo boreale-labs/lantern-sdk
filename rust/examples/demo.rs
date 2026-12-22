@@ -27,7 +27,8 @@ use std::sync::Arc;
 use lantern_protocol::client::{Entropy, OsEntropy};
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::{
-    AccountInfo, Auth, Discovery, MemoryAccounts, MemoryTokens, Options, PeersOptions, Server,
+    AccountInfo, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryMessages, MemoryTokens,
+    Options, PeersOptions, Server,
 };
 use lantern_protocol::signatures::DeviceKey;
 
@@ -68,7 +69,8 @@ async fn run() -> Result<(), String> {
     options.base = demo::BASE.to_owned();
     options.software_name = "lantern-demo-rust".to_owned();
     options.software_version = env!("CARGO_PKG_VERSION").to_owned();
-    options.motd = "A fictional library, for tests.".to_owned();
+    options.motd = "A fictional library, for tests.".into();
+    options.about = Some(demo::about());
     options.cors_origins = vec![demo::ORIGIN.to_owned()];
     // Grants are signed by a key of their own, drawn at each start (SPEC.md § 19.3).
     let mut seed = [0u8; 32];
@@ -76,7 +78,10 @@ async fn run() -> Result<(), String> {
     options.peers = Some(PeersOptions::new(DeviceKey::from_seed(seed)));
     if let Some(mode) = argument("--pairing") {
         let accounts = Arc::new(MemoryAccounts::new());
-        accounts.insert(AccountInfo::new("demo", &["library"]));
+        accounts.insert(AccountInfo::new(
+            "demo",
+            &["library", "account", "messages"],
+        ));
         let mut auth = Auth::new(accounts, Arc::new(MemoryTokens::new()), entropy.clone());
         auth.public = match mode.as_str() {
             "public" => true,
@@ -84,6 +89,8 @@ async fn run() -> Result<(), String> {
             other => return Err(format!("--pairing: public or private, not {other}")),
         };
         options.auth = Some(auth);
+        options.activity = Some(Arc::new(MemoryActivity::new()));
+        options.messages = Some(Arc::new(MemoryMessages::new()));
     }
     let server = Arc::new(Server::new(Arc::new(library), options).map_err(|e| e.to_string())?);
     if let Some(udp) = argument("--discovery") {

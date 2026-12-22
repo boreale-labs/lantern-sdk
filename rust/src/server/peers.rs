@@ -17,6 +17,7 @@ use super::{Problem, Reply, Request, Server};
 use crate::documents::SCHEMA;
 use crate::error::{Error, Result};
 use crate::generated::models::{Grant, HandshakePeers};
+use crate::homebrew::packages_of;
 use crate::peers::{GRANT_LIFETIME_LIMIT, sign_grant};
 use crate::signatures::DeviceKey;
 use crate::vocabulary::is_sha256_hex;
@@ -103,9 +104,7 @@ impl Server {
                 if platform.is_some_and(|p| entry.platform != p) || hider.hides_homebrew(entry) {
                     continue;
                 }
-                let packages =
-                    std::iter::once(&entry.package).chain(entry.packages.iter().flatten());
-                for package in packages {
+                for package in packages_of(entry) {
                     if package.sha256 == sha256 {
                         return Ok(Some(package.size));
                     }

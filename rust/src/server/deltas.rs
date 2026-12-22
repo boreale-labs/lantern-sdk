@@ -6,6 +6,7 @@
 use super::auth::Caller;
 use super::respond::{platform_of, query};
 use super::{Problem, Reply, Request, Server};
+use crate::homebrew::packages_of;
 use crate::vocabulary::is_sha256_hex;
 
 impl Server {
@@ -35,8 +36,7 @@ impl Server {
             if platform.is_some_and(|p| entry.platform != p) || hider.hides_homebrew(entry) {
                 continue;
             }
-            let packages = std::iter::once(&entry.package).chain(entry.packages.iter().flatten());
-            for package in packages {
+            for package in packages_of(entry) {
                 if package.chunks.is_some() && package.sha256 == sha256 {
                     return Ok(true);
                 }

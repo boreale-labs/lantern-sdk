@@ -377,6 +377,11 @@ impl Server {
                     s.handle_admin_invitation(r, arg(a, 2))
                 })]
             }
+            ["messages"] => vec![route(
+                "admin.messages",
+                &["GET", "HEAD", "POST"],
+                |s, r, c, _| s.handle_admin_messages(r, c),
+            )],
             ["requests"] => vec![route("admin.requests", &["GET", "HEAD"], |s, r, _, _| {
                 s.handle_admin_requests(r)
             })],
@@ -628,6 +633,9 @@ impl Server {
         self.forget_saves(request, name)?;
         self.forget_requests(request, name)?;
         self.forget_sync(request, name)?;
+        self.forget_activity(request, name)?;
+        self.forget_messages(request, name)?;
+        self.wake_streams();
         Ok(())
     }
 
@@ -658,6 +666,8 @@ impl Server {
                 key: r.key.as_deref().map(short_fingerprint),
                 rating_cap: r.rating_cap,
                 invitation: r.invitation,
+                app: r.app,
+                last_used: r.last_used.map(format_rfc3339),
                 ..AdminDevice::default()
             })
             .collect();
@@ -688,9 +698,8 @@ impl Server {
 
     /// `DELETE <base>/v1/admin/devices/{id}`: the device's token stops working at once (L-5.7-3).
     fn handle_admin_device(&self, request: &Request, id: &str) -> Result<Reply, Problem> {
-        let gate = self.pairing_gate()?;
         query(request)?;
-        if gate.auth.tokens.revoke_device(id) {
+        if self.revoke_device(id) {
             Ok(no_content(request))
         } else {
             Err(Problem::not_found("No such device."))
@@ -705,7 +714,7 @@ impl Server {
             .pairings()
             .into_iter()
             .map(|p| AdminPairing {
-                app: None,
+                app: p.app,
                 id: p.id,
                 code: p.code,
                 device: p.device,

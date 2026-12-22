@@ -23,8 +23,8 @@ use crate::limits::load_json;
 
 /// The events of this version (SPEC.md § 18.2); a later one may add others,
 /// which a reader skips.
-pub const KNOWN_EVENTS: [&str; 7] = [
-    "ready", "library", "request", "pairing", "save", "sync", "shutdown",
+pub const KNOWN_EVENTS: [&str; 8] = [
+    "ready", "library", "request", "pairing", "save", "sync", "message", "shutdown",
 ];
 /// An event's `data` (SPEC.md § 13), in bytes.
 pub const DATA_LIMIT: usize = 4096;

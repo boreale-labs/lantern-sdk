@@ -1095,7 +1095,7 @@ fn the_client_pairs_with_a_key_and_reads_signed() {
     assert!(!client.offers("library").unwrap());
     assert!(client.offers("pairing").unwrap());
     let pairing = client
-        .pair("Lea's Switch", &["library"], Some(key()), None)
+        .pair("Lea's Switch", &["library"], Some(key()), None, None)
         .unwrap();
     assert_eq!(pairing.verify(), "https://shelf.example.org/pair");
     assert!(client.poll_pairing(&pairing).unwrap().is_none());
