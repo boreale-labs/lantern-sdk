@@ -108,6 +108,7 @@ const List<String> requiredWithWrite = [
   'events.heartbeat',
   'events.revoked',
   'events.long-poll',
+  'events.rating-cap',
   'sync.overview',
   'sync.write',
   'sync.future',

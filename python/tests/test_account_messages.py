@@ -85,7 +85,14 @@ def test_the_account_and_what_each_scope_reads_of_it() -> None:
     assert schema.validate("account", whole) == []
     assert whole["name"] == "lea" and whole["state"] == "active" and whole["scopes"] == list(ALL)
     assert whole["device"]["current"] is True and whole["device"]["device"] == "lea-console"
-    assert whole["totals"] == {"devices": 2, "saves": 0, "requests": 0, "messages": 0, "unread": 0}
+    assert whole["totals"] == {
+        "devices": 2,
+        "saves": 0,
+        "requests": 0,
+        "messages": 0,
+        "unread": 0,
+        "telemetry": 0,
+    }
     little = read(shelf("phone", "GET", "/account"))
     assert "scopes" not in little and little["totals"] == {} and little["device"]["scopes"] == ["library"]
     features = read(shelf("phone", "GET", ""))["features"]
@@ -307,6 +314,10 @@ def test_an_announcement() -> None:
         {"user": "lea", "author": "a\nb"},
         {"user": "lea", "author": "é" * 257},
         {"everyone": True, "reply_to": "m_x"},
+        {"user": "lea", "display": "popup"},
+        {"user": "lea", "image": {"url": "https://example.org/a.png"}},
+        {"everyone": True, "targets": {}},
+        {"user": "lea", "targeted": True},
     ],
 )
 def test_an_administrators_message_refused(bad: dict[str, Any]) -> None:

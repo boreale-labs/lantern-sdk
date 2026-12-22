@@ -40,8 +40,8 @@ public sealed partial class ServerConformanceTests
         "saves.upload-too-large", "saves.single", "saves.cleanup", "e2e.upload", "requests.list", "requests.create", "requests.delete",
         "admin.refused", "admin.users", "admin.pairings", "admin.rating-cap", "admin.refuse", "admin.devices", "admin.invitations",
         "admin.requests", "admin.users-write", "admin.users-delete", "invitations.rate-limit", "schema.refused.saves", "schema.refused.requests",
-        "events.resume", "events.heartbeat", "events.revoked", "events.long-poll", "sync.overview", "sync.write", "sync.future", "sync.if-match",
-        "sync.generation", "sync.installed", "sync.malformed", "sync.limits",
+        "events.resume", "events.heartbeat", "events.revoked", "events.long-poll", "events.rating-cap", "sync.overview", "sync.write",
+        "sync.future", "sync.if-match", "sync.generation", "sync.installed", "sync.malformed", "sync.limits",
         "account.view", "account.own", "account.devices", "account.activity", "account.download", "account.device", "account.sign-out",
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
     ];

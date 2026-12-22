@@ -49,6 +49,7 @@ SCOPE_OF = {
     "account.read": "account",
     "messages": "messages",
     "app_backups": "app_backups",
+    "telemetry": "account",
 }
 #: How long an invitation may live (SPEC.md § 5.5), and how many may wait at once.
 INVITATION_DAYS = 30
@@ -125,6 +126,7 @@ ACCOUNT_FAMILIES = (
     "account.read",
     "messages",
     "app_backups",
+    "telemetry",
 )
 Handler = Callable[[ServerRequest, Account, Sequence[str]], ServerResponse]
 
@@ -170,6 +172,9 @@ ROUTES = (
     Route(("app-backups", "{}"), ("POST",), "app_backups", "app_backup_post"),
     Route(("app-backups", "{}"), ("DELETE",), "app_backups", "app_backups_erase"),
     Route(("app-backups", "{}", "{}"), ("GET", "HEAD", "DELETE"), "app_backups", "app_backup_one"),
+    Route(("telemetry",), ("GET", "HEAD", "DELETE"), "telemetry", "telemetry"),
+    Route(("telemetry", "{}", "{}"), ("GET", "HEAD", "PUT", "DELETE"), "telemetry", "telemetry_one"),
+    Route(("telemetry", "{}", "{}", "{}"), ("DELETE",), "telemetry", "telemetry_choice"),
     Route(("requests",), ("GET", "HEAD", "POST"), "requests", "requests"),
     Route(("requests", "{}"), ("DELETE",), "requests", "request_delete"),
     Route(("server", "icon", "{}"), ("GET", "HEAD"), "icon", "server_icon"),

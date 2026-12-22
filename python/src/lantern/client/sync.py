@@ -54,6 +54,9 @@ from lantern._generated.models import (
     Sections,
     Sync,
     SyncCollection,
+    Telemetry,
+    TelemetryEntries,
+    TelemetryEntry,
     Title,
     TitleChanges,
     TitleRequest,
@@ -132,6 +135,7 @@ from lantern.peer_trust import MemoryPeerPins, PeerChooser, PeerPins, VettedPeer
 from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
 from lantern.system import NO_CALLBACK, OnSystem, check_min_system, ensure_system
+from lantern.telemetry import Agreement, Plan, plan_of
 
 T = TypeVar("T")
 I = TypeVar("I")  # noqa: E741
@@ -1386,6 +1390,48 @@ class LanternClient:
     def erase_activity(self) -> None:
         """Erases the account's activity, of every device, at once."""
         self._send(self.core.account_erase_activity())
+
+    # Telemetry (SPEC.md § 5.10): what this console says of itself, once its user agreed; lantern.telemetry says what to
+    # ask them and makes the document.
+
+    def telemetry(self, *, page_size: int | None = None, cursor: str | None = None) -> TelemetryEntries:
+        """What the server keeps of the account's consoles, the last received first (scope account)."""
+        return self._send(self.core.telemetry(page_size, cursor))
+
+    def iter_telemetry(self, *, page_size: int | None = None) -> Iterator[TelemetryEntry]:
+        return self._pages(self.core.telemetry(page_size, None), lambda p: p.items, lambda p: p.next)
+
+    def telemetry_entry(self, console: str, homebrew: str) -> TelemetryEntry:
+        """What the server keeps of a console for an app, its document in `telemetry`; NotFound when there is none."""
+        return self._send(self.core.telemetry_entry(console, homebrew))
+
+    def plan_telemetry(self, agreed: Agreement | None = None) -> Plan:
+        """What to ask the user and what may be sent, by what this server announces and the agreement the app kept."""
+        if self.core.hello is None:
+            self.handshake()
+        assert self.core.hello is not None
+        return plan_of(self.core.hello, agreed)
+
+    def send_telemetry(
+        self, console: str, homebrew: str, document: Telemetry, agreed: Agreement, *, platform: str | None = None
+    ) -> TelemetryEntry:
+        """Sends a document that `telemetry.document()` made, in place of the last one: once a day at most, unless its
+        user changed a choice (L-5.10-24). Nothing leaves when the server does not announce telemetry, or for more
+        than `agreed` holds (LanternError), nor above `limits.telemetry_size` (ValueError).
+
+        Keep `agreed.taking(entry)`: what its user stopped elsewhere is their choice here too. Gone says that they
+        stopped it all: keep `agreed.ended()`, and do not ask again (L-5.10-32)."""
+        if self.core.hello is None:
+            self.handshake()
+        return self._send(self.core.telemetry_put(console, homebrew, document, agreed, platform))
+
+    def stop_telemetry(
+        self, console: str | None = None, homebrew: str | None = None, choice: str | None = None
+    ) -> None:
+        """Stops telemetry, and erases what the server kept: a use or a section of a console for an app (`choice`;
+        NotFound without such an entry), all of it, or, with no argument, every console and app of the account. Send
+        nothing before it was said to the server (L-5.10-12)."""
+        self._send(self.core.telemetry_stop(console, homebrew, choice))
 
     # Messages (SPEC.md § 5.9). Show `body` and `author` as plain text, open no address they hold unless the user
     # asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23).

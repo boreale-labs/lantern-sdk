@@ -2,8 +2,8 @@
 
 // Package schema checks documents against the specification's JSON Schemas, without a dependency:
 // the subset of JSON Schema 2020-12 that spec/schemas/v1 uses ($ref, allOf, anyOf, oneOf, not,
-// if/then/else, properties, required, additionalProperties, propertyNames, items, enum, const,
-// pattern, lengths, bounds, prefixItems, uniqueItems, contains, and the formats date-time, date and uuid).
+// if/then/else, properties, required, dependentRequired, maxProperties, additionalProperties,
+// propertyNames, items, enum, const, pattern, lengths, bounds, prefixItems, uniqueItems, contains, and the formats date-time, date and uuid).
 //
 //	problems, err := schema.Validate("homebrew", document) // none when valid
 //
@@ -20,8 +20,10 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -399,6 +401,22 @@ func (v *validator) members(value object, s object, p, base string) []string {
 				out = append(out, fmt.Sprintf("%s: no %s", p, k))
 			}
 		}
+	}
+	if dependent, ok := s["dependentRequired"].(object); ok {
+		for _, k := range slices.Sorted(maps.Keys(dependent)) {
+			others, _ := dependent[k].([]any)
+			if _, has := value[k]; !has {
+				continue
+			}
+			for _, other := range others {
+				if _, has := value[other.(string)]; !has {
+					out = append(out, fmt.Sprintf("%s: %s without %s", p, k, other))
+				}
+			}
+		}
+	}
+	if m, ok := intOf(s["maxProperties"]); ok && len(value) > m {
+		out = append(out, fmt.Sprintf("%s: more than %d members", p, m))
 	}
 	props, _ := s["properties"].(object)
 	keys := make([]string, 0, len(value))

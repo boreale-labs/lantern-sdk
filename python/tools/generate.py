@@ -64,6 +64,8 @@ NAMES = {
     "account/totals": "AccountTotals",
     "account-activity/items[]": "ActivityItem",
     "common#about/website": "Website",
+    "admin-message-recipients/items[]": "MessageRecipient",
+    "admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 }
 # Fields a reader takes even when a writer must give them (SPEC.md § 8.1: a
 # kind it does not know, or none, is an app).
@@ -71,7 +73,7 @@ LENIENT = {("Homebrew", "kind")}
 # Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
 # `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1,
 # vectors/min-system.json), a server is shown without what it says of itself (§ 4.2), and a message without a
-# subject of a later kind (§ 5.9, L-5.9-3). The other generators have the same list.
+# subject of a later kind (§ 5.9, L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list.
 IGNORED = {
     ("App", "min_system"),
     ("App", "consoles"),
@@ -79,6 +81,11 @@ IGNORED = {
     ("Homebrew", "console_packages"),
     ("Handshake", "about"),
     ("Message", "subject"),
+    ("Message", "display"),
+    ("Message", "rich"),
+    ("Message", "image"),
+    ("Message", "actions"),
+    ("Message", "targets"),
 }
 # Fields of an open vocabulary, read through a property that maps what the
 # reader does not know to the value the specification says.
@@ -264,7 +271,9 @@ class Generator:
             if "$ref" in node:
                 _, target = self.ref(node["$ref"])
                 self.documents[name] = self.model(self.ref(node["$ref"])[0], target)
-            elif "allOf" in node and set(node.get("properties", {})) <= {"schema"}:
+            elif "allOf" in node and (
+                set(node.get("properties", {})) <= {"schema"} or any("$ref" in p for p in node["allOf"])
+            ):
                 # A document is a definition of common.json (a $ref) or an object of its own, and then the
                 # part that adds its `schema` (a part of the allOf, or beside it).
                 parts = [p for p in node["allOf"] if isinstance(p, dict)]
@@ -278,6 +287,11 @@ class Generator:
                 self.documents[name] = model
                 if not any(f.key == "schema" for f in self.models[model].fields):
                     self.models[model].fields.insert(0, Field("schema", "schema", self.scalar("int"), False))
+                # What the document adds to its definition is optional there: the definition alone lacks it.
+                for key, prop in node.get("properties", {}).items():
+                    if key != "schema":
+                        t = self.type_of(prop, f"{name}/{key}")
+                        self.models[model].fields.append(Field(key, key, t, False, t.annotation.endswith("| None")))
             else:
                 self.documents[name] = self.model(name, node)
 

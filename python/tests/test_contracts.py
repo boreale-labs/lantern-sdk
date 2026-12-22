@@ -16,10 +16,12 @@ from lantern.server import (
     MemoryAppBackups,
     MemoryMessages,
     MemoryRequests,
+    MemoryTelemetry,
     SqliteActivity,
     SqliteJournal,
     SqliteMessages,
     SqliteSync,
+    SqliteTelemetry,
 )
 from lantern.server.accounts import Accounts
 from lantern.server.activity import ActivityStore
@@ -33,12 +35,14 @@ from lantern.server.contracts import (
     MESSAGES_CONTRACT,
     REQUESTS_CONTRACT,
     SYNC_CONTRACT,
+    TELEMETRY_CONTRACT,
     run_contract,
 )
 from lantern.server.file_index import IndexStore, SqliteIndex
 from lantern.server.library import ChangeLog, MemoryJournal
 from lantern.server.messages import MessageStore
 from lantern.server.sync import MemorySync, SyncStore
+from lantern.server.telemetry import TelemetryStore
 from lantern.server.title_requests import RequestStore, StoredRequest
 
 
@@ -133,6 +137,16 @@ def test_messages(check: Callable[[MessageStore], None], kind: str, tmp_path: Pa
         check(MemoryMessages())
     else:
         with SqliteMessages(tmp_path / "messages.db") as store:
+            check(store)
+
+
+@pytest.mark.parametrize("check", TELEMETRY_CONTRACT, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_telemetry(check: Callable[[TelemetryStore], None], kind: str, tmp_path: Path) -> None:
+    if kind == "memory":
+        check(MemoryTelemetry())
+    else:
+        with SqliteTelemetry(tmp_path / "telemetry.db") as store:
             check(store)
 
 

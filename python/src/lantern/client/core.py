@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from lantern import e2e
 from lantern import sync as syncing
+from lantern import telemetry as telemetering
 from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
 from lantern._generated.models import (
     AccountActivity,
@@ -73,6 +74,9 @@ from lantern._generated.models import (
     SyncCollection,
     SyncItem,
     SyncWrite,
+    Telemetry,
+    TelemetryEntries,
+    TelemetryEntry,
     Title,
     TitleChanges,
     TitleRequest,
@@ -955,6 +959,65 @@ class ClientCore:
     @staticmethod
     def _deletion(path: str, what: str) -> Call[None]:
         return Call("DELETE", path, _reject, what, statuses=(), empty_statuses=(204,), empty=_none)
+
+    # Telemetry (SPEC.md § 5.10).
+
+    @staticmethod
+    def telemetry_path(console: str | None = None, homebrew: str | None = None, choice: str | None = None) -> str:
+        if console is None or homebrew is None:
+            if console is not None or homebrew is not None or choice is not None:
+                raise ValueError("telemetry is named by a console's id and an app's, both, or by neither for all of it")
+            return "/telemetry"
+        if not telemetering.CONSOLE_ID.match(console):
+            raise ValueError("a console's id is 22 to 64 letters, digits, '_' and '-': see new_console_id()")
+        if not HOMEBREW_ID.match(homebrew):
+            raise ValueError(f"{homebrew!r} is not a homebrew's id")
+        if choice is not None and choice not in (*telemetering.USES, *telemetering.SECTIONS):
+            raise ValueError(f"{choice!r} is neither a use nor a section of telemetry")
+        path = f"/telemetry/{quote(console, safe='')}/{quote(homebrew, safe='')}"
+        return path if choice is None else f"{path}/{choice}"
+
+    def telemetry(self, page_size: int | None, cursor: str | None) -> Call[TelemetryEntries]:
+        query = _listing(page_size, cursor)
+        return Call("GET", self.telemetry_path(), _model(TelemetryEntries), "telemetry", query)
+
+    def telemetry_entry(self, console: str, homebrew: str) -> Call[TelemetryEntry]:
+        return Call("GET", self.telemetry_path(console, homebrew), _model(TelemetryEntry), "telemetry")
+
+    def telemetry_put(
+        self, console: str, homebrew: str, document: Telemetry, agreed: telemetering.Agreement, platform: str | None
+    ) -> Call[TelemetryEntry]:
+        """Checked again against the agreement and what the server announces: what goes beyond either does not leave."""
+        path = self.telemetry_path(console, homebrew)
+        self._needs_platform(platform, "telemetry")
+        send = telemetering.plan_of(self.hello, agreed).send if self.hello is not None else None
+        if send is None:
+            raise LanternError("no telemetry leaves: the server does not offer it, or its user did not agree")
+        doc: JSONObject = {"schema": SCHEMA, **telemetering.read(document.to_json())}
+        if not (
+            document.consent == agreed.consent
+            and set(document.uses) <= set(send.uses)
+            and set(telemetering.SECTIONS) & doc.keys() <= set(send.sections)
+            and ("history" not in document.uses or not telemetering.longer(document.history_days, send.history_days))
+        ):
+            raise LanternError("this telemetry is not what its user agreed to: make it with telemetry.document()")
+        limits = self.hello.limits if self.hello is not None else None
+        most = limits.telemetry_size if limits is not None else None
+        size = len(json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode())
+        if most is not None and size > most:
+            raise ValueError(f"a telemetry document is {most} bytes at most on this server, not {size}")
+        return Call(
+            "PUT",
+            path,
+            _model(TelemetryEntry),
+            "telemetry",
+            _platform(platform),
+            body=doc,
+            statuses=(200, 201),
+        )
+
+    def telemetry_stop(self, console: str | None, homebrew: str | None, choice: str | None) -> Call[None]:
+        return self._deletion(self.telemetry_path(console, homebrew, choice), "telemetry")
 
     # Messages (SPEC.md § 5.9).
 

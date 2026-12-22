@@ -124,7 +124,7 @@ impl<T: Transport> Client<T> {
         check_id(up_to, "up_to")?;
         let body = json(&MessageRead {
             schema: SCHEMA,
-            up_to: up_to.to_owned(),
+            up_to: Some(up_to.to_owned()),
             ..MessageRead::default()
         })?;
         self.admin_post("messages read", "/messages/read", body, &[], &[204])

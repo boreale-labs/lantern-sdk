@@ -198,6 +198,23 @@ inline lantern_about* wrap_mutable(lantern::About* value) noexcept
     return reinterpret_cast<lantern_about*>(value);
 }
 
+inline const lantern::HandshakeTelemetry* as(const lantern_handshake_telemetry* value) noexcept
+{
+    return reinterpret_cast<const lantern::HandshakeTelemetry*>(value);
+}
+inline lantern::HandshakeTelemetry* as_mutable(lantern_handshake_telemetry* value) noexcept
+{
+    return reinterpret_cast<lantern::HandshakeTelemetry*>(value);
+}
+inline const lantern_handshake_telemetry* wrap(const lantern::HandshakeTelemetry* value) noexcept
+{
+    return reinterpret_cast<const lantern_handshake_telemetry*>(value);
+}
+inline lantern_handshake_telemetry* wrap_mutable(lantern::HandshakeTelemetry* value) noexcept
+{
+    return reinterpret_cast<lantern_handshake_telemetry*>(value);
+}
+
 inline const lantern::Handshake* as(const lantern_handshake* value) noexcept
 {
     return reinterpret_cast<const lantern::Handshake*>(value);
@@ -1284,6 +1301,74 @@ inline const lantern_message_subject* wrap(const lantern::MessageSubject* value)
 inline lantern_message_subject* wrap_mutable(lantern::MessageSubject* value) noexcept
 {
     return reinterpret_cast<lantern_message_subject*>(value);
+}
+
+inline const lantern::MessageRich* as(const lantern_message_rich* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageRich*>(value);
+}
+inline lantern::MessageRich* as_mutable(lantern_message_rich* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageRich*>(value);
+}
+inline const lantern_message_rich* wrap(const lantern::MessageRich* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_rich*>(value);
+}
+inline lantern_message_rich* wrap_mutable(lantern::MessageRich* value) noexcept
+{
+    return reinterpret_cast<lantern_message_rich*>(value);
+}
+
+inline const lantern::MessageImage* as(const lantern_message_image* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageImage*>(value);
+}
+inline lantern::MessageImage* as_mutable(lantern_message_image* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageImage*>(value);
+}
+inline const lantern_message_image* wrap(const lantern::MessageImage* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_image*>(value);
+}
+inline lantern_message_image* wrap_mutable(lantern::MessageImage* value) noexcept
+{
+    return reinterpret_cast<lantern_message_image*>(value);
+}
+
+inline const lantern::MessageAction* as(const lantern_message_action* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageAction*>(value);
+}
+inline lantern::MessageAction* as_mutable(lantern_message_action* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageAction*>(value);
+}
+inline const lantern_message_action* wrap(const lantern::MessageAction* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_action*>(value);
+}
+inline lantern_message_action* wrap_mutable(lantern::MessageAction* value) noexcept
+{
+    return reinterpret_cast<lantern_message_action*>(value);
+}
+
+inline const lantern::MessageTarget* as(const lantern_message_target* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageTarget*>(value);
+}
+inline lantern::MessageTarget* as_mutable(lantern_message_target* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageTarget*>(value);
+}
+inline const lantern_message_target* wrap(const lantern::MessageTarget* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_target*>(value);
+}
+inline lantern_message_target* wrap_mutable(lantern::MessageTarget* value) noexcept
+{
+    return reinterpret_cast<lantern_message_target*>(value);
 }
 
 inline const lantern::Message* as(const lantern_message* value) noexcept

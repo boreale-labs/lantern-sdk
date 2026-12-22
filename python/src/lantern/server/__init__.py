@@ -7,7 +7,8 @@ checks signed requests, redeems invitations, applies rating caps and answers the
 among them, with a RequestStore (MemoryRequests) requests for games, with an ActivityStore (MemoryActivity,
 SqliteActivity) what each account's devices did, and with a MessageStore (MemoryMessages, SqliteMessages) the
 messages between the accounts and the administrators, and with an AppBackupStore (MemoryAppBackups,
-FileAppBackups) the apps' own backups, which it cannot read. The pieces it is made of
+FileAppBackups) the apps' own backups, which it cannot read, and with a TelemetryStore (MemoryTelemetry,
+SqliteTelemetry) what their consoles say of themselves once their user agreed. The pieces it is made of
 (problem+json, cursors, files with ranges and digests, the platform filter,
 the handshake, the pairing desk, LAN discovery) are usable on their own.
 Flask and FastAPI adapters are in lantern.server.flask and
@@ -66,6 +67,15 @@ from lantern.server.sqlite_journal import SqliteJournal
 from lantern.server.sqlite_messages import SqliteMessages
 from lantern.server.sqlite_requests import SqliteRequests
 from lantern.server.sqlite_sync import SqliteSync
+from lantern.server.sqlite_telemetry import SqliteTelemetry
+from lantern.server.telemetry import (
+    MemoryTelemetry,
+    StoredTelemetry,
+    TelemetryHistory,
+    TelemetryRecords,
+    TelemetrySettings,
+    TelemetryStore,
+)
 from lantern.server.title_requests import MemoryRequests, RequestStore, StoredRequest
 
 __all__ = [
@@ -103,6 +113,7 @@ __all__ = [
     "MemoryMessages",
     "MemoryRequests",
     "MemorySaveStore",
+    "MemoryTelemetry",
     "MessageLimits",
     "MessageStore",
     "PairingDesk",
@@ -126,11 +137,17 @@ __all__ = [
     "SqliteMessages",
     "SqliteRequests",
     "SqliteSync",
+    "SqliteTelemetry",
     "StoredActivity",
     "StoredAppBackup",
     "StoredMessage",
     "StoredRequest",
+    "StoredTelemetry",
     "Subject",
+    "TelemetryHistory",
+    "TelemetryRecords",
+    "TelemetrySettings",
+    "TelemetryStore",
     "UploadSession",
     "User",
     "advertise_dnssd",

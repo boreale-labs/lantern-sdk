@@ -61,6 +61,11 @@ def _text(doc: JSONObject, key: str) -> str | None:
     return value
 
 
+#: The parts of an administrator's message that this toolkit does not take yet, so does not announce, and what no
+#: administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26).
+UNTAKEN = ("display", "rich", "image", "actions", "targeted", "targets")
+
+
 class MessageRoutes(AppBase):
     """The routes of messages (SPEC.md § 5.9)."""
 
@@ -159,6 +164,8 @@ class MessageRoutes(AppBase):
 
     def _write_as_server(self, doc: JSONObject, by: str) -> tuple[StoredMessage, bool]:
         assert self.accounts is not None
+        if other := next((k for k in UNTAKEN if doc.get(k) is not None), None):
+            raise bad_request(f"This server takes no {other} in a message (SPEC.md § 5.9).")
         user, everyone, level = _text(doc, "user"), doc.get("everyone"), doc.get("level") or "info"
         if everyone not in (None, True) or (user is None) != (everyone is True):
             raise bad_request("Give user, an account's name, or everyone: true, and not both (SPEC.md § 5.9).")
@@ -283,6 +290,8 @@ class MessageRoutes(AppBase):
             doc = MessageRead.from_json(read_document(request), "the body")
         except DocumentError as e:
             raise bad_request(f"up_to is the id of the last message read: {e}") from None
+        if doc.up_to is None:
+            raise bad_request("up_to is the id of the last message read.")
         user = self.owner(account)
         with self._messages_lock:
             changed = self._message_store().mark_read(user, self._message_in_view(user, doc.up_to).seq)

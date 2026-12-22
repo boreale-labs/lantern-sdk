@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from lantern._generated.models import ClientApp, RatingCap
+from lantern.server._sqlite import write_ahead
 from lantern.server.accounts import (
     ACCOUNT_NAME,
     INVITATION_SYMBOLS,
@@ -196,7 +197,7 @@ class SqliteAccounts:
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.execute("PRAGMA busy_timeout = 5000")
         # Not for an in-memory database, which has no file to log to
-        self._db.execute("PRAGMA journal_mode = WAL")
+        write_ahead(self._db)
         if version < SCHEMA:
             with self._transaction():
                 has_tables = self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'users'").fetchone()

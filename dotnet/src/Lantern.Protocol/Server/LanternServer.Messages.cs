@@ -13,6 +13,10 @@ public sealed partial class LanternServer
     /// <summary>A body above <c>limits.message_size</c> answers 413, not § 13's 400: its size is read here, not by the reader of documents.</summary>
     private static readonly Dictionary<string, int> MessageCaps = new(Limits.StringCaps) { ["body"] = BodyLimit };
 
+    /// <summary>The parts of an administrator's message that this toolkit does not take yet, so does not announce, and what no
+    /// administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26).</summary>
+    private static readonly string[] Untaken = ["display", "rich", "image", "actions", "targeted", "targets"];
+
     private readonly IMessageStore? _messages;
     private readonly MessageLimits _messageLimits;
     private readonly Limiter _messageMinute;
@@ -252,6 +256,14 @@ public sealed partial class LanternServer
     private async Task<(StoredMessage Kept, bool Made)> WriteAsServerAsync(JsonElement document, string by, CancellationToken ct)
     {
         var gate = PairingGate();
+        foreach (var key in Untaken)
+        {
+            if (document.TryGetProperty(key, out var part) && part.ValueKind != JsonValueKind.Null)
+            {
+                throw ServerProblemException.BadRequest(Text.Format($"This server takes no {key} in a message (SPEC.md § 5.9)."));
+            }
+        }
+
         var user = TextOf(document, "user");
         var told = document.TryGetProperty("everyone", out var value) && value.ValueKind != JsonValueKind.Null;
         var everyone = told && value.ValueKind == JsonValueKind.True;
@@ -485,7 +497,8 @@ public sealed partial class LanternServer
         var user = Owner(caller);
         Query(request);
         var raw = DocumentOf(request);
-        var upTo = Model("up_to is the id of the last message read.", () => MessageRead.FromJson(raw)).UpTo;
+        var upTo = Model("up_to is the id of the last message read.", () => MessageRead.FromJson(raw)).UpTo
+            ?? throw ServerProblemException.BadRequest("up_to is the id of the last message read.");
         var changed = await _messagesLock.RunAsync(async () => await store.MarkReadAsync(
             user, (await InViewHeldAsync(store, user, upTo, ct).ConfigureAwait(false)).Seq, ct).ConfigureAwait(false)).ConfigureAwait(false);
         if (changed)

@@ -31,6 +31,10 @@
         "current"
       ]
     },
+    "views": {
+      "type": "boolean",
+      "description": "Whether the account tells which messages it saw, for a token with the scope messages where the server has limits.message_views (SPEC.md § 5.9)."
+    },
     "totals": {
       "type": "object",
       "description": "What the token may list, counted.",
@@ -51,8 +55,16 @@
           "$ref": "common.json#/$defs/uint53",
           "description": "Messages of the server not read yet (SPEC.md § 5.9)."
         },
+        "unread_quiet": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "How many of these are of the level quiet."
+        },
         "app_backups": {
           "$ref": "common.json#/$defs/uint53"
+        },
+        "telemetry": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "Entries of telemetry, with the scope account (SPEC.md § 5.10)."
         }
       }
     }

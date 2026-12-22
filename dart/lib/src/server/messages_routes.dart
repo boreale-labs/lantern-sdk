@@ -12,6 +12,18 @@ final RegExp _languageTag = RegExp(r'^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$');
 /// read here, not there.
 const Map<String, int> _bodyCaps = {'body': bodyLimit};
 
+/// The parts of an administrator's message that this toolkit does not take
+/// yet, so does not announce, and what no administrator writes (L-5.9-49):
+/// refused, never dropped in silence (L-5.9-26).
+const List<String> _untaken = [
+  'display',
+  'rich',
+  'image',
+  'actions',
+  'targeted',
+  'targets',
+];
+
 /// How many messages an account sees, and how many of the server's it has not
 /// read.
 typedef MessageCounts = ({int seen, int unread});
@@ -205,6 +217,13 @@ extension _Messages on LanternServer {
     String by,
   ) async {
     final auth = _pairingGate().auth;
+    for (final key in _untaken) {
+      if (doc[key] != null) {
+        throw ServerProblem.badRequest(
+          'This server takes no $key in a message (SPEC.md § 5.9).',
+        );
+      }
+    }
     final user = _textOf(doc, 'user');
     final everyone = doc['everyone'];
     final level = doc['level'] ?? 'info';
@@ -544,8 +563,12 @@ extension _Messages on LanternServer {
       'up_to is the id of the last message read.',
       MessageRead.fromJson,
     );
+    final upTo = body.upTo;
+    if (upTo == null) {
+      throw ServerProblem.badRequest('up_to is the id of the last message read.');
+    }
     final changed = await _messagesLock.run(() async {
-      final last = await _messageInView(store, user, body.upTo);
+      final last = await _messageInView(store, user, upTo);
       return store.markRead(user, last.seq);
     });
     if (changed) {
