@@ -64,6 +64,7 @@ from lantern.server.messages import (
     StoredImage,
     StoredMessage,
     Subject,
+    Target,
 )
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page
@@ -156,6 +157,7 @@ __all__ = [
     "StoredRequest",
     "StoredTelemetry",
     "Subject",
+    "Target",
     "TelemetryHistory",
     "TelemetryRecords",
     "TelemetrySettings",

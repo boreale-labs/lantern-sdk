@@ -39,9 +39,11 @@ from lantern.server.messages import (
     StoredImage,
     StoredMessage,
     Subject,
+    Target,
     new_message_id,
 )
 from lantern.server.pairing import slow_down
+from lantern.server.telemetry import StoredTelemetry
 from lantern.vocabulary import HOMEBREW_ID, PLATFORM, SHA256, WORD
 
 _LANGUAGE = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z")
@@ -74,9 +76,39 @@ def _text(doc: JSONObject, key: str) -> str | None:
     return value
 
 
+#: The most consoles a message names, the most its document may.
+_TARGETS = 64
+
+
 def _this_minute() -> str:
     """When an answer or a view came: to the minute."""
     return utc(datetime.now(UTC).replace(second=0))
+
+
+def _administered_doc(
+    body: str,
+    *,
+    language: str | None,
+    subject: Subject | None,
+    level: str,
+    expires: str | None,
+    author: str | None,
+    display: str | None,
+    rich: Sequence[JSONObject] | None,
+    image: str | None,
+    actions: Sequence[JSONObject] | None,
+) -> JSONObject:
+    """What an administrator's message says, as their request would give it, without whom it is for."""
+    doc: JSONObject = {"body": body, "level": level}
+    for key, value in (("language", language), ("expires", expires), ("author", author)):
+        if value is not None:
+            doc[key] = value
+    doc.update(display=display, image={"sha256": image} if image is not None else None)
+    doc.update(rich=[*rich] if rich is not None else None, actions=[*actions] if actions is not None else None)
+    if subject is not None:
+        key = "title_id" if subject.kind == "title" else "homebrew"
+        doc["subject"] = {"kind": subject.kind, "platform": subject.platform, key: subject.ident}
+    return doc
 
 
 class MessageRoutes(AppBase):
@@ -111,7 +143,12 @@ class MessageRoutes(AppBase):
         )
 
     def _keep_message(
-        self, draft: StoredMessage, *, view: Callable[[], Iterable[StoredMessage]], to: Sequence[str] = ()
+        self,
+        draft: StoredMessage,
+        *,
+        view: Callable[[], Iterable[StoredMessage]],
+        to: Sequence[str] = (),
+        targets: Sequence[Target] | None = None,
     ) -> tuple[StoredMessage, bool]:
         """(the message kept, whether it is new). The same `client_id` again gives the one already kept, and counts
         for nothing (L-5.9-9); with another content, 409 (L-5.9-10)."""
@@ -137,7 +174,7 @@ class MessageRoutes(AppBase):
                 self._message_minute.record(draft.by)
                 self._message_day.record(draft.by)
             try:
-                kept = store.add(draft, to)
+                kept = store.add(draft, to, targets)
             except LookupError:
                 raise bad_request("image names an image sent before: send its bytes first (SPEC.md § 5.9).") from None
             if kept.id != draft.id:  # another process kept it meanwhile
@@ -170,24 +207,79 @@ class MessageRoutes(AppBase):
         account's devices and the admins' get the event (§ 18.2). `display`, `rich`, `image` and `actions` are of the
         text's form, `image` being what keep_message_image() gave, and only of what `message_parts` offers.
         ProblemError as the route answers."""
-        doc: JSONObject = {
-            "client_id": client_id or secrets.token_urlsafe(18),
-            "body": body,
-            "user": user,
-            "everyone": True if everyone else None,
-            "level": level,
-        }
-        for key, value in (("language", language), ("reply_to", reply_to), ("expires", expires), ("author", author)):
-            if value is not None:
-                doc[key] = value
-        doc.update(display=display, image={"sha256": image} if image is not None else None)
-        doc.update(rich=[*rich] if rich is not None else None, actions=[*actions] if actions is not None else None)
-        if subject is not None:
-            key = "title_id" if subject.kind == "title" else "homebrew"
-            doc["subject"] = {"kind": subject.kind, "platform": subject.platform, key: subject.ident}
+        doc = _administered_doc(
+            body,
+            language=language,
+            subject=subject,
+            level=level,
+            expires=expires,
+            author=author,
+            display=display,
+            rich=rich,
+            image=image,
+            actions=actions,
+        )
+        doc.update(client_id=client_id or secrets.token_urlsafe(18), user=user, everyone=True if everyone else None)
+        if reply_to is not None:
+            doc["reply_to"] = reply_to
         return self._write_as_server(doc, by)[0]
 
-    def _write_as_server(self, doc: JSONObject, by: str) -> tuple[StoredMessage, bool]:
+    def write_to_consoles(
+        self,
+        body: str,
+        consoles: Iterable[StoredTelemetry],
+        *,
+        by: str = "",
+        client_id: str | None = None,
+        language: str | None = None,
+        subject: Subject | None = None,
+        level: str = "info",
+        expires: str | None = None,
+        author: str | None = None,
+        display: str | None = None,
+        rich: Sequence[JSONObject] | None = None,
+        image: str | None = None,
+        actions: Sequence[JSONObject] | None = None,
+    ) -> list[StoredMessage]:
+        """Writes to the accounts of the `consoles` chosen by their telemetry, as write_message() does, for a server's
+        own pages: one message for each account, by name, that says it was chosen and for which consoles (L-5.9-48).
+
+        `consoles` are entries that `telemetry.entries(use="messages")` gave: that use is the only agreement to be
+        chosen. One that stopped it since, or agreed anew, is left out, and an account with none left gets nothing
+        (L-5.9-51): count what is given back. The same `client_id` again gives the same messages, and writes those that
+        a cut kept from being written."""
+        if self.telemetry is None:
+            raise ValueError("write_to_consoles() needs telemetry, a store")
+        assert self.accounts is not None
+        send, by_user = client_id or secrets.token_urlsafe(18), dict[str, list[StoredTelemetry]]()
+        if not CLIENT_ID.match(send):
+            raise bad_request("client_id is 16 to 64 letters, digits, _ and -, drawn for this message.")
+        for e in consoles:
+            by_user.setdefault(e.user, []).append(e)
+        out: list[StoredMessage] = []
+        for user, asked in sorted(by_user.items()):
+            doc = _administered_doc(
+                body,
+                language=language,
+                subject=subject,
+                level=level,
+                expires=expires,
+                author=author,
+                display=display,
+                rich=rich,
+                image=image,
+                actions=actions,
+            )
+            doc.update(client_id=sha256_hex(f"{send}\n{user}".encode()), user=user)
+            with self.telemetry.chosen(user, asked) as chosen:
+                if chosen and self.accounts.user(user) is not None:
+                    targets = [Target(e.console, e.homebrew, e.device) for e in chosen]
+                    out.append(self._write_as_server(doc, by, targets)[0])
+        return out
+
+    def _write_as_server(
+        self, doc: JSONObject, by: str, targets: Sequence[Target] | None = None
+    ) -> tuple[StoredMessage, bool]:
         assert self.accounts is not None
         if "targeted" in doc or "targets" in doc:  # L-5.9-49
             raise bad_request("A message says that telemetry chose it when this server chose by it (SPEC.md § 5.9).")
@@ -225,7 +317,7 @@ class MessageRoutes(AppBase):
         )
         to = [u.name for u in self.accounts.users()] if user is None else [user]
         kept, new = self._keep_message(
-            draft, view=lambda: self._message_store().every(user), to=to if user is None else ()
+            draft, view=lambda: self._message_store().every(user), to=to if user is None else (), targets=targets
         )
         if new:
             self._message_event(to, kept)
@@ -340,10 +432,18 @@ class MessageRoutes(AppBase):
         return out
 
     def _message_doc(
-        self, account: Account, m: StoredMessage, *, admin: bool, read: int = 0, chosen: str | None = None
+        self,
+        account: Account,
+        m: StoredMessage,
+        *,
+        admin: bool,
+        read: int = 0,
+        chosen: str | None = None,
+        targets: Sequence[Target] | None = None,
     ) -> JSONObject:
         """A message as its account sees it, or, `admin`, as the administrators do: with whose conversation it is,
-        and without what the account read. `chosen`: the account's own answer."""
+        and without what the account read. `chosen`: the account's own answer; `targets`: the consoles it was chosen
+        for by telemetry, None when it was not."""
         doc: JSONObject = {"id": m.id, "from": m.sender, "created": m.created, "body": m.body}
         for key, value in (
             ("author", m.author),
@@ -363,6 +463,13 @@ class MessageRoutes(AppBase):
             if not admin:
                 doc["read"] = m.seq <= read
             doc.update(self._parts_doc(account, m, chosen))
+            if targets is not None:  # each console once, whichever of its apps it was chosen by
+                doc["targeted"] = True
+                devices: dict[str, str] = {}
+                for t in targets:
+                    devices.setdefault(t.console, t.device)
+                if devices:
+                    doc["targets"] = [{"console": c, "device": d} for c, d in [*devices.items()][:_TARGETS]]
         subject = self._subject_doc(account, m.subject) if m.subject is not None else None
         if subject is not None:
             doc["subject"] = subject
@@ -378,14 +485,18 @@ class MessageRoutes(AppBase):
         store, user = self._message_store(), self.owner(account)
         read = 0 if admin else store.read_up_to(user)
         chosen: Mapping[str, str] = {} if admin else store.answers(user)
+        targets = store.targets(None if admin else user)
         items: list[JSONValue] = [
-            self._message_doc(account, m, admin=admin, read=read, chosen=chosen.get(m.id)) for m in page.items
+            self._message_doc(account, m, admin=admin, read=read, chosen=chosen.get(m.id), targets=targets.get(m.id))
+            for m in page.items
         ]
         return {"schema": SCHEMA, "items": items, "total": page.total, "next": page.next}
 
     def h_messages(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         user = self.owner(account)
         if request.method != "POST":
+            if self.telemetry is not None:  # before the lock: see _unchosen()
+                self.telemetry.settle(user)
             with self._messages_lock:
                 doc = self._message_page(
                     request, account, self.messages_of(user), self.cursors.scope("messages", user), admin=False
@@ -504,6 +615,8 @@ class MessageRoutes(AppBase):
     def h_admin_messages(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         if request.method != "POST":
             user = request.query.get("user")
+            if self.telemetry is not None:
+                self.telemetry.settle()
             with self._messages_lock:
                 scope = self.cursors.scope("admin-messages", user)
                 doc = self._message_page(request, account, self.every_message(user), scope, admin=True)

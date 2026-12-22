@@ -33,7 +33,7 @@ from lantern.server.app_backups import AppBackupStore
 from lantern.server.file_index import Entry, IndexStore
 from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
-from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject
+from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject, Target
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
 from lantern.server.title_requests import RequestStore, StoredRequest
@@ -705,6 +705,26 @@ def an_image_goes_with_its_last_message(store: MessageStore) -> None:
     assert store.image(second.sha256) is None and store.image_data(second.sha256) is None
 
 
+def the_consoles_a_message_was_chosen_for(store: MessageStore) -> None:
+    """L-5.9-48, L-5.9-51"""
+    shelf, notes = (
+        Target("console-1", "org.example.shelf", "Switch"),
+        Target("console-1", "org.example.notes", "Switch"),
+    )
+    other = Target("console-2", "org.example.shelf", "Deck")
+    first = store.add(_letter(1, sender="server"), targets=[shelf, notes, other])
+    hers = store.add(_letter(2, "ada", "server"), targets=[shelf])
+    store.add(_letter(3, sender="server"))
+    assert {i: [*t] for i, t in store.targets("lea").items()} == {first.id: [shelf, notes, other]}
+    assert set(store.targets()) == {first.id, hers.id}
+    store.untarget("lea", shelf.console, shelf.homebrew)
+    assert {i: [*t] for i, t in store.targets().items()} == {first.id: [notes, other], hers.id: [shelf]}
+    store.untarget()
+    assert {i: [*t] for i, t in store.targets().items()} == {first.id: [], hers.id: []}
+    store.forget("ada")
+    assert set(store.targets()) == {first.id}
+
+
 MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
     a_message_is_kept_whole_and_once,
     an_announcement_reaches_the_accounts_there_are,
@@ -715,6 +735,7 @@ MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
     what_was_seen_is_kept_for_who_agreed,
     whom_a_message_was_written_to,
     an_image_goes_with_its_last_message,
+    the_consoles_a_message_was_chosen_for,
 )
 
 
