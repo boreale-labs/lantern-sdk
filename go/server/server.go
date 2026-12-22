@@ -134,11 +134,13 @@ type Options struct {
 
 	// Activity is where the server keeps what the devices of an account did (SPEC.md § 5.8), for the account to read and
 	// erase, for ActivityDays days (1 to 90, default 30); without it nothing is kept, and the handshake says 0 days.
+	// Package sqlitestore keeps it in a file.
 	Activity     ActivityStore
 	ActivityDays int
 	// Messages is where the server keeps the messages between an account and the administrators (SPEC.md § 5.9),
 	// offered with the scope `messages` when Accounts is set; MessageLimits are theirs, announced in the handshake.
 	// Server.WriteMessage writes for the administrators from a server's own pages.
+	// Package sqlitestore keeps them in a file.
 	Messages      MessageStore
 	MessageLimits MessageLimits
 
