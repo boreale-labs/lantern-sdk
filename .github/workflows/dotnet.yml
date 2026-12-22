@@ -3,7 +3,8 @@
 # warning an error, dotnet format, the tests (the specification's vectors
 # among them, the client against the malicious test server, and the server
 # against the specification's conformance suite, in the tests and as a
-# program) on Linux, macOS and Windows, with their coverage on Linux, the
+# program, and the SQLite files of the stores read by the Python library's and
+# the other way round) on Linux, macOS and Windows, with their coverage on Linux, the
 # packages checked for known vulnerabilities, and the NuGet packages built (not
 # published: a release is one version for every language, RELEASING.md).
 name: dotnet
@@ -63,6 +64,7 @@ jobs:
         run: |
           dotnet pack src/Lantern.Protocol --no-restore -c Release -o ${{ runner.temp }}/nupkg
           dotnet pack src/Lantern.Server.AspNetCore --no-restore -c Release -o ${{ runner.temp }}/nupkg
+          dotnet pack src/Lantern.Server.Sqlite --no-restore -c Release -o ${{ runner.temp }}/nupkg
 
   test:
     name: tests (${{ matrix.os }})
@@ -97,7 +99,7 @@ jobs:
         env:
           LANTERN_PYTHON: python
         run: dotnet test -c Release --output Detailed
-      # What the tests run of the two libraries (not the demo, nor the tests),
+      # What the tests run of the libraries (not the demo, nor the tests),
       # in the job's summary; the LCOV file as an artifact
       - name: The same tests, with coverage
         if: runner.os == 'Linux'
@@ -106,7 +108,8 @@ jobs:
         run: |
           dotnet test -c Release --output Detailed --results-directory "$RUNNER_TEMP/coverage" \
             --coverlet --coverlet-output-format lcov \
-            --coverlet-include '[Lantern.Protocol]*' --coverlet-include '[Lantern.Server.AspNetCore]*'
+            --coverlet-include '[Lantern.Protocol]*' --coverlet-include '[Lantern.Server.AspNetCore]*' \
+            --coverlet-include '[Lantern.Server.Sqlite]*'
           mv "$RUNNER_TEMP"/coverage/coverage.*info "$RUNNER_TEMP/lantern.lcov"
           python3 ../.github/scripts/lcov_summary.py "C# coverage" \
             "$RUNNER_TEMP/lantern.lcov" --strip "$PWD/" >> "$GITHUB_STEP_SUMMARY"

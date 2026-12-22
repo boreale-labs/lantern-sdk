@@ -110,11 +110,13 @@ def notes(version: str, sums_path: Path | None) -> str:
         f"| Dart | [`lantern_protocol`](https://pub.dev/packages/lantern_protocol/versions/{version}) | "
         f"draft {draft_of['Dart']} | `dart pub add lantern_protocol:{version}`; the package's files: "
         f"[`lantern-dart-{version}.tar.gz`]({download}/lantern-dart-{version}.tar.gz) |",
-        f"| C# | [`Lantern.Protocol`](https://www.nuget.org/packages/Lantern.Protocol/{version}) and "
-        f"[`Lantern.Server.AspNetCore`](https://www.nuget.org/packages/Lantern.Server.AspNetCore/{version}) | "
+        f"| C# | [`Lantern.Protocol`](https://www.nuget.org/packages/Lantern.Protocol/{version}), "
+        f"[`Lantern.Server.AspNetCore`](https://www.nuget.org/packages/Lantern.Server.AspNetCore/{version}) and "
+        f"[`Lantern.Server.Sqlite`](https://www.nuget.org/packages/Lantern.Server.Sqlite/{version}) | "
         f"draft {draft_of['C#']} | `dotnet add package Lantern.Protocol --version {version}`; the packages: "
         f"[`Lantern.Protocol.{version}.nupkg`]({download}/Lantern.Protocol.{version}.nupkg), "
-        f"[`Lantern.Server.AspNetCore.{version}.nupkg`]({download}/Lantern.Server.AspNetCore.{version}.nupkg) |",
+        f"[`Lantern.Server.AspNetCore.{version}.nupkg`]({download}/Lantern.Server.AspNetCore.{version}.nupkg), "
+        f"[`Lantern.Server.Sqlite.{version}.nupkg`]({download}/Lantern.Server.Sqlite.{version}.nupkg) |",
         "",
     ]
     entries = changelog(version)

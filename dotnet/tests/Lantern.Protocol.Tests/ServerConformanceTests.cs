@@ -137,14 +137,18 @@ public sealed partial class ServerConformanceTests
         }
     }
 
-    [Fact]
-    public async Task TheSuitePassesOverAPrivateLibraryWithAPairedDevicesTokenAndKey()
+    /// <summary>With what the devices did and the messages in memory, then in files.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheSuitePassesOverAPrivateLibraryWithAPairedDevicesTokenAndKey(bool inFile)
     {
         if (Python is null)
         {
             return; // LANTERN_PYTHON is not set
         }
 
+        using var stores = new Stores(inFile);
         var accounts = new MemoryAccounts();
         accounts.Insert(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages"]));
         await using var served = await Served.StartAsync(Served.Options() with
@@ -152,8 +156,8 @@ public sealed partial class ServerConformanceTests
             Auth = new ServerAuth(accounts, new MemoryTokens()) { PairInterval = 1, Admin = accounts },
             Saves = new SaveOptions(new MemorySaves()),
             Requests = new MemoryRequests(),
-            Activity = new MemoryActivity(),
-            Messages = new MemoryMessages(),
+            Activity = stores.Activity,
+            Messages = stores.Messages,
             Sync = new MemorySyncStore(),
             About = DemoAbout.About,
             Events = new EventOptions(),
