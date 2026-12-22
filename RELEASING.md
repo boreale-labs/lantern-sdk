@@ -52,12 +52,16 @@ version: they follow the C API's own policy (`c/README.md`).
 ## The flow
 
 1. Pull requests are merged into `main` as one squashed commit whose title
-   is a Conventional Commit with a scope (`feat(cpp): …`, `fix(python): …`).
+   is a Conventional Commit with a scope (`feat(cpp): …`, `fix(python): …`),
+   which `pr-title.yml` checks.
 2. On every push to `main`, `release-please.yml` keeps a pull request
    **`chore(main): release X.Y.Z`** up to date: `CHANGELOG.md`, the version
    in every language, then the files made from them brought along.
    The usual checks run on it, and `release-check.yml` builds every part
-   of the release twice.
+   of the release twice. `release-gate.yml` posts the status `release-ready`
+   on it: pending until the pull request has the `release-ready` label, then
+   green if every library under `library/` is on a `vX.Y.Z` tag
+   (`tools/release_pins.py`).
 3. Merging that pull request creates the tag `vX.Y.Z` and its GitHub
    release, which starts **`release.yml`**:
    - `meta`: the tag is a version, and every language states it;
@@ -121,9 +125,15 @@ No cosign signature: the attestations are Sigstore's already, and
    merged before the release pull request; it goes above the notes.
 3. Check that the libraries follow the drafts they should: the release
    notes show each one's.
-4. Merge the release pull request (squash, its title as it is). Then
+4. Add the `release-ready` label, and wait for the status of that name to
+   be green.
+5. Merge the release pull request (squash, its title as it is). Then
    follow `release.yml` in the Actions tab; the `pypi` and `npm`
    environments may ask for an approval.
+
+To see what `release-please.yml` would do without doing it, start it by hand
+with **dry-run**, or from another branch than `main`: the pull request and
+the release it would make are written in the run's summary.
 
 Another version than the computed one: a commit on `main` whose message
 has the footer `Release-As: X.Y.Z`.
@@ -163,11 +173,11 @@ What the maintainer does once, before the first release, in this order.
 
 1. **The release GitHub App.** A GitHub App of the account (the one the
    other projects use, or a new one), installed on this repository, with
-   *Contents: read and write* and *Pull requests: read and write*. In the
+   *Contents*, *Pull requests* and *Issues*: read and write. In the
    repository's *Settings › Secrets and variables › Actions*: the variable
-   `RELEASE_APP_CLIENT_ID` (or `RELEASE_APP_ID`) and the secret
-   `RELEASE_APP_PRIVATE_KEY`. Without them `release-please.yml` does
-   nothing. A ruleset that protects `v*` tags lists the app as a bypass.
+   `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY` (or the
+   organisation's). Without them `release-please.yml` fails. A ruleset that
+   protects `v*` tags lists the app as a bypass.
    Releases are not made immutable (*Settings › General*): the files are
    attached after release-please has published the release.
 2. **The environments**, in *Settings › Environments*: `pypi`, `npm`, `pub` and `nuget`,

@@ -1,0 +1,45 @@
+name: release-gate
+
+# The commit status `release-ready`: pending on a release pull request
+# (release-please's) until it carries the `release-ready` label, then green only
+# if every library under library/ is on a vX.Y.Z tag (tools/release_pins.py;
+# main may follow a commit). Green on any other pull request. It blocks a merge
+# only where main's ruleset requires it. A workflow of its own, so a label
+# rebuilds nothing.
+on:
+  pull_request:
+    types: [ opened, reopened, synchronize, labeled, unlabeled ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  release-gate:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: boreale-labs/.github/.github/actions/release-gate@4d54434b6147c3b9073f744654766576316976db
+        id: gate
+        with:
+          own-check: "true"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.check == 'true'
+        with:
+          persist-credentials: false
+      - name: Every library is on a release
+        id: pins
+        if: steps.gate.outputs.check == 'true'
+        continue-on-error: true
+        run: python3 tools/release_pins.py
+      - uses: boreale-labs/.github/.github/actions/release-gate@4d54434b6147c3b9073f744654766576316976db
+        if: steps.gate.outputs.check == 'true'
+        with:
+          own-check: "true"
+          result: ${{ steps.pins.outcome }}
