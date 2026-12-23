@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 32
+#define LANTERN_C_API_VERSION 33
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -2770,6 +2770,8 @@ LANTERN_API lantern_status lantern_client_remove_message(
  * or that of `user` alone (NULL or "": all). */
 LANTERN_API lantern_status lantern_client_admin_messages(lantern_client* client, const char* user,
     const lantern_page_query* page, lantern_admin_messages** out, lantern_error* error);
+/* What an administrator's message holds beyond its text; see below. */
+typedef struct lantern_message_content lantern_message_content;
 typedef struct lantern_admin_message_create
 {
     size_t struct_size;
@@ -2780,13 +2782,207 @@ typedef struct lantern_admin_message_create
     const lantern_message_subject_input* subject;
     const char* user; /* the account written to, or … */
     bool everyone; /* … every account there is now */
-    const char* level; /* "info" (NULL or "") or "important" */
+    const char* level; /* "info" (NULL or ""), "important", or "quiet" where the server takes it */
     const char* expires; /* a UTC time; NULL or "": never */
     const char* author; /* the name to sign with; may be NULL */
+    /* Since API 33. What it holds beyond its text (NULL: nothing), borrowed for
+     * the call. With a text in blocks, `body` may be NULL: it is then their
+     * plain text. What the server does not announce is refused here (USAGE),
+     * because an older one would drop it in silence (L-5.9-27). */
+    const lantern_message_content* content;
 } lantern_admin_message_create;
 /* Writes as the administrators, to one account or to everyone. */
 LANTERN_API lantern_status lantern_client_send_admin_message(lantern_client* client,
     const lantern_admin_message_create* message, lantern_message** out, lantern_error* error);
+
+/* -------------------------------------- Rich messages (§ 5.9; API 33) */
+
+/* A message of the server may ask to be shown in a way, and hold its text in
+ * blocks, an image and buttons, read with the accessors of lantern_message.
+ * `body` is always the whole text: a part that is not known, not wanted or not
+ * well formed is left out, never the text (L-5.9-28). Nothing here draws or
+ * opens anything; show every text as plain text (L-5.9-21). */
+
+/* The ways to be shown, from the least to the most; each a bit of a set. */
+enum
+{
+    LANTERN_MESSAGE_LIST   = 1, /* in the list alone */
+    LANTERN_MESSAGE_BRIEF  = 2,
+    LANTERN_MESSAGE_BANNER = 4,
+    LANTERN_MESSAGE_POSTER = 8
+};
+/* The kinds of buttons, as bits. */
+enum
+{
+    LANTERN_MESSAGE_OPEN_TITLE    = 1,
+    LANTERN_MESSAGE_OPEN_HOMEBREW = 2,
+    LANTERN_MESSAGE_GET_TITLE     = 4,
+    LANTERN_MESSAGE_OPEN_SCREEN   = 8,
+    LANTERN_MESSAGE_ANSWER        = 16,
+    LANTERN_MESSAGE_LINK          = 32
+};
+/* The screens the button `open_screen` opens, as bits. */
+enum
+{
+    LANTERN_MESSAGE_SCREEN_UPDATES   = 1,
+    LANTERN_MESSAGE_SCREEN_DOWNLOADS = 2,
+    LANTERN_MESSAGE_SCREEN_REQUESTS  = 4,
+    LANTERN_MESSAGE_SCREEN_ACCOUNT   = 8,
+    LANTERN_MESSAGE_SCREEN_TELEMETRY = 16
+};
+/* The most buttons of a message. */
+#define LANTERN_MESSAGE_ACTIONS_MAX 3
+/* The largest image of a message, in bytes; it is 1280x720 pixels at most. */
+#define LANTERN_MESSAGE_IMAGE_MAX 524288
+
+/* What an app can do with a message, now. */
+typedef struct lantern_message_abilities
+{
+    size_t struct_size;
+    /* The kinds of buttons it has, without GET_TITLE when it downloads nothing. */
+    uint32_t actions;
+    /* The screens it has, for this device and this user. */
+    uint32_t screens;
+    /* The most its user lets this server show (0: BANNER): never POSTER until
+     * they allow one for it (L-5.9-30). */
+    uint32_t most;
+    bool opening; /* the app is opening, the only moment for a poster */
+    bool playing; /* a game runs: nothing is shown over it (L-5.9-32) */
+} lantern_message_abilities;
+/* What to show of a message. */
+typedef struct lantern_shown_message
+{
+    size_t struct_size;
+    const char* level; /* "quiet", "info" (one that is not known too) or "important"; static */
+    bool badge; /* it counts among the unread ones */
+    uint32_t display; /* how to show it, at most: one of the ways above */
+    bool rich; /* show its blocks, and not its `body` */
+    /* The places in the message's `actions` of the buttons to show. */
+    size_t actions[LANTERN_MESSAGE_ACTIONS_MAX];
+    size_t action_count;
+    /* Say that telemetry chose it, and lead to stopping that (L-5.9-50). */
+    bool stop;
+} lantern_shown_message;
+/* What an app shows of a message of the server: never more than the message
+ * asks, nor than its user allows (L-5.9-29). `*out` with its struct_size set.
+ * False for a NULL argument. */
+LANTERN_API bool lantern_show_message(
+    const lantern_message* message, const lantern_message_abilities* abilities, lantern_shown_message* out);
+/* The plain text of a message's blocks (L-5.9-34). LANTERN_ABSENT when it has
+ * none, or one that is not known or not well formed: `body` is shown. */
+LANTERN_API lantern_status lantern_message_blocks_text(const lantern_message* message,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* The host of a link, in lower case and with its port when it has one, to show
+ * beside its label before anything opens (L-5.9-44). LANTERN_ABSENT for an
+ * address that is not HTTPS, in ASCII, without a user or a password: show no
+ * button for it (L-5.9-45). */
+LANTERN_API lantern_status lantern_link_host(
+    const char* url, const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+
+/* A message's image, checked before anything decodes it: from this server's
+ * origin alone, no redirect followed, its size, its SHA-256, its type and its
+ * dimensions as said (L-5.9-38). LANTERN_ABSENT when anything differs: show the
+ * message without it, and no error. The bytes are the string's. */
+LANTERN_API lantern_status lantern_client_message_image(
+    lantern_client* client, const lantern_message_image* image, lantern_string** out, lantern_error* error);
+/* The same check for bytes the app read by itself; DIMENSIONS: not those said,
+ * or not of 64x64 to 1280x720 pixels. A NULL image has no size: SIZE. */
+LANTERN_API lantern_icon_problem lantern_check_message_image(
+    const lantern_message_image* image, const uint8_t* bytes, size_t size);
+/* Answers a message whose button is `answer`: the id of one of its choices. The
+ * last answer is the account's, on every device, and the administrators see it
+ * (L-5.9-46, L-5.9-47). */
+LANTERN_API lantern_status lantern_client_answer_message(
+    lantern_client* client, const char* id, const char* choice, lantern_error* error);
+/* Agrees, for the whole account, that the administrators know which of their
+ * messages were seen, or takes it back, which erases what was kept of it
+ * (L-5.9-55). The account's `views` says it, and has no value where the server
+ * does not keep it: ask nothing then. Ask the user first, false by default. */
+LANTERN_API lantern_status lantern_client_share_views(
+    lantern_client* client, bool share, lantern_account_details** out, lantern_error* error);
+/* Says that these messages were seen: their whole text was on the screen,
+ * opened and read to its end, or in a poster; never one that was a notice, a
+ * banner or a line of the list, or that was seen before its user agreed
+ * (L-5.9-52, L-5.9-56). `*shared` (may be NULL) is false when the account does
+ * not share them any more, and nothing was sent: erase those you kept. */
+LANTERN_API lantern_status lantern_client_say_seen(
+    lantern_client* client, const char* const* ids, size_t count, bool* shared, lantern_error* error);
+/* Scope `admin`. Sends an image for the messages to come, and gives its SHA-256
+ * for lantern_message_content_set_image(): a PNG or a JPEG, not animated, of
+ * 64x64 to 1280x720 pixels, `limits.message_image` bytes at most. The server
+ * keeps it for a day at least. */
+LANTERN_API lantern_status lantern_client_keep_message_image(
+    lantern_client* client, const uint8_t* bytes, size_t size, uint8_t sha256[32], lantern_error* error);
+/* Scope `admin`. Whom a message of the server went to, by name, with their
+ * answers. `views` false says that the account does not share what it saw,
+ * never that it did not see the message (L-5.9-59). */
+LANTERN_API lantern_status lantern_client_admin_message_recipients(lantern_client* client, const char* id,
+    const lantern_page_query* page, lantern_admin_message_recipients** out, lantern_error* error);
+
+/* What an administrator's app, or a server's own page, writes beyond a text: a
+ * way to be shown, blocks, an image, buttons. Every string is copied. A block
+ * or a button goes after those there; USAGE, and nothing changed, for one that
+ * no reader could show. The rest is checked as the message is sent. */
+/* A piece of a block's text. Frozen: it is passed in an array. */
+typedef struct lantern_text_run
+{
+    const char* text;
+    bool bold;
+} lantern_text_run;
+/* An item of a list. Frozen too. */
+typedef struct lantern_text_item
+{
+    const lantern_text_run* runs;
+    size_t run_count;
+} lantern_text_item;
+/* A choice of an answer. Frozen too. */
+typedef struct lantern_text_choice
+{
+    const char* id;
+    const char* label;
+} lantern_text_choice;
+LANTERN_API lantern_status lantern_message_content_create(
+    const lantern_allocator* allocator, lantern_message_content** out, lantern_error* error);
+LANTERN_API void lantern_message_content_free(lantern_message_content* content);
+/* A heading, of one line. */
+LANTERN_API lantern_status lantern_message_content_add_heading(
+    lantern_message_content* content, const lantern_text_run* runs, size_t run_count, lantern_error* error);
+/* A paragraph, whose runs may hold line feeds. */
+LANTERN_API lantern_status lantern_message_content_add_paragraph(
+    lantern_message_content* content, const lantern_text_run* runs, size_t run_count, lantern_error* error);
+/* A list, of items of one line. */
+LANTERN_API lantern_status lantern_message_content_add_list(lantern_message_content* content,
+    const lantern_text_item* items, size_t item_count, lantern_error* error);
+/* The plain text of the blocks, "" without any: the message's `body`. Borrowed
+ * until the next block. */
+LANTERN_API lantern_str lantern_message_content_text(const lantern_message_content* content);
+/* The most it asks to be shown: one of the ways above, or 0 for none said. A
+ * banner and a poster need the message to expire. */
+LANTERN_API lantern_status lantern_message_content_set_display(
+    lantern_message_content* content, uint32_t display, lantern_error* error);
+/* An image, by what lantern_client_keep_message_image() or
+ * lantern_server_keep_message_image() gave; NULL: none. */
+LANTERN_API lantern_status lantern_message_content_set_image(
+    lantern_message_content* content, const uint8_t* sha256, lantern_error* error);
+/* The buttons, LANTERN_MESSAGE_ACTIONS_MAX at most. Opens a title's page, or a
+ * homebrew's. */
+LANTERN_API lantern_status lantern_message_content_add_open_title(
+    lantern_message_content* content, const char* platform, const char* title_id, lantern_error* error);
+LANTERN_API lantern_status lantern_message_content_add_open_homebrew(
+    lantern_message_content* content, const char* platform, const char* homebrew, lantern_error* error);
+/* Offers to download a title, or one of its apps (`app_id`, may be NULL). */
+LANTERN_API lantern_status lantern_message_content_add_get_title(lantern_message_content* content,
+    const char* platform, const char* title_id, const char* app_id, lantern_error* error);
+/* Opens one of LANTERN_MESSAGE_SCREEN_*. */
+LANTERN_API lantern_status lantern_message_content_add_open_screen(
+    lantern_message_content* content, uint32_t screen, lantern_error* error);
+/* Asks for one of 2 to 4 choices. */
+LANTERN_API lantern_status lantern_message_content_add_answer(lantern_message_content* content,
+    const lantern_text_choice* choices, size_t choice_count, lantern_error* error);
+/* Opens an HTTPS address elsewhere, whose host the app shows; `label` may be
+ * NULL. */
+LANTERN_API lantern_status lantern_message_content_add_link(
+    lantern_message_content* content, const char* url, const char* label, lantern_error* error);
 
 /* ------------------------------------------------------ The server (§ 17) */
 
@@ -3822,12 +4018,56 @@ typedef struct lantern_message_info
     const char* author; /* the name the administrators sign with */
     const char* device; /* the name of the device that sent it */
     uint64_t seq; /* its order, 1 or more, which the store gives (0 in `add`) */
+    /* Since API 33. What an administrator's holds beyond its text. A store keeps
+     * `rich` and `actions` as they are: its blocks and its buttons, each a JSON
+     * array as in § 5.9's document. */
+    const char* display; /* "list", "brief", "banner" or "poster" */
+    const char* rich;
+    const char* actions;
+    bool has_image;
+    uint8_t image[32]; /* the SHA-256 of its image, one the store keeps */
 } lantern_message_info;
 typedef struct lantern_message_sink lantern_message_sink;
-/* USAGE for a message without its id, its body or its `seq`, or a second one
- * where one is expected. */
+/* USAGE for a message without its id, its body or its `seq`, for a `rich` or an
+ * `actions` that is not what the store was given, or for a second one where one
+ * is expected. */
 LANTERN_API lantern_status lantern_message_sink_add(
     lantern_message_sink* sink, const lantern_message_info* message);
+
+/* Since API 33. An account a message of the server was written to. Times are
+ * Unix seconds, to the minute. */
+typedef struct lantern_recipient_info
+{
+    size_t struct_size;
+    const char* user;
+    bool views; /* it says which messages it saw */
+    bool has_seen;
+    int64_t seen; /* when it first saw this one */
+    const char* choice; /* that of its last answer; "" (or NULL): none */
+    int64_t answered; /* when it gave it */
+} lantern_recipient_info;
+/* Since API 33. What is known of an image a message may name. */
+typedef struct lantern_message_image_info
+{
+    size_t struct_size;
+    uint8_t sha256[32];
+    const char* type; /* "image/png" or "image/jpeg" */
+    uint64_t width;
+    uint64_t height;
+    uint64_t size;
+} lantern_message_image_info;
+/* What the callbacks below put into, each copied at once. USAGE for an answer
+ * without its message or its choice, an account without its name, an image
+ * without its type or its size, or a second image. */
+typedef struct lantern_answer_sink lantern_answer_sink;
+LANTERN_API lantern_status lantern_answer_sink_add(
+    lantern_answer_sink* sink, const char* message_id, const char* choice);
+typedef struct lantern_recipient_sink lantern_recipient_sink;
+LANTERN_API lantern_status lantern_recipient_sink_add(
+    lantern_recipient_sink* sink, const lantern_recipient_info* recipient);
+typedef struct lantern_message_image_sink lantern_message_image_sink;
+LANTERN_API lantern_status lantern_message_image_sink_set(
+    lantern_message_image_sink* sink, const lantern_message_image_info* image);
 
 /* Where a server keeps the messages: the library's own, in memory or over
  * blobs, or the app's callbacks over its database. The server does the
@@ -3875,6 +4115,47 @@ typedef struct lantern_message_callbacks
     lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
     /* Called once, when the store is freed; may be NULL. */
     void (*release)(void* user);
+    /* Since API 33. What a message holds beyond its text
+     * (lantern_server_options.message_parts): give every one of these, or none,
+     * and the server then offers no part. The store also keeps the last members
+     * of lantern_message_info; its `add` gives USAGE, and keeps nothing, for an
+     * `image` it does not have. Answers and views go with their message, and
+     * with their account (`forget`). */
+    /* Keeps the account's answer to a message in place of the one before
+     * (L-5.9-46); `*changed` false, and nothing changed, when it is the same
+     * choice or there is no such message. */
+    lantern_status (*answer)(void* user, lantern_str account, lantern_str id, lantern_str choice,
+        int64_t time, bool* changed, lantern_error* error);
+    /* The account's choices, one per message it answered. */
+    lantern_status (*answers)(
+        void* user, lantern_str account, lantern_answer_sink* sink, lantern_error* error);
+    /* The account agrees to say which messages it saw, or stops: every view of
+     * it is then erased (L-5.9-58). */
+    lantern_status (*share_views)(void* user, lantern_str account, bool share, lantern_error* error);
+    /* Whether it agreed; false at first (L-5.9-53). */
+    lantern_status (*shares_views)(void* user, lantern_str account, bool* shares, lantern_error* error);
+    /* Erases every view, and every agreement to give them (L-5.9-58). */
+    lantern_status (*stop_views)(void* user, lantern_error* error);
+    /* Keeps when the account first saw these messages, all of its view; nothing
+     * for one that does not share it (L-5.9-57). */
+    lantern_status (*saw)(void* user, lantern_str account, const char* const* ids, size_t count, int64_t time,
+        lantern_error* error);
+    /* The accounts a message was written to, by name, those that removed it
+     * included. */
+    lantern_status (*recipients)(
+        void* user, lantern_str id, lantern_recipient_sink* sink, lantern_error* error);
+    /* Keeps an image a message may name; one already kept has just come again
+     * (L-5.9-36). */
+    lantern_status (*keep_image)(void* user, const lantern_message_image_info* image, const uint8_t* bytes,
+        size_t size, int64_t time, lantern_error* error);
+    /* What is kept of an image, and its bytes; none: nothing set. */
+    lantern_status (*image)(
+        void* user, const uint8_t* sha256, lantern_message_image_sink* sink, lantern_error* error);
+    lantern_status (*image_data)(
+        void* user, const uint8_t* sha256, lantern_blob_sink* sink, lantern_error* error);
+    /* Erases the images whose last message is gone, and those that came before
+     * `before` and that no message ever named. */
+    lantern_status (*sweep_images)(void* user, int64_t before, lantern_error* error);
 } lantern_message_callbacks;
 typedef struct lantern_message_store lantern_message_store;
 LANTERN_API lantern_status lantern_message_store_create(const lantern_message_callbacks* callbacks,
@@ -3883,7 +4164,9 @@ LANTERN_API lantern_status lantern_message_store_create(const lantern_message_ca
 LANTERN_API lantern_status lantern_message_store_create_memory(
     const lantern_allocator* allocator, lantern_message_store** out, lantern_error* error);
 /* As lantern_activity_store_create_durable(), in the blob `name` (NULL:
- * "messages"). */
+ * "messages"). Each image of a message is a blob of its own,
+ * `<name>.<its SHA-256>`: a server offers images over blobs with their `remove`
+ * alone. */
 LANTERN_API lantern_status lantern_message_store_create_durable(lantern_blob_store* blobs, const char* name,
     const lantern_allocator* allocator, lantern_message_store** out, lantern_error* error);
 LANTERN_API lantern_durable_state lantern_message_store_state(const lantern_message_store* store);
@@ -4211,6 +4494,22 @@ typedef struct lantern_server_about
     const char* account_url; /* … and where a person signs in to their account */
 } lantern_server_about;
 
+/* Since API 33. What the administrators' messages may hold beyond a text
+ * (§ 5.9), each part of which the server's owner turns on or off (L-5.9-24). */
+typedef struct lantern_message_parts
+{
+    size_t struct_size;
+    bool quiet; /* the level "quiet" */
+    uint32_t displays; /* the ways to be shown: LANTERN_MESSAGE_LIST and the others */
+    uint32_t rich; /* the most blocks of a text in blocks, 1 to 64; 0: none */
+    uint32_t image; /* the most bytes of an image, 65536 to LANTERN_MESSAGE_IMAGE_MAX; 0: none */
+    uint32_t actions; /* the kinds of buttons: LANTERN_MESSAGE_OPEN_TITLE and the others */
+    bool views; /* the accounts that agree may say which messages they saw */
+} lantern_message_parts;
+/* Every part, with 32 blocks and the largest images; `*out` with its struct_size
+ * set. */
+LANTERN_API void lantern_message_parts_all(lantern_message_parts* out);
+
 /* What a server is: zero (or NULL) members keep the defaults. */
 typedef struct lantern_server_options
 {
@@ -4403,6 +4702,11 @@ typedef struct lantern_server_options
      * least (0: 256 MiB): beyond, a 413, and nothing is dropped to make room. */
     uint64_t app_backup_size;
     uint64_t app_backups_total;
+    /* Since API 33. What the administrators' messages may hold beyond a text;
+     * NULL: nothing. It needs `messages`, a store that keeps them;
+     * lantern_server_set_message_parts() changes it while the server runs.
+     * Without `views`, those the store has are erased (L-5.9-58). */
+    const lantern_message_parts* message_parts;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -4574,10 +4878,14 @@ typedef struct lantern_server_message
     const char* subject_kind; /* "title" or "homebrew"; NULL or "": about nothing */
     const char* subject_platform;
     const char* subject_ident; /* the title's id, or the homebrew's */
-    const char* level; /* "info" (NULL or "") or "important" */
+    const char* level; /* "info" (NULL or ""), "important", or "quiet" where message_parts has it */
     bool has_expires;
     int64_t expires; /* Unix seconds, in the future */
     const char* author; /* the name to sign with */
+    /* Since API 33. What it holds beyond its text, of what message_parts offers
+     * (NULL: nothing), borrowed for the call. With a text in blocks, `body` may
+     * be NULL: it is then their plain text. */
+    const lantern_message_content* content;
 } lantern_server_message;
 /* Messages as the server's store keeps them. */
 typedef struct lantern_kept_messages lantern_kept_messages;
@@ -4599,6 +4907,33 @@ LANTERN_API lantern_status lantern_server_write_message(const lantern_server* se
  * without `messages`. */
 LANTERN_API lantern_status lantern_server_messages(const lantern_server* server, const char* user,
     const lantern_allocator* allocator, lantern_kept_messages** out, lantern_error* error);
+/* Since API 33. What the administrators' messages may hold beyond a text, from
+ * the next request on: a part turned off leaves every message, those written
+ * before included (L-5.9-25), and turning `views` off erases every view and
+ * every agreement to give them (L-5.9-58). USAGE for a part that is not of
+ * § 5.9, or that the store does not keep. The first gives them as they are now,
+ * `*out` with its struct_size set. */
+LANTERN_API void lantern_server_message_parts(const lantern_server* server, lantern_message_parts* out);
+LANTERN_API lantern_status lantern_server_set_message_parts(
+    const lantern_server* server, const lantern_message_parts* parts, lantern_error* error);
+/* Since API 33. Keeps an image for the messages to come, for a day at least, and
+ * gives its SHA-256 for lantern_message_content_set_image() (L-5.9-36): a PNG
+ * or a JPEG, whole, not animated, of 64x64 to 1280x720 pixels. */
+LANTERN_API lantern_status lantern_server_keep_message_image(const lantern_server* server,
+    const uint8_t* bytes, size_t size, uint8_t sha256[32], lantern_error* error);
+/* Since API 33. Whom a message of the server was written to, of the accounts
+ * there still are, by name: their answers, and what those that agreed say they
+ * saw. Never show as "not seen" an account whose `views` is false
+ * (L-5.9-59). */
+typedef struct lantern_kept_recipients lantern_kept_recipients;
+LANTERN_API lantern_status lantern_server_message_recipients(const lantern_server* server, const char* id,
+    const lantern_allocator* allocator, lantern_kept_recipients** out, lantern_error* error);
+LANTERN_API size_t lantern_kept_recipients_count(const lantern_kept_recipients* recipients);
+/* Fills `*out` (its struct_size set) with the account at `index`, its texts
+ * borrowed from `recipients`; false beyond the end. */
+LANTERN_API bool lantern_kept_recipients_at(
+    const lantern_kept_recipients* recipients, size_t index, lantern_recipient_info* out);
+LANTERN_API void lantern_kept_recipients_free(lantern_kept_recipients* recipients);
 
 /* ------------------------------------------ Writing a static library (§ 21) */
 

@@ -78,7 +78,7 @@ LIBRARY_ONLY = cpp.LIBRARY + cpp.ABOUT + CORE_MORE + TITLES_MORE + cpp.DELTAS
 # token, the save backups (the encrypted ones too), the requests for games, the account and its messages, and the
 # administration API, which decides the requests
 ACCOUNTS = LIBRARY_ONLY + cpp.PAIRING + cpp.WITH_TOKEN + cpp.SAVES + cpp.REQUESTS + cpp.ACCOUNT + cpp.MESSAGES \
-    + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC
+    + cpp.MESSAGE_PARTS + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC
 LEVELS = ("Lantern Core", "+homebrew", "+saves", "+cheats", "+requests", "+account", "+messages", "+admin",
           "+events", "+peers", "+sync", "+deltas")
 # What no demo can pass yet, and why

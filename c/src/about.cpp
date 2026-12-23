@@ -54,13 +54,9 @@ std::optional<lantern::ServerAbout> lantern_c::about_of(
     return out;
 }
 
-// NOLINTBEGIN(readability-identifier-naming,misc-use-internal-linkage)
-LANTERN_API lantern_icon_problem lantern_check_icon(
-    const lantern_server_icon* icon, const uint8_t* bytes, size_t size)
+lantern_icon_problem lantern_c::icon_problem_of(lantern::IconProblem problem) noexcept
 {
-    if (icon == nullptr || (bytes == nullptr && size != 0))
-        return LANTERN_ICON_SIZE;
-    switch (lantern::icon_problem(*as(icon), std::as_bytes(std::span(bytes, bytes == nullptr ? 0 : size))))
+    switch (problem)
     {
         case lantern::IconProblem::none:
             return LANTERN_ICON_OK;
@@ -76,5 +72,15 @@ LANTERN_API lantern_icon_problem lantern_check_icon(
             return LANTERN_ICON_DIMENSIONS;
     }
     return LANTERN_ICON_TYPE;
+}
+
+// NOLINTBEGIN(readability-identifier-naming,misc-use-internal-linkage)
+LANTERN_API lantern_icon_problem lantern_check_icon(
+    const lantern_server_icon* icon, const uint8_t* bytes, size_t size)
+{
+    if (icon == nullptr || (bytes == nullptr && size != 0))
+        return LANTERN_ICON_SIZE;
+    return icon_problem_of(
+        lantern::icon_problem(*as(icon), std::as_bytes(std::span(bytes, bytes == nullptr ? 0 : size))));
 }
 // NOLINTEND(readability-identifier-naming,misc-use-internal-linkage)

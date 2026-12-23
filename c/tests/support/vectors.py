@@ -57,6 +57,86 @@ def request_fields(request):
     ])
 
 
+DISPLAYS = ["list", "brief", "banner", "poster"]
+ACTIONS = ["open_title", "open_homebrew", "get_title", "open_screen", "answer", "link"]
+SCREENS = ["updates", "downloads", "requests", "account", "telemetry"]
+
+
+def messages(lines, vectors, problems):
+    """§ 5.9: what a message holds beyond its text (messages.json), each in a message of the server."""
+    def document(**members):
+        message = {"schema": 1, "id": "m_61", "from": "server", "created": "2026-12-22T18:00:00Z", "body": "x", "level": "info"}
+        return c_string(json.dumps(dict(message, **members), separators=(",", ":")))
+
+    def bits(chosen, names):
+        return sum(1 << names.index(name) for name in chosen if name in names)
+
+    def yes(value):
+        return "true" if value else "false"
+
+    lines.append("typedef struct rich_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* message;")
+    lines.append("    const char* plain; /* NULL: a reader shows `body` */")
+    lines.append("} rich_case;")
+    lines.append("static const rich_case rich_cases[] = {")
+    for case in vectors["rich"]:
+        if case["readable"] and case["plain"] is None:
+            continue  # what a server alone refuses
+        plain = "NULL" if case["plain"] is None else c_string(case["plain"])
+        lines.append(f"    {{ {c_string(case['name'])}, {document(rich=case['rich'])}, {plain} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct link_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* url;")
+    lines.append("    const char* host; /* NULL: no button */")
+    lines.append("} link_case;")
+    lines.append("static const link_case link_cases[] = {")
+    for case in vectors["links"]:
+        host = "NULL" if case["host"] is None else c_string(case["host"])
+        lines.append(f"    {{ {c_string(case['name'])}, {c_string(case['url'])}, {host} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct shown_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* message;")
+    lines.append("    lantern_message_abilities client;")
+    lines.append("    lantern_shown_message shown;")
+    lines.append("} shown_case;")
+    lines.append("static const shown_case shown_cases[] = {")
+    for case in vectors["shown"]:
+        client, shown = case["client"], case["shown"]
+        places = shown["actions"]
+        places = ", ".join(str(place) for place in places + [0] * (3 - len(places)))
+        lines.append(f"    {{ {c_string(case['name'])}, {document(**case['message'])},")
+        lines.append(f"        {{ sizeof(lantern_message_abilities), {bits(client['actions'], ACTIONS)}, "
+                     f"{bits(client['screens'], SCREENS)}, {bits([client['most']], DISPLAYS)}, "
+                     f"{yes(client['opening'])}, {yes(client['playing'])} }},")
+        lines.append(f"        {{ sizeof(lantern_shown_message), {c_string(shown['level'])}, {yes(shown['badge'])}, "
+                     f"{bits([shown['display']], DISPLAYS)}, {yes(shown['text'] == 'rich')}, {{ {places} }}, "
+                     f"{len(shown['actions'])}, {yes(shown['stop'])} }} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct message_image_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* message; /* whose image it is */")
+    lines.append("    const char* data; /* hex */")
+    lines.append("    lantern_icon_problem problem;")
+    lines.append("} message_image_case;")
+    lines.append("static const message_image_case message_image_cases[] = {")
+    for case in vectors["images"]:
+        image = dict(case["image"], url=f"/api/lantern/v1/messages/images/{case['image']['sha256']}")
+        lines.append(f"    {{ {c_string(case['name'])}, {document(image=image)}, "
+                     f"{c_string(base64.b64decode(case['data']).hex())}, LANTERN_ICON_{problems[case['problem']]} }},")
+    lines.append("};")
+    lines.append("")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--spec", required=True)
@@ -640,6 +720,7 @@ def main():
                      f"{hex_of(case['data'])}, LANTERN_ICON_{problems[case['problem']]} }},")
     lines.append("};")
     lines.append("")
+    messages(lines, json.loads((vectors / "messages.json").read_text(encoding="utf-8")), problems)
     lines.append("#endif")
     lines.append("")
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")

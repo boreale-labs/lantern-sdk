@@ -406,6 +406,15 @@ struct lantern_sync_store
     void (*destroy)(void* object) noexcept;
 };
 
+// What a callback that gives bytes puts them into, copied at once (blob_store.cpp).
+struct lantern_blob_sink
+{
+    std::optional<lantern::String>* out = nullptr;
+    lantern::Allocator allocator;
+    std::size_t max_bytes = 0;
+    bool over             = false;
+};
+
 // The app's blobs (§ 5.8, § 5.9): what the durable stores need of them, the others unsupported.
 // NOLINTNEXTLINE(misc-multiple-inheritance): the interface is the library's, the holder the callbacks' own
 struct lantern_blob_store final : lantern::BlobStore, CallbackHolder<lantern_blob_callbacks>
@@ -430,13 +439,14 @@ struct lantern_activity_store
     lantern_durable_state state;
 };
 
-// A message store, as the activity store above.
+// A message store, as the activity store above; `images` whether it can erase those it keeps.
 struct lantern_message_store
 {
     lantern::MessageStore* impl;
     void* object;
     void (*destroy)(void* object) noexcept;
     lantern_durable_state state;
+    bool images;
 };
 
 // A store of the apps' own backups, as the activity store above.
@@ -479,6 +489,24 @@ struct lantern_static_sink final : lantern::StaticSink, CallbackHolder<lantern_s
     [[nodiscard]] lantern::Result<void> end(bool keep) override;
 };
 
+// What a message holds beyond its text, as an app writes it (rich_messages.cpp).
+struct lantern_message_content
+{
+    lantern::String display;
+    lantern::Vector<lantern::MessageBlock> rich;
+    lantern::String text; // the plain text of `rich`
+    std::optional<lantern::Digest> image;
+    lantern::Vector<lantern::MessageAction> actions;
+
+    explicit lantern_message_content(const lantern::Allocator& allocator)
+        : display(allocator)
+        , rich(allocator)
+        , text(allocator)
+        , actions(allocator)
+    {
+    }
+};
+
 namespace lantern_c
 {
 [[nodiscard]] lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept;
@@ -491,8 +519,32 @@ namespace lantern_c
 // The app a device runs, or nothing for NULL.
 [[nodiscard]] std::optional<lantern::ClientApp> client_app_of(
     const lantern_client_app_input* app, const lantern::Allocator& allocator);
-// A kept message as the app reads it, its texts borrowed.
-[[nodiscard]] lantern_message_info message_info_of(const lantern::StoredMessage& message) noexcept;
+// The blocks and the buttons of a kept message, as the app reads them: JSON arrays, "" for none.
+struct MessageJson
+{
+    using allocator_type = lantern::Allocator;
+
+    lantern::String rich;
+    lantern::String actions;
+
+    MessageJson(const lantern::StoredMessage& message, const lantern::Allocator& allocator);
+    MessageJson(MessageJson&& other, const lantern::Allocator& allocator)
+        : rich(std::move(other.rich), allocator)
+        , actions(std::move(other.actions), allocator)
+    {
+    }
+};
+// A kept message as the app reads it, its texts borrowed from both.
+[[nodiscard]] lantern_message_info message_info_of(
+    const lantern::StoredMessage& message, const MessageJson& json) noexcept;
+// An account a message was written to, as the app reads it, its texts borrowed.
+[[nodiscard]] lantern_recipient_info recipient_info_of(const lantern::StoredRecipient& account) noexcept;
+// The ways to be shown and the kinds of buttons, as bits; nothing for a bit that is none of them.
+[[nodiscard]] std::optional<lantern::Vector<std::string_view>> names_of(
+    std::uint32_t bits, std::span<const std::string_view> names, const lantern::Allocator& allocator);
+[[nodiscard]] std::uint32_t bits_of(
+    std::span<const std::string_view> chosen, std::span<const std::string_view> names) noexcept;
+[[nodiscard]] lantern_icon_problem icon_problem_of(lantern::IconProblem problem) noexcept;
 // Texts in several languages, borrowed; false when the array, or one of its texts, is missing.
 [[nodiscard]] bool localized(
     const lantern_localized_text* texts, std::size_t count, lantern::Vector<lantern::LocalizedText>& out);
