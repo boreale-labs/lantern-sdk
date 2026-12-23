@@ -37,6 +37,7 @@ Future<List<String>> stream(
   String token,
   bool Function(List<String>) stop, {
   String? last,
+  Duration within = const Duration(seconds: 10),
 }) async {
   final client = HttpClient();
   try {
@@ -61,7 +62,7 @@ Future<List<String>> stream(
             done.complete();
           }
         });
-    await done.future.timeout(const Duration(seconds: 10));
+    await done.future.timeout(within);
     await subscription.cancel();
     return lines;
   } finally {
@@ -157,6 +158,23 @@ void main() {
       final (third, last) = await launch(await demoLibrary());
       expect((await poll(third, last, since)).status, 410);
     });
+
+    // The heartbeat option is the longest silence a client may see, so the
+    // line leaves before it, not at it. 20 seconds and not the least of 5, so
+    // that a slow machine keeps some seconds of margin. [L-18.1-6]
+    test('a heartbeat leaves before its limit', () async {
+      final running = await serving(events: const EventOptions(heartbeat: 20));
+      addTearDown(running.stop);
+      final token = tokenOf(running, 'watcher', ['library', 'events']);
+      final silence = Stopwatch()..start();
+      await stream(
+        running,
+        token,
+        (l) => l.contains(': heartbeat'),
+        within: const Duration(seconds: 40),
+      );
+      expect(silence.elapsed, lessThan(const Duration(seconds: 20)));
+    }, timeout: const Timeout(Duration(seconds: 60)));
 
     test('an event of another process reaches those that wait', () async {
       final store = _Shared();

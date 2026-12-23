@@ -250,6 +250,10 @@ extension _EventRoutes on LanternServer {
         write('retry: ${options.retry * 1000}\n\n');
         write(sseEvent(ready, 'ready', {'schema': docs.schema}));
         final ends = DateTime.now().add(Duration(seconds: options.lifetime));
+        // The heartbeat option is the longest silence promised (L-18.1-6): the
+        // line leaves a fifth sooner, which leaves a slow machine and the
+        // network the time to carry it
+        final beating = Duration(seconds: options.heartbeat) * 0.8;
         var beat = DateTime.now();
         while (!stop.isCompleted) {
           final top = hub.seq;
@@ -271,7 +275,6 @@ extension _EventRoutes on LanternServer {
             );
             return;
           }
-          final beating = Duration(seconds: options.heartbeat);
           if (DateTime.now().difference(beat) >= beating) {
             write(': heartbeat\n\n');
             beat = DateTime.now();

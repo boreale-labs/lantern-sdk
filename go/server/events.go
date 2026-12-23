@@ -529,7 +529,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 	if !write(append([]byte("retry: "+strconv.Itoa(h.opts.Retry*1000)+"\n\n"), sseEvent(lastID, "ready", map[string]any{"schema": lantern.Schema})...)) {
 		return nil
 	}
-	beat := time.Duration(h.opts.Heartbeat) * time.Second
+	// Heartbeat is the longest silence promised (L-18.1-6): the line leaves a fifth sooner, which leaves a slow machine
+	// and the network the time to carry it
+	beat := time.Duration(h.opts.Heartbeat) * time.Second * 4 / 5
 	timer := time.NewTimer(beat)
 	defer timer.Stop()
 	ends := time.NewTimer(h.opts.Lifetime)

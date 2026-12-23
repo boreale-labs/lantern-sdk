@@ -571,6 +571,23 @@ describe("the events of an account that ends (SPEC.md § 5.7, § 18)", () => {
       await reading;
       assert.doesNotMatch(streamed, /s_2/);
     });
+
+  // `heartbeat` is the longest silence a client may see, so the line leaves before it, not at it. 20 seconds and not the
+  // least of 5, so that a slow machine keeps some seconds of margin.
+  test("a stream left open says a heartbeat before its limit (L-18.1-6)", { timeout: 60_000 }, async () => {
+    const shelf = await Shelf.open({ events: { heartbeat: 20 } });
+    const started = performance.now();
+    const opened = await shelf.app.handle(shelf.request("lea", "GET", "/events"));
+    const { stream } = opened.body as { stream: AsyncIterable<Uint8Array> };
+    let streamed = "";
+    for await (const chunk of stream) {
+      streamed += new TextDecoder().decode(chunk);
+      if (streamed.includes(": heartbeat")) break;
+    }
+    const silence = (performance.now() - started) / 1000;
+    assert.match(streamed, /: heartbeat/);
+    assert.ok(silence < 20, `the heartbeat came after ${silence.toFixed(2)} s`);
+  });
 });
 
 describe("the client", () => {

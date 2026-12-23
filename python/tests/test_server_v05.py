@@ -119,6 +119,18 @@ def test_the_handshake_of_0_5(app: LanternApp) -> None:
         lantern_app(grant_lifetime=901)
 
 
+def test_a_heartbeat_leaves_before_its_limit() -> None:
+    """`heartbeat` is the longest silence a client may see, so the line leaves before it, not at it. 20 seconds
+    and not the least of 5, so that a slow machine keeps some seconds of margin. L-18.1-6"""
+    app = lantern_app(heartbeat=20)
+    started = time.monotonic()
+    reader = Reader(call(app, "GET", "/api/lantern/v1/events", token=DEMO_TOKEN, key=DEMO_KEY))
+    reader.wait_for(": heartbeat", seconds=40)
+    silence = time.monotonic() - started
+    app.shutdown()
+    assert silence < 20, f"the heartbeat came after {silence:.2f} s"
+
+
 def test_the_stream(app: LanternApp) -> None:
     r = call(app, "GET", "/api/lantern/v1/events", token=DEMO_TOKEN, key=DEMO_KEY)
     assert r.status == 200 and r.streaming and r.headers["Content-Type"].startswith("text/event-stream")

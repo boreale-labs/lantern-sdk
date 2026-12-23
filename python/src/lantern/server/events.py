@@ -12,7 +12,7 @@ than them is gone (410).
 
 `EventStreamBody` is a stream's body: `retry`, the event `ready`, the events
 after where it started, then the new ones as they come; a comment at least
-every `heartbeat` seconds (L-18.1-6); a blank line every `probe` seconds
+every `heartbeat` seconds (L-18.1-6), sent a fifth sooner; a blank line every `probe` seconds
 otherwise, so that the adapter learns at once that a client left and frees
 its slot (§ 18.4); the end of the stream when its token no longer holds
 (L-18.1-8), when the server stops (after `shutdown`, L-18.2-2) or after
@@ -237,9 +237,12 @@ class EventStreamBody:
             yield f"retry: {self.retry_ms}\n\n".encode() + sse(self.ready_id, "ready", {"schema": 1})
             last, beat, probed = self.start, self.clock(), self.clock()
             ends = self.clock() + self.lifetime
+            # `heartbeat` is the longest silence promised (L-18.1-6): the line leaves a fifth sooner, which leaves a
+            # slow machine and the network the time to carry it
+            beating = self.heartbeat * 0.8
             while not self._closed.is_set():
                 now = self.clock()
-                wait = min(self.heartbeat - (now - beat), self.probe - (now - probed), ends - now)
+                wait = min(beating - (now - beat), self.probe - (now - probed), ends - now)
                 self.hub.wait(last, max(0.01, wait))
                 if self._closed.is_set():
                     return
@@ -258,7 +261,7 @@ class EventStreamBody:
                 if out:
                     beat = probed = now
                     yield bytes(out)
-                elif now - beat >= self.heartbeat:
+                elif now - beat >= beating:
                     beat = probed = now
                     yield b": heartbeat\n\n"
                 elif now - probed >= self.probe:
