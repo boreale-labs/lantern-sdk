@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -21,6 +22,7 @@
 
 #include "persist_internal.hpp"
 #include "server_internal.hpp"
+#include "server_rankings.hpp"
 
 namespace lantern
 {
@@ -52,10 +54,14 @@ HistoryDays shorter(const HistoryDays& a, const HistoryDays& b) noexcept
     return longer_history(a, b) ? b : a;
 }
 
-// The uses that hold (L-5.10-22): none without one of view, statistics, messages and rankings.
-TelemetryUses in_effect(TelemetryUses uses, const TelemetrySettings& settings) noexcept
+// The uses that hold (L-5.10-22): none without one of view, statistics, messages and rankings, and not
+// `rankings` for a user who was told more accounts than the server asks for now (L-5.10-49).
+TelemetryUses in_effect(TelemetryUses uses, const std::optional<std::uint64_t>& told_accounts,
+    const TelemetrySettings& settings) noexcept
 {
-    const TelemetryUses kept = uses.common(settings.uses);
+    TelemetryUses kept = uses.common(settings.uses);
+    if (!told_accounts || *told_accounts > settings.rankings_accounts)
+        kept.erase(TelemetryUse::rankings);
     return kept.meets(telemetry_main_uses) ? kept : TelemetryUses {};
 }
 
@@ -301,6 +307,17 @@ class Records
             if (auto settled = settle(entry, found->second); !settled)
                 return std::unexpected(settled.error());
         }
+        if (!settings_.uses.contains(TelemetryUse::rankings))
+        {
+            const auto rankings = store_.rankings(memory_);
+            if (!rankings)
+                return std::unexpected(rankings.error());
+            if (!rankings->empty()) // at once (L-5.10-56)
+            {
+                if (auto erased = store_.keep_rankings({}); !erased)
+                    return erased;
+            }
+        }
         state_.telemetry_swept   = now_;
         state_.telemetry_changed = false;
         return {};
@@ -383,6 +400,11 @@ class Records
         w.key("consent");
         w.string(entry.consent);
         write_words(w, "uses", entry.uses);
+        if (entry.rankings_accounts)
+        {
+            w.key("rankings_accounts");
+            w.number(*entry.rankings_accounts);
+        }
         write_words(w, "refused", entry.refused);
         if (!entry.since.empty())
         {
@@ -477,7 +499,8 @@ class Records
             if (const auto use = find_telemetry_use(word))
                 asked.insert(*use);
         }
-        entry.uses = in_effect(asked.without(entry.stopped_uses), settings_);
+        entry.rankings_accounts = sent.rankings_accounts;
+        entry.uses = in_effect(asked.without(entry.stopped_uses), sent.rankings_accounts, settings_);
         if (entry.uses.empty()) // L-5.10-23
             return std::unexpected(detail::make_problem(
                 state_, 403, Code::forbidden, "This server makes none of these uses of telemetry."));
@@ -554,7 +577,7 @@ class Records
             next.uses.erase(*use);
             next.stopped_uses.insert(*use);
         }
-        next.uses = in_effect(next.uses, settings_);
+        next.uses = in_effect(next.uses, next.rankings_accounts, settings_);
         if (use && entry.uses.contains(*use) && next.uses.empty())
             return stop(entry);
         TelemetrySections over = unread(next.uses);
@@ -584,7 +607,105 @@ class Records
         return {};
     }
 
+    // The week's rankings of the games of `names`, as the settings show them; nothing without that use. They
+    // are counted the first time they are asked for in a week, and again before the next when the server asks
+    // for more accounts (L-5.10-50).
+    Read<GameRankings> rankings(const detail::GameNames& names)
+    {
+        if (!settings_.uses.contains(TelemetryUse::rankings))
+        {
+            if (auto swept = sweep_when_due(); !swept)
+                return std::unexpected(swept.error());
+            return std::optional<GameRankings> {};
+        }
+        const auto period = detail::RankingPeriod::at(now_);
+        const auto held   = store_.rankings(memory_);
+        if (!held)
+            return std::unexpected(held.error());
+        auto found = detail::read_rankings(*held, memory_);
+        if (!found || found->first_week != period.first_week(memory_)
+            || found->last_week != period.last_week(memory_) || found->accounts < settings_.rankings_accounts)
+        {
+            auto counted = count(names, period);
+            if (!counted)
+                return std::unexpected(counted.error());
+            String text(memory_);
+            detail::write_rankings(*counted, text);
+            if (auto kept = store_.keep_rankings(text); !kept)
+                return std::unexpected(kept.error());
+            found.emplace(std::move(*counted));
+        }
+        std::erase_if(found->lists, [&](const GameRanking& list) { return !shown(list.kind); });
+        for (GameRanking& list : found->lists)
+            std::erase_if(list.games,
+                [&](const RankedGame& game) { return std::ranges::contains(settings_.unranked, game); });
+        return found;
+    }
+
   private:
+    // Whether a list is given: its owner chose it, and what it is counted from is still asked for.
+    [[nodiscard]] bool shown(Ranking kind) const noexcept
+    {
+        if (!settings_.rankings.contains(kind))
+            return false;
+        switch (kind)
+        {
+            case Ranking::most_played:
+            case Ranking::rising:
+                return settings_.sections.contains(TelemetrySection::play);
+            case Ranking::most_installed:
+                return settings_.sections.contains(TelemetrySection::apps);
+            case Ranking::most_downloaded:
+                break;
+        }
+        return state_.activity != nullptr && settings_.uses.contains(TelemetryUse::downloads);
+    }
+
+    Result<GameRankings> count(const detail::GameNames& names, const detail::RankingPeriod& period)
+    {
+        if (auto swept = sweep(); !swept)
+            return std::unexpected(swept.error());
+        const auto entries = store_.entries({}, memory_);
+        if (!entries)
+            return std::unexpected(entries.error());
+        detail::RankingCounter counter(names, settings_.rankings_accounts, now_, memory_);
+        std::pmr::set<std::string_view> downloaders(memory_);
+        DecodeOptions options;
+        options.limits = detail::file_limits();
+        options.memory = memory_.resource();
+        for (const StoredTelemetry& entry : *entries)
+        {
+            if (!entry.uses.contains(TelemetryUse::rankings))
+                continue;
+            if (entry.uses.contains(TelemetryUse::downloads))
+                downloaders.insert(entry.user);
+            const auto text = document(entry);
+            if (!text)
+                return std::unexpected(text.error());
+            const auto sent = read_telemetry(*text, options);
+            if (!sent)
+                return std::unexpected(sent.error());
+            if (*sent)
+                counter.add(entry, **sent);
+        }
+        // The activity may not go back to the first day of the period (L-5.10-52)
+        const std::int64_t since
+            = std::chrono::duration_cast<std::chrono::seconds>(period.first.time_since_epoch()).count();
+        const bool downloads = state_.activity != nullptr
+            && now_ - since <= static_cast<std::int64_t>(state_.activity_days) * day_seconds;
+        for (const std::string_view user : downloaders)
+        {
+            if (!downloads)
+                break;
+            const auto items = state_.activity->activity(user, since - 1, memory_);
+            if (!items)
+                return std::unexpected(items.error());
+            for (const StoredActivity& item : *items)
+                counter.add(item);
+        }
+        return counter.count(downloads);
+    }
+
     template <class T> static void put_words(json::Writer& w, TelemetrySet<T> set)
     {
         if constexpr (std::is_same_v<T, TelemetryUse>)
@@ -667,7 +788,7 @@ class Records
                 return std::unexpected(account.error());
             return dropped(*account ? stop(entry) : store_.forget(entry.user));
         }
-        const TelemetryUses uses = in_effect(entry.uses, settings_);
+        const TelemetryUses uses = in_effect(entry.uses, entry.rankings_accounts, settings_);
         const HistoryDays days   = shorter(entry.history_days, settings_.history_days);
         const bool history       = uses.contains(TelemetryUse::history) && !entry.since.empty();
         const std::int64_t least = now_ - static_cast<std::int64_t>(settings_.days) * day_seconds;
@@ -815,6 +936,8 @@ class Records
             if (auto done = unchoose(*was); !done)
                 return std::unexpected(done.error());
         }
+        if (!entry.uses.contains(TelemetryUse::rankings))
+            entry.rankings_accounts.reset();
         entry.sections     = document.sections;
         entry.size         = document.text.size();
         entry.history_size = 0;
@@ -1008,8 +1131,15 @@ Answer telemetry_put(const ServerState& state, const ServerRequest& request, std
 
 TelemetrySettings telemetry_now(const ServerState& state)
 {
+    TelemetrySettings out { .uses = {}, .unranked = Vector<RankedGame>(state.allocator) };
     const std::scoped_lock lock(state.telemetry_mutex);
-    return state.telemetry_settings;
+    out = state.telemetry_settings;
+    return out;
+}
+
+Read<GameRankings> week_rankings(const ServerState& state, const GameNames& names)
+{
+    return Records(state).rankings(names);
 }
 
 Result<bool> offers_telemetry(const ServerState& state)
@@ -1161,7 +1291,7 @@ Result<void> readable(const ServerState& state, TelemetryUse use)
     if (state.telemetry == nullptr)
         return fail(Category::usage, "the server keeps no telemetry: give it a store");
     if (!telemetry_main_uses.contains(use))
-        return fail(Category::usage, "telemetry is read for view, statistics or messages");
+        return fail(Category::usage, "telemetry is read for view, statistics, messages or rankings");
     return {};
 }
 
@@ -1178,6 +1308,8 @@ Result<void> Server::set_telemetry_settings(const TelemetrySettings& settings) c
         return fail(Category::usage, problem);
     if (state_->telemetry == nullptr)
         return fail(Category::usage, "telemetry_settings needs telemetry, a store");
+    if (settings.uses.contains(TelemetryUse::rankings) && !state_->telemetry->keeps_rankings())
+        return fail(Category::usage, "the use rankings needs a telemetry store that keeps them");
     {
         const std::scoped_lock lock(state_->telemetry_mutex);
         state_->telemetry_settings = settings;
@@ -1227,7 +1359,13 @@ Read<Telemetry> Server::telemetry_document(
     DecodeOptions options;
     options.limits = detail::file_limits();
     options.memory = allocator.resource();
-    return read_telemetry(*text, options);
+    auto document  = read_telemetry(*text, options);
+    if (use == TelemetryUse::rankings && document && *document) // which reads no other section (L-5.10-44)
+    {
+        (*document)->system.reset();
+        (*document)->homebrew.reset();
+    }
+    return document;
 }
 
 Read<TelemetryHistory> Server::telemetry_history(
@@ -1239,7 +1377,8 @@ Read<TelemetryHistory> Server::telemetry_history(
     const auto entry = records.find(key);
     if (!entry)
         return std::unexpected(entry.error());
-    if (!*entry || !(*entry)->uses.contains(use) || (*entry)->since.empty())
+    if (!*entry || !(*entry)->uses.contains(use) || (*entry)->since.empty()
+        || use == TelemetryUse::rankings) // which reads no history
         return std::optional<TelemetryHistory> {};
     auto kept = records.history(key);
     if (!kept || !*kept)

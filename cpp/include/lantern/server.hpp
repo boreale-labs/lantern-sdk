@@ -47,7 +47,9 @@
 //   the telemetry of § 5.10, for the scope `account`: an account's entries,
 //   sending one, reading it back, stopping a use, a section or all of it;
 //   the history, and what goes by itself. The server's own pages read it by
-//   use (Server::telemetry()). Rankings are not here yet;
+//   use (Server::telemetry()). With the use `rankings`, the games its
+//   accounts play, have and download the most, counted once a week, are
+//   among the sections of those with an account (§ 6.5, Server::rankings());
 // - with a RequestStore (requests.hpp) and accounts: the requests for games of
 //   § 11, for the scope `requests`: the account's own, asking (the same open
 //   title gives the open request), withdrawing; the admin decides them
@@ -128,6 +130,7 @@
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
 #include <lantern/persist.hpp>
+#include <lantern/rankings.hpp>
 #include <lantern/sha256.hpp>
 #include <lantern/telemetry_store.hpp>
 #include <lantern/transport.hpp>
@@ -487,7 +490,8 @@ class Library
     [[nodiscard]] virtual bool offers_sections() { return false; }
     // Every shelf the library curates, its title in the best of `languages`.
     // The server leaves out the apps a caller does not see (another platform)
-    // and the shelves left empty.
+    // and the shelves left empty. A ranking (ranking_of()) is not a shelf to give here, and is left out: the
+    // server makes its own (TelemetryUse::rankings), from the accounts that agreed to it (L-5.10-57).
     [[nodiscard]] virtual Result<Vector<Section>> sections(
         std::string_view /*languages*/, const Allocator& allocator)
     {
@@ -963,6 +967,15 @@ struct ServerAbout
     std::string_view account_url;
 };
 
+// What a ranking is called (§ 6.5), one line of 512 bytes at most: `title` in ServerOptions::language, or
+// `titles`, one per language.
+struct RankingTitle
+{
+    Ranking ranking = Ranking::most_played;
+    std::string_view title;
+    std::span<const LocalizedText> titles;
+};
+
 struct ServerOptions
 {
     // The server's UUID, which never changes: lower case, version 4 or 7 (§ 4.2).
@@ -1085,6 +1098,9 @@ struct ServerOptions
     // It must outlive the server.
     TelemetryStore* telemetry = nullptr;
     TelemetrySettings telemetry_settings;
+    // The rankings' titles, "Most played", "Rising", "Most installed" and "Most downloaded" otherwise; an app
+    // may show its own words (ranking_of()). Copied.
+    std::span<const RankingTitle> ranking_titles;
 
     // Requests for games (§ 11), for the accounts with the scope `requests`:
     // where they are kept. Needs `accounts`; without it the server offers no
@@ -1237,7 +1253,8 @@ class Server
     [[nodiscard]] Result<void> sweep_telemetry() const;
     // For the app's own pages, which read telemetry for a use and get only what that use is in effect for
     // (L-5.10-27): `view` for what is shown console by console, `statistics` for what is counted with the
-    // others', `messages` to choose whom to write to. The entries of an account, or of everyone when `user`
+    // others', `messages` to choose whom to write to, `rankings` for what they are counted from, `apps` and
+    // `play` alone. The entries of an account, or of everyone when `user`
     // is empty, the last received first.
     [[nodiscard]] Result<Vector<StoredTelemetry>> telemetry(
         TelemetryUse use, std::string_view user = {}, const Allocator& allocator = {}) const;
@@ -1247,6 +1264,11 @@ class Server
         TelemetryUse use, const TelemetryKey& key, const Allocator& allocator = {}) const;
     [[nodiscard]] Read<TelemetryHistory> telemetry_history(
         TelemetryUse use, const TelemetryKey& key, const Allocator& allocator = {}) const;
+    // The rankings of the week, whole, for the server's own pages: a caller gets of each the 20 first apps
+    // it may see, and none of fewer than 3. Nothing without the use `rankings`. The first call of a week
+    // counts them, here or for a caller: make one each Monday (UTC), or the activity, kept for
+    // `activity_days`, may no longer hold the four weeks that Ranking::most_downloaded needs.
+    [[nodiscard]] Read<GameRankings> rankings(const Allocator& allocator = {}) const;
 
     // Writes as the administrators do (§ 5.9), for the app's own pages; the account's devices and the
     // administrators' get the event `message`. The same `client_id` again gives the message already kept.

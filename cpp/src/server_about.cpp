@@ -240,6 +240,14 @@ void write_about(json::Writer& w, const AboutState& about, std::string_view lang
 Result<void> take_presentation(ServerState& state, const ServerOptions& options)
 {
     state.language = options.language.empty() ? std::string_view("en") : options.language;
+    for (const RankingTitle& given : options.ranking_titles)
+    {
+        auto& [ranking, texts] = state.ranking_titles.emplace_back();
+        ranking                = given.ranking;
+        if (!take_texts(texts, given.title, given.titles, state.language) || texts.empty()
+            || !std::ranges::all_of(texts, [](const ServerText& text) { return is_name_text(text.text); }))
+            return fail(Category::usage, "ranking_titles: one line of 512 bytes at most in each language");
+    }
     if (!take_texts(state.motd, options.motd, options.motds, state.language))
         return fail(Category::usage, "motd: 4096 bytes at most in each language, without control characters");
     if (!options.about)
@@ -259,6 +267,30 @@ Result<void> take_presentation(ServerState& state, const ServerOptions& options)
     }
     state.about.emplace(std::move(*about));
     return {};
+}
+
+std::string_view ranking_title(const ServerState& state, const ServerRequest& request, Ranking ranking)
+{
+    const auto found
+        = std::ranges::find(state.ranking_titles, ranking, [](const auto& item) { return item.first; });
+    if (found != state.ranking_titles.end())
+    {
+        const auto wanted = wanted_languages(
+            request.header("Accept-Language").value_or(std::string_view {}), state.allocator);
+        return in_language(found->second, language_of(found->second, wanted, state.language));
+    }
+    switch (ranking)
+    {
+        case Ranking::most_played:
+            return "Most played";
+        case Ranking::rising:
+            return "Rising";
+        case Ranking::most_installed:
+            return "Most installed";
+        case Ranking::most_downloaded:
+            break;
+    }
+    return "Most downloaded";
 }
 
 void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request)

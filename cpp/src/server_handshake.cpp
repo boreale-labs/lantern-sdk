@@ -125,9 +125,12 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     // for every token of an account that is not frozen, and `messages` for one with that scope when there
     // is a store, `app_backups` for one with that scope once the server's owner turned them on (L-9.5-1),
     // `telemetry` for one with the scope `account` once they said what it is for (L-5.10-1)
-    const bool titles   = reads_library && state.library->offers_titles();
-    const bool changes  = reads_library && state.library->journal() != nullptr;
-    const bool sections = reads_library && state.library->offers_sections();
+    const bool titles  = reads_library && state.library->offers_titles();
+    const bool changes = reads_library && state.library->journal() != nullptr;
+    // The rankings are for the accounts, even where the library is public (L-5.10-55)
+    const bool sections = reads_library
+        && (state.library->offers_sections()
+            || (caller.state == detail::Caller::State::active && detail::ranks_games(state)));
     const bool homebrew = reads_library && state.library->offers_homebrew();
     const bool cheats
         = !detail::check_scope(state, caller, "cheats").has_value() && state.library->offers_cheats();
@@ -320,6 +323,11 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         {
             w.key("telemetry_history_days");
             w.number(*settings.history_days);
+        }
+        if (settings.uses.contains(TelemetryUse::rankings))
+        {
+            w.key("rankings_accounts");
+            w.number(static_cast<std::uint64_t>(settings.rankings_accounts));
         }
     }
     if (state.events)

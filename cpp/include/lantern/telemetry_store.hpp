@@ -17,6 +17,7 @@
 
 #include <lantern/error.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/rankings.hpp>
 #include <lantern/telemetry.hpp>
 
 namespace lantern
@@ -27,7 +28,8 @@ struct TelemetrySettings
 {
     // The sections the server wants, and what it does with them: name each use it makes and none that it does
     // not (L-5.10-2). Without a use, telemetry is off. `downloads` and `history` only add to the others.
-    // TelemetryUse::rankings is refused: the server core makes no ranking yet.
+    // TelemetryUse::rankings makes the lists below, that every account sees (§ 6.5): it needs `apps` or
+    // `play` among the sections, and a store that keeps them.
     TelemetrySections sections { TelemetrySection::system, TelemetrySection::apps, TelemetrySection::homebrew,
         TelemetrySection::play };
     TelemetryUses uses;
@@ -40,6 +42,17 @@ struct TelemetrySettings
     HistoryDays history_days = 365;
     // The entries an account may have, 1 or more: a 413 beyond, and none is dropped to make room.
     std::uint32_t entries = 64;
+    // With TelemetryUse::rankings, `limits.rankings_accounts`: how many accounts a game needs to be in a
+    // list, 1 or more. At 1 or 2, others may guess who plays, and the apps say so to whoever they ask
+    // (L-5.10-48). Lowered, those who were told more are not counted until they are asked again (L-5.10-49),
+    // and the lists stay as they are until the next week.
+    std::uint32_t rankings_accounts = 5;
+    // The lists given, and the games left out of them, a change being seen at once.
+    Rankings rankings { Ranking::most_played, Ranking::rising, Ranking::most_installed,
+        Ranking::most_downloaded };
+    // Its initializer, so that settings which name some members alone bring no warning.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    Vector<RankedGame> unranked = {};
 
     friend bool operator==(const TelemetrySettings&, const TelemetrySettings&) = default;
 };
@@ -71,6 +84,8 @@ struct StoredTelemetry
     String device; // the name of the device that sent it, as it was then
     String device_id;
     TelemetryUses uses; // those in effect
+    // With the use `rankings` in effect: how many accounts its user was told.
+    std::optional<std::uint64_t> rankings_accounts;
     TelemetrySections sections; // those kept
     TelemetrySections refused;
     // What its user stopped at the server under this agreement.
@@ -107,6 +122,7 @@ struct StoredTelemetry
         , device(other.device, allocator)
         , device_id(other.device_id, allocator)
         , uses(other.uses)
+        , rankings_accounts(other.rankings_accounts)
         , sections(other.sections)
         , refused(other.refused)
         , stopped_uses(other.stopped_uses)
@@ -128,6 +144,7 @@ struct StoredTelemetry
         , device(std::move(other.device), allocator)
         , device_id(std::move(other.device_id), allocator)
         , uses(other.uses)
+        , rankings_accounts(other.rankings_accounts)
         , sections(other.sections)
         , refused(other.refused)
         , stopped_uses(other.stopped_uses)
@@ -312,8 +329,16 @@ class TelemetryStore
     [[nodiscard]] virtual Result<void> drop(const TelemetryKey& key, std::string_view ended) = 0;
     // The `consent` of the agreement that ended for this key; empty when none did.
     [[nodiscard]] virtual Result<String> ended(const TelemetryKey& key, const Allocator& allocator) = 0;
-    // Erases all of an account, what it stopped included (§ 5.7).
+    // Erases all of an account, what it stopped included (§ 5.7). The rankings stay: they name nobody.
     [[nodiscard]] virtual Result<void> forget(std::string_view user) = 0;
+
+    // The rankings of the week (§ 6.5), which the server counts once and reads back, after a restart too: a
+    // store that does not keep them, as one written before they were, makes no server that ranks its games.
+    [[nodiscard]] virtual bool keeps_rankings() const noexcept { return false; }
+    // What keep_rankings() kept last, in JSON; empty when there is nothing.
+    [[nodiscard]] virtual Result<String> rankings(const Allocator& allocator) { return String(allocator); }
+    // Keeps this in place of the last; empty erases it.
+    [[nodiscard]] virtual Result<void> keep_rankings(std::string_view /*rankings*/) { return {}; }
 };
 
 // The telemetry, held in memory, behind a mutex.
@@ -333,6 +358,9 @@ class MemoryTelemetryStore final : public TelemetryStore
     [[nodiscard]] Result<void> drop(const TelemetryKey& key, std::string_view ended) override;
     [[nodiscard]] Result<String> ended(const TelemetryKey& key, const Allocator& allocator) override;
     [[nodiscard]] Result<void> forget(std::string_view user) override;
+    [[nodiscard]] bool keeps_rankings() const noexcept override { return true; }
+    [[nodiscard]] Result<String> rankings(const Allocator& allocator) override;
+    [[nodiscard]] Result<void> keep_rankings(std::string_view rankings) override;
 
   private:
     struct Kept
@@ -361,6 +389,7 @@ class MemoryTelemetryStore final : public TelemetryStore
     std::uint64_t seq_ = 0;
     Vector<Kept> kept_;
     Vector<Ended> ended_;
+    String rankings_;
 };
 
 } // namespace lantern

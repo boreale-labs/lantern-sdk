@@ -38,6 +38,7 @@
 #include <lantern/persist.hpp>
 #include <lantern/pinning.hpp>
 #include <lantern/profiles.hpp>
+#include <lantern/rankings.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/requires.hpp>
 #include <lantern/rich_messages.hpp>

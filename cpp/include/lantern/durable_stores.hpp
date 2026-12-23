@@ -15,7 +15,8 @@
 //   `<name>.<backup id>`, read when asked.
 // - telemetry (§ 5.10): the list of the entries and of the agreements that ended in the blob `<name>`, each
 //   entry with its document and its history in `<name>.<64 hex digits>`, a digest of whose it is, read when
-//   asked. What a user stops is removed, not only left out.
+//   asked. What a user stops is removed, not only left out. The week's rankings are in the list, which name
+//   games and nobody.
 // - messages: the conversations and the announcements, what each account removed from its view and read.
 // - sync: per account, the generation, the collections with their revision, floor and items, deletions
 //   included; the blob `<name>.<account>`.
@@ -249,6 +250,9 @@ class DurableTelemetryStore final : public TelemetryStore
     [[nodiscard]] Result<void> drop(const TelemetryKey& key, std::string_view ended) override;
     [[nodiscard]] Result<String> ended(const TelemetryKey& key, const Allocator& allocator) override;
     [[nodiscard]] Result<void> forget(std::string_view user) override;
+    [[nodiscard]] bool keeps_rankings() const noexcept override { return true; }
+    [[nodiscard]] Result<String> rankings(const Allocator& allocator) override;
+    [[nodiscard]] Result<void> keep_rankings(std::string_view rankings) override;
 
     [[nodiscard]] DurableState state() const noexcept { return state_; }
 
@@ -288,6 +292,7 @@ class DurableTelemetryStore final : public TelemetryStore
     DurableState state_ = DurableState::nothing;
     std::uint64_t seq_  = 0;
     Vector<Kept> kept_;
+    String rankings_; // in JSON
     std::unique_ptr<detail::ExtrasMap> extras_;
 };
 

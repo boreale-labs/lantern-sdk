@@ -118,7 +118,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   its user agreed to each section and each use, counting in the server's rankings of games
   being one; nothing leaves outside of that agreement. `ranking_of()` says which ranking a
   section is (§ 6.5). A server keeps it, with its history, for the uses its owner named and
-  each user agreed to; it does not make the rankings yet.
+  each user agreed to, and makes the rankings, from as many accounts as its owner chooses.
 - **What a server says of itself** (§ 4.2, `icon.hpp`): `about` in the
   handshake, and its icon, checked before anything decodes it.
 - **The consoles a package is made for** (§ 6.1, § 8.2, `consoles.hpp`): said
@@ -303,7 +303,7 @@ library's **changes, sections, titles, homebrew and cheat sets**, the
   token is bound), `limits.page_size` is the largest page, and, with saves,
   `save_body`, `save_size` and `saves_kept_per_title`, with the apps' own backups,
   `app_backup_size` and `app_backups_kept`; with telemetry, what it asks for, `telemetry_size`,
-  `telemetry_days` and `telemetry_history_days`;
+  `telemetry_days`, `telemetry_history_days` and `rankings_accounts`;
 - the platforms (§ 4.3), the listing of apps (§ 6.2) with `platform`, `type`,
   `format`, `title_id`, `q`, the sorts `name`, `added` and `release`,
   `page_size` and cursors that are sealed (HMAC-SHA-256, a secret drawn from
@@ -648,7 +648,6 @@ server->sweep_telemetry();                               // once a day
   `AccountStore` itself, not through the server, is seen at the next `sweep_telemetry()`.
 - Turned off, the family stays above 0 while something is kept, so that its user can still read it and erase it.
 - Nothing of a document is said in an error. An entry past `entries` (64) for one account gets `413`, and none is dropped.
-- The server does not make the rankings of games yet (`TelemetryUse::rankings` is refused in the settings).
 
 With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
 
@@ -672,6 +671,39 @@ entry stays, to stop again. A message posted to the route with `targeted` or `ta
 `MessageStore` of your own needs `keeps_targets()` and `untarget()` for it, and keeps `StoredMessage::targeted` and
 `targets`.
 
+With the use `rankings`, the server ranks its games (§ 6.5): the most played, rising, most installed and most
+downloaded, as sections of the library, for every account that reads it.
+
+```cpp
+using lantern::Ranking;
+auto& settings             = options.telemetry_settings;
+settings.uses              = {TelemetryUse::view, TelemetryUse::rankings, TelemetryUse::downloads};
+settings.rankings_accounts = 5;                          // from how many accounts a game is ranked: 1 or more
+settings.rankings          = {Ranking::most_played, Ranking::rising};      // all four by default
+settings.unranked.emplace_back("switch", "0100ABCD00010000");              // left out by the owner
+const std::array words{lantern::LocalizedText{"en", "Most played"}, lantern::LocalizedText{"fr", "Les plus joués"}};
+const std::array titles{lantern::RankingTitle{Ranking::most_played, {}, words}};
+options.ranking_titles = titles;                         // in English by default
+
+auto week = server->rankings();                          // every Monday (UTC): the lists, whole
+```
+
+- A game counts the accounts that agreed to it, one each whatever their consoles, over the four weeks that are over (30
+  minutes at least to have played it), and is ranked from `rankings_accounts` of them. No list, nor what is kept, says
+  how many, or who.
+- The count is made once a week, by whoever asks first, and kept with the telemetry: call `Server::rankings()` on
+  Mondays, since the activity, kept for `options.activity_days`, may no longer hold the four weeks that the most
+  downloaded need. `most-downloaded` also asks for the use `downloads`, and 29 days of activity or more.
+- A higher number counts again at once. A lower one is for the week after, and counts only the users who agreed to it:
+  the apps ask them again.
+- A list has 3 to 20 games of the library, of which a caller gets those it may see; under 3, it has none. Only accounts
+  get them, even where the library is public. A ranking that the `Library` gives by itself is left out.
+- Turning the use off erases the lists. What a person stops is out of the next count.
+- A `TelemetryStore` of your own keeps them with `keeps_rankings()`, `rankings()` and `keep_rankings()`, and the number
+  that each user was told, `StoredTelemetry::rankings_accounts`. One without them still works: the use `rankings` is then
+  refused in the settings.
+
+`unit/server_rankings_tests.cpp` plays the specification's vectors, then the server over both stores.
 `unit/server_telemetry_tests.cpp` plays the routes over both stores, this library's client against the server, and what
 the server asks of a `TelemetryStore`. An app that never makes a `Server` links none of it.
 
@@ -787,7 +819,7 @@ server keeps across a restart, each its own blob:
   deletions (`<name>.<account>`), read the first time the account is asked for.
 - `DurableAppBackupStore`: the list of the apps' own backups (`<name>`), and the bytes of each in a blob of its own
   (`<name>.<backup id>`), written before the list names them and removed before it stops naming them.
-- `DurableTelemetryStore`: the list of what is kept and of the agreements that ended (`<name>`), and each entry with its
+- `DurableTelemetryStore`: the list of what is kept and of the agreements that ended, with the week's rankings (`<name>`), and each entry with its
   history in a blob of its own (`<name>.<SHA-256 of whose it is>`). A change that fails is not kept in memory either, and
   what was stopped before a crash is erased at the next `open()`.
 - `options.secret` (`durable_secret()` draws one and keeps it): what cursors and `since`
@@ -816,9 +848,9 @@ signature's window (`auth.skew`).
 and the conformance run: a thread for each connection (`ListenOptions::max_connections`, 64, then a
 429), a whole-request `deadline` (30 s) on top of the `timeout` of each read, `Connection: close`, a body
 of `Content-Length` bytes, plain HTTP on loopback by default; the connections the
-server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--app-backups open|closed|off] [--telemetry USES] [--state DIR]`
+server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR]`
 (`examples/`) serves a small fictional library through it, says who runs it (`examples/demo_about.hpp`), keeps backups
-(`MemorySaveStore`), the apps' own ones (`MemoryAppBackupStore`), activity, messages and telemetry (`--telemetry view,history`, or `off`), requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
+(`MemorySaveStore`), the apps' own ones (`MemoryAppBackupStore`), activity, messages and telemetry (`--telemetry view,history`, or `off`; `--rankings-accounts N`), requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
 memory (`--state DIR`: the accounts, their activity, messages, telemetry and apps' backups, requests, sync data, journal of events and secret in
 files of DIR, so that a restart finds them), gives grants for peers (a fixed demo key), with the accounts of
 `examples/demo_accounts.hpp` (mira, noor and the token of mira's console,
@@ -834,7 +866,7 @@ python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --origin https://app.e
 own: anonymously, with the console's token and its device key (and
 `--admin-writes`: the suite makes an account of its own and deletes it), with
 the token against `--private --telemetry view,history`, with the token against
-`--no-encrypted-saves --app-backups off --telemetry off`, with the token against `--app-backups closed --telemetry statistics`, and twice with it against `--state` (on an empty folder, then on
+`--no-encrypted-saves --app-backups off --telemetry off`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, and twice with it against `--state` (on an empty folder, then on
 the folder the first left: a restart). No check fails; the two warnings are plain HTTP on
 loopback and JSON that is not compressed; with the token the run reaches
 **Lantern Core**, +titles, +homebrew, +saves, +cheats (a set written, replaced
@@ -850,7 +882,7 @@ If-Match, another generation, another device's item, malformed items), +deltas (
 again, the route, a newer version put together from the older), +encrypted_saves (except without it, where a backup with an
 encryption must be a 400), +app_backups (sent, sent again, listed, opened, the oldest dropped, erased; closed, a new
 one is a 403) and +telemetry (what is refused, a document kept and read back, a choice stopped, the uses in effect, the
-history, what ends it; except when off); anonymously the suite leaves out the signed requests it has no key
+history, the rankings and what is kept for them alone, what ends it; except when off); anonymously the suite leaves out the signed requests it has no key
 for and the writing of a set. `ctest -R server` plays the library read by this library's own
 client over the listener, `ctest -R unit` (five tests, one per group of source files, run side by side) the server's cases in memory.
 

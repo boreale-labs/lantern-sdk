@@ -83,14 +83,17 @@ Result<void> read_weeks(const json::Value& weeks, TelemetryHistory& out)
 
 std::string_view telemetry_settings_problem(const TelemetrySettings& settings) noexcept
 {
-    if (settings.uses.contains(TelemetryUse::rankings))
-        return "telemetry uses: this server makes no ranking";
     if (!settings.uses.empty() && !settings.uses.meets(telemetry_main_uses))
-        return "telemetry uses hold view, statistics or messages: the others only add to them";
+        return "telemetry uses hold view, statistics, messages or rankings: the others only add to them";
     if (settings.size < size_least || settings.size > size_most || settings.days < days_least
         || settings.days > days_most || settings.history_days == std::uint64_t { 0 } || settings.entries < 1)
         return "telemetry limits: size 64 KiB to 4 MiB, days 30 to 366, history_days 1 or more, or nothing, "
                "entries 1 or more (SPEC.md 5.10)";
+    if (settings.rankings_accounts < 1)
+        return "telemetry rankings_accounts: 1 or more (SPEC.md 5.10)";
+    if (settings.uses.contains(TelemetryUse::rankings)
+        && !settings.sections.meets({ TelemetrySection::apps, TelemetrySection::play }))
+        return "telemetry sections: the use rankings reads apps and play, and needs one of them";
     return {};
 }
 
@@ -167,6 +170,7 @@ MemoryTelemetryStore::MemoryTelemetryStore(const Allocator& allocator)
     : allocator_(allocator)
     , kept_(allocator)
     , ended_(allocator)
+    , rankings_(allocator)
 {
 }
 
@@ -253,6 +257,19 @@ Result<void> MemoryTelemetryStore::forget(std::string_view user)
     const std::scoped_lock lock(mutex_);
     std::erase_if(kept_, [&](const Kept& item) { return item.entry.user == user; });
     std::erase_if(ended_, [&](const Ended& item) { return item.user == user; });
+    return {};
+}
+
+Result<String> MemoryTelemetryStore::rankings(const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    return String(rankings_, allocator);
+}
+
+Result<void> MemoryTelemetryStore::keep_rankings(std::string_view rankings)
+{
+    const std::scoped_lock lock(mutex_);
+    rankings_.assign(rankings);
     return {};
 }
 

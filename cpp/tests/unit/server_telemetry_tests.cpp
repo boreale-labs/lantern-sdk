@@ -274,14 +274,19 @@ TEST_CASE(
 TEST_CASE("telemetry server: settings that say what they may not (L-5.10-2)")
 {
     const std::vector<std::function<void(TelemetrySettings&)>> bad {
-        [](TelemetrySettings& s) { s.uses         = { TelemetryUse::history }; },
-        [](TelemetrySettings& s) { s.uses         = { TelemetryUse::view, TelemetryUse::rankings }; },
-        [](TelemetrySettings& s) { s.size         = std::uint64_t { 1 } << 15U; },
-        [](TelemetrySettings& s) { s.size         = (std::uint64_t { 4 } << 20U) + 1; },
-        [](TelemetrySettings& s) { s.days         = 29; },
-        [](TelemetrySettings& s) { s.days         = 367; },
-        [](TelemetrySettings& s) { s.history_days = 0; },
-        [](TelemetrySettings& s) { s.entries      = 0; },
+        [](TelemetrySettings& s) { s.uses = { TelemetryUse::history }; },
+        [](TelemetrySettings& s)
+        {
+            s.uses     = { TelemetryUse::view, TelemetryUse::rankings };
+            s.sections = { TelemetrySection::system, TelemetrySection::homebrew };
+        },
+        [](TelemetrySettings& s) { s.rankings_accounts = 0; },
+        [](TelemetrySettings& s) { s.size              = std::uint64_t { 1 } << 15U; },
+        [](TelemetrySettings& s) { s.size              = (std::uint64_t { 4 } << 20U) + 1; },
+        [](TelemetrySettings& s) { s.days              = 29; },
+        [](TelemetrySettings& s) { s.days              = 367; },
+        [](TelemetrySettings& s) { s.history_days      = 0; },
+        [](TelemetrySettings& s) { s.entries           = 0; },
     };
     Desk desk;
     for (const auto& change : bad)
@@ -320,7 +325,10 @@ TEST_CASE("telemetry server: the documents of the specification's vectors (L-5.1
     for (const json::Value& item : file->root().find("documents")->items())
     {
         CAPTURE(std::string(item.find("name")->text()));
-        Desk desk;
+        TelemetrySettings every { .uses = made };
+        every.uses.insert(TelemetryUse::rankings);
+        every.rankings_accounts = std::numeric_limits<std::uint32_t>::max();
+        Desk desk(false, every);
         const std::string sent = raw(item.find("document"));
         const Reply reply      = desk.go("lea", "PUT", item_path() + "?platform=switch", sent);
         const auto* kept       = item.find("kept");
@@ -330,26 +338,20 @@ TEST_CASE("telemetry server: the documents of the specification's vectors (L-5.1
             CHECK(desk.kept().empty());
             continue;
         }
-        const auto document = read_telemetry(raw(kept));
+        auto document = read_telemetry(raw(kept));
         REQUIRE(document);
-        const auto makes = [](const String& word)
-        {
-            const auto use = find_telemetry_use(word);
-            return use && *use != TelemetryUse::rankings && telemetry_main_uses.contains(*use);
-        };
-        if (std::ranges::none_of(
-                (*document)->uses, makes)) // for rankings alone, which this server does not make
-        {
-            refused(reply, 403, "forbidden");
-            continue;
-        }
+        REQUIRE(*document);
+        // The vectors say what a document is; for the rankings alone, a server keeps less (L-5.10-44)
+        const bool ranked = (*document)->uses.size() == 1 && (*document)->uses[0] == "rankings";
+        if (ranked)
+            (*document)->system.reset();
         REQUIRE(reply.status() == 201);
         const Reply back      = desk.entry();
         const json::Value* is = back.find("telemetry");
         REQUIRE(is != nullptr);
         for (const std::string_view part : { "consent", "app", "system", "apps", "homebrew", "play" })
         {
-            const json::Value* want = kept->find(part);
+            const json::Value* want = ranked && part == "system" ? nullptr : kept->find(part);
             const json::Value* got  = is->find(part);
             REQUIRE((want == nullptr) == (got == nullptr));
             if (want == nullptr)
@@ -361,13 +363,12 @@ TEST_CASE("telemetry server: the documents of the specification's vectors (L-5.1
         REQUIRE(again);
         String a;
         String b;
-        for (auto [value, out] : { std::pair { &**document, &a }, std::pair { &**again, &b } })
+        for (auto [value, out] : { std::pair { &std::as_const(**document), &a }, std::pair { &**again, &b } })
         {
             Telemetry shown = *value;
             shown.uses.clear();
             shown.refused.clear();
             shown.history_days.reset();
-            shown.rankings_accounts.reset();
             write_telemetry(shown, *out);
         }
         CHECK(a == b);
