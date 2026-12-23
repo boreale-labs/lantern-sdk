@@ -28,7 +28,7 @@ pub const SAVE_SCHEME: &str = "lantern-save-e2e-1";
 const SAVE_MAGIC: &[u8] = b"LTNE2E01";
 
 static SLOT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9._-]{1,64}$"));
-static KEY_ID: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9a-f]{16}$"));
+pub(super) static KEY_ID: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9a-f]{16}$"));
 
 /// The limits of save backups, announced in the handshake (SPEC.md § 4.2,
 /// § 9): [`SaveLimits::default`] is 8 MiB, 1 GiB, 10, 1 MiB and 24 hours.
@@ -425,7 +425,28 @@ fn check_archive(head: &[u8], encryption: Option<&Encryption>) -> Result<(), Pro
     }
 }
 
-fn digest_mismatch(detail: &str) -> Problem {
+/// The SHA-256 a backup's `Content-Digest` announces, 400 without one (SPEC.md § 9.2, § 9.5).
+pub(super) fn announced_digest(request: &Request) -> Result<String, Problem> {
+    let header = request.headers.get("Content-Digest").ok_or_else(|| {
+        Problem::bad_request("Content-Digest: sha-256=:<base64>: is required (SPEC.md § 9.2).")
+    })?;
+    digest_sha256(Some(header))
+        .ok_or_else(|| Problem::bad_request("Content-Digest gives no sha-256 this server reads."))
+}
+
+/// The scheme and the key id `Lantern-Save-Encryption` names, as they come.
+pub(super) fn named_encryption(request: &Request) -> Option<(&str, &str)> {
+    let text = request.headers.get("Lantern-Save-Encryption")?;
+    let (scheme, params) = text.split_once(';').unwrap_or((text, ""));
+    let key_id = params
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(key, _)| key.trim() == "key_id")
+        .map_or("", |(_, value)| value.trim());
+    Some((scheme.trim(), key_id))
+}
+
+pub(super) fn digest_mismatch(detail: &str) -> Problem {
     let mut problem = Problem::new(422, "digest_mismatch", detail);
     problem.title = Some("Digest mismatch".to_owned());
     problem
@@ -616,7 +637,7 @@ impl Server {
             .map_err(|e| self.saves_failed(request, &e))
     }
 
-    fn owner(caller: &Caller) -> Result<&str, Problem> {
+    pub(super) fn owner(caller: &Caller) -> Result<&str, Problem> {
         caller
             .name
             .as_deref()
@@ -675,12 +696,7 @@ impl Server {
         let q = query(request)?;
         let saves = self.saves_of()?;
         let platform = Self::save_target(request, &q, title_id)?;
-        let header = request.headers.get("Content-Digest").ok_or_else(|| {
-            Problem::bad_request("Content-Digest: sha-256=:<base64>: is required (SPEC.md § 9.2).")
-        })?;
-        let announced = digest_sha256(Some(header)).ok_or_else(|| {
-            Problem::bad_request("Content-Digest gives no sha-256 this server reads.")
-        })?;
+        let announced = announced_digest(request)?;
         let version = match request.headers.get("Lantern-Game-Version").map(str::trim) {
             None => None,
             Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => Some(
@@ -691,21 +707,13 @@ impl Server {
                 return Err(Problem::bad_request("Lantern-Game-Version is an integer."));
             }
         };
-        let encryption = match request.headers.get("Lantern-Save-Encryption") {
+        let encryption = match named_encryption(request) {
             None => None,
-            Some(text) => {
-                let (scheme, params) = text.split_once(';').unwrap_or((text, ""));
-                let key_id = params
-                    .split(';')
-                    .filter_map(|part| part.trim().split_once('='))
-                    .find(|(key, _)| key.trim() == "key_id")
-                    .map_or("", |(_, value)| value.trim());
-                self.encryption_of(Some(&Encryption {
-                    scheme: scheme.trim().to_owned(),
-                    key_id: key_id.to_owned(),
-                    extra: Map::new(),
-                }))?
-            }
+            Some((scheme, key_id)) => self.encryption_of(Some(&Encryption {
+                scheme: scheme.to_owned(),
+                key_id: key_id.to_owned(),
+                extra: Map::new(),
+            }))?,
         };
         let fields = Fields {
             kind: request

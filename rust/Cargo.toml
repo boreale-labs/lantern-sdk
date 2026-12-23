@@ -50,7 +50,7 @@ indexing_slicing = "deny"
 panic = "deny"
 
 [features]
-# End-to-end encrypted save backups, lantern-save-e2e-1 (SPEC.md § 9.4)
+# End-to-end encrypted backups: of saves, lantern-save-e2e-1, and of an app's own, lantern-app-e2e-1 (SPEC.md § 9.4, § 9.5)
 e2e = ["dep:chacha20poly1305", "dep:hkdf"]
 # The operating system's random bytes for the client (off by default: the library draws none itself)
 os-entropy = ["dep:getrandom"]
@@ -86,6 +86,14 @@ required-features = ["http"]
 [[test]]
 name = "server_conformance"
 required-features = ["axum"]
+
+[[test]]
+name = "server_app_backups"
+required-features = ["server"]
+
+[[test]]
+name = "app_backups_cross"
+required-features = ["axum", "http", "os-entropy"]
 
 [[test]]
 name = "server"

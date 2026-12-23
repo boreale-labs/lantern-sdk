@@ -94,6 +94,14 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
             "admin_messages",
             "send_admin_message",
         ],
+        "app_backups": [
+            "app_backups",
+            "app_backups_open",
+            "send_app_backup",
+            "open_app_backup",
+            "delete_app_backup",
+            "delete_app_backups",
+        ],
         "telemetry": [
             "plan_telemetry",
             "send_telemetry",

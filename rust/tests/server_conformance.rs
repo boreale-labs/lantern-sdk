@@ -34,10 +34,10 @@ use lantern_protocol::server::static_export::{
     FolderSink, StaticExportOptions, export_static_library,
 };
 use lantern_protocol::server::{
-    AccountInfo, ActivityStore, Auth, Discovery, EventOptions, MemoryAccounts, MemoryRequests,
-    MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore, Options,
-    PeersOptions, SaveOptions, Server, TelemetrySettings, TelemetryStore, TokenRecord, Tokens,
-    token_hash,
+    AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, MemoryAccounts,
+    MemoryAppBackups, MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens,
+    MessageParts, MessageStore, Options, PeersOptions, SaveOptions, Server, TelemetrySettings,
+    TelemetryStore, TokenRecord, Tokens, token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
@@ -51,7 +51,7 @@ use regex::Regex;
 /// token that may use saves, requests and the administration: `tools/site_data.py` reads
 /// them from here for the site. Anonymously, it reaches [`ANONYMOUS_LEVELS`].
 #[rustfmt::skip]
-const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas";
+const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas";
 
 /// The levels reached without a token.
 const ANONYMOUS_LEVELS: &str = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -194,6 +194,12 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "admin.users-write",
     "admin.users-delete",
     "handshake.about",
+    "app-backups.limits",
+    "app-backups.list",
+    "app-backups.refused",
+    "app-backups.cycle",
+    "app-backups.kept",
+    "app-backups.erase",
     "account.offered",
     "account.view",
     "account.devices",
@@ -237,14 +243,19 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "events.rating-cap",
 ];
 
+/// Never the same bytes twice, however many a run draws: two devices of a run must not get one token.
 struct Counter;
 impl Entropy for Counter {
     fn fill(&self, buffer: &mut [u8]) {
-        use std::sync::atomic::{AtomicU8, Ordering};
-        static NEXT: AtomicU8 = AtomicU8::new(1);
-        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // An odd factor: a different product for each count, spread over the 8 bytes.
+        let n = NEXT
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .to_le_bytes();
         for (i, byte) in buffer.iter_mut().enumerate() {
-            *byte = n.wrapping_add(u8::try_from(i % 251).unwrap());
+            *byte = n[i % 8].wrapping_add(u8::try_from(i % 251).unwrap());
         }
     }
 }
@@ -497,6 +508,8 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     let mut options = options();
     options.auth = Some(auth);
     options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+    options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+    options.app_backups_mode = AppBackupsMode::Open;
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
@@ -656,6 +669,71 @@ fn the_suite_passes_with_other_settings_of_telemetry() {
             report.contains("1 entries, 1 without a use in effect"),
             !uses.contains(&"view"),
             "{uses:?}:\n{report}"
+        );
+    }
+}
+
+/// The apps' own backups, few of them; closed to new ones; and off: what the run of every level
+/// does not reach.
+#[test]
+fn the_suite_passes_with_other_settings_of_the_apps_own_backups() {
+    // L-9.5-1, L-9.5-22
+    if !python_available() {
+        return;
+    }
+    let open: &[&str] = &[
+        "app-backups.limits",
+        "app-backups.list",
+        "app-backups.refused",
+        "app-backups.cycle",
+        "app-backups.kept",
+        "app-backups.erase",
+    ];
+    let closed: &[&str] = &[
+        "app-backups.limits",
+        "app-backups.list",
+        "app-backups.closed",
+    ];
+    for (mode, required) in [
+        (AppBackupsMode::Open, open),
+        (AppBackupsMode::Closed, closed),
+        (AppBackupsMode::Off, &[]),
+    ] {
+        let scopes = ["library", "account", "app_backups"];
+        let accounts = Arc::new(MemoryAccounts::new());
+        accounts.insert(AccountInfo::new("mira", &scopes));
+        let tokens = Arc::new(MemoryTokens::new());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let device = TokenRecord::new(
+            "d_1",
+            "mira",
+            "console",
+            scopes.map(str::to_owned).to_vec(),
+            now.try_into().unwrap(),
+        );
+        let token = "fictional-token-of-mira-0123456789abcdef";
+        tokens.insert(&token_hash(token), device).unwrap();
+        let mut options = options();
+        options.auth = Some(Auth::new(accounts, tokens, Arc::new(Counter)));
+        options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+        options.app_backups_mode = mode;
+        options.app_backup_limits.size = 1 << 20;
+        options.app_backup_limits.kept = 2;
+        let server = demo_server(options);
+        let port = serve(&server);
+        let report = report_of(&["--token".to_owned(), token.to_owned()], port);
+        for id in required {
+            let passed =
+                Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
+            assert!(passed.is_match(&report), "{id}, {mode:?}:\n{report}");
+        }
+        assert_eq!(
+            report.contains("not +app_backups: not offered to this caller"),
+            mode == AppBackupsMode::Off,
+            "{mode:?}:\n{report}"
         );
     }
 }

@@ -66,6 +66,7 @@ pub(super) fn scope_of(family: &str) -> &str {
     match family {
         "cheats.write" => "cheats.write",
         "saves" | "encrypted_saves" => "saves",
+        "app_backups" => "app_backups",
         "requests" => "requests",
         "sync" => "sync.read",
         "sync.write" => "sync.write",
@@ -100,6 +101,10 @@ impl Server {
             "saves" => self.gate.is_some() && self.saves.is_some(),
             "encrypted_saves" => {
                 self.saves.as_ref().is_some_and(|s| s.encrypted) && self.gate.is_some()
+            }
+            // Closed to new ones, it stays offered (L-9.5-22).
+            "app_backups" => {
+                self.gate.is_some() && self.app_backups_mode() != super::AppBackupsMode::Off
             }
             "requests" => self.gate.is_some() && self.requests.is_some(),
             "admin" => self
@@ -198,6 +203,24 @@ impl Server {
                 &["HEAD", "PATCH", "DELETE"],
                 |s, r, c, a| s.handle_upload(r, c, arg(a, 1)),
             )],
+            ["app-backups"] => vec![route("app_backups", READ, |s, r, c, _| {
+                s.handle_app_backups(r, c)
+            })],
+            ["app-backups", homebrew] if !homebrew.is_empty() => vec![
+                route("app_backups", &["POST"], |s, r, c, a| {
+                    s.handle_app_backup_post(r, c, arg(a, 1))
+                }),
+                route("app_backups", &["DELETE"], |s, r, c, a| {
+                    s.handle_app_backups_erase(r, c, arg(a, 1))
+                }),
+            ],
+            ["app-backups", homebrew, id] if !homebrew.is_empty() && !id.is_empty() => {
+                vec![route(
+                    "app_backups",
+                    &["GET", "HEAD", "DELETE"],
+                    |s, r, c, a| s.handle_app_backup_one(r, c, arg(a, 1), arg(a, 2)),
+                )]
+            }
             ["requests"] => vec![route("requests", &["GET", "HEAD", "POST"], |s, r, c, _| {
                 s.handle_requests(r, c)
             })],

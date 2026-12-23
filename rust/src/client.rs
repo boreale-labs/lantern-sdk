@@ -32,6 +32,7 @@ use crate::vocabulary::FAMILIES;
 
 mod account;
 mod admin;
+mod app_backups;
 mod cheats;
 mod delta;
 mod downloads;
@@ -48,6 +49,7 @@ mod telemetry;
 
 pub use account::ACTIVITY_KINDS;
 pub use admin::{AdminDevicesOptions, AdminList, AdminRequestsOptions, Approval};
+pub use app_backups::AppBackupsOptions;
 pub use delta::DeltaReport;
 pub use events::{EventStream, EventsOptions, StopHandle, events_of};
 pub use homebrew::HomebrewOptions;
