@@ -653,6 +653,12 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         if (auto stopped = options.messages->stop_views(); !stopped) // L-5.9-58
             return std::unexpected(stopped.error());
     }
+    if (options.messages != nullptr && options.telemetry == nullptr)
+    {
+        // Nothing is shared any more (L-5.9-51)
+        if (auto done = options.messages->untarget({}, {}, {}); !done)
+            return std::unexpected(done.error());
+    }
 
     if (options.sync != nullptr)
     {

@@ -1161,6 +1161,7 @@ struct ServerState;
 }
 
 // A message the administrators write (Server::write_message()): to one account, `user`, or to `everyone`.
+// With Server::write_to_consoles(), to neither.
 struct ServerMessage
 {
     std::string_view body; // plain text: 1 to `message_limits.size` bytes, not blank
@@ -1250,6 +1251,16 @@ class Server
     // Category::usage for what POST /admin/messages refuses. Needs `messages`.
     [[nodiscard]] Result<StoredMessage> write_message(
         const ServerMessage& message, const Allocator& allocator = {}) const;
+    // Writes to the accounts of the `consoles` chosen by their telemetry, as write_message() does: one
+    // message for each account, by name, that says it was chosen and for which consoles (L-5.9-48).
+    // `consoles` are entries that telemetry(TelemetryUse::messages) gave: that use is the only agreement to
+    // be chosen. One that stopped it since, or agreed anew, is left out, and an account with none left gets
+    // nothing (L-5.9-51): compare what is given back with what was asked. The same `client_id` again gives
+    // the same messages, and writes those that an error or a cut kept from being written. Category::usage for
+    // a `user`, `everyone` or `reply_to`, and for what write_message() refuses. Needs `telemetry`, and
+    // `messages`, a store that keeps_targets().
+    [[nodiscard]] Result<Vector<StoredMessage>> write_to_consoles(const ServerMessage& message,
+        std::span<const StoredTelemetry> consoles, const Allocator& allocator = {}) const;
     // What the administrators' messages may hold beyond a text, from the next request on: a part turned off
     // leaves every message, those written before included (L-5.9-25), and turning `views` off erases every
     // view and every agreement to give them (L-5.9-58). Category::usage for a part that is not of SPEC.md

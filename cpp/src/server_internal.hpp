@@ -866,6 +866,18 @@ template <class Sink> Pumped pump(const ServerState& state, const ServerRequest&
 [[nodiscard]] TelemetrySettings telemetry_now(const ServerState& state);
 [[nodiscard]] Result<bool> offers_telemetry(const ServerState& state);
 [[nodiscard]] Result<std::size_t> telemetry_count(const ServerState& state, std::string_view user);
+// Erases what is to go of an account's entries, or, once a minute at most, of everyone's when `user` is
+// empty: for what depends on it. Nothing without a store. Never called with `messages_mutex` held.
+[[nodiscard]] Result<void> settle_telemetry(const ServerState& state, std::string_view user);
+// Those of an account's entries (`asked`) that a message may still be chosen by; none stops while `lock`, the
+// telemetry's, is held.
+struct ChosenConsoles
+{
+    std::unique_lock<std::mutex> lock;
+    Vector<StoredTelemetry> entries;
+};
+[[nodiscard]] Result<ChosenConsoles> chosen_consoles(
+    const ServerState& state, std::string_view user, std::span<const StoredTelemetry> asked);
 // What a device signed out or revoked sent last, and all of an account deleted.
 [[nodiscard]] Result<void> telemetry_device_gone(const ServerState& state, std::string_view device_id);
 [[nodiscard]] Result<void> forget_telemetry(const ServerState& state, std::string_view user);

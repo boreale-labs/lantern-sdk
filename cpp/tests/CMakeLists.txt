@@ -64,6 +64,7 @@ if (LANTERN_BUILD_TESTS)
         unit/server_events_tests.cpp
         unit/server_homebrew_tests.cpp
         unit/server_message_parts_tests.cpp
+        unit/server_message_targets_tests.cpp
         unit/server_requests_tests.cpp
         unit/server_saves_tests.cpp
         unit/server_sync_tests.cpp
@@ -78,7 +79,8 @@ if (LANTERN_BUILD_TESTS)
         unit/v07_tests.cpp
         unit/v09_tests.cpp
         unit/v11_tests.cpp)
-    target_link_libraries(lantern_unit_tests PRIVATE Lantern::lantern lantern_doctest)
+    find_package(Threads REQUIRED)
+    target_link_libraries(lantern_unit_tests PRIVATE Lantern::lantern lantern_doctest Threads::Threads)
     target_compile_definitions(lantern_unit_tests PRIVATE LANTERN_SPEC_DIR="${LANTERN_SPEC_DIR}"
         $<$<BOOL:${WIN32}>:_CRT_SECURE_NO_WARNINGS>)
     # The decoders that check what the server's zstd and br write (LanternCompression.cmake)
@@ -106,7 +108,7 @@ if (LANTERN_BUILD_TESTS)
     set(LANTERN_UNIT_GROUPS
         "crypto=crypto_tests,signing_tests,encrypted_save_tests"
         "codecs=deflate_tests,inflate_tests,compression_cache_tests,coding_tests"
-        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_message_parts_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_telemetry_tests,server_tests,static_export_tests"
+        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_message_parts_tests,server_message_targets_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_telemetry_tests,server_tests,static_export_tests"
         "client=client_tests,app_backups_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,telemetry_tests,v07_tests,v09_tests,v11_tests")
     set(LANTERN_UNIT_NAMED "")
     foreach (entry IN LISTS LANTERN_UNIT_GROUPS)
@@ -122,8 +124,7 @@ if (LANTERN_BUILD_TESTS)
     # The server core behind the POSIX listener, read by this library's
     # own client on loopback; and the conformance suite against the demo
     # server (python3 spec/conformance/run.py)
-    find_package(Threads)
-    if (TARGET lantern_posix_server AND Threads_FOUND)
+    if (TARGET lantern_posix_server)
         add_executable(lantern_server_tests integration/main.cpp integration/server_tests.cpp integration/blobs_tests.cpp
             integration/announce_tests.cpp integration/http1_tests.cpp)
         target_include_directories(lantern_server_tests PRIVATE ${PROJECT_SOURCE_DIR}/examples)

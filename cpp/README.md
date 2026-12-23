@@ -582,8 +582,8 @@ too, and turning `views` off erases what was seen. `Server::keep_message_image()
 to come (a day when none names it, then as long as its last message), and `Server::message_recipients()` gives the
 answers and, of the accounts that agreed alone, what they saw. The routes are `PUT .../messages/{id}/answer`,
 `GET .../messages/images/{sha256}`, `PATCH .../account` (`views`), `PUT .../admin/messages/images/{sha256}` and
-`GET .../admin/messages/{id}/recipients`. A server in C++ does not choose the accounts of a message by
-their telemetry yet, so it takes no `targets`.
+`GET .../admin/messages/{id}/recipients`. With telemetry, the server's own pages may choose by it whom to write to:
+`Server::write_to_consoles()`, below.
 
 `MessageStore`
 (`lantern/messages.hpp`) keeps them: `MemoryMessageStore`, or `DurableMessageStore` (below). Give the scopes `account`
@@ -648,8 +648,29 @@ server->sweep_telemetry();                               // once a day
   `AccountStore` itself, not through the server, is seen at the next `sweep_telemetry()`.
 - Turned off, the family stays above 0 while something is kept, so that its user can still read it and erase it.
 - Nothing of a document is said in an error. An entry past `entries` (64) for one account gets `413`, and none is dropped.
-- The server does not make the rankings of games yet (`TelemetryUse::rankings` is refused in the settings), nor choose
-  the accounts of a message by itself: a page may read `telemetry(TelemetryUse::messages)` and write to those it picks.
+- The server does not make the rankings of games yet (`TelemetryUse::rankings` is refused in the settings).
+
+With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+```cpp
+auto chosen = server->telemetry(TelemetryUse::messages);
+std::erase_if(*chosen, [&](const auto& entry) {          // your own condition
+    const auto document = server->telemetry_document(TelemetryUse::messages, entry.key());
+    return !document || !*document || !runs_an_old_system(**document);
+});
+lantern::ServerMessage message;
+message.body      = "System 23.0.1 is out.";
+message.client_id = kept_with_the_draft;
+auto sent = server->write_to_consoles(message, *chosen);  // one an account
+```
+
+Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was chosen,
+or agreed anew, is left out: compare what was sent with what was asked. After an error, the same `client_id` finishes the
+send without a second message. Whenever the use stops, by its user, by a sign-out, by its age or by the owner, the
+messages kept name the console no more (L-5.9-51); when the messages cannot be written then, stopping is a `500` and the
+entry stays, to stop again. A message posted to the route with `targeted` or `targets` is refused (L-5.9-49). A
+`MessageStore` of your own needs `keeps_targets()` and `untarget()` for it, and keeps `StoredMessage::targeted` and
+`targets`.
 
 `unit/server_telemetry_tests.cpp` plays the routes over both stores, this library's client against the server, and what
 the server asks of a `TelemetryStore`. An app that never makes a `Server` links none of it.
@@ -755,8 +776,8 @@ server keeps across a restart, each its own blob:
   token they are about to hand over, so a restart cuts them and the device starts again.
 - `DurableRequestStore`: the requests.
 - `DurableActivityStore` and `DurableMessageStore`: what each account's devices did; the messages, who
-  sees each, how far each account read, the answers, what the accounts that agreed saw, and
-  the images, each in a blob of its own (`<name>.<sha256>`; with a name of more than 31 bytes
+  sees each, how far each account read, the answers, what the accounts that agreed saw, the
+  consoles telemetry chose, and the images, each in a blob of its own (`<name>.<sha256>`; with a name of more than 31 bytes
   the store keeps texts alone).
 - `DurableSyncStore`: per account, the generation, the collections, their items and
   deletions (`<name>.<account>`), read the first time the account is asked for.

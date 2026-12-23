@@ -514,7 +514,7 @@ class Records
                 return broken();
             kept.emplace(std::move(*grown));
         }
-        auto saved = save(std::move(entry), document, kept ? &*kept : nullptr);
+        auto saved = save(old, std::move(entry), document, kept ? &*kept : nullptr);
         if (!saved)
             return broken();
         return Put { std::move(*saved), old == nullptr };
@@ -522,7 +522,27 @@ class Records
 
     // Stops an entry: erased, and only the agreement that ended is remembered, so that a console asleep does
     // not put it back (L-5.10-29).
-    Result<void> stop(const StoredTelemetry& entry) { return store_.drop(entry.key(), entry.consent); }
+    Result<void> stop(const StoredTelemetry& entry) { return erase(entry, entry.consent); }
+
+    // Those of an account's entries that a message may still be chosen by, as they stand now: the use
+    // `messages` is in effect, under the agreement `asked` was read with. The mutex goes with them: none
+    // stops while it is held, so that a message is written whole before, or not for it (L-5.9-51).
+    static Result<detail::ChosenConsoles> chosen(
+        const ServerState& state, std::string_view user, std::span<const StoredTelemetry> asked)
+    {
+        Records records(state);
+        auto mine = records.entries(user);
+        if (!mine)
+            return std::unexpected(mine.error());
+        std::erase_if(*mine,
+            [&](const StoredTelemetry& entry)
+            {
+                return !entry.uses.contains(TelemetryUse::messages)
+                    || std::ranges::none_of(asked, [&](const StoredTelemetry& one)
+                        { return one.key() == entry.key() && one.consent == entry.consent; });
+            });
+        return detail::ChosenConsoles { std::move(records.lock_), std::move(*mine) };
+    }
 
     // Stops a use or a section, and erases what was kept for it alone (L-5.10-28).
     Result<void> stop_choice(const StoredTelemetry& entry, std::optional<TelemetryUse> use,
@@ -652,7 +672,7 @@ class Records
         const bool history       = uses.contains(TelemetryUse::history) && !entry.since.empty();
         const std::int64_t least = now_ - static_cast<std::int64_t>(settings_.days) * day_seconds;
         if (entry.received < least - least % minute_seconds && (!history || days)) // L-5.10-34
-            return dropped(store_.drop(entry.key(), {}));
+            return dropped(erase(entry, {}));
         // A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the
         // document; the entry stays, for what was stopped is left out as long as the agreement is the same
         // (L-5.10-30).
@@ -695,7 +715,7 @@ class Records
         }
         else
             next.since.clear();
-        return save(std::move(next), *document, kept ? &*kept : nullptr);
+        return save(&entry, std::move(next), *document, kept ? &*kept : nullptr);
     }
 
     // A history and its first day, without what is older than the days it is kept (L-5.10-36).
@@ -769,9 +789,32 @@ class Records
         return out;
     }
 
-    Result<StoredTelemetry> save(
-        StoredTelemetry entry, const Document& document, const TelemetryHistory* history)
+    // The use `messages` of an entry stops: the messages chosen by it name its console no more (L-5.9-51).
+    // Done before anything of the entry goes, so that one that cannot be is asked for again.
+    Result<void> unchoose(const StoredTelemetry& entry)
     {
+        if (state_.messages == nullptr || !entry.uses.contains(TelemetryUse::messages))
+            return {};
+        const std::scoped_lock lock(state_.messages_mutex);
+        return state_.messages->untarget(entry.user, entry.console, entry.homebrew);
+    }
+
+    Result<void> erase(const StoredTelemetry& entry, std::string_view ended)
+    {
+        if (auto done = unchoose(entry); !done)
+            return done;
+        return store_.drop(entry.key(), ended);
+    }
+
+    // Keeps `entry` in place of `was`, null when there is none.
+    Result<StoredTelemetry> save(const StoredTelemetry* was, StoredTelemetry entry, const Document& document,
+        const TelemetryHistory* history)
+    {
+        if (was != nullptr && !entry.uses.contains(TelemetryUse::messages))
+        {
+            if (auto done = unchoose(*was); !done)
+                return std::unexpected(done.error());
+        }
         entry.sections     = document.sections;
         entry.size         = document.text.size();
         entry.history_size = 0;
@@ -789,7 +832,7 @@ class Records
     }
 
     const ServerState& state_;
-    std::scoped_lock<std::mutex> lock_;
+    std::unique_lock<std::mutex> lock_;
     TelemetryStore& store_;
     const TelemetrySettings& settings_;
     Allocator memory_;
@@ -982,6 +1025,24 @@ Result<std::size_t> telemetry_count(const ServerState& state, std::string_view u
     if (!found)
         return std::unexpected(found.error());
     return found->size();
+}
+
+Result<void> settle_telemetry(const ServerState& state, std::string_view user)
+{
+    if (state.telemetry == nullptr)
+        return {};
+    Records records(state);
+    if (user.empty())
+        return records.sweep_when_due();
+    if (const auto settled = records.entries(user); !settled)
+        return std::unexpected(settled.error());
+    return {};
+}
+
+Result<ChosenConsoles> chosen_consoles(
+    const ServerState& state, std::string_view user, std::span<const StoredTelemetry> asked)
+{
+    return Records::chosen(state, user, asked);
 }
 
 Result<void> telemetry_device_gone(const ServerState& state, std::string_view device_id)

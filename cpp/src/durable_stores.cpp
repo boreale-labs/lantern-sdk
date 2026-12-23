@@ -635,9 +635,10 @@ constexpr std::array<std::string_view, 11> activity_keys { "id", "user", "kind",
     "device_id", "platform", "title_id", "homebrew", "name", "seq" };
 constexpr std::array<std::string_view, 6> messages_root { "schema", "seq", "messages", "read", "views",
     "images" };
-constexpr std::array<std::string_view, 23> message_keys { "id", "from", "by", "user", "client_id", "created",
+constexpr std::array<std::string_view, 25> message_keys { "id", "from", "by", "user", "client_id", "created",
     "body", "language", "reply_to", "subject", "level", "expires", "author", "device", "seq", "to", "hidden",
-    "display", "rich", "image", "actions", "removed", "known" };
+    "display", "rich", "image", "actions", "removed", "known", "targeted", "targets" };
+constexpr std::array<std::string_view, 3> target_keys { "console", "homebrew", "device" };
 constexpr std::array<std::string_view, 4> known_keys { "user", "seen", "choice", "answered" };
 constexpr std::array<std::string_view, 7> image_keys { "sha256", "type", "width", "height", "size", "came",
     "used" };
@@ -854,6 +855,17 @@ Result<void> DurableActivityStore::changed()
 
 // The messages.
 
+namespace
+{
+
+// Where what is not known of a message's console is kept.
+String target_path(const String& message, const StoredTarget& target)
+{
+    return message + "/targets:" + target.console + "/" + target.homebrew;
+}
+
+} // namespace
+
 DurableMessageStore::DurableMessageStore(BlobStore& blobs, std::string_view name, const Allocator& allocator)
     : MemoryMessageStore(allocator)
     , blobs_(&blobs)
@@ -984,6 +996,24 @@ Result<void> DurableMessageStore::load_message(const json::Value& item)
             account.seen     = *seen;
             account.answered = *answered;
             extras_->keep(path + "/known:" + account.user, entry, known_keys);
+        }
+    }
+    auto targeted = flag_of(item, "targeted", false);
+    if (!targeted)
+        return std::unexpected(malformed("a message's consoles"));
+    message.targeted = *targeted;
+    if (const json::Value* list = item.find("targets"); list != nullptr)
+    {
+        if (!list->is_array())
+            return std::unexpected(malformed("a message's consoles"));
+        for (const json::Value& entry : list->items())
+        {
+            StoredTarget& target = message.targets.emplace_back();
+            const std::array<TextMember, 3> parts { { { "console", &target.console },
+                { "homebrew", &target.homebrew }, { "device", &target.device } } };
+            if (!read_texts(entry, parts, 3, allocator_))
+                return std::unexpected(malformed("a message's consoles"));
+            extras_->keep(target_path(path, target), entry, target_keys);
         }
     }
     extras_->keep(path, item, message_keys);
@@ -1141,6 +1171,29 @@ void DurableMessageStore::write_kept(json::Writer& w, const Kept& kept) const
                 w.number(account.answered);
             }
             extras_->write(w, path + "/known:" + account.user);
+            w.end_object();
+        }
+        w.end_array();
+    }
+    if (message.targeted)
+    {
+        w.key("targeted");
+        w.boolean(true);
+    }
+    if (!message.targets.empty())
+    {
+        w.key("targets");
+        w.begin_array();
+        for (const StoredTarget& target : message.targets)
+        {
+            w.begin_object();
+            w.key("console");
+            w.string(target.console);
+            w.key("homebrew");
+            w.string(target.homebrew);
+            w.key("device");
+            w.string(target.device);
+            extras_->write(w, target_path(path, target));
             w.end_object();
         }
         w.end_array();

@@ -22,6 +22,7 @@ constexpr std::int64_t day_seconds        = 86400;
 constexpr std::uint32_t minute_seconds    = 60;
 constexpr std::size_t message_id_bytes    = 9;
 constexpr std::size_t client_id_bytes     = 18;
+constexpr std::size_t targets_limit       = 64; // the most consoles a message's document names
 constexpr std::string_view server_level   = "info";
 constexpr std::string_view title_kind     = "title";
 constexpr std::string_view homebrew_kind  = "homebrew";
@@ -84,6 +85,8 @@ struct Written
     std::optional<std::string_view> author;
     std::optional<std::int64_t> expires;
     detail::GivenParts parts;
+    // The consoles telemetry chose, which no document gives (L-5.9-49); null for a message it did not choose
+    const Vector<StoredTarget>* targets = nullptr;
 };
 
 using Problem = std::optional<ProblemError>;
@@ -368,7 +371,14 @@ void tell(const ServerState& state, std::span<const String> users, const StoredM
     detail::record_message_event(state, message, counts);
 }
 
-std::expected<Kept, ProblemError> write_as_server(
+// A message of the server once kept, and the accounts to tell of it when it is new.
+struct Posted
+{
+    Kept kept;
+    Vector<String> to;
+};
+
+std::expected<Posted, ProblemError> post_as_server(
     const ServerState& state, Written& written, std::string_view by)
 {
     if (written.user.has_value() == written.everyone)
@@ -421,6 +431,11 @@ std::expected<Kept, ProblemError> write_as_server(
     draft->level       = written.level;
     draft->author      = author;
     draft->expires     = written.expires;
+    if (written.targets != nullptr)
+    {
+        draft->targeted = true;
+        draft->targets  = *written.targets;
+    }
     if (written.everyone)
     {
         // The accounts that exist now (L-5.9-17)
@@ -432,9 +447,65 @@ std::expected<Kept, ProblemError> write_as_server(
     }
     auto kept
         = keep(state, *draft, written.everyone ? std::span<const String>(to) : std::span<const String> {});
-    if (kept && kept->made)
-        tell(state, to, &kept->message);
-    return kept;
+    if (!kept)
+        return std::unexpected(std::move(kept.error()));
+    return Posted { std::move(*kept), std::move(to) };
+}
+
+std::expected<Kept, ProblemError> write_as_server(
+    const ServerState& state, Written& written, std::string_view by)
+{
+    auto posted = post_as_server(state, written, by);
+    if (!posted)
+        return std::unexpected(std::move(posted.error()));
+    if (posted->kept.made)
+        tell(state, posted->to, &posted->kept.message);
+    return std::move(posted->kept);
+}
+
+// A message of the server's own pages; the texts are `message`'s.
+Result<Written> written_of(const ServerState& state, const ServerMessage& message)
+{
+    const auto given = [](std::string_view text)
+    { return text.empty() ? std::nullopt : std::optional<std::string_view>(text); };
+    if (const auto& subject = message.subject; subject
+        && (!is_platform_name(subject->platform)
+            || !(subject->kind == title_kind
+                    ? is_title_of(subject->platform, subject->ident)
+                    : subject->kind == homebrew_kind && is_homebrew_id(subject->ident))))
+        return fail(Category::usage, "a subject is a title's or a homebrew's id on a platform");
+    Written written;
+    written.client_id = message.client_id;
+    written.body      = message.body;
+    written.language  = given(message.language);
+    written.reply_to  = given(message.reply_to);
+    written.subject   = with_allocator(message.subject, state.allocator);
+    written.user      = given(message.user);
+    written.everyone  = message.everyone;
+    written.level     = message.level;
+    written.author    = given(message.author);
+    written.expires   = message.expires;
+    if (!message.display.empty())
+        written.parts.display = message.display;
+    if (!message.rich.empty())
+        written.parts.rich.emplace(message.rich.begin(), message.rich.end(), state.allocator);
+    written.parts.image = message.image;
+    if (!message.actions.empty())
+        written.parts.actions.emplace(message.actions.begin(), message.actions.end(), state.allocator);
+    return written;
+}
+
+// The `client_id` of a message of the server's own pages: the one given, or one drawn now.
+Result<String> own_client_id(const ServerState& state, std::string_view given)
+{
+    String out(given, state.allocator);
+    if (!out.empty())
+        return out;
+    std::array<std::uint8_t, client_id_bytes> raw {};
+    if (auto filled = state.random->fill(raw); !filled)
+        return std::unexpected(filled.error());
+    base64url_encode(raw, out);
+    return out;
 }
 
 // What a button opens, as a subject has it; nothing for one that opens neither a title nor a homebrew.
@@ -685,6 +756,35 @@ bool write_parts(json::Writer& w, const StoredMessage& message, const Reader& re
     return true;
 }
 
+// That telemetry chose a message, and for which consoles: each once, whichever of its apps it was chosen by
+// (L-5.9-48).
+void write_targets(json::Writer& w, const StoredMessage& message)
+{
+    if (!message.targeted)
+        return;
+    w.key("targeted");
+    w.boolean(true);
+    if (message.targets.empty())
+        return;
+    w.key("targets");
+    w.begin_array();
+    std::size_t count = 0;
+    for (auto target = message.targets.begin(); target != message.targets.end(); ++target)
+    {
+        const auto before = std::ranges::subrange(message.targets.begin(), target);
+        if (count == targets_limit || std::ranges::contains(before, target->console, &StoredTarget::console))
+            continue;
+        ++count;
+        w.begin_object();
+        w.key("console");
+        w.string(target->console);
+        w.key("device");
+        w.string(target->device);
+        w.end_object();
+    }
+    w.end_array();
+}
+
 // A message as its account sees it, or as the administrators do: with whose conversation it is, and without
 // what the account read. False when the store failed.
 bool write_message_members(json::Writer& w, const StoredMessage& message, const Reader& reader)
@@ -729,7 +829,10 @@ bool write_message_members(json::Writer& w, const StoredMessage& message, const 
     }
     if (message.subject)
         reader.subjects.write(w, *message.subject);
-    return !message.from_server || write_parts(w, message, reader);
+    if (!message.from_server)
+        return true;
+    write_targets(w, message);
+    return write_parts(w, message, reader);
 }
 
 // How many of the server's an account that read up to `read` has not read.
@@ -934,6 +1037,8 @@ Answer messages_route(const ServerState& state, const ServerRequest& request, co
 {
     if (request.method != "POST")
     {
+        if (!settle_telemetry(state, caller.name)) // what stopped names no console (L-5.9-51)
+            return std::unexpected(internal_error(state));
         const std::scoped_lock lock(state.messages_mutex);
         const auto found = view_of(state, caller.name);
         if (!found)
@@ -1176,6 +1281,8 @@ Answer admin_messages_route(const ServerState& state, const ServerRequest& reque
     if (request.method != "POST")
     {
         const std::string_view user = request.param("user").value_or(std::string_view {});
+        if (!settle_telemetry(state, {}))
+            return std::unexpected(internal_error(state));
         const std::scoped_lock lock(state.messages_mutex);
         const auto found = every_of(state, user);
         if (!found)
@@ -1206,44 +1313,84 @@ Result<StoredMessage> Server::write_message(const ServerMessage& message, const 
     const ServerState& state = *state_;
     if (state.messages == nullptr)
         return fail(Category::usage, "the server keeps no messages");
-    const auto given = [](std::string_view text)
-    { return text.empty() ? std::nullopt : std::optional<std::string_view>(text); };
-    String drawn(state.allocator);
-    if (message.client_id.empty())
-    {
-        std::array<std::uint8_t, client_id_bytes> raw {};
-        if (auto filled = state.random->fill(raw); !filled)
-            return std::unexpected(filled.error());
-        base64url_encode(raw, drawn);
-    }
-    if (const auto& subject = message.subject; subject
-        && (!is_platform_name(subject->platform)
-            || !(subject->kind == title_kind
-                    ? is_title_of(subject->platform, subject->ident)
-                    : subject->kind == homebrew_kind && is_homebrew_id(subject->ident))))
-        return fail(Category::usage, "a subject is a title's or a homebrew's id on a platform");
-    Written written;
-    written.client_id = drawn.empty() ? message.client_id : std::string_view(drawn);
-    written.body      = message.body;
-    written.language  = given(message.language);
-    written.reply_to  = given(message.reply_to);
-    written.subject   = with_allocator(message.subject, state.allocator);
-    written.user      = given(message.user);
-    written.everyone  = message.everyone;
-    written.level     = message.level;
-    written.author    = given(message.author);
-    written.expires   = message.expires;
-    if (!message.display.empty())
-        written.parts.display = message.display;
-    if (!message.rich.empty())
-        written.parts.rich.emplace(message.rich.begin(), message.rich.end(), state.allocator);
-    written.parts.image = message.image;
-    if (!message.actions.empty())
-        written.parts.actions.emplace(message.actions.begin(), message.actions.end(), state.allocator);
-    auto kept = write_as_server(state, written, message.by);
+    const auto client_id = own_client_id(state, message.client_id);
+    if (!client_id)
+        return std::unexpected(client_id.error());
+    auto written = written_of(state, message);
+    if (!written)
+        return std::unexpected(written.error());
+    written->client_id = *client_id;
+    auto kept          = write_as_server(state, *written, message.by);
     if (!kept)
         return std::unexpected(error_of(kept.error()));
     return StoredMessage(std::move(kept->message), allocator);
+}
+
+Result<Vector<StoredMessage>> Server::write_to_consoles(
+    const ServerMessage& message, std::span<const StoredTelemetry> consoles, const Allocator& allocator) const
+{
+    const ServerState& state = *state_;
+    if (state.messages == nullptr || !state.messages->keeps_targets())
+        return fail(Category::usage, "writing to consoles needs messages, a store that keeps_targets()");
+    if (state.telemetry == nullptr)
+        return fail(Category::usage, "writing to consoles needs telemetry, a store");
+    if (!message.user.empty() || message.everyone || !message.reply_to.empty())
+        return fail(
+            Category::usage, "a message to consoles is for their accounts: no user, everyone nor reply_to");
+    const auto send = own_client_id(state, message.client_id);
+    if (!send)
+        return std::unexpected(send.error());
+    if (!is_client_id(*send))
+        return fail(
+            Category::usage, "client_id is 16 to 64 letters, digits, _ and -, drawn for this message");
+    Vector<std::string_view> users(state.allocator);
+    for (const StoredTelemetry& console : consoles)
+    {
+        if (!console.user.empty())
+            users.push_back(console.user);
+    }
+    std::ranges::sort(users);
+    const auto repeated = std::ranges::unique(users);
+    users.erase(repeated.begin(), repeated.end());
+    Vector<StoredMessage> out(allocator);
+    for (const std::string_view user : users)
+    {
+        // The same send gives an account the same message, whatever it gives the others
+        String named(*send, state.allocator);
+        named.push_back('\n');
+        named.append(user);
+        const auto client_id = to_hex(Sha256::of(std::string_view(named)));
+        auto written         = written_of(state, message);
+        if (!written)
+            return std::unexpected(written.error());
+        written->client_id = std::string_view(client_id.data(), client_id.size());
+        written->user      = user;
+        auto chosen        = detail::chosen_consoles(state, user, consoles);
+        if (!chosen)
+            return std::unexpected(chosen.error());
+        const auto account = state.accounts->account(user, state.allocator);
+        if (!account)
+            return std::unexpected(account.error());
+        if (chosen->entries.empty() || !*account)
+            continue;
+        Vector<StoredTarget> targets(state.allocator);
+        for (const StoredTelemetry& entry : chosen->entries)
+        {
+            StoredTarget& target = targets.emplace_back();
+            target.console       = entry.console;
+            target.homebrew      = entry.homebrew;
+            target.device        = entry.device;
+        }
+        written->targets = &targets;
+        auto posted      = post_as_server(state, *written, message.by);
+        chosen->lock.unlock();
+        if (!posted)
+            return std::unexpected(error_of(posted.error()));
+        if (posted->kept.made)
+            tell(state, posted->to, &posted->kept.message);
+        out.emplace_back(std::move(posted->kept.message));
+    }
+    return out;
 }
 
 MessageParts Server::message_parts(const Allocator& allocator) const
@@ -1295,6 +1442,8 @@ Result<Vector<StoredMessage>> Server::messages(std::string_view user, const Allo
 {
     if (state_->messages == nullptr)
         return fail(Category::usage, "the server keeps no messages");
+    if (auto settled = detail::settle_telemetry(*state_, {}); !settled)
+        return std::unexpected(settled.error());
     const std::scoped_lock lock(state_->messages_mutex);
     auto found = every_of(*state_, user);
     if (!found)

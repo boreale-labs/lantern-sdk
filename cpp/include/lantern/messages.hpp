@@ -105,6 +105,46 @@ struct StoredSubject
     }
 };
 
+// A console a message was chosen for by the telemetry its account shares (L-5.9-48).
+struct StoredTarget
+{
+    using allocator_type = Allocator;
+
+    String console; // with `homebrew`, those of its entry (telemetry_store.hpp)
+    String homebrew;
+    String device; // the name of the device that sent it
+
+    StoredTarget()
+        : StoredTarget(allocator_type {})
+    {
+    }
+    explicit StoredTarget(const allocator_type& allocator)
+        : console(allocator)
+        , homebrew(allocator)
+        , device(allocator)
+    {
+    }
+    StoredTarget(const StoredTarget& other, const allocator_type& allocator)
+        : console(other.console, allocator)
+        , homebrew(other.homebrew, allocator)
+        , device(other.device, allocator)
+    {
+    }
+    StoredTarget(StoredTarget&& other, const allocator_type& allocator)
+        : console(std::move(other.console), allocator)
+        , homebrew(std::move(other.homebrew), allocator)
+        , device(std::move(other.device), allocator)
+    {
+    }
+    StoredTarget(const StoredTarget&)            = default;
+    StoredTarget(StoredTarget&&)                 = default;
+    StoredTarget& operator=(const StoredTarget&) = default;
+    StoredTarget& operator=(StoredTarget&&)      = default;
+    ~StoredTarget()                              = default;
+
+    friend bool operator==(const StoredTarget&, const StoredTarget&) = default;
+};
+
 // A message, as kept. An empty text is one it has not.
 struct StoredMessage
 {
@@ -130,6 +170,9 @@ struct StoredMessage
     Vector<MessageBlock> rich; // its text in blocks, whose plain text is `body`
     std::optional<Digest> image; // the SHA-256 of its image, one the store keeps
     Vector<MessageAction> actions; // its buttons
+    // Whether telemetry chose its account, and for which consoles: none once all of them stopped (L-5.9-51)
+    bool targeted = false;
+    Vector<StoredTarget> targets;
 
     StoredMessage()
         : StoredMessage(allocator_type {})
@@ -149,6 +192,7 @@ struct StoredMessage
         , display(allocator)
         , rich(allocator)
         , actions(allocator)
+        , targets(allocator)
     {
     }
     StoredMessage(const StoredMessage& other, const allocator_type& allocator)
@@ -171,6 +215,8 @@ struct StoredMessage
         , rich(other.rich, allocator)
         , image(other.image)
         , actions(other.actions, allocator)
+        , targeted(other.targeted)
+        , targets(other.targets, allocator)
     {
     }
     StoredMessage(StoredMessage&& other, const allocator_type& allocator)
@@ -193,6 +239,8 @@ struct StoredMessage
         , rich(std::move(other.rich), allocator)
         , image(other.image)
         , actions(std::move(other.actions), allocator)
+        , targeted(other.targeted)
+        , targets(std::move(other.targets), allocator)
     {
     }
     StoredMessage(const StoredMessage&)            = default;
@@ -202,6 +250,7 @@ struct StoredMessage
     ~StoredMessage()                               = default;
 
     // Whether both say the same thing to the same account: what a `client_id` sent again must do (L-5.9-9).
+    // The consoles it was chosen for are not what it says.
     [[nodiscard]] bool same_content(const StoredMessage& other) const noexcept;
 };
 
@@ -331,6 +380,14 @@ class MessageStore
     // Erases the images whose last message is gone, and those that came before `before` and that no message
     // ever named.
     [[nodiscard]] virtual Result<void> sweep_images(std::int64_t before);
+
+    // Whether the store keeps `targeted` and `targets`, and untarget() works: without it, no message is
+    // chosen by telemetry (Server::write_to_consoles()).
+    [[nodiscard]] virtual bool keeps_targets() const noexcept { return false; }
+    // Takes a console, by its entry, out of the `targets` of its account's messages, which stay (L-5.9-51);
+    // with an empty `user`, every console of everyone's.
+    [[nodiscard]] virtual Result<void> untarget(
+        std::string_view user, std::string_view console, std::string_view homebrew);
 };
 
 // Messages held in memory, behind a mutex (DurableMessageStore keeps them across a restart).
@@ -373,6 +430,10 @@ class MemoryMessageStore : public MessageStore
     [[nodiscard]] Result<std::optional<Vector<std::byte>>> image_data(
         const Digest& sha256, const Allocator& allocator) override;
     [[nodiscard]] Result<void> sweep_images(std::int64_t before) override;
+
+    [[nodiscard]] bool keeps_targets() const noexcept override { return true; }
+    [[nodiscard]] Result<void> untarget(
+        std::string_view user, std::string_view console, std::string_view homebrew) override;
 
   private:
     friend class DurableMessageStore;

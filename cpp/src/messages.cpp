@@ -142,6 +142,12 @@ Result<void> MessageStore::sweep_images(std::int64_t /*before*/)
     return {};
 }
 
+Result<void> MessageStore::untarget(
+    std::string_view /*user*/, std::string_view /*console*/, std::string_view /*homebrew*/)
+{
+    return {};
+}
+
 StoredRecipient& MemoryMessageStore::Kept::of(std::string_view user)
 {
     if (const auto found = std::ranges::find(known, user, &StoredRecipient::user); found != known.end())
@@ -527,6 +533,26 @@ Result<void> MemoryMessageStore::sweep_images(std::int64_t before)
     for (const Digest& sha256 : gone)
         drop_bytes(sha256);
     return {};
+}
+
+Result<void> MemoryMessageStore::untarget(
+    std::string_view user, std::string_view console, std::string_view homebrew)
+{
+    const auto gone = [&](const StoredTarget& target)
+    { return user.empty() || (target.console == console && target.homebrew == homebrew); };
+    const auto named = [&](const Kept& kept) {
+        return (user.empty() || kept.message.user == user) && std::ranges::any_of(kept.message.targets, gone);
+    };
+    const std::scoped_lock lock(mutex_);
+    if (std::ranges::none_of(state_.messages, named))
+        return {};
+    State before = copy();
+    for (Kept& kept : state_.messages)
+    {
+        if (named(kept))
+            std::erase_if(kept.message.targets, gone);
+    }
+    return save(std::move(before));
 }
 
 Result<void> MemoryMessageStore::keep_bytes(const Digest& sha256, std::span<const std::byte> data)
