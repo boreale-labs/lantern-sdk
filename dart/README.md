@@ -7,6 +7,37 @@ and, for what does not touch the network, anywhere Dart compiles. Draft 0.11,
 published on pub.dev with the SDK's releases. The plan is in the workbench; this README says what is
 there.
 
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | – | ✓ |
+| `peers` | – | ✓ |
+| `sync` | – | ✓ |
+| `encrypted_saves` | – | ✓ |
+| `deltas` | – | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | – | – |
+| `telemetry` | – | – |
+<!-- families:end -->
+
 ## What is there
 
 - **The documents** as typed classes, generated from the specification's JSON

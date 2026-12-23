@@ -27,6 +27,37 @@ messages, and the administration API with the rating caps, the events, a stream 
 for peers and the sync: see
 [Server core](#server-core); the other families come in later steps); the C API is in [`../c/`](../c/README.md).
 
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. The server is a core, shown by the runs of ctest's `conformance` against the demo server; beside it there is a peer's side (`PeerGate`, SPEC.md § 19.4). CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | ✓ | ✓ |
+| `telemetry` | ✓ | – |
+<!-- families:end -->
+
 ## What it does
 
 - **Pairing** (SPEC.md § 5.2): the device flow, with `verify_complete` for

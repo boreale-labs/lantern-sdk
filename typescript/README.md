@@ -44,6 +44,37 @@ before the first release (`"private": true` until then).
   and `chunks/sha256/*`.
 - A configured `uid` must be a lower-case UUID v4 or v7, else the constructor throws.
 
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | – | – |
+| `telemetry` | ✓ | ✓ |
+<!-- families:end -->
+
 ## Installing
 
 Node 22.20 or later (its OpenSSL 3.5 offers the hybrid post-quantum
