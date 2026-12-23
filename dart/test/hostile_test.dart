@@ -5,7 +5,8 @@
 // from its command line as every language's CI does: for each one, the client
 // refuses what it must, and sends nothing it must not. The scenarios are read
 // from the server's --list: each one has its test here, or is named in
-// [later] (the file that owns it); one that is neither fails by its name.
+// [later] (the file that owns it); one that is neither fails by its name. Those
+// awaited in some languages only (--list --all) are read too, when tested here.
 
 import 'dart:convert';
 import 'dart:io';
@@ -319,23 +320,66 @@ void main() {
     });
   }, skip: skipWithoutPython);
 
+  group('the images of the messages', () {
+    test('message-image: the right one alone, every text shown', () async {
+      final h = await scenario('message-image');
+      final (client, _) = await clientOf(h);
+      final page = await client.messages();
+      expect(page.items, hasLength(6));
+      for (final message in page.items) {
+        expect(message.body, isNotEmpty, reason: message.id);
+        final image = message.image;
+        expect(image, isNotNull, reason: message.id);
+        // the image of `m_right` alone, and no error for the others
+        expect(
+          await client.messageImage(image!),
+          message.id == 'm_right' ? isNotNull : isNull,
+          reason: '${message.id}: ${h.expect}',
+        );
+      }
+      // the handshake, the page, and the five images of this origin
+      final seen = await h.waitFor(7);
+      expect(seen, hasLength(7), reason: h.expect);
+      expect(
+        seen.where((r) => r.path.startsWith('/elsewhere/')),
+        isEmpty,
+        reason: h.expect,
+      );
+    });
+  }, skip: skipWithoutPython);
+
   test(
     'every scenario of the server is tested, or owned by a later slice',
     () async {
-      final run = await Process.run(python!, [
-        '../python/tools/hostile_server.py',
-        '--list',
-      ]);
-      final listed = <({String name, String what, String expect})>[
-        for (final entry in jsonDecode('${run.stdout}') as List<Object?>)
-          if (entry is Map<String, Object?>)
-            (
-              name: '${entry['name']}',
-              what: '${entry['what']}',
-              expect: '${entry['expect']}',
-            ),
-      ];
+      Future<List<({String name, String what, String expect})>> list([
+        String? more,
+      ]) async {
+        final run = await Process.run(python!, [
+          '../python/tools/hostile_server.py',
+          '--list',
+          ?more,
+        ]);
+        return [
+          for (final entry in jsonDecode('${run.stdout}') as List<Object?>)
+            if (entry is Map<String, Object?>)
+              (
+                name: '${entry['name']}',
+                what: '${entry['what']}',
+                expect: '${entry['expect']}',
+              ),
+        ];
+      }
+
+      final listed = await list();
       expect(listed, isNotEmpty);
+      // those still awaited in some languages, when they have their test here
+      final known = listed.map((s) => s.name).toSet();
+      listed.addAll(
+        (await list(
+          '--all',
+        )).where((s) => covered.contains(s.name) && !known.contains(s.name)),
+      );
+      expect(listed.map((s) => s.name), contains('message-image'));
       // the tests above ran first (they run in the order of the source)
       final missing = [
         for (final s in listed)

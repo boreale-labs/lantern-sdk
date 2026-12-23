@@ -46,6 +46,7 @@ import '../generated/models.dart' hide scopes;
 import '../generated/models.dart' as gen show scopes;
 import '../homebrew.dart' show caselessKey, packagesOf;
 import '../limits.dart' as limits;
+import '../messages.dart' show seenAtOnce;
 import '../missing.dart' show missingApps;
 import '../peers.dart' show signGrant;
 import '../profiles.dart' show profile, titleIdOk;
@@ -62,6 +63,7 @@ import 'compression_cache.dart';
 import 'events.dart';
 import 'library.dart';
 import 'message.dart';
+import 'message_parts.dart';
 import 'messages.dart';
 import 'problem.dart';
 import 'requests.dart';
@@ -197,6 +199,12 @@ final class ServerOptions {
   /// What is allowed of messages.
   final MessageLimits messageLimits;
 
+  /// What the administrators' messages may hold beyond a text, and whether the
+  /// accounts may say which they saw (SPEC.md § 5.9): a text alone by default,
+  /// everything with `MessageParts()`. [LanternServer.setMessageParts] changes
+  /// it while the server runs.
+  final MessageParts messageParts;
+
   /// Where the random bytes of the server's own come from: the cursors' secret
   /// when none is given, the epoch of the events.
   final Entropy entropy;
@@ -251,6 +259,7 @@ final class ServerOptions {
     this.activityDays = 30,
     this.messages,
     this.messageLimits = const MessageLimits(),
+    this.messageParts = const MessageParts.none(),
     this.events,
     this.sync,
     this.syncItems = 10000,
@@ -424,6 +433,9 @@ final class LanternServer extends _Core
   final _Limiter _messageDay;
   final _Serial _messagesLock = _Serial();
   int? _messagesPurged;
+  MessageParts _parts;
+  // Whether the views kept are still to be erased, the server taking none
+  bool _viewsToErase;
 
   LanternServer._(this._lib, ServerOptions o, this._fixed, this._origins)
     : _uid = o.uid,
@@ -455,6 +467,8 @@ final class LanternServer extends _Core
       _activityDays = o.activity == null ? 0 : o.activityDays,
       _messages = o.messages,
       _messageLimits = o.messageLimits,
+      _parts = o.messageParts,
+      _viewsToErase = o.messages != null && !o.messageParts.views,
       _messageMinute = _Limiter(o.messageLimits.perMinute, 60),
       _messageDay = _Limiter(o.messageLimits.perDay, 86400),
       _sync = o.sync,
@@ -470,6 +484,10 @@ final class LanternServer extends _Core
           : EventHub(keep: o.events!.keep, entropy: o.entropy),
       _eventOptions = o.events,
       _clock = o.clock {
+    if (_viewsToErase) {
+      // At once; what fails is tried again with the next message
+      unawaited(_messagesLock.run(_eraseViews).catchError((Object _) {}));
+    }
     final hub = _hub;
     if (hub != null || _requests != null) {
       _lib.subscribe((List<LibraryChange> changes) {
@@ -578,6 +596,7 @@ final class LanternServer extends _Core
     if (messageProblem != null) {
       throw DocumentException(messageProblem.$2, messageProblem.$1);
     }
+    _checkParts(options.messageParts);
     final motds = options.motds;
     if (motds != null &&
         (motds.isEmpty ||
@@ -918,6 +937,7 @@ final class LanternServer extends _Core
             (_allows(caller, 'messages') || _allows(caller, 'admin'))
         ? _messageLimits
         : null;
+    final parts = messages == null ? const MessageParts.none() : _parts;
     final hello = Handshake(
       schema: docs.schema,
       uid: _uid,
@@ -964,6 +984,12 @@ final class LanternServer extends _Core
         messagesPerDay: messages?.perDay,
         messagesKept: messages?.kept,
         messageDays: messages?.days,
+        messageLevels: parts.quiet ? parts.levels : null,
+        messageDisplays: parts.displays.isEmpty ? null : parts.displays,
+        messageActions: parts.actions.isEmpty ? null : parts.actions,
+        messageRich: parts.rich == 0 ? null : parts.rich,
+        messageImage: parts.image == 0 ? null : parts.image,
+        messageViews: parts.views ? true : null,
       ),
       peers: features['peers'] == docs.schema
           ? HandshakePeers(

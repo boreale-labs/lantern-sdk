@@ -25,6 +25,7 @@ import 'homebrew.dart';
 import 'http.dart';
 import 'icon.dart';
 import 'limits.dart';
+import 'messages.dart';
 import 'pairing.dart';
 import 'peers.dart';
 import 'problem.dart';

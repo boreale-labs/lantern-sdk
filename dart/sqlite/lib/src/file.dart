@@ -7,6 +7,7 @@ library;
 
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -41,12 +42,16 @@ final class StoreFile {
 
   StoreFile._(this._db);
 
-  /// Opens [path], and makes [tables] in a file that has none.
+  /// Opens [path], and makes [tables] in a file that has none, then [added] in
+  /// one without the last of them, [lastAdded]: tables that came after, which an
+  /// older version does not know and does not read, so that the schema stays.
   factory StoreFile.open(
     String path, {
     required String what,
     required int schema,
     required String tables,
+    String? added,
+    String? lastAdded,
   }) {
     if (path.contains('\u0000')) {
       throw ArgumentError.value(path, 'path', 'a name with a null character');
@@ -56,7 +61,7 @@ final class StoreFile {
     _createPrivate(name);
     final file = StoreFile._(sqlite3.open(name, mode: OpenMode.readWrite));
     try {
-      file._prepare(what, schema, tables);
+      file._prepare(what, schema, tables, added, lastAdded);
     } on Object {
       file.close();
       rethrow;
@@ -64,7 +69,13 @@ final class StoreFile {
     return file;
   }
 
-  void _prepare(String what, int schema, String tables) {
+  void _prepare(
+    String what,
+    int schema,
+    String tables,
+    String? added,
+    String? lastAdded,
+  ) {
     int version() {
       final found = _db.userVersion;
       if (found > schema) {
@@ -88,6 +99,12 @@ final class StoreFile {
         _db
           ..execute(tables)
           ..userVersion = schema;
+      }
+      if (added != null &&
+          select('SELECT 1 FROM sqlite_master WHERE name = ?', [
+            lastAdded,
+          ]).isEmpty) {
+        _db.execute(added);
       }
     });
   }
@@ -136,6 +153,12 @@ final class StoreFile {
     for (final row in _db.select(sql, parameters)) StoreRow._(row.values),
   ];
 
+  /// Runs one statement, and says how many rows it changed.
+  int change(String sql, [List<Object?> parameters = const []]) {
+    _db.execute(sql, parameters);
+    return _db.updatedRows;
+  }
+
   /// The `seq` of the row just inserted.
   int get lastSeq => _db.lastInsertRowId;
 
@@ -155,6 +178,12 @@ extension type StoreRow._(List<Object?> _values) {
   /// A text.
   String text(int at) =>
       textOrNull(at) ?? (throw FormatException('column $at is not a text'));
+
+  /// Bytes.
+  Uint8List bytes(int at) => switch (_values[at]) {
+    final Uint8List bytes => bytes,
+    _ => throw FormatException('column $at is not bytes'),
+  };
 
   /// An integer.
   int integer(int at) => switch (_values[at]) {

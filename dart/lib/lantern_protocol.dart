@@ -30,10 +30,11 @@ export 'src/generated/generated.dart';
 export 'src/homebrew.dart';
 export 'src/http.dart'
     show Origin, isLoopback, jsonType, onOrigin, originOf, plainHttpAllowed;
-export 'src/icon.dart';
+export 'src/icon.dart' hide pictureProblem;
 export 'src/json.dart' show JsonObject;
 export 'src/limits.dart'
     show clip, ijsonProblem, jsonDepth, loadJson, printable, utf8Length;
+export 'src/messages.dart';
 export 'src/missing.dart';
 export 'src/pairing.dart';
 export 'src/peers.dart';
