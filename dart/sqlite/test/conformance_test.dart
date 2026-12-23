@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 JigSawFr
 // SPDX-License-Identifier: MIT
 
-// The demo server with its activity and messages in files: the specification's
+// The demo server with its activity, messages and telemetry in files: the specification's
 // conformance suite passes, and what a device did and wrote is there for the
 // server that is started again.
 //
@@ -39,6 +39,7 @@ void main() {
   Future<(Running, Client, String token, SigningKey)> open() async {
     final activity = SqliteActivity.open('${folder.path}/activity');
     final messages = SqliteMessages.open('${folder.path}/messages');
+    final telemetry = SqliteTelemetry.open('${folder.path}/telemetry');
     final running = await start(
       pairs: true,
       backups: true,
@@ -47,11 +48,13 @@ void main() {
       peers: const PeersOptions(),
       activity: activity,
       messages: messages,
+      telemetry: telemetry,
     );
     addTearDown(() async {
       await running.stop();
       activity.close();
       messages.close();
+      telemetry.close();
     });
     final key = await SigningKey.fromSeed(List<int>.generate(32, (i) => i + 1));
     final client = clientOf(running);
@@ -110,6 +113,14 @@ void main() {
         'messages.image',
         'messages.answer',
         'messages.views',
+        'telemetry.limits',
+        'telemetry.list',
+        'telemetry.refused',
+        'telemetry.cycle',
+        'telemetry.stop',
+        'telemetry.uses',
+        'telemetry.history',
+        'telemetry.end',
       ]) {
         expect(
           out,

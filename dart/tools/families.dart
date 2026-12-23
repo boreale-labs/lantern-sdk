@@ -86,6 +86,8 @@ Future<void> main() async {
       requests: MemoryRequests(),
       activity: MemoryActivity(),
       messages: MemoryMessages(),
+      telemetry: MemoryTelemetry(),
+      telemetrySettings: const TelemetrySettings(uses: telemetryUses),
       events: const EventOptions(),
       sync: MemorySyncStore(entropy: entropy),
       peers: const PeersOptions(),

@@ -35,7 +35,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `account` | ✓ | ✓ |
 | `messages` | ✓ | ✓ |
 | `app_backups` | – | – |
-| `telemetry` | – | – |
+| `telemetry` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What is there
@@ -174,6 +174,42 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `adminMessageRecipients` gives whom a message went to and their answers: an
   account whose `views` is false does not share what it saw, never show it as
   "not seen".
+- **Telemetry** (SPEC.md § 5.10, scope `account`): what a console says of
+  itself (its system, its installed apps, its homebrew, its play time), to a
+  server that asks for it and once its user agreed, each section and each use
+  on its own. The rules are apart from the client, without input or output; the
+  client sends nothing outside of them.
+
+  ```dart
+  var plan = await client.planTelemetry(agreed);
+  if (plan.ask case final ask?) {
+    // Name the server, each section, each use, how long a history is kept;
+    // nothing ticked beforehand. Both empty: refused, for good.
+    final (sections, uses) = await myScreen(ask);
+    agreed = plan.answered(sections: sections, uses: uses);
+    await keep(agreed.toJson()); // `TelemetryAgreement.fromJson` reads it back
+    plan = await client.planTelemetry(agreed);
+  }
+  // Once a day at most. `null`: nothing may leave.
+  final made = plan.document(app, system: system, play: play);
+  if (made != null && agreed != null) {
+    // `console`: drawn once with `newConsoleId`, never from the hardware, and
+    // kept.
+    final entry = await client.sendTelemetry(console, myApp, made, agreed);
+    agreed = agreed.taking(entry); // what its user stopped from elsewhere
+  }
+  await client.stopTelemetry(console, myApp, 'play'); // no choice: all of it
+  ```
+
+  `planTelemetry` asks for what is new only: a refused section is not asked
+  again, and a longer history is asked once. `document` leaves out what was not
+  agreed to and says what was refused; a section it is not given is not known,
+  which is not the same as an empty one. A `410` (`ProblemKind.gone`) means that
+  its user stopped it from elsewhere: `agreed.ended()`, and nothing asks again.
+  `telemetry`, `allTelemetry` and `telemetryEntry` give back what the server
+  keeps, `stopAllTelemetry` erases it for every console, and `weekOf` and
+  `minutesPlayed` count the weeks of play. The screen, forgetting the agreement
+  at sign-out and keeping telemetry out of backups are the app's.
 - **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
   and `serverIcon` (of `Client` and `StaticLibrary`) gives its icon's bytes once
   checked (size, SHA-256, PNG or JPEG, a square of 64 to 512 pixels, not
@@ -293,8 +329,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `admin` (§ 5.7: accounts, devices, pairings waiting, invitations and the
   requests of every account) over an `AccountAdmin` (`MemoryAccounts` is one),
   with invitations a device pairs with (§ 5.5) and `deleteAccount`, which
-  erases an account's devices, backups, requests, activity and messages
-  together. Every account also sees its own devices (`account`, § 5.8: their
+  erases an account's devices, backups, requests, activity, messages and
+  telemetry together. Every account also sees its own devices (`account`, § 5.8: their
   names, renaming, signing out, a frozen account's device too; a device's key
   and address are never shown) and, given an `ActivityStore`
   (`ServerOptions.activity`, `MemoryActivity`), what they did, for
@@ -311,7 +347,27 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   turning `views` off erases what was seen. `keepMessageImage` and
   `messageRecipients` are for the server's own pages. A `MessageStore` of the
   application's own has these methods to add (`answer`, `saw`, `recipients`,
-  `keepImage`…). Give the scopes `account` and `messages` to the accounts
+  `keepImage`…).
+
+  Given a `TelemetryStore` (`ServerOptions.telemetry`, `MemoryTelemetry`), it
+  keeps the consoles' `telemetry` (§ 5.10) for the accounts that agreed. It is
+  off until the owner names a use in `ServerOptions.telemetrySettings`:
+  `TelemetrySettings(uses: ['view', 'statistics', 'history'])`, whose fields say
+  the sections, the days an entry is kept (180), those of its history (365;
+  `null`: no limit), the size of a document and the entries of one account. A
+  document is kept only for the uses and the sections both announced and agreed
+  to, the last in place of the one before. Stopping erases at once: one use, one
+  section, one app of a console, or everything; so do a sign-out, the end of the
+  account and the owner's withdrawing of a use or a section.
+  `LanternServer.telemetry` is for the server's own pages:
+  `entries(use: 'statistics')` and `document(key, use: 'statistics')` give
+  nothing to a use that is not in effect; `setSettings` changes the settings
+  while the server runs, and `sweep`, called once a day, erases what is too old.
+  Nothing of a document is said in an error. An expired token, or one your
+  `Tokens` no longer lists, is a device gone: what it sent is erased, so its list
+  must not come back empty when it only failed.
+
+  Give the scopes `account` and `messages` to the accounts
   that should have them; a device paired before asks for them by pairing again.
   A `Tokens` of the application's own implements `update` (the device's name,
   its app, when it last came), which must not bring back a token revoked
@@ -339,8 +395,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   (`example/serve_accounts.dart` shows them: an invitation, an admin's token,
   activity and messages). The stores the library brings are in memory. The
   package [`lantern_protocol_sqlite`](sqlite/README.md), apart so that SQLite
-  stays optional, keeps the activity and the messages in files that survive a
-  restart (`SqliteActivity.open`, `SqliteMessages.open`), the same files as the
+  stays optional, keeps the activity, the messages and the telemetry in files that
+  survive a restart (`SqliteActivity.open`, `SqliteMessages.open`,
+  `SqliteTelemetry.open`), the same files as the
   Python, TypeScript, Rust and Go stores. For the rest, a server that must keep
   its state implements the interfaces over its own database: every field of a
   `TokenRecord`, a `StoredRequest`, an `UploadSession` and an

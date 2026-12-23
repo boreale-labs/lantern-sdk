@@ -50,3 +50,4 @@ export 'src/server/server.dart'
         bodyLimit,
         wellKnown;
 export 'src/server/sync.dart';
+export 'src/server/telemetry.dart';

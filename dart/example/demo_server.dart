@@ -8,11 +8,14 @@
 // application's, and this demo has none. `--pairing public` (or `private`,
 // which asks for a token) also pairs devices (SPEC.md § 5.2) and takes tokens
 // bound to a key (§ 5.4), keeps save backups (§ 9), requests (§ 11), what the
-// devices did (§ 5.8) and messages (§ 5.9), and offers the administration (§ 5.7). A demo has no sign-in, so it approves nothing: an
-// application's own page calls `LanternServer.approvePairing`, as the tests do.
+// devices did (§ 5.8), messages (§ 5.9) and the telemetry their users agreed to
+// (§ 5.10), and offers the administration (§ 5.7). A demo has no sign-in, so it
+// approves nothing: an application's own page calls
+// `LanternServer.approvePairing`, as the tests do.
 
 import 'dart:io';
 
+import 'package:lantern_protocol/lantern_protocol.dart' show telemetryUses;
 import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol/server_io.dart';
 
@@ -80,6 +83,10 @@ Future<void> main(List<String> arguments) async {
       activity: auth == null ? null : MemoryActivity(),
       messages: auth == null ? null : MemoryMessages(),
       messageParts: const MessageParts(),
+      telemetry: auth == null ? null : MemoryTelemetry(),
+      telemetrySettings: auth == null
+          ? const TelemetrySettings()
+          : const TelemetrySettings(uses: telemetryUses),
       requests: auth == null ? null : MemoryRequests(),
       sync: auth == null ? null : MemorySyncStore(),
       events: const EventOptions(),

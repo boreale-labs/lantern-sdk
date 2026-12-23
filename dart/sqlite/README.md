@@ -2,8 +2,8 @@
 
 What a [Lantern](https://lantern.boreale.dev/) server keeps across a restart,
 in SQLite files: `SqliteActivity`, what the accounts' devices did (SPEC.md
-§ 5.8), and `SqliteMessages`, their messages with the administrators (§ 5.9),
-for the server of [`lantern_protocol`](../README.md).
+§ 5.8), `SqliteMessages`, their messages with the administrators (§ 5.9), and
+`SqliteTelemetry`, what their consoles say of themselves (§ 5.10), for the server of [`lantern_protocol`](../README.md).
 
 ```dart
 import 'package:lantern_protocol/server.dart';
@@ -11,6 +11,7 @@ import 'package:lantern_protocol_sqlite/lantern_protocol_sqlite.dart';
 
 final activity = SqliteActivity.open('activity.sqlite3');
 final messages = SqliteMessages.open('messages.sqlite3');
+final telemetry = SqliteTelemetry.open('telemetry.sqlite3');
 final server = LanternServer(
   library,
   ServerOptions(
@@ -19,11 +20,14 @@ final server = LanternServer(
     auth: auth,
     activity: activity,
     messages: messages,
+    telemetry: telemetry,
+    telemetrySettings: const TelemetrySettings(uses: ['view']),
   ),
 );
 // Once the server has stopped
 activity.close();
 messages.close();
+telemetry.close();
 ```
 
 - **The same files as the other languages'**: those of the Python, TypeScript,
@@ -35,6 +39,9 @@ messages.close();
   (`StoreSchemaException`) and left as it is. A file of `SqliteMessages` from before
   the messages' blocks, images and buttons gains their tables and keeps its
   schema, so an older version still opens it.
+- **Erased for good**: `SqliteTelemetry` overwrites what it erases, in its file
+  and in its journal. Keep its file out of backups: a copy would hold what its
+  user erased.
 - **Shared**: several processes, and several isolates, may open the same file,
   and make it at the same moment. A call works at once on the isolate that makes
   it, and waits up to five seconds for another one that writes.

@@ -55,7 +55,7 @@ String _scopeOfFamily(String family) => switch (family) {
   'sync' => 'sync.read',
   'account' => _anyToken,
   'sign_out' => _ownToken,
-  'account.read' => 'account',
+  'account.read' || 'telemetry' => 'account',
   'messages' => 'messages',
   'messages.image' => _messagesOrAdmin,
   'admin.messages' || 'admin.messages.image' => 'admin',
@@ -135,6 +135,7 @@ extension _Families on LanternServer {
     'admin.requests' => _gate?.auth.admin != null && _requests != null,
     'account' || 'account.read' || 'sign_out' => _gate != null,
     'messages' => _messages != null,
+    'telemetry' => telemetry?.offered ?? false,
     'messages.image' => _messages != null && _parts.image > 0,
     'admin.messages' => _gate?.auth.admin != null && _messages != null,
     'admin.messages.image' =>
@@ -190,6 +191,9 @@ extension _Families on LanternServer {
     }
     if (first == 'messages') {
       return _messageRoutes(segments.sublist(1));
+    }
+    if (first == 'telemetry') {
+      return _telemetryRoutes(segments.sublist(1));
     }
     if (n == 1) {
       return switch (first) {

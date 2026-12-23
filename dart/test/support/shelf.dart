@@ -44,6 +44,10 @@ final class Shelf {
     MessageStore? messages,
     MessageLimits limits = const MessageLimits(),
     EventOptions? events,
+    TelemetryStore? telemetry,
+    TelemetrySettings telemetrySettings = const TelemetrySettings(
+      uses: telemetryUses,
+    ),
   }) async {
     late Shelf shelf;
     final running = await _start(
@@ -53,6 +57,8 @@ final class Shelf {
       messages,
       limits,
       events,
+      telemetry,
+      telemetrySettings,
     );
     shelf = Shelf._(running);
     addTearDown(running.stop);
@@ -74,6 +80,8 @@ final class Shelf {
     MessageStore? messages,
     MessageLimits limits,
     EventOptions? events,
+    TelemetryStore? telemetry,
+    TelemetrySettings telemetrySettings,
   ) {
     var ready = false;
     final started = startServer(
@@ -83,6 +91,8 @@ final class Shelf {
       messages,
       limits,
       events,
+      telemetry,
+      telemetrySettings,
     );
     return started.whenComplete(() => ready = true);
   }
@@ -154,6 +164,8 @@ Future<Running> startServer(
   MessageStore? messages,
   MessageLimits limits,
   EventOptions? events,
+  TelemetryStore? telemetry,
+  TelemetrySettings telemetrySettings,
 ) => start(
   pairs: true,
   backups: true,
@@ -163,4 +175,6 @@ Future<Running> startServer(
   messages: messages,
   messageLimits: limits,
   events: events,
+  telemetry: telemetry,
+  telemetrySettings: telemetrySettings,
 );
