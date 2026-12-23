@@ -11,6 +11,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:lantern_protocol/server.dart';
@@ -49,6 +50,8 @@ void main() {
     }
     final requests = SqliteRequests.open('${folder.path}/requests');
     final sync = SqliteSync.open('${folder.path}/sync');
+    final saves = await FileSaves.open('${folder.path}/saves');
+    final events = SqliteEvents.open('${folder.path}/events');
     final appBackups = await FileAppBackups.open('${folder.path}/app-backups');
     final activity = SqliteActivity.open('${folder.path}/activity');
     final messages = SqliteMessages.open('${folder.path}/messages');
@@ -61,7 +64,9 @@ void main() {
       requests: requests,
       syncStore: sync,
       appBackups: AppBackupOptions(appBackups, mode: AppBackupsMode.open),
-      events: const EventOptions(),
+      saveStore: saves,
+      events: EventOptions(store: events),
+      secret: Uint8List.fromList(List<int>.filled(32, 3)),
       peers: const PeersOptions(),
       activity: activity,
       messages: messages,
@@ -72,6 +77,7 @@ void main() {
       accounts.close();
       requests.close();
       sync.close();
+      events.close();
       activity.close();
       messages.close();
       telemetry.close();
@@ -122,14 +128,45 @@ void main() {
     );
     await client.handshake(); // what the scopes it was given open
     final backup = await client.sendAppBackup(homebrew, sealed);
+    final since = (await client.changes()).since;
+    final archive = Uint8List.fromList([
+      0x50, 0x4b, 0x03, 0x04, //
+      ...List<int>.filled(60, 9),
+    ]);
+    final save = await client.saveUpload('0100AB1200010000', archive);
+    final upload = await client.uploadStart('0100AB1200010000', archive);
+    await client.uploadChunk(upload.upload, 0, archive.sublist(0, 20));
     await stop();
 
     final (second, _) = await launch();
     final again = clientOf(second)..setToken(token, key);
+    // The upload goes on, and the stream says what came before the restart
+    expect((await again.uploadState(upload.upload)).offset, 20);
+    final done = await again.uploadChunk(
+      upload.upload,
+      20,
+      archive.sublist(20),
+    );
+    expect(
+      (await again.saves()).saves.map((s) => s.saveId),
+      unorderedEquals([save.saveId, done!.saveId]),
+    );
+    final stream = again.events(EventsOptions(since: since));
+    final came = await stream.events
+        .where((e) => e.event == 'save')
+        .take(2)
+        .toList();
+    await stream.close();
+    expect(
+      [for (final e in came) e.data['save_id']],
+      [save.saveId, done.saveId],
+    );
     final messages = await again.allMessages();
     expect(messages.map((m) => (m.id, m.body)), [(sent.id, 'Is it coming?')]);
     final activity = await again.allAccountActivity();
-    expect(activity.map((a) => a.kind), ['request', 'signed_in']);
+    expect(activity.map((a) => a.kind), [
+      'save', 'save', 'request', 'signed_in', //
+    ]);
     expect((await again.requests()).requests.single.id, asked.id);
     // With the state it kept: another generation would turn its sync off
     expect((await again.syncer(syncer.state).info()).generation, isNotEmpty);
@@ -218,6 +255,14 @@ void main() {
         'requests.create',
         'requests.delete',
         'requests.list',
+        'events.long-poll',
+        'events.resume',
+        'events.stream',
+        'saves.list',
+        'saves.read',
+        'saves.single',
+        'saves.upload',
+        'saves.upload-digest',
         'sync.generation',
         'sync.if-match',
         'sync.installed',

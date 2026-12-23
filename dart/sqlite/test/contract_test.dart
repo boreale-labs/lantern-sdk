@@ -116,6 +116,27 @@ void main() {
     });
   }
 
+  for (final (where, open) in <(String, Future<SaveStore> Function())>[
+    ('memory', () async => MemorySaves()),
+    ('a folder', () => FileSaves.open('${folder.path}/saves')),
+  ]) {
+    test('the save backups, in $where', () async => _saves(await open()));
+    test('the uploads, in $where', () async => _uploads(await open()));
+  }
+  for (final (where, open) in <(String, EventStore Function())>[
+    ('memory', MemoryEvents.new),
+    (
+      'a file',
+      () {
+        final store = SqliteEvents.open('${folder.path}/events');
+        addTearDown(store.close);
+        return store;
+      },
+    ),
+  ]) {
+    test('the events, in $where', () => _events(open()));
+  }
+
   for (final (where, open) in <(String, TelemetryStore Function())>[
     ('memory', MemoryTelemetry.new),
     ('a file', telemetryFile),
@@ -1044,4 +1065,192 @@ Future<void> _appBackups(AppBackupStore store) async {
     greaterThan(third.seq),
     reason: 'an order is never given again',
   );
+}
+
+Save _backupOf(
+  String id,
+  Uint8List data, {
+  Encryption? encryption,
+  Map<String, Object?> extra = const {},
+}) => Save(
+  platform: 'switch',
+  titleId: '0100AB1200010000',
+  saveId: id,
+  created: '2026-12-04T12:00:00Z',
+  size: data.length,
+  sha256: sha256Hex(data),
+  slot: 'main',
+  kind: 'account',
+  note: "Avant l'été",
+  encryption: encryption,
+  extra: extra,
+);
+
+Future<List<int>> _bytesOf(LibraryFile file) =>
+    file.open(0, file.size).expand((b) => b).toList();
+
+// [L-5.7-7]
+Future<void> _saves(SaveStore store) async {
+  Future<List<String>> ids(String user) async => [
+    for (final s in await store.saves(user)) s.saveId,
+  ];
+  final data = utf8.encode('a first save');
+  const sealed = Encryption(
+    scheme: 'lantern-save-e2e-1',
+    keyId: '0a1b2c3d4e5f6071',
+  );
+
+  expect(await ids('lea'), isEmpty);
+  expect(await store.archive('lea', 's_1'), isNull);
+  expect(await store.dropSave('lea', 's_1'), isFalse);
+  await store.keep('lea', _backupOf('s_1', data), data);
+  await store.keep('noa', _backupOf('s_2', data), data);
+  await store.keep('lea', _backupOf('s_3', data, encryption: sealed), data);
+  expect(await ids('lea'), ['s_1', 's_3'], reason: 'the oldest kept first');
+  final [first, third] = await store.saves('lea');
+  expect(first.toJson(), _backupOf('s_1', data).toJson());
+  expect(third.encryption?.toJson(), sealed.toJson());
+
+  final file = (await store.archive('lea', 's_1'))!;
+  expect([file.size, file.sha256], [data.length, sha256Hex(data)]);
+  expect(file.contentType, 'application/zip');
+  expect(await _bytesOf(file), data);
+  expect(await file.open(2, 7).expand((b) => b).toList(), data.sublist(2, 7));
+  expect(
+    (await store.archive('lea', 's_3'))!.contentType,
+    'application/octet-stream',
+  );
+  expect(await store.archive('lea', 's_2'), isNull, reason: "another's");
+  expect(await store.dropSave('lea', 's_2'), isFalse, reason: "another's");
+
+  expect(await store.dropSave('lea', 's_1'), isTrue);
+  expect(await store.archive('lea', 's_1'), isNull);
+  expect(await ids('lea'), ['s_3']);
+  await store.forget('lea');
+  expect(await ids('lea'), isEmpty);
+  expect(await ids('noa'), ['s_2']);
+}
+
+Future<void> _uploads(SaveStore store) async {
+  final data = Uint8List.fromList(List<int>.generate(40, (i) => i));
+  UploadSession session(String id, [String user = 'lea']) => UploadSession(
+    id: id,
+    user: user,
+    save: _backupOf('s_0', data),
+    expires: _at + 3600,
+  );
+
+  expect(await store.upload('u_1'), isNull);
+  expect(await store.uploads(), isEmpty);
+  await store.abandon('u_1');
+  await store.openUpload(session('u_1'));
+  await store.openUpload(session('u_2'));
+  await store.openUpload(session('u_3', 'noa'));
+  expect(await store.append('u_1', data.sublist(0, 10)), 10);
+  expect(await store.append('u_2', data), 40);
+  expect(await store.append('u_1', data.sublist(10)), 40);
+  final held = (await store.upload('u_1'))!;
+  expect(
+    [held.id, held.user, held.expires, held.offset],
+    ['u_1', 'lea', _at + 3600, 40],
+  );
+  expect(held.save.toJson(), _backupOf('s_0', data).toJson());
+  expect(
+    {for (final u in await store.uploads()) u.id: u.offset},
+    {'u_1': 40, 'u_2': 40, 'u_3': 0},
+  );
+  final (digest, head) = await store.uploadDigest('u_1');
+  expect(digest, sha256Hex(data));
+  expect(head, data.sublist(0, 16));
+  final (none, nothing) = await store.uploadDigest('u_3');
+  expect((none, nothing.length), (sha256Hex(const []), 0));
+
+  await store.keepUpload('u_1', _backupOf('s_1', data));
+  expect(await store.upload('u_1'), isNull);
+  expect((await store.saves('lea')).single.saveId, 's_1');
+  expect(await _bytesOf((await store.archive('lea', 's_1'))!), data);
+
+  await store.abandon('u_2');
+  expect((await store.uploads()).map((u) => u.id), ['u_3']);
+  for (final gone in [
+    () async => store.append('u_2', data),
+    () async => store.uploadDigest('u_2'),
+    () async => store.keepUpload('u_2', _backupOf('s_2', data)),
+  ]) {
+    await expectLater(gone, throwsStateError);
+  }
+  await store.forget('noa');
+  expect(await store.uploads(), isEmpty);
+  expect(await store.saves('lea'), hasLength(1));
+}
+
+// [L-18.1-1]
+void _events(EventStore store) {
+  HubEvent add(String event, {int keep = 3, EventAudience? audience}) =>
+      store.add(
+        (seq) => HubEvent(
+          seq: seq,
+          id: 'id-$seq',
+          event: event,
+          data: {'schema': 1, 'name': 'été', 'n': seq},
+          audience: audience ?? const EventAudience(),
+          changes: const [
+            LibraryChange('apps', 'switch', titleId: '0100AB1200010000'),
+            LibraryChange(
+              'homebrew',
+              'switch',
+              ratings: [Rating(system: 'pegi', rating: '12')],
+            ),
+          ],
+        ),
+        keep: keep,
+      );
+  List<int> places(int after) => [for (final e in store.after(after)) e.seq];
+
+  expect(store.epoch, isNotEmpty);
+  expect([store.seq, store.floor, ...store.after(0)], [0, 0]);
+  expect(
+    add(
+      'save',
+      audience: const EventAudience(
+        scope: 'saves',
+        user: 'lea',
+        platform: 'switch',
+        titleId: '0100AB1200010000',
+      ),
+    ).seq,
+    1,
+  );
+  final kept = store.after(0).single;
+  expect([kept.seq, kept.id, kept.event], [1, 'id-1', 'save']);
+  expect(kept.data, {'schema': 1, 'name': 'été', 'n': 1});
+  final EventAudience(:scope, :user, :platform, :titleId) = kept.audience;
+  expect(
+    [scope, user, platform, titleId],
+    ['saves', 'lea', 'switch', '0100AB1200010000'],
+  );
+  final [app, homebrew] = kept.changes;
+  expect(
+    [app.family, app.platform, app.titleId, app.ratings],
+    ['apps', 'switch', '0100AB1200010000', null],
+  );
+  expect(homebrew.titleId, isNull);
+  expect(homebrew.ratings?.single.toJson(), {'system': 'pegi', 'rating': '12'});
+
+  for (var n = 0; n < 4; n++) {
+    add('library');
+  }
+  expect([store.seq, store.floor, ...places(0)], [5, 2, 3, 4, 5]);
+  expect(places(4), [5]);
+  expect(places(5), isEmpty);
+  // Those dropped stay so when more are kept
+  add('library', keep: 100);
+  expect([store.seq, store.floor, ...places(0)], [6, 2, 3, 4, 5, 6]);
+  // An event that cannot be made takes no place
+  expect(
+    () => store.add((_) => throw StateError('no'), keep: 3),
+    throwsStateError,
+  );
+  expect(add('library', keep: 1).seq, 7);
+  expect([store.floor, ...places(0)], [6, 7]);
 }

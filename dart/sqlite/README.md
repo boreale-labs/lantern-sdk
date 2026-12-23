@@ -8,6 +8,8 @@ the server of [`lantern_protocol`](../README.md):
 | `SqliteAccounts` | the accounts, their devices (a token's hash, never the token) and their invitations | § 5.1, § 5.5, § 5.7 |
 | `SqliteRequests` | the requests for games | § 11 |
 | `SqliteSync` | the sync data | § 20 |
+| `SqliteEvents` | the events, for the clients that come back | § 18 |
+| `FileSaves` | the save backups and the uploads under way: a folder, not a SQLite file | § 9 |
 | `FileAppBackups` | the apps' own backups, encrypted by the devices: a folder, not a SQLite file | § 9.5 |
 | `SqliteActivity` | what the accounts' devices did | § 5.8 |
 | `SqliteMessages` | their messages with the administrators | § 5.9 |
@@ -20,6 +22,7 @@ import 'package:lantern_protocol_sqlite/lantern_protocol_sqlite.dart';
 final accounts = SqliteAccounts.open('accounts.sqlite3');
 final requests = SqliteRequests.open('requests.sqlite3');
 final sync = SqliteSync.open('sync.sqlite3');
+final events = SqliteEvents.open('events.sqlite3');
 final activity = SqliteActivity.open('activity.sqlite3');
 final messages = SqliteMessages.open('messages.sqlite3');
 final telemetry = SqliteTelemetry.open('telemetry.sqlite3');
@@ -32,6 +35,10 @@ final server = LanternServer(
     auth: ServerAuth(accounts, accounts, admin: accounts),
     requests: requests,
     sync: sync,
+    // The secret seals the events' ids: 32 random bytes, kept with the files
+    events: EventOptions(store: events),
+    secret: secret,
+    saves: SaveOptions(await FileSaves.open('saves')),
     appBackups: AppBackupOptions(
       await FileAppBackups.open('app-backups'),
       mode: AppBackupsMode.open,
@@ -42,11 +49,12 @@ final server = LanternServer(
     telemetrySettings: const TelemetrySettings(uses: ['view']),
   ),
 );
-// Once the server has stopped; the folder has nothing to close
+// Once the server has stopped; the folders have nothing to close
 for (final close in [
   accounts.close,
   requests.close,
   sync.close,
+  events.close,
   activity.close,
   messages.close,
   telemetry.close,
@@ -65,21 +73,28 @@ for (final close in [
   library held back stays so. A revocation is on the disk before the call
   returns.
 - **Private**: a file is made readable by its owner alone (on Windows, it takes
-  the folder's rights). A link in its place is refused, or replaced in the folder
-  of `FileAppBackups`, never followed.
+  the folder's rights). A link in its place is refused, or replaced in the folders
+  of `FileSaves` and `FileAppBackups`, never followed.
 - **Versioned**: a file written by a newer version is refused
   (`StoreSchemaException`) and left as it is. A file of `SqliteMessages` from before
   the messages' blocks, images, buttons and chosen consoles gains their tables and
   keeps its schema, so an older version still opens it; so does one of
   `SqliteTelemetry` from before the rankings; one of `SqliteAccounts` of
-  schema 1 becomes one of schema 2. An `index.json` of `FileAppBackups` of a newer
-  schema reads as no backup, is never written over, and every write answers 503.
+  schema 1 becomes one of schema 2. An `index.json` of a newer
+  schema, in a folder, reads as no backup, is never written over, and every write answers 503.
 - **Erased for good**: `SqliteTelemetry` overwrites what it erases, in its file
   and in its journal. Keep its file out of backups: a copy would hold what its
   user erased.
+- **Events that outlive the server**: a client that comes back with the last id it
+  read gets what it missed, as long as `EventOptions.keep` events have not come
+  since. Give `ServerOptions.secret` the same bytes each time, or its ids are
+  refused; servers over one file each send what the others write, within
+  `poll` (200 ms). The journal of a `MemoryLibrary` still begins again: `changes`
+  with an id from before answers 410 once, and the client reads the library again.
+- **Uploads that outlive the server**: one that was under way goes on from where it
+  stood, until it expires.
 - **Shared**: several processes, and several isolates, may open the same SQLite
-  file, and make it at the same moment (the folder of `FileAppBackups` is one
-  server's at a time). A call works at once on the isolate that makes
+  file, and make it at the same moment (a folder is one server's at a time). A call works at once on the isolate that makes
   it, and waits up to five seconds for another one that writes.
 
 SQLite comes with [`sqlite3`](https://pub.dev/packages/sqlite3), whose build hook
@@ -103,7 +118,3 @@ dependencies:
       ref: <commit>
       path: dart/sqlite
 ```
-
-The save backups (`SaveStore`, § 9) have no store on disk in Dart yet: the
-application implements the interface over its own. The events of `EventHub` are in
-memory too.

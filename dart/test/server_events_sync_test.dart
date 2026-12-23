@@ -69,8 +69,143 @@ Future<List<String>> stream(
   }
 }
 
+/// The events of a journal that another process writes to as well.
+final class _Shared implements EventStore {
+  final MemoryEvents _events = MemoryEvents();
+
+  @override
+  Duration get poll => const Duration(milliseconds: 20);
+
+  @override
+  String get epoch => _events.epoch;
+
+  @override
+  int get seq => _events.seq;
+
+  @override
+  int get floor => _events.floor;
+
+  @override
+  HubEvent add(HubEvent Function(int seq) make, {required int keep}) =>
+      _events.add(make, keep: keep);
+
+  @override
+  List<HubEvent> after(int seq) => _events.after(seq);
+}
+
 void main() {
   group('events', () {
+    // [L-18.1-1, L-18.1-4]
+    test('an id holds for a server started again over its events', () async {
+      final store = MemoryEvents();
+      final secret = Uint8List.fromList(List<int>.filled(32, 5));
+      final library = await demoLibrary();
+      Future<(Running, String)> launch(LanternLibrary library) async {
+        final running = await start(
+          pairs: true,
+          backups: true,
+          library: library,
+          secret: secret,
+          events: EventOptions(store: store),
+        );
+        addTearDown(running.stop);
+        return (
+          running,
+          tokenOf(running, 'watcher', ['library', 'events', 'saves']),
+        );
+      }
+
+      Future<Raw> poll(Running running, String token, String since) => raw(
+        running,
+        'GET',
+        '$api/changes?since=${Uri.encodeQueryComponent(since)}&wait=0',
+        headers: auth(token),
+      );
+
+      final (first, before) = await launch(library);
+      final now = await raw(
+        first,
+        'GET',
+        '$api/changes',
+        headers: auth(before),
+      );
+      final since = now.json['since']! as String;
+      first.server.emit('save', {'title_id': '0100AB1200010000'});
+      first.server.shutdown();
+      await first.stop();
+
+      final (second, after) = await launch(library);
+      final read = await stream(
+        second,
+        after,
+        (l) => l.contains('event: save') && l.last.isEmpty,
+        last: since,
+      );
+      expect(read, contains('id: $since'), reason: 'ready is where it starts');
+      expect(read, isNot(contains('event: shutdown')));
+      final missed = await poll(second, after, since);
+      final [event] = list(missed.json['events']);
+      expect(read, contains('id: ${map(event)['id']}'));
+      expect(missed.json['since'], map(event)['id']);
+      final rest = await poll(second, after, missed.json['since']! as String);
+      expect(rest.json['events'], isEmpty);
+
+      // A library whose own journal began again cannot tell what changed
+      final (third, last) = await launch(await demoLibrary());
+      expect((await poll(third, last, since)).status, 410);
+    });
+
+    test('an event of another process reaches those that wait', () async {
+      final store = _Shared();
+      final running = await serving(events: EventOptions(store: store));
+      addTearDown(running.stop);
+      final token = tokenOf(running, 'watcher', ['library', 'events', 'saves']);
+      final now = await raw(
+        running,
+        'GET',
+        '$api/changes',
+        headers: auth(token),
+      );
+      final since = Uri.encodeQueryComponent(now.json['since']! as String);
+      final read = stream(running, token, (l) => l.contains('event: save'));
+      final poll = raw(
+        running,
+        'GET',
+        '$api/changes?since=$since&wait=30',
+        headers: auth(token),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final watch = Stopwatch()..start();
+      store.add(
+        (seq) => HubEvent(
+          seq: seq,
+          id: 'theirs',
+          event: 'save',
+          data: const {'schema': 1},
+          audience: const EventAudience(scope: 'saves'),
+        ),
+        keep: 10,
+      );
+      expect(await read, contains('id: theirs'));
+      expect(map(list((await poll).json['events']).single)['id'], 'theirs');
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    // [L-18.2-2]
+    test('a server that stops says so, and when to come back', () async {
+      final running = await serving();
+      addTearDown(running.stop);
+      final token = tokenOf(running, 'watcher', ['library', 'events']);
+      final read = stream(
+        running,
+        token,
+        (l) => l.contains('event: shutdown') && l.last.isEmpty,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      running.server.shutdown(retry: 7);
+      expect(await read, contains('data: {"schema":1,"retry":7}'));
+    });
+
     test('the long poll hands over an event after its token', () async {
       final running = await serving();
       addTearDown(running.stop);

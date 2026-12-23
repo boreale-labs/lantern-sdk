@@ -367,7 +367,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   (SPEC.md § 9: a backup in one request, or an upload in chunks that survives a
   lost connection, kept ten to a title by default, a zip that is checked or,
   for `encrypted_saves`, an encrypted backup kept as it comes) in the
-  `SaveStore` of `ServerOptions.saves` (`MemorySaves` for the tests),
+  `SaveStore` of `ServerOptions.saves` (`MemorySaves` for the tests, `FileSaves` of `lantern_protocol_sqlite` to keep them),
   `requests` (§ 11) in a `RequestStore` (`MemoryRequests`) and the family
   `admin` (§ 5.7: accounts, devices, pairings waiting, invitations and the
   requests of every account) over an `AccountAdmin` (`MemoryAccounts` is one),
@@ -511,18 +511,21 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   devices and invitations (`SqliteAccounts.open`), the requests
   (`SqliteRequests.open`), the sync data (`SqliteSync.open`), the activity, the
   messages and the telemetry (`SqliteActivity.open`, `SqliteMessages.open`,
-  `SqliteTelemetry.open`) and the apps' own backups (`FileAppBackups.open`, a
-  folder), all in the Python stores' own format. For the save backups, or to keep
-  the rest elsewhere, a server implements the interfaces over its own storage:
-  every field of a
+  `SqliteTelemetry.open`), the events (`SqliteEvents.open`), and, each in a
+  folder, the save backups with their uploads under way (`FileSaves.open`) and
+  the apps' own backups (`FileAppBackups.open`), all in the Python stores' own
+  format. To keep them elsewhere, a server implements the interfaces over its own
+  storage: every field of a
   `TokenRecord`, a `StoredRequest`, an `UploadSession` and an
   `AccountInvitation` is given to its constructor, so it can make again what it
   reads. Give them all: an `expires`, a `key` or a `ratingCap` left out gives a
   device more than was approved.
   Past the library and the accounts, the server also offers `events` (SPEC.md
   § 18: the stream `GET /events` and the long poll `GET /changes?wait=`, each
-  event seen only by a caller whose scope and rating cap allow it, from the
-  `EventHub` that `ServerOptions.events` turns on; `LanternServer.emit` adds an
+  event seen only by a caller whose scope and rating cap allow it, once
+  `ServerOptions.events` turns them on; `EventOptions.store` says where they are
+  kept, in memory by default, and `ServerOptions.secret`, the same each time,
+  makes their ids hold after a restart; `LanternServer.emit` adds an
   event of the application's own, `shutdown` ends the streams with `shutdown`),
   `peers` (§ 19: the signed grants, from a seed or a key it draws), `sync`
   (§ 20: the collections of an account, merged item by item, over a `SyncStore`

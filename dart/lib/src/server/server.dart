@@ -155,7 +155,7 @@ final class ServerOptions {
   /// What a request without `page_size` gets (100 by default).
   final int defaultPageSize;
 
-  /// The secret that seals cursors; random bytes by default, so a cursor given
+  /// The secret that seals cursors and the ids of events; random bytes by default, so a cursor given
   /// before a restart is then refused as one the server never gave. Keep one
   /// for cursors that survive restarts.
   final Uint8List secret;
@@ -538,7 +538,10 @@ final class LanternServer extends _Core
       _grantLifetime = o.peers?.lifetime ?? 600,
       _hub = o.events == null
           ? null
-          : EventHub(keep: o.events!.keep, entropy: o.entropy),
+          : EventHub(
+              o.events!.store ?? MemoryEvents(entropy: o.entropy),
+              keep: o.events!.keep,
+            ),
       _eventOptions = o.events,
       _clock = o.clock {
     final kept = o.telemetry;
@@ -753,14 +756,7 @@ final class LanternServer extends _Core
     String event,
     Map<String, Object?> data, [
     EventAudience audience = const EventAudience(),
-  ]) {
-    _hub?.emit(
-      event,
-      data,
-      audience: audience,
-      position: _lib.journal?.position ?? 0,
-    );
-  }
+  ]) => _hub?.emit(event, data, _token, audience: audience);
 
   /// Tells the streams something of the application's own happened (an event
   /// of [type], with [data]); [audience] says who may see it.
