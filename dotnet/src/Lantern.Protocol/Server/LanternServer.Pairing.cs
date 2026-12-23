@@ -158,7 +158,7 @@ public sealed partial class LanternServer
 
             // The phase changes before anything is awaited: a second approval of the same pairing finds it no
             // longer waiting.
-            entry.Phase = new Approved(token, granted, ratingCap, stored.Task);
+            entry.Phase = new Approved(holder.Name, token, granted, ratingCap, stored.Task);
         }
 
         try
@@ -414,7 +414,7 @@ public sealed partial class LanternServer
             var (token, record) = NewToken(gate, invited.Account, device, invited.Scopes, key, invited.RatingCap, invited.Invitation, app);
             await gate.Auth.Tokens.InsertAsync(TokenStore.Hash(token), record, ct).ConfigureAwait(false);
             await NotedAsync(record.Account, record.Id, record.Device, "signed_in").ConfigureAwait(false);
-            phase = new Approved(token, invited.Scopes, invited.RatingCap, Task.CompletedTask);
+            phase = new Approved(invited.Account, token, invited.Scopes, invited.RatingCap, Task.CompletedTask);
         }
 
         lock (table)
@@ -832,8 +832,10 @@ public sealed partial class LanternServer
         public static Waiting Instance { get; } = new();
     }
 
-    private sealed class Approved(string token, IReadOnlyList<string> granted, RatingCap? ratingCap, Task stored) : Phase
+    private sealed class Approved(string account, string token, IReadOnlyList<string> granted, RatingCap? ratingCap, Task stored) : Phase
     {
+        public string Account { get; } = account;
+
         public string Token { get; } = token;
 
         public IReadOnlyList<string> Granted { get; } = granted;

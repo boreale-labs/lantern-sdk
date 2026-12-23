@@ -99,6 +99,15 @@ internal static class SafeFiles
         return Create(path, published);
     }
 
+    /// <summary>Deletes the file at <paramref name="path"/>, if there is one; a link is deleted, not what it points to.</summary>
+    internal static void Remove(string path)
+    {
+        if (Directory.Exists(Path.GetDirectoryName(path)))
+        {
+            File.Delete(path);
+        }
+    }
+
     private static FileStream Create(string path, bool published)
     {
         var options = new FileStreamOptions

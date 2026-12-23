@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Lantern.Server;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -12,8 +13,8 @@ using Xunit;
 namespace Lantern.Tests;
 
 /// <summary>
-/// The files of <see cref="SqliteActivity"/>, <see cref="SqliteMessages"/> and <see cref="SqliteTelemetry"/>. What a store
-/// does, in memory or in a file, is in <see cref="ServerAccountTests"/> and <see cref="ServerTelemetryTests"/>.
+/// The files of the SQLite stores. What a store does, in memory or in a file, is in <see cref="StoreContractTests"/>,
+/// <see cref="ServerAccountTests"/> and <see cref="ServerTelemetryTests"/>.
 /// </summary>
 public sealed class SqliteStoreTests
 {
@@ -91,38 +92,148 @@ public sealed class SqliteStoreTests
         Seq = 1,
     };
 
-    public static TheoryData<string> Kinds => ["activity", "messages", "telemetry"];
+    public static TheoryData<string> Kinds => ["accounts", "activity", "messages", "requests", "sync", "telemetry"];
+
+    /// <summary>The schema of a kind of file.</summary>
+    private static long SchemaOf(string kind) => kind == "accounts" ? 2 : 1;
 
     /// <summary>The same, and what came to a file later.</summary>
-    public static TheoryData<string> Contents => ["activity", "messages", "rich-messages", "message-targets", "telemetry"];
+    public static TheoryData<string> Contents =>
+    [
+        "accounts", "activity", "messages", "rich-messages", "message-targets", "requests", "sync", "telemetry",
+    ];
 
     private static void Open(string kind, string path)
     {
         using IDisposable store = kind switch
         {
+            "accounts" => new SqliteAccounts(path),
             "activity" => new SqliteActivity(path),
             "messages" => new SqliteMessages(path),
+            "requests" => new SqliteRequests(path),
+            "sync" => new SqliteSync(path),
             _ => new SqliteTelemetry(path),
         };
     }
 
     private static Task FillAsync(string kind, string path) => kind switch
     {
+        "accounts" => FillAccountsAsync(path),
         "activity" => FillActivityAsync(path),
         "messages" => FillMessagesAsync(path),
         "rich-messages" => FillRichMessagesAsync(path),
         "message-targets" => FillMessageTargetsAsync(path),
+        "requests" => FillRequestsAsync(path),
+        "sync" => FillSyncAsync(path),
         _ => FillTelemetryAsync(path),
     };
 
     private static Task CheckAsync(string kind, string path) => kind switch
     {
+        "accounts" => CheckAccountsAsync(path),
         "activity" => CheckActivityAsync(path),
         "messages" => CheckMessagesAsync(path),
         "rich-messages" => CheckRichMessagesAsync(path),
         "message-targets" => CheckMessageTargetsAsync(path),
+        "requests" => CheckRequestsAsync(path),
+        "sync" => CheckSyncAsync(path),
         _ => CheckTelemetryAsync(path),
     };
+
+    private static async Task FillAccountsAsync(string path)
+    {
+        using var store = new SqliteAccounts(path);
+        await store.CreateUserAsync(new AccountInfo("lea", ["library", "saves"]) { RatingCap = new RatingCap { Age = 7, Unrated = "hide" } });
+        await store.CreateUserAsync(new AccountInfo("ada", ["library"]) { Frozen = true });
+        await store.InsertAsync(new string('a', 64), new TokenRecord
+        {
+            Id = "d_1",
+            Account = "lea",
+            Device = "console",
+            Scopes = ["library", "saves"],
+            Created = At,
+            Key = Enumerable.Repeat((byte)107, 32).ToArray(),
+            RatingCap = new RatingCap { Age = 12 },
+            App = new ClientApp { Name = "Paper Shelf", Version = "2.1.0" },
+        });
+        await store.InsertAsync(
+            new string('b', 64), new TokenRecord { Id = "d_2", Account = "ada", Device = "tablet", Scopes = ["library"], Created = At, Suspended = true });
+        await store.UpdateAsync("d_2", "tablet 2");
+        await store.UsedAsync("d_2", At + 3540);
+        await store.CreateInvitationAsync(new AccountInvitation
+        {
+            Id = "i_1",
+            Code = "BCDF-GHJK-LMNP-QRST",
+            User = "lea",
+            Scopes = ["library"],
+            Expires = 4_070_908_800, // 2099-01-01T00:00:00Z
+            Devices = 2,
+            RatingCap = new RatingCap { Age = 10 },
+            Note = "for Noor",
+            Created = At,
+        });
+    }
+
+    private static async Task CheckAccountsAsync(string path)
+    {
+        using var store = new SqliteAccounts(path);
+        Assert.Equal([("ada", true, null), ("lea", false, 7L)], (await store.UsersAsync()).Select(u => (u.Name, u.Frozen, u.RatingCap?.Age)));
+        Assert.Equal(["library", "saves"], (await store.AccountAsync("lea"))!.Scopes);
+        var devices = await store.ListAsync();
+        Assert.Equal(2, devices.Count);
+        var (console, tablet) = (devices[0].Record, devices[1].Record);
+        Assert.Equal(("lea", "console", 12L, "2.1.0"), (console.Account, console.Device, console.RatingCap?.Age, console.App?.Version));
+        Assert.Equal(Enumerable.Repeat((byte)107, 32), console.Key!);
+        Assert.Equal((false, null, null), (console.Suspended, console.LastUsed, console.Expires));
+        Assert.Equal(console.Id, (await store.FindAsync(devices[0].Hash))!.Id);
+        Assert.Equal(("tablet 2", true, At + 3540, null), (tablet.Device, tablet.Suspended, tablet.LastUsed, tablet.Key));
+        var invitation = Assert.Single(await store.InvitationsAsync());
+        Assert.Equal(("lea", 2, "for Noor", 10L), (invitation.User, invitation.Devices, invitation.Note, invitation.RatingCap?.Age));
+        Assert.Equal(invitation.Id, (await store.RedeemAsync(PairingText.Typed(invitation.Code), At))!.Id);
+    }
+
+    private static readonly StoredRequest[] Asked =
+    [
+        new("r1", "lea", "switch", "0100000000000001", "open", At) { Name = "Frostline" },
+        new("r2", "ada", "ps5", "CUSA00001", "declined", At + 1800) { Reason = "not this year", Updated = At + 2700 },
+    ];
+
+    private static async Task FillRequestsAsync(string path)
+    {
+        using var store = new SqliteRequests(path);
+        await store.AddAsync(Asked[0]);
+        await store.AddAsync(Asked[1] with { Status = "open", Reason = null, Updated = null });
+        await store.SetStatusAsync("r2", "declined", "not this year", At + 2700);
+    }
+
+    private static async Task CheckRequestsAsync(string path)
+    {
+        using var store = new SqliteRequests(path);
+        Assert.Equal(Asked, await store.RequestsAsync(null));
+    }
+
+    private const string Wished = "2026-11-07T11:00:00.000Z";
+
+    private static async Task FillSyncAsync(string path)
+    {
+        using var store = new SqliteSync(path);
+        SyncItem[] items =
+        [
+            new() { Key = "a", Updated = Wished, Value = new JsonObject { ["x"] = new JsonArray(1, 2) } },
+            new() { Key = "b", Updated = Wished, Value = 1 },
+        ];
+        await store.MergeAsync("mira", "wishes", (await store.OverviewAsync("mira", [])).Generation, items, null, (At + 3600) * 1000, 300, 10);
+    }
+
+    private static async Task CheckSyncAsync(string path)
+    {
+        using var store = new SqliteSync(path);
+        var read = await store.ReadAsync("mira", "wishes", null);
+        Assert.StartsWith("g_", read.Generation, StringComparison.Ordinal);
+        Assert.Equal(
+            [("a", 1, Wished, (At + 3600) * 1000, """{"x":[1,2]}"""), ("b", 2, Wished, (At + 3600) * 1000, "1")],
+            read.Items.Select(i => (i.Key, i.Rev, i.Updated, i.Kept, i.Value!.ToJsonString())));
+    }
 
     private static async Task FillActivityAsync(string path)
     {
@@ -339,7 +450,7 @@ public sealed class SqliteStoreTests
             return; // LANTERN_PYTHON is not set
         }
 
-        Task<string> Python(string action, string path)
+        async Task<string> Python(string action, string path)
         {
             var info = new ProcessStartInfo(python);
             info.Environment["PYTHONUTF8"] = "1";
@@ -349,7 +460,10 @@ public sealed class SqliteStoreTests
                 info.ArgumentList.Add(argument);
             }
 
-            return RunAsync(info);
+            // What each side draws for itself
+            return Regex.Replace(await RunAsync(info), """
+                "(token_hash|generation)": "[^"]*"|"id": "d_[^"]*"
+                """, "\"drawn\"");
         }
 
         using var folder = new TempFolder();
@@ -357,7 +471,18 @@ public sealed class SqliteStoreTests
         await Python("write", theirs);
         await FillAsync(kind, ours);
         var expected = await Python("read", theirs);
-        Assert.Contains(kind switch { "telemetry" => Notes.Key.Homebrew, "rich-messages" => "choices", _ => "_2" }, expected, StringComparison.Ordinal);
+        Assert.Contains(
+            kind switch
+            {
+                "accounts" => "for Noor",
+                "requests" => "not this year",
+                "rich-messages" => "choices",
+                "sync" => Wished,
+                "telemetry" => Notes.Key.Homebrew,
+                _ => "_2",
+            },
+            expected,
+            StringComparison.Ordinal);
         Assert.Equal(expected, await Python("read", ours));
         await CheckAsync(kind, theirs);
     }
@@ -433,6 +558,35 @@ public sealed class SqliteStoreTests
         Assert.Equivalent(counted with { Accounts = 4 }, Rankings.Parse(await again.RankingsAsync()), strict: true);
     }
 
+    /// <summary>A file of accounts of schema 1 is taken up, and so is one of schema 2 from before a device had an app.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AFileOfAccountsOfBeforeIsTakenUp(int schema)
+    {
+        using var folder = new TempFolder();
+        var path = folder.File("accounts");
+        await FillAccountsAsync(path);
+        Raw(path, "ALTER TABLE devices DROP COLUMN app");
+        if (schema == 1)
+        {
+            Raw(path, "ALTER TABLE devices DROP COLUMN suspended; ALTER TABLE users DROP COLUMN rating_cap; PRAGMA user_version = 1");
+        }
+
+        for (var opened = 0; opened < 2; opened++)
+        {
+            using var store = new SqliteAccounts(path);
+            Assert.Equal(schema == 1 ? null : 7, (await store.AccountAsync("lea"))!.RatingCap?.Age);
+            var console = (await store.FindAsync(new string('a', 64)))!;
+            Assert.Equal((false, null, 12), (console.Suspended, console.App, console.RatingCap?.Age));
+            Assert.True(store.SetSuspended("d_1", true));
+            Assert.True((await store.FindAsync(new string('a', 64)))!.Suspended);
+            Assert.True(store.SetSuspended("d_1", false));
+        }
+
+        Assert.Equal(["2"], Raw(path, "PRAGMA user_version"));
+    }
+
     private static List<string> Raw(string path, string sql)
     {
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ConnectionString);
@@ -457,7 +611,7 @@ public sealed class SqliteStoreTests
         const string Layout = "SELECT name || ': ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name";
         var source = File.ReadAllText(Path.Combine(Repository(), "python", "src", "lantern", "server", "sqlite_" + kind + ".py"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("\nSCHEMA = 1\n", source, StringComparison.Ordinal);
+        Assert.Contains(FormattableString.Invariant($"\nSCHEMA = {SchemaOf(kind)}\n"), source, StringComparison.Ordinal);
         string Tables(string name)
         {
             var start = "\n" + name + " = \"\"\"";
@@ -486,7 +640,7 @@ public sealed class SqliteStoreTests
         var expected = Raw(theirs, Layout);
         Assert.NotEmpty(expected);
         Assert.Equal(expected, Raw(ours, Layout));
-        Assert.Equal(["1"], Raw(ours, "PRAGMA user_version"));
+        Assert.Equal([SchemaOf(kind).ToString(CultureInfo.InvariantCulture)], Raw(ours, "PRAGMA user_version"));
     }
 
     [Theory]
@@ -498,7 +652,7 @@ public sealed class SqliteStoreTests
         Raw(path, "CREATE TABLE later (x); PRAGMA user_version = 99");
         var before = File.ReadAllBytes(path);
         var refused = Assert.Throws<StoreSchemaException>(() => Open(kind, path));
-        Assert.Equal((kind, 99, 1), (refused.What, refused.Found, refused.Known));
+        Assert.Equal((kind, 99, SchemaOf(kind)), (refused.What, refused.Found, refused.Known));
         Assert.Equal(before, File.ReadAllBytes(path));
         Assert.Equal([path], Directory.GetFiles(folder.Path));
     }
@@ -663,6 +817,7 @@ public sealed class SqliteStoreTests
             App = new ClientApp { Name = "Paper Shelf", Version = "2.1.0" },
             LastUsed = At + 30,
             Invitation = "i_1",
+            Suspended = true,
         });
         Again(new StoredRequest("r_1", "lea", "switch", "0100000000000001", "declined", At) { Name = "Frostline", Updated = At + 60, Reason = "not this year" });
         Again(new UploadSession("u_1", "lea", save, At + 3600) { Offset = 2 });

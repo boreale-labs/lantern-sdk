@@ -328,6 +328,12 @@ public sealed record TokenRecord
     /// <summary>When a request last came with it, Unix seconds, to the minute (SPEC.md § 5.8, L-5.8-4); <c>null</c> before the first.</summary>
     public long? LastUsed { get; init; }
 
+    /// <summary>
+    /// Whether the device is held back: it stays paired, and is answered 403 <c>account_frozen</c>, as every device of a frozen
+    /// account is.
+    /// </summary>
+    public bool Suspended { get; init; }
+
     /// <summary>The id of the invitation (<c>i_…</c>) the device paired with, or <c>null</c> when someone approved it (SPEC.md § 5.5, § 5.7).</summary>
     public string? Invitation { get; init; }
 }

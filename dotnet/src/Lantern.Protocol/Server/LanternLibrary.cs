@@ -63,9 +63,18 @@ public sealed class LibraryFile
         return new LibraryFile(info.Length, digest, (start, end) => Slice(path, start, end), contentType);
     }
 
-    private static LimitedStream Slice(string path, long start, long end)
+    /// <summary>
+    /// A file that a store wrote, of a size and a digest that it knows; <c>null</c> when it is not there or is a link. It may be
+    /// deleted while it is read.
+    /// </summary>
+    internal static LibraryFile? Kept(string path, long size, string sha256, string contentType = "") =>
+        new FileInfo(path) is { Exists: true, LinkTarget: null }
+            ? new LibraryFile(size, sha256, (start, end) => Slice(path, start, end, FileShare.Read | FileShare.Delete), contentType)
+            : null;
+
+    private static LimitedStream Slice(string path, long start, long end, FileShare share = FileShare.Read)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, share, 1 << 16, useAsync: true);
         stream.Seek(start, SeekOrigin.Begin);
         return new LimitedStream(stream, end - start);
     }
