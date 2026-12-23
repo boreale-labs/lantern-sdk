@@ -170,5 +170,6 @@
   "lost_title": "Perdido na noite",
   "lost_text": "Esta página não existe, ou não existe mais.",
   "lost_back": "Voltar para a página inicial",
-  "lost_page_title": "Página não encontrada · Lantern SDK"
+  "lost_page_title": "Página não encontrada · Lantern SDK",
+  "foot_about": "Livre e gratuito, sob a licença MIT."
 }

@@ -170,5 +170,6 @@
   "lost_title": "Потерялись в ночи",
   "lost_text": "Такой страницы нет или уже нет.",
   "lost_back": "На главную",
-  "lost_page_title": "Страница не найдена · Lantern SDK"
+  "lost_page_title": "Страница не найдена · Lantern SDK",
+  "foot_about": "Свободно и бесплатно, по лицензии MIT."
 }
