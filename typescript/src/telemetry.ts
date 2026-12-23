@@ -15,6 +15,7 @@ import type {
   ClientApp,
   Handshake,
   HandshakeTelemetry,
+  Section,
   Telemetry,
   TelemetryApp,
   TelemetryEntry,
@@ -29,9 +30,16 @@ import { CORE_ID, HOMEBREW_ID, WORD } from "./vocabulary.ts";
  * another (L-5.10-4).
  */
 export const SECTIONS = ["system", "apps", "homebrew", "play"] as const;
-export const USES = ["view", "statistics", "messages", "downloads", "history"] as const;
+export const USES = ["view", "statistics", "messages", "rankings", "downloads", "history"] as const;
 /** One of these at least: `downloads` and `history` only add to them. */
-export const MAIN_USES = ["view", "statistics", "messages"] as const;
+export const MAIN_USES = ["view", "statistics", "messages", "rankings"] as const;
+/**
+ * All that the use `rankings` reads of a document: accepted alone, nothing else leaves nor is kept (L-5.10-44,
+ * L-5.10-45).
+ */
+export const RANKED_SECTIONS = ["apps", "play"] as const;
+/** The `kind` of a section that is a ranking (SPEC.md § 6.5), in the specification's order. */
+export const RANKINGS = ["most-played", "rising", "most-installed", "most-downloaded"] as const;
 /** The weeks a document covers at most. */
 export const WEEKS = 12;
 /** The minutes of a week. */
@@ -44,9 +52,24 @@ const WEEK = /^([0-9]{4})-W([0-9]{2})$/;
 const CONTROL = /\p{Cc}/u;
 const DAY_MS = 86_400_000;
 
-/** Whether one of view, statistics and messages is among `uses`: without one, nothing may be sent nor kept. */
+/** Whether one of MAIN_USES is among `uses`: without one, nothing may be sent nor kept. */
 export function hasMainUse(uses: readonly string[]): boolean {
   return MAIN_USES.some((use) => uses.includes(use));
+}
+
+/** The sections that these uses read: RANKED_SECTIONS for `rankings` without view, statistics nor messages. */
+export function needed(uses: readonly string[]): readonly string[] {
+  const main = MAIN_USES.filter((use) => uses.includes(use));
+  return main.length === 1 && main[0] === "rankings" ? RANKED_SECTIONS : SECTIONS;
+}
+
+/**
+ * Which of RANKINGS a section is, for an app that shows it under its own words, its first app being the first of the
+ * list; undefined for any other, a kind of a later version included: a shelf like another, with its title (L-6.5-2).
+ * Keep the order of its `apps` in both cases (L-6.5-1).
+ */
+export function rankingOf(section: Section): (typeof RANKINGS)[number] | undefined {
+  return RANKINGS.find((kind) => kind === section.kind);
 }
 
 // Weeks.
@@ -120,6 +143,7 @@ const upTo =
   (v) =>
     Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= top;
 const integer = upTo(Number.MAX_SAFE_INTEGER);
+const positive: Good = (v) => integer(v) && v !== 0;
 const text =
   (limit: number): Good =>
   (v) =>
@@ -252,16 +276,8 @@ export function read(doc: unknown): Omit<Telemetry, "schema"> & { refused: strin
   const out = fields(doc, where, { consent: matches(CONSENT), uses: isList, app: isObject }, { refused: isList });
   const given = doc as Doc;
   const uses = words(out["uses"], `${where}.uses`);
-  // A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
-  const ranked = uses.includes("rankings");
-  if (!ranked && !hasMainUse(uses))
+  if (!hasMainUse(uses))
     throw new DocumentError("one of view, statistics, messages and rankings at least", `${where}.uses`);
-  if (ranked) {
-    const accounts = given["rankings_accounts"];
-    if (!integer(accounts) || accounts === 0)
-      throw new DocumentError("rankings needs the number of accounts its user was told", `${where}.rankings_accounts`);
-    out["rankings_accounts"] = accounts;
-  }
   out["uses"] = uses;
   if (uses.includes("history")) {
     const days = given["history_days"];
@@ -271,6 +287,13 @@ export function read(doc: unknown): Omit<Telemetry, "schema"> & { refused: strin
         `${where}.history_days`,
       );
     out["history_days"] = days;
+  }
+  if (uses.includes("rankings")) {
+    const accounts = given["rankings_accounts"];
+    if (!positive(accounts))
+      // L-5.10-48
+      throw new DocumentError("rankings needs the number of accounts its user was told", `${where}.rankings_accounts`);
+    out["rankings_accounts"] = accounts;
   }
   const refused = words(out["refused"] ?? [], `${where}.refused`);
   out["refused"] = refused;
@@ -305,20 +328,24 @@ export function longer(a: number | null, b: number | null): boolean {
 
 /**
  * Sections and uses; `historyDays` counts only with the use `history`: the days it is kept, null without a limit, which
- * the screen says so (L-5.10-35).
+ * the screen says so (L-5.10-35). `rankingsAccounts` is there with the use `rankings`: how many accounts a game needs to
+ * be in a list that every user of the server sees. The screen says both, and at 1 or 2 that others may guess who plays
+ * (L-5.10-58).
  */
 export interface Choice {
   readonly sections: readonly string[];
   readonly uses: readonly string[];
   readonly historyDays: number | null;
+  readonly rankingsAccounts?: number | undefined;
 }
 
-const NOTHING: Choice = Object.freeze({ sections: [], uses: [], historyDays: 0 });
+const NOTHING: Choice = Object.freeze({ sections: [], uses: [], historyDays: 0, rankingsAccounts: undefined });
 
 /**
  * What a user agreed to, for one server, one account and one app: what the app keeps, and nobody else's (L-5.10-13).
  * `told` is what the screen named, `sections` and `uses` what they accepted of it, `consent` the word drawn when they
- * did; the days of a history are 0 when there is none, null without a limit.
+ * did; the days of a history are 0 when there is none, null without a limit; the accounts of the rankings are undefined
+ * when there is none.
  *
  * Made by `Plan.answered()`, and changed by `without()`, `taking()` and `ended()`: an agreement never grows otherwise.
  * Forget it when the user signs out (§ 5.10): pairing again asks again.
@@ -329,6 +356,7 @@ export class Agreement implements Choice {
   readonly sections: readonly string[];
   readonly uses: readonly string[];
   readonly historyDays: number | null;
+  readonly rankingsAccounts: number | undefined;
 
   constructor(of: Partial<Choice> & { consent?: string | undefined; told?: Choice } = {}) {
     this.consent = of.consent;
@@ -336,6 +364,7 @@ export class Agreement implements Choice {
     this.sections = of.sections ?? [];
     this.uses = of.uses ?? [];
     this.historyDays = of.historyDays === undefined ? 0 : of.historyDays;
+    this.rankingsAccounts = of.rankingsAccounts;
   }
 
   /**
@@ -350,6 +379,7 @@ export class Agreement implements Choice {
       sections: this.sections.filter((s) => !choices.includes(s)),
       uses,
       historyDays: uses.includes("history") ? this.historyDays : 0,
+      rankingsAccounts: uses.includes("rankings") ? this.rankingsAccounts : undefined,
     });
   }
 
@@ -365,18 +395,20 @@ export class Agreement implements Choice {
 
   /** To keep it, on the device: JSON.stringify() calls it. */
   toJSON(): JSONObject {
-    const { consent, told, sections, uses, historyDays } = this;
+    const { consent, told, sections, uses, historyDays, rankingsAccounts } = this;
     return {
       schema: SCHEMA,
       told: {
         sections: [...told.sections],
         uses: [...told.uses],
         ...(told.historyDays !== 0 ? { history_days: told.historyDays } : {}),
+        ...(told.rankingsAccounts !== undefined ? { rankings_accounts: told.rankingsAccounts } : {}),
       },
       sections: [...sections],
       uses: [...uses],
       ...(consent !== undefined ? { consent } : {}),
       ...(uses.includes("history") ? { history_days: historyDays } : {}),
+      ...(uses.includes("rankings") && rankingsAccounts !== undefined ? { rankings_accounts: rankingsAccounts } : {}),
     };
   }
 
@@ -393,22 +425,30 @@ export class Agreement implements Choice {
       data,
       where,
       { told: isObject, sections: isList, uses: isList },
-      { schema: integer, consent: matches(CONSENT), history_days: isDays },
+      { schema: integer, consent: matches(CONSENT), history_days: isDays, rankings_accounts: positive },
     );
-    const told = fields(doc["told"], `${where}.told`, { sections: isList, uses: isList }, { history_days: isDays });
+    const told = fields(
+      doc["told"],
+      `${where}.told`,
+      { sections: isList, uses: isList },
+      { history_days: isDays, rankings_accounts: positive },
+    );
     const days = (value: unknown, absent: number | null): number | null =>
       value === undefined ? absent : (value as number | null);
     const historyDays = days(doc["history_days"], 0);
+    const rankingsAccounts = doc["rankings_accounts"] as number | undefined;
     return new Agreement({
       consent: doc["consent"] as string | undefined,
       told: {
         sections: words(told["sections"], `${where}.told.sections`),
         uses: words(told["uses"], `${where}.told.uses`),
         historyDays: days(told["history_days"], historyDays),
+        rankingsAccounts: (told["rankings_accounts"] as number | undefined) ?? rankingsAccounts,
       },
       sections: words(doc["sections"], `${where}.sections`),
       uses: words(doc["uses"], `${where}.uses`),
       historyDays,
+      rankingsAccounts,
     });
   }
 }
@@ -443,8 +483,9 @@ export class Plan {
    * The agreement once the user answered what `ask` named: with `sections` and `uses`, what they accepted of it; with
    * neither, they refused, and are not asked again (L-5.10-9). What they agreed to before stands.
    *
-   * The screen names the server, each section, each use, how long a history is kept and who reads it; no choice is
-   * shown as already made; and refusing is on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
+   * The screen names the server, each section, each use, how long a history is kept, who reads it, and for the rankings
+   * that every user sees them and how many accounts a game needs (L-5.10-58); no choice is shown as already made; and
+   * refusing is on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
    */
   answered(accepted: { sections?: readonly string[]; uses?: readonly string[] } = {}): Agreement {
     const { ask, agreed: old } = this;
@@ -459,23 +500,30 @@ export class Plan {
         sections: ordered(SECTIONS, old.told.sections, ask.sections),
         uses: ordered(USES, old.told.uses, ask.uses),
         historyDays: ask.uses.includes("history") ? ask.historyDays : old.told.historyDays,
+        rankingsAccounts: ask.uses.includes("rankings") ? ask.rankingsAccounts : old.told.rankingsAccounts,
       },
       sections: ordered(SECTIONS, old.sections, sections),
       uses: ordered(USES, old.uses, uses),
       historyDays: uses.includes("history") ? ask.historyDays : old.historyDays,
+      rankingsAccounts: uses.includes("rankings") ? ask.rankingsAccounts : old.rankingsAccounts,
     });
   }
 }
 
 /**
  * What an app asks its user, and what it may send (L-5.10-4, L-5.10-6, L-5.10-10), from the handshake's `telemetry`,
- * from `limits.telemetry_history_days` (null when it is absent: no limit), and from the agreement it kept, none before
- * the first. planOf() takes the handshake itself.
+ * from `limits.telemetry_history_days` (null when it is absent: no limit), from the agreement it kept, none before the
+ * first, and from `limits.rankings_accounts` (undefined when it is absent: read as 1, never as a safer number,
+ * L-5.10-47). planOf() takes the handshake itself.
+ *
+ * Rankings of fewer accounts than its user was told are asked again, alone, and left out of what is sent until they
+ * answer (L-5.10-50).
  */
 export function plan(
   telemetry: HandshakeTelemetry | undefined,
   historyDays: number | null,
   agreed: Agreement = new Agreement(),
+  rankingsAccounts = 1,
 ): Plan {
   const wanted = ordered(SECTIONS, telemetry?.sections ?? []);
   const offered = ordered(USES, telemetry?.uses ?? []);
@@ -484,17 +532,30 @@ export function plan(
   if (!hasMainUse(offered)) return new Plan({ ask: undefined, send: undefined, refused, agreed });
   const extended =
     agreed.uses.includes("history") && longer(historyDays, agreed.historyDays) && longer(historyDays, told.historyDays); // not again what they refused
+  const fewer =
+    agreed.uses.includes("rankings") &&
+    (agreed.rankingsAccounts === undefined || rankingsAccounts < agreed.rankingsAccounts);
+  const lowered = fewer && (told.rankingsAccounts === undefined || rankingsAccounts < told.rankingsAccounts); // nor this
   const ask: Choice = {
     sections: wanted.filter((s) => !told.sections.includes(s)),
-    uses: offered.filter((u) => !told.uses.includes(u) || (u === "history" && extended)),
+    uses: offered.filter(
+      (u) => !told.uses.includes(u) || (u === "history" && extended) || (u === "rankings" && lowered),
+    ),
     historyDays,
+    rankingsAccounts,
   };
+  const uses = offered.filter((u) => agreed.uses.includes(u) && !(u === "rankings" && fewer));
   const send: Choice = {
-    sections: wanted.filter((s) => agreed.sections.includes(s)),
-    uses: offered.filter((u) => agreed.uses.includes(u)),
+    sections: wanted.filter((s) => agreed.sections.includes(s) && needed(uses).includes(s)),
+    uses,
     historyDays: agreed.historyDays,
+    rankingsAccounts: agreed.rankingsAccounts,
   };
-  const keeping = (c: Choice): Choice => (c.uses.includes("history") ? c : { ...c, historyDays: 0 });
+  const keeping = ({ rankingsAccounts: accounts, ...c }: Choice): Choice => ({
+    ...c,
+    historyDays: c.uses.includes("history") ? c.historyDays : 0,
+    ...(c.uses.includes("rankings") ? { rankingsAccounts: accounts } : {}),
+  });
   return new Plan({
     ask: ask.sections.length > 0 || ask.uses.length > 0 ? keeping(ask) : undefined,
     send: agreed.consent !== undefined && hasMainUse(send.uses) ? keeping(send) : undefined,
@@ -506,7 +567,8 @@ export function plan(
 /** plan() for the handshake a client read: nothing is asked nor sent where the family is at 0. */
 export function planOf(hello: Handshake, agreed?: Agreement): Plan {
   const offered = (hello.features as Record<string, unknown>)["telemetry"] === SCHEMA;
-  return plan(offered ? hello.telemetry : undefined, hello.limits?.telemetry_history_days ?? null, agreed);
+  const { telemetry_history_days: historyDays, rankings_accounts: accounts } = hello.limits ?? {};
+  return plan(offered ? hello.telemetry : undefined, historyDays ?? null, agreed, accounts);
 }
 
 /** What an app read of its console, by section. */
@@ -531,6 +593,7 @@ export function document(planned: Plan, app: ClientApp, sections: TelemetrySecti
   if (send === undefined || consent === undefined) return undefined;
   const made: Doc = { consent, uses: send.uses, refused, app };
   if (send.uses.includes("history")) made["history_days"] = send.historyDays;
+  if (send.uses.includes("rankings")) made["rankings_accounts"] = send.rankingsAccounts;
   for (const section of SECTIONS) if (send.sections.includes(section)) made[section] = sections[section];
   return { schema: SCHEMA, ...read(made) };
 }

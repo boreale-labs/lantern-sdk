@@ -1,7 +1,7 @@
 /**
  * The same SQLite file opens on both sides: what the TypeScript stores of `lantern-protocol/node` write, the
  * Python library's stores read as it is, and the other way round (accounts, activity, journal, messages,
- * requests, sync, telemetry). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
+ * requests, sync, telemetry, rankings). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
  * `SqliteEventHub`'s table is TypeScript's own, and has no Python side to read.
  */
 
@@ -22,13 +22,16 @@ import {
   SqliteSyncStore,
   SqliteTelemetryStore,
 } from "../../src/node/index.ts";
-import type {
-  NewActivity,
-  NewMessage,
-  StoredImage,
-  StoredTelemetry,
-  Target,
-  TelemetryHistory,
+import {
+  type NewActivity,
+  type NewMessage,
+  type Rankings,
+  rankingsDoc,
+  rankingsOf,
+  type StoredImage,
+  type StoredTelemetry,
+  type Target,
+  type TelemetryHistory,
 } from "../../src/server/index.ts";
 import { PACKAGE, PYTHON } from "../helpers.ts";
 
@@ -182,6 +185,23 @@ const DOCUMENT = { app: { name: "Étagère", version: "2.7.0" }, system: { versi
 const PAST: TelemetryHistory = {
   changes: [{ day: "2026-12-01", part: "system", after: { version: "23.0.1" } }],
   play: { "2026-W51": { "0100ABCD00010000": 340 } },
+};
+
+/** What write_rankings of the Python side keeps. */
+const { since: _never, ...PLAIN } = ENTRY;
+const RANKED = {
+  ...PLAIN,
+  uses: ["rankings"],
+  sections: ["play"],
+  historyDays: 0,
+  historySize: 0,
+  rankingsAccounts: 3,
+};
+const RANKINGS: Rankings = {
+  calculated: "2026-12-21",
+  period: ["2026-W48", "2026-W51"],
+  accounts: 3,
+  kinds: { "most-played": [{ platform: "switch", titleId: "0100ABCD00010000" }] },
 };
 
 describe("a file of the TypeScript stores is read by Python's", () => {
@@ -429,13 +449,20 @@ describe("a file of the TypeScript stores is read by Python's", () => {
     store.save({ ...ENDED, seq: 0 }, DOCUMENT);
     store.drop(ENDED, ENDED.consent);
     store.close();
-    const asPython = ({ deviceId, historyDays, historySize, since, ...e }: Omit<StoredTelemetry, "seq">) => ({
+    const asPython = ({
+      deviceId,
+      historyDays,
+      historySize,
+      since,
+      rankingsAccounts,
+      ...e
+    }: Omit<StoredTelemetry, "seq">) => ({
       ...e,
       device_id: deviceId,
       history_days: historyDays,
       history_size: historySize,
       since: since ?? null,
-      rankings_accounts: null, // a use these stores do not know yet
+      rankings_accounts: rankingsAccounts ?? null,
     });
     assert.deepEqual(await python("read", "telemetry", path), {
       entries: [
@@ -446,6 +473,15 @@ describe("a file of the TypeScript stores is read by Python's", () => {
       histories: [PAST, null],
       ended: ENDED.consent,
     });
+  });
+
+  test("rankings: the number of accounts its user was told, and the last count", async () => {
+    const path = file("rankings");
+    const store = new SqliteTelemetryStore(path);
+    store.save({ ...RANKED, seq: 0 }, { app: {} });
+    store.keepRankings(rankingsDoc(RANKINGS));
+    store.close();
+    assert.deepEqual(await python("read", "rankings", path), { told: [3], rankings: rankingsDoc(RANKINGS) });
   });
 });
 
@@ -620,6 +656,21 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
       assert.deepEqual([store.document(ENTRY), store.document(LIMITED)], [DOCUMENT, { app: {} }]);
       assert.deepEqual([store.history(ENTRY), store.history(LIMITED)], [PAST, undefined]);
       assert.deepEqual([store.ended(ENDED), store.ended(ENTRY)], [ENDED.consent, undefined]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("rankings: the number of accounts its user was told, and the last count", async () => {
+    const path = file("rankings");
+    await python("write", "rankings", path);
+    const store = new SqliteTelemetryStore(path);
+    try {
+      assert.deepEqual(
+        store.entries().map((e) => [e.uses, e.rankingsAccounts]),
+        [[["rankings"], 3]],
+      );
+      assert.deepEqual(rankingsOf(store.rankings()), RANKINGS);
     } finally {
       store.close();
     }

@@ -487,6 +487,11 @@ export interface LanternAppOptions {
    */
   telemetrySettings?: Partial<TelemetrySettings>;
   /**
+   * What the rankings are called, by kind (`most-played`, `rising`, `most-installed`, `most-downloaded`), each a text or
+   * one by language: in English by default. A title says neither who nor how many (L-5.10-53).
+   */
+  rankingTitles?: Readonly<Record<string, LocalText>>;
+  /**
    * Browsers (SPEC.md § 2.5): the origins whose pages may read this server (`https://app.example.org`: a scheme,
    * a host and a port, no path), or `["*"]` for every one. None by default: no origin is allowed until the owner
    * names it. Credentials never go in a cookie, and `Access-Control-Allow-Credentials` is never sent.

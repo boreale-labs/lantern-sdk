@@ -31,6 +31,7 @@ import {
   listen,
   type MemoryLibrary,
   PeerServer,
+  periodOf,
 } from "../../src/server/index.ts";
 import { spkiSha256 } from "../../src/spki.ts";
 import { read as readTelemetry } from "../../src/telemetry.ts";
@@ -531,4 +532,55 @@ describe("lantern-static: the demo as a static library, checked by the suite's -
     );
     assert.match(report, /Levels reached.*Lantern Static/, report);
   });
+});
+
+describe("the conformance suite against a server that has rankings to give", () => {
+  for (const accounts of [1, 2])
+    test(`from ${accounts} (L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49, L-5.10-55, L-6.5-3)`, async () => {
+      const owners = await demoAccounts();
+      const app = await makeLantern({
+        accounts: owners,
+        telemetry: true,
+        telemetrySettings: { uses: ["view", "rankings"], rankingsAccounts: accounts },
+      });
+      assert.ok(app.telemetry !== undefined);
+      const weeks = periodOf(new Date().toISOString().slice(0, 10));
+      const last = weeks.at(-1) as string;
+      const games = (await app.library.apps()).filter((a) => a.platform === "switch" && a.type === "base").slice(0, 3);
+      for (let n = 0; n < accounts; n++) {
+        await owners.createUser(`reader${n}`, ["library", "account"]);
+        const [, device] = await owners.issue(`reader${n}`, "Switch", ["library", "account"]);
+        await app.telemetry.put(
+          { user: device.user, console: "k7Xc2Rj9TqLw4VbZs81NfA", homebrew: "org.example.exampleshelf" },
+          readTelemetry({
+            schema: 1,
+            consent: "Zk3vQ0s1T9bXhR7mWc2LpA",
+            uses: ["rankings"],
+            rankings_accounts: accounts,
+            refused: [],
+            app: { name: "Example Shelf", version: "2.7.0" },
+            apps: games.map((g) => ({ title_id: g.title_id, app_id: g.title_id, type: "base", version_code: 0 })),
+            play: {
+              first_week: weeks[0],
+              last_week: last,
+              titles: games.map((g) => ({ title_id: g.title_id, weeks: { [last]: 60 } })),
+            },
+          }),
+          { platform: "switch", device: "Switch", deviceId: device.id },
+        );
+      }
+      const served = await listen(app);
+      try {
+        const { report } = await suite(served.url, true);
+        const status = new Map(
+          [...report.matchAll(/^(PASS|FAIL|WARN|SKIP)\s+§ \S+\s+(\S+)/gm)].map((m) => [m[2], m[1]]),
+        );
+        assert.ok(![...status.values()].includes("FAIL"), report);
+        for (const check of ["sections.rankings", "telemetry.rankings", "telemetry.limits", "telemetry.refused"])
+          assert.equal(status.get(check), "PASS", `${check}\n${report}`);
+      } finally {
+        app.shutdown(1);
+        await served.close();
+      }
+    });
 });

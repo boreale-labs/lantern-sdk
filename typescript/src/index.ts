@@ -112,6 +112,7 @@ export {
   newConsoleId,
   Plan,
   type Played,
+  rankingOf,
   type TelemetrySections,
 } from "./telemetry.ts";
 export * as variants from "./variants.ts";

@@ -111,7 +111,11 @@ export interface Library {
   /** Every entry, with its manifests (the toolkit leaves them out of listings). */
   homebrew(languages: readonly string[]): Maybe<readonly Homebrew[]>;
   cheats(): Maybe<readonly CheatSet[]>;
-  /** The shelves the server curates (SPEC.md § 6.5), with the families' `sections`; the toolkit filters their apps. */
+  /**
+   * The shelves the server curates (SPEC.md § 6.5), with the families' `sections`; the toolkit filters their apps. A
+   * ranking (`telemetry.RANKINGS`) is not a shelf to give here: LanternApp makes them, of what its telemetry's users
+   * agreed to.
+   */
   sections?(languages: readonly string[]): Maybe<readonly Section[]>;
   /**
    * Writes a cheat set (SPEC.md § 10, scope `cheats.write`): a new one, or the

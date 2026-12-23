@@ -37,15 +37,31 @@ import {
   type StoredTelemetry,
   type TelemetryHistory,
   type TelemetryRecords,
-  type TelemetrySettings,
   type TelemetryStore,
   telemetrySettings,
 } from "../../src/server/index.ts";
 import { DEMO_SEED, DEMO_TOKEN, makeLantern, UID } from "../demo.ts";
+import {
+  APP,
+  CONSOLE,
+  Desk,
+  document,
+  FIRST,
+  GAME,
+  HISTORY,
+  LEA,
+  MONDAY,
+  NOTES,
+  ONE,
+  OTHER,
+  SECOND,
+  SHELF,
+  SYSTEM,
+} from "../desk.ts";
 import { AGENT, vectors } from "../helpers.ts";
-import { type Answer, type Doc, GAME as RATED, Shelf, stub } from "../shelf.ts";
+import { type Doc, GAME as RATED, stub } from "../shelf.ts";
 
-type Kept = { sections: string[]; uses: string[]; history_days?: number | null };
+type Kept = { sections: string[]; uses: string[]; history_days?: number | null; rankings_accounts?: number };
 const VECTORS = vectors<{
   sent: Record<string, Telemetry>;
   minutes: { name: string; document: string; title_id: string; week: string; minutes: number | null; whole: boolean }[];
@@ -53,6 +69,7 @@ const VECTORS = vectors<{
     name: string;
     telemetry: HandshakeTelemetry;
     history_days: number | null;
+    rankings_accounts: number | null;
     agreed: Doc | null;
     ask: Kept | null;
     send: Kept | null;
@@ -60,17 +77,8 @@ const VECTORS = vectors<{
   documents: { name: string; document: unknown; kept?: Doc; status?: number; code?: string }[];
   entries: { name: string; entry: Doc & { uses: string[]; telemetry: Doc } }[];
 }>("telemetry");
-const [SHELF, NOTES] = ["org.example.exampleshelf", "org.example.frostline-notes"];
-const [CONSOLE, OTHER] = ["k7Xc2Rj9TqLw4VbZs81NfA", "Hq3mUe5YpB0dWt6KoGx9Cr"];
-const [FIRST, SECOND] = ["Zk3vQ0s1T9bXhR7mWc2LpA", "b8NwYf6JrD1uEo5SaHi7Mg"];
-const GAME = "0100ABCD00010000";
-const MONDAY = Date.parse("2026-12-21T09:30:12Z"); // of 2026-W52
+
 const DAY = 86_400_000;
-const APP = { name: "ExampleShelf", version: "2.7.0" };
-const SYSTEM = { model: "switch-oled", version: "23.0.1" };
-const HISTORY = { uses: ["view", "history"], history_days: 365 };
-const ONE = `/${CONSOLE}/${SHELF}`;
-const LEA = { user: "lea", console: CONSOLE, homebrew: SHELF };
 
 const folder = mkdtempSync(join(tmpdir(), "lantern-telemetry-"));
 after(() => {
@@ -96,6 +104,7 @@ const kept = (c: tm.Choice | undefined): Kept | null =>
         sections: [...c.sections],
         uses: [...c.uses],
         ...(c.uses.includes("history") ? { history_days: c.historyDays } : {}),
+        ...(c.uses.includes("rankings") ? { rankings_accounts: c.rankingsAccounts as number } : {}),
       };
 
 describe("what an app asks and sends (SPEC.md § 5.10)", () => {
@@ -108,16 +117,15 @@ describe("what an app asks and sends (SPEC.md § 5.10)", () => {
       });
     });
 
-  // Those of the use `rankings` wait for it here: this library does not know it yet, and asks nothing of it (L-5.10-4).
-  for (const v of VECTORS.plans.filter((p) => !p.telemetry.uses.includes("rankings")))
-    test(`the plan: ${v.name} (L-5.10-4, L-5.10-6, L-5.10-10)`, () => {
+  for (const v of VECTORS.plans)
+    test(`the plan: ${v.name} (L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-45, L-5.10-47, L-5.10-50)`, () => {
       const agreed = v.agreed !== null ? Agreement.fromJSON({ consent: FIRST, ...v.agreed }) : undefined;
-      const found = tm.plan(v.telemetry, v.history_days, agreed);
+      const found = tm.plan(v.telemetry, v.history_days, agreed, v.rankings_accounts ?? undefined);
       assert.deepEqual([kept(found.ask), kept(found.send)], [v.ask, v.send]);
     });
 
   for (const v of VECTORS.documents)
-    test(`the document: ${v.name} (L-5.10-15, L-5.10-20, L-5.10-21)`, () => {
+    test(`the document: ${v.name} (L-5.10-15, L-5.10-20, L-5.10-21, L-5.10-48)`, () => {
       if (v.kept !== undefined) assert.deepEqual({ schema: 1, ...tm.read(v.document) }, v.kept);
       else {
         assert.deepEqual([v.status, v.code], [400, "bad_request"]);
@@ -247,107 +255,6 @@ describe("what an app asks and sends (SPEC.md § 5.10)", () => {
 });
 
 // The server.
-
-function document(changes: Doc = {}): Doc {
-  const out: Doc = {
-    schema: 1,
-    consent: FIRST,
-    uses: ["view", "messages"],
-    refused: [],
-    app: APP,
-    system: SYSTEM,
-    apps: [{ title_id: GAME, app_id: GAME, type: "base", version_code: 0 }],
-    play: {
-      first_week: "2026-W51",
-      last_week: "2026-W52",
-      partial: ["2026-W52"],
-      titles: [{ title_id: GAME, weeks: { "2026-W51": 340, "2026-W52": 20 } }],
-    },
-    ...changes,
-  };
-  return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
-}
-
-interface Sent {
-  who?: string;
-  console?: string;
-  homebrew?: string;
-  platform?: string | null;
-}
-
-/** A server with `lea` (two consoles, and one without the scope) and `noa`, its clock in the test's hands. */
-class Desk {
-  readonly shelf: Shelf;
-  readonly store: TelemetryStore;
-  at = MONDAY;
-
-  private constructor(shelf: Shelf, store: TelemetryStore) {
-    this.shelf = shelf;
-    this.store = store;
-    this.records.now = () => new Date(this.at);
-  }
-
-  static async open(store: TelemetryStore, settings: Partial<TelemetrySettings> = {}): Promise<Desk> {
-    const telemetrySettings = { uses: tm.USES, ...settings };
-    const desk = new Desk(await Shelf.open({ telemetry: store, telemetrySettings }), store);
-    await desk.shelf.pair("lea", "lea-2");
-    await desk.shelf.pair("lea", "deck", ["library"]);
-    return desk;
-  }
-
-  get records(): TelemetryRecords {
-    return this.shelf.app.telemetry as TelemetryRecords;
-  }
-  id(device: string): string {
-    return this.shelf.ids.get(device) as string;
-  }
-
-  call(who: string | undefined, method: string, path = "", body?: unknown): Promise<Answer> {
-    return this.shelf.call(who, method, `/telemetry${path}`, body);
-  }
-  send(doc: Doc = document(), to: Sent = {}): Promise<Answer> {
-    const { who = "lea", console: id = CONSOLE, homebrew = SHELF, platform = "switch" } = to;
-    const headers: Record<string, string> = platform !== null ? { "Lantern-Platform": platform } : {};
-    return this.shelf.call(who, "PUT", `/telemetry/${id}/${homebrew}`, doc, headers);
-  }
-  async sent(status: number, doc?: Doc, to?: Sent): Promise<Doc> {
-    const r = await this.send(doc, to);
-    assert.equal(r.status, status, JSON.stringify(r.json));
-    assert.deepEqual(validate("telemetry-entry", r.json), []);
-    return r.json;
-  }
-  async refused(status: number, code: string, doc?: Doc, to?: Sent): Promise<Answer> {
-    const r = await this.send(doc, to);
-    assert.deepEqual([r.status, r.code], [status, code], JSON.stringify([doc, to]));
-    return r;
-  }
-  async items(who = "lea"): Promise<Doc[]> {
-    const r = await this.call(who, "GET");
-    assert.equal(r.status, 200);
-    assert.deepEqual(validate("telemetry-entries", r.json), []);
-    return r.items;
-  }
-  async entry(path = ONE): Promise<Doc> {
-    const r = await this.call("lea", "GET", path);
-    assert.equal(r.status, 200, JSON.stringify(r.json));
-    assert.deepEqual(validate("telemetry-entry", r.json), []);
-    return r.json;
-  }
-  async erase(path = "", who = "lea"): Promise<number> {
-    return (await this.call(who, "DELETE", path)).status;
-  }
-  async hello(who?: string): Promise<{ features: Doc; limits: Doc; telemetry?: Doc }> {
-    const { json } = await this.shelf.call(who, "GET", "/");
-    return json as unknown as { features: Doc; limits: Doc; telemetry?: Doc };
-  }
-  /** All that the store holds, as text. */
-  async everything(): Promise<string> {
-    const out: unknown[] = [];
-    for (const e of await this.store.entries())
-      out.push([e, await this.store.document(e), await this.store.history(e)]);
-    return JSON.stringify(out);
-  }
-}
 
 describe("telemetry, its owner's settings", () => {
   test("off until its owner names a use: at 0, nothing said of it, and 404 on every route (L-5.10-1, L-5.10-3)", async () => {
@@ -846,6 +753,23 @@ for (const [kind, make] of stores) {
       await s.forget("lea");
       assert.deepEqual(await s.entries(), [hers]);
       assert.equal(await s.ended(LEA), undefined);
+    });
+
+    test("the rankings are kept, one at a time, and name nobody", async () => {
+      const s = store();
+      const { since: _since, ...rest } = ENTRY;
+      const kept = await s.save({ ...rest, uses: ["rankings"], rankingsAccounts: 3 }, {});
+      assert.deepEqual(await s.entries(), [kept]);
+      assert.equal(kept.rankingsAccounts, 3);
+      assert.equal(await s.rankings(), undefined);
+      for (const week of ["2026-W51", "2026-W52"]) {
+        await s.keepRankings({ period: [week] });
+        assert.deepEqual(await s.rankings(), { period: [week] });
+      }
+      await s.forget("lea");
+      assert.deepEqual(await s.rankings(), { period: ["2026-W52"] });
+      await s.keepRankings(undefined);
+      assert.equal(await s.rankings(), undefined);
     });
   });
 }

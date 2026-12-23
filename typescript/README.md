@@ -300,7 +300,8 @@ const id = kept.console ?? newConsoleId(); // drawn at random, never from the ha
 let agreed = kept.agreement ? Agreement.fromJSON(JSON.parse(kept.agreement)) : undefined;
 let plan = await client.planTelemetry(agreed);
 if (plan.ask) {
-  // Name the server, each section, each use, how long a history is kept; nothing is ticked beforehand.
+  // Name the server, each section, each use, how long a history is kept, from how many accounts a game is ranked;
+  // nothing is ticked beforehand.
   agreed = plan.answered(await myScreen(plan.ask)); // { sections, uses } they accepted; {}: refused, for good
   kept.agreement = JSON.stringify(agreed);
   plan = await client.planTelemetry(agreed);
@@ -331,7 +332,11 @@ agreed = agreed?.without("play");
 ```
 
 - `planTelemetry()` asks for what is new only: a refused section is not asked again, and a longer history than the one
-  agreed to is asked once. A server that does not announce telemetry gets nothing: `ask` and `send` are `undefined`.
+  agreed to is asked once, as are rankings from fewer accounts. A server that does not announce telemetry gets nothing:
+  `ask` and `send` are `undefined`.
+- With the use `rankings`, the screen gives `plan.ask.rankingsAccounts`, and says so when it is 1: a game that one
+  person plays may then show in a list. The rankings themselves are sections (§ 6.5): `rankingOf(section)` says which
+  one a shelf is, to title it in the user's language, and nothing for a kind it does not know.
 - `document()` leaves out what was not agreed to, says what was refused, gives `undefined` when nothing may be sent, and
   throws `DocumentError` for what a server would not take. A section not given is not known, which is not the same as an
   empty one.
@@ -903,7 +908,8 @@ What `LanternApp` serves, with `accounts`:
 - the handshake, `library` (filters, sorts, sealed cursors, what is missing,
   files with `ETag`, `Repr-Digest` and ranges), `changes` with a journal,
   `sections` (§ 6.5: a Library's `sections()`, `MemoryLibrary.addSection()`;
-  their apps of the caller's platform and within its rating cap), `titles`,
+  their apps of the caller's platform and within its rating cap; the
+  [rankings](#rankings) come after them), `titles`,
   `homebrew`, `cheats`; problem+json for every error; `ETag` and `304`,
   `Cache-Control` and `Vary`; JSON compressed as `Accept-Encoding` asks
   (zstd, gzip); `Date` on every response;
@@ -982,7 +988,7 @@ What `LanternApp` serves, with `accounts`:
   giving a new generation; `MemorySyncStore` keeps it in memory.
 
 A family it is not given (no `saves`, no `requests`, no `messages`, no `telemetry`, a Library without
-`sections()`) is at 0 in the handshake, and its routes answer `404`. The
+`sections()` and no rankings) is at 0 in the handshake, and its routes answer `404`. The
 adapters read a body up to `app.bodyLimit` (a backup in one request, an
 upload's chunk, a cheat set, a telemetry document), and answer `413` beyond it. Each piece is usable on its own:
 `jsonResponse()`, `problemResponse()`, `fileResponse()`, `platformOf()`,
@@ -1039,6 +1045,39 @@ await app.telemetry.sweep(); // once a day
   by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted
   to the route with `targeted` or `targets` is refused (L-5.9-49). A `MessageStore` of the server's own keeps them with
   `targets()`, `untarget()` and what `add()` is given.
+
+#### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (§ 5.10, § 6.5):
+
+```ts
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  activity: new SqliteActivityStore("activity.db"), // for the most downloaded; without it, the three others
+  telemetry: new SqliteTelemetryStore("telemetry.db"),
+  telemetrySettings: {
+    uses: ["view", "rankings"],
+    rankingsAccounts: 5, // from how many accounts a game is ranked: 1 or more, 5 by default
+    rankings: ["most-played", "rising", "most-installed", "most-downloaded"], // those the owner wants
+    unranked: [{ platform: "switch", titleId: "0100ABCD00010000" }], // games the owner leaves out
+  },
+  rankingTitles: { "most-played": { en: "Most played", fr: "Les plus joués" } }, // in English by default
+});
+await app.rankings(); // every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- A game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are
+  over; it is ranked from `rankingsAccounts` of them. No list, page or log says how many, or who.
+- The count is kept with the telemetry and made once a week, by whoever asks first: call `app.rankings()` on Mondays,
+  or the activity, kept for `activityDays`, may no longer hold what the most downloaded need. Raising the number counts
+  again at once; lowering it asks the users again, and counts only those who agreed to it.
+- A list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get
+  them, even where the library is public.
+- Turning the use off erases the lists. What a person stops is out of the next count.
+- `countRankings()` is the rule alone, without a store. A `TelemetryStore` of the server's own keeps the last count with
+  `rankings()` and `keepRankings()`.
 
 `PeerServer` is a console's sharing (§ 19.4): one route, a file served by
 its SHA-256 to the holder of a grant that verifies by its server's
