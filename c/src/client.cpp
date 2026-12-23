@@ -206,7 +206,7 @@ LANTERN_API const lantern_handshake* lantern_client_server(const lantern_client*
 
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family)
 {
-    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_APP_BACKUPS)
+    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_TELEMETRY)
         return 0;
     return client->client.offers(static_cast<lantern::Family>(family));
 }
@@ -1078,6 +1078,73 @@ LANTERN_API lantern_status lantern_client_send_admin_message(lantern_client* cli
             settings.body = m.content->text;
     }
     return give(client, client->client.send_admin_message(settings), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_plan_telemetry(lantern_client* client,
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_plan** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    const auto plan
+        = client->client.plan_telemetry(agreed != nullptr ? agreed->agreed : lantern::TelemetryAgreement {});
+    if (!plan)
+        return fail(error, plan.error());
+    *out = box_new<lantern_telemetry_plan>(resource_of(client), lantern_telemetry_plan { *plan });
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_client_send_telemetry(lantern_client* client, const char* console,
+    const char* homebrew, const lantern_telemetry* document, const lantern_telemetry_agreement* agreed,
+    const char* platform, lantern_telemetry_entry** out, lantern_error* error)
+{
+    if (client == nullptr || document == nullptr || agreed == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client,
+        client->client.send_telemetry(
+            text(console), text(homebrew), *as(document), agreed->agreed, text(platform)),
+        out, error);
+}
+
+LANTERN_API lantern_status lantern_client_telemetry(lantern_client* client, const lantern_page_query* page,
+    lantern_telemetry_entries** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.telemetry(page_query(page)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_telemetry_entry(lantern_client* client, const char* console,
+    const char* homebrew, lantern_telemetry_entry** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.telemetry_entry(text(console), text(homebrew)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_stop_telemetry(
+    lantern_client* client, const char* console, const char* homebrew, const char* word, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    if (word == nullptr)
+        return done(client->client.stop_telemetry(text(console), text(homebrew)), error);
+    if (const auto use = lantern::find_telemetry_use(word))
+        return done(client->client.stop_telemetry(text(console), text(homebrew), *use), error);
+    if (const auto section = lantern::find_telemetry_section(word))
+        return done(client->client.stop_telemetry(text(console), text(homebrew), *section), error);
+    // A word that names nothing never becomes "all of it"
+    return usage(error, "word names neither a use nor a section");
+}
+
+LANTERN_API lantern_status lantern_client_stop_all_telemetry(lantern_client* client, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.stop_all_telemetry(), error);
 }
 
 LANTERN_API lantern_status lantern_client_message_image(

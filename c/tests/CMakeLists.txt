@@ -20,6 +20,7 @@ add_custom_command(OUTPUT ${LANTERN_C_VECTORS}
         ${LANTERN_SPEC_DIR}/vectors/min-system.json
         ${LANTERN_SPEC_DIR}/vectors/consoles.json ${LANTERN_SPEC_DIR}/vectors/server-icon.json
         ${LANTERN_SPEC_DIR}/vectors/messages.json
+        ${LANTERN_SPEC_DIR}/vectors/telemetry.json
         ${LANTERN_SPEC_DIR}/examples/v1/homebrew.json ${LANTERN_SPEC_DIR}/examples/v1/handshake.json
     COMMENT "spec/vectors as a C header")
 add_custom_target(lantern_c_vectors DEPENDS ${LANTERN_C_VECTORS})
@@ -51,6 +52,7 @@ set(LANTERN_C_UNIT_SOURCES
     unit/app_backups_server_tests.c
     unit/account_messages_tests.c
     unit/rich_messages_tests.c
+    unit/telemetry_tests.c
     unit/consoles_icon_tests.c
     unit/app_backups_tests.c
     unit/catalog_tests.c

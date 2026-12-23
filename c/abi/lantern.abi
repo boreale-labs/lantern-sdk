@@ -82,6 +82,7 @@ constant LANTERN_FAMILY_SAVES: 5
 constant LANTERN_FAMILY_SECTIONS: 3
 constant LANTERN_FAMILY_SIGNATURES: 9
 constant LANTERN_FAMILY_SYNC: 13
+constant LANTERN_FAMILY_TELEMETRY: 19
 constant LANTERN_FAMILY_TITLES: 1
 constant LANTERN_ICON_ANIMATED: 4
 constant LANTERN_ICON_DIMENSIONS: 5
@@ -161,6 +162,11 @@ constant LANTERN_PLACEMENT_SINGLE_FILE: 0
 constant LANTERN_PLACEMENT_SYSTEM_INSTALLER: 2
 constant LANTERN_POLL_PAIRED: 1
 constant LANTERN_POLL_WAITING: 0
+constant LANTERN_RANKING_MOST_DOWNLOADED: 8
+constant LANTERN_RANKING_MOST_INSTALLED: 4
+constant LANTERN_RANKING_MOST_PLAYED: 1
+constant LANTERN_RANKING_NONE: 0
+constant LANTERN_RANKING_RISING: 2
 constant LANTERN_REFUSE: 2
 constant LANTERN_ROOT_CONSENT: 2
 constant LANTERN_ROOT_FREE: 1
@@ -169,6 +175,16 @@ constant LANTERN_ROOT_OUTSIDE: 0
 constant LANTERN_SYSTEM_OK: 0
 constant LANTERN_SYSTEM_REFUSABLE: 2
 constant LANTERN_SYSTEM_WARN: 1
+constant LANTERN_TELEMETRY_SECTION_APPS: 2
+constant LANTERN_TELEMETRY_SECTION_HOMEBREW: 4
+constant LANTERN_TELEMETRY_SECTION_PLAY: 8
+constant LANTERN_TELEMETRY_SECTION_SYSTEM: 1
+constant LANTERN_TELEMETRY_USE_DOWNLOADS: 16
+constant LANTERN_TELEMETRY_USE_HISTORY: 32
+constant LANTERN_TELEMETRY_USE_MESSAGES: 4
+constant LANTERN_TELEMETRY_USE_RANKINGS: 8
+constant LANTERN_TELEMETRY_USE_STATISTICS: 2
+constant LANTERN_TELEMETRY_USE_VIEW: 1
 constant LANTERN_TRANSPORT_CURL: 1
 constant LANTERN_TRANSPORT_MBEDTLS: 2
 constant LANTERN_TRUST_CA: 0
@@ -178,8 +194,9 @@ constant LANTERN_UNAVAILABLE: 1
 constant LANTERN_WARN: 1
 define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
+define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 33
+define LANTERN_C_API_VERSION: 34
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -190,7 +207,9 @@ define LANTERN_SAVE_CHUNK_SIZE: 65536
 define LANTERN_SAVE_HEADER_SIZE: 88
 define LANTERN_SAVE_SCHEME: "lantern-save-e2e-1"
 define LANTERN_SPEC_DRAFT: "0.11"
+define LANTERN_TELEMETRY_WEEKS: 12
 define LANTERN_VERSION_STRING: "0.5.0"
+define LANTERN_WEEK_SIZE: 9
 function lantern_about_get_account_url: lantern_str lantern_about_get_account_url(const lantern_about*value)
 function lantern_about_get_icon: const lantern_server_icon*lantern_about_get_icon(const lantern_about*value)
 function lantern_about_get_provider: lantern_str lantern_about_get_provider(const lantern_about*value)
@@ -508,6 +527,7 @@ function lantern_client_open_app_backup: lantern_status lantern_client_open_app_
 function lantern_client_open_upload: lantern_status lantern_client_open_upload(lantern_client*client, const char*title_id, const lantern_upload_request*request, const char*platform, lantern_upload_session**out, lantern_error*error)
 function lantern_client_peer_holds: lantern_status lantern_client_peer_holds(lantern_client*client, const lantern_peer_endpoint*peer, const lantern_grant*grant, bool*holds, lantern_error*error)
 function lantern_client_peer_holds_with_trust: lantern_status lantern_client_peer_holds_with_trust(lantern_client*client, const lantern_peer_endpoint*peer, const lantern_peer_identity*identity, const lantern_grant*grant, lantern_peer_trust*trust, bool*holds, lantern_error*error)
+function lantern_client_plan_telemetry: lantern_status lantern_client_plan_telemetry(lantern_client*client, const lantern_telemetry_agreement*agreed, lantern_telemetry_plan**out, lantern_error*error)
 function lantern_client_poll_pairing: lantern_status lantern_client_poll_pairing(lantern_client*client, lantern_pairing*pairing, lantern_credential_store*store, lantern_poll_state*state, lantern_error*error)
 function lantern_client_remove_message: lantern_status lantern_client_remove_message(lantern_client*client, const char*id, lantern_error*error)
 function lantern_client_replace_cheat_set: lantern_status lantern_client_replace_cheat_set(lantern_client*client, const char*id, const lantern_cheat_write*set, lantern_error*error)
@@ -519,6 +539,7 @@ function lantern_client_sections: lantern_status lantern_client_sections(lantern
 function lantern_client_send_admin_message: lantern_status lantern_client_send_admin_message(lantern_client*client, const lantern_admin_message_create*message, lantern_message**out, lantern_error*error)
 function lantern_client_send_app_backup: lantern_status lantern_client_send_app_backup(lantern_client*client, const char*homebrew, lantern_upload_source*sealed, uint64_t size, const char*platform, lantern_app_backup**out, lantern_error*error)
 function lantern_client_send_message: lantern_status lantern_client_send_message(lantern_client*client, const lantern_message_create*message, lantern_message**out, lantern_error*error)
+function lantern_client_send_telemetry: lantern_status lantern_client_send_telemetry(lantern_client*client, const char*console, const char*homebrew, const lantern_telemetry*document, const lantern_telemetry_agreement*agreed, const char*platform, lantern_telemetry_entry**out, lantern_error*error)
 function lantern_client_server: const lantern_handshake*lantern_client_server(const lantern_client*client)
 function lantern_client_server_icon: lantern_status lantern_client_server_icon(lantern_client*client, lantern_string**out, lantern_error*error)
 function lantern_client_set_bearer_token: lantern_status lantern_client_set_bearer_token(lantern_client*client, const char*token, lantern_error*error)
@@ -528,11 +549,15 @@ function lantern_client_share_views: lantern_status lantern_client_share_views(l
 function lantern_client_sign_in: lantern_status lantern_client_sign_in(lantern_client*client, lantern_credential_store*store, bool*signed_in, lantern_error*error)
 function lantern_client_sign_out: lantern_status lantern_client_sign_out(lantern_client*client, lantern_credential_store*store, bool*revoked, lantern_error*error)
 function lantern_client_start_pairing: lantern_status lantern_client_start_pairing(lantern_client*client, const lantern_pairing_options*options, lantern_pairing**out, lantern_error*error)
+function lantern_client_stop_all_telemetry: lantern_status lantern_client_stop_all_telemetry(lantern_client*client, lantern_error*error)
+function lantern_client_stop_telemetry: lantern_status lantern_client_stop_telemetry(lantern_client*client, const char*console, const char*homebrew, const char*word, lantern_error*error)
 function lantern_client_sync_delete: lantern_status lantern_client_sync_delete(lantern_client*client, const char*collection, lantern_error*error)
 function lantern_client_sync_generation: lantern_str lantern_client_sync_generation(const lantern_client*client)
 function lantern_client_sync_items: lantern_status lantern_client_sync_items(lantern_client*client, const char*collection, bool has_since, uint64_t since, const lantern_page_query*page, lantern_sync_collection**out, lantern_error*error)
 function lantern_client_sync_state: lantern_status lantern_client_sync_state(lantern_client*client, lantern_sync_state**out, lantern_error*error)
 function lantern_client_sync_write: lantern_status lantern_client_sync_write(lantern_client*client, const char*collection, const lantern_sync_item_input*items, size_t count, bool has_if_match, uint64_t if_match, lantern_sync_collection**out, lantern_error*error)
+function lantern_client_telemetry: lantern_status lantern_client_telemetry(lantern_client*client, const lantern_page_query*page, lantern_telemetry_entries**out, lantern_error*error)
+function lantern_client_telemetry_entry: lantern_status lantern_client_telemetry_entry(lantern_client*client, const char*console, const char*homebrew, lantern_telemetry_entry**out, lantern_error*error)
 function lantern_client_title: lantern_status lantern_client_title(lantern_client*client, const char*title_id, lantern_title**out, lantern_error*error)
 function lantern_client_title_changes: lantern_status lantern_client_title_changes(lantern_client*client, const char*since, lantern_title_changes**out, lantern_error*error)
 function lantern_client_titles: lantern_status lantern_client_titles(lantern_client*client, const char*const*ids, size_t count, lantern_titles**out, lantern_error*error)
@@ -624,6 +649,8 @@ function lantern_export_static_library: lantern_status lantern_export_static_lib
 function lantern_file_sink_set: lantern_status lantern_file_sink_set(lantern_file_sink*sink, const lantern_file_info*info, const lantern_file_reader_callbacks*reader)
 function lantern_files_to_remove: lantern_status lantern_files_to_remove(const lantern_package*old_package, const lantern_package*new_package, const lantern_allocator*allocator, lantern_strings**out, lantern_error*error)
 function lantern_find_library: lantern_status lantern_find_library(lantern_transport*transport, const char*address, const char*user_agent, const lantern_limits*limits, const lantern_allocator*allocator, lantern_found_library**out, lantern_error*error)
+function lantern_find_telemetry_section: uint32_t lantern_find_telemetry_section(const char*word)
+function lantern_find_telemetry_use: uint32_t lantern_find_telemetry_use(const char*word)
 function lantern_format_digest_field: void lantern_format_digest_field(const uint8_t digest[32], char out[55])
 function lantern_format_sync_time: void lantern_format_sync_time(int64_t milliseconds, char out[32])
 function lantern_found_library_free: void lantern_found_library_free(lantern_found_library*found)
@@ -816,6 +843,7 @@ function lantern_invitations_get_next: lantern_str lantern_invitations_get_next(
 function lantern_invitations_get_total: bool lantern_invitations_get_total(const lantern_invitations*value, uint64_t*out)
 function lantern_is_activity_kind: bool lantern_is_activity_kind(const char*kind)
 function lantern_is_client_id: bool lantern_is_client_id(const char*text)
+function lantern_is_console_id: bool lantern_is_console_id(const char*text)
 function lantern_is_console_name: bool lantern_is_console_name(const char*name)
 function lantern_is_homebrew_id: bool lantern_is_homebrew_id(const char*id)
 function lantern_is_invitation_code: bool lantern_is_invitation_code(const char*code)
@@ -826,6 +854,8 @@ function lantern_is_platform_name: bool lantern_is_platform_name(const char*name
 function lantern_is_private_host: bool lantern_is_private_host(const char*host)
 function lantern_is_static_path: bool lantern_is_static_path(const char*path)
 function lantern_is_sync_collection: bool lantern_is_sync_collection(const char*name)
+function lantern_iso_week: bool lantern_iso_week(int32_t year, uint32_t month, uint32_t day, char out[LANTERN_WEEK_SIZE])
+function lantern_iso_week_start: bool lantern_iso_week_start(const char*week, int32_t*year, uint32_t*month, uint32_t*day)
 function lantern_journal_position_set: lantern_status lantern_journal_position_set(lantern_journal_position_sink*sink, const char*epoch, uint64_t position, uint64_t oldest)
 function lantern_kept_messages_at: bool lantern_kept_messages_at(const lantern_kept_messages*messages, size_t index, lantern_message_info*out)
 function lantern_kept_messages_count: size_t lantern_kept_messages_count(const lantern_kept_messages*messages)
@@ -958,7 +988,9 @@ function lantern_messages_get_next: lantern_str lantern_messages_get_next(const 
 function lantern_messages_get_total: bool lantern_messages_get_total(const lantern_messages*value, uint64_t*out)
 function lantern_messages_get_unread: bool lantern_messages_get_unread(const lantern_messages*value, uint64_t*out)
 function lantern_messages_get_unread_quiet: bool lantern_messages_get_unread_quiet(const lantern_messages*value, uint64_t*out)
+function lantern_minutes_played: bool lantern_minutes_played(const lantern_telemetry*document, const char*title_id, const char*week, uint64_t*minutes, bool*whole)
 function lantern_mirror_get_url: lantern_str lantern_mirror_get_url(const lantern_mirror*value)
+function lantern_new_console_id: lantern_status lantern_new_console_id(lantern_random*random, char out[LANTERN_CONSOLE_ID_SIZE], lantern_error*error)
 function lantern_nup_files_create: lantern_status lantern_nup_files_create(const char*title, const char*app_id, int64_t version_code, uint64_t size, bool fat32, const lantern_allocator*allocator, lantern_nup_files**out, lantern_error*error)
 function lantern_nup_files_free: void lantern_nup_files_free(lantern_nup_files*files)
 function lantern_nup_files_get_count: size_t lantern_nup_files_get_count(const lantern_nup_files*files)
@@ -1060,6 +1092,7 @@ function lantern_pick_package: lantern_status lantern_pick_package(const lantern
 function lantern_pin_store_create: lantern_status lantern_pin_store_create(const lantern_pin_callbacks*callbacks, const lantern_allocator*allocator, lantern_pin_store**out, lantern_error*error)
 function lantern_pin_store_free: void lantern_pin_store_free(lantern_pin_store*store)
 function lantern_plan_install: lantern_status lantern_plan_install(const lantern_homebrew*entry, const lantern_package*package, const lantern_allocator*allocator, lantern_install_plan**out, lantern_error*error)
+function lantern_plan_telemetry: lantern_status lantern_plan_telemetry(const lantern_handshake*handshake, const lantern_telemetry_agreement*agreed, const lantern_allocator*allocator, lantern_telemetry_plan**out, lantern_error*error)
 function lantern_platform_sink_add: lantern_status lantern_platform_sink_add(lantern_platform_sink*sink, const char*platform)
 function lantern_port_engine_get_license: lantern_str lantern_port_engine_get_license(const lantern_port_engine*value)
 function lantern_port_engine_get_name: lantern_str lantern_port_engine_get_name(const lantern_port_engine*value)
@@ -1144,6 +1177,9 @@ function lantern_read_shutdown_event: lantern_status lantern_read_shutdown_event
 function lantern_read_sync_collection: lantern_status lantern_read_sync_collection(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_sync_collection**out, lantern_error*error)
 function lantern_read_sync_event: lantern_status lantern_read_sync_event(const char*data, size_t size, const lantern_allocator*allocator, lantern_sync_event**out, lantern_error*error)
 function lantern_read_sync_state: lantern_status lantern_read_sync_state(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_sync_state**out, lantern_error*error)
+function lantern_read_telemetry: lantern_status lantern_read_telemetry(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_telemetry**out, lantern_error*error)
+function lantern_read_telemetry_entries: lantern_status lantern_read_telemetry_entries(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_telemetry_entries**out, lantern_error*error)
+function lantern_read_telemetry_entry: lantern_status lantern_read_telemetry_entry(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_telemetry_entry**out, lantern_error*error)
 function lantern_read_title: lantern_status lantern_read_title(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_title**out, lantern_error*error)
 function lantern_read_title_changes: lantern_status lantern_read_title_changes(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_title_changes**out, lantern_error*error)
 function lantern_read_title_request: lantern_status lantern_read_title_request(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_title_request**out, lantern_error*error)
@@ -1248,6 +1284,7 @@ function lantern_section_get_period: const lantern_section_period*lantern_sectio
 function lantern_section_get_title: lantern_str lantern_section_get_title(const lantern_section*value)
 function lantern_section_period_get_first_week: lantern_str lantern_section_period_get_first_week(const lantern_section_period*value)
 function lantern_section_period_get_last_week: lantern_str lantern_section_period_get_last_week(const lantern_section_period*value)
+function lantern_section_ranking: lantern_ranking lantern_section_ranking(const lantern_section*section)
 function lantern_section_sink_add: lantern_status lantern_section_sink_add(lantern_section_sink*sink, const lantern_section_entry*section)
 function lantern_sections_free: void lantern_sections_free(lantern_sections*value)
 function lantern_sections_get_sections_at: const lantern_section*lantern_sections_get_sections_at(const lantern_sections*value, size_t index)
@@ -1372,6 +1409,101 @@ function lantern_system_decider_create: lantern_status lantern_system_decider_cr
 function lantern_system_decider_free: void lantern_system_decider_free(lantern_system_decider*decider)
 function lantern_system_version_from_packed: lantern_status lantern_system_version_from_packed(int64_t value, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_target_uri: lantern_status lantern_target_uri(const char*url, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
+function lantern_telemetry_agreement_accepted: bool lantern_telemetry_agreement_accepted(const lantern_telemetry_agreement*agreed, lantern_telemetry_choice*out)
+function lantern_telemetry_agreement_free: void lantern_telemetry_agreement_free(lantern_telemetry_agreement*agreed)
+function lantern_telemetry_agreement_read: lantern_status lantern_telemetry_agreement_read(const char*text, size_t size, const lantern_allocator*allocator, lantern_telemetry_agreement**out, lantern_error*error)
+function lantern_telemetry_agreement_stop: void lantern_telemetry_agreement_stop(lantern_telemetry_agreement*agreed, uint32_t sections, uint32_t uses)
+function lantern_telemetry_agreement_stop_all: void lantern_telemetry_agreement_stop_all(lantern_telemetry_agreement*agreed)
+function lantern_telemetry_agreement_take: void lantern_telemetry_agreement_take(lantern_telemetry_agreement*agreed, const lantern_telemetry_entry*entry)
+function lantern_telemetry_agreement_told: bool lantern_telemetry_agreement_told(const lantern_telemetry_agreement*agreed, lantern_telemetry_choice*out)
+function lantern_telemetry_agreement_write: lantern_status lantern_telemetry_agreement_write(const lantern_telemetry_agreement*agreed, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
+function lantern_telemetry_app_get_app_id: lantern_str lantern_telemetry_app_get_app_id(const lantern_telemetry_app*value)
+function lantern_telemetry_app_get_title_id: lantern_str lantern_telemetry_app_get_title_id(const lantern_telemetry_app*value)
+function lantern_telemetry_app_get_type: lantern_str lantern_telemetry_app_get_type(const lantern_telemetry_app*value)
+function lantern_telemetry_app_get_version_code: bool lantern_telemetry_app_get_version_code(const lantern_telemetry_app*value, uint64_t*out)
+function lantern_telemetry_app_get_version_name: lantern_str lantern_telemetry_app_get_version_name(const lantern_telemetry_app*value)
+function lantern_telemetry_draft_create: lantern_status lantern_telemetry_draft_create(const lantern_client_app_input*app, const lantern_allocator*allocator, lantern_telemetry_draft**out, lantern_error*error)
+function lantern_telemetry_draft_document: const lantern_telemetry*lantern_telemetry_draft_document(const lantern_telemetry_draft*draft)
+function lantern_telemetry_draft_free: void lantern_telemetry_draft_free(lantern_telemetry_draft*draft)
+function lantern_telemetry_draft_set_apps: lantern_status lantern_telemetry_draft_set_apps(lantern_telemetry_draft*draft, const lantern_telemetry_app_input*apps, size_t count, lantern_error*error)
+function lantern_telemetry_draft_set_homebrew: lantern_status lantern_telemetry_draft_set_homebrew(lantern_telemetry_draft*draft, const lantern_telemetry_homebrew_input*homebrew, size_t count, lantern_error*error)
+function lantern_telemetry_draft_set_play: lantern_status lantern_telemetry_draft_set_play(lantern_telemetry_draft*draft, const char*first_week, const char*last_week, const char*const*partial, size_t partial_count, const lantern_telemetry_minutes*played, size_t played_count, lantern_error*error)
+function lantern_telemetry_draft_set_system: lantern_status lantern_telemetry_draft_set_system(lantern_telemetry_draft*draft, const lantern_telemetry_system_input*system, lantern_error*error)
+function lantern_telemetry_entries_free: void lantern_telemetry_entries_free(lantern_telemetry_entries*value)
+function lantern_telemetry_entries_get_items_at: const lantern_telemetry_entry*lantern_telemetry_entries_get_items_at(const lantern_telemetry_entries*value, size_t index)
+function lantern_telemetry_entries_get_items_count: size_t lantern_telemetry_entries_get_items_count(const lantern_telemetry_entries*value)
+function lantern_telemetry_entries_get_next: lantern_str lantern_telemetry_entries_get_next(const lantern_telemetry_entries*value)
+function lantern_telemetry_entries_get_total: bool lantern_telemetry_entries_get_total(const lantern_telemetry_entries*value, uint64_t*out)
+function lantern_telemetry_entry_free: void lantern_telemetry_entry_free(lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_console: lantern_str lantern_telemetry_entry_get_console(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_device: lantern_str lantern_telemetry_entry_get_device(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_device_id: lantern_str lantern_telemetry_entry_get_device_id(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_history: const lantern_telemetry_entry_history*lantern_telemetry_entry_get_history(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_homebrew: lantern_str lantern_telemetry_entry_get_homebrew(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_platform: lantern_str lantern_telemetry_entry_get_platform(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_received: lantern_str lantern_telemetry_entry_get_received(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_refused_at: lantern_str lantern_telemetry_entry_get_refused_at(const lantern_telemetry_entry*value, size_t index)
+function lantern_telemetry_entry_get_refused_count: size_t lantern_telemetry_entry_get_refused_count(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_sections_at: lantern_str lantern_telemetry_entry_get_sections_at(const lantern_telemetry_entry*value, size_t index)
+function lantern_telemetry_entry_get_sections_count: size_t lantern_telemetry_entry_get_sections_count(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_size: bool lantern_telemetry_entry_get_size(const lantern_telemetry_entry*value, uint64_t*out)
+function lantern_telemetry_entry_get_stopped_at: lantern_str lantern_telemetry_entry_get_stopped_at(const lantern_telemetry_entry*value, size_t index)
+function lantern_telemetry_entry_get_stopped_count: size_t lantern_telemetry_entry_get_stopped_count(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_telemetry: const lantern_telemetry*lantern_telemetry_entry_get_telemetry(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_get_uses_at: lantern_str lantern_telemetry_entry_get_uses_at(const lantern_telemetry_entry*value, size_t index)
+function lantern_telemetry_entry_get_uses_count: size_t lantern_telemetry_entry_get_uses_count(const lantern_telemetry_entry*value)
+function lantern_telemetry_entry_history_get_days: bool lantern_telemetry_entry_history_get_days(const lantern_telemetry_entry_history*value, bool*is_null, uint64_t*out)
+function lantern_telemetry_entry_history_get_since: lantern_str lantern_telemetry_entry_history_get_since(const lantern_telemetry_entry_history*value)
+function lantern_telemetry_free: void lantern_telemetry_free(lantern_telemetry*value)
+function lantern_telemetry_get_app: const lantern_client_app*lantern_telemetry_get_app(const lantern_telemetry*value)
+function lantern_telemetry_get_apps_at: const lantern_telemetry_app*lantern_telemetry_get_apps_at(const lantern_telemetry*value, size_t index)
+function lantern_telemetry_get_apps_count: size_t lantern_telemetry_get_apps_count(const lantern_telemetry*value)
+function lantern_telemetry_get_consent: lantern_str lantern_telemetry_get_consent(const lantern_telemetry*value)
+function lantern_telemetry_get_history_days: bool lantern_telemetry_get_history_days(const lantern_telemetry*value, bool*is_null, uint64_t*out)
+function lantern_telemetry_get_homebrew_at: const lantern_telemetry_homebrew*lantern_telemetry_get_homebrew_at(const lantern_telemetry*value, size_t index)
+function lantern_telemetry_get_homebrew_count: size_t lantern_telemetry_get_homebrew_count(const lantern_telemetry*value)
+function lantern_telemetry_get_play: const lantern_telemetry_play*lantern_telemetry_get_play(const lantern_telemetry*value)
+function lantern_telemetry_get_rankings_accounts: bool lantern_telemetry_get_rankings_accounts(const lantern_telemetry*value, uint64_t*out)
+function lantern_telemetry_get_refused_at: lantern_str lantern_telemetry_get_refused_at(const lantern_telemetry*value, size_t index)
+function lantern_telemetry_get_refused_count: size_t lantern_telemetry_get_refused_count(const lantern_telemetry*value)
+function lantern_telemetry_get_system: const lantern_telemetry_system*lantern_telemetry_get_system(const lantern_telemetry*value)
+function lantern_telemetry_get_uses_at: lantern_str lantern_telemetry_get_uses_at(const lantern_telemetry*value, size_t index)
+function lantern_telemetry_get_uses_count: size_t lantern_telemetry_get_uses_count(const lantern_telemetry*value)
+function lantern_telemetry_has_apps: bool lantern_telemetry_has_apps(const lantern_telemetry*value)
+function lantern_telemetry_has_homebrew: bool lantern_telemetry_has_homebrew(const lantern_telemetry*value)
+function lantern_telemetry_homebrew_get_build: bool lantern_telemetry_homebrew_get_build(const lantern_telemetry_homebrew*value, uint64_t*out)
+function lantern_telemetry_homebrew_get_id: lantern_str lantern_telemetry_homebrew_get_id(const lantern_telemetry_homebrew*value)
+function lantern_telemetry_homebrew_get_name: lantern_str lantern_telemetry_homebrew_get_name(const lantern_telemetry_homebrew*value)
+function lantern_telemetry_homebrew_get_source: lantern_str lantern_telemetry_homebrew_get_source(const lantern_telemetry_homebrew*value)
+function lantern_telemetry_homebrew_get_version: lantern_str lantern_telemetry_homebrew_get_version(const lantern_telemetry_homebrew*value)
+function lantern_telemetry_module_get_id: lantern_str lantern_telemetry_module_get_id(const lantern_telemetry_module*value)
+function lantern_telemetry_module_get_name: lantern_str lantern_telemetry_module_get_name(const lantern_telemetry_module*value)
+function lantern_telemetry_module_get_version: lantern_str lantern_telemetry_module_get_version(const lantern_telemetry_module*value)
+function lantern_telemetry_plan_answer: lantern_status lantern_telemetry_plan_answer(const lantern_telemetry_plan*plan, uint32_t sections, uint32_t uses, lantern_random*random, const lantern_allocator*allocator, lantern_telemetry_agreement**out, lantern_error*error)
+function lantern_telemetry_plan_ask: bool lantern_telemetry_plan_ask(const lantern_telemetry_plan*plan, lantern_telemetry_choice*out)
+function lantern_telemetry_plan_free: void lantern_telemetry_plan_free(lantern_telemetry_plan*plan)
+function lantern_telemetry_plan_prepare: lantern_status lantern_telemetry_plan_prepare(const lantern_telemetry_plan*plan, lantern_telemetry_draft*draft, bool*may_send, lantern_error*error)
+function lantern_telemetry_plan_send: bool lantern_telemetry_plan_send(const lantern_telemetry_plan*plan, lantern_telemetry_choice*out)
+function lantern_telemetry_play_get_first_week: lantern_str lantern_telemetry_play_get_first_week(const lantern_telemetry_play*value)
+function lantern_telemetry_play_get_last_week: lantern_str lantern_telemetry_play_get_last_week(const lantern_telemetry_play*value)
+function lantern_telemetry_play_get_partial_at: lantern_str lantern_telemetry_play_get_partial_at(const lantern_telemetry_play*value, size_t index)
+function lantern_telemetry_play_get_partial_count: size_t lantern_telemetry_play_get_partial_count(const lantern_telemetry_play*value)
+function lantern_telemetry_play_get_titles_at: const lantern_telemetry_play_title*lantern_telemetry_play_get_titles_at(const lantern_telemetry_play*value, size_t index)
+function lantern_telemetry_play_get_titles_count: size_t lantern_telemetry_play_get_titles_count(const lantern_telemetry_play*value)
+function lantern_telemetry_play_title_get_title_id: lantern_str lantern_telemetry_play_title_get_title_id(const lantern_telemetry_play_title*value)
+function lantern_telemetry_play_title_get_weeks_at: bool lantern_telemetry_play_title_get_weeks_at(const lantern_telemetry_play_title*value, size_t index, lantern_str*key, uint64_t*out)
+function lantern_telemetry_play_title_get_weeks_count: size_t lantern_telemetry_play_title_get_weeks_count(const lantern_telemetry_play_title*value)
+function lantern_telemetry_problem: const char*lantern_telemetry_problem(const lantern_telemetry*document)
+function lantern_telemetry_section_word: const char*lantern_telemetry_section_word(uint32_t section)
+function lantern_telemetry_system_custom_get_name: lantern_str lantern_telemetry_system_custom_get_name(const lantern_telemetry_system_custom*value)
+function lantern_telemetry_system_custom_get_version: lantern_str lantern_telemetry_system_custom_get_version(const lantern_telemetry_system_custom*value)
+function lantern_telemetry_system_get_custom: const lantern_telemetry_system_custom*lantern_telemetry_system_get_custom(const lantern_telemetry_system*value)
+function lantern_telemetry_system_get_model: lantern_str lantern_telemetry_system_get_model(const lantern_telemetry_system*value)
+function lantern_telemetry_system_get_modules_at: const lantern_telemetry_module*lantern_telemetry_system_get_modules_at(const lantern_telemetry_system*value, size_t index)
+function lantern_telemetry_system_get_modules_count: size_t lantern_telemetry_system_get_modules_count(const lantern_telemetry_system*value)
+function lantern_telemetry_system_get_version: lantern_str lantern_telemetry_system_get_version(const lantern_telemetry_system*value)
+function lantern_telemetry_system_has_modules: bool lantern_telemetry_system_has_modules(const lantern_telemetry_system*value)
+function lantern_telemetry_use_word: const char*lantern_telemetry_use_word(uint32_t use)
 function lantern_title_changes_free: void lantern_title_changes_free(lantern_title_changes*value)
 function lantern_title_changes_get_more: bool lantern_title_changes_get_more(const lantern_title_changes*value, bool*out)
 function lantern_title_changes_get_removed_at: const lantern_removed_title*lantern_title_changes_get_removed_at(const lantern_title_changes*value, size_t index)
@@ -1485,6 +1617,7 @@ function lantern_wish_get_platform: lantern_str lantern_wish_get_platform(const 
 function lantern_wish_get_title_id: lantern_str lantern_wish_get_title_id(const lantern_wish*value)
 function lantern_wish_key: lantern_status lantern_wish_key(const char*platform, const char*title_id, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_write_installed: lantern_status lantern_write_installed(const lantern_installed_input*installed, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
+function lantern_write_telemetry: lantern_status lantern_write_telemetry(const lantern_telemetry*document, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_write_wish: lantern_status lantern_write_wish(const lantern_wish_input*wish, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_xchacha20poly1305_open: lantern_status lantern_xchacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[24], const uint8_t*aad, size_t aad_size, const uint8_t*sealed, size_t sealed_size, uint8_t*plain, lantern_error*error)
 function lantern_xchacha20poly1305_seal: lantern_status lantern_xchacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[24], const uint8_t*aad, size_t aad_size, const uint8_t*plain, size_t size, uint8_t*sealed, lantern_error*error)
@@ -1662,6 +1795,20 @@ opaque lantern_sync_state
 opaque lantern_sync_state_collections
 opaque lantern_sync_store
 opaque lantern_system_decider
+opaque lantern_telemetry
+opaque lantern_telemetry_agreement
+opaque lantern_telemetry_app
+opaque lantern_telemetry_draft
+opaque lantern_telemetry_entries
+opaque lantern_telemetry_entry
+opaque lantern_telemetry_entry_history
+opaque lantern_telemetry_homebrew
+opaque lantern_telemetry_module
+opaque lantern_telemetry_plan
+opaque lantern_telemetry_play
+opaque lantern_telemetry_play_title
+opaque lantern_telemetry_system
+opaque lantern_telemetry_system_custom
 opaque lantern_title
 opaque lantern_title_changes
 opaque lantern_title_changes_sink
@@ -1820,6 +1967,12 @@ struct lantern_sync_item_input: const char*key; const char*value; bool deleted; 
 struct lantern_sync_merge: size_t struct_size; bool replaced; int64_t updated
 struct lantern_system_callbacks: size_t struct_size; void*user; bool(*proceed)(void*user, const lantern_system_check*check); void(*release)(void*user)
 struct lantern_system_check: size_t struct_size; lantern_system_decision decision; lantern_str says; lantern_str version; bool exact
+struct lantern_telemetry_app_input: const char*title_id; const char*app_id; const char*type; uint64_t version_code; const char*version_name
+struct lantern_telemetry_choice: size_t struct_size; uint32_t sections; uint32_t uses; bool history_without_limit; uint64_t history_days; uint64_t rankings_accounts
+struct lantern_telemetry_homebrew_input: const char*id; const char*name; const char*version; bool has_build; uint64_t build; const char*source
+struct lantern_telemetry_minutes: const char*title_id; const char*week; uint64_t minutes
+struct lantern_telemetry_module_input: const char*id; const char*name; const char*version
+struct lantern_telemetry_system_input: size_t struct_size; const char*model; const char*version; const char*custom_name; const char*custom_version; bool has_modules; const lantern_telemetry_module_input*modules; size_t module_count
 struct lantern_text_choice: const char*id; const char*label
 struct lantern_text_item: const lantern_text_run*runs; size_t run_count
 struct lantern_text_run: const char*text; bool bold
@@ -1857,6 +2010,7 @@ typedef lantern_peer_state: int32_t
 typedef lantern_pin_verdict: int32_t
 typedef lantern_placement: int32_t
 typedef lantern_poll_state: int32_t
+typedef lantern_ranking: uint32_t
 typedef lantern_root_match: int32_t
 typedef lantern_status: int32_t
 typedef lantern_system_decision: int32_t

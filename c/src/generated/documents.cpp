@@ -4171,6 +4171,477 @@ LANTERN_API lantern_str lantern_app_backups_get_next(const lantern_app_backups* 
     return v ? view(v->next) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_telemetry_system_custom_get_name(const lantern_telemetry_system_custom* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_system_custom_get_version(const lantern_telemetry_system_custom* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->version) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_module_get_id(const lantern_telemetry_module* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_module_get_name(const lantern_telemetry_module* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_module_get_version(const lantern_telemetry_module* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->version) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_system_get_model(const lantern_telemetry_system* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->model) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_system_get_version(const lantern_telemetry_system* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->version) : empty_str();
+}
+
+LANTERN_API const lantern_telemetry_system_custom* lantern_telemetry_system_get_custom(const lantern_telemetry_system* value)
+{
+    const auto* v = as(value);
+    return v && v->custom ? wrap(&*v->custom) : nullptr;
+}
+
+LANTERN_API bool lantern_telemetry_system_has_modules(const lantern_telemetry_system* value)
+{
+    const auto* v = as(value);
+    return v != nullptr && v->modules.has_value();
+}
+
+LANTERN_API size_t lantern_telemetry_system_get_modules_count(const lantern_telemetry_system* value)
+{
+    const auto* v = as(value);
+    return v && v->modules ? v->modules->size() : 0;
+}
+
+LANTERN_API const lantern_telemetry_module* lantern_telemetry_system_get_modules_at(const lantern_telemetry_system* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || !v->modules || index >= v->modules->size())
+        return nullptr;
+    return wrap(&(*v->modules)[index]);
+}
+
+LANTERN_API lantern_str lantern_telemetry_app_get_title_id(const lantern_telemetry_app* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->title_id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_app_get_app_id(const lantern_telemetry_app* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->app_id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_app_get_type(const lantern_telemetry_app* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->type) : empty_str();
+}
+
+LANTERN_API bool lantern_telemetry_app_get_version_code(const lantern_telemetry_app* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->version_code;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_telemetry_app_get_version_name(const lantern_telemetry_app* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->version_name) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_id(const lantern_telemetry_homebrew* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_name(const lantern_telemetry_homebrew* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_version(const lantern_telemetry_homebrew* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->version) : empty_str();
+}
+
+LANTERN_API bool lantern_telemetry_homebrew_get_build(const lantern_telemetry_homebrew* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->build)
+        return false;
+    *out = *v->build;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_source(const lantern_telemetry_homebrew* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->source) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_play_title_get_title_id(const lantern_telemetry_play_title* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->title_id) : empty_str();
+}
+
+LANTERN_API size_t lantern_telemetry_play_title_get_weeks_count(const lantern_telemetry_play_title* value)
+{
+    const auto* v = as(value);
+    return v ? v->weeks.size() : 0;
+}
+
+LANTERN_API bool lantern_telemetry_play_title_get_weeks_at(const lantern_telemetry_play_title* value, size_t index, lantern_str* key, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->weeks.size())
+        return false;
+    if (key != nullptr)
+        *key = view(v->weeks[index].first);
+    if (out != nullptr)
+        *out = v->weeks[index].second;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_telemetry_play_get_first_week(const lantern_telemetry_play* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->first_week) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_play_get_last_week(const lantern_telemetry_play* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->last_week) : empty_str();
+}
+
+LANTERN_API size_t lantern_telemetry_play_get_partial_count(const lantern_telemetry_play* value)
+{
+    const auto* v = as(value);
+    return v ? v->partial.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_telemetry_play_get_partial_at(const lantern_telemetry_play* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->partial.size())
+        return empty_str();
+    return view(v->partial[index]);
+}
+
+LANTERN_API size_t lantern_telemetry_play_get_titles_count(const lantern_telemetry_play* value)
+{
+    const auto* v = as(value);
+    return v ? v->titles.size() : 0;
+}
+
+LANTERN_API const lantern_telemetry_play_title* lantern_telemetry_play_get_titles_at(const lantern_telemetry_play* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->titles.size())
+        return nullptr;
+    return wrap(&v->titles[index]);
+}
+
+LANTERN_API lantern_str lantern_telemetry_get_consent(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->consent) : empty_str();
+}
+
+LANTERN_API size_t lantern_telemetry_get_uses_count(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v ? v->uses.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_telemetry_get_uses_at(const lantern_telemetry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->uses.size())
+        return empty_str();
+    return view(v->uses[index]);
+}
+
+LANTERN_API bool lantern_telemetry_get_history_days(const lantern_telemetry* value, bool* is_null, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || !v->history_days)
+        return false;
+    if (is_null != nullptr)
+        *is_null = !v->history_days->value;
+    if (out != nullptr)
+        *out = v->history_days->value.value_or(0);
+    return true;
+}
+
+LANTERN_API bool lantern_telemetry_get_rankings_accounts(const lantern_telemetry* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->rankings_accounts)
+        return false;
+    *out = *v->rankings_accounts;
+    return true;
+}
+
+LANTERN_API size_t lantern_telemetry_get_refused_count(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v ? v->refused.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_telemetry_get_refused_at(const lantern_telemetry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->refused.size())
+        return empty_str();
+    return view(v->refused[index]);
+}
+
+LANTERN_API const lantern_client_app* lantern_telemetry_get_app(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v ? wrap(&v->app) : nullptr;
+}
+
+LANTERN_API const lantern_telemetry_system* lantern_telemetry_get_system(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v && v->system ? wrap(&*v->system) : nullptr;
+}
+
+LANTERN_API bool lantern_telemetry_has_apps(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v != nullptr && v->apps.has_value();
+}
+
+LANTERN_API size_t lantern_telemetry_get_apps_count(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v && v->apps ? v->apps->size() : 0;
+}
+
+LANTERN_API const lantern_telemetry_app* lantern_telemetry_get_apps_at(const lantern_telemetry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || !v->apps || index >= v->apps->size())
+        return nullptr;
+    return wrap(&(*v->apps)[index]);
+}
+
+LANTERN_API bool lantern_telemetry_has_homebrew(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v != nullptr && v->homebrew.has_value();
+}
+
+LANTERN_API size_t lantern_telemetry_get_homebrew_count(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v && v->homebrew ? v->homebrew->size() : 0;
+}
+
+LANTERN_API const lantern_telemetry_homebrew* lantern_telemetry_get_homebrew_at(const lantern_telemetry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || !v->homebrew || index >= v->homebrew->size())
+        return nullptr;
+    return wrap(&(*v->homebrew)[index]);
+}
+
+LANTERN_API const lantern_telemetry_play* lantern_telemetry_get_play(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v && v->play ? wrap(&*v->play) : nullptr;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_history_get_since(const lantern_telemetry_entry_history* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->since) : empty_str();
+}
+
+LANTERN_API bool lantern_telemetry_entry_history_get_days(const lantern_telemetry_entry_history* value, bool* is_null, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr)
+        return false;
+    if (is_null != nullptr)
+        *is_null = !v->days.value;
+    if (out != nullptr)
+        *out = v->days.value.value_or(0);
+    return true;
+}
+
+LANTERN_API const lantern_telemetry* lantern_telemetry_entry_get_telemetry(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v && v->telemetry ? wrap(&*v->telemetry) : nullptr;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_platform(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->platform) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_console(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->console) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_homebrew(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->homebrew) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_received(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->received) : empty_str();
+}
+
+LANTERN_API bool lantern_telemetry_entry_get_size(const lantern_telemetry_entry* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->size;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_device(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->device) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_device_id(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->device_id) : empty_str();
+}
+
+LANTERN_API size_t lantern_telemetry_entry_get_uses_count(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? v->uses.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_uses_at(const lantern_telemetry_entry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->uses.size())
+        return empty_str();
+    return view(v->uses[index]);
+}
+
+LANTERN_API size_t lantern_telemetry_entry_get_sections_count(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? v->sections.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_sections_at(const lantern_telemetry_entry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->sections.size())
+        return empty_str();
+    return view(v->sections[index]);
+}
+
+LANTERN_API size_t lantern_telemetry_entry_get_refused_count(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? v->refused.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_refused_at(const lantern_telemetry_entry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->refused.size())
+        return empty_str();
+    return view(v->refused[index]);
+}
+
+LANTERN_API size_t lantern_telemetry_entry_get_stopped_count(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v ? v->stopped.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entry_get_stopped_at(const lantern_telemetry_entry* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->stopped.size())
+        return empty_str();
+    return view(v->stopped[index]);
+}
+
+LANTERN_API const lantern_telemetry_entry_history* lantern_telemetry_entry_get_history(const lantern_telemetry_entry* value)
+{
+    const auto* v = as(value);
+    return v && v->history ? wrap(&*v->history) : nullptr;
+}
+
+LANTERN_API size_t lantern_telemetry_entries_get_items_count(const lantern_telemetry_entries* value)
+{
+    const auto* v = as(value);
+    return v ? v->items.size() : 0;
+}
+
+LANTERN_API const lantern_telemetry_entry* lantern_telemetry_entries_get_items_at(const lantern_telemetry_entries* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->items.size())
+        return nullptr;
+    return wrap(&v->items[index]);
+}
+
+LANTERN_API bool lantern_telemetry_entries_get_total(const lantern_telemetry_entries* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->total)
+        return false;
+    *out = *v->total;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_telemetry_entries_get_next(const lantern_telemetry_entries* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->next) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value)
 {
     const auto* v = as(value);
@@ -4671,6 +5142,27 @@ LANTERN_API lantern_status lantern_read_app_backup(const char* text, size_t size
         [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_app_backup(input, options); });
 }
 
+LANTERN_API lantern_status lantern_read_telemetry(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_telemetry** out, lantern_error* error)
+{
+    return read_text<lantern::Telemetry>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_telemetry(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_telemetry_entry(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_telemetry_entry** out, lantern_error* error)
+{
+    return read_text<lantern::TelemetryEntry>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_telemetry_entry(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_telemetry_entries(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_telemetry_entries** out, lantern_error* error)
+{
+    return read_text<lantern::TelemetryEntries>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_telemetry_entries(input, options); });
+}
+
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error)
 {
@@ -4880,6 +5372,21 @@ LANTERN_API void lantern_app_backups_free(lantern_app_backups* value)
 }
 
 LANTERN_API void lantern_app_backup_free(lantern_app_backup* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_telemetry_free(lantern_telemetry* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_telemetry_entry_free(lantern_telemetry_entry* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_telemetry_entries_free(lantern_telemetry_entries* value)
 {
     unbox(as_mutable(value));
 }

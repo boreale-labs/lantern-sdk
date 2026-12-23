@@ -36,6 +36,8 @@ extern const test_case account_messages_tests[];
 extern const size_t account_messages_test_count;
 extern const test_case rich_messages_tests[];
 extern const size_t rich_messages_test_count;
+extern const test_case telemetry_tests[];
+extern const size_t telemetry_test_count;
 extern const test_case consoles_icon_tests[];
 extern const size_t consoles_icon_test_count;
 extern const test_case app_backups_tests[];
