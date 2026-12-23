@@ -1,7 +1,9 @@
 /**
  * End-to-end encrypted save backups, scheme `lantern-save-e2e-1` (SPEC.md
  * § 9.4): the save key and its id, the recovery phrase and its QR text, and
- * backups encrypted and decrypted in chunks of 64 KiB, as a stream.
+ * backups encrypted and decrypted in chunks of 64 KiB, as a stream. An app's
+ * own backups are of the scheme `lantern-app-e2e-1` (§ 9.5), under the same
+ * save key: give the homebrew's id (`{ homebrew }`) to seal or open one.
  *
  * XChaCha20-Poly1305 is this library's own (src/chacha.ts): WebCrypto has no
  * ChaCha20. HKDF-SHA-256 is WebCrypto's. Nothing here sends anything: of the
@@ -25,12 +27,16 @@ import { concat, fromHex, randomBytes, toHex, utf8 } from "./bytes.ts";
 import { equalBytes, xchacha20poly1305Open, xchacha20poly1305Seal } from "./chacha.ts";
 import type { Encryption } from "./generated/models.ts";
 import { sha256 } from "./sha256.ts";
-import { CODE_ALPHABET } from "./vocabulary.ts";
+import { CODE_ALPHABET, HOMEBREW_ID } from "./vocabulary.ts";
 
 /** The scheme's name, as a backup's `encryption.scheme` says it. */
 export const SCHEME = "lantern-save-e2e-1";
 /** The first 8 bytes of every encrypted backup. */
 export const MAGIC = utf8("LTNE2E01");
+/** The scheme of an app's own backup (SPEC.md § 9.5), as its `encryption.scheme` says it. */
+export const APP_SCHEME = "lantern-app-e2e-1";
+/** The first 8 bytes of every app's own backup. */
+export const APP_MAGIC = utf8("LTNAPP01");
 /** The header's length: magic, key id, wrap nonce, the file key sealed. */
 export const HEADER = 88;
 /** An archive's chunk, before it is sealed. */
@@ -44,6 +50,7 @@ export const KEY_ID = /^[0-9a-f]{16}$/;
 
 const INFO_KEY_ID = utf8("lantern-save-e2e-1 key id");
 const INFO_WRAP = utf8("lantern-save-e2e-1 wrap");
+const INFO_APP_WRAP = "lantern-app-e2e-1 wrap ";
 const CHECK_PREFIX = utf8("lantern-save-key");
 const SYMBOLS = 56;
 
@@ -226,9 +233,18 @@ export class SaveKey {
     return hkdfSha256(this.#raw(), INFO_WRAP, 32);
   }
 
-  /** The `encryption` a backup made with this key is sent with. */
-  async encryption(): Promise<Encryption> {
-    return { scheme: SCHEME, key_id: await this.keyId() };
+  /**
+   * The wrapping key of a homebrew's own backups (SPEC.md § 9.5): 32 bytes of HKDF(info `lantern-app-e2e-1 wrap ` and
+   * its id), so that no app's backup opens as another's. Wipe it after. RangeError when `homebrew` is not an id.
+   */
+  async appWrappingKey(homebrew: string): Promise<Uint8Array> {
+    if (!HOMEBREW_ID.test(homebrew)) throw new RangeError(`${JSON.stringify(homebrew)} is not a homebrew's id`);
+    return hkdfSha256(this.#raw(), utf8(INFO_APP_WRAP + homebrew), 32);
+  }
+
+  /** The `encryption` a backup made with this key is sent with: a save's, or an app's own (`app`). */
+  async encryption(app = false): Promise<Encryption> {
+    return { scheme: app ? APP_SCHEME : SCHEME, key_id: await this.keyId() };
   }
 
   /** Zeroes the key: it can no longer be used. */
@@ -244,14 +260,30 @@ export interface FixedRandom {
   wrapNonce?: Uint8Array;
 }
 
+/** Whose backup it is: with `homebrew`, that app's own (SPEC.md § 9.5); without, a save's (§ 9.4). */
+export interface BackupOf {
+  homebrew?: string;
+}
+
+/** What makes a homebrew's own backups its own, or a save's without one: the first bytes, and the wrapping key. */
+function kindOf(key: SaveKey, homebrew: string | undefined): { magic: Uint8Array; wrapping: Promise<Uint8Array> } {
+  return homebrew === undefined
+    ? { magic: MAGIC, wrapping: key.wrappingKey() }
+    : { magic: APP_MAGIC, wrapping: key.appWrappingKey(homebrew) };
+}
+
 /** The header of a backup, and its file key (wipe it after). */
-async function makeHeader(key: SaveKey, fixed: FixedRandom = {}): Promise<{ header: Uint8Array; fileKey: Uint8Array }> {
+async function makeHeader(
+  key: SaveKey,
+  fixed: FixedRandom & BackupOf = {},
+): Promise<{ header: Uint8Array; fileKey: Uint8Array }> {
   const fileKey = fixed.fileKey !== undefined ? new Uint8Array(fixed.fileKey) : randomBytes(32);
   const nonce = fixed.wrapNonce !== undefined ? new Uint8Array(fixed.wrapNonce) : randomBytes(24);
   if (fileKey.length !== 32 || nonce.length !== 24) throw new RangeError("a file key of 32 bytes, a nonce of 24");
   const id = fromHex(await key.keyId());
-  const head = concat([MAGIC, id]);
-  const wrapping = await key.wrappingKey();
+  const kind = kindOf(key, fixed.homebrew);
+  const head = concat([kind.magic, id]);
+  const wrapping = await kind.wrapping;
   try {
     const sealed = xchacha20poly1305Seal(wrapping, nonce, fileKey, head);
     return { header: concat([head, nonce, sealed]), fileKey };
@@ -296,15 +328,17 @@ export class EncryptedBackup {
 
   /**
    * A backup of an archive read by range (`read(offset, length)`, as an
-   * UploadSource gives it), with a new file key and wrap nonce (L-9.4-3).
+   * UploadSource gives it), with a new file key and wrap nonce (L-9.4-3): a
+   * save's, or with `homebrew` that app's own.
    */
   static async create(
     key: SaveKey,
     archive: { size: number; read(offset: number, length: number): Promise<Uint8Array> },
-    fixed?: FixedRandom,
+    options: FixedRandom & BackupOf = {},
   ): Promise<EncryptedBackup> {
-    const { header, fileKey } = await makeHeader(key, fixed);
-    return new EncryptedBackup(header, fileKey, await key.encryption(), archive.size, (o, l) => archive.read(o, l));
+    const { header, fileKey } = await makeHeader(key, options);
+    const encryption = await key.encryption(options.homebrew !== undefined);
+    return new EncryptedBackup(header, fileKey, encryption, archive.size, (o, l) => archive.read(o, l));
   }
 
   /** Chunk `i` sealed: its bytes, then its tag. */
@@ -384,15 +418,16 @@ async function* rechunk(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>
 
 /**
  * Encrypts an archive as a stream (the header, then each chunk sealed), with
- * a new file key and wrap nonce (`fixed` is for the test vectors alone). Each
- * plaintext chunk is zeroed once sealed; so is the file key at the end.
+ * a new file key and wrap nonce (`fileKey` and `wrapNonce` are for the test
+ * vectors alone): a save's, or with `homebrew` that app's own. Each plaintext
+ * chunk is zeroed once sealed; so is the file key at the end.
  */
 export async function* encrypt(
   key: SaveKey,
   archive: AsyncIterable<Uint8Array> | Iterable<Uint8Array> | Uint8Array,
-  fixed?: FixedRandom,
+  options: FixedRandom & BackupOf = {},
 ): AsyncGenerator<Uint8Array> {
-  const { header, fileKey } = await makeHeader(key, fixed);
+  const { header, fileKey } = await makeHeader(key, options);
   try {
     yield header;
     const source = archive instanceof Uint8Array ? [archive] : archive;
@@ -413,15 +448,19 @@ export async function* encrypt(
 }
 
 /** encrypt() into one array. */
-export async function encryptBytes(key: SaveKey, archive: Uint8Array, fixed?: FixedRandom): Promise<Uint8Array> {
+export async function encryptBytes(
+  key: SaveKey,
+  archive: Uint8Array,
+  options: FixedRandom & BackupOf = {},
+): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
-  for await (const part of encrypt(key, archive, fixed)) parts.push(part);
+  for await (const part of encrypt(key, archive, options)) parts.push(part);
   return concat(parts);
 }
 
-/** The key id a backup's header names, or undefined when it is not a backup of this scheme. */
-export function keyIdOf(header: Uint8Array): string | undefined {
-  if (header.length < 16 || !equalBytes(header.subarray(0, 8), MAGIC)) return undefined;
+/** The key id a backup's header names, or undefined when it is not a save's (with `app`, an app's own). */
+export function keyIdOf(header: Uint8Array, app = false): string | undefined {
+  if (header.length < 16 || !equalBytes(header.subarray(0, 8), app ? APP_MAGIC : MAGIC)) return undefined;
   return toHex(header.subarray(8, 16));
 }
 
@@ -430,11 +469,13 @@ export function keyIdOf(header: Uint8Array): string | undefined {
  * last chunk is known only at the end, so a backup cut short or that goes on
  * after its last chunk throws DecryptionError only then: keep what this gives
  * aside (a `.part` file, memory) and restore it only once the iteration ended
- * without an error (L-9.4-1); decryptBytes() does so in memory.
+ * without an error (L-9.4-1); decryptBytes() does so in memory. With
+ * `homebrew`, that app's own backup: neither a save's nor another app's opens.
  */
 export async function* decrypt(
   key: SaveKey,
   backup: AsyncIterable<Uint8Array> | Iterable<Uint8Array> | Uint8Array,
+  options: BackupOf = {},
 ): AsyncGenerator<Uint8Array> {
   const source = backup instanceof Uint8Array ? [backup] : backup;
   const record = CHUNK + TAG;
@@ -454,7 +495,7 @@ export async function* decrypt(
       if (header === undefined) {
         if (buffer.length < HEADER) continue;
         header = take(HEADER);
-        fileKey = await openHeader(key, header);
+        fileKey = await openHeader(key, header, options.homebrew);
       }
       // A full record followed by more bytes is not the last one.
       while (buffer.length > record) {
@@ -476,13 +517,14 @@ export async function* decrypt(
   }
 }
 
-async function openHeader(key: SaveKey, header: Uint8Array): Promise<Uint8Array> {
-  if (!equalBytes(header.subarray(0, 8), MAGIC))
-    throw new DecryptionError("not an encrypted backup of lantern-save-e2e-1");
+async function openHeader(key: SaveKey, header: Uint8Array, homebrew: string | undefined): Promise<Uint8Array> {
+  const app = homebrew !== undefined;
+  if (keyIdOf(header, app) === undefined)
+    throw new DecryptionError(`not an encrypted backup of ${app ? APP_SCHEME : SCHEME}`);
   const id = toHex(header.subarray(8, 16));
   const mine = await key.keyId();
   if (id !== mine) throw new DecryptionError(`the backup needs the key ${id}, not this one (${mine})`);
-  const wrapping = await key.wrappingKey();
+  const wrapping = await kindOf(key, homebrew).wrapping;
   try {
     const fileKey = xchacha20poly1305Open(
       wrapping,
@@ -490,7 +532,10 @@ async function openHeader(key: SaveKey, header: Uint8Array): Promise<Uint8Array>
       header.subarray(40, 88),
       header.subarray(0, 16),
     );
-    if (fileKey === undefined) throw new DecryptionError("the backup's header does not open: it was changed");
+    if (fileKey === undefined)
+      throw new DecryptionError(
+        `the backup's header does not open: it was changed${app ? ", or is another homebrew's" : ""}`,
+      );
     return fileKey;
   } finally {
     wrapping.fill(0);
@@ -498,10 +543,10 @@ async function openHeader(key: SaveKey, header: Uint8Array): Promise<Uint8Array>
 }
 
 /** The archive of a backup, all or nothing: DecryptionError when any of it does not open. */
-export async function decryptBytes(key: SaveKey, backup: Uint8Array): Promise<Uint8Array> {
+export async function decryptBytes(key: SaveKey, backup: Uint8Array, options: BackupOf = {}): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   try {
-    for await (const part of decrypt(key, backup)) parts.push(part);
+    for await (const part of decrypt(key, backup, options)) parts.push(part);
   } catch (e) {
     for (const part of parts) part.fill(0);
     throw e;
@@ -511,9 +556,9 @@ export async function decryptBytes(key: SaveKey, backup: Uint8Array): Promise<Ui
   return out;
 }
 
-/** The `Lantern-Save-Encryption` header of a backup sent in one request (§ 9.2). */
-export function encryptionHeader(encryption: Encryption): string {
-  if (encryption.scheme !== SCHEME || !KEY_ID.test(encryption.key_id))
+/** The `Lantern-Save-Encryption` header of a backup sent in one request: a save's (§ 9.2), or an app's own (`app`, § 9.5). */
+export function encryptionHeader(encryption: Encryption, app = false): string {
+  if (encryption.scheme !== (app ? APP_SCHEME : SCHEME) || !KEY_ID.test(encryption.key_id))
     throw new RangeError("not an encryption of this scheme");
   return `${encryption.scheme}; key_id=${encryption.key_id}`;
 }

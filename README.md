@@ -7,7 +7,7 @@
 **Lantern · SDK · client · server**
 
 [![ci](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml)
-[![Coming soon](https://img.shields.io/badge/status-coming%20soon-orange.svg)](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme)
+[![Latest release](https://img.shields.io/github/v/release/boreale-labs/lantern-sdk?color=orange)](https://github.com/boreale-labs/lantern-sdk/releases)
 [![Lantern draft 0.11](https://img.shields.io/badge/Lantern-draft%200.11-blue.svg)](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSES/MIT.txt)
 
@@ -24,7 +24,7 @@
 Client and server libraries for the [Lantern protocol](https://github.com/boreale-labs/lantern), the open, versioned REST/JSON protocol between console homebrews and the library servers people run at home for their own games. The specification lives at [lantern.boreale.dev](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme) and is pinned here as a submodule; the libraries share the same types, generated from its schemas.
 
 > [!WARNING]
-> **Coming soon.** The protocol is a draft (0.11) and these APIs change until 1.0. The libraries are complete for the draft and pass its conformance suite in CI, but no package is published before the first release.
+> **A draft.** The protocol is a draft (0.11) and these APIs change until 1.0. The libraries are complete for the draft and pass its conformance suite in CI. The versions are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases); no package is on a registry (PyPI, npm, pub.dev, NuGet) yet.
 
 ## ✨ Features
 
@@ -60,7 +60,7 @@ Read a library, in each language. Servers and names are made up.
 <summary><b>Python</b></summary>
 
 ```sh
-pip install lantern-protocol   # at the first release
+pip install ./lantern_protocol-<version>-py3-none-any.whl   # from the releases page
 ```
 
 ```python
@@ -80,7 +80,7 @@ with lantern.LanternClient(
 <summary><b>TypeScript</b></summary>
 
 ```sh
-npm install lantern-protocol   # at the first release
+npm install ./lantern-protocol-<version>.tgz   # from the releases page
 ```
 
 ```ts
@@ -146,7 +146,14 @@ CI checks these tables ([`tools/check_matrix.py`](tools/check_matrix.py)): a ser
 
 ## 📦 Install
 
-**Coming soon**: nothing is released yet, so there is no install line to copy. One version for the whole SDK, the same in every language, with notes by language: the C++ library and the C API as source and as CMake packages built for Linux x86_64, the Python package `lantern-protocol` on PyPI, the npm package `lantern-protocol` and the Dart package `lantern_protocol` on pub.dev, all on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases). Every file is built by this repository's CI from the tag, reproducibly, with its SBOM, and attested (SLSA build provenance, through Sigstore); the packages are published by trusted publishing, without any token. [SECURITY.md](SECURITY.md#verifying-a-release) says how to check a file, [RELEASING.md](RELEASING.md) how a release is made.
+The versions are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), since 0.5.0, and **on no registry yet**: download the file of your language and install it from there.
+
+```sh
+pip install ./lantern_protocol-<version>-py3-none-any.whl
+npm install ./lantern-protocol-<version>.tgz
+```
+
+One version for the whole SDK, the same in every language, with notes by language: the C++ library and the C API as source and as CMake packages built for Linux x86_64, the Python, npm and Dart packages, and the NuGet packages of C#. PyPI, npm, pub.dev and NuGet will come later, under the names `lantern-protocol`, `lantern_protocol` (Dart) and `Lantern.Protocol`. Every file is built by this repository's CI from the tag, reproducibly, with its SBOM, and attested (SLSA build provenance, through Sigstore); the registries will get the packages by trusted publishing, without any token. [SECURITY.md](SECURITY.md#verifying-a-release) says how to check a file, [RELEASING.md](RELEASING.md) how a release is made.
 
 ## 🎮 Try it first
 

@@ -14,20 +14,20 @@ route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery (Node), events (a stream over fetch
 and long polls), grants, mirrors and peers, sync, telemetry once its user
 agreed to it, end-to-end encrypted
-saves, static libraries and differential updates (a newer version put
+saves, the apps' own backups, static libraries and differential updates (a newer version put
 together from the bytes of an older one, § 22). The server toolkit pairs devices, checks signed
 requests, and serves the read routes, sections, save backups (encrypted ones
-kept as sent), cheat writes, requests, invitations, rating caps, the
+kept as sent), the apps' own backups, cheat writes, requests, invitations, rating caps, the
 administration API (deleting accounts included), each account's devices and
 what they did, messages between accounts and administrators, the telemetry their users agreed to, events, grants and sync,
 chunk indexes and the answers a browser's page needs (CORS), with a peer server and a static library generator beside it; it reaches
 every level of draft 0.11, **Lantern Core +titles +homebrew +saves +cheats
 +requests +account +messages +admin +events +peers +sync +encrypted_saves
-+telemetry +deltas**, in the
++app_backups +telemetry +deltas**, every level of the draft, in the
 specification's conformance suite, through `node:http` and through web
 Requests, and its static libraries reach **Lantern Static**. See
-[What is not there yet](#what-is-not-there-yet). Nothing is published on npm
-before the first release (`"private": true` until then).
+[What is not there yet](#what-is-not-there-yet). The versions
+are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on npm yet (`"private": true` until then).
 
 ## TLS floor, HSTS and immutable caching (draft 0.11)
 
@@ -71,7 +71,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `deltas`          | ✓      | ✓      |
 | `account`         | ✓      | ✓      |
 | `messages`        | ✓      | ✓      |
-| `app_backups`     | –      | –      |
+| `app_backups`     | ✓      | ✓      |
 | `telemetry`       | ✓      | ✓      |
 <!-- families:end -->
 
@@ -81,8 +81,11 @@ Node 22.20 or later (its OpenSSL 3.5 offers the hybrid post-quantum
 TLS exchange X25519MLKEM768), or a browser of 2025 (Chrome 137, Firefox 129,
 Safari 17: Ed25519 in WebCrypto). **No runtime dependency.** ESM only, typed.
 
+It is not on npm yet: take `lantern-protocol-<version>.tgz` from
+[the releases page](https://github.com/boreale-labs/lantern-sdk/releases).
+
 ```sh
-npm install lantern-protocol
+npm install ./lantern-protocol-<version>.tgz
 ```
 
 Three entries:
@@ -496,6 +499,43 @@ const archive = await e2e.decryptBytes(SaveKey.fromPhrase(typed), await client.f
   is collected, a string (a phrase, a QR text) cannot be wiped, and nothing
   keeps memory from the swap.
 
+### An app's own backups
+
+What an app holds of its user and is no game's save (a play history, settings, lists), kept on a server that cannot
+read it (§ 9.5): the same save key and phrase as the saves', under a wrapping key of each homebrew's own.
+
+```ts
+const APP = "org.example.frostline"; // the app's own homebrew id
+if (await client.appBackupsOpen()) {
+  // offered to this account, and not closed to new ones
+  const sealed = await e2e.encryptBytes(key, content, { homebrew: APP });
+  await client.sendAppBackup(APP, sealed); // after a cut, the same `sealed` again: one backup is kept
+}
+
+for await (const backup of client.iterAppBackups({ homebrew: APP })) {
+  // the newest first
+  if (backup.encryption.key_id !== (await key.keyId())) continue; // ask for the phrase of that key
+  restore(await client.openAppBackup(APP, backup, key)); // DecryptionError: nothing given
+  break;
+}
+await client.deleteAppBackup(old);
+await client.deleteAppBackups(APP); // all of them, from every device
+```
+
+- `sendAppBackup()` takes bytes already encrypted, never the content nor the key: it refuses, before anything leaves,
+  what does not begin as a backup of this scheme, is above `limits.app_backup_size`, or goes to a server that does not
+  offer the family (L-9.5-2) or is closed to new ones (L-9.5-23). It tells the server the scheme and the key's id, and
+  nothing else (L-9.5-3).
+- A closed server still gives and erases what it has: `client.offers("app_backups")` is `true` there, and
+  `appBackupsOpen()` `false`.
+- `openAppBackup()` compares the key's id before it downloads anything (L-9.5-15). A backup of another homebrew, or a
+  save's, does not open.
+- What only the app can do is the app's: ask before the first backup, naming the server (L-9.5-12), and before a
+  restored one replaces what the device holds (L-9.5-18); show the phrase of a key it made before the first backup
+  (L-9.5-16); ask for the phrase before it makes a new key when backups are already there (L-9.5-15); put no token and
+  no key in the content (L-9.5-13).
+- The scope is `app_backups`; `saves` does not give it, so a device paired before asks for it by pairing again.
+
 ### Static libraries
 
 ```ts
@@ -771,7 +811,7 @@ the device's free space (§ 6.3).
   the layout (§ 21.1). The specification's vectors (`signatures`,
   `ed25519-refused`, `spki`, `rating-caps`, `paths`, `homebrew-signatures`,
   `version-codes`, `requires`, `min-system`, `consoles`, `server-icon`, `peer-pinning`, `encrypted-saves`, `grants`, `sync-merge`,
-  `canonical-json`, `chunks`, `static-layout`) pass byte for byte.
+  `canonical-json`, `chunks`, `static-layout`, `app-backups`) pass byte for byte.
 - Stores (`lantern-protocol/node`): `FileServerStore` and `FileKeyPins` keep
   their files by the `schema` rule (a newer file is never written over,
   unknown keys are kept, a file is written whole or not at all).
@@ -881,7 +921,7 @@ hono.all("*", (c) => lantern(c.req.raw));
 ```
 
 Give `remote`: without it every caller has the same address and shares the
-limits of pairing (a `LanternWarning` says so once). Limits count an IPv6
+limits of pairing (a `LanternWarning` says so once; outside Node, on the console). Limits count an IPv6
 address by its /64.
 
 What `LanternApp` serves, with `accounts`:
@@ -934,13 +974,14 @@ What `LanternApp` serves, with `accounts`:
   key id. `FileSaveStore` keeps them in a folder, its `index.json` read by
   the `schema` rule (a newer one turns the family off and is never written
   over; fields it does not know are kept);
+- the apps' own backups (§ 9.5, with `appBackups` and `appBackupsMode`): see [below](#the-apps-own-backups);
 - requests (§ 11, with `requests: true` or a `RequestStore`): made (`201`,
   or `200` with the open one), listed newest first with the title's name
   when the caller may see it, withdrawn by their account; done when their
   title comes into the library, or as the server decides
   (`app.setRequestStatus(id, "declined")`);
 - deleting an account (§ 5.7): `?confirm=` repeating its name, never the
-  caller's own, its devices, invitations, save backups, uploads, requests,
+  caller's own, its devices, invitations, save backups, uploads, its apps' own backups, requests,
   activity, telemetry, messages and sync data with it, at once (`Accounts.deleteUser`; a store without it
   answers 409);
 - the account (§ 5.8): `GET /account` for any active token, its devices and its activity for the scope `account`,
@@ -990,12 +1031,44 @@ What `LanternApp` serves, with `accounts`:
 A family it is not given (no `saves`, no `requests`, no `messages`, no `telemetry`, a Library without
 `sections()` and no rankings) is at 0 in the handshake, and its routes answer `404`. The
 adapters read a body up to `app.bodyLimit` (a backup in one request, an
-upload's chunk, a cheat set, a telemetry document), and answer `413` beyond it. Each piece is usable on its own:
+upload's chunk, an app's own backup, a cheat set, a telemetry document), and answer `413` beyond it. Each piece is usable on its own:
 `jsonResponse()`, `problemResponse()`, `fileResponse()`, `platformOf()`,
 `readDocument()`, `Cursors` and `SinceTokens` (sealed with the server's
 secret, nothing kept), `checkHomebrew()`, `makePackage()`, `zipManifest()`.
 `DiscoveryResponder.start(app, { httpsPort })` answers LAN discovery on UDP
 47115 (local networks only, a few times a second per address).
+
+#### The apps' own backups
+
+```ts
+import { FileAppBackupStore, LanternApp } from "lantern-protocol/server";
+
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  appBackups: await FileAppBackupStore.open("/var/lib/shelf/app-backups"), // or true, in memory, or an AppBackupStore
+  appBackupsMode: "open", // "off" by default: the server's owner decides
+  appBackupLimits: { size: 8 << 20, kept: 10, total: 256 << 20 },
+});
+app.appBackupsMode = "closed"; // later, from the server's own settings
+```
+
+What a homebrew keeps of its user (§ 9.5), for the accounts with the scope `app_backups`, which `saves` does not give:
+
+- the server cannot read them. It takes none in clear: `400` without `Lantern-Save-Encryption: lantern-app-e2e-1;
+  key_id=…`, or for bytes that do not begin with `LTNAPP01` and that key id, and nothing of them is kept or said back.
+  It never asks for the key nor the phrase, and has no field for them;
+- `appBackupsMode` is the owner's switch, and may change while the server runs: `"off"` (the family is at 0 and its
+  routes answer `404`; what was kept stays, given to nobody), `"open"`, or `"closed"` (every new backup gives `403`,
+  `limits.app_backups_new` is `false`, and those kept are still listed, given and erased);
+- `kept` per homebrew, platform and device: beyond it, the oldest of those goes, and no other's; `total` bounds an
+  account (`413`, and nothing is dropped). The same bytes sent again by the same device give the backup already kept
+  (`200`);
+- an account sees its own, from all its devices, and nobody sees another's, an administrator included. They are in no
+  activity and no event. Deleting the account erases them, whatever the mode;
+- `FileAppBackupStore` keeps an `index.json` with its `schema` (one of a newer schema is read as empty and never
+  written over) and the bytes as sent, in the same folder as the Python toolkit's `FileAppBackups`.
 
 #### Telemetry on a server
 
