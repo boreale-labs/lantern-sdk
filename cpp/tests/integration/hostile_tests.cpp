@@ -292,6 +292,29 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         for (const Logged& entry : server_log())
             CHECK((entry.method == "GET" || entry.method == "HEAD"));
     }
+    else if (s.name == "message-image")
+    {
+        // The image of `m_right` alone; the others without theirs, and no error
+        Device device(s, false);
+        device.shake_with_token(s);
+        const auto page = device->messages();
+        REQUIRE(page);
+        REQUIRE(*page);
+        CHECK((*page)->items.size() == 6);
+        for (const Message& message : (*page)->items)
+        {
+            CAPTURE(message.id);
+            CHECK_FALSE(message.body.empty());
+            REQUIRE(message.image);
+            CHECK(device->message_image(*message.image).has_value() == (message.id == "m_right"));
+        }
+        // The handshake, the page, and the five images of this origin; no redirect followed
+        const auto log = server_log();
+        CHECK(log.size() == 7);
+        for (const Logged& entry : log)
+            CHECK_FALSE(entry.path.starts_with("/elsewhere/"));
+        token_only_here(s);
+    }
     else if (s.name == "oversized-document" || s.name == "deep-document" || s.name == "long-string"
         || s.name == "page-too-long")
     {

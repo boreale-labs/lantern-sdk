@@ -3761,17 +3761,22 @@ bool bind(BindContext& c, MessageSubject& out)
     return true;
 }
 
-bool bind(BindContext& c, MessageRich& out)
+bool bind(BindContext& c, MessageRun& out)
 {
-    if (!c.begin_object("MessageRich"))
+    if (!c.begin_object("MessageRun"))
         return false;
     std::uint64_t seen = 0;
     std::string_view key;
     while (c.next_key(key))
     {
-        if (key == "kind")
+        if (key == "text")
         {
-            if (!c.once(seen, 0, "MessageRich.kind") || !c.string(out.kind, 4096, "MessageRich.kind"))
+            if (!c.once(seen, 0, "MessageRun.text") || !c.string(out.text, 4096, "MessageRun.text"))
+                return false;
+        }
+        else if (key == "bold")
+        {
+            if (!c.once(seen, 1, "MessageRun.bold") || !c.boolean(out.bold, "MessageRun.bold"))
                 return false;
         }
         else if (!c.skip())
@@ -3780,7 +3785,63 @@ bool bind(BindContext& c, MessageRich& out)
     if (c.failed())
         return false;
     if ((seen & (std::uint64_t{1} << 0U)) == 0)
-        return c.fail(Category::invalid_response, "MessageRich.kind", "missing");
+        return c.fail(Category::invalid_response, "MessageRun.text", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, MessageBlockItem& out)
+{
+    if (!c.begin_object("MessageBlockItem"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "runs")
+        {
+            if (!c.once(seen, 0, "MessageBlockItem.runs") || !c.array(out.runs, 64, "MessageBlockItem.runs", [&](MessageRun& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "MessageBlockItem.runs", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, MessageBlock& out)
+{
+    if (!c.begin_object("MessageBlock"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "kind")
+        {
+            if (!c.once(seen, 0, "MessageBlock.kind") || !c.string(out.kind, 4096, "MessageBlock.kind"))
+                return false;
+        }
+        else if (key == "runs")
+        {
+            if (!c.once(seen, 1, "MessageBlock.runs") || !bind_ignored(c, out.runs, "MessageBlock.runs", [](BindContext& inner, auto& value) { return inner.array(value, 64, "MessageBlock.runs", [&](MessageRun& item) { return bind(inner, item); }); }))
+                return false;
+        }
+        else if (key == "items")
+        {
+            if (!c.once(seen, 2, "MessageBlock.items") || !bind_ignored(c, out.items, "MessageBlock.items", [](BindContext& inner, auto& value) { return inner.array(value, 32, "MessageBlock.items", [&](MessageBlockItem& item) { return bind(inner, item); }); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "MessageBlock.kind", "missing");
     return true;
 }
 
@@ -3842,6 +3903,36 @@ bool bind(BindContext& c, MessageImage& out)
     return true;
 }
 
+bool bind(BindContext& c, MessageChoice& out)
+{
+    if (!c.begin_object("MessageChoice"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "id")
+        {
+            if (!c.once(seen, 0, "MessageChoice.id") || !c.string(out.id, 4096, "MessageChoice.id"))
+                return false;
+        }
+        else if (key == "label")
+        {
+            if (!c.once(seen, 1, "MessageChoice.label") || !c.string(out.label, 80, "MessageChoice.label"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "MessageChoice.id", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "MessageChoice.label", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, MessageAction& out)
 {
     if (!c.begin_object("MessageAction"))
@@ -3858,6 +3949,51 @@ bool bind(BindContext& c, MessageAction& out)
         else if (key == "name")
         {
             if (!c.once(seen, 1, "MessageAction.name") || !c.string(out.name, 512, "MessageAction.name"))
+                return false;
+        }
+        else if (key == "platform")
+        {
+            if (!c.once(seen, 2, "MessageAction.platform") || !bind_ignored(c, out.platform, "MessageAction.platform", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "MessageAction.platform"); }))
+                return false;
+        }
+        else if (key == "title_id")
+        {
+            if (!c.once(seen, 3, "MessageAction.title_id") || !bind_ignored(c, out.title_id, "MessageAction.title_id", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "MessageAction.title_id"); }))
+                return false;
+        }
+        else if (key == "homebrew")
+        {
+            if (!c.once(seen, 4, "MessageAction.homebrew") || !bind_ignored(c, out.homebrew, "MessageAction.homebrew", [](BindContext& inner, auto& value) { return inner.string(value, 128, "MessageAction.homebrew"); }))
+                return false;
+        }
+        else if (key == "app_id")
+        {
+            if (!c.once(seen, 5, "MessageAction.app_id") || !bind_ignored(c, out.app_id, "MessageAction.app_id", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "MessageAction.app_id"); }))
+                return false;
+        }
+        else if (key == "screen")
+        {
+            if (!c.once(seen, 6, "MessageAction.screen") || !bind_ignored(c, out.screen, "MessageAction.screen", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "MessageAction.screen"); }))
+                return false;
+        }
+        else if (key == "choices")
+        {
+            if (!c.once(seen, 7, "MessageAction.choices") || !bind_ignored(c, out.choices, "MessageAction.choices", [](BindContext& inner, auto& value) { return inner.array(value, 4, "MessageAction.choices", [&](MessageChoice& item) { return bind(inner, item); }); }))
+                return false;
+        }
+        else if (key == "chosen")
+        {
+            if (!c.once(seen, 8, "MessageAction.chosen") || !bind_ignored(c, out.chosen, "MessageAction.chosen", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "MessageAction.chosen"); }))
+                return false;
+        }
+        else if (key == "url")
+        {
+            if (!c.once(seen, 9, "MessageAction.url") || !bind_ignored(c, out.url, "MessageAction.url", [](BindContext& inner, auto& value) { return inner.string(value, 512, "MessageAction.url"); }))
+                return false;
+        }
+        else if (key == "label")
+        {
+            if (!c.once(seen, 10, "MessageAction.label") || !bind_ignored(c, out.label, "MessageAction.label", [](BindContext& inner, auto& value) { return inner.string(value, 80, "MessageAction.label"); }))
                 return false;
         }
         else if (!c.skip())
@@ -3985,7 +4121,7 @@ bool bind(BindContext& c, Message& out)
         }
         else if (key == "rich")
         {
-            if (!c.once(seen, 15, "Message.rich") || !bind_ignored(c, out.rich, "Message.rich", [](BindContext& inner, auto& value) { return inner.array(value, 64, "Message.rich", [&](MessageRich& item) { return bind(inner, item); }); }))
+            if (!c.once(seen, 15, "Message.rich") || !bind_ignored(c, out.rich, "Message.rich", [](BindContext& inner, auto& value) { return inner.array(value, 64, "Message.rich", [&](MessageBlock& item) { return bind(inner, item); }); }))
                 return false;
         }
         else if (key == "image")
@@ -4103,6 +4239,109 @@ bool bind(BindContext& c, AdminMessages& out)
         return c.fail(Category::invalid_response, "AdminMessages.items", "missing");
     if ((seen & (std::uint64_t{1} << 2U)) == 0)
         return c.fail(Category::invalid_response, "AdminMessages.next", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, MessageRecipientAnswer& out)
+{
+    if (!c.begin_object("MessageRecipientAnswer"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "choice")
+        {
+            if (!c.once(seen, 0, "MessageRecipientAnswer.choice") || !c.string(out.choice, 4096, "MessageRecipientAnswer.choice"))
+                return false;
+        }
+        else if (key == "time")
+        {
+            if (!c.once(seen, 1, "MessageRecipientAnswer.time") || !c.string(out.time, 4096, "MessageRecipientAnswer.time"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "MessageRecipientAnswer.choice", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "MessageRecipientAnswer.time", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, MessageRecipient& out)
+{
+    if (!c.begin_object("MessageRecipient"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "user")
+        {
+            if (!c.once(seen, 0, "MessageRecipient.user") || !c.string(out.user, 4096, "MessageRecipient.user"))
+                return false;
+        }
+        else if (key == "views")
+        {
+            if (!c.once(seen, 1, "MessageRecipient.views") || !c.boolean(out.views, "MessageRecipient.views"))
+                return false;
+        }
+        else if (key == "seen")
+        {
+            if (!c.once(seen, 2, "MessageRecipient.seen") || !c.string(out.seen, 4096, "MessageRecipient.seen"))
+                return false;
+        }
+        else if (key == "answer")
+        {
+            if (!c.once(seen, 3, "MessageRecipient.answer") || !(out.answer.emplace(c.allocator()), bind(c, *out.answer)))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "MessageRecipient.user", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, AdminMessageRecipients& out)
+{
+    if (!c.begin_object("AdminMessageRecipients"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "items")
+        {
+            if (!c.once(seen, 0, "AdminMessageRecipients.items") || !c.array(out.items, 1000, "AdminMessageRecipients.items", [&](MessageRecipient& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (key == "total")
+        {
+            if (!c.once(seen, 1, "AdminMessageRecipients.total") || !c.u64(out.total, 0U, 9007199254740991U, "AdminMessageRecipients.total"))
+                return false;
+        }
+        else if (key == "next")
+        {
+            if (!c.once(seen, 2, "AdminMessageRecipients.next") || !c.nullable_string(out.next, 512, "AdminMessageRecipients.next"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "AdminMessageRecipients.items", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "AdminMessageRecipients.next", "missing");
     return true;
 }
 
@@ -5377,7 +5616,7 @@ bool bind(BindContext& c, MessageRead& out)
         }
         else if (key == "seen")
         {
-            if (!c.once(seen, 1, "MessageRead.seen") || !c.strings(out.seen, 100, 512, "MessageRead.seen"))
+            if (!c.once(seen, 1, "MessageRead.seen") || !(out.seen.emplace(c.allocator()), c.strings(*out.seen, 100, 512, "MessageRead.seen")))
                 return false;
         }
         else if (!c.skip())
@@ -5388,17 +5627,17 @@ bool bind(BindContext& c, MessageRead& out)
     return true;
 }
 
-bool bind(BindContext& c, AdminMessageCreateRich& out)
+bool bind(BindContext& c, MessageAnswer& out)
 {
-    if (!c.begin_object("AdminMessageCreateRich"))
+    if (!c.begin_object("MessageAnswer"))
         return false;
     std::uint64_t seen = 0;
     std::string_view key;
     while (c.next_key(key))
     {
-        if (key == "kind")
+        if (key == "choice")
         {
-            if (!c.once(seen, 0, "AdminMessageCreateRich.kind") || !c.string(out.kind, 4096, "AdminMessageCreateRich.kind"))
+            if (!c.once(seen, 0, "MessageAnswer.choice") || !c.string(out.choice, 4096, "MessageAnswer.choice"))
                 return false;
         }
         else if (!c.skip())
@@ -5406,6 +5645,31 @@ bool bind(BindContext& c, AdminMessageCreateRich& out)
     }
     if (c.failed())
         return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "MessageAnswer.choice", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, AccountUpdate& out)
+{
+    if (!c.begin_object("AccountUpdate"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "views")
+        {
+            if (!c.once(seen, 0, "AccountUpdate.views") || !c.boolean(out.views, "AccountUpdate.views"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "AccountUpdate.views", "missing");
     return true;
 }
 
@@ -5429,32 +5693,6 @@ bool bind(BindContext& c, AdminMessageCreateImage& out)
         return false;
     if ((seen & (std::uint64_t{1} << 0U)) == 0)
         return c.fail(Category::invalid_response, "AdminMessageCreateImage.sha256", "missing");
-    return true;
-}
-
-bool bind(BindContext& c, AdminMessageCreateAction& out)
-{
-    if (!c.begin_object("AdminMessageCreateAction"))
-        return false;
-    std::uint64_t seen = 0;
-    std::string_view key;
-    while (c.next_key(key))
-    {
-        if (key == "kind")
-        {
-            if (!c.once(seen, 0, "AdminMessageCreateAction.kind") || !c.string(out.kind, 4096, "AdminMessageCreateAction.kind"))
-                return false;
-        }
-        else if (key == "screen")
-        {
-            if (!c.once(seen, 1, "AdminMessageCreateAction.screen") || !c.string(out.screen, 4096, "AdminMessageCreateAction.screen"))
-                return false;
-        }
-        else if (!c.skip())
-            return false;
-    }
-    if (c.failed())
-        return false;
     return true;
 }
 
@@ -5523,7 +5761,7 @@ bool bind(BindContext& c, AdminMessageCreate& out)
         }
         else if (key == "rich")
         {
-            if (!c.once(seen, 11, "AdminMessageCreate.rich") || !c.array(out.rich, 64, "AdminMessageCreate.rich", [&](AdminMessageCreateRich& item) { return bind(c, item); }))
+            if (!c.once(seen, 11, "AdminMessageCreate.rich") || !c.array(out.rich, 64, "AdminMessageCreate.rich", [&](MessageBlock& item) { return bind(c, item); }))
                 return false;
         }
         else if (key == "image")
@@ -5533,7 +5771,7 @@ bool bind(BindContext& c, AdminMessageCreate& out)
         }
         else if (key == "actions")
         {
-            if (!c.once(seen, 13, "AdminMessageCreate.actions") || !c.array(out.actions, 3, "AdminMessageCreate.actions", [&](AdminMessageCreateAction& item) { return bind(c, item); }))
+            if (!c.once(seen, 13, "AdminMessageCreate.actions") || !c.array(out.actions, 3, "AdminMessageCreate.actions", [&](MessageAction& item) { return bind(c, item); }))
                 return false;
         }
         else if (!c.skip())
@@ -6127,6 +6365,12 @@ Read<AdminMessages> read_admin_messages(std::string_view text, const DecodeOptio
                                  [](BindContext& c, AdminMessages& value) { return bind(c, value); });
 }
 
+Read<AdminMessageRecipients> read_admin_message_recipients(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<AdminMessageRecipients>(text, known_schema, options,
+                                 [](BindContext& c, AdminMessageRecipients& value) { return bind(c, value); });
+}
+
 Read<AppBackups> read_app_backups(std::string_view text, const DecodeOptions& options)
 {
     return read_document<AppBackups>(text, known_schema, options,
@@ -6654,11 +6898,11 @@ void write(json::Writer& w, const MessageRead& value)
         w.key("up_to");
         w.string(value.up_to);
     }
-    if (!value.seen.empty())
+    if (value.seen)
     {
         w.key("seen");
         w.begin_array();
-        for (const auto& item : value.seen)
+        for (const auto& item : *value.seen)
         {
             w.string(item);
         }
@@ -6667,13 +6911,76 @@ void write(json::Writer& w, const MessageRead& value)
     w.end_object();
 }
 
-void write(json::Writer& w, const AdminMessageCreateRich& value)
+void write(json::Writer& w, const MessageAnswer& value)
 {
     w.begin_object();
-    if (!value.kind.empty())
+    w.key("schema");
+    w.number(std::uint64_t{1});
+    w.key("choice");
+    w.string(value.choice);
+    w.end_object();
+}
+
+void write(json::Writer& w, const AccountUpdate& value)
+{
+    w.begin_object();
+    w.key("schema");
+    w.number(std::uint64_t{1});
+    w.key("views");
+    w.boolean(value.views);
+    w.end_object();
+}
+
+void write(json::Writer& w, const MessageRun& value)
+{
+    w.begin_object();
+    w.key("text");
+    w.string(value.text);
+    if (value.bold)
     {
-        w.key("kind");
-        w.string(value.kind);
+        w.key("bold");
+        w.boolean(*value.bold);
+    }
+    w.end_object();
+}
+
+void write(json::Writer& w, const MessageBlockItem& value)
+{
+    w.begin_object();
+    w.key("runs");
+    w.begin_array();
+    for (const auto& item : value.runs)
+    {
+        write(w, item);
+    }
+    w.end_array();
+    w.end_object();
+}
+
+void write(json::Writer& w, const MessageBlock& value)
+{
+    w.begin_object();
+    w.key("kind");
+    w.string(value.kind);
+    if (!value.runs.empty())
+    {
+        w.key("runs");
+        w.begin_array();
+        for (const auto& item : value.runs)
+        {
+            write(w, item);
+        }
+        w.end_array();
+    }
+    if (!value.items.empty())
+    {
+        w.key("items");
+        w.begin_array();
+        for (const auto& item : value.items)
+        {
+            write(w, item);
+        }
+        w.end_array();
     }
     w.end_object();
 }
@@ -6689,18 +6996,75 @@ void write(json::Writer& w, const AdminMessageCreateImage& value)
     w.end_object();
 }
 
-void write(json::Writer& w, const AdminMessageCreateAction& value)
+void write(json::Writer& w, const MessageChoice& value)
 {
     w.begin_object();
-    if (!value.kind.empty())
+    w.key("id");
+    w.string(value.id);
+    w.key("label");
+    w.string(value.label);
+    w.end_object();
+}
+
+void write(json::Writer& w, const MessageAction& value)
+{
+    w.begin_object();
+    w.key("kind");
+    w.string(value.kind);
+    if (!value.name.empty())
     {
-        w.key("kind");
-        w.string(value.kind);
+        w.key("name");
+        w.string(value.name);
+    }
+    if (!value.platform.empty())
+    {
+        w.key("platform");
+        w.string(value.platform);
+    }
+    if (!value.title_id.empty())
+    {
+        w.key("title_id");
+        w.string(value.title_id);
+    }
+    if (!value.homebrew.empty())
+    {
+        w.key("homebrew");
+        w.string(value.homebrew);
+    }
+    if (!value.app_id.empty())
+    {
+        w.key("app_id");
+        w.string(value.app_id);
     }
     if (!value.screen.empty())
     {
         w.key("screen");
         w.string(value.screen);
+    }
+    if (!value.choices.empty())
+    {
+        w.key("choices");
+        w.begin_array();
+        for (const auto& item : value.choices)
+        {
+            write(w, item);
+        }
+        w.end_array();
+    }
+    if (!value.chosen.empty())
+    {
+        w.key("chosen");
+        w.string(value.chosen);
+    }
+    if (!value.url.empty())
+    {
+        w.key("url");
+        w.string(value.url);
+    }
+    if (!value.label.empty())
+    {
+        w.key("label");
+        w.string(value.label);
     }
     w.end_object();
 }
@@ -7196,6 +7560,18 @@ void write_message_create(const MessageCreate& value, String& out)
 }
 
 void write_message_read(const MessageRead& value, String& out)
+{
+    json::Writer w(out);
+    write(w, value);
+}
+
+void write_message_answer(const MessageAnswer& value, String& out)
+{
+    json::Writer w(out);
+    write(w, value);
+}
+
+void write_account_update(const AccountUpdate& value, String& out)
 {
     json::Writer w(out);
     write(w, value);

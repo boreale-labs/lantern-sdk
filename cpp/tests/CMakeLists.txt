@@ -54,6 +54,7 @@ if (LANTERN_BUILD_TESTS)
         unit/persist_tests.cpp
         unit/profiles_tests.cpp
         unit/requires_tests.cpp
+        unit/rich_messages_tests.cpp
         unit/system_tests.cpp
         unit/server_app_backups_tests.cpp
         unit/telemetry_tests.cpp
@@ -62,6 +63,7 @@ if (LANTERN_BUILD_TESTS)
         unit/server_deltas_tests.cpp
         unit/server_events_tests.cpp
         unit/server_homebrew_tests.cpp
+        unit/server_message_parts_tests.cpp
         unit/server_requests_tests.cpp
         unit/server_saves_tests.cpp
         unit/server_sync_tests.cpp
@@ -103,7 +105,7 @@ if (LANTERN_BUILD_TESTS)
     set(LANTERN_UNIT_GROUPS
         "crypto=crypto_tests,signing_tests,encrypted_save_tests"
         "codecs=deflate_tests,inflate_tests,compression_cache_tests,coding_tests"
-        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_tests,static_export_tests"
+        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_message_parts_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_tests,static_export_tests"
         "client=client_tests,app_backups_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,telemetry_tests,v07_tests,v09_tests,v11_tests")
     set(LANTERN_UNIT_NAMED "")
     foreach (entry IN LISTS LANTERN_UNIT_GROUPS)
@@ -139,8 +141,10 @@ if (LANTERN_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter)
     if (Python3_FOUND AND TARGET lantern_posix_http)
         add_executable(lantern_integration_tests integration/main.cpp integration/client_tests.cpp
-            integration/app_backups_tests.cpp integration/v04_tests.cpp integration/v05_tests.cpp integration/v07_tests.cpp integration/v09_tests.cpp integration/telemetry_tests.cpp integration/hostile_tests.cpp)
+            integration/app_backups_tests.cpp integration/v04_tests.cpp integration/v05_tests.cpp integration/v07_tests.cpp integration/v09_tests.cpp integration/messages_tests.cpp
+            integration/telemetry_tests.cpp integration/hostile_tests.cpp)
         target_link_libraries(lantern_integration_tests PRIVATE Lantern::lantern Lantern::posix_http lantern_doctest)
+        target_compile_definitions(lantern_integration_tests PRIVATE LANTERN_SPEC_DIR="${LANTERN_SPEC_DIR}")
         lantern_warnings(lantern_integration_tests)
         if (LANTERN_NO_EXCEPTIONS)
             lantern_no_exceptions(lantern_integration_tests)

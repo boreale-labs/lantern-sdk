@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 30).
+specification's **draft 0.11** (C API version 31).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -711,6 +711,10 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 31 of the API only added to version 30: the accessors of what a message holds beyond its text (the runs and
+items of its blocks, `lantern_message_rich`, and what each button opens or asks), and whom an administrator's message
+went to (`lantern_read_admin_message_recipients()`). The client and the server of the C API have no functions for them yet.
 
 Version 30 of the API only added to version 29: the client's functions for an app's own encrypted backups
 ([below](#an-apps-own-encrypted-backups)), and `LANTERN_FAMILY_APP_BACKUPS`.

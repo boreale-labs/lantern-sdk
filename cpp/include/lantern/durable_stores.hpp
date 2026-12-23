@@ -133,6 +133,8 @@ class DurableActivityStore final : public MemoryActivityStore
 class DurableMessageStore final : public MemoryMessageStore
 {
   public:
+    // `name` is the messages' blob, and the prefix of their images', `<name>.<sha256>`: with more than 31
+    // bytes the store keeps texts alone (keeps_parts()).
     [[nodiscard]] static Result<std::unique_ptr<DurableMessageStore>> open(
         BlobStore& blobs, std::string_view name = "messages", const Allocator& allocator = {});
 
@@ -142,12 +144,21 @@ class DurableMessageStore final : public MemoryMessageStore
     DurableMessageStore(DurableMessageStore&&)                 = delete;
     DurableMessageStore& operator=(DurableMessageStore&&)      = delete;
 
+    [[nodiscard]] bool keeps_parts() const noexcept override;
     [[nodiscard]] DurableState state() const noexcept { return blob_state_; }
 
   private:
     DurableMessageStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
     [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> load_message(const json::Value& item);
+    [[nodiscard]] Result<void> load_images(const json::Value& root);
     [[nodiscard]] Result<void> changed() override;
+    void write_kept(json::Writer& w, const Kept& kept) const;
+    [[nodiscard]] Result<void> keep_bytes(const Digest& sha256, std::span<const std::byte> data) override;
+    [[nodiscard]] Result<std::optional<Vector<std::byte>>> bytes_of(
+        const Digest& sha256, const Allocator& allocator) override;
+    void drop_bytes(const Digest& sha256) noexcept override;
+    [[nodiscard]] String blob_of(const Digest& sha256) const;
 
     BlobStore* blobs_;
     String name_;

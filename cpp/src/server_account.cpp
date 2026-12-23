@@ -117,6 +117,7 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
     w.begin_object();
     write_own_device(w, *own, own->devices[own->current], allocator);
     w.end_object();
+    std::optional<bool> views;
     w.key("totals");
     w.begin_object();
     if (may("account"))
@@ -160,10 +161,39 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
         w.number(counts->seen);
         w.key("unread");
         w.number(counts->unread);
+        if (counts->quiet)
+        {
+            w.key("unread_quiet");
+            w.number(*counts->quiet);
+        }
+        const auto shared = detail::shares_views(state, caller.name);
+        if (!shared)
+            return std::unexpected(detail::internal_error(state));
+        views = *shared;
     }
     w.end_object();
+    if (views)
+    {
+        w.key("views");
+        w.boolean(*views);
+    }
     w.end_object();
     return detail::json_response(state, request, std::move(out));
+}
+
+// Whether the account says which messages it saw, which it alone sets (L-5.9-53).
+Answer views_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
+{
+    const auto prepared = detail::request_document(state, request);
+    if (!prepared)
+        return std::unexpected(prepared.error());
+    const auto change = read_document<AccountUpdate>(prepared->text, known_schema, prepared->options,
+        [](BindContext& c, AccountUpdate& value) { return bind(c, value); });
+    if (!change || !*change)
+        return std::unexpected(detail::bad_request(state, "A change is {schema, views}."));
+    if (auto refused = detail::share_views(state, caller.name, (*change)->views))
+        return std::unexpected(std::move(*refused));
+    return details_route(state, request, caller);
 }
 
 Answer devices_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
@@ -404,7 +434,8 @@ Answer account_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view what)
 {
     if (what.empty())
-        return details_route(state, request, caller);
+        return request.method == "PATCH" ? views_route(state, request, caller)
+                                         : details_route(state, request, caller);
     if (what == "devices")
         return devices_route(state, request, caller);
     if (what == "activity")
@@ -570,7 +601,9 @@ Result<void> forget_account_data(const ServerState& state, std::string_view user
     if (state.messages != nullptr)
     {
         const std::scoped_lock lock(state.messages_mutex);
-        return state.messages->forget(user);
+        if (auto erased = state.messages->forget(user); !erased)
+            return erased;
+        return sweep_message_images(state);
     }
     return {};
 }

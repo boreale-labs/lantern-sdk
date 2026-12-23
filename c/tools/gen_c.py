@@ -61,12 +61,16 @@ C_VALUES = {"Wish"}
 CPP_ONLY = {"telemetry.json", "telemetry-entries.json", "telemetry-entry.json"}
 
 
+# What the C API already named otherwise: a name it has given never changes.
+C_NAMES = {"MessageBlock": "message_rich"}
+
+
 def snake(name):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
 def c_type(name):
-    return f"lantern_{snake(name)}"
+    return f"lantern_{C_NAMES.get(name) or snake(name)}"
 
 
 def draft():

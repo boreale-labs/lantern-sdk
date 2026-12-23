@@ -230,6 +230,37 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.number(static_cast<std::uint64_t>(limits.kept));
         w.key("message_days");
         w.number(static_cast<std::uint64_t>(limits.days));
+        // What a message may hold beyond its text: each part absent when it is off (L-5.9-24)
+        const MessageParts parts = detail::parts_of(detail::parts_now(state), state.allocator);
+        const auto words         = [&](std::string_view key, std::span<const std::string_view> values)
+        {
+            if (values.empty())
+                return;
+            w.key(key);
+            w.begin_array();
+            for (const std::string_view value : values)
+                w.string(value);
+            w.end_array();
+        };
+        if (parts.quiet)
+            words("message_levels", message_levels);
+        words("message_displays", parts.displays);
+        words("message_actions", parts.actions);
+        if (parts.rich > 0)
+        {
+            w.key("message_rich");
+            w.number(static_cast<std::uint64_t>(parts.rich));
+        }
+        if (parts.image > 0)
+        {
+            w.key("message_image");
+            w.number(static_cast<std::uint64_t>(parts.image));
+        }
+        if (parts.views)
+        {
+            w.key("message_views");
+            w.boolean(true);
+        }
     }
     if (app_backups)
     {

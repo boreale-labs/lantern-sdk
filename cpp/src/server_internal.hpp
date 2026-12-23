@@ -18,6 +18,7 @@
 #include <unordered_set>
 
 #include "compression_cache.hpp"
+#include "message_parts_internal.hpp"
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
@@ -162,6 +163,7 @@ struct UnreadCount
 
     String user;
     std::uint64_t unread = 0;
+    std::optional<std::uint64_t> quiet; // of these, those of the level `quiet`, on a server that has it
 
     explicit UnreadCount(const allocator_type& allocator)
         : user(allocator)
@@ -170,11 +172,13 @@ struct UnreadCount
     UnreadCount(const UnreadCount& other, const allocator_type& allocator)
         : user(other.user, allocator)
         , unread(other.unread)
+        , quiet(other.quiet)
     {
     }
     UnreadCount(UnreadCount&& other, const allocator_type& allocator)
         : user(std::move(other.user), allocator)
         , unread(other.unread)
+        , quiet(other.quiet)
     {
     }
     UnreadCount(const UnreadCount&)            = default;
@@ -379,6 +383,10 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     MessageLimits message_limits;
     mutable std::mutex messages_mutex;
     mutable MessageRuntime message_runtime;
+    // What the administrators' messages may hold beyond a text, which changes while the server runs: read
+    // with parts_now(). Taken after `messages_mutex` when both are.
+    mutable OfferedParts message_parts;
+    mutable std::mutex parts_mutex;
     // The sync data (§ 20) and its store; this mutex makes a write's checks (generation, If-Match, the
     // limit) and the changes they lead to one step.
     SyncStore* sync = nullptr;
@@ -954,16 +962,37 @@ void note_download(const ServerState& state, const Caller& caller, std::string_v
     const ServerState& state, const ServerRequest& request, const Caller& caller);
 [[nodiscard]] Answer message_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view id);
-// The administrators' side of them, for a caller with the scope `admin`.
+// The account's answer to one, and the image one holds.
+[[nodiscard]] Answer message_answer_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view id);
+[[nodiscard]] Answer message_image_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view sha256);
+// The administrators' side of them, for a caller with the scope `admin`: the messages, whom one was written
+// to, and the images to come.
 [[nodiscard]] Answer admin_messages_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer message_recipients_route(
+    const ServerState& state, const ServerRequest& request, std::string_view id);
+[[nodiscard]] Answer admin_message_image_route(
+    const ServerState& state, const ServerRequest& request, std::string_view sha256);
+// What the administrators' messages may hold now; nothing beyond a text on a server without messages.
+[[nodiscard]] OfferedParts parts_now(const ServerState& state);
+// Whether the account says which messages it saw (L-5.9-53); nothing on a server that does not keep them.
+[[nodiscard]] Result<std::optional<bool>> shares_views(const ServerState& state, std::string_view user);
+// The account agrees, or stops; 403 where they are not kept.
+[[nodiscard]] std::optional<ProblemError> share_views(
+    const ServerState& state, std::string_view user, bool share);
 // The messages an account sees, and those of the server it has not read.
 struct MessageCounts
 {
     std::uint64_t seen   = 0;
     std::uint64_t unread = 0;
+    std::optional<std::uint64_t> quiet; // the unread ones of the level `quiet`, on a server that has it
 };
 [[nodiscard]] Result<MessageCounts> message_counts(const ServerState& state, std::string_view user);
+// Erases the images whose last message is gone, and those no message named within a day (L-5.9-36). The
+// caller holds the messages' mutex.
+[[nodiscard]] Result<void> sweep_message_images(const ServerState& state);
 // Erases an account's activity and messages (§ 5.7).
 [[nodiscard]] Result<void> forget_account_data(const ServerState& state, std::string_view user);
 

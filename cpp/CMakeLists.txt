@@ -91,6 +91,7 @@ add_library(lantern
     src/json.cpp
     src/memory.cpp
     src/messages.cpp
+    src/rich_messages.cpp
     src/missing.cpp
     src/pairing.cpp
     src/paths.cpp
@@ -121,6 +122,7 @@ add_library(lantern
     src/server_homebrew.cpp
     src/server_http.cpp
     src/server_library.cpp
+    src/server_message_parts.cpp
     src/server_messages.cpp
     src/server_missing.cpp
     src/server_params.cpp

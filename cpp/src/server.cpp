@@ -59,6 +59,10 @@ struct Route
         messages,
         messages_read,
         message,
+        message_answer,
+        message_image,
+        admin_message_image,
+        admin_message_recipients,
         app_backups,
         app_backups_of, // a homebrew's: sending one, erasing them all
         app_backup,
@@ -73,7 +77,7 @@ struct Route
 // <base>/v1/<rest>: the route it names, if this server has one.
 Route route_of(std::string_view rest) noexcept
 {
-    std::array<std::string_view, 3> segments;
+    std::array<std::string_view, 4> segments;
     std::size_t count = 0;
     while (true)
     {
@@ -84,6 +88,16 @@ Route route_of(std::string_view rest) noexcept
         if (slash == std::string_view::npos)
             break;
         rest.remove_prefix(slash + 1);
+    }
+    if (count == 4)
+    {
+        if (segments[0] != "admin" || segments[1] != "messages" || segments[2].empty() || segments[3].empty())
+            return {};
+        if (segments[2] == "images")
+            return { Route::Kind::admin_message_image, "PUT", segments[3], {} };
+        if (segments[3] == "recipients")
+            return { Route::Kind::admin_message_recipients, "GET, HEAD", segments[2], {} };
+        return {};
     }
     if (count == 1 && segments[0] == "apps")
         return { Route::Kind::apps, "GET, HEAD", {}, {} };
@@ -142,7 +156,7 @@ Route route_of(std::string_view rest) noexcept
     if (count == 3 && segments[0] == "server" && segments[1] == "icon" && !segments[2].empty())
         return { Route::Kind::icon, "GET, HEAD", segments[2], {} };
     if (count == 1 && segments[0] == "account")
-        return { Route::Kind::account, "GET, HEAD", {}, {} };
+        return { Route::Kind::account, "GET, HEAD, PATCH", {}, {} };
     if (count == 2 && segments[0] == "account" && segments[1] == "devices")
         return { Route::Kind::account_part, "GET, HEAD", segments[1], {} };
     if (count == 2 && segments[0] == "account" && segments[1] == "activity")
@@ -155,6 +169,10 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::messages_read, "POST", {}, {} };
     if (count == 2 && segments[0] == "messages" && !segments[1].empty())
         return { Route::Kind::message, "DELETE", segments[1], {} };
+    if (count == 3 && segments[0] == "messages" && segments[1] == "images" && !segments[2].empty())
+        return { Route::Kind::message_image, "GET, HEAD", segments[2], {} };
+    if (count == 3 && segments[0] == "messages" && !segments[1].empty() && segments[2] == "answer")
+        return { Route::Kind::message_answer, "PUT", segments[1], {} };
     if (count == 1 && segments[0] == "pairing")
         return { Route::Kind::pairing_start, "POST", {}, {} };
     if (count == 2 && segments[0] == "pairing" && !segments[1].empty())
@@ -297,7 +315,13 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::messages:
         case Route::Kind::messages_read:
         case Route::Kind::message:
+        case Route::Kind::message_answer:
+        case Route::Kind::message_image:
             offered = state.messages != nullptr;
+            break;
+        case Route::Kind::admin_message_image:
+        case Route::Kind::admin_message_recipients:
+            offered = state.admin && state.messages != nullptr;
             break;
         case Route::Kind::app_backups:
         case Route::Kind::app_backups_of:
@@ -337,6 +361,7 @@ Answer route(const ServerState& state, const ServerRequest& request)
         // Whoever reaches the server may ask to pair; the library asks for its scope (§ 5.1), the
         // cheat sets for theirs (writing: another)
         const bool reading     = request.method == "GET" || request.method == "HEAD";
+        const bool sets_views  = chosen.kind == Route::Kind::account && !reading; // § 5.9
         std::string_view scope = "library";
         if (cheat_route)
             scope = reading ? "cheats" : "cheats.write";
@@ -344,20 +369,25 @@ Answer route(const ServerState& state, const ServerRequest& request)
             scope = "saves";
         if (chosen.kind == Route::Kind::requests || chosen.kind == Route::Kind::request)
             scope = "requests";
-        if (chosen.kind == Route::Kind::admin)
+        if (chosen.kind == Route::Kind::admin || chosen.kind == Route::Kind::admin_message_image
+            || chosen.kind == Route::Kind::admin_message_recipients)
             scope = "admin";
         if (chosen.kind == Route::Kind::sync_all || chosen.kind == Route::Kind::sync_collection)
             scope = reading ? "sync.read" : "sync.write";
         if (chosen.kind == Route::Kind::account_part)
             scope = "account";
         if (chosen.kind == Route::Kind::messages || chosen.kind == Route::Kind::messages_read
-            || chosen.kind == Route::Kind::message)
+            || chosen.kind == Route::Kind::message || chosen.kind == Route::Kind::message_answer
+            || sets_views)
             scope = "messages";
+        if (chosen.kind == Route::Kind::message_image) // L-5.9-37
+            scope = caller->has("admin") ? "admin" : "messages";
         if (chosen.kind == Route::Kind::app_backups || chosen.kind == Route::Kind::app_backups_of
             || chosen.kind == Route::Kind::app_backup)
             scope = "app_backups";
         // One's account and its device: any token of it; a frozen account signs out too (L-5.8-7)
-        const bool own = chosen.kind == Route::Kind::account || chosen.kind == Route::Kind::account_current;
+        const bool own = (chosen.kind == Route::Kind::account && !sets_views)
+            || chosen.kind == Route::Kind::account_current;
         const bool signs_out = chosen.kind == Route::Kind::account_current && request.method == "DELETE";
         // The events are for whoever may read one kind of them (§ 18.2)
         const bool long_poll = chosen.kind == Route::Kind::changes && state.events && request.param("wait");
@@ -380,7 +410,8 @@ Answer route(const ServerState& state, const ServerRequest& request)
     }
     // A body the adapter left unread (too large to buffer) is for the backups sent alone
     if (request.stream != nullptr && chosen.kind != Route::Kind::save_post
-        && chosen.kind != Route::Kind::upload && chosen.kind != Route::Kind::app_backups_of)
+        && chosen.kind != Route::Kind::upload && chosen.kind != Route::Kind::app_backups_of
+        && chosen.kind != Route::Kind::admin_message_image)
         return std::unexpected(
             detail::make_problem(state, 413, Code::too_large, "That body is larger than this route takes."));
     switch (chosen.kind)
@@ -452,6 +483,14 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return detail::messages_read_route(state, request, *caller);
         case Route::Kind::message:
             return detail::message_route(state, request, *caller, chosen.name);
+        case Route::Kind::message_answer:
+            return detail::message_answer_route(state, request, *caller, chosen.name);
+        case Route::Kind::message_image:
+            return detail::message_image_route(state, request, *caller, chosen.name);
+        case Route::Kind::admin_message_image:
+            return detail::admin_message_image_route(state, request, chosen.name);
+        case Route::Kind::admin_message_recipients:
+            return detail::message_recipients_route(state, request, chosen.name);
         case Route::Kind::app_backups:
             return detail::app_backups_route(state, request, *caller);
         case Route::Kind::app_backups_of:
@@ -557,6 +596,17 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
             "message_limits: size 512 to 4096, per_minute, per_day and kept 1 or more, days 1 to 365 "
             "(SPEC.md 5.9)");
 
+    const auto parts = detail::offered_parts(options.message_parts);
+    if (!parts)
+        return std::unexpected(parts.error());
+    if (parts->any() && (options.messages == nullptr || !options.messages->keeps_parts()))
+        return fail(Category::usage, "message_parts need messages, a store that keeps them");
+    if (options.messages != nullptr && !parts->views)
+    {
+        if (auto stopped = options.messages->stop_views(); !stopped) // L-5.9-58
+            return std::unexpected(stopped.error());
+    }
+
     if (options.sync != nullptr)
     {
         if (options.accounts == nullptr)
@@ -628,6 +678,7 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->activity_days       = options.activity != nullptr ? options.activity_days : 0;
     state->messages            = options.messages;
     state->message_limits      = options.message_limits;
+    state->message_parts       = *parts;
     if (options.grant_seed)
     {
         state->peers          = true;

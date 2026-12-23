@@ -111,6 +111,9 @@ MESSAGES = [
     "features.messages", "messages.limits", "messages.list", "messages.refused", "messages.write", "messages.admin",
     "messages.event", "messages.rate-limit",
 ]
+# What a message holds beyond its text, where the server offers it (the C API's demo does not): blocks, buttons and ways
+# to be shown, the level quiet, an image, the account's answer, what was seen by who agrees.
+MESSAGE_PARTS = ["messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views"]
 # The administration API (§ 5.5-5.7), for a token with the scope admin: accounts (the suite makes one of its own
 # and deletes it: --admin-writes), pairings approved with a rating cap that hides what is above it, refused, devices
 # revoked, an invitation redeemed, the requests of every account decided.
@@ -171,19 +174,19 @@ CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+re
 RUNS = [
     ("anonymous", [], False, (), BASE + ANONYMOUS),
     ("token", [], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
     ("private, with a token", ["--private"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC
      + PRIVATE),
     ("without encrypted saves nor app backups", ["--no-encrypted-saves", "--app-backups", "off"], True, CORE_LEVELS,
-     BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
     ("closed to new app backups", ["--app-backups", "closed"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN
      + EVENTS + PEERS + SYNC),
     ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
     ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + ADMIN + EVENTS + PEERS + SYNC),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
 ]
 
 

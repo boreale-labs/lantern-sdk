@@ -24,7 +24,9 @@ How a schema becomes C++:
   which are empty when absent; except the arrays of PRESENT_ARRAYS, where an
   empty array differs from none (a request's `formats: []`, SPEC.md § 6.3) and
   which are std::optional too;
-- allOf, $ref and a oneOf of objects are merged; if/then/else, not and
+- allOf, $ref and a oneOf of objects are merged; what an object holds by its
+  `kind` (a message's block, its button) is optional, whatever the kind;
+  the other if/then/else, not and
   false (the profiles' forms, which a client checks by hand in profiles.hpp
   and paths.hpp) are left out;
 - `schema` is checked once per document by read_document (document.hpp),
@@ -83,6 +85,7 @@ DOCUMENTS = [
     ("messages.json", "read_messages", "Messages", "read"),
     ("message.json", "read_message", None, "read"),
     ("admin-messages.json", "read_admin_messages", "AdminMessages", "read"),
+    ("admin-message-recipients.json", "read_admin_message_recipients", "AdminMessageRecipients", "read"),
     ("app-backups.json", "read_app_backups", "AppBackups", "read"),
     ("app-backup.json", "read_app_backup", None, "read"),
     ("telemetry.json", "read_telemetry", None, "read"),
@@ -103,6 +106,8 @@ DOCUMENTS = [
     ("account-device-update.json", "write_account_device_update", "AccountDeviceUpdate", "write"),
     ("message-create.json", "write_message_create", "MessageCreate", "write"),
     ("message-read.json", "write_message_read", "MessageRead", "write"),
+    ("message-answer.json", "write_message_answer", "MessageAnswer", "write"),
+    ("account-update.json", "write_account_update", "AccountUpdate", "write"),
     ("admin-message-create.json", "write_admin_message_create", "AdminMessageCreate", "write"),
     ("telemetry.json", "write_telemetry", None, "write"),
     ("discovery-peer.json", "read_peer_reply", "PeerReply", "read"),
@@ -147,6 +152,11 @@ NAMED = {
     "account_device": "AccountDevice",
     "message": "Message",
     "message_subject": "MessageSubject",
+    "message_block": "MessageBlock",
+    "message_run": "MessageRun",
+    "message_image": "MessageImage",
+    "message_action": "MessageAction",
+    "message_choice": "MessageChoice",
     "app_backup": "AppBackup",
     "telemetry": "Telemetry",
     "telemetry_entry": "TelemetryEntry",
@@ -170,6 +180,8 @@ RENAME = {
     "AboutWebsite": "Website",
     "AccountDetailsTotals": "AccountTotals",
     "AccountActivityItem": "ActivityItem",
+    "AdminMessageRecipientsItem": "MessageRecipient",
+    "AdminMessageRecipientsItemAnswer": "MessageRecipientAnswer",
 }
 
 # common.json's $defs that are no document of their own, but a value the
@@ -185,11 +197,14 @@ RAW_VALUES = {"EventData"}
 # server is shown without what it says of itself (§ 4.2), and a message without a subject of a later kind (§ 5.9,
 # L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list; min_system has its own reader (src/lenient.cpp).
 IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject",
-           "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets"}
+           "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets",
+           "MessageBlock.runs", "MessageBlock.items", "MessageAction.platform", "MessageAction.title_id",
+           "MessageAction.app_id", "MessageAction.homebrew", "MessageAction.screen", "MessageAction.choices",
+           "MessageAction.chosen", "MessageAction.url", "MessageAction.label"}
 
 KEEP_MEMBERS = {"Requires"}
 # Arrays whose absence differs from an empty array: std::optional<Vector<…>>.
-PRESENT_ARRAYS = {"AdminUserUpdate.scopes", "MissingRequest.formats", "MissingRequest.satisfies",
+PRESENT_ARRAYS = {"AdminUserUpdate.scopes", "MissingRequest.formats", "MissingRequest.satisfies", "MessageRead.seen",
                   "Telemetry.apps", "Telemetry.homebrew", "TelemetrySystem.modules"}
 RAW_OBJECTS = {"RequiresMin"}
 DEFAULT_MAX_STRING = 4096
@@ -262,9 +277,13 @@ class Generator:
                     out["properties"][name] = (prop, file)
             elif key == "required":
                 out["required"] = sorted(set(out.get("required", [])) | set(value))
+            elif key == "items" and "items" in out:
+                continue  # beside a $ref, `items` only narrows the values of those it names
             else:
                 out[key] = value
         for branch in schema.get("allOf", []):
+            if isinstance(branch, dict) and "const" in branch.get("if", {}).get("properties", {}).get("kind", {}):
+                self.merge(out, self.flatten(branch["then"], file)[0], keep_required=False)
             merged, _ = self.flatten(branch, file)
             self.merge(out, merged, keep_required=True)
         alternatives = schema.get("oneOf") or schema.get("anyOf")

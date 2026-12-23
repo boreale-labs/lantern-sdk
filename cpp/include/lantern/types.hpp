@@ -3305,31 +3305,95 @@ struct MessageSubject
     ~MessageSubject()                          = default;
 };
 
+// A piece of a block's text.
+struct MessageRun
+{
+    using allocator_type = Allocator;
+
+    String text;
+    std::optional<bool> bold;
+
+    MessageRun() : MessageRun(allocator_type{}) {}
+    explicit MessageRun(const allocator_type& allocator)
+        : text(allocator)
+    {
+    }
+    MessageRun(const MessageRun& other, const allocator_type& allocator)
+        : text(other.text, allocator),
+          bold(other.bold)
+    {
+    }
+    MessageRun(MessageRun&& other, const allocator_type& allocator)
+        : text(std::move(other.text), allocator),
+          bold(other.bold)
+    {
+    }
+    MessageRun(const MessageRun&)            = default;
+    MessageRun(MessageRun&&) noexcept        = default;
+    MessageRun& operator=(const MessageRun&) = default;
+    MessageRun& operator=(MessageRun&&)      = default;
+    ~MessageRun()                          = default;
+};
+
+struct MessageBlockItem
+{
+    using allocator_type = Allocator;
+
+    Vector<MessageRun> runs;
+
+    MessageBlockItem() : MessageBlockItem(allocator_type{}) {}
+    explicit MessageBlockItem(const allocator_type& allocator)
+        : runs(allocator)
+    {
+    }
+    MessageBlockItem(const MessageBlockItem& other, const allocator_type& allocator)
+        : runs(other.runs, allocator)
+    {
+    }
+    MessageBlockItem(MessageBlockItem&& other, const allocator_type& allocator)
+        : runs(std::move(other.runs), allocator)
+    {
+    }
+    MessageBlockItem(const MessageBlockItem&)            = default;
+    MessageBlockItem(MessageBlockItem&&) noexcept        = default;
+    MessageBlockItem& operator=(const MessageBlockItem&) = default;
+    MessageBlockItem& operator=(MessageBlockItem&&)      = default;
+    ~MessageBlockItem()                          = default;
+};
+
 // A block of a message's rich text.
-struct MessageRich
+struct MessageBlock
 {
     using allocator_type = Allocator;
 
     String kind;
+    Vector<MessageRun> runs;
+    Vector<MessageBlockItem> items;
 
-    MessageRich() : MessageRich(allocator_type{}) {}
-    explicit MessageRich(const allocator_type& allocator)
-        : kind(allocator)
+    MessageBlock() : MessageBlock(allocator_type{}) {}
+    explicit MessageBlock(const allocator_type& allocator)
+        : kind(allocator),
+          runs(allocator),
+          items(allocator)
     {
     }
-    MessageRich(const MessageRich& other, const allocator_type& allocator)
-        : kind(other.kind, allocator)
+    MessageBlock(const MessageBlock& other, const allocator_type& allocator)
+        : kind(other.kind, allocator),
+          runs(other.runs, allocator),
+          items(other.items, allocator)
     {
     }
-    MessageRich(MessageRich&& other, const allocator_type& allocator)
-        : kind(std::move(other.kind), allocator)
+    MessageBlock(MessageBlock&& other, const allocator_type& allocator)
+        : kind(std::move(other.kind), allocator),
+          runs(std::move(other.runs), allocator),
+          items(std::move(other.items), allocator)
     {
     }
-    MessageRich(const MessageRich&)            = default;
-    MessageRich(MessageRich&&) noexcept        = default;
-    MessageRich& operator=(const MessageRich&) = default;
-    MessageRich& operator=(MessageRich&&)      = default;
-    ~MessageRich()                          = default;
+    MessageBlock(const MessageBlock&)            = default;
+    MessageBlock(MessageBlock&&) noexcept        = default;
+    MessageBlock& operator=(const MessageBlock&) = default;
+    MessageBlock& operator=(MessageBlock&&)      = default;
+    ~MessageBlock()                          = default;
 };
 
 // A message's image.
@@ -3375,6 +3439,36 @@ struct MessageImage
     ~MessageImage()                          = default;
 };
 
+struct MessageChoice
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String label;
+
+    MessageChoice() : MessageChoice(allocator_type{}) {}
+    explicit MessageChoice(const allocator_type& allocator)
+        : id(allocator),
+          label(allocator)
+    {
+    }
+    MessageChoice(const MessageChoice& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          label(other.label, allocator)
+    {
+    }
+    MessageChoice(MessageChoice&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          label(std::move(other.label), allocator)
+    {
+    }
+    MessageChoice(const MessageChoice&)            = default;
+    MessageChoice(MessageChoice&&) noexcept        = default;
+    MessageChoice& operator=(const MessageChoice&) = default;
+    MessageChoice& operator=(MessageChoice&&)      = default;
+    ~MessageChoice()                          = default;
+};
+
 // A button of a message.
 struct MessageAction
 {
@@ -3382,21 +3476,57 @@ struct MessageAction
 
     String kind;
     String name;
+    String platform;
+    String title_id;
+    String homebrew;
+    String app_id;
+    String screen;
+    Vector<MessageChoice> choices;
+    String chosen;
+    String url;
+    String label;
 
     MessageAction() : MessageAction(allocator_type{}) {}
     explicit MessageAction(const allocator_type& allocator)
         : kind(allocator),
-          name(allocator)
+          name(allocator),
+          platform(allocator),
+          title_id(allocator),
+          homebrew(allocator),
+          app_id(allocator),
+          screen(allocator),
+          choices(allocator),
+          chosen(allocator),
+          url(allocator),
+          label(allocator)
     {
     }
     MessageAction(const MessageAction& other, const allocator_type& allocator)
         : kind(other.kind, allocator),
-          name(other.name, allocator)
+          name(other.name, allocator),
+          platform(other.platform, allocator),
+          title_id(other.title_id, allocator),
+          homebrew(other.homebrew, allocator),
+          app_id(other.app_id, allocator),
+          screen(other.screen, allocator),
+          choices(other.choices, allocator),
+          chosen(other.chosen, allocator),
+          url(other.url, allocator),
+          label(other.label, allocator)
     {
     }
     MessageAction(MessageAction&& other, const allocator_type& allocator)
         : kind(std::move(other.kind), allocator),
-          name(std::move(other.name), allocator)
+          name(std::move(other.name), allocator),
+          platform(std::move(other.platform), allocator),
+          title_id(std::move(other.title_id), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          app_id(std::move(other.app_id), allocator),
+          screen(std::move(other.screen), allocator),
+          choices(std::move(other.choices), allocator),
+          chosen(std::move(other.chosen), allocator),
+          url(std::move(other.url), allocator),
+          label(std::move(other.label), allocator)
     {
     }
     MessageAction(const MessageAction&)            = default;
@@ -3457,7 +3587,7 @@ struct Message
     String device;
     String user;
     String display;
-    Vector<MessageRich> rich;
+    Vector<MessageBlock> rich;
     std::optional<MessageImage> image;
     Vector<MessageAction> actions;
     std::optional<bool> targeted;
@@ -3607,6 +3737,106 @@ struct AdminMessages
     AdminMessages& operator=(const AdminMessages&) = default;
     AdminMessages& operator=(AdminMessages&&)      = default;
     ~AdminMessages()                          = default;
+};
+
+struct MessageRecipientAnswer
+{
+    using allocator_type = Allocator;
+
+    String choice;
+    String time;
+
+    MessageRecipientAnswer() : MessageRecipientAnswer(allocator_type{}) {}
+    explicit MessageRecipientAnswer(const allocator_type& allocator)
+        : choice(allocator),
+          time(allocator)
+    {
+    }
+    MessageRecipientAnswer(const MessageRecipientAnswer& other, const allocator_type& allocator)
+        : choice(other.choice, allocator),
+          time(other.time, allocator)
+    {
+    }
+    MessageRecipientAnswer(MessageRecipientAnswer&& other, const allocator_type& allocator)
+        : choice(std::move(other.choice), allocator),
+          time(std::move(other.time), allocator)
+    {
+    }
+    MessageRecipientAnswer(const MessageRecipientAnswer&)            = default;
+    MessageRecipientAnswer(MessageRecipientAnswer&&) noexcept        = default;
+    MessageRecipientAnswer& operator=(const MessageRecipientAnswer&) = default;
+    MessageRecipientAnswer& operator=(MessageRecipientAnswer&&)      = default;
+    ~MessageRecipientAnswer()                          = default;
+};
+
+struct MessageRecipient
+{
+    using allocator_type = Allocator;
+
+    String user;
+    std::optional<bool> views;
+    String seen;
+    std::optional<MessageRecipientAnswer> answer;
+
+    MessageRecipient() : MessageRecipient(allocator_type{}) {}
+    explicit MessageRecipient(const allocator_type& allocator)
+        : user(allocator),
+          seen(allocator)
+    {
+    }
+    MessageRecipient(const MessageRecipient& other, const allocator_type& allocator)
+        : user(other.user, allocator),
+          views(other.views),
+          seen(other.seen, allocator),
+          answer(with_allocator(other.answer, allocator))
+    {
+    }
+    MessageRecipient(MessageRecipient&& other, const allocator_type& allocator)
+        : user(std::move(other.user), allocator),
+          views(other.views),
+          seen(std::move(other.seen), allocator),
+          answer(with_allocator(std::move(other.answer), allocator))
+    {
+    }
+    MessageRecipient(const MessageRecipient&)            = default;
+    MessageRecipient(MessageRecipient&&) noexcept        = default;
+    MessageRecipient& operator=(const MessageRecipient&) = default;
+    MessageRecipient& operator=(MessageRecipient&&)      = default;
+    ~MessageRecipient()                          = default;
+};
+
+// GET <base>/v1/admin/messages/{id}/recipients.
+struct AdminMessageRecipients
+{
+    using allocator_type = Allocator;
+
+    Vector<MessageRecipient> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    AdminMessageRecipients() : AdminMessageRecipients(allocator_type{}) {}
+    explicit AdminMessageRecipients(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    AdminMessageRecipients(const AdminMessageRecipients& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    AdminMessageRecipients(AdminMessageRecipients&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    AdminMessageRecipients(const AdminMessageRecipients&)            = default;
+    AdminMessageRecipients(AdminMessageRecipients&&) noexcept        = default;
+    AdminMessageRecipients& operator=(const AdminMessageRecipients&) = default;
+    AdminMessageRecipients& operator=(AdminMessageRecipients&&)      = default;
+    ~AdminMessageRecipients()                          = default;
 };
 
 // An app's own backup's metadata.
@@ -4786,22 +5016,21 @@ struct MessageRead
     using allocator_type = Allocator;
 
     String up_to;
-    Vector<String> seen;
+    std::optional<Vector<String>> seen;
 
     MessageRead() : MessageRead(allocator_type{}) {}
     explicit MessageRead(const allocator_type& allocator)
-        : up_to(allocator),
-          seen(allocator)
+        : up_to(allocator)
     {
     }
     MessageRead(const MessageRead& other, const allocator_type& allocator)
         : up_to(other.up_to, allocator),
-          seen(other.seen, allocator)
+          seen(with_allocator(other.seen, allocator))
     {
     }
     MessageRead(MessageRead&& other, const allocator_type& allocator)
         : up_to(std::move(other.up_to), allocator),
-          seen(std::move(other.seen), allocator)
+          seen(with_allocator(std::move(other.seen), allocator))
     {
     }
     MessageRead(const MessageRead&)            = default;
@@ -4811,30 +5040,51 @@ struct MessageRead
     ~MessageRead()                          = default;
 };
 
-struct AdminMessageCreateRich
+// PUT <base>/v1/messages/{id}/answer.
+struct MessageAnswer
 {
     using allocator_type = Allocator;
 
-    String kind;
+    String choice;
 
-    AdminMessageCreateRich() : AdminMessageCreateRich(allocator_type{}) {}
-    explicit AdminMessageCreateRich(const allocator_type& allocator)
-        : kind(allocator)
+    MessageAnswer() : MessageAnswer(allocator_type{}) {}
+    explicit MessageAnswer(const allocator_type& allocator)
+        : choice(allocator)
     {
     }
-    AdminMessageCreateRich(const AdminMessageCreateRich& other, const allocator_type& allocator)
-        : kind(other.kind, allocator)
+    MessageAnswer(const MessageAnswer& other, const allocator_type& allocator)
+        : choice(other.choice, allocator)
     {
     }
-    AdminMessageCreateRich(AdminMessageCreateRich&& other, const allocator_type& allocator)
-        : kind(std::move(other.kind), allocator)
+    MessageAnswer(MessageAnswer&& other, const allocator_type& allocator)
+        : choice(std::move(other.choice), allocator)
     {
     }
-    AdminMessageCreateRich(const AdminMessageCreateRich&)            = default;
-    AdminMessageCreateRich(AdminMessageCreateRich&&) noexcept        = default;
-    AdminMessageCreateRich& operator=(const AdminMessageCreateRich&) = default;
-    AdminMessageCreateRich& operator=(AdminMessageCreateRich&&)      = default;
-    ~AdminMessageCreateRich()                          = default;
+    MessageAnswer(const MessageAnswer&)            = default;
+    MessageAnswer(MessageAnswer&&) noexcept        = default;
+    MessageAnswer& operator=(const MessageAnswer&) = default;
+    MessageAnswer& operator=(MessageAnswer&&)      = default;
+    ~MessageAnswer()                          = default;
+};
+
+// PATCH <base>/v1/account.
+struct AccountUpdate
+{
+    using allocator_type = Allocator;
+
+    bool views = false;
+
+    AccountUpdate() : AccountUpdate(allocator_type{}) {}
+    explicit AccountUpdate(const allocator_type& /*allocator*/) {}
+    AccountUpdate(const AccountUpdate& other, const allocator_type& /*allocator*/)
+        : views(other.views)
+    {
+    }
+    AccountUpdate(const AccountUpdate&)            = default;
+    AccountUpdate(AccountUpdate&&) noexcept        = default;
+    AccountUpdate& operator=(const AccountUpdate&) = default;
+    AccountUpdate& operator=(AccountUpdate&&)      = default;
+    ~AccountUpdate()                          = default;
 };
 
 // An image sent before.
@@ -4857,36 +5107,6 @@ struct AdminMessageCreateImage
     ~AdminMessageCreateImage()                          = default;
 };
 
-struct AdminMessageCreateAction
-{
-    using allocator_type = Allocator;
-
-    String kind;
-    String screen;
-
-    AdminMessageCreateAction() : AdminMessageCreateAction(allocator_type{}) {}
-    explicit AdminMessageCreateAction(const allocator_type& allocator)
-        : kind(allocator),
-          screen(allocator)
-    {
-    }
-    AdminMessageCreateAction(const AdminMessageCreateAction& other, const allocator_type& allocator)
-        : kind(other.kind, allocator),
-          screen(other.screen, allocator)
-    {
-    }
-    AdminMessageCreateAction(AdminMessageCreateAction&& other, const allocator_type& allocator)
-        : kind(std::move(other.kind), allocator),
-          screen(std::move(other.screen), allocator)
-    {
-    }
-    AdminMessageCreateAction(const AdminMessageCreateAction&)            = default;
-    AdminMessageCreateAction(AdminMessageCreateAction&&) noexcept        = default;
-    AdminMessageCreateAction& operator=(const AdminMessageCreateAction&) = default;
-    AdminMessageCreateAction& operator=(AdminMessageCreateAction&&)      = default;
-    ~AdminMessageCreateAction()                          = default;
-};
-
 // POST <base>/v1/admin/messages.
 struct AdminMessageCreate
 {
@@ -4903,9 +5123,9 @@ struct AdminMessageCreate
     String expires;
     String author;
     String display;
-    Vector<AdminMessageCreateRich> rich;
+    Vector<MessageBlock> rich;
     std::optional<AdminMessageCreateImage> image;
-    Vector<AdminMessageCreateAction> actions;
+    Vector<MessageAction> actions;
 
     AdminMessageCreate() : AdminMessageCreate(allocator_type{}) {}
     explicit AdminMessageCreate(const allocator_type& allocator)
@@ -5385,13 +5605,19 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, ActivityItem& out);
 [[nodiscard]] bool bind(BindContext& c, AccountActivity& out);
 [[nodiscard]] bool bind(BindContext& c, MessageSubject& out);
-[[nodiscard]] bool bind(BindContext& c, MessageRich& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRun& out);
+[[nodiscard]] bool bind(BindContext& c, MessageBlockItem& out);
+[[nodiscard]] bool bind(BindContext& c, MessageBlock& out);
 [[nodiscard]] bool bind(BindContext& c, MessageImage& out);
+[[nodiscard]] bool bind(BindContext& c, MessageChoice& out);
 [[nodiscard]] bool bind(BindContext& c, MessageAction& out);
 [[nodiscard]] bool bind(BindContext& c, MessageTarget& out);
 [[nodiscard]] bool bind(BindContext& c, Message& out);
 [[nodiscard]] bool bind(BindContext& c, Messages& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessages& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRecipientAnswer& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRecipient& out);
+[[nodiscard]] bool bind(BindContext& c, AdminMessageRecipients& out);
 [[nodiscard]] bool bind(BindContext& c, AppBackupEncryption& out);
 [[nodiscard]] bool bind(BindContext& c, AppBackup& out);
 [[nodiscard]] bool bind(BindContext& c, AppBackups& out);
@@ -5424,9 +5650,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AccountDeviceUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, MessageCreate& out);
 [[nodiscard]] bool bind(BindContext& c, MessageRead& out);
-[[nodiscard]] bool bind(BindContext& c, AdminMessageCreateRich& out);
+[[nodiscard]] bool bind(BindContext& c, MessageAnswer& out);
+[[nodiscard]] bool bind(BindContext& c, AccountUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreateImage& out);
-[[nodiscard]] bool bind(BindContext& c, AdminMessageCreateAction& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreate& out);
 [[nodiscard]] bool bind(BindContext& c, PeerReply& out);
 [[nodiscard]] bool bind(BindContext& c, Grant& out);
@@ -5509,6 +5735,8 @@ struct Installed
 [[nodiscard]] Read<Message> read_message(std::string_view text, const DecodeOptions& options = {});
 // admin-messages.json
 [[nodiscard]] Read<AdminMessages> read_admin_messages(std::string_view text, const DecodeOptions& options = {});
+// admin-message-recipients.json
+[[nodiscard]] Read<AdminMessageRecipients> read_admin_message_recipients(std::string_view text, const DecodeOptions& options = {});
 // app-backups.json
 [[nodiscard]] Read<AppBackups> read_app_backups(std::string_view text, const DecodeOptions& options = {});
 // app-backup.json
@@ -5551,9 +5779,14 @@ void write(json::Writer& w, const AccountDeviceUpdate& value);
 void write(json::Writer& w, const MessageSubject& value);
 void write(json::Writer& w, const MessageCreate& value);
 void write(json::Writer& w, const MessageRead& value);
-void write(json::Writer& w, const AdminMessageCreateRich& value);
+void write(json::Writer& w, const MessageAnswer& value);
+void write(json::Writer& w, const AccountUpdate& value);
+void write(json::Writer& w, const MessageRun& value);
+void write(json::Writer& w, const MessageBlockItem& value);
+void write(json::Writer& w, const MessageBlock& value);
 void write(json::Writer& w, const AdminMessageCreateImage& value);
-void write(json::Writer& w, const AdminMessageCreateAction& value);
+void write(json::Writer& w, const MessageChoice& value);
+void write(json::Writer& w, const MessageAction& value);
 void write(json::Writer& w, const AdminMessageCreate& value);
 void write(json::Writer& w, const TelemetrySystemCustom& value);
 void write(json::Writer& w, const TelemetryModule& value);
@@ -5598,6 +5831,10 @@ void write_account_device_update(const AccountDeviceUpdate& value, String& out);
 void write_message_create(const MessageCreate& value, String& out);
 // message-read.json
 void write_message_read(const MessageRead& value, String& out);
+// message-answer.json
+void write_message_answer(const MessageAnswer& value, String& out);
+// account-update.json
+void write_account_update(const AccountUpdate& value, String& out);
 // admin-message-create.json
 void write_admin_message_create(const AdminMessageCreate& value, String& out);
 // telemetry.json

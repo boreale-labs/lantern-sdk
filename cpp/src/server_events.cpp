@@ -125,6 +125,11 @@ std::optional<String> shown_message(
     {
         out.append(",\"unread\":");
         append_number(out, count->unread);
+        if (count->quiet)
+        {
+            out.append(",\"unread_quiet\":");
+            append_number(out, *count->quiet);
+        }
     }
     out.push_back('}');
     return out;
@@ -515,6 +520,11 @@ String event_line(const EventRecord& record, const Allocator& allocator)
             w.string(count.user);
             w.key("unread");
             w.number(count.unread);
+            if (count.quiet)
+            {
+                w.key("unread_quiet");
+                w.number(*count.quiet);
+            }
             w.end_object();
         }
         w.end_array();
@@ -624,6 +634,8 @@ std::optional<EventRecord> read_event_line(std::string_view line, const Allocato
             UnreadCount& kept = record.counts.emplace_back();
             kept.user         = std::move(*name);
             kept.unread       = *unread;
+            if (const json::Value* quiet = item.find("unread_quiet"); quiet != nullptr && quiet->is_number())
+                kept.quiet = quiet->to_u64();
         }
     }
     if (const json::Value* changes = root.find("changes"); changes != nullptr)
@@ -808,6 +820,11 @@ void record_message_event(
         w.string(message->id);
         w.key("from");
         w.string(message->from_server ? "server" : "account");
+        if (message->from_server)
+        {
+            w.key("level");
+            w.string(parts_now(state).has_level(message->level) ? std::string_view(message->level) : "info");
+        }
     }
     w.end_object();
     const std::string_view user = message != nullptr ? std::string_view(message->user) : std::string_view {};

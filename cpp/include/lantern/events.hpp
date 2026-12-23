@@ -211,18 +211,21 @@ struct SyncEvent
     }
 };
 
-// `message`: a message was written, or, without `id`, the account read or removed some elsewhere (§ 5.9). Its
-// text is never here: read the messages again (L-18.2-6).
+// `message`: a message was written, or, without `id`, the account read, removed or answered some elsewhere
+// (§ 5.9). Its text is never here: read the messages again (L-18.2-6).
 struct MessageEvent
 {
     using allocator_type = Allocator;
     String id;
     String from; // `account` or `server`
+    String level; // of one from the server, so that `quiet` rings nothing; empty: `info`
     std::optional<std::uint64_t> unread; // the account's messages not read
+    std::optional<std::uint64_t> unread_quiet; // of these, those of the level `quiet`: not for a badge
     String user; // for an admin: whose conversation it is; empty for an announcement
     explicit MessageEvent(const allocator_type& allocator = {})
         : id(allocator)
         , from(allocator)
+        , level(allocator)
         , user(allocator)
     {
     }
