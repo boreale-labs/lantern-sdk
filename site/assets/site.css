@@ -138,6 +138,9 @@
 .try-actions { visibility: hidden; }
 .can-run .try-actions { visibility: visible; }
 
+/* What the first commands do not do yet: a registry. */
+.section-head .yet { margin-top: 12px; padding-left: 16px; border-left: 2px solid var(--accent); color: var(--text); font-size: 1rem; }
+
 /* ---- Tables. */
 .table th[scope="col"] { color: var(--muted); font-weight: 500; }
 .table tbody th { color: var(--text); }

@@ -249,23 +249,6 @@ def home_try(catalog: dict) -> str:
         '<div class="try-out" hidden></div></li>' for n, code in enumerate(calls, 1)) + "</ol>"
 
 
-def reach(data: dict, lang: str, side: str) -> int:
-    return sum(1 for row in data["families"] if row["support"][lang][side] == "yes")
-
-
-def home_same(catalog: dict, data: dict) -> str:
-    total = len(data["families"])
-
-    def count(lang: str, side: str) -> str:
-        return catalog["count"].replace("{n}", f"<strong>{reach(data, lang, side)}</strong>").replace("{total}", str(total))
-
-    rows = "".join(f'<tr><th scope="row">{NAMES[lang]}</th><td>{count(lang, "client")}</td><td>{count(lang, "server")}</td>'
-                   f'<td>{", ".join(adapters(data, lang))}</td><td>{requires(data, lang)}</td></tr>' for lang in LANGS)
-    head = "".join(f'<th scope="col">{catalog[key]}</th>' for key in ("col_language", "sdk_client", "sdk_server", "sdk_k_adapters", "sdk_k_requires"))
-    return (f'<div class="table reach"><table><caption class="sr">{catalog["same_title"]}</caption><thead><tr>{head}</tr></thead>'
-            f"<tbody>{rows}</tbody></table></div>")
-
-
 def home_trust(catalog: dict) -> str:
     cards = (("suite", f"{LANTERN_URL}conformance/"), ("hostile", f"{BLOB}/python/tools/hostile_server.py"),
              ("release", f"{BLOB}/SECURITY.md#verifying-a-release"))
@@ -278,7 +261,7 @@ def home_questions(catalog: dict) -> str:
     links = {"what": ("a_what_link", LANTERN_URL), "ready": ("changelog", f"{BLOB}/CHANGELOG.md"),
              "other": ("a_other_link", f"{REPO}/issues")}
     out = ""
-    for key in ("what", "ready", "registry", "mobile", "games", "other"):
+    for key in ("what", "ready", "mobile", "games", "other"):
         label, href = links.get(key, (None, None))
         link = f' <a href="{href}">{catalog[label]}</a>' if href else ""
         out += f'<details><summary>{catalog["q_" + key]}</summary><p>{catalog["a_" + key]}{link}</p></details>'
@@ -292,7 +275,7 @@ def home(catalog: dict, data: dict, root: str, sections: dict) -> dict:
                  + landscape.scene(PLACE, catalog["scene_label"])),
         "start": home_start(catalog, data, root), "serve": home_serve(catalog, data, root), "try": home_try(catalog),
         "hard": landscape.rows([(catalog[f"hard_{k}_t"], catalog[f"hard_{k}"].replace("SHA-256", '<span class="nowrap">SHA-256</span>')) for k in ("download", "pair", "refuse", "saves")], phone="fold"),
-        "same": home_same(catalog, data), "trust": home_trust(catalog), "questions": home_questions(catalog),
+        "trust": home_trust(catalog), "questions": home_questions(catalog),
     }
 
 
@@ -300,6 +283,23 @@ PLACE = site_workshop.place(LANGS)
 
 
 # ---- compare/: what each library covers.
+
+def reach(data: dict, lang: str, side: str) -> int:
+    return sum(1 for row in data["families"] if row["support"][lang][side] == "yes")
+
+
+def compare_same(catalog: dict, data: dict) -> str:
+    total = len(data["families"])
+
+    def count(lang: str, side: str) -> str:
+        return catalog["count"].replace("{n}", f"<strong>{reach(data, lang, side)}</strong>").replace("{total}", str(total))
+
+    rows = "".join(f'<tr><th scope="row">{NAMES[lang]}</th><td>{count(lang, "client")}</td><td>{count(lang, "server")}</td>'
+                   f'<td>{", ".join(adapters(data, lang))}</td><td>{requires(data, lang)}</td></tr>' for lang in LANGS)
+    head = "".join(f'<th scope="col">{catalog[key]}</th>' for key in ("col_language", "sdk_client", "sdk_server", "sdk_k_adapters", "sdk_k_requires"))
+    return (f'<div class="table reach"><table><caption class="sr">{catalog["same_title"]}</caption><thead><tr>{head}</tr></thead>'
+            f"<tbody>{rows}</tbody></table></div>")
+
 
 def compare_cover(catalog: dict, data: dict) -> str:
     """The families of the specification by library: a cell says ✓ for both sides, or the only side that is there."""
@@ -342,7 +342,7 @@ def compare(catalog: dict, data: dict, root: str, sections: dict) -> dict:
             (catalog["fact_version_t"].replace("{v}", sdk["release"]), catalog["fact_version"]),
             (catalog["fact_draft_t"], catalog["fact_draft"]),
             (catalog["fact_c_t"].replace("{n}", str(sdk["c_api_version"])), catalog["fact_c"].replace("{abi}", str(sdk["c_abi_version"])))]),
-        "cover": compare_cover(catalog, data), "levels": compare_levels(catalog, data),
+        "same": compare_same(catalog, data), "cover": compare_cover(catalog, data), "levels": compare_levels(catalog, data),
     }
 
 
