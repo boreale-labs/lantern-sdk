@@ -350,7 +350,7 @@ public sealed partial class LanternServer
         Query(request);
         var (account, device, devices) = await MeAsync(PairingGate(), caller, ct).ConfigureAwait(false);
         var reads = May(caller, "account.read");
-        var counts = May(caller, "messages") ? await MessageCountsAsync(account.Name, ct).ConfigureAwait(false) : ((int Seen, int Unread)?)null;
+        var counts = May(caller, "messages") ? await MessageTotalsAsync(account.Name, ct).ConfigureAwait(false) : null;
         return JsonReply(request, 200, new AccountDetails
         {
             Schema = Documents.Schema,
@@ -359,6 +359,7 @@ public sealed partial class LanternServer
             Created = account.Created is { } created ? ServerTime.FormatRfc3339(created) : null,
             Scopes = reads ? [.. Vocabulary.Scopes.Where(account.Scopes.Contains)] : null,
             Device = OwnDevice(caller, account, device),
+            Views = counts?.Views,
             Totals = new AccountTotals
             {
                 Devices = reads ? devices.Count : null,
@@ -366,6 +367,7 @@ public sealed partial class LanternServer
                 Requests = May(caller, "requests") ? (await RequestsOf().RequestsAsync(account.Name, ct).ConfigureAwait(false)).Count : null,
                 Messages = counts?.Seen,
                 Unread = counts?.Unread,
+                UnreadQuiet = counts?.UnreadQuiet,
                 Telemetry = await MayAsync(caller, "telemetry", ct).ConfigureAwait(false)
                     ? (await TelemetryOf().EntriesAsync(account.Name, cancellationToken: ct).ConfigureAwait(false)).Count
                     : null,

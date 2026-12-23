@@ -84,6 +84,18 @@ public sealed partial class LanternServer
             return;
         }
 
+        if (rest is ["messages", "images", { Length: > 0 } sha256])
+        {
+            add("admin.messages.image", ["PUT"], (r, _, _, t) => AdminMessageImageAsync(r, sha256, t));
+            return;
+        }
+
+        if (rest is ["messages", { Length: > 0 } message, "recipients"])
+        {
+            add("admin.messages", Read, (r, _, _, t) => AdminMessageRecipientsAsync(r, message, t));
+            return;
+        }
+
         if (rest.Count == 2 && rest[1].Length > 0)
         {
             var id = rest[1];
