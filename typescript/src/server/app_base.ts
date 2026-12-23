@@ -574,6 +574,9 @@ export abstract class AppBase {
         const readyAt = hub.after(last - 1).find((e) => e.seq === last)?.position ?? startPosition;
         yield encoder.encode(sseEvent(app.token(last, readyAt), "ready", { schema: SCHEMA }));
         const ends = Date.now() + app.streams.maxSeconds * 1000;
+        // `heartbeat` is the longest silence promised (L-18.1-6): the line leaves a fifth sooner, which leaves a slow
+        // machine and the network the time to carry it
+        const beating = app.streams.heartbeat * 1000 * 0.8;
         let beat = Date.now();
         while (!abort.signal.aborted) {
           const top = hub.seq;
@@ -597,12 +600,12 @@ export abstract class AppBase {
             );
             return;
           }
-          if (Date.now() - beat >= app.streams.heartbeat * 1000) {
+          if (Date.now() - beat >= beating) {
             yield encoder.encode(": heartbeat\n\n");
             beat = Date.now();
           }
           if (Date.now() >= ends) return;
-          await hub.wait(Math.max(50, app.streams.heartbeat * 1000 - (Date.now() - beat)), abort.signal);
+          await hub.wait(Math.max(50, beating - (Date.now() - beat)), abort.signal);
           // Before what came is written: it may be of an account made again with the name of the caller's
           const still = await app.stillAllowed(request);
           if (still === undefined) return;

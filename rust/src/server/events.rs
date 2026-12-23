@@ -1007,7 +1007,9 @@ impl Server {
             ));
         }
         let alive = self.alive(request, caller);
-        let beat = Duration::from_secs(u64::from(hub.opts.heartbeat));
+        // `heartbeat` is the longest silence promised (L-18.1-6): the line leaves a fifth sooner,
+        // which leaves a slow machine and the network the time to carry it.
+        let beat = Duration::from_secs(u64::from(hub.opts.heartbeat)) * 4 / 5;
         let now = Instant::now();
         let slot = Arc::new(Slot {
             hub: Arc::clone(hub),
