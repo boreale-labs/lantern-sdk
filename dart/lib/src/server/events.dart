@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /// Events (SPEC.md § 18) on the server's side: the journal of what changed,
-/// kept in memory, that the streams and the long polls read. The routes are
-/// the server's own (`events_routes.dart`).
+/// kept in an [EventStore], that the streams and the long polls read. The
+/// routes are the server's own (`events_routes.dart`).
 library;
 
 import 'dart:async';
@@ -42,6 +42,11 @@ final class EventOptions {
   /// to 3600).
   final int retry;
 
+  /// Where the events are kept: in memory by default ([MemoryEvents]), where a
+  /// restart makes every id too old. Over one that survives it, give
+  /// [ServerOptions.secret] too, the same each time: it seals the ids.
+  final EventStore? store;
+
   /// The limits, validated by [LanternServer].
   const EventOptions({
     this.heartbeat = 15,
@@ -50,6 +55,7 @@ final class EventOptions {
     this.keep = 10000,
     this.lifetime = 3600,
     this.retry = 5,
+    this.store,
   });
 
   /// What is wrong with the limits, as (name, rule), or `null`.
@@ -79,7 +85,7 @@ final class EventOptions {
 /// Who may see an event, beside the scope its type asks for.
 final class EventAudience {
   /// The scope a caller needs, when not its type's (an event of the
-  /// application's own).
+  /// application's own); a kept event has its type's here.
   final String? scope;
 
   /// The account it is for (a request's, a backup's, sync's).
@@ -107,11 +113,15 @@ const Map<String, String> eventScopes = <String, String>{
   'message': 'messages',
 };
 
-/// An event as kept: its place in the journal, its type, its data, and who
-/// may see it.
+/// An event as kept: its place in the journal, its id, its type, its data, and
+/// who may see it.
 final class HubEvent {
   /// Its place.
   final int seq;
+
+  /// Its id: a token that also says where the library's journal was when it
+  /// was written, so that `changes` resumes from there.
+  final String id;
 
   /// Its type.
   final String event;
@@ -125,38 +135,53 @@ final class HubEvent {
   /// What the library changed, for `library`.
   final List<LibraryChange> changes;
 
-  /// The library journal's position when it was written: its id resumes
-  /// `changes` from there.
-  final int position;
-
   /// An event.
-  const HubEvent(
-    this.seq,
-    this.event,
-    this.data,
-    this.audience,
-    this.changes,
-    this.position,
-  );
+  const HubEvent({
+    required this.seq,
+    required this.id,
+    required this.event,
+    required this.data,
+    this.audience = const EventAudience(),
+    this.changes = const <LibraryChange>[],
+  });
 }
 
-/// The journal of events, and what streams and long polls wait on.
-final class EventHub {
-  /// The most events it keeps.
-  final int keep;
+/// Where a server keeps its events ([EventOptions.store]). Its calls answer at
+/// once: an event is written while the server does what it tells of.
+abstract interface class EventStore {
+  /// Names this journal: an id of another one is too old (410).
+  String get epoch;
 
-  /// Changes each time a hub starts: an id of another epoch is too old (410).
+  /// The place of the last event, 0 before the first.
+  int get seq;
+
+  /// The place of the last event dropped, 0 before one is: an id older than
+  /// it is gone. It never goes back.
+  int get floor;
+
+  /// How often to look for the events that other processes write to the same
+  /// journal; `null` when none does.
+  Duration? get poll;
+
+  /// Keeps the event that [make] gives for its place, the one after [seq], and
+  /// of all of them the last [keep] alone.
+  HubEvent add(HubEvent Function(int seq) make, {required int keep});
+
+  /// The events after [seq], in order.
+  List<HubEvent> after(int seq);
+}
+
+/// An [EventStore] in memory: what a restart loses.
+final class MemoryEvents implements EventStore {
+  @override
   final String epoch;
 
   int _seq = 0;
   int _floor = 0;
-  bool _stopping = false;
   final List<HubEvent> _events = <HubEvent>[];
-  final Set<Completer<void>> _waiters = <Completer<void>>{};
 
-  /// A hub that keeps [keep] events. [entropy] draws its epoch.
-  EventHub({this.keep = 10000, Entropy entropy = secureEntropy})
-    : epoch = _draw(entropy);
+  /// An empty journal. [entropy] draws its epoch.
+  MemoryEvents({Entropy entropy = secureEntropy}) : epoch = _draw(entropy);
 
   static String _draw(Entropy entropy) {
     final raw = Uint8List(6);
@@ -164,41 +189,96 @@ final class EventHub {
     return toBase64Url(raw);
   }
 
-  /// The place of the last event.
+  @override
   int get seq => _seq;
 
-  /// The oldest event an id may resume after.
+  @override
   int get floor => _floor;
 
-  /// Whether the server is stopping.
-  bool get stopping => _stopping;
+  @override
+  Duration? get poll => null;
 
-  /// Records an event; its place.
-  int emit(
-    String event,
-    Map<String, Object?> data, {
-    EventAudience audience = const EventAudience(),
-    List<LibraryChange> changes = const <LibraryChange>[],
-    int position = 0,
-  }) {
-    final seq = ++_seq;
-    _events.add(
-      HubEvent(seq, event, {'schema': 1, ...data}, audience, changes, position),
-    );
+  @override
+  HubEvent add(HubEvent Function(int seq) make, {required int keep}) {
+    final event = make(_seq + 1);
+    _seq++;
+    _events.add(event);
     if (_events.length > keep) {
       final dropped = _events.length - keep;
       _floor = _events[dropped - 1].seq;
       _events.removeRange(0, dropped);
     }
-    wake();
-    return seq;
+    return event;
   }
 
-  /// The events after [seq], in order.
+  @override
   List<HubEvent> after(int seq) => [
     for (final e in _events)
       if (e.seq > seq) e,
   ];
+}
+
+/// The events of a server, and what streams and long polls wait on.
+final class EventHub {
+  /// Where they are kept.
+  final EventStore store;
+
+  /// The most events kept.
+  final int keep;
+
+  int? _retry;
+  int _seen = 0;
+  Timer? _watch;
+  final Set<Completer<void>> _waiters = <Completer<void>>{};
+
+  /// A hub over [store], which keeps [keep] events.
+  EventHub(this.store, {this.keep = 10000});
+
+  /// Changes with the journal: an id of another epoch is too old (410).
+  String get epoch => store.epoch;
+
+  /// The place of the last event.
+  int get seq => store.seq;
+
+  /// The oldest event an id may resume after.
+  int get floor => store.floor;
+
+  /// Whether the server is stopping.
+  bool get stopping => _retry != null;
+
+  /// The seconds a client waits before it connects again to a server that
+  /// stopped.
+  int get retry => _retry ?? 30;
+
+  /// Records an event, whose id [idOf] gives for its place.
+  void emit(
+    String event,
+    Map<String, Object?> data,
+    String Function(int seq) idOf, {
+    EventAudience audience = const EventAudience(),
+    List<LibraryChange> changes = const <LibraryChange>[],
+  }) {
+    store.add(
+      (seq) => HubEvent(
+        seq: seq,
+        id: idOf(seq),
+        event: event,
+        data: {'schema': 1, ...data},
+        audience: EventAudience(
+          scope: audience.scope ?? eventScopes[event],
+          user: audience.user,
+          platform: audience.platform,
+          titleId: audience.titleId,
+        ),
+        changes: changes,
+      ),
+      keep: keep,
+    );
+    wake();
+  }
+
+  /// The events after [seq], in order.
+  List<HubEvent> after(int seq) => store.after(seq);
 
   /// Wakes every stream and long poll: an event came, or an account changed.
   void wake() {
@@ -211,33 +291,57 @@ final class EventHub {
     }
   }
 
-  /// Waits until the next wake, [limit] at most, or until [until] completes.
-  Future<void> wait(Duration limit, [Future<void>? until]) {
-    if (_stopping) {
+  /// Waits for an event after [seq], another process's included, or a wake;
+  /// [limit] at most, or until [until] completes.
+  Future<void> wait(int seq, Duration limit, [Future<void>? until]) {
+    final last = store.seq;
+    if (stopping || last > seq) {
       return Future<void>.value();
     }
     final done = Completer<void>();
-    final timer = Timer(limit.isNegative ? Duration.zero : limit, () {
+    void finish() {
       if (!done.isCompleted) {
         done.complete();
       }
-    });
+    }
+
+    final timer = Timer(limit.isNegative ? Duration.zero : limit, finish);
     _waiters.add(done);
-    unawaited(until?.then((_) => wake()));
+    unawaited(until?.then((_) => finish()));
+    final poll = store.poll;
+    if (poll != null && _watch == null) {
+      _seen = last;
+      _watch = Timer.periodic(poll, _look);
+    }
     return done.future.whenComplete(() {
       timer.cancel();
       _waiters.remove(done);
     });
   }
 
+  /// Looks once for all those that wait, and no more once none does.
+  void _look(Timer timer) {
+    if (_waiters.isEmpty) {
+      timer.cancel();
+      _watch = null;
+      return;
+    }
+    try {
+      final last = store.seq;
+      if (last == _seen) {
+        return;
+      }
+      _seen = last;
+    } on Object {
+      // Those woken read it in their turn, and say what fails
+    }
+    wake();
+  }
+
   /// The server stops: every stream gets `shutdown`, then ends (SPEC.md
   /// § 18.2, L-18.2-2).
   void shutdown(int retry) {
-    if (_stopping) {
-      return;
-    }
-    emit('shutdown', {'retry': retry});
-    _stopping = true;
+    _retry ??= retry;
     wake();
   }
 }

@@ -1,18 +1,15 @@
 // SPDX-FileCopyrightText: 2026 JigSawFr
 // SPDX-License-Identifier: MIT
 
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:lantern_protocol/lantern_protocol.dart'
-    show AppBackup, DocumentException, JsonObject;
+    show AppBackup, DocumentException;
 import 'package:lantern_protocol/server.dart';
 
 import 'file.dart';
-
-/// The schema of `index.json`.
-const int _schema = 1;
+import 'folder.dart';
 
 /// The ids that are safe as names of files.
 final RegExp _backupId = RegExp(r'^b_[A-Za-z0-9_-]{1,64}$');
@@ -26,50 +23,29 @@ final RegExp _backupId = RegExp(r'^b_[A-Za-z0-9_-]{1,64}$');
 /// and is never written over: every write then answers 503. What an index holds
 /// that this version does not know is kept.
 final class FileAppBackups implements AppBackupStore {
-  /// The folder.
-  final String folder;
+  final FolderIndex _index;
 
-  JsonObject _index;
+  FileAppBackups._(this._index);
+
+  /// The folder.
+  String get folder => _index.folder;
 
   /// Whether the index is of a schema this version knows.
-  final bool writable;
-
-  FileAppBackups._(this.folder, this._index, {required this.writable});
+  bool get writable => _index.writable;
 
   /// Opens [folder], made at the first backup when it is not there. Throws a
   /// [DocumentException] for an index that is not one.
-  static Future<FileAppBackups> open(String folder) async {
-    final file = File('$folder/index.json');
-    final String text;
-    try {
-      text = await file.readAsString();
-    } on PathNotFoundException {
-      return FileAppBackups._(folder, const {
-        'schema': _schema,
-        'count': 0,
-        'backups': <Object?>[],
-      }, writable: true);
-    }
-    final Object? index;
-    try {
-      index = jsonDecode(text);
-    } on FormatException catch (e) {
-      throw DocumentException('not JSON (${e.message})', file.path);
-    }
-    if (index case {'schema': final int schema}) {
-      return FileAppBackups._(folder, {
-        for (final MapEntry(:key, :value) in index.entries) '$key': value,
-      }, writable: schema <= _schema);
-    }
-    throw DocumentException('an object with an integer schema', file.path);
-  }
+  static Future<FileAppBackups> open(String folder) async => FileAppBackups._(
+    await FolderIndex.open(
+      folder,
+      what: "the apps' backups",
+      empty: const {'count': 0, 'backups': <Object?>[]},
+    ),
+  );
 
   String _data(String backupId) => '$folder/data/$backupId';
 
-  List<Object?> get _entries => switch (_index['backups']) {
-    final List<Object?> entries when writable => entries,
-    _ => const [],
-  };
+  List<Object?> get _entries => _index.list('backups');
 
   /// The backup of [user] that an entry of the index is, or `null`.
   StoredAppBackup? _of(String user, Object? raw) {
@@ -91,24 +67,6 @@ final class FileAppBackups implements AppBackupStore {
     }
   }
 
-  /// Writes the index with [changes], then holds it: one that could not be
-  /// written changes nothing.
-  Future<void> _write(JsonObject changes) async {
-    final next = {..._index, ...changes};
-    await replacePrivate('$folder/index.json', utf8.encode(jsonEncode(next)));
-    _index = next;
-  }
-
-  void _checkWritable() {
-    if (!writable) {
-      throw ServerProblem.unavailable(
-        "The index of the apps' backups is of a newer schema than this server: "
-        'it keeps none now.',
-        3600,
-      );
-    }
-  }
-
   @override
   List<StoredAppBackup> backups(String user) => [
     for (final raw in _entries) ?_of(user, raw),
@@ -118,9 +76,8 @@ final class FileAppBackups implements AppBackupStore {
   Future<LibraryFile?> archive(String user, String backupId) async {
     for (final StoredAppBackup(:entry) in backups(user)) {
       if (entry.backupId == backupId) {
-        final file = File(_data(backupId));
-        final type = await FileSystemEntity.type(file.path, followLinks: false);
-        return type != FileSystemEntityType.file
+        final file = await regularFile(_data(backupId));
+        return file == null
             ? null
             : LibraryFile(
                 size: entry.size,
@@ -134,7 +91,7 @@ final class FileAppBackups implements AppBackupStore {
 
   @override
   Future<void> keep(String user, AppBackup entry, Uint8List data) async {
-    _checkWritable();
+    _index.checkWritable();
     if (!_backupId.hasMatch(entry.backupId)) {
       throw ArgumentError.value(entry.backupId, 'entry', 'not a backup id');
     }
@@ -146,7 +103,7 @@ final class FileAppBackups implements AppBackupStore {
     };
     final document = entry.toJson();
     try {
-      await _write({
+      await _index.write({
         'count': seq,
         'backups': [
           ..._entries,
@@ -172,7 +129,7 @@ final class FileAppBackups implements AppBackupStore {
   Future<void> forget(String user) => _erase(user, (_) => true);
 
   Future<void> _erase(String user, bool Function(String) chosen) async {
-    _checkWritable();
+    _index.checkWritable();
     final kept = <Object?>[];
     final gone = <String>[];
     for (final raw in _entries) {
@@ -188,12 +145,8 @@ final class FileAppBackups implements AppBackupStore {
     }
     // The bytes first: a crash here leaves an entry to erase again, never bytes
     for (final id in gone) {
-      try {
-        await File(_data(id)).delete();
-      } on PathNotFoundException {
-        // Already gone
-      }
+      await eraseFile(_data(id));
     }
-    await _write({'backups': kept});
+    await _index.write({'backups': kept});
   }
 }

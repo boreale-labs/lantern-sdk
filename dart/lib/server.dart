@@ -19,7 +19,13 @@ export 'src/server/auth.dart';
 export 'src/server/body.dart' show readLimited, readRequestBody;
 export 'src/server/consoles.dart' show archiveConsole, packageConsoles;
 export 'src/server/events.dart'
-    show EventAudience, EventHub, EventOptions, HubEvent, eventScopes;
+    show
+        EventAudience,
+        EventOptions,
+        EventStore,
+        HubEvent,
+        MemoryEvents,
+        eventScopes;
 export 'src/server/library.dart';
 export 'src/server/message.dart';
 export 'src/server/message_parts.dart' show MessageParts;

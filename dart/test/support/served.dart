@@ -58,10 +58,12 @@ Future<Running> start({
   ErrorHook? onError,
   LanternLibrary? library,
   bool backups = false,
+  SaveStore? saveStore,
   SaveLimits saveLimits = const SaveLimits(),
   bool encrypted = true,
   AppBackupOptions? appBackups,
   EventOptions? events,
+  Uint8List? secret,
   bool sync = false,
   ServerAuth? auth,
   RequestStore? requests,
@@ -122,7 +124,11 @@ Future<Running> start({
       corsOrigins: corsOrigins,
       auth: auth,
       saves: backups && pairs
-          ? SaveOptions(MemorySaves(), limits: saveLimits, encrypted: encrypted)
+          ? SaveOptions(
+              saveStore ?? MemorySaves(),
+              limits: saveLimits,
+              encrypted: encrypted,
+            )
           : null,
       appBackups:
           appBackups ??
@@ -148,6 +154,7 @@ Future<Running> start({
                 )
           : null,
       events: events,
+      secret: secret,
       peers: peers,
       clock: clock,
       pageLimit: pageLimit,

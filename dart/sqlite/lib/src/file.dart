@@ -16,8 +16,8 @@ import 'package:sqlite3/sqlite3.dart';
 /// Thrown for a file written by a newer version, whose schema this one does
 /// not know: it is left as it is.
 final class StoreSchemaException implements Exception {
-  /// What the file keeps: `accounts`, `activity`, `messages`, `requests`,
-  /// `sync` or `telemetry`.
+  /// What the file keeps: `accounts`, `activity`, `events`, `messages`,
+  /// `requests`, `sync` or `telemetry`.
   final String what;
 
   /// The file's schema.
@@ -314,15 +314,7 @@ Future<void> replacePrivate(String path, List<int> bytes) async {
   final part = File(
     '${folder.path}/.${target.uri.pathSegments.last}.$mark.tmp',
   );
-  if (Platform.isWindows) {
-    await part.create(exclusive: true);
-  } else {
-    final made = _open(part.path, _exclusive);
-    if (made < 0) {
-      throw FileSystemException('A file cannot be created there', part.path);
-    }
-    _onDescriptor('close', made);
-  }
+  await createPrivate(part);
   try {
     final file = await part.open(mode: FileMode.writeOnly);
     try {
@@ -339,6 +331,52 @@ Future<void> replacePrivate(String path, List<int> bytes) async {
     rethrow;
   }
   _syncFolder(folder.path);
+}
+
+/// Makes [file], empty and readable by its owner alone, in a folder that is
+/// there. What is at its place already is refused, a link included.
+Future<void> createPrivate(File file) async {
+  if (Platform.isWindows) {
+    await file.create(exclusive: true);
+    return;
+  }
+  final made = _open(file.path, _exclusive);
+  if (made < 0) {
+    throw FileSystemException('A file cannot be created there', file.path);
+  }
+  _onDescriptor('close', made);
+}
+
+/// The file at [path], or `null` when none is there, or a link, or anything
+/// else.
+Future<File?> regularFile(String path) async =>
+    await FileSystemEntity.type(path, followLinks: false) ==
+        FileSystemEntityType.file
+    ? File(path)
+    : null;
+
+/// Erases the file at [path], if one is there; of a link, the link.
+Future<void> eraseFile(String path) async {
+  try {
+    await File(path).delete();
+  } on PathNotFoundException {
+    // Already gone
+  }
+}
+
+/// Makes the file at [from] the one at [to], in another folder of the same
+/// store, once what it holds is on the disk.
+Future<void> movePrivate(File from, String to) async {
+  final target = File(to);
+  await target.parent.create(recursive: true);
+  final file = await from.open(mode: FileMode.writeOnlyAppend);
+  try {
+    await file.flush();
+  } finally {
+    await file.close();
+  }
+  await from.rename(to);
+  _syncFolder(target.parent.path);
 }
 
 /// Syncs the names of a folder, a rename's among them; nothing where a folder

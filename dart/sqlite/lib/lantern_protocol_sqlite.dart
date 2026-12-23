@@ -5,8 +5,9 @@
 /// [SqliteAccounts] is the `Accounts`, the `AccountAdmin` and the `Tokens`,
 /// [SqliteRequests] the `RequestStore`, [SqliteSync] the `SyncStore`,
 /// [SqliteActivity] the `ActivityStore`, [SqliteMessages] the `MessageStore` and
-/// [SqliteTelemetry] the `TelemetryStore`. [FileAppBackups], the
-/// `AppBackupStore`, is a folder. They are those of the Python library, and of
+/// [SqliteTelemetry] the `TelemetryStore`, [SqliteEvents] the `EventStore`.
+/// [FileSaves], the `SaveStore`, and [FileAppBackups], the `AppBackupStore`, are
+/// folders. They are those of the Python library, and of
 /// the others that have them: a server may be written again in another language
 /// and keep its own.
 ///
@@ -22,8 +23,10 @@ library;
 export 'src/accounts.dart';
 export 'src/activity.dart';
 export 'src/app_backups.dart';
+export 'src/events.dart';
 export 'src/file.dart' show StoreSchemaException;
 export 'src/messages.dart';
 export 'src/requests.dart';
+export 'src/saves.dart';
 export 'src/sync.dart';
 export 'src/telemetry.dart';
