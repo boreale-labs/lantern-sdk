@@ -67,6 +67,7 @@ var server = new LanternServer(
         Requests = auth is null ? null : new MemoryRequests(),
         Activity = auth is null ? null : new MemoryActivity(),
         Messages = auth is null ? null : new MemoryMessages(),
+        MessageParts = auth is null ? null : new MessageParts(),
         Telemetry = auth is null ? null : new MemoryTelemetry(),
         TelemetrySettings = auth is null ? null : new TelemetrySettings { Uses = TelemetryRules.Uses },
         Sync = auth is null ? null : new MemorySyncStore(),

@@ -14,6 +14,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'message_parts.dart' show ReadParts;
+import 'telemetry.dart' show TelemetryKey;
 
 /// A message's `client_id` (SPEC.md § 5.9).
 final RegExp clientIdForm = RegExp(r'^[A-Za-z0-9_-]{16,64}$');
@@ -293,6 +294,25 @@ final class Recipient {
   const Recipient(this.user, {this.views = false, this.seen, this.answer});
 }
 
+/// A console a message was chosen for by its telemetry (L-5.9-48).
+final class Target {
+  /// The console, as its entry of telemetry names it (SPEC.md § 5.10).
+  final String console;
+
+  /// The app of that entry.
+  final String homebrew;
+
+  /// The name of the device that sent it.
+  final String device;
+
+  /// A console, by its entry.
+  const Target({
+    required this.console,
+    required this.homebrew,
+    required this.device,
+  });
+}
+
 /// Thrown by [MessageStore.add] for a message whose image the store does not
 /// have: nothing was kept.
 final class UnknownImageException implements Exception {
@@ -311,13 +331,16 @@ final class UnknownImageException implements Exception {
 /// throws makes the server answer 500.
 abstract interface class MessageStore {
   /// Keeps [message] as the newest, and gives it with its `seq`; [to]: the
-  /// accounts an announcement reaches, those that exist now (L-5.9-17). When
-  /// the same `sender` and `by` already have one with this `clientId`, gives
-  /// that one and keeps nothing. Throws an [UnknownImageException], and keeps
-  /// nothing, for an `image` the store does not have.
+  /// accounts an announcement reaches, those that exist now (L-5.9-17);
+  /// [targets]: the consoles it was chosen for by their telemetry, `null` for a
+  /// message that was not. When the same `sender` and `by` already have one
+  /// with this `clientId`, gives that one and keeps nothing. Throws an
+  /// [UnknownImageException], and keeps nothing, for an `image` the store does
+  /// not have.
   FutureOr<StoredMessage> add(
     StoredMessage message, [
     List<String> to = const <String>[],
+    List<Target>? targets,
   ]);
 
   /// The message a sender wrote with this `client_id`, or `null`.
@@ -385,6 +408,16 @@ abstract interface class MessageStore {
   /// included.
   FutureOr<List<Recipient>> recipients(String id);
 
+  /// The consoles for which the messages chosen by telemetry were, by the id of
+  /// the message: those of an account's conversation, or every one. A message
+  /// whose consoles all stopped is there, with none.
+  FutureOr<Map<String, List<Target>>> targets([String? user]);
+
+  /// Takes a console, by its [entry], out of the targets of its account's
+  /// messages, which stay (L-5.9-51); without [entry], every console of
+  /// everyone's.
+  FutureOr<void> untarget([TelemetryKey? entry]);
+
   /// Keeps an image a message may name; one already kept has just come again
   /// (L-5.9-36).
   FutureOr<void> keepImage(StoredImage image, Uint8List data, int time);
@@ -412,6 +445,8 @@ final class MemoryMessages implements MessageStore {
   final Map<String, Map<String, ({String choice, int time})>> _answers = {};
   final Map<String, Map<String, int>> _seen = {};
   final Set<String> _views = <String>{};
+  // Of the messages chosen by telemetry, by their id
+  final Map<String, List<Target>> _targets = {};
   // With when each came last, and whether a message named it
   final Map<String, (StoredImage, Uint8List, int)> _images = {};
   final Set<String> _used = <String>{};
@@ -424,6 +459,7 @@ final class MemoryMessages implements MessageStore {
   StoredMessage add(
     StoredMessage message, [
     List<String> to = const <String>[],
+    List<Target>? targets,
   ]) {
     final old = find(message.sender, message.by, message.clientId);
     if (old != null) {
@@ -440,6 +476,9 @@ final class MemoryMessages implements MessageStore {
     _messages.add(kept);
     if (kept.user == null) {
       _to[kept.id] = to.toSet();
+    }
+    if (targets != null) {
+      _targets[kept.id] = List.unmodifiable(targets);
     }
     return kept;
   }
@@ -599,6 +638,24 @@ final class MemoryMessages implements MessageStore {
   }
 
   @override
+  Map<String, List<Target>> targets([String? user]) => {
+    for (final m in every(user)) m.id: ?_targets[m.id],
+  };
+
+  @override
+  void untarget([TelemetryKey? entry]) {
+    for (final MapEntry(key: id, value: found) in targets(
+      entry?.user,
+    ).entries) {
+      _targets[id] = [
+        if (entry != null)
+          for (final t in found)
+            if (t.console != entry.console || t.homebrew != entry.homebrew) t,
+      ];
+    }
+  }
+
+  @override
   void keepImage(StoredImage image, Uint8List data, int time) =>
       _images[image.sha256] = (image, data, time);
 
@@ -625,7 +682,7 @@ final class MemoryMessages implements MessageStore {
     }
     _messages.removeWhere((m) => ids.contains(m.id));
     _hidden.removeAll(ids);
-    for (final byMessage in [_to, _removed, _answers, _seen]) {
+    for (final byMessage in [_to, _removed, _answers, _seen, _targets]) {
       ids.forEach(byMessage.remove);
     }
   }

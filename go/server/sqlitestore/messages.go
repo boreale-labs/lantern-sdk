@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,14 @@ CREATE TABLE IF NOT EXISTS message_images (
 )
 `
 
+// messagesTargets came after those, in the same way: the messages chosen by telemetry, with their consoles as a JSON list.
+const messagesTargets = `
+CREATE TABLE IF NOT EXISTS message_targets (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    targets TEXT NOT NULL
+)
+`
+
 // Messages is a server.MessageStore in a SQLite file, safe from several goroutines of one process: give it to
 // server.Options.Messages.
 type Messages struct{ file *file }
@@ -109,17 +118,22 @@ func OpenMessages(path string) (*Messages, error) {
 	return &Messages{f}, nil
 }
 
-// addTables makes messagesAdded in a file that an earlier version made.
+// addTables makes messagesAdded and messagesTargets in a file that an earlier version made.
 func addTables(f *file) error {
-	var last int
-	err := f.db.QueryRow("SELECT 1 FROM sqlite_master WHERE name = 'message_images'").Scan(&last)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
+	for _, added := range []struct{ last, tables string }{{"message_images", messagesAdded}, {"message_targets", messagesTargets}} {
+		var there int
+		err := f.db.QueryRow("SELECT 1 FROM sqlite_master WHERE name = ?", added.last).Scan(&there)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = f.write(func(tx *sql.Tx) error {
+				_, err := tx.Exec(added.tables)
+				return err
+			})
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return f.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(messagesAdded)
-		return err
-	})
+	return nil
 }
 
 // Close closes the file, once the server no longer uses it.
@@ -167,11 +181,45 @@ func written[T any](list []T) (sql.NullString, error) {
 	if len(list) == 0 {
 		return sql.NullString{}, nil
 	}
+	s, err := compact(list)
+	return text(s), err
+}
+
+// compact is a value as the files keep its JSON.
+func compact(value any) (string, error) {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	err := enc.Encode(list)
-	return text(strings.TrimSuffix(b.String(), "\n")), err
+	err := enc.Encode(value)
+	return strings.TrimSuffix(b.String(), "\n"), err
+}
+
+// target is a server.Target as the files keep it.
+type target struct {
+	Console  string `json:"console"`
+	Homebrew string `json:"homebrew"`
+	Device   string `json:"device"`
+}
+
+// targetsText is a list of targets as the files keep it: `[]` for one whose consoles all stopped.
+func targetsText(targets []server.Target) (string, error) {
+	list := make([]target, len(targets))
+	for i, t := range targets {
+		list[i] = target(t)
+	}
+	return compact(list)
+}
+
+func keepTargets(tx *sql.Tx, id string, targets []server.Target) error {
+	if targets == nil {
+		return nil
+	}
+	list, err := targetsText(targets)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO message_targets VALUES (?, ?)", id, list)
+	return err
 }
 
 // keepParts keeps what a message holds beyond its text.
@@ -205,7 +253,7 @@ func readUpTo(q querier, user string) (seq int64, err error) {
 }
 
 // Add implements server.MessageStore.
-func (m *Messages) Add(_ context.Context, msg server.StoredMessage, to []string) (server.StoredMessage, error) {
+func (m *Messages) Add(_ context.Context, msg server.StoredMessage, to []string, targets []server.Target) (server.StoredMessage, error) {
 	err := m.file.write(func(tx *sql.Tx) error {
 		old, err := find(tx, msg.Sender, msg.By, msg.ClientID)
 		if err != nil {
@@ -239,6 +287,9 @@ func (m *Messages) Add(_ context.Context, msg server.StoredMessage, to []string)
 			return err
 		}
 		if msg.Seq, err = done.LastInsertId(); err != nil {
+			return err
+		}
+		if err := keepTargets(tx, msg.ID, targets); err != nil {
 			return err
 		}
 		if err := keepParts(tx, msg); err != nil || msg.User != "" {
@@ -427,6 +478,60 @@ func (m *Messages) Recipients(_ context.Context, id string) ([]server.Recipient,
 		"LEFT JOIN message_views v ON v.user = u.user "+
 		"LEFT JOIN message_seen s ON s.message = ?1 AND s.user = u.user "+
 		"LEFT JOIN message_answers a ON a.message = ?1 AND a.user = u.user ORDER BY u.user", id)
+}
+
+// Targets implements server.MessageStore.
+func (m *Messages) Targets(_ context.Context, user string) (map[string][]server.Target, error) {
+	return targetsOf(m.file.db, user)
+}
+
+func targetsOf(q querier, user string) (map[string][]server.Target, error) {
+	found, err := all(q, func(rows *sql.Rows) (kept [2]string, err error) {
+		err = rows.Scan(&kept[0], &kept[1])
+		return kept, err
+	}, "SELECT t.message, t.targets FROM message_targets t JOIN messages m ON m.id = t.message WHERE ?1 IS NULL OR m.user = ?1", text(user))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]server.Target, len(found))
+	for _, kept := range found {
+		var list []target
+		if err := json.Unmarshal([]byte(kept[1]), &list); err != nil {
+			return nil, err
+		}
+		targets := make([]server.Target, len(list))
+		for i, t := range list {
+			targets[i] = server.Target(t)
+		}
+		out[kept[0]] = targets
+	}
+	return out, nil
+}
+
+// Untarget implements server.MessageStore.
+func (m *Messages) Untarget(_ context.Context, key server.TelemetryKey) error {
+	return m.file.write(func(tx *sql.Tx) error {
+		found, err := targetsOf(tx, key.User)
+		if err != nil {
+			return err
+		}
+		for id, targets := range found {
+			left := slices.DeleteFunc(slices.Clone(targets), func(t server.Target) bool {
+				return key.User == "" || t.Console == key.Console && t.Homebrew == key.Homebrew
+			})
+			if len(left) == len(targets) {
+				continue
+			}
+			list, err := targetsText(left)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE message_targets SET targets = ? WHERE message = ?", list, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // KeepImage implements server.MessageStore.

@@ -281,7 +281,18 @@ err = srv.Telemetry().Sweep(ctx)                                                
 - Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent last, an account's deletion, and the owner's withdrawing of a use or a section. The SQLite store overwrites what it erases, in its file and in its journal.
 - What is older than `Days` goes when something is read or sent, and at `Sweep`. An entry past `Entries` for one account gets `413`, and none is dropped. Nothing of a document is logged, or said in an error.
 - Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
-- Choosing the readers of a message by telemetry (§ 5.9) is not there yet: such a message is refused.
+- With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```go
+  chosen, err := srv.Telemetry().Entries(ctx, "", "messages")
+  old := slices.DeleteFunc(chosen, func(e server.StoredTelemetry) bool {
+  	document, err := srv.Telemetry().Document(ctx, e.TelemetryKey, "messages")
+  	return err != nil || document == nil || !runsAnOldSystem(document) // your own condition
+  })
+  sent, err := srv.WriteToConsoles(ctx, server.MessageDraft{Body: "System 23.0.1 is out.", ClientID: keptWithTheDraft}, old) // one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was chosen, or agreed anew, is left out: compare what was sent with what was asked. Whenever the use stops, by its user, by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted to the route with `targeted` or `targets` is refused (L-5.9-49). A `MessageStore` of your own keeps them with `Targets`, `Untarget` and what `Add` is given.
 
 ### Which console a package is for
 

@@ -99,6 +99,13 @@ public sealed record ServerOptions
     public MessageLimits MessageLimits { get; init; } = new();
 
     /// <summary>
+    /// What the administrators' messages may hold beyond a text (levels, displays, blocks, an image, buttons), and whether the
+    /// accounts that agree may say which they saw (SPEC.md § 5.9): <c>new MessageParts()</c> for all of it; <c>null</c>, the
+    /// default, for a text alone. They need <see cref="Messages"/>; <see cref="LanternServer.SetMessagePartsAsync"/> changes them.
+    /// </summary>
+    public MessageParts? MessageParts { get; init; }
+
+    /// <summary>
     /// Telemetry (SPEC.md § 5.10): where what the accounts' consoles say of themselves is kept; <c>null</c> takes none. It is
     /// off until <see cref="TelemetrySettings"/> names a use, and needs <see cref="Auth"/>. Keep the store out of the server's
     /// own backups, which would bring back what a person erased (L-5.10-40).
