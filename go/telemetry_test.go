@@ -55,7 +55,7 @@ func (v *telemetryChoiceVector) is(c *lantern.TelemetryChoice) bool {
 	return reflect.DeepEqual(v.Sections, c.Sections) && reflect.DeepEqual(v.Uses, c.Uses) && days == c.HistoryDays
 }
 
-// The vectors of telemetry: L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-15, L-5.10-17, L-5.10-20, L-5.10-21
+// The vectors of telemetry: L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-15, L-5.10-17, L-5.10-20, L-5.10-21, L-5.10-43
 func TestTelemetryVectors(t *testing.T) {
 	var vectors struct {
 		Sent    map[string]*lantern.Telemetry `json:"sent"`
@@ -81,9 +81,13 @@ func TestTelemetryVectors(t *testing.T) {
 			Status   int
 			Code     string
 		} `json:"documents"`
+		Entries []struct {
+			Name  string
+			Entry json.RawMessage
+		} `json:"entries"`
 	}
 	testutil.Vectors(t, "telemetry", &vectors)
-	if len(vectors.Minutes) == 0 || len(vectors.Plans) == 0 || len(vectors.Documents) == 0 {
+	if len(vectors.Minutes) == 0 || len(vectors.Plans) == 0 || len(vectors.Documents) == 0 || len(vectors.Entries) == 0 {
 		t.Fatal("no vectors")
 	}
 	for _, c := range vectors.Minutes {
@@ -131,6 +135,29 @@ func TestTelemetryVectors(t *testing.T) {
 		}
 		if got["schema"] = 1; !sameJSON(t, got, c.Kept) {
 			t.Errorf("%s: %v", c.Name, got)
+		}
+	}
+	// One none of whose uses is left is read like another; a document that is sent needs a use.
+	for _, c := range vectors.Entries {
+		var entry lantern.TelemetryEntry
+		if err := json.Unmarshal(c.Entry, &entry); err != nil {
+			t.Errorf("%s: %v", c.Name, err)
+			continue
+		}
+		if entry.Telemetry == nil || !reflect.DeepEqual(entry.Uses, entry.Telemetry.Uses) || !sameJSON(t, entry, c.Entry) {
+			t.Errorf("%s: %+v", c.Name, entry)
+			continue
+		}
+		var raw struct{ Telemetry json.RawMessage }
+		if err := json.Unmarshal(c.Entry, &raw); err != nil {
+			t.Fatal(err)
+		}
+		value, err := lantern.LoadJSON(raw.Telemetry, lantern.LoadOptions{})
+		if err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		if _, err := lantern.ReadTelemetry(value); (err == nil) != (len(entry.Uses) > 0) {
+			t.Errorf("%s, as one sent: %v", c.Name, err)
 		}
 	}
 }

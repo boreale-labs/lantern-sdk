@@ -121,6 +121,21 @@ fn the_documents() {
     }
 }
 
+#[test]
+fn the_entries() {
+    // L-5.10-43: one none of whose uses is left is read like another
+    for case in vectors("entries") {
+        let entry: TelemetryEntry = serde_json::from_value(case["entry"].clone()).unwrap();
+        let kept = entry.telemetry.as_ref().unwrap();
+        assert_eq!(json!(entry.uses), case["entry"]["uses"], "{}", case["name"]);
+        assert_eq!(json!(kept.uses), case["entry"]["uses"], "{}", case["name"]);
+        assert_eq!(json!(entry), case["entry"], "{}", case["name"]);
+        // A document that is sent needs a use.
+        let sent = read(&case["entry"]["telemetry"]);
+        assert_eq!(sent.is_ok(), !entry.uses.is_empty(), "{}", case["name"]);
+    }
+}
+
 /// What the vectors leave out of what a server refuses.
 #[test]
 fn what_a_document_may_not_be() {

@@ -733,7 +733,7 @@ fn an_account_deleted_leaves_nothing() {
 
 #[test]
 fn turned_off_still_erased() {
-    // L-5.10-5: no use left, 403 for a document; what is kept is read and erased by its user; then 0
+    // L-5.10-5, L-5.10-43: no use left, 403 for a document; what is kept is read and erased by its user; then 0
     over_each_store(|store| {
         let desk = desk(store);
         desk.sent(201, &document(json!({})));
@@ -742,6 +742,7 @@ fn turned_off_still_erased() {
         assert_eq!(said["features"]["telemetry"], 1);
         assert_eq!(said["telemetry"]["uses"], json!([]));
         assert_eq!(desk.entry()["uses"], json!([]));
+        assert_eq!(desk.entry()["telemetry"]["uses"], json!([]));
         assert!(
             desk.records()
                 .entries(None, Some("view"))
@@ -913,6 +914,7 @@ fn a_history_is_cut_to_the_shorter_of_both() {
 /// More days than there were since 1970: nothing is that old.
 #[test]
 fn a_history_of_more_days_than_a_calendar_holds() {
+    // L-5.10-15, L-5.10-36
     let desk = desk_with(memory(), |s| s.history_days = None);
     for days in [30_000_i64, 9_007_199_254_740_991] {
         let long = json!({"uses": ["view", "history"], "history_days": days});

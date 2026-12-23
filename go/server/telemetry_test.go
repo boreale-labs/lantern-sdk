@@ -114,9 +114,7 @@ func (d *household) entry(path string) lantern.TelemetryEntry {
 	}
 	var e lantern.TelemetryEntry
 	r.json(d.t, &e)
-	if len(e.Uses) > 0 { // the schema of a document asks for a use, which one kept without any has not (L-5.10-5)
-		r.valid(d.t, "telemetry-entry")
-	}
+	r.valid(d.t, "telemetry-entry") // one with no use left too (L-5.10-43)
 	return e
 }
 

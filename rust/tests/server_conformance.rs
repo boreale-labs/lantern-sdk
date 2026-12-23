@@ -35,11 +35,12 @@ use lantern_protocol::server::static_export::{
 };
 use lantern_protocol::server::{
     AccountInfo, ActivityStore, Auth, Discovery, EventOptions, MemoryAccounts, MemoryRequests,
-    MemorySaves, MemorySync, MemoryTokens, MessageParts, MessageStore, Options, PeersOptions,
-    SaveOptions, Server, TelemetrySettings, TelemetryStore,
+    MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore, Options,
+    PeersOptions, SaveOptions, Server, TelemetrySettings, TelemetryStore, TokenRecord, Tokens,
+    token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
-use lantern_protocol::server::{MemoryActivity, MemoryMessages, MemoryTelemetry};
+use lantern_protocol::server::{MemoryActivity, MemoryMessages};
 #[cfg(feature = "sqlite")]
 use lantern_protocol::server::{SqliteActivity, SqliteMessages, SqliteTelemetry};
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
@@ -308,9 +309,8 @@ fn discover(server: &Arc<Server>, port: u16) -> u16 {
     udp
 }
 
-/// Runs the suite with `args` and checks what it reports: no failure, the
-/// `required` checks passed, the levels reached.
-fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
+/// Runs the suite with `args` and gives what it reports, without a failure.
+fn report_of(args: &[String], port: u16) -> String {
     let python = std::env::var("LANTERN_PYTHON").unwrap();
     let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/conformance/run.py");
     let output = Command::new(python)
@@ -333,6 +333,13 @@ fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
         .captures(&report)
         .unwrap_or_else(|| panic!("no count in:\n{}", tail(&report, 20)));
     assert_eq!(&count[2], "0", "failed checks:\n{}", tail(&report, 60));
+    report
+}
+
+/// Runs the suite with `args` and checks what it reports: no failure, the
+/// `required` checks passed, the levels reached.
+fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
+    let report = report_of(args, port);
     for id in required {
         let passed = Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
         assert!(
@@ -582,6 +589,75 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     .to_vec();
     run_suite(&args, port, REQUIRED_WITH_TOKEN, LEVELS);
     std::fs::remove_file(seed_file).unwrap();
+}
+
+/// The telemetry with other uses than every one, for an account that has an entry of the use
+/// `view`, offered before.
+#[test]
+fn the_suite_passes_with_other_settings_of_telemetry() {
+    // L-5.10-5, L-5.10-23, L-5.10-36, L-5.10-43
+    if !python_available() {
+        return;
+    }
+    for uses in [&["view", "history"][..], &["statistics"], &[]] {
+        let accounts = Arc::new(MemoryAccounts::new());
+        accounts.insert(AccountInfo::new("mira", &["library", "account"]));
+        let tokens = Arc::new(MemoryTokens::new());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let scopes = vec!["library".to_owned(), "account".to_owned()];
+        let device = TokenRecord::new("d_1", "mira", "console", scopes, now.try_into().unwrap());
+        let token = "fictional-token-of-mira-0123456789abcdef";
+        tokens.insert(&token_hash(token), device).unwrap();
+        let mut settings = TelemetrySettings::new(&["view"]);
+        settings.history_days = None;
+        settings.size = 1 << 16;
+        let mut options = options();
+        options.auth = Some(Auth::new(accounts, tokens, Arc::new(Counter)));
+        options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+        options.telemetry_settings = settings.clone();
+        let server = demo_server(options);
+        let port = serve(&server);
+        let document = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "consent": "Zk3vQ0s1T9bXhR7mWc2LpA",
+            "uses": ["view"],
+            "app": {"name": "ExampleShelf", "version": "2.7.0"},
+            "system": {"model": "switch-oled", "version": "23.0.1"},
+        }))
+        .unwrap();
+        let headers = [
+            ("Authorization", format!("Bearer {token}")),
+            ("Content-Type", "application/json".to_owned()),
+            ("Lantern-Platform", "switch".to_owned()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
+        let path = "/api/lantern/v1/telemetry/k7Xc2Rj9TqLw4VbZs81NfA/org.example.exampleshelf";
+        let (status, answer) = http(port, "PUT", path, &headers, &document);
+        assert_eq!(status, 201, "{}", String::from_utf8_lossy(&answer));
+        settings.uses = uses.iter().map(|u| (*u).to_owned()).collect();
+        server.telemetry().unwrap().set_settings(settings).unwrap();
+
+        let report = report_of(&["--token".to_owned(), token.to_owned()], port);
+        let passed = |id: &str| {
+            Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id)))
+                .unwrap()
+                .is_match(&report)
+        };
+        assert!(passed("telemetry.list"), "{uses:?}:\n{report}");
+        assert_eq!(
+            passed("telemetry.cycle"),
+            !uses.is_empty(),
+            "{uses:?}:\n{report}"
+        );
+        assert_eq!(
+            report.contains("1 entries, 1 without a use in effect"),
+            !uses.contains(&"view"),
+            "{uses:?}:\n{report}"
+        );
+    }
 }
 
 /// The static library the generator writes from the demo library, read by the suite's `--static`
