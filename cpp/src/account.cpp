@@ -401,9 +401,9 @@ Read<Message> Client::send_admin_message(const AdminMessageCreate& message)
         return fail(Category::usage, "an announcement answers no message (SPEC.md 5.9)");
     if (auto ok = check_message(message.body, message.client_id); !ok)
         return std::unexpected(ok.error());
-    if (auto ok = check_parts(
-            message, handshake_->limits ? *handshake_->limits : HandshakeLimits(allocator_), allocator_);
-        !ok)
+    const HandshakeLimits none(allocator_);
+    const HandshakeLimits& limits = handshake_ && handshake_->limits ? *handshake_->limits : none;
+    if (auto ok = check_parts(message, limits, allocator_); !ok)
         return std::unexpected(ok.error());
     AdminMessageCreate document(message, allocator_);
     if (!everyone)
@@ -418,7 +418,9 @@ Result<Digest> Client::keep_message_image(std::span<const std::byte> data)
 {
     if (auto ok = ready(Family::admin); !ok)
         return std::unexpected(ok.error());
-    const std::uint64_t most = handshake_->limits ? handshake_->limits->message_image.value_or(0) : 0;
+    const auto announced
+        = handshake_ && handshake_->limits ? handshake_->limits->message_image : std::nullopt;
+    const std::uint64_t most = announced.value_or(0);
     if (most == 0)
         return fail(Category::usage, "this server takes no image in a message");
     if (data.size() > most)
