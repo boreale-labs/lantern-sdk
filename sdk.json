@@ -5,7 +5,7 @@
     "spec_draft": "0.11",
     "c_api_version": 30,
     "c_abi_version": 1,
-    "release": null,
+    "release": "0.5.0",
     "repository": "https://github.com/boreale-labs/lantern-sdk",
     "releases": "https://github.com/boreale-labs/lantern-sdk/releases"
   },
@@ -48,7 +48,7 @@
       "status": "complete",
       "role": "both",
       "package": "lantern-protocol",
-      "install": "pip install lantern-protocol",
+      "install": null,
       "adapters": [
         "Flask",
         "FastAPI",
@@ -64,7 +64,7 @@
       "status": "complete",
       "role": "both",
       "package": "lantern-protocol",
-      "install": "npm install lantern-protocol",
+      "install": null,
       "adapters": [
         "node:http",
         "Hono (web Requests)"
@@ -79,7 +79,7 @@
       "status": "building",
       "role": "both",
       "package": "github.com/boreale-labs/lantern-sdk/go",
-      "install": "go get github.com/boreale-labs/lantern-sdk/go",
+      "install": null,
       "adapters": [
         "net/http"
       ],
