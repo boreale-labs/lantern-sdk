@@ -78,6 +78,17 @@ class HeldAccounts final : public MemoryAccountStore
     bool let_go_  = false;
 };
 
+// Accounts kept elsewhere, where they are deleted too.
+class ElsewhereAccounts final : public MemoryAccountStore
+{
+  public:
+    [[nodiscard]] bool administers() const noexcept override { return false; }
+    Result<Vector<StoredInvitation>> invitations(std::int64_t now, const Allocator& allocator) override
+    {
+        return AccountStore::invitations(now, allocator);
+    }
+};
+
 struct Underway : Shelf
 {
     HeldAccounts held;
@@ -267,6 +278,9 @@ TEST_CASE("deleting: nor does a message of the server's own pages, nor a pairing
     const auto devices = f.held.devices("lea", f.clock.now, {});
     REQUIRE(devices);
     CHECK(devices->size() == 1); // its own, given anew
+    const std::string poll = asked.text("poll");
+    refused(
+        f.go("", "GET", poll.substr(poll.find("/pairing/")), {}), 410, "gone"); // no token of the next one
     CHECK(f.count("/account/activity") == 0);
 }
 
@@ -357,4 +371,58 @@ TEST_CASE("deleting: nothing is noted of an account that is gone [L-5.7-7]")
     const Reply told = f.get("lea", "/changes?wait=0&since=" + before);
     REQUIRE(told.status() == 200);
     CHECK_FALSE(std::string_view(told.response.body).contains(R"("event":"request")"));
+}
+
+TEST_CASE("deleting: the server's own pages erase all that the account had [L-5.7-7]")
+{
+    Underway f;
+    const std::string before = f.since("noa");
+    for (const Write& write : writes())
+        REQUIRE(write.send(f).status() / 100 == 2);
+
+    SUBCASE("through the server")
+    {
+        const auto deleted = f.server->delete_account("lea");
+        REQUIRE(deleted);
+        CHECK(*deleted);
+    }
+    SUBCASE("after its store, which knows nothing of the rest")
+    {
+        REQUIRE(f.held.delete_account("lea"));
+        const auto deleted = f.server->delete_account("lea");
+        REQUIRE(deleted);
+        CHECK_FALSE(*deleted);
+    }
+    CHECK(f.get("lea", "/messages").status() == 401);
+    f.join("lea");
+    for (const Write& write : writes())
+    {
+        CAPTURE(write.what);
+        CHECK(f.count(write.path, write.key) == 0);
+    }
+    CHECK(f.count("/account/activity") == 0);
+    const Reply told = f.get("lea", "/changes?wait=0&since=" + before);
+    REQUIRE(told.status() == 200);
+    CHECK_FALSE(std::string_view(told.response.body).contains(R"("event":"message")"));
+}
+
+TEST_CASE("deleting: an account kept elsewhere is deleted there first [L-5.7-7]")
+{
+    ElsewhereAccounts elsewhere;
+    Shelf f;
+    REQUIRE(elsewhere.add_account("lea", every, false, start));
+    REQUIRE(elsewhere.add_token(Shelf::token_of("lea"), "lea", "lea's console", every));
+    f.options.accounts = &elsewhere;
+    f.remake();
+    REQUIRE(f.write("lea", R"("body":"Hello")").status() == 201);
+    const auto early = f.server->delete_account("lea");
+    REQUIRE_FALSE(early);
+    CHECK(early.error().category() == Category::usage);
+    REQUIRE(elsewhere.delete_account("lea"));
+    const auto deleted = f.server->delete_account("lea");
+    REQUIRE(deleted);
+    CHECK_FALSE(*deleted);
+    const auto left = f.messages.every("lea", {});
+    REQUIRE(left);
+    CHECK(left->empty());
 }

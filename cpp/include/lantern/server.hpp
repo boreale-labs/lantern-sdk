@@ -1240,6 +1240,14 @@ class Server
     // Revokes a device's token, at once (§ 5.8): its next request is a 401 and its streams end. Its account's
     // activity says it signed out. For the app's own pages; false when there is no such device.
     [[nodiscard]] Result<bool> revoke_device(std::string_view id) const;
+    // Deletes an account and all that is kept of it (§ 5.7), as DELETE /admin/users/{name} does after its
+    // checks: for the app's own pages, in place of AccountStore::delete_account(), which knows nothing of the
+    // other stores. False for an account the store does not have, what is left of it being erased all the
+    // same: call it after an account was deleted straight in the store or in your database, or again after an
+    // error. Category::usage without `accounts`, and for an account that a store which does not administer
+    // still has. It waits for the requests being handled: never call it from a method of a store or a
+    // library.
+    [[nodiscard]] Result<bool> delete_account(std::string_view name) const;
 
     // What the server's owner says of the apps' own backups (§ 9.5), from the next request on.
     // Category::usage for a mode other than `off` without `app_backups`.
