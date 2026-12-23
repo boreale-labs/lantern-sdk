@@ -79,9 +79,13 @@ lantern_c::MessageJson::MessageJson(
     const lantern::StoredMessage& message, const lantern::Allocator& allocator)
     : rich(allocator)
     , actions(allocator)
+    , targets(allocator)
 {
     write_array(rich, message.rich);
     write_array(actions, message.actions);
+    targets.reserve(message.targets.size());
+    for (const lantern::StoredTarget& target : message.targets)
+        targets.push_back({ target.console.c_str(), target.homebrew.c_str(), target.device.c_str() });
 }
 
 lantern_message_info lantern_c::message_info_of(
@@ -113,6 +117,9 @@ lantern_message_info lantern_c::message_info_of(
     info.has_image        = message.image.has_value();
     if (message.image)
         copy_digest(*message.image, info.image);
+    info.targeted     = message.targeted;
+    info.targets      = json.targets.data();
+    info.target_count = json.targets.size();
     return info;
 }
 
@@ -428,6 +435,22 @@ class CallbackMessageStore final : public lantern::MessageStore,
             callbacks().sweep_images(callbacks().user, before, &error), error, "erasing the old images");
     }
 
+    [[nodiscard]] bool keeps_targets() const noexcept override { return callbacks().untarget != nullptr; }
+
+    [[nodiscard]] lantern::Result<void> untarget(
+        std::string_view user, std::string_view console, std::string_view homebrew) override
+    {
+        if (!keeps_targets())
+            return MessageStore::untarget(user, console, homebrew);
+        const String given    = terminated(user);
+        const String of       = terminated(console);
+        const String shown_by = terminated(homebrew);
+        lantern_error error   = fresh_error();
+        return done(callbacks().untarget(callbacks().user, lantern_c::view(given), lantern_c::view(of),
+                        lantern_c::view(shown_by), &error),
+            error, "taking a console out of the messages");
+    }
+
   private:
     [[nodiscard]] String terminated(std::string_view value) const
     {
@@ -526,6 +549,19 @@ LANTERN_API lantern_status lantern_message_sink_add(
         return LANTERN_ERROR_USAGE;
     if (given.has_image)
         out.image = digest_of(given.image);
+    if (given.targets == nullptr && given.target_count != 0)
+        return LANTERN_ERROR_USAGE;
+    out.targeted = given.targeted;
+    out.targets.reserve(given.target_count);
+    for (const lantern_kept_target& target : std::span(given.targets, given.target_count))
+    {
+        if (text(target.console).empty() || text(target.homebrew).empty())
+            return LANTERN_ERROR_USAGE;
+        lantern::StoredTarget& kept = out.targets.emplace_back();
+        kept.console.assign(text(target.console));
+        kept.homebrew.assign(text(target.homebrew));
+        kept.device.assign(text(target.device));
+    }
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }

@@ -458,6 +458,37 @@ struct lantern_app_backup_store
     lantern_durable_state state;
 };
 
+// A store of the telemetry, as the activity store above.
+struct lantern_telemetry_store
+{
+    lantern::TelemetryStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
+};
+
+// A server, and what it was made of: borrowed, held for as long as it lives.
+struct lantern_server
+{
+    lantern_c::ResourceRef resource;
+    lantern::Server server;
+    // Whether the store of the messages can erase the images it keeps
+    bool images;
+
+    lantern_server(lantern_c::Resource* memory, lantern::Server&& made, bool keeps_images)
+        : resource(memory)
+        , server(std::move(made))
+        , images(keeps_images)
+    {
+    }
+};
+
+// The entries a server's own pages read (server_telemetry.cpp).
+struct lantern_kept_telemetry
+{
+    lantern::Vector<lantern::StoredTelemetry> items;
+};
+
 // Where a callback that gives a file puts it (server.cpp): the reader is the app's.
 struct lantern_file_sink
 {
@@ -535,18 +566,21 @@ namespace lantern_c
 // The app a device runs, or nothing for NULL.
 [[nodiscard]] std::optional<lantern::ClientApp> client_app_of(
     const lantern_client_app_input* app, const lantern::Allocator& allocator);
-// The blocks and the buttons of a kept message, as the app reads them: JSON arrays, "" for none.
+// The blocks and the buttons of a kept message, as the app reads them: JSON arrays, "" for none; and its
+// consoles, their texts borrowed from it.
 struct MessageJson
 {
     using allocator_type = lantern::Allocator;
 
     lantern::String rich;
     lantern::String actions;
+    lantern::Vector<lantern_kept_target> targets;
 
     MessageJson(const lantern::StoredMessage& message, const lantern::Allocator& allocator);
     MessageJson(MessageJson&& other, const lantern::Allocator& allocator)
         : rich(std::move(other.rich), allocator)
         , actions(std::move(other.actions), allocator)
+        , targets(std::move(other.targets), allocator)
     {
     }
 };
@@ -565,6 +599,14 @@ struct MessageJson
 [[nodiscard]] std::uint32_t bits_of(lantern::TelemetryUses uses) noexcept;
 [[nodiscard]] std::optional<lantern::TelemetrySections> sections_of(std::uint32_t bits) noexcept;
 [[nodiscard]] std::optional<lantern::TelemetryUses> uses_of(std::uint32_t bits) noexcept;
+// The lists of games, as bits, the same way.
+[[nodiscard]] std::uint32_t bits_of(lantern::Rankings rankings) noexcept;
+[[nodiscard]] std::optional<lantern::Rankings> rankings_of(std::uint32_t bits) noexcept;
+// The settings an app gave, each 0 the default; Category::usage for a bit that is none, or a missing array.
+[[nodiscard]] lantern::Result<lantern::TelemetrySettings> telemetry_settings_of(
+    const lantern_telemetry_settings& settings);
+// A kept entry as the app reads it, its texts borrowed.
+[[nodiscard]] lantern_telemetry_info telemetry_info_of(const lantern::StoredTelemetry& entry) noexcept;
 [[nodiscard]] lantern_icon_problem icon_problem_of(lantern::IconProblem problem) noexcept;
 // Texts in several languages, borrowed; false when the array, or one of its texts, is missing.
 [[nodiscard]] bool localized(

@@ -123,6 +123,8 @@ set(LANTERN_C_SOURCES
     src/message_store.cpp
     src/rich_messages.cpp
     src/telemetry.cpp
+    src/telemetry_store.cpp
+    src/server_telemetry.cpp
     src/peers.cpp
     src/requests.cpp
     src/save_store.cpp

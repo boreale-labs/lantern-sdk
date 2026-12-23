@@ -22,6 +22,8 @@
 #define MINUTE (NOW - NOW % 60)
 #define SOON "2030-01-01T00:00:00Z"
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+#define CONSOLE "Q7rT2mXv9KpLw4ZsB1nYcE"
+#define SHELF "org.example.shelf"
 #define PLAIN "Frostline Tales 1.3.0\n\nIt repairs the saves.\n\n- One\n- Two"
 
 static bool same(const char* kept, lantern_str given)
@@ -186,6 +188,11 @@ typedef struct kept_message
     int64_t created;
     uint64_t seq;
     kept_account accounts[ACCOUNTS];
+    bool targeted;
+    size_t target_count; /* one at most here */
+    char console[64];
+    char homebrew[64];
+    char device[32];
 } kept_message;
 
 typedef struct kept_blob
@@ -260,6 +267,10 @@ static lantern_status put_message(lantern_message_sink* sink, const kept_message
     info.actions              = m->actions;
     info.has_image            = m->has_image;
     memcpy(info.image, m->image, sizeof(info.image));
+    const lantern_kept_target target = { m->console, m->homebrew, m->device };
+    info.targeted                    = m->targeted;
+    info.targets                     = &target;
+    info.target_count                = m->target_count;
     return lantern_message_sink_add(sink, &info);
 }
 
@@ -294,6 +305,15 @@ static lantern_status cb_add(void* user, const lantern_message_info* message, co
         COPY(m->display, message->display);
         COPY(m->rich, message->rich);
         COPY(m->actions, message->actions);
+        CHECK(message->target_count <= 1);
+        m->targeted     = message->targeted;
+        m->target_count = message->target_count;
+        if (message->target_count > 0)
+        {
+            COPY(m->console, message->targets[0].console);
+            COPY(m->homebrew, message->targets[0].homebrew);
+            COPY(m->device, message->targets[0].device);
+        }
         if (message->user[0] != '\0')
             m->accounts[account_of(str_of(message->user))].to = true;
         for (size_t n = 0; n < to_count; ++n)
@@ -582,6 +602,22 @@ static lantern_status cb_sweep_images(void* user, int64_t before, lantern_error*
     return fails(state, error);
 }
 
+static lantern_status cb_untarget(
+    void* user, lantern_str account, lantern_str console, lantern_str homebrew, lantern_error* error)
+{
+    app_state* state = user;
+    if (fails(state, error) != LANTERN_OK)
+        return state->failing;
+    for (size_t i = 0; i < KEPT_MAX; ++i)
+    {
+        kept_message* m = &state->messages[i];
+        if (account.size == 0
+            || (same(m->user, account) && same(m->console, console) && same(m->homebrew, homebrew)))
+            m->target_count = 0;
+    }
+    return LANTERN_OK;
+}
+
 static lantern_message_callbacks message_callbacks(app_state* state)
 {
     lantern_message_callbacks callbacks = LANTERN_INIT(lantern_message_callbacks);
@@ -608,6 +644,7 @@ static lantern_message_callbacks message_callbacks(app_state* state)
     callbacks.image                     = cb_image;
     callbacks.image_data                = cb_image_data;
     callbacks.sweep_images              = cb_sweep_images;
+    callbacks.untarget                  = cb_untarget;
     return callbacks;
 }
 
@@ -732,6 +769,7 @@ typedef struct rig
     lantern_account_store* accounts;
     lantern_blob_store* blobs;
     lantern_message_store* messages;
+    lantern_telemetry_store* telemetry; /* of the servers that choose whom to write to */
     lantern_server_options options;
     lantern_server* server;
     lantern_transport* transport;
@@ -929,6 +967,7 @@ static void rig_close(rig* r)
     lantern_transport_free(r->transport);
     lantern_server_free(r->server);
     lantern_message_store_free(r->messages);
+    lantern_telemetry_store_free(r->telemetry);
     lantern_blob_store_free(r->blobs);
     lantern_account_store_free(r->accounts);
     lantern_library_free(r->library);
@@ -1336,6 +1375,149 @@ static void a_failing_store(void)
     CHECK(r.app.released == 1);
 }
 
+/* lea agrees to be written to, or to be only seen */
+static lantern_telemetry_agreement* agree(rig* r, uint32_t uses)
+{
+    lantern_telemetry_agreement* agreed = NULL;
+    lantern_error error                 = LANTERN_INIT(lantern_error);
+    const telemetry_sample sample       = { CONSOLE, SHELF, "23.0.1", NULL, 0 };
+    CHECK_CALL(
+        telemetry_agree_and_send(r->lea, r->random, &sample, uses, &agreed, &error), LANTERN_OK, &error);
+    return agreed;
+}
+
+static lantern_kept_telemetry* chosen_for_messages(const rig* r)
+{
+    lantern_kept_telemetry* out = NULL;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    CHECK_CALL(lantern_server_telemetry(
+                   r->server, LANTERN_TELEMETRY_USE_MESSAGES, NULL, &r->allocator, &out, &error),
+        LANTERN_OK, &error);
+    return out;
+}
+
+/* What lea reads of her one message: that it was chosen, and for how many consoles */
+static void check_targets(const rig* r, size_t count)
+{
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    lantern_messages* page      = NULL;
+    lantern_kept_messages* kept = NULL;
+    CHECK_CALL(lantern_client_messages(r->lea, NULL, &page, &error), LANTERN_OK, &error);
+    CHECK(lantern_messages_get_items_count(page) == 1);
+    const lantern_message* first = lantern_messages_get_items_at(page, 0);
+    bool targeted                = false;
+    CHECK(lantern_message_get_targeted(first, &targeted) && targeted);
+    CHECK(lantern_message_get_targets_count(first) == count);
+    if (count > 0)
+    {
+        const lantern_message_target* target = lantern_message_get_targets_at(first, 0);
+        CHECK(STR_EQ(lantern_message_target_get_console(target), CONSOLE));
+        CHECK(STR_EQ(lantern_message_target_get_device(target), "Phone"));
+    }
+    lantern_messages_free(page);
+    CHECK_CALL(lantern_server_messages(r->server, "lea", &r->allocator, &kept, &error), LANTERN_OK, &error);
+    lantern_message_info info = LANTERN_INIT(lantern_message_info);
+    CHECK(lantern_kept_messages_at(kept, 0, &info) && info.targeted && info.target_count == count);
+    if (count > 0 && info.target_count == count)
+        CHECK(strcmp(info.targets[0].console, CONSOLE) == 0 && strcmp(info.targets[0].homebrew, SHELF) == 0
+            && strcmp(info.targets[0].device, "Phone") == 0);
+    lantern_kept_messages_free(kept);
+}
+
+/* L-5.9-48, L-5.9-51 */
+static void chosen_by_telemetry(store_kind kind)
+{
+    rig r;
+    lantern_error error                 = LANTERN_INIT(lantern_error);
+    lantern_telemetry_settings settings = LANTERN_INIT(lantern_telemetry_settings);
+    settings.uses                       = LANTERN_TELEMETRY_USE_VIEW | LANTERN_TELEMETRY_USE_MESSAGES;
+    if (rig_prepare(&r, kind)
+        && CHECK_CALL(
+            lantern_telemetry_store_create_memory(&r.allocator, &r.telemetry, &error), LANTERN_OK, &error))
+    {
+        r.options.telemetry          = r.telemetry;
+        r.options.telemetry_settings = &settings;
+        CHECK_CALL(rig_serve(&r, NULL, &error), LANTERN_OK, &error);
+        greet(r.lea);
+        lantern_telemetry_agreement* agreed = agree(&r, LANTERN_TELEMETRY_USE_MESSAGES);
+        lantern_kept_telemetry* entries     = chosen_for_messages(&r);
+        CHECK(lantern_kept_telemetry_count(entries) == 1);
+        lantern_server_message message = LANTERN_INIT(lantern_server_message);
+        message.client_id              = "abcdefghijklmnop";
+        message.body                   = "Frostline Tales 1.3.0 repairs the saves.";
+        lantern_kept_messages* kept    = NULL;
+        const size_t none[]            = { 0, 1 };
+
+        /* One that there is not, and what it does not take */
+        CHECK_STATUS(
+            lantern_server_write_to_consoles(r.server, &message, entries, none, 2, NULL, &kept, NULL),
+            LANTERN_ERROR_USAGE);
+        CHECK_STATUS(
+            lantern_server_write_to_consoles(r.server, &message, entries, NULL, 1, NULL, &kept, NULL),
+            LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_write_to_consoles(r.server, &message, NULL, NULL, 0, NULL, &kept, NULL),
+            LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_write_to_consoles(r.server, NULL, entries, NULL, 0, NULL, &kept, NULL),
+            LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_write_to_consoles(NULL, &message, entries, NULL, 0, NULL, &kept, NULL),
+            LANTERN_ERROR_USAGE);
+        message.user = "lea";
+        CHECK_STATUS(
+            lantern_server_write_to_consoles(r.server, &message, entries, NULL, 0, NULL, &kept, NULL),
+            LANTERN_ERROR_USAGE);
+        message.user = NULL;
+        CHECK(kept == NULL);
+
+        if (kind == STORE_OLD_CALLBACKS)
+            CHECK_STATUS(
+                lantern_server_write_to_consoles(r.server, &message, entries, NULL, 0, NULL, &kept, NULL),
+                LANTERN_ERROR_USAGE);
+        else
+        {
+            /* None of them is nobody; twice the same is one message */
+            CHECK_CALL(lantern_server_write_to_consoles(
+                           r.server, &message, entries, none, 0, &r.allocator, &kept, &error),
+                LANTERN_OK, &error);
+            CHECK(lantern_kept_messages_count(kept) == 0);
+            lantern_kept_messages_free(kept);
+            for (int i = 0; i < 2; ++i)
+            {
+                CHECK_CALL(lantern_server_write_to_consoles(
+                               r.server, &message, entries, none, 1, &r.allocator, &kept, &error),
+                    LANTERN_OK, &error);
+                CHECK(lantern_kept_messages_count(kept) == 1);
+                lantern_kept_messages_free(kept);
+            }
+            check_targets(&r, 1);
+            /* Stopped: the message stays, its console goes, and it is chosen no more */
+            CHECK_CALL(
+                lantern_client_stop_telemetry(r.lea, CONSOLE, SHELF, NULL, &error), LANTERN_OK, &error);
+            check_targets(&r, 0);
+            message.client_id = NULL;
+            CHECK_CALL(
+                lantern_server_write_to_consoles(r.server, &message, entries, NULL, 0, NULL, &kept, &error),
+                LANTERN_OK, &error);
+            CHECK(lantern_kept_messages_count(kept) == 0);
+            lantern_kept_messages_free(kept);
+        }
+        lantern_kept_telemetry_free(entries);
+        lantern_telemetry_agreement_free(agreed);
+    }
+    rig_close(&r);
+}
+
+static void chosen_over_callbacks(void)
+{
+    chosen_by_telemetry(STORE_CALLBACKS);
+    chosen_by_telemetry(STORE_OLD_CALLBACKS);
+}
+
+static void chosen_over_the_library_s_own(void)
+{
+    chosen_by_telemetry(STORE_MEMORY);
+    chosen_by_telemetry(STORE_DURABLE);
+}
+
 static void what_a_content_refuses(void)
 {
     lantern_error error              = LANTERN_INIT(lantern_error);
@@ -1412,6 +1594,9 @@ const test_case rich_messages_tests[] = {
     { "rich messages: what the owner turns off", what_the_owner_turns_off },
     { "rich messages: what a store cannot keep", what_a_store_cannot_keep },
     { "rich messages: a failing store", a_failing_store },
+    { "messages: to the consoles that telemetry chose, over the app's callbacks", chosen_over_callbacks },
+    { "messages: to the consoles that telemetry chose, over the library's own",
+        chosen_over_the_library_s_own },
     { "rich messages: what a content refuses", what_a_content_refuses },
 };
 const size_t rich_messages_test_count = sizeof(rich_messages_tests) / sizeof(rich_messages_tests[0]);
