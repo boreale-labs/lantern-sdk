@@ -128,6 +128,8 @@ func (s *Server) offered(family string) bool {
 		return s.saves != nil
 	case "encrypted_saves":
 		return s.saves != nil && s.encrypted
+	case "app_backups": // closed to new ones, it stays offered (L-9.5-22)
+		return s.appBackups != nil && s.AppBackupsMode() != AppBackupsOff
 	case "requests":
 		return s.requests != nil
 	case "admin":
@@ -277,6 +279,7 @@ var scopeOf = map[string]string{
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
 	"messages.image": "messages", "admin.messages": "admin", "admin.messages.image": "admin", "telemetry": "account",
+	"app_backups": "app_backups",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

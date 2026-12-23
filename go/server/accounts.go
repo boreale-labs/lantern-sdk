@@ -22,7 +22,7 @@ import (
 const CodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 // Scopes are the scopes a token holds, in the order the handshake lists them (SPEC.md § 4.2).
-var Scopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages"}
+var Scopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"}
 
 // AccountName is the form of an account's name (SPEC.md § 5.7).
 var AccountName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)

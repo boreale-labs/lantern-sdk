@@ -256,7 +256,8 @@ func (s *Server) handleAdminUser(w http.ResponseWriter, r *http.Request) *Proble
 }
 
 // deleteUser is DELETE <base>/v1/admin/users/{name}?confirm=<name> (SPEC.md § 5.7): the account, its devices,
-// invitations, pairings waiting, save backups, requests, activity, messages and telemetry go at once (L-5.7-7).
+// invitations, pairings waiting, save backups, the apps' own ones, requests, activity, messages and telemetry go at
+// once (L-5.7-7).
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, name string) *Problem {
 	q, p := query(r)
 	if p != nil {
@@ -282,9 +283,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // DeleteAccount deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations,
-// pairings approved and not yet collected, save backups, requests, activity, messages and telemetry. For an application's own pages; the
-// administration API's DELETE does the same after its checks. A *Problem 404 for an unknown account, 409 for one
-// the store will not delete.
+// pairings approved and not yet collected, save backups, the apps' own ones, requests, activity, messages and telemetry.
+// For an application's own pages; the administration API's DELETE does the same after its checks. A *Problem 404 for an
+// unknown account, 409 for one the store will not delete.
 func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 	admin := s.admin()
 	if admin == nil {
@@ -340,6 +341,15 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 		s.requestsMu.Lock()
 		err := s.requests.Forget(ctx, name)
 		s.requestsMu.Unlock()
+		if err != nil {
+			return s.fail(r, err)
+		}
+	}
+	// Whatever the family's mode (§ 9.5), and last: an index that cannot be written keeps nothing else of the account.
+	if s.appBackups != nil {
+		s.appBackupsMu.Lock()
+		err := s.appBackups.Forget(ctx, name)
+		s.appBackupsMu.Unlock()
 		if err != nil {
 			return s.fail(r, err)
 		}

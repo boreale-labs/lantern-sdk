@@ -9,7 +9,8 @@
 // With -accounts it is a private server that pairs (SPEC.md § 5): the library is for devices that paired,
 // and -token-file and -key-file get the token and the key of one the demo made, for the suite's --token and
 // --key (add -public to give the library to everyone too). -store names a folder where what the devices did, the
-// messages and the telemetry are kept in SQLite files (package sqlitestore), in place of memory.
+// messages and the telemetry are kept in SQLite files (package sqlitestore), and the apps' own backups in a folder, in
+// place of memory.
 //
 // It speaks plain HTTP on a loopback address only (SPEC.md § 2); on any other address it needs a
 // certificate and a key (-cert, -key), TLS 1.2 or later.
@@ -48,7 +49,7 @@ func main() {
 	public := flag.Bool("public", false, "with -accounts, give the library to callers without a token too")
 	tokenFile := flag.String("token-file", "", "with -accounts, write the token of a device the demo made here")
 	keyFile := flag.String("key-file", "", "with -accounts, write that device's key here (its 32-byte seed, base64)")
-	store := flag.String("store", "", "with -accounts, a folder to keep the activity, the messages and the telemetry in, in SQLite files; without it, in memory")
+	store := flag.String("store", "", "with -accounts, a folder to keep the activity, the messages, the telemetry (in SQLite files) and the apps' own backups in; without it, in memory")
 	mirror := flag.String("mirror", "", "an address to serve a mirror of the files on, plain HTTP on loopback (127.0.0.1:8092): the Android app names it (SPEC.md § 19.2)")
 	flag.Parse()
 	if err := run(*addr, *cert, *key, *discovery, *dnssd, *mirror, *multicast, accountsOptions{*accounts, *public, *tokenFile, *keyFile, *store}); err != nil {
@@ -127,7 +128,11 @@ func run(addr, cert, key, discovery, dnssd, mirror string, multicast bool, acc a
 				return err
 			}
 			defer telemetry.Close()
-			opts.Activity, opts.Messages, opts.Telemetry = activity, messages, telemetry
+			backups, err := server.OpenFileAppBackups(filepath.Join(acc.store, "app-backups"))
+			if err != nil {
+				return err
+			}
+			opts.Activity, opts.Messages, opts.Telemetry, opts.AppBackups = activity, messages, telemetry, backups
 		}
 		if acc.tokenFile != "" {
 			if err := os.WriteFile(acc.tokenFile, []byte(creds.Token), 0o600); err != nil {

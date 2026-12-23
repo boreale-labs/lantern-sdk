@@ -111,6 +111,9 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		body, size, kept := s.saveLimits.Body, s.saveLimits.Size, int64(s.saveLimits.Kept)
 		limits.SaveBody, limits.SaveSize, limits.SavesKeptPerTitle = &body, &size, &kept
 	}
+	if s.allow(c, "app_backups") == nil {
+		s.announceAppBackups(limits)
+	}
 	if s.deviceKeeper() != nil {
 		limits.ActivityDays = ptr(int64(s.activityDays)) // the same for every caller (L-5.8-12)
 	}

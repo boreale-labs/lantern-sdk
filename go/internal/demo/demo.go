@@ -333,10 +333,10 @@ type Credentials struct {
 }
 
 // User is the demo's account: it holds the scopes `library`, `saves`, `cheats`, `cheats.write`, `requests`, `admin`, `sync.read`,
-// `sync.write`, `account` and `messages`.
+// `sync.write`, `account`, `messages` and `app_backups`.
 const User = "lea"
 
-var demoScopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages"}
+var demoScopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"}
 
 // Accounts is a store with the demo's account and one device of it, whose token is bound to a key
 // made now, for the conformance suite's `--token` and `--key`.
@@ -385,7 +385,7 @@ func About() *server.ServerAbout {
 
 // Serve gives opts what the demo offers beyond the library: the events (a line on a stream every 5 seconds at least, which
 // keeps a conformance run short), grants for peers, what the server says of itself and, with accounts, the sync data,
-// the activity, the messages and the telemetry, of which it makes every use, kept in memory.
+// the activity, the messages, the apps' own backups and the telemetry, of which it makes every use, kept in memory.
 func Serve(opts *server.Options, withAccounts bool) {
 	opts.Events = &server.EventOptions{Heartbeat: 5, Wait: 30}
 	opts.GrantKey = GrantKey()
@@ -394,6 +394,7 @@ func Serve(opts *server.Options, withAccounts bool) {
 		opts.Sync = server.NewMemorySync(0)
 		opts.Activity, opts.Messages = server.NewMemoryActivity(), server.NewMemoryMessages()
 		opts.MessageParts = server.AllMessageParts()
+		opts.AppBackups, opts.AppBackupsMode = server.NewMemoryAppBackups(), server.AppBackupsOpen
 		opts.Telemetry, opts.TelemetrySettings = server.NewMemoryTelemetry(), server.TelemetrySettings{Uses: lantern.TelemetryUses}
 	}
 }
