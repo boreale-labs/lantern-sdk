@@ -123,7 +123,8 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     // `pairing` and `signatures` for every caller (§ 4.2, L-4.2-5) when the
     // server has accounts, `deltas` for one who reads the library when the server offers them, `account`
     // for every token of an account that is not frozen, and `messages` for one with that scope when there
-    // is a store, `app_backups` for one with that scope once the server's owner turned them on (L-9.5-1)
+    // is a store, `app_backups` for one with that scope once the server's owner turned them on (L-9.5-1),
+    // `telemetry` for one with the scope `account` once they said what it is for (L-5.10-1)
     const bool titles   = reads_library && state.library->offers_titles();
     const bool changes  = reads_library && state.library->journal() != nullptr;
     const bool sections = reads_library && state.library->offers_sections();
@@ -146,6 +147,16 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         = state.app_backups != nullptr ? state.app_backups_mode.load() : AppBackupsMode::off;
     const bool app_backups = backups_mode != AppBackupsMode::off
         && !detail::check_scope(state, caller, "app_backups").has_value();
+    // What it wants and does with it is said to the callers it is offered to alone, from one reading of it
+    bool telemetry = false;
+    if (state.telemetry != nullptr && !detail::check_scope(state, caller, "account").has_value())
+    {
+        const auto offered = detail::offers_telemetry(state);
+        if (!offered)
+            return std::unexpected(detail::internal_error(state));
+        telemetry = *offered;
+    }
+    const TelemetrySettings settings = telemetry ? detail::telemetry_now(state) : TelemetrySettings {};
     w.key("features");
     w.begin_object();
     constexpr std::array families { std::string_view { "library" }, std::string_view { "titles" },
@@ -154,7 +165,8 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         std::string_view { "pairing" }, std::string_view { "signatures" }, std::string_view { "admin" },
         std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
         std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
-        std::string_view { "messages" }, std::string_view { "app_backups" } };
+        std::string_view { "messages" }, std::string_view { "app_backups" },
+        std::string_view { "telemetry" } };
     for (const std::string_view family : families)
     {
         const bool offered = (family == "library" && reads_library) || (family == "titles" && titles)
@@ -165,6 +177,7 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
             || (family == "events" && events) || (family == "peers" && peers) || (family == "sync" && sync)
             || (family == "deltas" && deltas) || (family == "account" && account)
             || (family == "messages" && messages) || (family == "app_backups" && app_backups)
+            || (family == "telemetry" && telemetry)
             || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
         w.key(family);
         w.number(offered ? known_schema : std::uint64_t { 0 });
@@ -191,6 +204,28 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.string(key);
         w.key("grant_lifetime");
         w.number(static_cast<std::uint64_t>(state.grant_lifetime));
+        w.end_object();
+    }
+    if (telemetry)
+    {
+        w.key("telemetry");
+        w.begin_object();
+        w.key("sections");
+        w.begin_array();
+        for (const TelemetrySection section : telemetry_sections)
+        {
+            if (settings.sections.contains(section))
+                w.string(telemetry_word(section));
+        }
+        w.end_array();
+        w.key("uses");
+        w.begin_array();
+        for (const TelemetryUse use : telemetry_uses)
+        {
+            if (settings.uses.contains(use))
+                w.string(telemetry_word(use));
+        }
+        w.end_array();
         w.end_object();
     }
     w.key("limits");
@@ -272,6 +307,19 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         {
             w.key("app_backups_new");
             w.boolean(false);
+        }
+    }
+    if (telemetry)
+    {
+        w.key("telemetry_size");
+        w.number(settings.size);
+        w.key("telemetry_days");
+        w.number(static_cast<std::uint64_t>(settings.days));
+        // Without it, a history has no limit (L-5.10-35)
+        if (settings.uses.contains(TelemetryUse::history) && settings.history_days)
+        {
+            w.key("telemetry_history_days");
+            w.number(*settings.history_days);
         }
     }
     if (state.events)

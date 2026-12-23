@@ -1495,6 +1495,451 @@ Result<void> DurableAppBackupStore::erase(
     return outcome;
 }
 
+// The telemetry.
+//
+// The list names every entry before its blob is written, and says that an agreement ended before the blob
+// goes: a crash leaves a name without a blob, which is no entry, or a blob that the list says is over, which
+// load() erases. Never a document that nothing names.
+
+namespace
+{
+
+constexpr std::array<std::string_view, 3> telemetry_root { "schema", "seq", "entries" };
+constexpr std::array<std::string_view, 4> telemetry_list_keys { "user", "console", "homebrew", "ended" };
+constexpr std::array<std::string_view, 19> telemetry_keys { "schema", "user", "console", "homebrew",
+    "platform", "consent", "received", "device", "device_id", "uses", "sections", "refused", "stopped",
+    "size", "since", "history_days", "seq", "document", "history" };
+constexpr std::array<std::string_view, 2> telemetry_history_keys { "changes", "play" };
+constexpr std::size_t telemetry_name_limit = 31;
+
+// The words of a list that this version knows; those of a later one are left out: it makes no such use.
+Result<void> read_words(const json::Value& object, std::string_view key, TelemetryUses* uses,
+    TelemetrySections* sections, const Allocator& allocator)
+{
+    const auto words = strings_of(object, key, allocator);
+    if (!words)
+        return std::unexpected(words.error());
+    for (const String& word : *words)
+    {
+        if (const auto use = find_telemetry_use(word); use && uses != nullptr)
+            uses->insert(*use);
+        if (const auto section = find_telemetry_section(word); section && sections != nullptr)
+            sections->insert(*section);
+    }
+    return {};
+}
+
+void write_words(json::Writer& w, std::string_view key, TelemetryUses uses, TelemetrySections sections)
+{
+    w.key(key);
+    w.begin_array();
+    for (const TelemetryUse use : telemetry_uses)
+    {
+        if (uses.contains(use))
+            w.string(telemetry_word(use));
+    }
+    for (const TelemetrySection section : telemetry_sections)
+    {
+        if (sections.contains(section))
+            w.string(telemetry_word(section));
+    }
+    w.end_array();
+}
+
+} // namespace
+
+DurableTelemetryStore::DurableTelemetryStore(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : allocator_(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , kept_(allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableTelemetryStore::~DurableTelemetryStore() = default;
+
+Result<std::unique_ptr<DurableTelemetryStore>> DurableTelemetryStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name) || name.size() > telemetry_name_limit)
+        return fail(Category::usage, "not a blob's name, or one of more than 31 bytes");
+    std::unique_ptr<DurableTelemetryStore> store(new DurableTelemetryStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+String DurableTelemetryStore::blob_of(const TelemetryKey& key) const
+{
+    String whose(key.user, allocator_);
+    whose.push_back('\n');
+    whose.append(key.console);
+    whose.push_back('\n');
+    whose.append(key.homebrew);
+    String out(name_, allocator_);
+    out.push_back('.');
+    detail::hex_encode(Sha256::of(std::string_view(whose)), out);
+    return out;
+}
+
+Vector<DurableTelemetryStore::Kept>::iterator DurableTelemetryStore::find(const TelemetryKey& key) noexcept
+{
+    return std::ranges::find_if(kept_, [&](const Kept& item) { return item.is(key); });
+}
+
+Result<void> DurableTelemetryStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the telemetry", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, telemetry_root);
+    const std::scoped_lock lock(mutex_);
+    auto last = seq_of(root);
+    if (!last)
+        return std::unexpected(last.error());
+    seq_                    = *last;
+    const json::Value* list = root.find("entries");
+    if (list == nullptr)
+        return {};
+    if (!list->is_array())
+        return std::unexpected(malformed("entries"));
+    for (const json::Value& item : list->items())
+    {
+        Kept kept { String(allocator_), String(allocator_), String(allocator_), String(allocator_),
+            String(allocator_), std::nullopt };
+        const std::array<TextMember, 4> texts { { { "user", &kept.user }, { "console", &kept.console },
+            { "homebrew", &kept.homebrew }, { "ended", &kept.ended } } };
+        if (!read_texts(item, texts, 3, allocator_))
+            return std::unexpected(malformed("an entry of telemetry"));
+        kept.blob = blob_of({ kept.user, kept.console, kept.homebrew });
+        extras_->keep(path_of("key", kept.blob, allocator_), item, telemetry_list_keys);
+        if (!kept.ended.empty())
+        {
+            if (auto removed = blobs_->remove(kept.blob); !removed)
+                return removed;
+        }
+        else if (auto loaded = load_entry(kept); !loaded)
+            return loaded;
+        if (kept.entry || kept.newer || !kept.ended.empty())
+            kept_.push_back(std::move(kept));
+    }
+    return {};
+}
+
+Result<void> DurableTelemetryStore::load_entry(Kept& kept)
+{
+    const auto opened = open_blob(*blobs_, kept.blob, "an entry of telemetry", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    kept.newer = opened->found == DurableState::newer;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    StoredTelemetry entry(allocator_);
+    const std::array<TextMember, 8> texts { { { "user", &entry.user }, { "console", &entry.console },
+        { "homebrew", &entry.homebrew }, { "platform", &entry.platform }, { "consent", &entry.consent },
+        { "device", &entry.device }, { "device_id", &entry.device_id }, { "since", &entry.since } } };
+    auto read                  = read_texts(root, texts, 7, allocator_);
+    auto received              = integer_of(root, "received", -1);
+    auto size                  = integer_of(root, "size", -1);
+    auto seq                   = seq_of(root);
+    const json::Value* days    = field(root, "history_days");
+    const json::Value* history = field(root, "history");
+    const json::Value* parts   = field(root, "document");
+    const bool limited         = days != nullptr && days->kind() != json::Kind::null;
+    entry.history_days         = limited ? days->to_u64() : HistoryDays {};
+    if (!read || !received || *received < 0 || !size || *size < 0 || !seq || *seq == 0 || parts == nullptr
+        || !parts->is_object() || (limited && !entry.history_days)
+        || (history != nullptr && !history->is_object())
+        || entry.key() != TelemetryKey { kept.user, kept.console, kept.homebrew }
+        || !read_words(root, "uses", &entry.uses, nullptr, allocator_)
+        || !read_words(root, "sections", nullptr, &entry.sections, allocator_)
+        || !read_words(root, "refused", nullptr, &entry.refused, allocator_)
+        || !read_words(root, "stopped", &entry.stopped_uses, &entry.stopped_sections, allocator_))
+        return std::unexpected(malformed("an entry of telemetry"));
+    entry.received = *received;
+    entry.size     = static_cast<std::uint64_t>(*size);
+    entry.seq      = *seq;
+    seq_           = std::max(seq_, *seq);
+    String path    = path_of("entry", kept.blob, allocator_);
+    extras_->keep(path, root, telemetry_keys);
+    if (history != nullptr)
+    {
+        String text(allocator_);
+        json::Writer w(text);
+        w.value(*history);
+        entry.history_size = text.size();
+        path.append("/history");
+        extras_->keep(path, *history, telemetry_history_keys);
+    }
+    kept.entry.emplace(std::move(entry));
+    return {};
+}
+
+Result<void> DurableTelemetryStore::save_list()
+{
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    w.key("seq");
+    w.number(seq_);
+    extras_->write(w, "");
+    w.key("entries");
+    w.begin_array();
+    for (const Kept& kept : kept_)
+    {
+        w.begin_object();
+        w.key("user");
+        w.string(kept.user);
+        w.key("console");
+        w.string(kept.console);
+        w.key("homebrew");
+        w.string(kept.homebrew);
+        write_text(w, "ended", kept.ended);
+        extras_->write(w, path_of("key", kept.blob, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    auto saved = detail::write_blob(*blobs_, name_, text);
+    if (saved)
+        state_ = DurableState::loaded;
+    return saved;
+}
+
+Result<Vector<StoredTelemetry>> DurableTelemetryStore::entries(
+    std::string_view user, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    Vector<StoredTelemetry> out(allocator);
+    for (const Kept& kept : kept_)
+    {
+        if (kept.entry && (user.empty() || kept.user == user))
+            out.emplace_back(*kept.entry);
+    }
+    std::ranges::sort(out, {}, &StoredTelemetry::seq);
+    return out;
+}
+
+Result<std::optional<String>> DurableTelemetryStore::member(
+    const TelemetryKey& key, std::string_view name, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found = find(key);
+    if (found == kept_.end() || !found->entry)
+        return std::optional<String> {};
+    const auto opened = open_blob(*blobs_, found->blob, "an entry of telemetry", allocator);
+    if (!opened)
+        return std::unexpected(opened.error());
+    const json::Value* value = opened->document ? field(opened->document->root(), name) : nullptr;
+    if (value == nullptr)
+        return std::optional<String> {};
+    std::optional<String> out(std::in_place, allocator);
+    json::Writer w(*out);
+    w.value(*value);
+    return out;
+}
+
+Result<std::optional<String>> DurableTelemetryStore::document(
+    const TelemetryKey& key, const Allocator& allocator)
+{
+    return member(key, "document", allocator);
+}
+
+Result<std::optional<TelemetryHistory>> DurableTelemetryStore::history(
+    const TelemetryKey& key, const Allocator& allocator)
+{
+    const auto text = member(key, "history", allocator);
+    if (!text)
+        return std::unexpected(text.error());
+    if (!*text)
+        return std::optional<TelemetryHistory> {};
+    auto history = read_telemetry_history(**text, allocator);
+    if (!history)
+        return std::unexpected(history.error());
+    return std::optional<TelemetryHistory>(std::move(*history));
+}
+
+Result<std::uint64_t> DurableTelemetryStore::save(
+    const StoredTelemetry& entry, std::string_view document, const TelemetryHistory* history)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return std::unexpected(newer.error());
+    const TelemetryKey key = entry.key();
+    auto kept              = find(key);
+    const bool named       = kept != kept_.end();
+    if (named && kept->newer)
+        return std::unexpected(refuse_newer(DurableState::newer).error());
+    if (!named)
+    {
+        kept_.push_back({ String(key.user, allocator_), String(key.console, allocator_),
+            String(key.homebrew, allocator_), blob_of(key), String(allocator_), std::nullopt });
+        kept = std::prev(kept_.end());
+        if (auto saved = save_list(); !saved)
+        {
+            kept_.pop_back(); // what is not saved is not kept
+            return std::unexpected(saved.error());
+        }
+    }
+    StoredTelemetry next(entry, allocator_);
+    if (next.seq == 0)
+        next.seq = ++seq_;
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    const std::array<std::pair<std::string_view, const String*>, 7> texts { { { "user", &next.user },
+        { "console", &next.console }, { "homebrew", &next.homebrew }, { "platform", &next.platform },
+        { "consent", &next.consent }, { "device", &next.device }, { "device_id", &next.device_id } } };
+    for (const auto& [name, value] : texts)
+    {
+        w.key(name);
+        w.string(*value);
+    }
+    w.key("received");
+    w.number(next.received);
+    write_words(w, "uses", next.uses, {});
+    write_words(w, "sections", {}, next.sections);
+    write_words(w, "refused", {}, next.refused);
+    write_words(w, "stopped", next.stopped_uses, next.stopped_sections);
+    w.key("size");
+    w.number(next.size);
+    write_text(w, "since", next.since);
+    if (!next.since.empty())
+    {
+        w.key("history_days");
+        if (next.history_days)
+            w.number(*next.history_days);
+        else
+            w.null();
+    }
+    w.key("seq");
+    w.number(next.seq);
+    String path = path_of("entry", kept->blob, allocator_);
+    extras_->write(w, path);
+    w.key("document");
+    w.raw(document);
+    if (history != nullptr)
+    {
+        String held(allocator_);
+        write_telemetry_history(*history, held);
+        path.append("/history");
+        w.key("history");
+        if (extras_->has(path)) // before the closing brace
+        {
+            held.pop_back();
+            String more(allocator_);
+            json::Writer extra(more);
+            extra.begin_object();
+            extras_->write(extra, path);
+            extra.end_object();
+            held.push_back(',');
+            held.append(std::string_view(more).substr(1));
+        }
+        w.raw(held);
+    }
+    w.end_object();
+    if (auto written = detail::write_blob(*blobs_, kept->blob, text); !written)
+    {
+        if (!named)
+            kept_.pop_back();
+        return std::unexpected(written.error());
+    }
+    const std::uint64_t seq = next.seq;
+    seq_                    = std::max(seq_, seq);
+    kept->entry             = std::move(next);
+    if (!kept->ended.empty())
+    {
+        // Last: until then, a crash leaves the agreement ended, and the entry erased
+        String ended = std::move(kept->ended);
+        kept->ended.clear();
+        if (auto saved = save_list(); !saved)
+        {
+            kept->ended = std::move(ended);
+            return std::unexpected(saved.error());
+        }
+    }
+    return seq;
+}
+
+Result<void> DurableTelemetryStore::drop(const TelemetryKey& key, std::string_view ended)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    const auto kept = find(key);
+    if (kept == kept_.end())
+        return {};
+    const String blob = kept->blob;
+    if (!ended.empty())
+    {
+        String before = std::exchange(kept->ended, String(ended, allocator_));
+        if (auto saved = save_list(); !saved)
+        {
+            kept->ended = std::move(before);
+            return saved;
+        }
+    }
+    // An entry whose blob could not be erased stays listed, to be dropped again
+    if (auto removed = blobs_->remove(blob); !removed)
+        return removed;
+    extras_->forget(path_of("entry", blob, allocator_));
+    kept->entry.reset();
+    kept->newer = false;
+    if (!kept->ended.empty())
+        return {};
+    extras_->forget(path_of("key", blob, allocator_));
+    kept_.erase(kept);
+    return save_list();
+}
+
+Result<String> DurableTelemetryStore::ended(const TelemetryKey& key, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found = find(key);
+    return found != kept_.end() ? String(found->ended, allocator) : String(allocator);
+}
+
+Result<void> DurableTelemetryStore::forget(std::string_view user)
+{
+    const std::scoped_lock lock(mutex_);
+    // Said even when nothing is listed: what a later version kept of this account is still there
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    // The blobs first: what could not be erased stays listed, and the call fails once the rest is gone
+    Result<void> outcome;
+    const std::size_t erased = std::erase_if(kept_,
+        [&](const Kept& kept)
+        {
+            if (kept.user != user)
+                return false;
+            if (auto removed = blobs_->remove(kept.blob); !removed)
+            {
+                outcome = std::unexpected(removed.error());
+                return false;
+            }
+            extras_->forget(path_of("entry", kept.blob, allocator_));
+            extras_->forget(path_of("key", kept.blob, allocator_));
+            return true;
+        });
+    if (erased != 0)
+    {
+        if (auto saved = save_list(); !saved)
+            return saved;
+    }
+    return outcome;
+}
+
 // The sync data.
 
 namespace
