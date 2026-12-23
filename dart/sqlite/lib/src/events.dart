@@ -136,6 +136,7 @@ final class SqliteEvents implements EventStore {
   }
 
   SqliteEvents._(this._file, this.poll) {
+    _file.execute('PRAGMA secure_delete = ON');
     epoch = _file.write(() {
       _file.execute(
         'INSERT OR IGNORE INTO meta VALUES '
@@ -199,4 +200,21 @@ final class SqliteEvents implements EventStore {
     ))
       _event(row),
   ];
+
+  @override
+  void forget(String user) => _file.erase(() {
+    _file.execute('DELETE FROM events WHERE user = ?', [user]);
+    for (final row in _file.select(
+      "SELECT $_columns FROM events WHERE event = 'message'",
+    )) {
+      final event = _event(row);
+      final left = event.without(user);
+      if (left != null && !identical(left, event)) {
+        _file.execute('UPDATE events SET data = ? WHERE position = ?', [
+          jsonEncode(left.data),
+          left.seq,
+        ]);
+      }
+    }
+  });
 }

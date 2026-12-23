@@ -1419,6 +1419,27 @@ void main() {
     store.close();
   });
 
+  test('the events of an account forgotten leave the file and its log', () {
+    final store = SqliteEvents.open('${folder.path}/events');
+    bool held() => folder.listSync().whereType<File>().any(
+      (file) => latin1.decode(file.readAsBytesSync()).contains('her-console'),
+    );
+    store.add(
+      (seq) => HubEvent(
+        seq: seq,
+        id: 'id',
+        event: 'save',
+        data: const {'device': 'her-console'},
+        audience: const EventAudience(user: 'lea'),
+      ),
+      keep: 10,
+    );
+    expect(held(), isTrue);
+    store.forget('lea');
+    expect(held(), isFalse);
+    store.close();
+  });
+
   test('a failed write leaves nothing, and the store still works', () {
     final store = SqliteMessages.open('${folder.path}/messages')..add(_letter);
     const sameId = StoredMessage(

@@ -9,11 +9,15 @@ from pathlib import Path
 
 import pytest
 
+from lantern._base import JSONObject
 from lantern._generated.models import Rating
 from lantern.server import LanternApp, MemoryLibrary
 from lantern.server.events import EventHub, LibraryChange
 from lantern.server.sqlite_events import SqliteEventHub
 from lantern.uid import new_uid
+from test_account_messages import ALL, Shelf
+from test_server_auth import code
+from test_server_auth import doc as read
 
 
 def token(seq: int) -> str:
@@ -63,6 +67,81 @@ def test_streams_slots(hub: EventHub) -> None:
     assert hub.take_stream("k", 1) and not hub.take_stream("k", 1) and hub.streams == 1
     hub.release_stream("k")
     assert hub.streams == 0
+
+
+def test_an_account_forgotten_leaves_no_event(hub: EventHub) -> None:
+    """Its own go, and its name from what others are told; the positions, and the others' events, stay."""
+    counts: JSONObject = {"schema": 1, "id": "m_1", "unread": {"ann": 2, "bob": 1}, "unread_quiet": {"ann": 1}}
+    hub.emit("save", {"n": 1}, token, scope="saves", user="ann")
+    hub.emit("message", counts, token, scope="messages")
+    hub.emit("save", {"n": 2}, token, scope="saves", user="bob")
+    before = hub.after(0)
+    hub.forget("ann")
+    hub.forget("ann")  # nothing left: no error
+    assert [(e.seq, e.user, e.data) for e in hub.after(0)] == [
+        (2, None, {"schema": 1, "id": "m_1", "unread": {"bob": 1}, "unread_quiet": {}}),
+        (3, "bob", {"n": 2}),
+    ]
+    assert before[1].data == counts  # what a stream had read is not changed under it
+    assert (hub.seq, hub.floor) == (3, 0)
+    hub.emit("save", {"n": 3}, token, scope="saves", user="ann")  # an account made again with the name
+    hub.emit("save", {"n": 4}, token, scope="saves", user="bob")
+    assert [e.seq for e in hub.after(0)][-2:] == [4, 5] and hub.after(3)[0].user == "ann"
+
+
+def test_what_is_forgotten_leaves_the_file(tmp_path: Path) -> None:
+    with SqliteEventHub(tmp_path / "events.db") as hub:
+        hub.emit("save", {"device": "a-very-own-console"}, token, scope="saves", user="ann")
+        files = [tmp_path / "events.db", tmp_path / "events.db-wal"]
+        assert any(b"a-very-own-console" in f.read_bytes() for f in files)
+        hub.forget("ann")
+        assert not any(b"a-very-own-console" in f.read_bytes() for f in files)
+
+
+def test_an_account_made_again_reads_no_event_of_the_one_deleted(hub: EventHub) -> None:
+    """L-5.7-7: not even with an id its devices had kept."""
+    hub.keep = 100
+    shelf = Shelf(events=hub)
+
+    def events(who: str, since: str) -> list[tuple[str, object]]:
+        answer = read(shelf(who, "GET", f"/changes?since={since}&wait=0"))
+        return [(e["event"], e["data"].get("user", e["data"].get("unread"))) for e in answer["events"]]
+
+    old = read(shelf("lea", "GET", "/changes"))["since"]
+    shelf.app.emit("save", {"schema": 1, "save_id": "s_1"}, user="lea")
+    shelf.app.emit("request", {"schema": 1, "id": "r_1"}, user="lea")
+    shelf.write("lea")
+    shelf.app.write_message("To all", everyone=True)  # its count of lea's messages is hers
+    assert [e for e, _ in events("lea", old)] == ["save", "request", "message", "message"]
+    assert ("request", "lea") in events("ada", old)
+
+    shelf.app.delete_account("lea")
+    shelf.accounts.create_user("lea", ALL)
+    shelf.pair("lea", "lea-console")
+    assert events("lea", old) == []
+    assert all(user != "lea" for _, user in events("ada", old))
+    assert events("noa", old) == [("message", 1)]  # the announcement, to who still has it
+    shelf.app.emit("save", {"schema": 1, "save_id": "s_2"}, user="lea")
+    assert [e for e, _ in events("lea", old)] == ["save"]
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_long_poll_ends_with_its_account(again: bool) -> None:
+    """The device of an account deleted is told nothing of one made again with its name: 401."""
+    shelf = Shelf()
+    since = read(shelf("lea", "GET", "/changes"))["since"]
+    answers = []
+    poll = threading.Thread(target=lambda: answers.append(shelf("lea", "GET", f"/changes?since={since}&wait=30")))
+    poll.start()
+    while not shelf.app.hub or not shelf.app.hub.streams:
+        time.sleep(0.01)
+    shelf.accounts.delete_user("lea")
+    if again:
+        shelf.accounts.create_user("lea", ALL)
+        shelf.app.emit("save", {"schema": 1, "save_id": "s_2"}, user="lea")
+    shelf.app.hub.wake()
+    poll.join(10)
+    assert [(a.status, code(a)) for a in answers] == [(401, "unauthorized")]
 
 
 def test_two_processes_share_one_hub(tmp_path: Path) -> None:

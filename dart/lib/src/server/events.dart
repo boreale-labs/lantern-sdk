@@ -144,6 +144,37 @@ final class HubEvent {
     this.audience = const EventAudience(),
     this.changes = const <LibraryChange>[],
   });
+
+  /// What is left of it once the account [user] is deleted (SPEC.md § 5.7):
+  /// `null` for an event about the account; a `message` told to others without
+  /// the account's counts; any other as it is.
+  HubEvent? without(String user) {
+    if (audience.user == user) {
+      return null;
+    }
+    bool counted(Object? value) =>
+        value is Map<String, Object?> && value.containsKey(user);
+    if (event != 'message' ||
+        !(counted(data['unread']) || counted(data['unread_quiet']))) {
+      return this;
+    }
+    return HubEvent(
+      seq: seq,
+      id: id,
+      event: event,
+      data: {
+        for (final MapEntry(:key, :value) in data.entries)
+          key: switch (value) {
+            final Map<String, Object?> counts
+                when key == 'unread' || key == 'unread_quiet' =>
+              {...counts}..remove(user),
+            _ => value,
+          },
+      },
+      audience: audience,
+      changes: changes,
+    );
+  }
 }
 
 /// Where a server keeps its events ([EventOptions.store]). Its calls answer at
@@ -169,6 +200,11 @@ abstract interface class EventStore {
 
   /// The events after [seq], in order.
   List<HubEvent> after(int seq);
+
+  /// Erases what is kept of an account deleted (SPEC.md § 5.7, L-5.7-7): of
+  /// each event, [HubEvent.without] is left. [seq] and [floor] stay, so that
+  /// the ids of the others stay good.
+  void forget(String user);
 }
 
 /// An [EventStore] in memory: what a restart loses.
@@ -216,6 +252,14 @@ final class MemoryEvents implements EventStore {
     for (final e in _events)
       if (e.seq > seq) e,
   ];
+
+  @override
+  void forget(String user) {
+    final left = [for (final e in _events) ?e.without(user)];
+    _events
+      ..clear()
+      ..addAll(left);
+  }
 }
 
 /// The events of a server, and what streams and long polls wait on.
@@ -279,6 +323,12 @@ final class EventHub {
 
   /// The events after [seq], in order.
   List<HubEvent> after(int seq) => store.after(seq);
+
+  /// Erases what is kept of an account deleted, and ends its streams.
+  void forget(String user) {
+    store.forget(user);
+    wake();
+  }
 
   /// Wakes every stream and long poll: an event came, or an account changed.
   void wake() {

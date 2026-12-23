@@ -271,11 +271,6 @@ extension _EventRoutes on LanternServer {
             );
             return;
           }
-          final still = await _stillAllowed(request);
-          if (still == null) {
-            return;
-          }
-          current = still;
           final beating = Duration(seconds: options.heartbeat);
           if (DateTime.now().difference(beat) >= beating) {
             write(': heartbeat\n\n');
@@ -292,6 +287,13 @@ extension _EventRoutes on LanternServer {
                 : left,
             stop.future,
           );
+          // Before what came is written: it may be of an account made again
+          // with the name of the caller's
+          final still = await _stillAllowed(request);
+          if (still == null) {
+            return;
+          }
+          current = still;
         }
       } on Object catch (error) {
         if (!stop.isCompleted) {
@@ -343,10 +345,11 @@ extension _EventRoutes on LanternServer {
     }
     final platform = _platformOf(request, q, false);
     final start = _eventStart(since);
+    var current = caller;
     final journal = _lib.journal;
     // Of a journal that is gone, the changes since it cannot be told: 410
     int? changesAfter() =>
-        journal == null || !_allows(caller, _scopeOfFamily('changes'))
+        journal == null || !_allows(current, _scopeOfFamily('changes'))
         ? null
         : _sincePosition(
             's',
@@ -370,7 +373,7 @@ extension _EventRoutes on LanternServer {
         final top = hub.seq;
         now = _token(top);
         found = [
-          for (final f in await _visible(caller, platform, start))
+          for (final f in await _visible(current, platform, start))
             if (f.$1.seq <= top) f,
         ];
         final left = deadline.difference(DateTime.now());
@@ -378,6 +381,9 @@ extension _EventRoutes on LanternServer {
           break;
         }
         await hub.wait(top, left);
+        // Its token may no longer hold: told nothing of what came since
+        current = await _caller(request, signed: false);
+        _allow(current, 'events');
       }
     } finally {
       release();
@@ -386,7 +392,7 @@ extension _EventRoutes on LanternServer {
     var removed = <String>[];
     if (changesAfter() case final after?) {
       final changes = await journal!.appChanges(after, platform);
-      final hider = await _hider(caller);
+      final hider = await _hider(current);
       added = [
         for (final a in changes.added)
           if (a.platform != 'web' && !hider.hides(a.platform, a.titleId))

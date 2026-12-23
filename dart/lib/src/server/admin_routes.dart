@@ -679,8 +679,8 @@ extension AccountAdministration on LanternServer {
   /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
   /// devices, invitations, pairings approved and not yet collected, save
   /// backups, its apps' own backups (whatever their mode), requests, activity,
-  /// messages and telemetry. For an application's own pages; the administration
-  /// API's `DELETE` does the same after its checks.
+  /// messages, telemetry, sync data and events. For an application's own pages;
+  /// the administration API's `DELETE` does the same after its checks.
   ///
   /// Throws a [ServerProblem] of 404 for an unknown account, of 409 for one
   /// the store will not delete or when this server has no administration of
@@ -729,7 +729,7 @@ extension AccountAdministration on LanternServer {
       });
     }
     await telemetry?.forget(name);
-    _hub?.wake(); // its streams end
+    _hub?.forget(name); // last: its streams end
   }
 
   /// Revokes a device's token, at once: its next request gets 401 and its

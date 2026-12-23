@@ -91,6 +91,9 @@ final class _Shared implements EventStore {
 
   @override
   List<HubEvent> after(int seq) => _events.after(seq);
+
+  @override
+  void forget(String user) => _events.forget(user);
 }
 
 void main() {
@@ -189,6 +192,116 @@ void main() {
       expect(await read, contains('id: theirs'));
       expect(map(list((await poll).json['events']).single)['id'], 'theirs');
       expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    /// The account `lea`, made with a device, whose token this gives.
+    String lea(Running running, String device) {
+      const scopes = ['library', 'saves', 'requests', 'messages'];
+      running.accounts.insert(const AccountInfo('lea', scopes));
+      running.tokens.insert(
+        tokenHash('tok_$device'),
+        TokenRecord(
+          id: 'd_$device',
+          account: 'lea',
+          device: device,
+          scopes: scopes,
+          created: 0,
+        ),
+      );
+      return 'tok_$device';
+    }
+
+    Future<Raw> poll(Running running, String token, String since, int wait) =>
+        raw(
+          running,
+          'GET',
+          '$api/changes?since=${Uri.encodeQueryComponent(since)}&wait=$wait',
+          headers: auth(token),
+        );
+
+    Future<String> since(Running running, String token) async =>
+        (await raw(
+              running,
+              'GET',
+              '$api/changes',
+              headers: auth(token),
+            )).json['since']!
+            as String;
+
+    // [L-5.7-7]: not even with an id its devices had kept
+    test('an account made again reads none of the one deleted', () async {
+      final running = await serving();
+      addTearDown(running.stop);
+      final server = running.server;
+      final admin = tokenOf(running, 'phone', ['library', 'admin']);
+      final other = tokenOf(running, 'tablet', ['library', 'messages']);
+      const hers = EventAudience(user: 'lea');
+      Future<List<(Object?, Object?)>> told(String token, String from) async =>
+          [
+            for (final e in list(
+              (await poll(running, token, from, 0)).json['events'],
+            ))
+              (
+                map(e)['event'],
+                map(map(e)['data'])['user'] ?? map(map(e)['data'])['unread'],
+              ),
+          ];
+
+      final before = lea(running, 'before');
+      final old = await since(running, before);
+      server
+        ..emit('save', const {'save_id': 's_1'}, audience: hers)
+        ..emit('request', const {'id': 'r_1'}, audience: hers);
+      await server.writeMessage('Hello', user: 'lea');
+      await server.writeMessage('To all', everyone: true);
+      expect(await told(before, old), [
+        ('save', null),
+        ('request', null),
+        ('message', 1),
+        ('message', 2),
+      ]);
+      expect(await told(admin, old), contains(('request', 'lea')));
+
+      await server.deleteAccount('lea');
+      final after = lea(running, 'after');
+      expect(await told(after, old), isEmpty);
+      expect(await told(admin, old), [('message', null)]);
+      expect(await told(other, old), [('message', 1)]);
+      server.emit('save', const {'save_id': 's_2'}, audience: hers);
+      expect(await told(after, old), [('save', null)]);
+    });
+
+    // [L-18.1-8]: what is told of the new one is not told to the old one's
+    test('a device of an account deleted is told no more', () async {
+      final store = _Shared();
+      final running = await serving(events: EventOptions(store: store));
+      addTearDown(running.stop);
+      final before = lea(running, 'before');
+      final waiting = poll(running, before, await since(running, before), 30);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final request = await client.getUrl(
+        Uri.parse('${running.url}${api.substring(1)}/events'),
+      );
+      auth(before).forEach(request.headers.set);
+      final streamed = (await request.close()).transform(utf8.decoder).join();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // As another process does it: this one is woken by the event alone
+      running.accounts.deleteUser('lea');
+      running.tokens.revoke(tokenHash(before));
+      lea(running, 'after');
+      store.add(
+        (seq) => HubEvent(
+          seq: seq,
+          id: 'new',
+          event: 'save',
+          data: const {'schema': 1},
+          audience: const EventAudience(scope: 'saves', user: 'lea'),
+        ),
+        keep: 10,
+      );
+      expect((await waiting).status, 401);
+      expect(await streamed, isNot(contains('id: new')));
     });
 
     // [L-18.2-2]

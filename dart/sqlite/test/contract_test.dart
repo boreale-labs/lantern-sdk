@@ -135,6 +135,7 @@ void main() {
     ),
   ]) {
     test('the events, in $where', () => _events(open()));
+    test('an account forgotten, in $where', () => _forgotten(open()));
   }
 
   for (final (where, open) in <(String, TelemetryStore Function())>[
@@ -1182,6 +1183,63 @@ Future<void> _uploads(SaveStore store) async {
   await store.forget('noa');
   expect(await store.uploads(), isEmpty);
   expect(await store.saves('lea'), hasLength(1));
+}
+
+// [L-5.7-7]
+void _forgotten(EventStore store) {
+  void add(String event, Map<String, Object?> data, [String? user]) =>
+      store.add(
+        (seq) => HubEvent(
+          seq: seq,
+          id: 'id-$seq',
+          event: event,
+          data: data,
+          audience: EventAudience(user: user),
+        ),
+        keep: 10,
+      );
+  List<List<Object?>> kept(int after) => [
+    for (final e in store.after(after)) [e.seq, e.id, e.audience.user, e.data],
+  ];
+
+  add('save', {'n': 1}, 'lea');
+  add('message', {
+    'id': 'm_1',
+    'unread': {'lea': 2, 'noa': 1},
+    'unread_quiet': {'lea': 1},
+  });
+  add('save', {'n': 2}, 'noa');
+  store
+    ..forget('lea')
+    ..forget('lea'); // nothing left: no error
+  expect([store.seq, store.floor], [3, 0]);
+  expect(kept(0), [
+    [
+      2,
+      'id-2',
+      null,
+      {
+        'id': 'm_1',
+        'unread': {'noa': 1},
+        'unread_quiet': <String, Object?>{},
+      },
+    ],
+    [
+      3,
+      'id-3',
+      'noa',
+      {'n': 2},
+    ],
+  ]);
+  add('save', {'n': 3}, 'lea'); // an account made again with the name
+  expect(kept(3), [
+    [
+      4,
+      'id-4',
+      'lea',
+      {'n': 3},
+    ],
+  ]);
 }
 
 // [L-18.1-1]

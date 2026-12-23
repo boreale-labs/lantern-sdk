@@ -125,11 +125,6 @@ class SqliteTelemetry:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def _empty_log(self) -> None:
-        """What was erased leaves the write-ahead log too; another connection that reads puts it off, no more."""
-        with self._file.lock:
-            self._file.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-
     def _one(self, columns: str, table: str, key: tuple[str, str, str]) -> str | None:
         with self._file.lock:
             row = self._file.db.execute(f"SELECT {columns} FROM {table} WHERE {_KEY}", key).fetchone()  # noqa: S608
@@ -177,7 +172,7 @@ class SqliteTelemetry:
                 values,
             )
             seq = made.lastrowid
-        self._empty_log()
+        self._file.empty_log()
         return replace(entry, seq=int(seq or 0))
 
     @staticmethod
@@ -190,7 +185,7 @@ class SqliteTelemetry:
             db.execute(f"DELETE FROM telemetry WHERE {_KEY}", key)  # noqa: S608
             if ended is not None:
                 db.execute("INSERT OR REPLACE INTO telemetry_ended VALUES (?, ?, ?, ?)", (*key, ended))
-        self._empty_log()
+        self._file.empty_log()
 
     def ended(self, key: tuple[str, str, str]) -> str | None:
         return self._one("consent", "telemetry_ended", key)
@@ -199,7 +194,7 @@ class SqliteTelemetry:
         with self._file.transaction() as db:
             for table in ("telemetry", "telemetry_ended"):
                 db.execute(f"DELETE FROM {table} WHERE user = ?", (user,))  # noqa: S608
-        self._empty_log()
+        self._file.empty_log()
 
     def rankings(self) -> JSONObject | None:
         with self._file.lock:
@@ -211,7 +206,7 @@ class SqliteTelemetry:
             db.execute("DELETE FROM telemetry_rankings")
             if rankings is not None:
                 db.execute("INSERT INTO telemetry_rankings VALUES (1, ?)", (compact(rankings),))
-        self._empty_log()
+        self._file.empty_log()
 
 
 def _loaded(text: str) -> JSONObject:

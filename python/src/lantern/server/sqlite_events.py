@@ -11,6 +11,9 @@ and across a restart), and a process waiting for an event looks at the file ever
 that answers it, and `stop()` ends only that process's streams. The processes give the same `secret` to LanternApp,
 or one's `since` tokens are refused by the others.
 
+What is erased, the oldest events and those of an account deleted, is erased from the file too: its pages are
+overwritten, and its log emptied when an account goes.
+
 The change journal (`SqliteJournal`) is another thing: it answers `/v1/changes` for the library's own changes, and
 holds neither the events of requests, saves, pairings and sync, nor a wake for a stream.
 """
@@ -26,7 +29,7 @@ from collections.abc import Callable, Sequence
 from lantern._base import JSONObject
 from lantern._generated.models import Rating
 from lantern.server._sqlite import SqliteFile, StoreSchemaError
-from lantern.server.events import EventHub, LibraryChange, Recorded
+from lantern.server.events import EventHub, LibraryChange, Recorded, without_account
 
 __all__ = ["SCHEMA", "EventsSchemaError", "SqliteEventHub"]
 
@@ -49,6 +52,10 @@ CREATE TABLE events (
     changes TEXT NOT NULL
 )
 """
+
+
+def _compact(data: JSONObject) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
 def _changes(changes: Sequence[LibraryChange]) -> str:
@@ -96,6 +103,7 @@ class SqliteEventHub(EventHub):
             raise ValueError("poll is above 0")
         self.keep, self.poll = keep, poll
         self._file = SqliteFile(path, what="events", schema=SCHEMA, tables=_TABLES, sentinel="meta")
+        self._file.db.execute("PRAGMA secure_delete = ON").fetchall()
         with self._file.transaction() as db:
             db.execute("INSERT OR IGNORE INTO meta VALUES ('epoch', ?)", (secrets.token_hex(4),))
             db.execute("INSERT OR IGNORE INTO meta VALUES ('seq', '0')")
@@ -136,7 +144,7 @@ class SqliteEventHub(EventHub):
                     seq,
                     found.id,
                     event,
-                    json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                    _compact(data),
                     scope,
                     user,
                     platform,
@@ -163,6 +171,16 @@ class SqliteEventHub(EventHub):
             Recorded(int(r[0]), r[1], r[2], json.loads(r[3]), r[4], r[5], r[6], r[7], _library_changes(r[8]))
             for r in rows
         ]
+
+    def forget(self, user: str) -> None:
+        with self._file.transaction() as db:
+            db.execute("DELETE FROM events WHERE user = ?", (user,))
+            for position, text in db.execute("SELECT position, data FROM events WHERE event = 'message'").fetchall():
+                data = json.loads(text)
+                left = without_account(data, user)
+                if left is not data:
+                    db.execute("UPDATE events SET data = ? WHERE position = ?", (_compact(left), position))
+        self._file.empty_log()
 
     def wait(self, seq: int, timeout: float) -> None:
         """Waits at most `timeout` seconds for an event after `seq` (of this process, at once; of another,
