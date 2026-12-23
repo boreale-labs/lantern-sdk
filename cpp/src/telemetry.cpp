@@ -582,8 +582,8 @@ std::string_view telemetry_problem(const Telemetry& document)
     if (!ranked && !uses(TelemetryUse::view) && !uses(TelemetryUse::statistics)
         && !uses(TelemetryUse::messages))
         return "one of the uses view, statistics, messages and rankings at least";
-    if (ranked
-        && (document.rankings_accounts.value_or(0) == 0 || *document.rankings_accounts > integer_limit))
+    const std::uint64_t accounts = document.rankings_accounts.value_or(0);
+    if (ranked && (accounts == 0 || accounts > integer_limit))
         return "rankings needs the number of accounts its user was told";
     if (uses(TelemetryUse::history)
         && (!document.history_days || document.history_days->value == std::uint64_t { 0 }
