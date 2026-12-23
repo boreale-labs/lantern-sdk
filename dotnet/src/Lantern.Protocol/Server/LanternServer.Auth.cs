@@ -128,7 +128,7 @@ public sealed partial class LanternServer
         }
 
         return new Caller(
-            account.Frozen ? CallerState.Frozen : CallerState.Active,
+            account.Frozen || record.Suspended ? CallerState.Frozen : CallerState.Active,
             [.. record.Scopes.Where(account.Scopes.Contains)])
         {
             Name = account.Name,

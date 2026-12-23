@@ -146,7 +146,7 @@ public sealed partial class ServerConformanceTests
         }
     }
 
-    /// <summary>With what the devices did, the messages and the telemetry in memory, then in files.</summary>
+    /// <summary>With everything the server keeps in memory, then in files.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -158,20 +158,19 @@ public sealed partial class ServerConformanceTests
         }
 
         using var stores = new Stores(inFile);
-        var accounts = new MemoryAccounts();
-        accounts.Insert(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"]));
+        await stores.Admin.CreateUserAsync(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"]));
         await using var served = await Served.StartAsync(Served.Options() with
         {
-            Auth = new ServerAuth(accounts, new MemoryTokens()) { PairInterval = 1, Admin = accounts },
-            Saves = new SaveOptions(new MemorySaves()),
-            AppBackups = new AppBackupOptions(new MemoryAppBackups()) { Mode = AppBackupsMode.Open },
-            Requests = new MemoryRequests(),
+            Auth = new ServerAuth(stores.Accounts, stores.Tokens) { PairInterval = 1, Admin = stores.Admin },
+            Saves = new SaveOptions(stores.Saves),
+            AppBackups = new AppBackupOptions(stores.AppBackups) { Mode = AppBackupsMode.Open },
+            Requests = stores.Requests,
             Activity = stores.Activity,
             Messages = stores.Messages,
             MessageParts = new MessageParts(),
             Telemetry = stores.Telemetry,
             TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses },
-            Sync = new MemorySyncStore(),
+            Sync = stores.Sync,
             About = DemoAbout.About,
             Events = new EventOptions(),
             Peers = new PeersOptions(),

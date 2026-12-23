@@ -304,7 +304,10 @@ public sealed partial class LanternServer
         _hub?.Wake(); // its streams end now
     }
 
-    /// <summary>Revokes the tokens of <paramref name="account"/> that a pairing approved and no device has collected yet.</summary>
+    /// <summary>
+    /// Refuses the pairings approved for <paramref name="account"/> that no device has collected yet, and revokes their tokens,
+    /// which a store that ties the devices to their account has already let go.
+    /// </summary>
     private async Task RevokePairingTokensOfAsync(string account, CancellationToken ct)
     {
         if (_gate is not { } gate)
@@ -312,24 +315,22 @@ public sealed partial class LanternServer
             return;
         }
 
-        List<(Entry Entry, string Token)> approved;
+        var tokens = new List<string>();
         lock (gate.Table)
         {
-            approved = [.. gate.Table.Entries.Values.Where(e => e.Phase is Approved).Select(e => (e, ((Approved)e.Phase).Token))];
-        }
-
-        foreach (var (entry, token) in approved)
-        {
-            var hash = TokenStore.Hash(token);
-            var record = await gate.Auth.Tokens.FindAsync(hash, ct).ConfigureAwait(false);
-            if (record is not null && record.Account == account)
+            foreach (var entry in gate.Table.Entries.Values)
             {
-                await gate.Auth.Tokens.RevokeAsync(hash, ct).ConfigureAwait(false);
-                lock (gate.Table)
+                if (entry.Phase is Approved approved && approved.Account == account)
                 {
+                    tokens.Add(approved.Token);
                     entry.Phase = Refused.Instance;
                 }
             }
+        }
+
+        foreach (var token in tokens)
+        {
+            await gate.Auth.Tokens.RevokeAsync(TokenStore.Hash(token), ct).ConfigureAwait(false);
         }
     }
 

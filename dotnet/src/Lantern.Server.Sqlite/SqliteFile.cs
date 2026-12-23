@@ -151,13 +151,23 @@ internal sealed class SqliteFile : IDisposable
         }
     }
 
-    /// <summary>One statement, or several, that give nothing.</summary>
-    internal void Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
+    /// <summary>What <paramref name="read"/> reads is of one moment, whatever other connections write; it waits for none of them.</summary>
+    internal T Read<T>(Func<T> read)
+    {
+        lock (_lock)
+        {
+            using var transaction = _db.BeginTransaction(deferred: true);
+            return read();
+        }
+    }
+
+    /// <summary>One statement, or several, that give nothing; how many rows they changed.</summary>
+    internal int Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
     {
         lock (_lock)
         {
             using var command = Command(sql, values);
-            command.ExecuteNonQuery();
+            return command.ExecuteNonQuery();
         }
     }
 
@@ -202,6 +212,12 @@ internal sealed class SqliteFile : IDisposable
 
     /// <summary>An optional text of a row.</summary>
     internal static string? Text(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetString(column);
+
+    /// <summary>An optional time of a row.</summary>
+    internal static long? OptionalTime(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : Time(row, column);
+
+    /// <summary>An optional time, as it is kept.</summary>
+    internal static string? TimeText(long? time) => time is { } t ? ServerTime.FormatRfc3339(t) : null;
 
     /// <summary>A time of a row, kept in RFC 3339, which sorts as text.</summary>
     internal static long Time(SqliteDataReader row, int column)
