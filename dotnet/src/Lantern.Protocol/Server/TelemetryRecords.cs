@@ -86,6 +86,11 @@ public sealed class TelemetryRecords
     private async Task SweepNowAsync(CancellationToken ct)
     {
         await SettledAsync(null, ct).ConfigureAwait(false);
+        if (!_settings.Uses.Contains("rankings") && await _store.RankingsAsync(ct).ConfigureAwait(false) is not null)
+        {
+            await _store.KeepRankingsAsync(null, ct).ConfigureAwait(false); // at once (L-5.10-56)
+        }
+
         _swept = _now();
         _changed = false;
     }
@@ -150,7 +155,7 @@ public sealed class TelemetryRecords
             return null;
         }
 
-        var uses = InEffect(entry.Uses, settings.Uses);
+        var uses = InEffect(entry.Uses, settings, entry.RankingsAccounts);
         var days = Shorter(entry.HistoryDays, settings.HistoryDays);
         var endless = uses.Contains("history") && entry.Since is not null && days is null;
         if (entry.Received < Minute(_now() - (settings.Days * Day)) && !endless)
@@ -162,7 +167,7 @@ public sealed class TelemetryRecords
         // A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the document; the
         // entry stays, for what was stopped is left out as long as the agreement is the same (L-5.10-30)
         var wanted = uses.Count == 0 && settings.Uses.Count > 0 ? [] : settings.Sections;
-        var unwanted = TelemetryRules.Sections.Except(wanted).ToList();
+        var unwanted = TelemetryRules.Sections.Except(wanted).Union(Unread(uses)).ToList();
         var first = FirstDay(days);
         var aged = entry.Since is not null && (_changed || string.CompareOrdinal(entry.Since, first) < 0);
         if (uses.SequenceEqual(entry.Uses) && !unwanted.Intersect(entry.Sections).Any() && !aged)
@@ -217,6 +222,7 @@ public sealed class TelemetryRecords
             {
                 Sections = [.. TelemetryRules.Sections.Where(document.ContainsKey)],
                 Size = text.Length,
+                RankingsAccounts = entry.Uses.Contains("rankings") ? entry.RankingsAccounts : null,
                 HistorySize = held is null ? 0 : Encoding.UTF8.GetByteCount(held),
             },
             Encoding.UTF8.GetString(text),
@@ -245,7 +251,8 @@ public sealed class TelemetryRecords
 
     /// <summary>
     /// The document kept, as it would be sent, its uses those in effect; <c>null</c> without such an entry, or, with
-    /// <paramref name="use"/>, when it is not in effect. Without a use, it is for the account itself alone.
+    /// <paramref name="use"/>, when it is not in effect; for <c>rankings</c>, what that use reads (L-5.10-44). Without a use, it is
+    /// for the account itself alone.
     /// </summary>
     public async Task<Telemetry?> DocumentAsync(TelemetryKey key, string? use = null, CancellationToken cancellationToken = default) =>
         (await EntryAsync(key, use, cancellationToken).ConfigureAwait(false))?.Document;
@@ -262,6 +269,11 @@ public sealed class TelemetryRecords
             }
 
             var document = await LoadedAsync(key, ct).ConfigureAwait(false);
+            foreach (var section in use is null ? [] : Unread([use]))
+            {
+                document.Remove(section);
+            }
+
             document["schema"] = Documents.Schema;
             document["consent"] = entry.Consent;
             document["uses"] = TelemetryRules.Listed(entry.Uses);
@@ -271,20 +283,25 @@ public sealed class TelemetryRecords
                 document["history_days"] = entry.HistoryDays;
             }
 
+            if (entry.RankingsAccounts is { } told)
+            {
+                document["rankings_accounts"] = told;
+            }
+
             return (entry, Lantern.Telemetry.FromJson(JsonSerializer.SerializeToElement(document), "telemetry"));
         });
     }
 
     /// <summary>
     /// The history of a console for an app; <c>null</c> when there is none, or, with <paramref name="use"/> (<c>view</c>,
-    /// <c>statistics</c> or <c>messages</c>), when that is not in effect. Without a use, it is for the account itself alone
-    /// (L-5.10-39).
+    /// <c>statistics</c> or <c>messages</c>), when that is not in effect; the rankings read none. Without a use, it is for the
+    /// account itself alone (L-5.10-39).
     /// </summary>
     public Task<TelemetryHistory?> HistoryAsync(TelemetryKey key, string? use = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         return _serial.RunAsync(async () =>
-            await FindAsync(key, cancellationToken).ConfigureAwait(false) is { Since: not null } entry && (use is null || entry.Uses.Contains(use))
+            await FindAsync(key, cancellationToken).ConfigureAwait(false) is { Since: not null } entry && use != "rankings" && (use is null || entry.Uses.Contains(use))
                 ? await KeptHistoryAsync(key, cancellationToken).ConfigureAwait(false)
                 : null);
     }
@@ -318,6 +335,71 @@ public sealed class TelemetryRecords
         History = entry.Since is null ? null : new TelemetryEntryHistory { Since = entry.Since, Days = Shorter(entry.HistoryDays, _settings.HistoryDays) },
     }.ToJson();
 
+    // The rankings.
+
+    /// <summary>
+    /// The rankings of the week, as the settings show them; <c>null</c> without the use <c>rankings</c>. They are counted the
+    /// first time they are asked for in a week and kept until the next (L-5.10-54), but counted again once the owner raised the
+    /// number of accounts; a lower one waits for the next week, and people agree to it first.
+    /// </summary>
+    /// <param name="names">The library's games, the only ones ranked.</param>
+    /// <param name="downloads">
+    /// What these accounts downloaded since that day, asked only of those who agreed to it (L-5.10-41); <c>null</c> when the
+    /// activity does not go back that far.
+    /// </param>
+    /// <param name="ct">Stops the call.</param>
+    internal Task<Rankings?> RankingsAsync(
+        IReadOnlyDictionary<RankedGame, string> names, Func<DateOnly, IReadOnlyCollection<string>, Task<IReadOnlyList<RankedDownload>?>> downloads, CancellationToken ct) =>
+        _serial.RunAsync(async () =>
+        {
+            var settings = _settings;
+            if (!settings.Uses.Contains("rankings"))
+            {
+                return null;
+            }
+
+            var today = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeSeconds(_now()).UtcDateTime);
+            var weeks = Rankings.PeriodOf(today);
+            var kept = Rankings.Parse(await _store.RankingsAsync(ct).ConfigureAwait(false));
+            if (kept is null || kept.FirstWeek != weeks[0] || kept.LastWeek != weeks[^1] || kept.Accounts < settings.RankingsAccounts)
+            {
+                await SweepNowAsync(ct).ConfigureAwait(false);
+                kept = await CountAsync(today, names, downloads, ct).ConfigureAwait(false);
+                await _store.KeepRankingsAsync(kept.ToJson().ToJsonString(), ct).ConfigureAwait(false);
+            }
+
+            bool Given(string kind) => settings.Rankings.Contains(kind) && kind switch
+            {
+                "most-played" or "rising" => settings.Sections.Contains("play"),
+                "most-installed" => settings.Sections.Contains("apps"),
+                _ => settings.Uses.Contains("downloads"),
+            };
+            return kept with
+            {
+                Kinds = kept.Kinds.Where(k => Given(k.Key))
+                    .ToDictionary(k => k.Key, k => (IReadOnlyList<RankedGame>)[.. k.Value.Where(g => !settings.Unranked.Contains(g))], StringComparer.Ordinal),
+            };
+        });
+
+    private async Task<Rankings> CountAsync(
+        DateOnly today, IReadOnlyDictionary<RankedGame, string> names, Func<DateOnly, IReadOnlyCollection<string>, Task<IReadOnlyList<RankedDownload>?>> downloads, CancellationToken ct)
+    {
+        var shared = new List<RankedConsole>();
+        foreach (var entry in (await _store.EntriesAsync(null, ct).ConfigureAwait(false)).Where(e => e.Uses.Contains("rankings")))
+        {
+            var document = Parsed(await _store.DocumentAsync(entry.Key, ct).ConfigureAwait(false) ?? "{}");
+            shared.Add(new RankedConsole(entry.Key.User, entry.Platform, entry.Key.Console, entry.DeviceId, entry.Uses, entry.RankingsAccounts)
+            {
+                Play = document.TryGetProperty("play", out var play) ? TelemetryPlay.FromJson(play, "telemetry.play") : null,
+                Apps = document.TryGetProperty("apps", out var apps) ? [.. apps.EnumerateArray().Select(a => TelemetryApp.FromJson(a, "telemetry.apps"))] : [],
+            });
+        }
+
+        var users = shared.Where(s => s.Uses.Contains("downloads")).Select(s => s.Account).ToHashSet(StringComparer.Ordinal);
+        var got = await downloads(TelemetryRules.WeekStart(Rankings.PeriodOf(today)[0])!.Value, users).ConfigureAwait(false);
+        return Rankings.Count(shared, _settings.RankingsAccounts, today, names, got);
+    }
+
     // Writing.
 
     /// <summary>
@@ -342,7 +424,8 @@ public sealed class TelemetryRecords
         }
 
         var stopped = old?.Consent == consent ? old.Stopped : [];
-        var uses = InEffect(Strings(doc["uses"]).Except(stopped), settings.Uses);
+        var told = (long?)doc["rankings_accounts"];
+        var uses = InEffect(Strings(doc["uses"]).Except(stopped), settings, told);
         if (uses.Count == 0)
         {
             throw new ServerProblemException(403, "forbidden", "This server makes none of these uses of telemetry."); // L-5.10-23
@@ -354,7 +437,7 @@ public sealed class TelemetryRecords
         }
 
         var document = new JsonObject { ["app"] = doc["app"]!.DeepClone() };
-        foreach (var section in settings.Sections.Except(stopped))
+        foreach (var section in settings.Sections.Except(stopped).Except(Unread(uses)))
         {
             if (doc[section] is { } value)
             {
@@ -369,6 +452,7 @@ public sealed class TelemetryRecords
             Uses = uses,
             Refused = [.. Strings(doc["refused"]).Where(settings.Sections.Contains)],
             Stopped = stopped,
+            RankingsAccounts = told,
         };
         TelemetryHistory? history = null;
         if (uses.Contains("history"))
@@ -397,9 +481,10 @@ public sealed class TelemetryRecords
             before = await LoadedAsync(old.Key, ct).ConfigureAwait(false);
         }
 
-        had = (had ?? new TelemetryHistory()).Without([.. entry.Refused]); // refused, a section goes from the history too
+        List<string> gone = [.. entry.Refused, .. Unread(entry.Uses)]; // refused or read no more, a section goes from the history too
+        had = (had ?? new TelemetryHistory()).Without(gone);
         var changes = had.Changes.ToList();
-        foreach (var part in Parts.Except(entry.Refused))
+        foreach (var part in Parts.Except(gone))
         {
             if (!document.ContainsKey(part))
             {
@@ -479,7 +564,7 @@ public sealed class TelemetryRecords
                 return false;
             }
 
-            var uses = InEffect(entry.Uses.Where(u => u != choice), _settings.Uses);
+            var uses = InEffect(entry.Uses.Where(u => u != choice), _settings, entry.RankingsAccounts);
             if (entry.Uses.Contains(choice) && uses.Count == 0)
             {
                 await DropAsync(entry, entry.Consent, cancellationToken).ConfigureAwait(false);
@@ -487,8 +572,13 @@ public sealed class TelemetryRecords
             }
 
             var document = await LoadedAsync(key, cancellationToken).ConfigureAwait(false);
-            document.Remove(choice);
-            var history = uses.Contains("history") ? (await KeptHistoryAsync(key, cancellationToken).ConfigureAwait(false))?.Without([choice]) : null;
+            List<string> over = [choice, .. Unread(uses)];
+            foreach (var section in over)
+            {
+                document.Remove(section);
+            }
+
+            var history = uses.Contains("history") ? (await KeptHistoryAsync(key, cancellationToken).ConfigureAwait(false))?.Without(over) : null;
             await SaveAsync(
                 entry,
                 entry with { Uses = uses, Stopped = [.. entry.Stopped.Union([choice])], Since = history is null ? null : entry.Since },
@@ -519,12 +609,23 @@ public sealed class TelemetryRecords
 
     // The rules.
 
-    /// <summary>The uses that hold (L-5.10-22): none without one of view, statistics and messages.</summary>
-    private static List<string> InEffect(IEnumerable<string> uses, IReadOnlyList<string> offered)
+    /// <summary>
+    /// The uses that hold (L-5.10-22): none without one of view, statistics, messages and rankings, and not <c>rankings</c> where
+    /// its user was <paramref name="told"/> more accounts than the server asks for now (L-5.10-49).
+    /// </summary>
+    private static List<string> InEffect(IEnumerable<string> uses, TelemetrySettings settings, long? told)
     {
-        var kept = TelemetryRules.Common(TelemetryRules.Uses, uses.Intersect(offered));
+        var kept = TelemetryRules.Common(TelemetryRules.Uses, uses.Intersect(settings.Uses));
+        if (told is null || told > settings.RankingsAccounts)
+        {
+            kept.Remove("rankings");
+        }
+
         return kept.Intersect(TelemetryRules.MainUses).Any() ? kept : [];
     }
+
+    /// <summary>The sections that these uses do not read (L-5.10-44).</summary>
+    private static IEnumerable<string> Unread(IEnumerable<string> uses) => TelemetryRules.Sections.Except(TelemetryRules.Needed(uses));
 
     /// <summary>The fewer of two numbers of days, <c>null</c> being no limit.</summary>
     private static long? Shorter(long? a, long? b) => TelemetryRules.Longer(a, b) ? b : a;

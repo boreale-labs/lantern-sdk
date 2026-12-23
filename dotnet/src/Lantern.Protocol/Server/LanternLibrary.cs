@@ -183,7 +183,11 @@ public abstract class LanternLibrary
     public virtual Task<LibraryFile> CheatFileAsync(string id, CancellationToken cancellationToken = default) =>
         throw ServerProblemException.NotFound("No such cheat set.");
 
-    /// <summary>The shelves it curates (SPEC.md § 6.5), each with the ids of its apps in order.</summary>
+    /// <summary>
+    /// The shelves it curates (SPEC.md § 6.5), each with the ids of its apps in order. A ranking
+    /// (<see cref="TelemetryRules.Rankings"/>) is not one to give here, and is left out: the server makes them, of what its
+    /// telemetry's users agreed to.
+    /// </summary>
     public virtual Task<IReadOnlyList<Section>> SectionsAsync(IReadOnlyList<string> languages, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<Section>>([]);
 

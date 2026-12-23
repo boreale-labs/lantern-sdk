@@ -40,10 +40,19 @@ public static partial class TelemetryRules
     public static IReadOnlyList<string> Sections { get; } = ["system", "apps", "homebrew", "play"];
 
     /// <summary>The uses this library knows, in the specification's order.</summary>
-    public static IReadOnlyList<string> Uses { get; } = ["view", "statistics", "messages", "downloads", "history"];
+    public static IReadOnlyList<string> Uses { get; } = ["view", "statistics", "messages", "rankings", "downloads", "history"];
 
     /// <summary>The uses of which one at least is needed: <c>downloads</c> and <c>history</c> only add to them.</summary>
-    public static IReadOnlyList<string> MainUses { get; } = ["view", "statistics", "messages"];
+    public static IReadOnlyList<string> MainUses { get; } = ["view", "statistics", "messages", "rankings"];
+
+    /// <summary>
+    /// All that the use <c>rankings</c> reads of a document: accepted alone, nothing else leaves nor is kept (L-5.10-44,
+    /// L-5.10-45).
+    /// </summary>
+    public static IReadOnlyList<string> RankedSections { get; } = ["apps", "play"];
+
+    /// <summary>The <c>kind</c> of a section that is a ranking (SPEC.md § 6.5), in the specification's order.</summary>
+    public static IReadOnlyList<string> Rankings { get; } = ["most-played", "rising", "most-installed", "most-downloaded"];
 
     /// <summary>A document's <c>consent</c>: 16 to 64 letters, digits, <c>_</c> and <c>-</c>.</summary>
     [GeneratedRegex(@"^[A-Za-z0-9_-]{16,64}\z", RegexOptions.CultureInvariant)]
@@ -103,9 +112,12 @@ public static partial class TelemetryRules
     /// What a document says of a game in a week; <c>null</c> when it is not known, which is never to be shown nor counted as
     /// 0 (L-5.10-17): the document has no <c>play</c>, or does not cover the week.
     /// </summary>
-    public static Played? MinutesPlayed(Telemetry? document, string titleId, string week)
+    public static Played? MinutesPlayed(Telemetry? document, string titleId, string week) => PlayedIn(document?.Play, titleId, week);
+
+    /// <summary><see cref="MinutesPlayed"/> of a section <c>play</c>.</summary>
+    internal static Played? PlayedIn(TelemetryPlay? play, string titleId, string week)
     {
-        if (document?.Play is not { } play || !Covers(play.FirstWeek, play.LastWeek, week))
+        if (play is null || !Covers(play.FirstWeek, play.LastWeek, week))
         {
             return null;
         }
@@ -117,6 +129,21 @@ public static partial class TelemetryRules
     /// <summary>Whether <paramref name="week"/> is one of <paramref name="first"/> to <paramref name="last"/>, all of them weeks that exist.</summary>
     private static bool Covers(string first, string last, string week) =>
         WeekStart(first) is { } from && WeekStart(last) is { } to && WeekStart(week) is { } day && day >= from && day <= to;
+
+    /// <summary>
+    /// Which of <see cref="Rankings"/> a section is, for an app that shows it under its own words, its first app being the
+    /// first of the list; <c>null</c> for any other, a kind of a later version included: a shelf like another, with its title
+    /// (L-6.5-2). Keep the order of its <c>apps</c> in both cases (L-6.5-1).
+    /// </summary>
+    public static string? RankingOf(Section section)
+    {
+        ArgumentNullException.ThrowIfNull(section);
+        return section.Kind is { } kind && Rankings.Contains(kind) ? kind : null;
+    }
+
+    /// <summary>The sections that these uses read: two of them for <c>rankings</c> without view, statistics nor messages.</summary>
+    internal static IReadOnlyList<string> Needed(IEnumerable<string> uses) =>
+        uses.Intersect(MainUses).ToList() is ["rankings"] ? RankedSections : Sections;
 
     // What to ask, and what may leave.
 
@@ -130,16 +157,22 @@ public static partial class TelemetryRules
     {
         ArgumentNullException.ThrowIfNull(hello);
         return hello.Features.GetValueOrDefault("telemetry") == Documents.Schema
-            ? Plan(hello.Telemetry, hello.Limits?.TelemetryHistoryDays, agreed)
+            ? Plan(hello.Telemetry, hello.Limits?.TelemetryHistoryDays, agreed, hello.Limits?.RankingsAccounts)
             : Plan(null, null, agreed);
     }
 
     /// <summary>
     /// <see cref="PlanOf"/> from the handshake's <c>telemetry</c> (<c>null</c> without) and its
-    /// <c>limits.telemetry_history_days</c>: <c>null</c>, absent, is no limit (L-5.10-35).
+    /// <c>limits.telemetry_history_days</c>: <c>null</c>, absent, is no limit (L-5.10-35). Of its
+    /// <c>limits.rankings_accounts</c> too: <c>null</c>, absent, is read as 1, never as a safer number (L-5.10-47).
     /// </summary>
-    public static TelemetryPlan Plan(HandshakeTelemetry? telemetry, long? historyDays, TelemetryAgreement? agreed = null)
+    /// <remarks>
+    /// Rankings of fewer accounts than the user was told are asked again, alone, and left out of what is sent until they answer
+    /// (L-5.10-50).
+    /// </remarks>
+    public static TelemetryPlan Plan(HandshakeTelemetry? telemetry, long? historyDays, TelemetryAgreement? agreed = null, long? rankingsAccounts = null)
     {
+        var accounts = rankingsAccounts ?? 1;
         agreed ??= new TelemetryAgreement();
         var wanted = Common(Sections, telemetry?.Sections ?? []);
         var offered = Common(Uses, telemetry?.Uses ?? []);
@@ -152,22 +185,32 @@ public static partial class TelemetryRules
 
         // A history kept for longer is asked again, unless that much was already refused
         var longer = accepted.Has("history") && Longer(historyDays, accepted.HistoryDays) && Longer(historyDays, told.HistoryDays);
+        // So are rankings of fewer accounts, which do not leave meanwhile
+        var fewer = accepted.Has("rankings") && (accepted.RankingsAccounts is null || accounts < accepted.RankingsAccounts);
+        var lower = fewer && (told.RankingsAccounts is null || accounts < told.RankingsAccounts);
         var sections = wanted.Where(s => !told.Sections.Contains(s)).ToList();
-        var uses = offered.Where(u => !told.Has(u) || (u == "history" && longer)).ToList();
+        var uses = offered.Where(u => !told.Has(u) || (u == "history" && longer) || (u == "rankings" && lower)).ToList();
+        var sent = offered.Where(u => accepted.Has(u) && !(u == "rankings" && fewer)).ToList();
         var send = new TelemetryChoice
         {
-            Sections = Common(wanted, accepted.Sections),
-            Uses = Common(offered, accepted.Uses),
+            Sections = Common(Common(wanted, accepted.Sections), Needed(sent)),
+            Uses = sent,
+            HistoryDays = sent.Contains("history") ? accepted.HistoryDays : 0,
+            RankingsAccounts = sent.Contains("rankings") ? accepted.RankingsAccounts : null,
         };
         return new TelemetryPlan(agreed)
         {
             Refused = refused,
             Ask = sections.Count == 0 && uses.Count == 0
                 ? null
-                : new TelemetryChoice { Sections = sections, Uses = uses, HistoryDays = uses.Contains("history") ? historyDays : 0 },
-            Send = agreed.Consent is null || !send.Uses.Intersect(MainUses).Any()
-                ? null
-                : send with { HistoryDays = send.Has("history") ? accepted.HistoryDays : 0 },
+                : new TelemetryChoice
+                {
+                    Sections = sections,
+                    Uses = uses,
+                    HistoryDays = uses.Contains("history") ? historyDays : 0,
+                    RankingsAccounts = uses.Contains("rankings") ? accounts : null,
+                },
+            Send = agreed.Consent is null || !sent.Intersect(MainUses).Any() ? null : send,
         };
     }
 
@@ -194,18 +237,17 @@ public static partial class TelemetryRules
         const string Where = "telemetry";
         var given = Members(document, Where, new("consent", ConsentPattern()), new("uses", IsList), new("app", IsObject), new("refused", IsList, false));
         var uses = Words(given["uses"], Where + ".uses");
-        // A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
-        var ranked = uses.Contains("rankings");
-        if (!ranked && !uses.Intersect(MainUses).Any())
+        if (!uses.Intersect(MainUses).Any())
         {
             throw new DocumentException(Where + ".uses", "one of view, statistics, messages and rankings at least");
         }
 
         var refused = given.TryGetValue("refused", out var list) ? Words(list, Where + ".refused") : [];
         var kept = new JsonObject { ["consent"] = given["consent"].GetString(), ["uses"] = Listed(uses) };
-        if (ranked)
+        if (uses.Contains("rankings"))
         {
-            if (!document.TryGetProperty("rankings_accounts", out var accounts) || Count(accounts) is null or 0)
+            // L-5.10-48
+            if (!document.TryGetProperty("rankings_accounts", out var accounts) || !IsPositive(accounts))
             {
                 throw new DocumentException(Where + ".rankings_accounts", "rankings needs the number of accounts its user was told");
             }
@@ -437,6 +479,8 @@ public static partial class TelemetryRules
             : null;
 
     internal static bool IsCount(JsonElement value) => Count(value) is not null;
+
+    internal static bool IsPositive(JsonElement value) => Count(value) > 0;
 
     internal static bool IsList(JsonElement value) => value.ValueKind == JsonValueKind.Array;
 

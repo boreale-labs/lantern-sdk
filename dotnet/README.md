@@ -66,7 +66,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.LanternClient` (account and messages) | `AccountAsync`, `AccountDevicesAsync`, `UpdateCurrentDeviceAsync`, `SignOutAsync`, `AccountActivityAsync` and `EraseActivityAsync` (SPEC.md § 5.8); `NewClientId`, `SendMessageAsync`, `MessagesAsync`, `MarkMessagesReadAsync`, `RemoveMessageAsync`, `AnswerMessageAsync`, `MessageImageAsync`, `ShareViewsAsync`, `SaySeenAsync`, and for an administrator `AdminMessagesAsync`, `SendAdminMessageAsync`, `KeepMessageImageAsync` and `AdminMessageRecipientsAsync` (§ 5.9); `All…Async` reads every page. `ServerIconAsync` gives the server's icon once checked, or `null` |
 | `Lantern.LanternClient` (an app's own backups) | What a homebrew holds of its user, always encrypted (SPEC.md § 9.5, below): `AppBackupsOpenAsync`, `SendAppBackupAsync`, `AppBackupsAsync`, `AllAppBackupsAsync`, `OpenAppBackupAsync`, `DeleteAppBackupAsync`, `DeleteAppBackupsAsync` |
 | `Lantern.RichMessages`, `Abilities`, `MessageButton`, `TextBlock` | What a message of the server holds beyond its text (SPEC.md § 5.9, below), without input or output: `Abilities.Show` says what to show of it, `ReadRich` and `PlainRich` read its blocks, `MessageButton.Read` a button, `LinkHost` the host of a link, `CheckImage` its image before anything decodes it |
-| `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules` |
+| `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
 | `Lantern.SaveKey`, `E2e` | End-to-end encrypted backups (SPEC.md § 9.4): a save key (its id, recovery phrase and QR text), and `E2e.Encrypt`, `E2e.Decrypt` (every chunk must open and the last must be marked last; a `RefusedBackupException` otherwise), over HKDF-SHA-256 and XChaCha20-Poly1305; given a `homebrew`, the same calls seal and open that app's own backups (§ 9.5) |
@@ -86,7 +86,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `LanternServer` (pairing) | `PendingPairings`, `PairingByCode` (a wrong code counts against the address), `ApprovePairingAsync` (narrowed by what the device asked, what the approver gives and what the account holds) and `RefusePairing`: no password goes through the server's routes, the application approves, or its `IApprover` lets the page do it |
 | `LanternServer` (account and messages) | With `ServerOptions.Auth`, any device reads its own account; `Activity` (`IActivityStore`, `MemoryActivity`) and `ActivityDays` keep what its devices did, `Messages` (`IMessageStore`, `MemoryMessages`) and `MessageLimits` carry messages with the administrators, and `MessageParts` what these may put beyond a text. `WriteMessageAsync`, `EveryMessageAsync`, `MessageCountsAsync`, `SetMessagePartsAsync`, `KeepMessageImageAsync`, `MessageRecipientsAsync`, `WriteToConsolesAsync` (to those chosen by telemetry, below), `NoteActivityAsync`, `ActivityOfAsync` and `RevokeDeviceAsync` are for the application's own pages |
 | `LanternServer` (the apps' own backups) | `ServerOptions.AppBackups` (`AppBackupOptions`: an `IAppBackupStore`, `MemoryAppBackups`, a mode and `AppBackupLimits`) keeps what the server cannot read; `LanternServer.AppBackupsMode` changes the mode while it runs (below) |
-| `LanternServer` (telemetry) | `ServerOptions.Telemetry` (`ITelemetryStore`, `MemoryTelemetry`) and `TelemetrySettings` keep what the accounts' consoles say, for the uses the server's owner names; `LanternServer.Telemetry` (`TelemetryRecords`) reads it by use, changes the settings and erases (below) |
+| `LanternServer` (telemetry) | `ServerOptions.Telemetry` (`ITelemetryStore`, `MemoryTelemetry`) and `TelemetrySettings` keep what the accounts' consoles say, for the uses the server's owner names; `LanternServer.Telemetry` (`TelemetryRecords`) reads it by use, changes the settings and erases (below); `RankingsAsync` gives the week's rankings of the server's games, which are sections for its accounts |
 | `Lantern.Server.ServerAbout`, `ServerText` | What the server says of itself (SPEC.md § 4.2, `ServerOptions.About`): who provides it, a text in one or several languages, a square icon, a website, the page of the accounts; checked when the server is made |
 | `Lantern.Server.DiscoveryResponder`, `DnssdAdvertiser` | The server's announcement (SPEC.md § 4.1): the UDP datagram on port 47115 (it answers local addresses only, and not more than five a second), and the DNS-SD records of `_lantern._tcp` (probe, announce, conflict, goodbye) written to the wire by hand |
 | `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent |
@@ -208,7 +208,7 @@ const string App = "org.example.shelf";   // the app's own homebrew id
 kept.Console ??= TelemetryRules.NewConsoleId();   // drawn at random, never from the hardware: keep it
 TelemetryAgreement? agreed = kept.Agreement;   // kept as JSON (ToJson, FromJson); null when never asked
 var plan = await client.PlanTelemetryAsync(agreed);
-if (plan.Ask is { } ask)   // name the server, each section, each use, how long a history is kept; nothing is ticked beforehand
+if (plan.Ask is { } ask)   // name the server, each section, each use, how long a history is kept, from how many accounts a game is ranked; nothing is ticked beforehand
 {
     var (sections, uses) = MyScreen(ask);   // what they accepted; both empty: refused, for good
     agreed = plan.Answered(sections, uses);
@@ -245,9 +245,10 @@ await client.StopTelemetryAsync(kept.Console, App, "play");   // one section or 
 agreed = agreed?.Without("play");
 ```
 
-- `PlanTelemetryAsync` asks for what is new only: a refused section is not asked again, and a longer history than the one agreed to is asked once (`HistoryDays` is `null` for one without a limit). A server that does not announce telemetry gets nothing: `Ask` and `Send` are `null`.
+- `PlanTelemetryAsync` asks for what is new only: a refused section is not asked again, and a longer history than the one agreed to is asked once (`HistoryDays` is `null` for one without a limit). So are rankings of fewer accounts (`RankingsAccounts`), which leave what is sent until they answer: say that every user of the server sees the lists, and at 1 or 2 that others may guess who plays (L-5.10-58). A server that does not announce telemetry gets nothing: `Ask` and `Send` are `null`.
 - `Document` leaves out what was not agreed to, says what was refused, and throws a `DocumentException` for what a server would not take. A section left `null` is not known, which is not the same as an empty one; `TelemetryRules.MinutesPlayed` keeps the two apart when reading.
 - All of it asks for the scope `account`, sending included: ask for it when pairing. `TelemetryAsync`, `AllTelemetryAsync` and `TelemetryEntryAsync` give back what the server keeps.
+- With the use `rankings` alone, only the installed apps and the play time leave. The lists come back in `SectionsAsync`: `TelemetryRules.RankingOf(section)` says which one a section is, for an app that shows it under its own words, and `null` for any other shelf.
 - What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and keeping telemetry out of its own backups.
 
 On the server:
@@ -298,6 +299,36 @@ await server.Telemetry.SweepAsync();   // once a day
   ```
 
   Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was chosen, or agreed anew, is left out: compare what was sent with what was asked. The same `ClientId` again finishes a send that failed midway, and writes nothing twice. Whenever the use stops, by its user, by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted to the route with `targeted` or `targets` is refused (L-5.9-49).
+
+### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (SPEC.md § 5.10, § 6.5):
+
+```csharp
+var server = new LanternServer(library, new ServerOptions
+{
+    Uid = uid,
+    Name = "Lea's shelf",
+    Auth = new ServerAuth(accounts, tokens),
+    Activity = activity,   // for the most downloaded; without it, the three others
+    Telemetry = telemetry,
+    TelemetrySettings = new TelemetrySettings
+    {
+        Uses = ["view", "rankings", "downloads"],   // downloads: for the most downloaded, of who agreed to it too
+        RankingsAccounts = 5,                       // from how many accounts a game is ranked: 1 or more, 5 by default
+        Rankings = ["most-played", "rising", "most-installed", "most-downloaded"],   // those the owner wants: all by default
+        Unranked = [new RankedGame("switch", "0100ABCD00010000")],                   // games the owner leaves out
+    },
+    RankingTitles = new Dictionary<string, ServerText> { ["most-played"] = "Les plus joués" },   // in English by default
+});
+Rankings? week = await server.RankingsAsync();   // every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- A game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are over; it is ranked from `RankingsAccounts` of them. No list, page or error says how many, or who.
+- The count is kept with the telemetry (`ITelemetryStore.RankingsAsync`, `KeepRankingsAsync`) and made once a week, by whoever asks first: call `RankingsAsync` on Mondays, or the activity, kept for `ActivityDays`, may no longer hold what the most downloaded need. Raising the number counts again at once; lowering it asks the users again, and counts only those who agreed to it.
+- A list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get them, even where the library is public. A section that a library gives with the `kind` of a ranking is left out.
+- Turning the use off erases the lists. What a person stops is out of the next count.
+- A `SqliteTelemetry` file made before the rankings gains what they need when it is opened.
 
 ## Examples
 

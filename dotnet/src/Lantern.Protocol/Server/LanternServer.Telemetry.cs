@@ -41,7 +41,7 @@ public sealed partial class LanternServer
     }
 
     private async Task<bool> MayAsync(Caller caller, string family, CancellationToken ct) =>
-        Allows(caller, ScopeOfFamily(family)) && await OfferedAsync(family, ct).ConfigureAwait(false);
+        Allows(caller, ScopeOfFamily(family)) && (family != "sections" || SectionsFor(caller)) && await OfferedAsync(family, ct).ConfigureAwait(false);
 
     private static TelemetryKey TelemetryKeyOf(Caller caller, string console, string homebrew) =>
         TelemetryRules.ConsoleIdPattern().IsMatch(console) && Vocabulary.IsHomebrewId(homebrew)

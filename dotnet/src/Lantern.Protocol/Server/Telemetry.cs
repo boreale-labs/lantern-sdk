@@ -33,6 +33,19 @@ public sealed record TelemetrySettings
     /// <summary>How many entries an account may have, one for each console and app (64 by default): 413 beyond, and none is dropped.</summary>
     public int Entries { get; init; } = 64;
 
+    /// <summary>
+    /// With the use <c>rankings</c>, <c>limits.rankings_accounts</c>: how many accounts a game needs to be in a list, from 1,
+    /// which suits people who know each other (5, the default, is fair, and 10 where they do not). Who agreed to a higher number
+    /// is not counted until they agree again (L-5.10-49).
+    /// </summary>
+    public long RankingsAccounts { get; init; } = 5;
+
+    /// <summary>With the use <c>rankings</c>, the lists given, of <see cref="TelemetryRules.Rankings"/>: all of them by default.</summary>
+    public IReadOnlyList<string> Rankings { get; init; } = TelemetryRules.Rankings;
+
+    /// <summary>The games that no list shows.</summary>
+    public IReadOnlyCollection<RankedGame> Unranked { get; init; } = [];
+
     /// <summary>The settings, their words in the specification's order.</summary>
     /// <exception cref="DocumentException">One is not what SPEC.md § 5.10 allows.</exception>
     internal TelemetrySettings Checked()
@@ -47,12 +60,21 @@ public sealed record TelemetrySettings
 
         Rule(!Sections.Except(TelemetryRules.Sections).Any(), "sections", "of " + string.Join(", ", TelemetryRules.Sections));
         Rule(!Uses.Except(TelemetryRules.Uses).Any(), "uses", "of " + string.Join(", ", TelemetryRules.Uses));
-        Rule(Uses.Count == 0 || Uses.Intersect(TelemetryRules.MainUses).Any(), "uses", "view, statistics or messages: the others only add to them");
+        Rule(Uses.Count == 0 || Uses.Intersect(TelemetryRules.MainUses).Any(), "uses", "view, statistics, messages or rankings: the others only add to them");
+        Rule(!Rankings.Except(TelemetryRules.Rankings).Any(), "rankings", "of " + string.Join(", ", TelemetryRules.Rankings));
+        Rule(!Uses.Contains("rankings") || Sections.Intersect(TelemetryRules.RankedSections).Any(), "sections", "play or apps for the use rankings, which reads no other");
         Rule(Size is >= 1 << 16 and <= Most, "size", "64 KiB to 4 MiB");
         Rule(Days is >= 30 and <= 366, "days", "30 to 366 days");
         Rule(HistoryDays is null or >= 1, "history_days", "1 day or more, or null without a limit");
         Rule(Entries >= 1, "entries", "1 entry or more");
-        return this with { Sections = TelemetryRules.Common(TelemetryRules.Sections, Sections), Uses = TelemetryRules.Common(TelemetryRules.Uses, Uses) };
+        Rule(RankingsAccounts is >= 1 and <= Limits.MaxIJsonInteger, "rankings_accounts", "1 account or more");
+        return this with
+        {
+            Sections = TelemetryRules.Common(TelemetryRules.Sections, Sections),
+            Uses = TelemetryRules.Common(TelemetryRules.Uses, Uses),
+            Rankings = TelemetryRules.Common(TelemetryRules.Rankings, Rankings),
+            Unranked = Unranked.ToHashSet(),
+        };
     }
 }
 
@@ -94,6 +116,9 @@ public sealed record StoredTelemetry(TelemetryKey Key, string Platform, string C
 
     /// <summary>The size of its history, in bytes.</summary>
     public long HistorySize { get; init; }
+
+    /// <summary>With the use <c>rankings</c>, the number of accounts its user was told; <c>null</c> without it.</summary>
+    public long? RankingsAccounts { get; init; }
 
     /// <summary>The order it was received in, which the store gives.</summary>
     public long Seq { get; init; }
@@ -211,9 +236,9 @@ public sealed record TelemetryHistory
 
 /// <summary>
 /// Where a server keeps its accounts' telemetry (<see cref="ServerOptions.Telemetry"/>): an entry for each account, console
-/// and app, its document, its history, and the agreements that ended. It keeps them and applies none of the protocol's
-/// rules, which <see cref="TelemetryRecords"/> does, one call at a time. A document and a history are JSON texts, given back
-/// as they came. <see cref="MemoryTelemetry"/> holds them in memory.
+/// and app, its document, its history, the agreements that ended, and the week's rankings. It keeps them and applies none of
+/// the protocol's rules, which <see cref="TelemetryRecords"/> does, one call at a time. A document, a history and the rankings
+/// are JSON texts, given back as they came. <see cref="MemoryTelemetry"/> holds them in memory.
 /// </summary>
 public interface ITelemetryStore
 {
@@ -239,8 +264,17 @@ public interface ITelemetryStore
     /// <summary>The consent of the agreement that ended for this key; <c>null</c> when none did.</summary>
     ValueTask<string?> EndedAsync(TelemetryKey key, CancellationToken cancellationToken = default);
 
-    /// <summary>Erases all of an account, what it stopped included (SPEC.md § 5.7).</summary>
+    /// <summary>Erases all of an account, what it stopped included (SPEC.md § 5.7), and not the rankings, which name nobody.</summary>
     ValueTask ForgetAsync(string user, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The rankings last kept, <c>null</c> when there are none: they stay with the rest, so that a server that starts again does
+    /// not count twice in a week (L-5.10-54).
+    /// </summary>
+    ValueTask<string?> RankingsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Keeps these rankings in place of the last; <c>null</c> erases them.</summary>
+    ValueTask KeepRankingsAsync(string? rankings, CancellationToken cancellationToken = default);
 }
 
 /// <summary>An <see cref="ITelemetryStore"/> in memory, for tests, demos and small servers.</summary>
@@ -250,6 +284,7 @@ public sealed class MemoryTelemetry : ITelemetryStore
     private readonly Dictionary<TelemetryKey, (StoredTelemetry Entry, string Document, string? History)> _kept = [];
     private readonly Dictionary<TelemetryKey, string> _ended = [];
     private long _seq;
+    private string? _rankings;
 
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<StoredTelemetry>> EntriesAsync(string? user, CancellationToken cancellationToken = default)
@@ -330,6 +365,26 @@ public sealed class MemoryTelemetry : ITelemetryStore
             {
                 _ended.Remove(key);
             }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask<string?> RankingsAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult(_rankings);
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask KeepRankingsAsync(string? rankings, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            _rankings = rankings;
         }
 
         return ValueTask.CompletedTask;
