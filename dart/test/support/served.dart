@@ -44,7 +44,8 @@ final class Running {
 }
 
 /// Starts the demo library: private or public, paired by [auth], or served to
-/// everyone without it. [clock] is the server's.
+/// everyone without it. [clock] is the server's. Accounts and tokens kept
+/// elsewhere than in memory come in [auth], which [tune] is then given too.
 Future<Running> start({
   bool pairs = false,
   bool public = false,
@@ -62,6 +63,9 @@ Future<Running> start({
   AppBackupOptions? appBackups,
   EventOptions? events,
   bool sync = false,
+  ServerAuth? auth,
+  RequestStore? requests,
+  SyncStore? syncStore,
   PeersOptions? peers,
   ServerAbout? about,
   ActivityStore? activity,
@@ -92,9 +96,10 @@ Future<Running> start({
       ]),
     );
   final tokens = MemoryTokens();
-  ServerAuth? auth;
-  if (pairs) {
-    auth = ServerAuth(
+  if (!pairs) {
+    auth = null;
+  } else {
+    auth ??= ServerAuth(
       accounts,
       tokens,
       public: public,
@@ -103,7 +108,7 @@ Future<Running> start({
       pairInterval: 1,
     );
     if (backups) {
-      auth.admin = accounts;
+      auth.admin ??= accounts;
     }
     tune?.call(auth);
   }
@@ -133,9 +138,12 @@ Future<Running> start({
       telemetrySettings: backups && pairs
           ? telemetrySettings
           : const TelemetrySettings(),
-      requests: backups && pairs ? MemoryRequests() : null,
+      requests: backups && pairs ? requests ?? MemoryRequests() : null,
       sync: sync && backups && pairs
-          ? MemorySyncStore(clock: clock == null ? null : () => clock() * 1000)
+          ? syncStore ??
+                MemorySyncStore(
+                  clock: clock == null ? null : () => clock() * 1000,
+                )
           : null,
       events: events,
       peers: peers,

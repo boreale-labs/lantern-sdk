@@ -4,9 +4,11 @@
 // What a store does, whatever keeps what it holds: the same tests for the
 // stores in memory and for those in files.
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol_sqlite/lantern_protocol_sqlite.dart';
 import 'package:test/test.dart';
@@ -34,6 +36,84 @@ void main() {
     final store = SqliteTelemetry.open('${folder.path}/telemetry');
     addTearDown(store.close);
     return store;
+  }
+
+  SqliteAccounts accountsFile() {
+    final store = SqliteAccounts.open('${folder.path}/accounts');
+    addTearDown(store.close);
+    return store;
+  }
+
+  for (final (where, open)
+      in <(String, (AccountAdmin, Accounts, Tokens) Function())>[
+        (
+          'memory',
+          () {
+            final accounts = MemoryAccounts();
+            return (accounts, accounts, MemoryTokens());
+          },
+        ),
+        (
+          'a file',
+          () {
+            final all = accountsFile();
+            return (all, all, all);
+          },
+        ),
+      ]) {
+    test('the accounts, in $where', () async {
+      final (admin, accounts, _) = open();
+      await _accounts(admin, accounts);
+    });
+    test('the tokens, in $where', () async {
+      final (admin, _, tokens) = open();
+      await _tokens(admin, tokens);
+    });
+    test('the invitations, in $where', () => _invitations(open().$1));
+  }
+  test(
+    'what a file of accounts also does',
+    () => _accountsFile(accountsFile()),
+  );
+  for (final (where, open) in <(String, RequestStore Function())>[
+    ('memory', MemoryRequests.new),
+    (
+      'a file',
+      () {
+        final store = SqliteRequests.open('${folder.path}/requests');
+        addTearDown(store.close);
+        return store;
+      },
+    ),
+  ]) {
+    test('the requests, in $where', () => _requests(open()));
+  }
+  for (final (where, open) in <(String, SyncStore Function(int Function()))>[
+    ('memory', (clock) => MemorySyncStore(clock: clock)),
+    (
+      'a file',
+      (clock) {
+        final store = SqliteSync.open('${folder.path}/sync', clock: clock);
+        addTearDown(store.close);
+        return store;
+      },
+    ),
+  ]) {
+    test('the sync data, in $where', () => _sync(open(() => _at * 1000)));
+    test('the deletions too old, in $where', () => _deletions(open));
+  }
+  test('a file of sync data keeps its deletions 30 days at least', () {
+    final path = '${folder.path}/sync';
+    expect(() => SqliteSync.open(path, retentionDays: 29), throwsArgumentError);
+    expect(File(path).existsSync(), isFalse);
+  });
+  for (final (where, open) in <(String, Future<AppBackupStore> Function())>[
+    ('memory', () async => MemoryAppBackups()),
+    ('a folder', () => FileAppBackups.open('${folder.path}/backups')),
+  ]) {
+    test("the apps' own backups, in $where", () async {
+      await _appBackups(await open());
+    });
   }
 
   for (final (where, open) in <(String, TelemetryStore Function())>[
@@ -492,4 +572,446 @@ Future<void> _images(MessageStore store) async {
   await store.forget('lea');
   await store.sweepImages(0);
   expect(await kept(), ['cc'], reason: 'its last message is gone');
+}
+
+List<Object?> _account(AccountInfo a) => [
+  a.name, a.scopes, a.frozen, a.created, a.ratingCap?.toJson(), //
+];
+
+// [L-5.7-7]
+Future<void> _accounts(AccountAdmin admin, Accounts accounts) async {
+  const lea = AccountInfo(
+    'lea',
+    ['library', 'saves'],
+    created: _at,
+    ratingCap: RatingCap(age: 12, unrated: 'hide'),
+  );
+  await admin.createUser(lea);
+  await admin.createUser(
+    const AccountInfo('noa', ['library'], frozen: true, created: _at),
+  );
+  await expectLater(
+    () async => admin.createUser(const AccountInfo('lea', ['admin'])),
+    throwsA(
+      isA<AdminException>().having(
+        (e) => e.failure,
+        'failure',
+        AdminFailure.exists,
+      ),
+    ),
+  );
+  expect(_account((await accounts.account('lea'))!), _account(lea));
+  expect((await accounts.account('noa'))?.frozen, isTrue);
+  expect(await accounts.account('sam'), isNull);
+  expect((await admin.users()).map((u) => u.name), ['lea', 'noa']);
+
+  final frozen = await admin.updateUser('lea', frozen: true);
+  expect(
+    [frozen?.frozen, frozen?.scopes, frozen?.ratingCap?.age],
+    [
+      true,
+      ['library', 'saves'],
+      12,
+    ],
+  );
+  final cut = await admin.updateUser('lea', scopes: ['library']);
+  expect(cut?.frozen, isTrue);
+  expect(cut?.scopes, ['library']);
+  expect((await admin.updateUser('noa', frozen: false))?.frozen, isFalse);
+  expect(await admin.updateUser('sam', frozen: true), isNull);
+
+  expect(await admin.deleteUser('lea'), isTrue);
+  expect(await admin.deleteUser('lea'), isFalse);
+  expect((await admin.users()).map((u) => u.name), ['noa']);
+}
+
+List<Object?> _token(TokenRecord t) => [
+  t.id, t.account, t.device, t.scopes, t.created, t.expires, t.key, //
+  t.ratingCap?.toJson(), t.invitation, t.app?.toJson(), t.lastUsed, //
+  t.suspended,
+];
+
+final TokenRecord _whole = TokenRecord(
+  id: 'd_1',
+  account: 'lea',
+  device: 'Console du salon d\'été',
+  scopes: const ['library', 'saves'],
+  created: _at,
+  expires: _at + 60,
+  key: Uint8List.fromList(List.filled(32, 7)),
+  ratingCap: const RatingCap(age: 7),
+  invitation: 'i_1',
+  app: const ClientApp(name: 'Paper Shelf', version: '2.1.0'),
+  lastUsed: _at + 30,
+  suspended: true,
+);
+const TokenRecord _plain = TokenRecord(
+  id: 'd_2',
+  account: 'lea',
+  device: 'tablet',
+  scopes: ['library'],
+  created: _at,
+);
+
+// [L-5.8-4]
+Future<void> _tokens(AccountAdmin admin, Tokens store) async {
+  await admin.createUser(const AccountInfo('lea', ['library', 'saves']));
+  await store.insert('hash-1', _whole);
+  await store.insert('hash-2', _plain);
+  expect(_token((await store.find('hash-1'))!), _token(_whole));
+  expect(await store.find('hash-3'), isNull);
+  expect(
+    [for (final (hash, t) in await store.list()) (hash, t.id)],
+    [('hash-1', 'd_1'), ('hash-2', 'd_2')],
+    reason: 'an expired one too: the server says which still work',
+  );
+
+  final used = await store.update('hash-2', lastUsed: _at + 60);
+  expect((used?.device, used?.lastUsed), ('tablet', _at + 60));
+  const app = ClientApp(name: 'Paper Shelf', version: '3.0.0');
+  final named = await store.update('hash-2', device: 'Deck', app: app);
+  expect(
+    (named?.device, named?.app?.version, named?.lastUsed),
+    ('Deck', '3.0.0', _at + 60),
+  );
+  expect(_token((await store.find('hash-2'))!), _token(named!));
+  expect(_token((await store.update('hash-1'))!), _token(_whole));
+
+  expect(await store.revoke('hash-1'), isTrue);
+  expect(await store.revoke('hash-1'), isFalse);
+  expect(await store.update('hash-1', device: 'back'), isNull);
+  expect(await store.find('hash-1'), isNull, reason: 'it did not come back');
+}
+
+// [L-5.5-2]
+Future<void> _invitations(AccountAdmin store) async {
+  await store.createUser(const AccountInfo('lea', ['library']));
+  AccountInvitation made(String id, String code, {int devices = 1}) =>
+      AccountInvitation(
+        id: id,
+        code: code,
+        user: 'lea',
+        scopes: const ['library'],
+        expires: _at + 60,
+        devices: devices,
+        ratingCap: const RatingCap(age: 10),
+        note: 'for Noor',
+        created: _at,
+      );
+  await store.createInvitation(made('i_1', 'BCDF-GHJK', devices: 2));
+  await store.createInvitation(made('i_2', 'LMNP-QRST'));
+  final kept = (await store.invitations()).first;
+  expect(
+    [kept.id, kept.code, kept.user, kept.scopes, kept.expires, kept.devices],
+    [
+      'i_1',
+      'BCDF-GHJK',
+      'lea',
+      ['library'],
+      _at + 60,
+      2,
+    ],
+  );
+  expect(
+    [kept.used, kept.ratingCap?.toJson(), kept.note, kept.created],
+    [
+      0,
+      {'age': 10},
+      'for Noor',
+      _at,
+    ],
+  );
+
+  for (final code in ['', 'BCDFGHJ', 'BCDFGHJKL', 'BCDFGHJL']) {
+    expect(await store.redeem(code, _at), isNull, reason: code);
+  }
+  expect(await store.redeem('BCDFGHJK', _at + 60), isNull, reason: 'expired');
+  expect((await store.redeem('BCDFGHJK', _at))?.used, 1);
+  expect((await store.redeem('BCDFGHJK', _at))?.used, 2);
+  expect(await store.redeem('BCDFGHJK', _at), isNull, reason: 'used up');
+  expect((await store.invitations()).map((i) => i.used), [2, 0]);
+
+  expect(await store.revokeInvitation('i_2'), isTrue);
+  expect(await store.revokeInvitation('i_2'), isFalse);
+  expect(await store.redeem('LMNPQRST', _at), isNull);
+}
+
+void _accountsFile(SqliteAccounts store) {
+  store
+    ..createUser(const AccountInfo('lea', ['library', 'saves']))
+    ..insert('hash-1', _whole)
+    ..insert('hash-2', _plain);
+  expect(store.account('lea')?.created, isNotNull);
+
+  expect(store.setRatingCap('lea', const RatingCap(age: 3)), isTrue);
+  expect(store.account('lea')?.ratingCap?.age, 3);
+  expect(store.setRatingCap('lea', null), isTrue);
+  expect(store.account('lea')?.ratingCap, isNull);
+  expect(store.setRatingCap('sam', null), isFalse);
+
+  expect(store.setSuspended('d_1', suspended: false), isTrue);
+  expect(store.find('hash-1')?.suspended, isFalse);
+  expect(store.setSuspended('d_2', suspended: true), isTrue);
+  expect(store.find('hash-2')?.suspended, isTrue);
+  expect(store.setSuspended('d_3', suspended: true), isFalse);
+
+  // Its devices' scopes are cut back with its own, for good
+  store
+    ..updateUser('lea', scopes: ['library'])
+    ..updateUser('lea', scopes: ['library', 'saves']);
+  expect(store.find('hash-1')?.scopes, ['library']);
+
+  // Its devices and its invitations go with it
+  store
+    ..createInvitation(
+      const AccountInvitation(
+        id: 'i_1',
+        code: 'BCDF-GHJK',
+        user: 'lea',
+        scopes: ['library'],
+        expires: _at + 60,
+        devices: 1,
+        created: _at,
+      ),
+    )
+    ..deleteUser('lea');
+  expect(store.list(), isEmpty);
+  expect(store.invitations(), isEmpty);
+  expect(() => store.insert('hash-1', _whole), throwsA(anything));
+  expect(store.list(), isEmpty, reason: 'nobody\'s');
+}
+
+List<Object?> _request(StoredRequest r) => [
+  r.id, r.user, r.platform, r.titleId, r.name, r.status, r.created, //
+  r.updated, r.reason,
+];
+
+Future<void> _requests(RequestStore store) async {
+  const first = StoredRequest(
+    id: 'r_2',
+    user: 'lea',
+    platform: 'switch',
+    titleId: '0100000000000001',
+    name: 'Frostline',
+    status: 'open',
+    created: _at,
+  );
+  const second = StoredRequest(
+    id: 'r_1',
+    user: 'noa',
+    platform: 'ps5',
+    titleId: 'CUSA00001',
+    status: 'open',
+    created: _at,
+  );
+  await store.add(first);
+  await store.add(second);
+  expect((await store.requests(null)).map(_request), [
+    _request(first),
+    _request(second),
+  ]);
+  expect((await store.requests('noa')).single.id, 'r_1');
+
+  final declined = await store.setStatus('r_2', 'declined', 'no', _at + 60);
+  expect(
+    _request(declined!),
+    _request(first.withStatus('declined', 'no', _at + 60)),
+  );
+  expect(_request((await store.requests('lea')).single), _request(declined));
+  final done = await store.setStatus('r_2', 'done', null, _at + 120);
+  expect((done?.status, done?.reason), ('done', null));
+  expect(await store.setStatus('r_3', 'done', null, _at), isNull);
+
+  expect(await store.remove('noa', 'r_2'), isNull, reason: 'another\'s');
+  expect((await store.remove('lea', 'r_2'))?.id, 'r_2');
+  expect(await store.remove('lea', 'r_2'), isNull);
+  await store.forget('noa');
+  expect(await store.requests(null), isEmpty);
+}
+
+Matcher _refused(int status) =>
+    throwsA(isA<ServerProblem>().having((e) => e.status, 'status', status));
+
+SyncItem _wish(String key, String time, {Object? value, bool gone = false}) =>
+    SyncItem(
+      key: key,
+      value: value,
+      deleted: gone ? true : null,
+      updated: time,
+      nulls: !gone && value == null ? const {'value'} : const {},
+    );
+
+const String _early = '2026-12-04T11:00:00.000Z';
+const String _late = '2026-12-04T11:30:00.000Z';
+
+Future<void> _sync(SyncStore store) async {
+  Future<SyncRead> merge(
+    String generation,
+    List<SyncItem> items, {
+    String? ifMatch,
+    int limit = 10,
+  }) async => store.merge(
+    'lea',
+    'wishes',
+    generation,
+    items,
+    ifMatch: ifMatch,
+    now: _at * 1000,
+    skew: 300,
+    limit: limit,
+  );
+  List<Object?> said(SyncRead read) => [
+    read.rev,
+    for (final i in read.items) (i.key, i.value, i.deleted, i.rev),
+  ];
+
+  final (:generation, :collections) = await store.overview('lea', [
+    'wishes',
+    'installed',
+  ]);
+  expect(generation, startsWith('g_'));
+  expect(collections, {'wishes': (0, 0), 'installed': (0, 0)});
+
+  final first = await merge(generation, [
+    _wish('a', _early, value: 1),
+    _wish('b', _early, value: 'é'),
+    _wish('n', _early),
+    _wish('a', _late, value: 2.5),
+  ]);
+  expect(said(first), [
+    4,
+    ('a', 1, false, 1),
+    ('b', 'é', false, 2),
+    ('n', null, false, 3),
+    ('a', 2.5, false, 4),
+  ]);
+  expect(first.items.first.kept, _at * 1000);
+  // An older one is not kept: what is there is said back
+  final older = await merge(generation, [_wish('a', _early, value: 9)]);
+  expect(said(older), [4, ('a', 2.5, false, 4)]);
+  await merge(generation, [_wish('b', _late, gone: true)]);
+
+  final whole = await store.read('lea', 'wishes', null);
+  expect(whole.generation, generation);
+  expect(said(whole), [5, ('n', null, false, 3), ('a', 2.5, false, 4)]);
+  expect(whole.items.last.updated, _late);
+  expect(said(await store.read('lea', 'wishes', 3)), [
+    5,
+    ('a', 2.5, false, 4),
+    ('b', null, true, 5),
+  ]);
+  expect((await store.overview('lea', ['wishes'])).collections, {
+    'wishes': (5, 2),
+  });
+
+  await expectLater(() async => store.read('lea', 'wishes', 6), _refused(400));
+  await expectLater(() => merge('g_other', []), _refused(409));
+  await expectLater(
+    () => merge(generation, [], ifMatch: '"$generation-4"'),
+    _refused(412),
+  );
+  expect((await merge(generation, [], ifMatch: '"$generation-5"')).rev, 5);
+  // The deletion counts, and nothing of a refused merge is kept
+  await expectLater(
+    () => merge(generation, [
+      _wish('a', _late, value: 3),
+      _wish('c', _late, value: 3),
+      _wish('d', _late, value: 3),
+    ], limit: 4),
+    _refused(413),
+  );
+  expect((await store.read('lea', 'wishes', null)).rev, 5);
+  expect((await merge(generation, [_wish('c', _late)], limit: 4)).rev, 6);
+
+  await store.erase('lea', 'installed');
+  final after = await store.read('lea', 'wishes', null);
+  expect(after.generation, isNot(generation));
+  expect(after.rev, 6);
+  await store.erase('lea');
+  final erased = await store.read('lea', 'wishes', null);
+  expect(erased.generation, isNot(after.generation));
+  expect(erased.rev, 0);
+  expect(erased.items, isEmpty);
+  await store.forget('lea');
+  final again = await store.read('lea', 'wishes', null);
+  expect(again.generation, isNot(erased.generation));
+}
+
+// [L-20.5-2]
+Future<void> _deletions(SyncStore Function(int Function()) open) async {
+  const day = 86400000;
+  var now = _at * 1000;
+  final store = open(() => now);
+  final generation = (await store.overview('lea', [])).generation;
+  await store.merge(
+    'lea',
+    'wishes',
+    generation,
+    [_wish('a', _early, gone: true), _wish('b', _early, value: 1)],
+    now: now,
+    skew: 300,
+    limit: 10,
+  );
+  now += 30 * day;
+  expect((await store.read('lea', 'wishes', 0)).items, hasLength(2));
+  now += 1;
+  await expectLater(() async => store.read('lea', 'wishes', 0), _refused(410));
+  expect((await store.read('lea', 'wishes', 1)).items.map((i) => i.key), ['b']);
+}
+
+AppBackup _backup(
+  String id, {
+  String homebrew = _shelf,
+  JsonObject extra = const {},
+}) => AppBackup(
+  platform: 'switch',
+  homebrew: homebrew,
+  backupId: id,
+  created: '2026-12-04T12:00:00Z',
+  size: 5,
+  sha256: 'ab' * 32,
+  device: 'Console du salon d\'été',
+  deviceId: 'd_1',
+  encryption: const AppEncryption(
+    scheme: 'lantern-app-e2e-1',
+    keyId: '0a1b2c3d4e5f6071',
+  ),
+  extra: extra,
+);
+
+// [L-9.5-8]
+Future<void> _appBackups(AppBackupStore store) async {
+  Future<List<String>> ids(String user) async => [
+    for (final b in await store.backups(user)) b.entry.backupId,
+  ];
+  Uint8List bytes(String text) => utf8.encode(text);
+
+  expect(await ids('lea'), isEmpty);
+  expect(await store.archive('lea', 'b_1'), isNull);
+  await store.keep('lea', _backup('b_1'), bytes('first'));
+  await store.keep('noa', _backup('b_2'), bytes('other'));
+  await store.keep('lea', _backup('b_3', homebrew: _notes), bytes('third'));
+  expect(await ids('lea'), ['b_1', 'b_3']);
+  final [first, third] = await store.backups('lea');
+  expect(third.seq, greaterThan(first.seq));
+  expect(first.entry.toJson(), _backup('b_1').toJson());
+
+  final file = (await store.archive('lea', 'b_1'))!;
+  expect(file.size, 5);
+  expect(await file.open(0, 5).expand((b) => b).toList(), bytes('first'));
+  expect(await file.open(1, 3).expand((b) => b).toList(), bytes('ir'));
+  expect(await store.archive('lea', 'b_2'), isNull, reason: 'another\'s');
+
+  await store.drop('lea', {'b_1', 'b_2', 'b_9'});
+  expect(await ids('lea'), ['b_3']);
+  expect(await ids('noa'), ['b_2']);
+  expect(await store.archive('lea', 'b_1'), isNull);
+  await store.forget('lea');
+  expect(await ids('lea'), isEmpty);
+  await store.keep('lea', _backup('b_4'), bytes('again'));
+  expect(
+    (await store.backups('lea')).single.seq,
+    greaterThan(third.seq),
+    reason: 'an order is never given again',
+  );
 }

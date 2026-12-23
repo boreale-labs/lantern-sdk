@@ -317,6 +317,10 @@ final class TokenRecord {
   /// When a request last came with it, Unix seconds, to the minute.
   final int? lastUsed;
 
+  /// Whether the server's owner holds the device back: it stays paired, and is
+  /// answered as a frozen account's would be until that is lifted.
+  final bool suspended;
+
   /// A token's record.
   const TokenRecord({
     required this.id,
@@ -330,6 +334,7 @@ final class TokenRecord {
     this.invitation,
     this.app,
     this.lastUsed,
+    this.suspended = false,
   });
 
   /// The same record, with what is given changed.
@@ -346,6 +351,7 @@ final class TokenRecord {
         invitation: invitation,
         app: app ?? this.app,
         lastUsed: lastUsed ?? this.lastUsed,
+        suspended: suspended,
       );
 }
 
