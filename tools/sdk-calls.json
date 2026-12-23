@@ -1,17 +1,61 @@
 {
-  "about": "The same gesture of the protocol in each language, by the name of its call (what the site's SDK page shows as a table). tools/site_data.py checks every name against the language's sources, so a renamed call fails the check. null: the language has no such call (yet).",
+  "about": "The same gesture of the protocol in each language: the name of its call, and the file that defines it (what the site's page of examples lists). tools/site_data.py checks every name against its file, so a renamed or moved call fails the check. null: the language has no such call (yet).",
   "schema": 1,
   "gestures": [
-    { "id": "handshake", "spec": "4.2", "calls": { "cpp": "handshake", "c": "lantern_client_handshake", "python": "handshake", "typescript": "handshake", "dart": "handshake", "dotnet": "HandshakeAsync" } },
-    { "id": "apps", "spec": "6.1", "calls": { "cpp": "apps", "c": "lantern_client_apps", "python": "iter_apps", "typescript": "iterApps", "dart": "allApps", "dotnet": "AppsAsync" } },
-    { "id": "missing", "spec": "6.3", "calls": { "cpp": "missing", "c": "lantern_client_missing", "python": "missing", "typescript": "missing", "dart": "missing", "dotnet": "MissingAsync" } },
-    { "id": "download", "spec": "6.6", "calls": { "cpp": "download", "c": "lantern_client_download", "python": "download_app", "typescript": "downloadAppTo", "dart": "downloadApp", "dotnet": "DownloadAppAsync" } },
-    { "id": "pair", "spec": "5.2", "calls": { "cpp": "start_pairing", "c": "lantern_client_start_pairing", "python": "pair", "typescript": "pair", "dart": "pair", "dotnet": "PairAsync" } },
-    { "id": "await_pairing", "spec": "5.4", "calls": { "cpp": "poll_pairing", "c": "lantern_client_poll_pairing", "python": "wait_for_pairing", "typescript": "waitForPairing", "dart": "pollPairing", "dotnet": "WaitForPairingAsync" } },
-    { "id": "upload_save", "spec": "9.3", "calls": { "cpp": "upload_save", "c": "lantern_client_upload_save", "python": "upload_save", "typescript": "uploadSave", "dart": "saveUploadResumable", "dotnet": "SaveUploadResumableAsync" } },
-    { "id": "events", "spec": "18", "calls": { "cpp": "events", "c": "lantern_client_events", "python": "events", "typescript": "events", "dart": "events", "dotnet": "Events" } },
-    { "id": "serve", "spec": "17", "calls": { "cpp": "Server", "c": null, "python": "LanternApp", "typescript": "LanternApp", "dart": "LanternServer", "dotnet": "LanternServer" } },
-    { "id": "static_write", "spec": "21", "calls": { "cpp": "export_static_library", "c": "lantern_export_static_library", "python": "export", "typescript": "writeStatic", "dart": "exportStatic", "dotnet": "ExportStaticAsync" } },
-    { "id": "static_read", "spec": "21", "calls": { "cpp": "StaticLibrary", "c": "lantern_static_files_create", "python": "StaticLibrary", "typescript": "StaticLibrary", "dart": "StaticLibrary", "dotnet": "StaticLibrary" } }
+    {
+      "id": "handshake", "spec": "4.2",
+      "calls": { "cpp": "handshake", "c": "lantern_client_handshake", "python": "handshake", "typescript": "handshake", "go": "Handshake", "rust": "handshake", "dart": "handshake", "dotnet": "HandshakeAsync" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/client/client_base.ts", "go": "go/client/client.go", "rust": "rust/src/client.rs", "dart": "dart/lib/src/client.dart", "dotnet": "dotnet/src/Lantern.Protocol/Client.cs" }
+    },
+    {
+      "id": "apps", "spec": "6.1",
+      "calls": { "cpp": "apps", "c": "lantern_client_apps", "python": "iter_apps", "typescript": "iterApps", "go": "Apps", "rust": "all_apps", "dart": "allApps", "dotnet": "AppsAsync" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/client/client_library.ts", "go": "go/client/library.go", "rust": "rust/src/client/library.rs", "dart": "dart/lib/src/client.dart", "dotnet": "dotnet/src/Lantern.Protocol/ClientLibrary.cs" }
+    },
+    {
+      "id": "missing", "spec": "6.3",
+      "calls": { "cpp": "missing", "c": "lantern_client_missing", "python": "missing", "typescript": "missing", "go": "Missing", "rust": "missing", "dart": "missing", "dotnet": "MissingAsync" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/client/client_library.ts", "go": "go/client/library.go", "rust": "rust/src/client/library.rs", "dart": "dart/lib/src/client.dart", "dotnet": "dotnet/src/Lantern.Protocol/ClientLibrary.cs" }
+    },
+    {
+      "id": "download", "spec": "6.6",
+      "calls": { "cpp": "download", "c": "lantern_client_download", "python": "download_app", "typescript": "downloadAppTo", "go": "Download", "rust": "download_app", "dart": "downloadApp", "dotnet": "DownloadAppAsync" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/node/index.ts", "go": "go/client/download.go", "rust": "rust/src/client/downloads.rs", "dart": "dart/lib/src/client.dart", "dotnet": "dotnet/src/Lantern.Protocol/Download.cs" }
+    },
+    {
+      "id": "pair", "spec": "5.2",
+      "calls": { "cpp": "start_pairing", "c": "lantern_client_start_pairing", "python": "pair", "typescript": "pair", "go": "Pair", "rust": "pair", "dart": "pair", "dotnet": "PairAsync" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/client/client_pairing.ts", "go": "go/client/pairing.go", "rust": "rust/src/client/pairing.rs", "dart": "dart/lib/src/client_pairing.dart", "dotnet": "dotnet/src/Lantern.Protocol/Pairing.cs" }
+    },
+    {
+      "id": "await_pairing", "spec": "5.4",
+      "calls": { "cpp": "poll_pairing", "c": "lantern_client_poll_pairing", "python": "wait_for_pairing", "typescript": "waitForPairing", "go": "WaitForPairing", "rust": "poll_pairing", "dart": "pollPairing", "dotnet": "WaitForPairingAsync" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/client/client_pairing.ts", "go": "go/client/pairing.go", "rust": "rust/src/client/pairing.rs", "dart": "dart/lib/src/client_pairing.dart", "dotnet": "dotnet/src/Lantern.Protocol/Pairing.cs" }
+    },
+    {
+      "id": "upload_save", "spec": "9.3",
+      "calls": { "cpp": "upload_save", "c": "lantern_client_upload_save", "python": "upload_save", "typescript": "uploadSave", "go": "UploadSave", "rust": "save_upload", "dart": "saveUploadResumable", "dotnet": "SaveUploadResumableAsync" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/client/client_saves.ts", "go": "go/client/saves.go", "rust": "rust/src/client/saves.rs", "dart": "dart/lib/src/client_saves.dart", "dotnet": "dotnet/src/Lantern.Protocol/ClientSaves.cs" }
+    },
+    {
+      "id": "events", "spec": "18",
+      "calls": { "cpp": "events", "c": "lantern_client_events", "python": "events", "typescript": "events", "go": "Events", "rust": "events", "dart": "events", "dotnet": "Events" },
+      "where": { "cpp": "cpp/include/lantern/client.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/client/sync.py", "typescript": "typescript/src/client/client_events.ts", "go": "go/client/events.go", "rust": "rust/src/client/events.rs", "dart": "dart/lib/src/client_events.dart", "dotnet": "dotnet/src/Lantern.Protocol/ClientEvents.cs" }
+    },
+    {
+      "id": "serve", "spec": "17",
+      "calls": { "cpp": "Server", "c": "lantern_server_create", "python": "LanternApp", "typescript": "LanternApp", "go": "New", "rust": "Server", "dart": "LanternServer", "dotnet": "LanternServer" },
+      "where": { "cpp": "cpp/include/lantern/server.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/server/app.py", "typescript": "typescript/src/server/app.ts", "go": "go/server/server.go", "rust": "rust/src/server/mod.rs", "dart": "dart/lib/src/server/server.dart", "dotnet": "dotnet/src/Lantern.Protocol/Server/LanternServer.cs" }
+    },
+    {
+      "id": "static_write", "spec": "21",
+      "calls": { "cpp": "export_static_library", "c": "lantern_export_static_library", "python": "export", "typescript": "writeStatic", "go": "Export", "rust": "export_static_library", "dart": "exportStatic", "dotnet": "ExportStaticAsync" },
+      "where": { "cpp": "cpp/include/lantern/static_export.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/static.py", "typescript": "typescript/src/node/static.ts", "go": "go/static/export.go", "rust": "rust/src/server/static_export.rs", "dart": "dart/lib/src/static_export.dart", "dotnet": "dotnet/src/Lantern.Protocol/Server/StaticExport.cs" }
+    },
+    {
+      "id": "static_read", "spec": "21",
+      "calls": { "cpp": "StaticLibrary", "c": "lantern_static_library_open", "python": "StaticLibrary", "typescript": "StaticLibrary", "go": "Open", "rust": "StaticLibrary", "dart": "StaticLibrary", "dotnet": "StaticLibrary" },
+      "where": { "cpp": "cpp/include/lantern/static_library.hpp", "c": "c/include/lantern/lantern.h", "python": "python/src/lantern/static.py", "typescript": "typescript/src/static.ts", "go": "go/static/reader.go", "rust": "rust/src/static_library.rs", "dart": "dart/lib/src/static_library.dart", "dotnet": "dotnet/src/Lantern.Protocol/StaticLibrary.cs" }
+    }
   ]
 }
