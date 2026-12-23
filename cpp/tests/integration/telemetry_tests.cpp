@@ -1,11 +1,15 @@
 // Telemetry (SPEC.md § 5.10) against the reference server, from the question to its user to what is erased.
-// The server offers every use, and keeps a history 365 days. Every name here is made up.
+// The server offers every use, keeps a history 365 days and ranks the games of 5 accounts; its copy, of one.
+// Every name here is made up.
 #include <doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -38,13 +42,14 @@ struct Console
 {
     posix::LoopbackTransport transport;
     posix::SystemRandom random;
-    std::string origin = env("LANTERN_TEST_PRIVATE");
+    std::string origin;
     std::optional<Client> client;
 
     Console(const Console&)            = delete;
     Console& operator=(const Console&) = delete;
 
-    explicit Console(bool signed_in = true)
+    explicit Console(bool signed_in = true, const char* server = "LANTERN_TEST_PRIVATE")
+        : origin(env(server))
     {
         ClientConfig config;
         config.origin     = origin;
@@ -119,6 +124,7 @@ TEST_CASE("telemetry: asked, sent, read back, stopped one by one, then for good"
     REQUIRE(first->ask);
     CHECK_FALSE(first->send);
     CHECK(first->ask->history_days == HistoryDays(365));
+    CHECK(first->ask->rankings_accounts == std::uint64_t { 5 });
     auto agreed = first->answered({ Part::system, Part::apps, Part::homebrew, Part::play },
         { Use::view, Use::statistics, Use::history }, console.random);
     REQUIRE(agreed);
@@ -184,4 +190,78 @@ TEST_CASE("telemetry: asked, sent, read back, stopped one by one, then for good"
 
     REQUIRE(console->stop_all_telemetry());
     CHECK((*console->telemetry())->items.empty());
+}
+
+// L-5.10-45, L-5.10-47, L-5.10-55, L-6.5-1, L-6.5-2
+TEST_CASE("telemetry: from the agreement to the rankings")
+{
+    using namespace std::chrono;
+    Console console(true, "LANTERN_TEST_RANKED");
+    const auto first = console->plan_telemetry();
+    REQUIRE(first);
+    REQUIRE(first->ask);
+    CHECK(first->ask->uses == TelemetryUses { Use::view, Use::rankings });
+    CHECK(first->ask->rankings_accounts == std::uint64_t { 1 });
+    const auto agreed = first->answered(first->ask->sections, { Use::rankings }, console.random);
+    REQUIRE(agreed);
+
+    // Three games of the library, played as much
+    AppsQuery query;
+    query.type       = "base";
+    const auto games = console->apps(query);
+    REQUIRE(games);
+    REQUIRE(*games);
+    const sys_days today = floor<days>(system_clock::now());
+    const String week    = iso_week(year_month_day(today - weeks(1)));
+
+    Telemetry document;
+    document.app.name               = "Paper Shelf";
+    document.app.version            = "2.7.0";
+    document.system.emplace().model = "switch-oled"; // agreed to, and nothing that the rankings read
+    auto& play                      = document.play.emplace();
+    play.first_week                 = iso_week(year_month_day(today - weeks(4)));
+    play.last_week                  = week;
+    std::set<std::string> played;
+    for (const App& found_app : (*games)->items)
+    {
+        // A game may have several bases: its variants, its versions
+        if (played.size() == 3 || !played.emplace(found_app.title_id).second)
+            continue;
+        auto& title    = play.titles.emplace_back();
+        title.title_id = found_app.title_id;
+        title.weeks.emplace_back(week, 60);
+    }
+    REQUIRE(played.size() == 3);
+    const auto plan = console->plan_telemetry(*agreed);
+    REQUIRE(plan);
+    REQUIRE(prepare_telemetry(*plan, document) == true);
+    CHECK_FALSE(document.system);
+    const auto id = new_console_id(console.random);
+    REQUIRE(id);
+    const auto sent = console->send_telemetry(*id, shelf, document, *agreed);
+    REQUIRE(sent);
+    REQUIRE(*sent);
+    REQUIRE((*sent)->sections.size() == 1);
+    CHECK((*sent)->sections.front() == "play");
+
+    const auto found = console->sections();
+    REQUIRE(found);
+    REQUIRE(*found);
+    const auto list = std::ranges::find((*found)->sections, std::optional(Ranking::most_played), ranking_of);
+    REQUIRE(list != (*found)->sections.end());
+    REQUIRE(list->period);
+    CHECK(list->period->last_week == week);
+    CHECK_FALSE(list->calculated.empty());
+    std::set<std::string> ranked;
+    for (const String& id_of_app : list->apps)
+    {
+        const auto at = std::ranges::find((*games)->items, id_of_app, &App::id);
+        REQUIRE(at != (*games)->items.end());
+        ranked.emplace(at->title_id);
+    }
+    CHECK(list->apps.size() == 3);
+    CHECK(ranked == played);
+
+    Console nobody(false, "LANTERN_TEST_RANKED");
+    CHECK_FALSE(nobody->sections());
 }

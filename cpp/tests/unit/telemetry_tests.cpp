@@ -136,6 +136,8 @@ std::optional<TelemetryChoice> choice_of(const json::Value& value)
     for (const json::Value& word : value.find("uses")->items())
         out.uses.insert(*find_telemetry_use(word.text()));
     out.history_days = days_of(value.find("history_days"));
+    if (const json::Value* accounts = value.find("rankings_accounts"))
+        out.rankings_accounts = accounts->to_u64();
     return out;
 }
 
@@ -191,7 +193,7 @@ TEST_CASE("telemetry: the minutes of a week, and those that are not known")
     }
 }
 
-// L-5.10-4, L-5.10-6, L-5.10-10
+// L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-45, L-5.10-47, L-5.10-50
 TEST_CASE("telemetry: what to ask and what may leave, by the vectors")
 {
     const json::Document file = vectors();
@@ -203,9 +205,6 @@ TEST_CASE("telemetry: what to ask and what may leave, by the vectors")
             offered.sections.emplace_back(word.text());
         for (const json::Value& word : item.find("telemetry")->find("uses")->items())
             offered.uses.emplace_back(word.text());
-        // A use this library does not know yet: it asks nothing of it (L-5.10-4)
-        if (std::ranges::contains(offered.uses, std::string_view("rankings")))
-            continue;
         TelemetryAgreement agreed;
         if (const json::Value& kept = *item.find("agreed"); kept.is_object())
         {
@@ -217,13 +216,14 @@ TEST_CASE("telemetry: what to ask and what may leave, by the vectors")
             REQUIRE(*read);
             agreed = **read;
         }
-        const auto plan = plan_telemetry(&offered, days_of(item.find("history_days")), agreed);
+        const auto plan = plan_telemetry(
+            &offered, days_of(item.find("history_days")), agreed, item.find("rankings_accounts")->to_u64());
         CHECK(plan.ask == choice_of(*item.find("ask")));
         CHECK(plan.send == choice_of(*item.find("send")));
     }
 }
 
-// L-5.10-15, L-5.10-20, L-5.10-21
+// L-5.10-15, L-5.10-20, L-5.10-21, L-5.10-48
 TEST_CASE("telemetry: the documents a server takes, and those it refuses")
 {
     const json::Document file = vectors();
@@ -362,6 +362,99 @@ TEST_CASE("telemetry: an agreement is kept as JSON")
     {
         CAPTURE(std::string(bad));
         CHECK_FALSE(read_telemetry_agreement(bad));
+    }
+}
+
+// L-5.10-10, L-5.10-47, L-5.10-50: asked again once; what they refused is not, and the number they agreed to
+// holds again when the server comes back to it.
+TEST_CASE("telemetry: rankings from fewer accounts are another agreement")
+{
+    CountingRandom random;
+    const HandshakeTelemetry offered = offer_of({ "system", "apps", "play" }, { "view", "rankings" });
+    const auto kept                  = [](const TelemetryAgreement& agreed)
+    {
+        String text;
+        write_telemetry_agreement(agreed, text);
+        CAPTURE(std::string(text));
+        const auto read = read_telemetry_agreement(text);
+        REQUIRE(read);
+        REQUIRE(*read);
+        CHECK(**read == agreed);
+    };
+    const auto first = plan_telemetry(&offered, 0, {}, 5);
+    REQUIRE(first.ask);
+    CHECK(first.ask->rankings_accounts == std::uint64_t { 5 });
+    const auto agreed = first.answered({ Part::system, Part::apps }, { Use::view, Use::rankings }, random);
+    REQUIRE(agreed);
+    kept(*agreed);
+
+    const auto lower = plan_telemetry(&offered, 0, *agreed, 3);
+    CHECK(lower.ask == TelemetryChoice { {}, { Use::rankings }, 0, 3 });
+    CHECK(lower.send == TelemetryChoice { { Part::system, Part::apps }, { Use::view }, 0, std::nullopt });
+    const auto refused = lower.answered({}, {}, random);
+    REQUIRE(refused);
+    kept(*refused);
+    CHECK(refused->consent_view() == agreed->consent_view());
+    CHECK(refused->accepted.rankings_accounts == std::uint64_t { 5 });
+    CHECK_FALSE(plan_telemetry(&offered, 0, *refused, 3).ask);
+    CHECK_FALSE(plan_telemetry(&offered, 0, *refused, 4).ask);
+    CHECK(plan_telemetry(&offered, 0, *refused, 5).send
+        == TelemetryChoice { { Part::system, Part::apps }, { Use::view, Use::rankings }, 0, 5 });
+    // Absent, it is 1
+    CHECK(plan_telemetry(&offered, 0, *refused).ask == TelemetryChoice { {}, { Use::rankings }, 0, 1 });
+
+    const auto accepted = lower.answered({}, { Use::rankings }, random);
+    REQUIRE(accepted);
+    CHECK(accepted->consent_view() != agreed->consent_view());
+    const auto then = plan_telemetry(&offered, 0, *accepted, 3);
+    CHECK_FALSE(then.ask);
+    REQUIRE(then.send);
+    CHECK(then.send->rankings_accounts == std::uint64_t { 3 });
+    TelemetryAgreement stopped = *accepted;
+    stopped.stop(Use::rankings);
+    CHECK_FALSE(stopped.accepted.rankings_accounts);
+    CHECK_FALSE(plan_telemetry(&offered, 0, stopped, 1).ask);
+    kept(stopped);
+
+    // An agreement without its number: nothing says what they were told
+    TelemetryAgreement unknown = *agreed;
+    unknown.told.rankings_accounts.reset();
+    unknown.accepted.rankings_accounts.reset();
+    CHECK(plan_telemetry(&offered, 0, unknown, 50).ask == TelemetryChoice { {}, { Use::rankings }, 0, 50 });
+    CHECK_FALSE(plan_telemetry(&offered, 0, unknown, 50).send->uses.contains(Use::rankings));
+    for (const std::string_view bad : { "0", "-1", "null", "\"5\"" })
+        CHECK_FALSE(read_telemetry_agreement(
+            R"({"schema":1,"told":{"sections":[],"uses":[]},"sections":[],"uses":[],"rankings_accounts":)"
+            + std::string(bad) + "}"));
+}
+
+// L-6.5-1, L-6.5-2: on the specification's example, whose order is kept.
+TEST_CASE("telemetry: a ranking told from a shelf")
+{
+    const std::string text = spec_file("examples/v1/sections.json");
+    const auto found       = read_sections(text);
+    REQUIRE(found);
+    REQUIRE(*found);
+    const json::Document file = parsed(text);
+    const auto given          = file.root().find("sections")->items();
+    REQUIRE((*found)->sections.size() == given.size());
+    std::vector<std::optional<Ranking>> kinds;
+    for (std::size_t i = 0; i < given.size(); ++i)
+    {
+        const Section& section = (*found)->sections[i];
+        kinds.push_back(ranking_of(section));
+        const auto apps = given[i].find("apps")->items();
+        CHECK(
+            std::ranges::equal(section.apps, apps, {}, {}, [](const json::Value& id) { return id.text(); }));
+    }
+    CHECK(kinds
+        == std::vector<std::optional<Ranking>> {
+            std::nullopt, Ranking::most_played, Ranking::most_installed, std::nullopt });
+    for (const Ranking ranking : ranking_kinds)
+    {
+        Section section;
+        section.kind = ranking_word(ranking);
+        CHECK(ranking_of(section) == ranking);
     }
 }
 
@@ -642,6 +735,36 @@ TEST_CASE("telemetry client: nothing leaves when it should not")
         CHECK(off.transport.requests.empty());
     }
     CHECK(s.transport.requests.empty());
+}
+
+// L-5.10-45, L-5.10-48
+TEST_CASE("telemetry client: for the rankings alone, only what they read leaves")
+{
+    Setup s(hello("1", R"(,"telemetry":{"sections":["system","apps","play"],"uses":["view","rankings"]},
+        "limits":{"page_size":500,"rankings_accounts":5})"));
+    const auto agreed = s.agree({ Part::system, Part::apps }, { Use::rankings });
+    const auto made   = s.prepared(agreed);
+    CHECK_FALSE(made.system);
+    CHECK(made.apps);
+    CHECK(made.rankings_accounts == std::uint64_t { 5 });
+    CHECK(written(made).find(R"("rankings_accounts":5)") != std::string::npos);
+    const auto refused = [&](Telemetry document, const TelemetryAgreement& by)
+    {
+        const auto sent = s.client->send_telemetry(console_id, shelf, document, by);
+        return !sent && sent.error().category() == Category::refused;
+    };
+    Telemetry beyond = made;
+    beyond.system    = sample().system;
+    CHECK(refused(beyond, agreed));
+    Telemetry other         = made;
+    other.rankings_accounts = 1;
+    CHECK(refused(other, agreed));
+    // Agreed to for another use, which this document does not name
+    const auto both = s.agree({ Part::system, Part::apps }, { Use::view, Use::rankings });
+    beyond.consent  = both.consent_view();
+    CHECK(refused(beyond, both));
+    CHECK(s.transport.requests.empty());
+    CHECK(s.client->send_telemetry(console_id, shelf, made, agreed));
 }
 
 // limits.telemetry_size (L-5.10-1)

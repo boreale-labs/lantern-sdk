@@ -92,8 +92,13 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
         { std::string_view(document.verify), std::string_view(document.verify_complete) })
     {
         const auto parts = split_url(link);
-        if (!parts || !check_scheme(*parts))
-            return fail(Category::invalid_response, "a verify address that is not an https URL");
+        if (parts && check_scheme(*parts))
+            continue;
+        // The words stay as they are: apps compared them before there was a reason
+        Error error = Error::make(Category::invalid_response, "a verify address that is not an https URL");
+        if (parts && parts->scheme == "http")
+            error.set_reason(Reason::insecure_verify);
+        return std::unexpected(error);
     }
     if (!document.verify_complete.contains(document.code))
         return fail(Category::invalid_response, "a verify_complete without the code (SPEC.md 5.2)");
