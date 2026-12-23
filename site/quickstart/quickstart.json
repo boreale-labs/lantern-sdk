@@ -1,0 +1,77 @@
+{
+  "about": "The first program of the site, by language: the lines that get the library into an empty folder ({rel}: the files of release {v}), the files to write there (its path: the file of this folder that holds it) and the lines that run it. tools/build_site.py shows them, tools/quickstart.py runs them.",
+  "read": {
+    "cpp": {
+      "files": { "CMakeLists.txt": "cpp.cmake", "read.cpp": "read.cpp" },
+      "get": [],
+      "run": ["cmake -B build", "cmake --build build", "./build/read"]
+    },
+    "c": {
+      "files": { "CMakeLists.txt": "c.cmake", "read.c": "read.c" },
+      "get": [],
+      "run": ["cmake -B build", "cmake --build build", "./build/read"]
+    },
+    "python": {
+      "files": { "read.py": "read.py" },
+      "get": ["pip install {rel}/lantern_protocol-{v}-py3-none-any.whl"],
+      "run": ["python read.py"]
+    },
+    "typescript": {
+      "files": { "read.mjs": "read.mjs" },
+      "get": ["npm install {rel}/lantern-protocol-{v}.tgz"],
+      "run": ["node read.mjs"]
+    },
+    "go": {
+      "files": { "main.go": "read.go" },
+      "get": ["go mod init hello", "go get github.com/boreale-labs/lantern-sdk/go"],
+      "run": ["go mod tidy", "go run ."]
+    },
+    "rust": {
+      "files": { "src/main.rs": "read.rs" },
+      "get": ["cargo init --name hello", "cargo add lantern-protocol --git {repo} --tag v{v} --features http"],
+      "run": ["cargo run"]
+    },
+    "dart": {
+      "files": { "bin/hello.dart": "read.dart" },
+      "get": ["dart create hello", "cd hello", "dart pub add 'lantern_protocol:{\"git\":{\"url\":\"{repo}\",\"ref\":\"v{v}\",\"path\":\"dart\"}}'"],
+      "run": ["dart run"]
+    },
+    "dotnet": {
+      "files": { "Program.cs": "read.cs" },
+      "get": ["dotnet new console -o hello", "cd hello", "curl -LO {rel}/Lantern.Protocol.{v}.nupkg", "dotnet new nugetconfig", "dotnet nuget add source . --name lantern --configfile nuget.config", "dotnet add package Lantern.Protocol"],
+      "run": ["dotnet run"]
+    }
+  },
+  "serve": {
+    "python": {
+      "files": { "serve.py": "serve.py" },
+      "get": ["pip install \"lantern-protocol[flask] @ {rel}/lantern_protocol-{v}-py3-none-any.whl\""],
+      "run": ["python serve.py"]
+    },
+    "typescript": {
+      "files": { "serve.mjs": "serve.mjs" },
+      "get": ["npm install {rel}/lantern-protocol-{v}.tgz"],
+      "run": ["node serve.mjs"]
+    },
+    "go": {
+      "files": { "main.go": "serve.go" },
+      "get": ["go mod init shelf", "go get github.com/boreale-labs/lantern-sdk/go"],
+      "run": ["go mod tidy", "go run ."]
+    },
+    "rust": {
+      "files": { "src/main.rs": "serve.rs" },
+      "get": ["cargo init --name shelf", "cargo add lantern-protocol --git {repo} --tag v{v} --features axum,os-entropy", "cargo add axum", "cargo add tokio --features rt-multi-thread,macros,net"],
+      "run": ["cargo run"]
+    },
+    "dart": {
+      "files": { "bin/my_shelf.dart": "serve.dart" },
+      "get": ["dart create my_shelf", "cd my_shelf", "dart pub add shelf 'lantern_protocol:{\"git\":{\"url\":\"{repo}\",\"ref\":\"v{v}\",\"path\":\"dart\"}}'"],
+      "run": ["dart run"]
+    },
+    "dotnet": {
+      "files": { "Program.cs": "serve.cs" },
+      "get": ["dotnet new web -o shelf", "cd shelf", "curl -LO {rel}/Lantern.Protocol.{v}.nupkg", "curl -LO {rel}/Lantern.Server.AspNetCore.{v}.nupkg", "dotnet new nugetconfig", "dotnet nuget add source . --name lantern --configfile nuget.config", "dotnet add package Lantern.Server.AspNetCore"],
+      "run": ["dotnet run"]
+    }
+  }
+}

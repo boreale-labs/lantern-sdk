@@ -12,14 +12,18 @@
 - the catalogs of site/i18n/ and boreale-site's: the same keys as
   en-US.json, none empty, the same {placeholders} and <em> as English's, no
   common text repeated here;
-- the sitemap is well formed, and every page carries the SDK's data (the
-  language cards read from sdk.json), not the note that it is missing;
+- the sitemap is well formed, and each page has its proof for every language
+  of the SDK: a first program on the home page, a column in the comparison,
+  the calls in the examples;
 - no e-mail address and no mailto: link in any file of the site (contact
   goes through the issues).
 """
 import hashlib
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from xml.etree import ElementTree
@@ -30,6 +34,14 @@ import boreale_site as boreale  # noqa: E402
 from boreale_site import check  # noqa: E402
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+
+# Runs the bundle given as argument without Node's own names, as in a page, and fails unless its four calls give something.
+PLAYGROUND = """
+const code = require("node:fs").readFileSync(process.argv[1], "utf8") + "\\nreturn lanternPlayground;";
+new Function("process", "Buffer", "global", "module", "exports", code)().run().then((steps) => {
+  if (steps.length !== 4 || steps.some((step) => step.requests.length === 0 || step.result == null)) throw new Error("a call gave nothing");
+}).catch((error) => { console.error(error && error.stack || error); process.exit(1); });
+"""
 
 
 def playground_errors(root: Path) -> list[str]:
@@ -51,27 +63,37 @@ def playground_errors(root: Path) -> list[str]:
     return []
 
 
+def playground_runs(root: Path) -> list[str]:
+    """The playground's four calls answer with what a page has, and nothing of Node's (no `process`, no `Buffer`)."""
+    node = shutil.which("node")
+    if node is None:
+        return ["the playground was not run: node is needed"]
+    ran = subprocess.run([node, "-e", PLAYGROUND, str(root / "site" / "assets" / "sdk-playground.js")],
+                         capture_output=True, text=True, timeout=60)
+    return [] if ran.returncode == 0 else [f"site/assets/sdk-playground.js does not run in a page: {ran.stderr.strip()[-400:]}"]
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     site = Path(sys.argv[1])
     errors = boreale.check_catalogs(ROOT / "site" / "i18n")
     sdk = boreale.Site("sdk", os.environ.get("SITE_URL"))
-    # What a visitor downloads at once (the page and what it loads): the heaviest page (ru) is ~370 KB with the C# examples, the C demo server it shows being cut to its start (tools/build_site.py, SDK_EXCERPT_ABOVE): a language more brings its examples, so the budget grew from 350 to 400 KB with the eighth.
+    # What a visitor downloads at once: the page and what it loads. The heaviest is examples/, which carries the programs.
     found, pages = check.pages(site, sdk, chrome=True, budget=400 * 1024)
     errors += found
     errors += check.llms(site, sdk)
-    errors += playground_errors(ROOT)
+    errors += playground_errors(ROOT) or playground_runs(ROOT)
     try:
         ElementTree.parse(site / "sitemap.xml")
     except (OSError, ElementTree.ParseError) as error:
         errors.append(f"sitemap.xml: {error}")
+    languages = len(json.loads((ROOT / "sdk.json").read_text(encoding="utf-8"))["languages"])
+    proofs = {"compare": '<th scope="col">', "examples": 'class="table calls"'}
     for page in sorted(site.rglob("index.html")):
-        text = page.read_text(encoding="utf-8")
-        if 'class="cards' not in text:
-            errors.append(f"{page.relative_to(site)}: no SDK data (sdk.json unread)")
-        elif 'class="hero-code"' not in text:
-            errors.append(f"{page.relative_to(site)}: no code beside the title")
+        proof = proofs.get(page.parent.name, 'id="start-')
+        if page.read_text(encoding="utf-8").count(proof) < languages:
+            errors.append(f"{page.relative_to(site)}: a language of the SDK is missing ({proof})")
     for path in sorted(site.rglob("*")):
         if path.is_file() and path.suffix in (".html", ".xml", ".txt", ".js", ".css", ".json"):
             text = path.read_text(encoding="utf-8", errors="replace")

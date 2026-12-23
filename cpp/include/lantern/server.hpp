@@ -1086,6 +1086,11 @@ struct ServerOptions
     // `messages`. The app's own pages write with Server::write_message(). It must outlive the server.
     MessageStore* messages = nullptr;
     MessageLimits message_limits;
+    // What the administrators' messages may hold beyond a text, and whether the accounts that agree may say
+    // which ones they saw (L-5.9-24): nothing by default, MessageParts::all() for everything.
+    // Server::set_message_parts() changes it while the server runs. Needs `messages`, a store that
+    // keeps_parts(); without `views`, the store's are erased (L-5.9-58).
+    MessageParts message_parts;
 
     // Sync (§ 20), for the accounts with the scopes `sync.read` and `sync.write`: where it is kept. Needs
     // `accounts`; without it the server offers no `sync`. It must outlive the server.
@@ -1152,9 +1157,15 @@ struct ServerMessage
     std::string_view language;
     std::string_view reply_to; // a message of that account's conversation
     std::optional<StoredSubject> subject;
-    std::string_view level = "info"; // or `important`
+    std::string_view level = "info"; // or `important`, or `quiet` where ServerOptions::message_parts has it
     std::optional<std::int64_t> expires; // Unix seconds, in the future
     std::string_view author; // the name to sign with
+    // Beyond the text, of what ServerOptions::message_parts offers (rich_messages.hpp makes them); empty:
+    // none
+    std::string_view display; // the most it is shown: a banner and a poster need `expires`
+    std::span<const MessageBlock> rich; // the text in blocks: `body` is its plain_rich()
+    std::optional<Digest> image; // what Server::keep_message_image() gave
+    std::span<const MessageAction> actions; // 1 to 3 buttons
 };
 
 class Server
@@ -1205,6 +1216,20 @@ class Server
     // Category::usage for what POST /admin/messages refuses. Needs `messages`.
     [[nodiscard]] Result<StoredMessage> write_message(
         const ServerMessage& message, const Allocator& allocator = {}) const;
+    // What the administrators' messages may hold beyond a text, from the next request on: a part turned off
+    // leaves every message, those written before included (L-5.9-25), and turning `views` off erases every
+    // view and every agreement to give them (L-5.9-58). Category::usage for a part that is not of SPEC.md
+    // § 5.9.
+    [[nodiscard]] MessageParts message_parts(const Allocator& allocator = {}) const;
+    [[nodiscard]] Result<void> set_message_parts(const MessageParts& parts) const;
+    // Keeps an image for the messages to come, for a day at least, and gives its SHA-256, by which a message
+    // names it (L-5.9-36): a PNG or a JPEG, whole, not animated, of 64x64 to 1280x720 pixels.
+    [[nodiscard]] Result<Digest> keep_message_image(std::span<const std::byte> data) const;
+    // Whom a message of the server was written to, of the accounts there still are, by name: their answers,
+    // and what those that agreed say they saw. Never show as "not seen" an account whose `views` is false
+    // (L-5.9-59).
+    [[nodiscard]] Result<Vector<StoredRecipient>> message_recipients(
+        std::string_view id, const Allocator& allocator = {}) const;
     // What the administrators see, the oldest first: every conversation and the announcements when `user` is
     // empty, or that account's conversation. Needs `messages`.
     [[nodiscard]] Result<Vector<StoredMessage>> messages(

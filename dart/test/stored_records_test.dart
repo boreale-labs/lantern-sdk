@@ -34,6 +34,7 @@ void main() {
       'invitation': t.invitation,
       'app': t.app?.toJson(),
       'last_used': t.lastUsed,
+      'suspended': t.suspended,
     };
     TokenRecord read(Map<String, Object?> json) => TokenRecord(
       id: json['id']! as String,
@@ -51,6 +52,7 @@ void main() {
           ? null
           : ClientApp.fromJson(json['app']! as Map<String, Object?>),
       lastUsed: json['last_used'] as int?,
+      suspended: json['suspended']! as bool,
     );
     final whole = _kept({
       'id': 'd_1',
@@ -64,12 +66,14 @@ void main() {
       'invitation': 'i_1',
       'app': {'name': 'Paper Shelf', 'version': '2.1.0'},
       'last_used': 60,
+      'suspended': true,
     });
     expect(write(read(whole)), whole);
     // And a store takes it back: the device goes on with the token it has
     final tokens = MemoryTokens();
     tokens.insert('hash', read(whole));
     expect(write(tokens.find('hash')!), whole);
+    expect(write(tokens.update('hash')!), whole);
   });
 
   test('a request', () {

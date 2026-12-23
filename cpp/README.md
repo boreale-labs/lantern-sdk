@@ -107,7 +107,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   the app of this one, signing out, and what its devices did, erased at once.
 - **Messages** (§ 5.9) with those who run the server, sent once however many
   times a cut makes the app send them, and an administrator's answers and
-  announcements; the event `message` says when to read again.
+  announcements; the event `message` says when to read again. An administrator's
+  message may also hold blocks of text, an image, buttons, a level and a way to
+  be shown (`rich_messages.hpp`), and ask for an answer.
 - **Telemetry** (§ 5.10, `telemetry.hpp`): what this console says of itself (its system,
   its games, its homebrew, the minutes played by week) to a server that asks for it, once
   its user agreed to each section and each use; nothing leaves outside of that agreement.
@@ -557,11 +559,32 @@ and `GET`/`POST <base>/v1/admin/messages`. The same `client_id` sent again gives
 `options.message_limits` (`MessageLimits`: a text's size in bytes, a minute, a day, how many are kept and for how
 long) an account gets `429`; what is old or expired is erased; an announcement is seen by the accounts there are when it
 is written. The event `message` gives each account its own count of unread ones, and never the text.
-`Server::write_message()` and `Server::messages()` are for the server's own pages. `MessageStore`
+`Server::write_message()` and `Server::messages()` are for the server's own pages.
+
+What the administrators may put beyond a text is `options.message_parts`, nothing by default:
+
+```cpp
+options.message_parts       = lantern::MessageParts::all();   // or some of them:
+options.message_parts.image = 0;                              // no image (512 KiB at most otherwise)
+options.message_parts.views = false;                          // nobody says what they saw
+```
+
+`MessageParts` holds the level `quiet`, the ways to be shown (`displays`), the blocks of `rich`, the bytes of an
+`image`, the kinds of `actions` and the `views`; the handshake announces them and what is not announced is refused.
+`Server::set_message_parts()` changes it while the server runs: a part turned off leaves the messages written before
+too, and turning `views` off erases what was seen. `Server::keep_message_image()` keeps a PNG or a JPEG for the messages
+to come (a day when none names it, then as long as its last message), and `Server::message_recipients()` gives the
+answers and, of the accounts that agreed alone, what they saw. The routes are `PUT .../messages/{id}/answer`,
+`GET .../messages/images/{sha256}`, `PATCH .../account` (`views`), `PUT .../admin/messages/images/{sha256}` and
+`GET .../admin/messages/{id}/recipients`. A server in C++ keeps no telemetry, so it takes no `targets`.
+
+`MessageStore`
 (`lantern/messages.hpp`) keeps them: `MemoryMessageStore`, or `DurableMessageStore` (below). Give the scopes `account`
 and `messages` to the accounts that should have them: a device paired before asks for them by pairing again. Deleting an
 account erases its activity and its messages with the rest. `unit/account_messages_tests.cpp` plays both families, and
-the contract of the stores.
+the contract of the stores; `unit/server_message_parts_tests.cpp` does it for what a message holds beyond its text. A
+`MessageStore` of the app's own keeps working as it is, for texts alone: to take the parts, it says `keeps_parts()` and
+implements what follows it in the class.
 
 **The apps' own backups** (§ 9.5; `options.app_backups`, an `AppBackupStore`, which needs accounts), for the scope
 `app_backups`, which `saves` does not give. A server does not take them until its owner says so:
@@ -688,7 +711,9 @@ server keeps across a restart, each its own blob:
   token they are about to hand over, so a restart cuts them and the device starts again.
 - `DurableRequestStore`: the requests.
 - `DurableActivityStore` and `DurableMessageStore`: what each account's devices did; the messages, who
-  sees each, and how far each account read.
+  sees each, how far each account read, the answers, what the accounts that agreed saw, and
+  the images, each in a blob of its own (`<name>.<sha256>`; with a name of more than 31 bytes
+  the store keeps texts alone).
 - `DurableSyncStore`: per account, the generation, the collections, their items and
   deletions (`<name>.<account>`), read the first time the account is asked for.
 - `DurableAppBackupStore`: the list of the apps' own backups (`<name>`), and the bytes of each in a blob of its own
@@ -743,7 +768,7 @@ loopback and JSON that is not compressed; with the token the run reaches
 **Lantern Core**, +titles, +homebrew, +saves, +cheats (a set written, replaced
 and deleted), +requests, +account (its devices and activity, its own alone, a download
 noted once, signing out), +messages (kept once, refused beyond the limits, answered, the
-event), +admin (accounts, pairings approved with a rating cap
+event; blocks, buttons, displays, the level `quiet`, an image, an answer to choose, what was seen), +admin (accounts, pairings approved with a rating cap
 that hides what is above it, devices revoked, an invitation redeemed, requests
 decided, an account deleted), +events (the stream and its resuming, the
 heartbeat, the streams a token holds, a revoked device's stream ended, the
@@ -1048,7 +1073,57 @@ client->remove_message(id);                   // from the account's view alone
 unless the user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23). With the scope `admin`,
 `admin_messages(user)` reads the conversations and `send_admin_message()` answers one account (`user`) or tells
 all of them (`everyone`). The event `message` (`read_message_event()`) says when to read again, and never holds
-the text.
+the text; `level` lets an app ring for nothing `quiet`.
+
+A message of the server may hold more than its text (`rich_messages.hpp`): a level, a way to be shown, blocks, an
+image, buttons. `shown_message()` says what to show of it from what the app can do and what its user allows; a part
+that is not known is never an error, and `body` is always enough. It draws nothing and allocates only the list of the
+buttons, so that an app on a small console shows what it has a screen for and leaves the rest:
+
+```cpp
+constexpr std::string_view buttons[] = {"open_title", "open_screen", "answer", "link"};   // those the app has
+constexpr std::string_view screens[] = {"downloads", "updates"};
+lantern::MessageAbilities able;
+able.actions = buttons;
+able.screens = screens;
+able.opening = true;                          // the only moment for a poster
+able.most    = "poster";                      // "banner" until the user allows posters for this server
+able.playing = false;                         // a game runs: nothing over it
+
+for (const auto& message : page.value()->items) {
+    const auto shown = lantern::shown_message(message, able);   // level, badge, display, rich, actions
+    if (message.image && shown.display != "list")
+        draw(client->message_image(*message.image));   // checked before it is decoded; nothing: show it without
+}
+client->answer_message(id, "yes");            // one of the choices of its button `answer`
+```
+
+Show one poster at a time, and let one press close it at once (L-5.9-31). An image is 512 KiB and 1280x720 at most: read it when the message is opened, not with the list. Before a link opens,
+ask, with its host (`link_host()`). Leave `get_title` out of `actions` where the app downloads nothing. The badge is
+`unread - unread_quiet`.
+
+`share_views(true)`, only when the user says so, lets the administrators see when a message was seen; `say_seen(ids)`
+then says it, for a text that was opened and read to its end or shown in a poster, and sends nothing while the account
+did not agree. An administrator's app writes the same parts, refused before they are sent when `limits` does not
+announce them:
+
+```cpp
+lantern::AdminMessageCreate message;
+message.client_id = *client->new_client_id();
+message.everyone  = true;
+lantern::Vector<lantern::MessageBlock> rich;
+rich.push_back(lantern::heading_block({{"Frostline Tales 1.3.0"}}));
+rich.push_back(lantern::paragraph_block({{"It repairs "}, {"the saves", true}, {"."}}));
+lantern::set_rich(message, std::move(rich));  // writes `body` too
+message.display = "banner";
+message.expires = "2027-01-05T18:00:00Z";     // a banner or a poster needs it
+message.image.emplace().sha256 = *client->keep_message_image(png);
+message.actions.push_back(lantern::answer_action({{"yes", "It works"}, {"no", "Still broken"}}));
+client->send_admin_message(message);
+client->admin_message_recipients(id);         // whom it went to and their answers
+```
+
+A recipient whose `views` is false does not share what it saw: never show it as "not seen" (L-5.9-59).
 
 What a server says of itself is the handshake's `about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client->server_icon()` gives its icon's bytes once checked (size, SHA-256, PNG or JPEG, a square of 64 to 512

@@ -1320,19 +1320,53 @@ inline lantern_message_subject* wrap_mutable(lantern::MessageSubject* value) noe
     return reinterpret_cast<lantern_message_subject*>(value);
 }
 
-inline const lantern::MessageRich* as(const lantern_message_rich* value) noexcept
+inline const lantern::MessageRun* as(const lantern_message_run* value) noexcept
 {
-    return reinterpret_cast<const lantern::MessageRich*>(value);
+    return reinterpret_cast<const lantern::MessageRun*>(value);
 }
-inline lantern::MessageRich* as_mutable(lantern_message_rich* value) noexcept
+inline lantern::MessageRun* as_mutable(lantern_message_run* value) noexcept
 {
-    return reinterpret_cast<lantern::MessageRich*>(value);
+    return reinterpret_cast<lantern::MessageRun*>(value);
 }
-inline const lantern_message_rich* wrap(const lantern::MessageRich* value) noexcept
+inline const lantern_message_run* wrap(const lantern::MessageRun* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_run*>(value);
+}
+inline lantern_message_run* wrap_mutable(lantern::MessageRun* value) noexcept
+{
+    return reinterpret_cast<lantern_message_run*>(value);
+}
+
+inline const lantern::MessageBlockItem* as(const lantern_message_block_item* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageBlockItem*>(value);
+}
+inline lantern::MessageBlockItem* as_mutable(lantern_message_block_item* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageBlockItem*>(value);
+}
+inline const lantern_message_block_item* wrap(const lantern::MessageBlockItem* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_block_item*>(value);
+}
+inline lantern_message_block_item* wrap_mutable(lantern::MessageBlockItem* value) noexcept
+{
+    return reinterpret_cast<lantern_message_block_item*>(value);
+}
+
+inline const lantern::MessageBlock* as(const lantern_message_rich* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageBlock*>(value);
+}
+inline lantern::MessageBlock* as_mutable(lantern_message_rich* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageBlock*>(value);
+}
+inline const lantern_message_rich* wrap(const lantern::MessageBlock* value) noexcept
 {
     return reinterpret_cast<const lantern_message_rich*>(value);
 }
-inline lantern_message_rich* wrap_mutable(lantern::MessageRich* value) noexcept
+inline lantern_message_rich* wrap_mutable(lantern::MessageBlock* value) noexcept
 {
     return reinterpret_cast<lantern_message_rich*>(value);
 }
@@ -1352,6 +1386,23 @@ inline const lantern_message_image* wrap(const lantern::MessageImage* value) noe
 inline lantern_message_image* wrap_mutable(lantern::MessageImage* value) noexcept
 {
     return reinterpret_cast<lantern_message_image*>(value);
+}
+
+inline const lantern::MessageChoice* as(const lantern_message_choice* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageChoice*>(value);
+}
+inline lantern::MessageChoice* as_mutable(lantern_message_choice* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageChoice*>(value);
+}
+inline const lantern_message_choice* wrap(const lantern::MessageChoice* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_choice*>(value);
+}
+inline lantern_message_choice* wrap_mutable(lantern::MessageChoice* value) noexcept
+{
+    return reinterpret_cast<lantern_message_choice*>(value);
 }
 
 inline const lantern::MessageAction* as(const lantern_message_action* value) noexcept
@@ -1437,6 +1488,57 @@ inline const lantern_admin_messages* wrap(const lantern::AdminMessages* value) n
 inline lantern_admin_messages* wrap_mutable(lantern::AdminMessages* value) noexcept
 {
     return reinterpret_cast<lantern_admin_messages*>(value);
+}
+
+inline const lantern::MessageRecipientAnswer* as(const lantern_message_recipient_answer* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageRecipientAnswer*>(value);
+}
+inline lantern::MessageRecipientAnswer* as_mutable(lantern_message_recipient_answer* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageRecipientAnswer*>(value);
+}
+inline const lantern_message_recipient_answer* wrap(const lantern::MessageRecipientAnswer* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_recipient_answer*>(value);
+}
+inline lantern_message_recipient_answer* wrap_mutable(lantern::MessageRecipientAnswer* value) noexcept
+{
+    return reinterpret_cast<lantern_message_recipient_answer*>(value);
+}
+
+inline const lantern::MessageRecipient* as(const lantern_message_recipient* value) noexcept
+{
+    return reinterpret_cast<const lantern::MessageRecipient*>(value);
+}
+inline lantern::MessageRecipient* as_mutable(lantern_message_recipient* value) noexcept
+{
+    return reinterpret_cast<lantern::MessageRecipient*>(value);
+}
+inline const lantern_message_recipient* wrap(const lantern::MessageRecipient* value) noexcept
+{
+    return reinterpret_cast<const lantern_message_recipient*>(value);
+}
+inline lantern_message_recipient* wrap_mutable(lantern::MessageRecipient* value) noexcept
+{
+    return reinterpret_cast<lantern_message_recipient*>(value);
+}
+
+inline const lantern::AdminMessageRecipients* as(const lantern_admin_message_recipients* value) noexcept
+{
+    return reinterpret_cast<const lantern::AdminMessageRecipients*>(value);
+}
+inline lantern::AdminMessageRecipients* as_mutable(lantern_admin_message_recipients* value) noexcept
+{
+    return reinterpret_cast<lantern::AdminMessageRecipients*>(value);
+}
+inline const lantern_admin_message_recipients* wrap(const lantern::AdminMessageRecipients* value) noexcept
+{
+    return reinterpret_cast<const lantern_admin_message_recipients*>(value);
+}
+inline lantern_admin_message_recipients* wrap_mutable(lantern::AdminMessageRecipients* value) noexcept
+{
+    return reinterpret_cast<lantern_admin_message_recipients*>(value);
 }
 
 inline const lantern::AppBackupEncryption* as(const lantern_app_backup_encryption* value) noexcept

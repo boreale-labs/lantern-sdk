@@ -58,13 +58,20 @@ final class _Waiting extends _Phase {
 }
 
 final class _Approved extends _Phase {
+  final String account;
   final String token;
   final List<String> granted;
   final RatingCap? ratingCap;
 
   /// The token is kept: a poll answers once it is.
   final Future<void> stored;
-  const _Approved(this.token, this.granted, this.ratingCap, this.stored);
+  const _Approved(
+    this.account,
+    this.token,
+    this.granted,
+    this.ratingCap,
+    this.stored,
+  );
 }
 
 final class _Refused extends _Phase {
@@ -434,7 +441,9 @@ mixin _AuthPart on _Core {
       }
     }
     return Caller(
-      state: account.frozen ? CallerState.frozen : CallerState.active,
+      state: account.frozen || record.suspended
+          ? CallerState.frozen
+          : CallerState.active,
       name: account.name,
       scopes: [
         for (final s in record.scopes)
@@ -721,7 +730,7 @@ mixin _PairingPart on _AuthPart {
     );
     // The phase changes before anything is awaited: a second approval of the
     // same pairing finds it no longer waiting.
-    entry.phase = _Approved(token, granted, ratingCap, stored);
+    entry.phase = _Approved(holder.name, token, granted, ratingCap, stored);
     try {
       await stored;
     } on Object catch (error) {
@@ -910,7 +919,13 @@ mixin _PairingPart on _AuthPart {
       );
       await stored;
       await _signedIn(redeemed.account, deviceId, device);
-      phase = _Approved(token, redeemed.scopes, redeemed.ratingCap, stored);
+      phase = _Approved(
+        redeemed.account,
+        token,
+        redeemed.scopes,
+        redeemed.ratingCap,
+        stored,
+      );
     }
     table.entries[poll] = _Entry(
       id: id,

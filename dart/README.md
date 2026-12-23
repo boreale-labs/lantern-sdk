@@ -380,8 +380,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   kept. `LanternServer.appBackupsMode` changes it while the server runs.
   `AppBackupLimits` says the largest one (8 MiB; up to 64), how many are kept for
   one homebrew, platform and device (10, the oldest dropped) and what one account
-  keeps in all (256 MiB, refused beyond). `MemoryAppBackups` is the only store so
-  far: for one that outlives a restart, implement the interface.
+  keeps in all (256 MiB, refused beyond). `MemoryAppBackups` loses them at a
+  restart; `FileAppBackups`, of the package `lantern_protocol_sqlite`, does not.
 
   Given a `TelemetryStore` (`ServerOptions.telemetry`, `MemoryTelemetry`), it
   keeps the consoles' `telemetry` (§ 5.10) for the accounts that agreed. It is
@@ -426,7 +426,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   that should have them; a device paired before asks for them by pairing again.
   A `Tokens` of the application's own implements `update` (the device's name,
   its app, when it last came), which must not bring back a token revoked
-  meanwhile. `ServerOptions.about` (`ServerAbout`: who runs the server, a text in
+  meanwhile. A `TokenRecord` that is `suspended` is a device its server's owner
+  holds back: it stays paired, and is answered as a frozen account's would be.
+  `ServerOptions.about` (`ServerAbout`: who runs the server, a text in
   one or several languages, an icon, a site, the account's page) is given to
   every caller, with or without a token: put in it only what may be public;
   `motds` gives the message of the day in several languages. A `MemoryLibrary`
@@ -450,11 +452,14 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   (`example/serve_accounts.dart` shows them: an invitation, an admin's token,
   activity and messages). The stores the library brings are in memory. The
   package [`lantern_protocol_sqlite`](sqlite/README.md), apart so that SQLite
-  stays optional, keeps the activity, the messages and the telemetry in files that
-  survive a restart (`SqliteActivity.open`, `SqliteMessages.open`,
-  `SqliteTelemetry.open`), the same files as the
-  Python, TypeScript, Rust and Go stores. For the rest, a server that must keep
-  its state implements the interfaces over its own database: every field of a
+  stays optional, keeps in files that survive a restart the accounts with their
+  devices and invitations (`SqliteAccounts.open`), the requests
+  (`SqliteRequests.open`), the sync data (`SqliteSync.open`), the activity, the
+  messages and the telemetry (`SqliteActivity.open`, `SqliteMessages.open`,
+  `SqliteTelemetry.open`) and the apps' own backups (`FileAppBackups.open`, a
+  folder), all in the Python stores' own format. For the save backups, or to keep
+  the rest elsewhere, a server implements the interfaces over its own storage:
+  every field of a
   `TokenRecord`, a `StoredRequest`, an `UploadSession` and an
   `AccountInvitation` is given to its constructor, so it can make again what it
   reads. Give them all: an `expires`, a `key` or a `ratingCap` left out gives a

@@ -326,13 +326,10 @@ extension _Admin on LanternServer {
     // A copy: the table changes while the loop waits for the store
     for (final entry in gate.pairings.entries.values.toList()) {
       final phase = entry.phase;
-      if (phase is _Approved) {
-        final hash = tokenHash(phase.token);
-        final record = await gate.auth.tokens.find(hash);
-        if (record != null && record.account == account) {
-          await gate.auth.tokens.revoke(hash);
-          entry.phase = const _Refused();
-        }
+      // Refused even when the store has let the token go with its account
+      if (phase is _Approved && phase.account == account) {
+        entry.phase = const _Refused();
+        await gate.auth.tokens.revoke(tokenHash(phase.token));
       }
     }
   }

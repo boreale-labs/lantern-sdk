@@ -62,7 +62,7 @@ class Drift(unittest.TestCase):
         real = site_data.text
         try:
             site_data.text = lambda path: (  # type: ignore[assignment]
-                json.dumps({"gestures": [{"id": "x", "spec": "1", "calls": {"python": "no_such_call_anywhere"}}]})
+                json.dumps({"gestures": [{"id": "x", "spec": "1", "calls": {"python": "no_such_call"}, "where": {"python": "README.md"}}]})
                 if path == "tools/sdk-calls.json"
                 else real(path)
             )

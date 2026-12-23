@@ -1,7 +1,7 @@
 name: lantern_protocol_sqlite
 description: >-
-  What a Lantern server keeps across a restart, in SQLite files: the accounts'
-  activity and the messages, for the server of package:lantern_protocol.
+  What a Lantern server keeps across a restart, in SQLite files: accounts,
+  requests, sync, activity, messages and telemetry, for package:lantern_protocol.
 version: 0.5.0 # x-release-please-version
 repository: https://github.com/boreale-labs/lantern-sdk
 homepage: https://lantern.boreale.dev/
