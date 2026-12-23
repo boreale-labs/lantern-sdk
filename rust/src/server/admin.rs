@@ -672,6 +672,8 @@ impl Server {
             }
             Err(error) => return Err(self.admin_failed(request, &error)),
         }
+        // A request that had read its token may still write for it.
+        self.underway.settle();
         // Each of them, even when one fails: an account made again under the name finds nothing.
         let erased = [
             self.forget_invitations(request, admin, name),

@@ -223,7 +223,7 @@ export abstract class AppMessages extends AppAccount {
    */
   async writeMessage(body: string, options: WriteMessageOptions): Promise<StoredMessage> {
     const doc = administeredDoc(body, { ...options, clientId: options.clientId ?? newClientId() });
-    return (await this.writeAsServer(doc, options.by ?? ""))[0];
+    return (await this.underway.run(() => this.writeAsServer(doc, options.by ?? "")))[0];
   }
 
   /**
@@ -252,11 +252,13 @@ export abstract class AppMessages extends AppAccount {
     for (const [user, asked] of [...byUser].sort(([a], [b]) => compareKeys([a], [b]))) {
       const clientId = sha256Hex(utf8(`${send}\n${user}`));
       const doc = administeredDoc(body, { ...options, clientId, user });
-      await telemetry.chosen(user, asked, async (chosen) => {
-        if (chosen.length === 0 || (await (this.accounts as Accounts).user(user)) === undefined) return;
-        const targets = chosen.map(({ console: id, homebrew, device }) => ({ console: id, homebrew, device }));
-        out.push((await this.writeAsServer(doc, options.by ?? "", targets))[0]);
-      });
+      await this.underway.run(() =>
+        telemetry.chosen(user, asked, async (chosen) => {
+          if (chosen.length === 0 || (await (this.accounts as Accounts).user(user)) === undefined) return;
+          const targets = chosen.map(({ console: id, homebrew, device }) => ({ console: id, homebrew, device }));
+          out.push((await this.writeAsServer(doc, options.by ?? "", targets))[0]);
+        }),
+      );
     }
     return out;
   }

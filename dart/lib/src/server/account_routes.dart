@@ -382,9 +382,11 @@ extension _OwnAccount on LanternServer {
     String? titleId,
     String? homebrew,
     String? name,
-  }) async {
+  }) => _underway.run(() async {
     final store = _activity;
-    if (store == null) {
+    // Nothing is kept for an account deleted meanwhile (L-5.7-7)
+    if (store == null ||
+        await _pairingGate().auth.accounts.account(user) == null) {
       return;
     }
     await _purgeActivity(store);
@@ -403,7 +405,7 @@ extension _OwnAccount on LanternServer {
       ),
       _now() - _sameDownload,
     );
-  }
+  });
 
   /// Erases what is older than `activityDays` (L-5.8-12), once a minute at
   /// most.

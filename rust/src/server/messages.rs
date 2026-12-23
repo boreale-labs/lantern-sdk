@@ -1248,6 +1248,7 @@ impl Server {
         message: &AdminMessageCreate,
         by: &str,
     ) -> Result<StoredMessage, Problem> {
+        let _work = self.underway.begin();
         let (message, subject) = self.own_draft(message)?;
         self.write_as_server(&Request::internal(), &message, subject, by)
             .map(|(kept, _)| kept)
@@ -1297,6 +1298,7 @@ impl Server {
         consoles: &[StoredTelemetry],
         by: &str,
     ) -> Result<Vec<StoredMessage>, Problem> {
+        let _work = self.underway.begin();
         let gate = self.pairing_gate()?;
         let records = self.records()?;
         self.mailbox()?;

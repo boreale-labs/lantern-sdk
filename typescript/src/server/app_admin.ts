@@ -215,6 +215,7 @@ export abstract class AppAdmin extends AppTelemetry {
       if (e instanceof AccountError) throw new HttpProblem(e.status, e.code, e.detail);
       throw e;
     }
+    await this.underway.settle(); // a request that had read its token may still write for it
     // Its save backups, uploads, requests, sync data, activity, telemetry, messages, events and its apps' own backups (whatever
     // their mode) with it (SPEC.md § 5.7, L-5.7-6, L-5.7-7).
     await this.syncStore?.forget(name);

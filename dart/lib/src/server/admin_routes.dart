@@ -705,6 +705,8 @@ extension AccountAdministration on LanternServer {
       }
       rethrow;
     }
+    // A request that had read its token may still write for it
+    await _underway.settle();
     // The invitations, the devices and the pairings of the account, at once.
     for (final i in await admin.invitations()) {
       if (i.user == name) {

@@ -548,6 +548,9 @@ public sealed partial class LanternServer
             throw notFound;
         }
 
+        // A long poll waits, and writes nothing; deleting an account waits for the others
+        var waits = segments is ["events"] or ["changes"] || (request.Method == "DELETE" && segments is ["admin", "users", _]);
+        using var work = waits ? null : _underway.Begin();
         var who = await CallerOfAsync(request, ct).ConfigureAwait(false);
         await DeviceUsedAsync(who, ct).ConfigureAwait(false);
         var route = routes.Find(r => r.Methods.Contains(request.Method))

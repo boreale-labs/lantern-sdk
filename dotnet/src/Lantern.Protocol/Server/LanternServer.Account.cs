@@ -130,6 +130,12 @@ public sealed partial class LanternServer
             return;
         }
 
+        using var work = _underway.Begin();
+        if (await gate.Auth.Accounts.AccountAsync(user, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return; // nothing is kept for an account deleted meanwhile (L-5.7-7)
+        }
+
         await PurgeActivityAsync(store, cancellationToken).ConfigureAwait(false);
         var now = Now();
         var item = new StoredActivity("a_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 9)), user, kind, now, device, deviceId)

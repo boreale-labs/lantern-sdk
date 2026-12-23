@@ -281,6 +281,10 @@ impl Server {
         let (Some(store), Some(gate)) = (&self.activity.store, &self.gate) else {
             return;
         };
+        let _work = self.underway.begin();
+        if !self.remains(user) {
+            return;
+        }
         let now = self.now();
         let id = format!("a_{}", to_base64url(&random(gate.auth.entropy.as_ref(), 9)));
         let mut item = StoredActivity::new(&id, user, kind, now, device, device_id);
@@ -295,6 +299,21 @@ impl Server {
             .and_then(|()| store.add(item, now - DAY));
         if let Err(error) = kept {
             self.failed(&Request::internal(), &error.to_string());
+        }
+    }
+
+    /// Whether something may still be kept for `user`: not for an account deleted meanwhile
+    /// (L-5.7-7). A store that fails is told, and keeps nothing.
+    pub(super) fn remains(&self, user: &str) -> bool {
+        let Some(gate) = &self.gate else {
+            return true;
+        };
+        match gate.auth.accounts.account(user) {
+            Ok(found) => found.is_some(),
+            Err(error) => {
+                self.failed(&Request::internal(), &error.to_string());
+                false
+            }
         }
     }
 
