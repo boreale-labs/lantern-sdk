@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 JigSawFr
 // SPDX-License-Identifier: MIT
 
-/// End-to-end encrypted save backups (SPEC.md § 9.4), scheme
-/// `lantern-save-e2e-1`: a backup encrypted on the device with a key its
+/// End-to-end encrypted backups: of saves (SPEC.md § 9.4), scheme
+/// `lantern-save-e2e-1`, and of an app's own data (§ 9.5), scheme
+/// `lantern-app-e2e-1`. A backup is encrypted on the device with a key its
 /// user's devices alone hold, so that the server keeps bytes it cannot read.
 ///
 /// - The save key's **id** and **wrapping key** come from it by HKDF-SHA-256
@@ -15,11 +16,15 @@
 /// - The key travels as a **recovery phrase** in the pairing alphabet (56
 ///   symbols with a 24-bit check, `7KQ2-MZ4P-…`) or a **QR code**'s text
 ///   (`LANTERN-SAVE-KEY-1:` and the 56 symbols).
+/// - An **app's own backup** is the same construction under the same key and
+///   phrase, but for its first bytes (`LTNAPP01`) and a wrapping key of each
+///   homebrew's own: give `homebrew`, its id, to the functions below. One made
+///   for a homebrew opens neither for another nor as a save's.
 ///
 /// The primitives are the pure-Dart ones of `package:cryptography`, so this
 /// runs on the VM and on the web; their operations answer with a [Future].
 /// Every function is checked byte for byte against the specification's vectors
-/// (`vectors/encrypted-saves.json`).
+/// (`vectors/encrypted-saves.json`, `vectors/app-backups.json`).
 library;
 
 import 'dart:convert';
@@ -31,16 +36,19 @@ import 'package:cryptography/dart.dart';
 import 'bytes.dart';
 import 'client.dart' show Entropy;
 import 'digest.dart';
-import 'documents.dart' show e2eScheme;
+import 'documents.dart' show e2eAppScheme, e2eScheme;
 import 'error.dart';
-import 'vocabulary.dart' show codeAlphabet;
+import 'vocabulary.dart' show codeAlphabet, isHomebrewId;
 
 /// The scheme's name, in `Lantern-Save-Encryption` and in a save's
 /// `encryption`.
 const String e2eSchemeName = e2eScheme;
 
-/// A backup's first 8 bytes.
+/// The first 8 bytes of a save's backup.
 final Uint8List e2eMagic = Uint8List.fromList(utf8.encode('LTNE2E01'));
+
+/// The first 8 bytes of an app's own backup (SPEC.md § 9.5).
+final Uint8List e2eAppMagic = Uint8List.fromList(utf8.encode('LTNAPP01'));
 
 /// The header: magic 8, key id 8, wrap nonce 24, the wrapped file key 32 and its
 /// tag 16.
@@ -70,6 +78,7 @@ final Uint8List _infoId = Uint8List.fromList(
 final Uint8List _infoWrap = Uint8List.fromList(
   utf8.encode('lantern-save-e2e-1 wrap'),
 );
+const String _infoWrapApp = 'lantern-app-e2e-1 wrap ';
 final Uint8List _checkLabel = Uint8List.fromList(
   utf8.encode('lantern-save-key'),
 );
@@ -211,8 +220,22 @@ final class SaveKey {
   /// The key's 32 bytes: for the system's key store, never for a server.
   Uint8List get raw => Uint8List.fromList(_raw);
 
-  /// The wrapping key, from which the file key of each backup is sealed.
+  /// The wrapping key, from which the file key of each save's backup is sealed.
   Uint8List get wrappingKey => Uint8List.fromList(_wrapping);
+
+  /// What wraps the file keys of the own backups of the homebrew of that id
+  /// (SPEC.md § 9.5).
+  ///
+  /// Throws a [DocumentException] when [homebrew] is not a homebrew's id.
+  Future<Uint8List> appWrappingKey(String homebrew) async {
+    if (!isHomebrewId(homebrew)) {
+      throw const DocumentException("not a homebrew's id", 'homebrew');
+    }
+    return hkdfSha256(_raw, utf8.encode('$_infoWrapApp$homebrew'), e2eKey);
+  }
+
+  Future<Uint8List> _wrappingFor(String? homebrew) async =>
+      homebrew == null ? _wrapping : await appWrappingKey(homebrew);
 
   /// The recovery phrase: the key and 3 bytes of check, 56 symbols in 14
   /// groups of 4. Show it only when the user asks, on the device's own screen
@@ -331,15 +354,17 @@ const List<int> _pow256 = <int>[
 
 /// A header from the file key and wrap nonce given: for the vectors; a backup
 /// has a new file key and nonce from the secure random source (L-9.4-3), as
-/// [newHeader] draws them.
+/// [newHeader] draws them. [homebrew] is the id of the homebrew whose own backup
+/// it is (SPEC.md § 9.5); `null` for a save's.
 ///
-/// Throws a [DocumentException] when the file key is not 32 bytes or the nonce
-/// 24.
+/// Throws a [DocumentException] when the file key is not 32 bytes, the nonce 24
+/// or [homebrew] a homebrew's id.
 Future<Uint8List> makeHeader(
   SaveKey key,
   List<int> fileKey,
-  List<int> wrapNonce,
-) async {
+  List<int> wrapNonce, {
+  String? homebrew,
+}) async {
   if (fileKey.length != e2eKey || wrapNonce.length != e2eNonce) {
     throw const DocumentException('a file key is 32 bytes, a wrap nonce 24');
   }
@@ -347,9 +372,12 @@ Future<Uint8List> makeHeader(
   if (id == null) {
     throw const DocumentException('a key id is hexadecimal');
   }
-  final start = Uint8List.fromList([...e2eMagic, ...id]);
+  final start = Uint8List.fromList([
+    ...homebrew == null ? e2eMagic : e2eAppMagic,
+    ...id,
+  ]);
   final wrapped = await xchacha20Poly1305Seal(
-    key._wrapping,
+    await key._wrappingFor(homebrew),
     wrapNonce,
     fileKey,
     start,
@@ -357,38 +385,47 @@ Future<Uint8List> makeHeader(
   return Uint8List.fromList([...start, ...wrapNonce, ...wrapped]);
 }
 
-/// A new backup's header: a new file key and wrap nonce from [entropy].
-Future<Uint8List> newHeader(SaveKey key, Entropy entropy) {
+/// A new backup's header: a new file key and wrap nonce from [entropy];
+/// [homebrew] as [makeHeader] takes it.
+Future<Uint8List> newHeader(SaveKey key, Entropy entropy, {String? homebrew}) {
   final fileKey = Uint8List(e2eKey);
   final wrapNonce = Uint8List(e2eNonce);
   entropy(fileKey);
   entropy(wrapNonce);
-  return makeHeader(key, fileKey, wrapNonce);
+  return makeHeader(key, fileKey, wrapNonce, homebrew: homebrew);
 }
 
 /// The key id a backup names.
 ///
-/// Throws a [RefusedBackupException] when its bytes do not begin as a
-/// backup's.
-String keyIdOf(List<int> header) {
+/// Throws a [RefusedBackupException] when its bytes do not begin as a save's
+/// backup, or with [app] as an app's own (SPEC.md § 9.5).
+String keyIdOf(List<int> header, {bool app = false}) {
+  final expected = app ? e2eAppMagic : e2eMagic;
   if (header.length >= 16) {
     var magic = true;
     for (var i = 0; i < 8; i++) {
-      magic = magic && header[i] == e2eMagic[i];
+      magic = magic && header[i] == expected[i];
     }
     if (magic) {
       return toHex(header.sublist(8, 16));
     }
   }
-  throw _refused('not a lantern-save-e2e-1 backup: no LTNE2E01 header');
+  throw _refused(
+    'not a ${app ? e2eAppScheme : e2eScheme} backup: '
+    'no ${ascii.decode(expected)} header',
+  );
 }
 
 /// The file key a header wraps.
 ///
-/// Throws a [RefusedBackupException] for another key's backup or a header
-/// changed.
-Future<Uint8List> openHeader(SaveKey key, List<int> header) async {
-  final found = keyIdOf(header);
+/// Throws a [RefusedBackupException] for another key's backup, another
+/// homebrew's or a header changed; [homebrew] as [makeHeader] takes it.
+Future<Uint8List> openHeader(
+  SaveKey key,
+  List<int> header, {
+  String? homebrew,
+}) async {
+  final found = keyIdOf(header, app: homebrew != null);
   if (header.length < e2eHeader) {
     throw _refused('the header is cut');
   }
@@ -396,14 +433,15 @@ Future<Uint8List> openHeader(SaveKey key, List<int> header) async {
     throw _refused('a backup of the key $found, not of ${key.keyId}');
   }
   final opened = await xchacha20Poly1305Open(
-    key._wrapping,
+    await key._wrappingFor(homebrew),
     header.sublist(16, 40),
     header.sublist(40, e2eHeader),
     header.sublist(0, 16),
   );
   if (opened == null) {
     throw _refused(
-      'the file key does not open: another key, or a header changed',
+      "the file key does not open: another key, another homebrew's backup, "
+      'or a header changed',
     );
   }
   return opened;
@@ -436,19 +474,21 @@ Stream<Uint8List> _pieces(Stream<List<int>> source, int size) async* {
 
 /// The encrypted backup of what [archive] yields, under [header] (from
 /// [newHeader]), as a stream: the header, then one sealed chunk at a time. The
-/// archive and the backup are never both held whole.
+/// archive and the backup are never both held whole. [homebrew] is the one the
+/// header was made for.
 ///
 /// Throws a [RefusedBackupException] when the header is not [key]'s.
 Stream<Uint8List> encryptStream(
   SaveKey key,
   Stream<List<int>> archive,
-  List<int> header,
-) async* {
+  List<int> header, {
+  String? homebrew,
+}) async* {
   if (header.length < e2eHeader) {
     throw _refused('the header is cut');
   }
   final head = Uint8List.fromList(header.sublist(0, e2eHeader));
-  final fileKey = await openHeader(key, head);
+  final fileKey = await openHeader(key, head, homebrew: homebrew);
   yield head;
   var index = 0;
   Uint8List? pending;
@@ -574,16 +614,24 @@ final class SealedSource {
   }
 }
 
-/// The encrypted backup of [archive], under [header] (from [newHeader]).
+/// The encrypted backup of [archive], under [header] (from [newHeader]);
+/// [homebrew] is the one the header was made for. The same three give the same
+/// bytes.
 ///
 /// Throws a [RefusedBackupException] when the header is not [key]'s.
 Future<Uint8List> encryptBackup(
   SaveKey key,
   List<int> archive,
-  List<int> header,
-) async {
+  List<int> header, {
+  String? homebrew,
+}) async {
   final out = BytesBuilder(copy: false);
-  await for (final part in encryptStream(key, Stream.value(archive), header)) {
+  await for (final part in encryptStream(
+    key,
+    Stream.value(archive),
+    header,
+    homebrew: homebrew,
+  )) {
     out.add(part);
   }
   return out.takeBytes();
@@ -596,8 +644,14 @@ Future<Uint8List> encryptBackup(
 /// emitted is not an archive. Restore nothing of it (L-9.4-1): write to a
 /// temporary file and keep it only on success.
 ///
-/// Throws a [RefusedBackupException] for anything § 9.4 refuses.
-Stream<Uint8List> decryptStream(SaveKey key, Stream<List<int>> backup) async* {
+/// Throws a [RefusedBackupException] for anything § 9.4 refuses. [homebrew] is
+/// the id of the homebrew whose own backup it must be (§ 9.5); `null` for a
+/// save's.
+Stream<Uint8List> decryptStream(
+  SaveKey key,
+  Stream<List<int>> backup, {
+  String? homebrew,
+}) async* {
   const size = e2eChunk + e2eTag;
   final head = BytesBuilder(copy: false);
   late Uint8List fileKeyOf;
@@ -649,7 +703,7 @@ Stream<Uint8List> decryptStream(SaveKey key, Stream<List<int>> backup) async* {
         from = take;
         if (need == 0) {
           headBytes = head.takeBytes();
-          fileKeyOf = await openHeader(key, headBytes);
+          fileKeyOf = await openHeader(key, headBytes, homebrew: homebrew);
         }
       }
       if (from < part.length) {
@@ -658,7 +712,7 @@ Stream<Uint8List> decryptStream(SaveKey key, Stream<List<int>> backup) async* {
     }
     if (need > 0) {
       final partial = head.takeBytes();
-      keyIdOf(partial);
+      keyIdOf(partial, app: homebrew != null);
       throw _refused('the header is cut');
     }
   }
@@ -673,18 +727,28 @@ Stream<Uint8List> decryptStream(SaveKey key, Stream<List<int>> backup) async* {
   yield await open(pending ?? Uint8List(0), true);
 }
 
-/// The archive of an encrypted backup.
+/// The archive of an encrypted backup; [homebrew] as [decryptStream] takes it.
 ///
 /// Throws a [RefusedBackupException] for anything § 9.4 refuses: another key,
 /// a header or a chunk that does not open, a last chunk not marked last, bytes
 /// after it. Restore nothing of it (L-9.4-1).
-Future<Uint8List> decryptBackup(SaveKey key, List<int> data) async {
+Future<Uint8List> decryptBackup(
+  SaveKey key,
+  List<int> data, {
+  String? homebrew,
+}) async {
   final out = BytesBuilder(copy: false);
-  await for (final part in decryptStream(key, Stream.value(data))) {
+  await for (final part in decryptStream(
+    key,
+    Stream.value(data),
+    homebrew: homebrew,
+  )) {
     out.add(part);
   }
   return out.takeBytes();
 }
 
-/// `Lantern-Save-Encryption` of a backup sent in one request (SPEC.md § 9.4).
-String encryptionHeader(String keyId) => '$e2eScheme; key_id=$keyId';
+/// `Lantern-Save-Encryption` of a backup sent in one request (SPEC.md § 9.4), or
+/// with [app] of an app's own (§ 9.5).
+String encryptionHeader(String keyId, {bool app = false}) =>
+    '${app ? e2eAppScheme : e2eScheme}; key_id=$keyId';

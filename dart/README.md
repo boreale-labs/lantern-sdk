@@ -27,14 +27,14 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pairing` | ✓ | ✓ |
 | `signatures` | ✓ | ✓ |
 | `admin` | ✓ | ✓ |
-| `events` | – | ✓ |
-| `peers` | – | ✓ |
-| `sync` | – | ✓ |
-| `encrypted_saves` | – | ✓ |
-| `deltas` | – | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
 | `account` | ✓ | ✓ |
 | `messages` | ✓ | ✓ |
-| `app_backups` | – | – |
+| `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 <!-- families:end -->
 
@@ -245,6 +245,30 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `downloadAppWithSeeds` and `downloadPackageWithSeeds` read only the chunks
   a file lacks, by `Range`, and fall back to the whole file when the index or
   an answer cannot be trusted.
+- **An app's own backups** (SPEC.md § 9.5, scope `app_backups`): what a homebrew
+  holds of its user (lists, settings), under the same `SaveKey` as the saves,
+  always encrypted, and never read by the server:
+
+  ```dart
+  const app = 'org.example.frostline-notes';
+  if (await client.appBackupsOpen()) { // offered, and not closed to new ones
+    final header = await newHeader(key, secureEntropy, homebrew: app);
+    final sealed = await encryptBackup(key, content, header, homebrew: app);
+    await client.sendAppBackup(app, sealed);
+  }
+  final page = await client.appBackups(const AppBackupFilter(homebrew: app));
+  final back = await client.openAppBackup(app, page.items.first, key);
+  ```
+
+  `sendAppBackup` takes bytes already sealed, never the content nor the key, and
+  refuses before anything leaves what is not sealed so, what is above the
+  server's limit, and a server that offers none. After a cut, send the same bytes
+  again: the server answers with the backup it has. `openAppBackup` downloads
+  nothing that `key` cannot open, and a backup made for one homebrew opens for no
+  other. `allAppBackups`, `deleteAppBackup` and `deleteAppBackups` do the rest.
+  Asking the user before the first one and before a restore, and keeping tokens
+  and keys out of it, are the app's; a console paired before must be paired again
+  to hold the scope.
 - **Static libraries** (SPEC.md § 21): `StaticLibrary.open` reads one from a
   `TransportSource` (a web host) or a `FolderSource` (`io.dart`); `findLibrary`
   tells a server from a static library at an address. A newer `schema` is a
@@ -329,8 +353,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `admin` (§ 5.7: accounts, devices, pairings waiting, invitations and the
   requests of every account) over an `AccountAdmin` (`MemoryAccounts` is one),
   with invitations a device pairs with (§ 5.5) and `deleteAccount`, which
-  erases an account's devices, backups, requests, activity, messages and
-  telemetry together. Every account also sees its own devices (`account`, § 5.8: their
+  erases an account's devices, backups, its apps' own ones, requests, activity,
+  messages and telemetry together. Every account also sees its own devices (`account`, § 5.8: their
   names, renaming, signing out, a frozen account's device too; a device's key
   and address are never shown) and, given an `ActivityStore`
   (`ServerOptions.activity`, `MemoryActivity`), what they did, for
@@ -348,6 +372,16 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `messageRecipients` are for the server's own pages. A `MessageStore` of the
   application's own has these methods to add (`answer`, `saw`, `recipients`,
   `keepImage`, `targets`, `untarget`…, and what `add` is given).
+
+  Given an `AppBackupStore` (`ServerOptions.appBackups`, `AppBackupOptions`), it
+  keeps the apps' own backups (`app_backups`, § 9.5), which it cannot read, for
+  the accounts that hold the scope. It is `AppBackupsMode.off` until the owner
+  says `open`; `closed` takes no new one, and still lists, gives and erases those
+  kept. `LanternServer.appBackupsMode` changes it while the server runs.
+  `AppBackupLimits` says the largest one (8 MiB; up to 64), how many are kept for
+  one homebrew, platform and device (10, the oldest dropped) and what one account
+  keeps in all (256 MiB, refused beyond). `MemoryAppBackups` is the only store so
+  far: for one that outlives a restart, implement the interface.
 
   Given a `TelemetryStore` (`ServerOptions.telemetry`, `MemoryTelemetry`), it
   keeps the consoles' `telemetry` (§ 5.10) for the accounts that agreed. It is

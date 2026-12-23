@@ -15,7 +15,8 @@
 /// `homebrew`, `cheats`, which a [LanternLibrary] offers), the way to a
 /// token: pairing (SPEC.md § 5.2), invitations (§ 5.5) and signed requests
 /// (§ 5.4), and what belongs to accounts: save backups (`saves`,
-/// `encrypted_saves`, § 9, in [ServerOptions.saves]), `requests` (§ 11, in
+/// `encrypted_saves`, § 9, in [ServerOptions.saves]), the apps' own backups
+/// (`app_backups`, § 9.5, in [ServerOptions.appBackups]), `requests` (§ 11, in
 /// [ServerOptions.requests]), the account itself (`account`, § 5.8, its
 /// activity in [ServerOptions.activity]), its messages with the administrators
 /// (`messages`, § 5.9, in [ServerOptions.messages]) and the administration
@@ -33,6 +34,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:libcompress/libcompress.dart' show BrotliCodec, ZstdCodec;
@@ -40,7 +42,9 @@ import 'package:libcompress/libcompress.dart' show BrotliCodec, ZstdCodec;
 import '../bytes.dart' show fromBase64, toBase64, toHex;
 import '../client.dart' show Entropy, secureEntropy;
 import '../digest.dart' show digestSha256, formatDigest, sha256Hex;
+import '../documents.dart' show e2eAppScheme;
 import '../documents.dart' as docs show schema, schemaOf;
+import '../e2e.dart' show e2eHeader, e2eTag, keyIdOf;
 import '../error.dart';
 import '../generated/models.dart' hide scopes;
 import '../generated/models.dart' as gen show scopes;
@@ -60,6 +64,7 @@ import '../variants.dart' show formatWord, requiresToken, wordsMax;
 import '../vocabulary.dart' as vocabulary;
 import 'about.dart';
 import 'activity.dart';
+import 'app_backups.dart';
 import 'auth.dart';
 import 'compression_cache.dart';
 import 'events.dart';
@@ -76,6 +81,7 @@ import 'telemetry.dart';
 import 'time.dart';
 
 part 'account_routes.dart';
+part 'app_backups_routes.dart';
 part 'cors.dart';
 part 'events_routes.dart';
 part 'messages_routes.dart';
@@ -185,6 +191,12 @@ final class ServerOptions {
   /// belong to accounts: it needs [auth].
   final SaveOptions? saves;
 
+  /// The apps' own backups (SPEC.md § 9.5), which this server cannot read: it
+  /// takes none in clear, and asks for no key. `null` offers none, and so does
+  /// their [AppBackupOptions.mode] until the server's owner changes it. They
+  /// belong to the accounts that hold the scope `app_backups`: it needs [auth].
+  final AppBackupOptions? appBackups;
+
   /// Where the requests of the accounts are kept (SPEC.md § 11); `null` offers
   /// none. They belong to accounts: it needs [auth].
   final RequestStore? requests;
@@ -268,6 +280,7 @@ final class ServerOptions {
     this.onError,
     this.auth,
     this.saves,
+    this.appBackups,
     this.requests,
     this.activity,
     this.activityDays = 30,
@@ -428,6 +441,8 @@ final class LanternServer extends _Core
   final int Function() _clock;
   Future<void> _cheatsTail = Future<void>.value();
   final SaveOptions? _saves;
+  final AppBackupOptions? _appBackups;
+  AppBackupsMode _appBackupsMode;
   final RequestStore? _requests;
   final SyncStore? _sync;
   final int _syncItems;
@@ -438,6 +453,7 @@ final class LanternServer extends _Core
   final EventOptions? _eventOptions;
   final Map<String, int> _openStreams = <String, int>{};
   final _Serial _savesLock = _Serial();
+  final _Serial _appBackupsLock = _Serial();
   final _Serial _requestsLock = _Serial();
   final ActivityStore? _activity;
   final int _activityDays;
@@ -485,6 +501,8 @@ final class LanternServer extends _Core
       _bodyIdle = o.bodyIdleTimeout,
       _gate = o.auth == null ? null : _Gate(o.auth!),
       _saves = o.saves,
+      _appBackups = o.appBackups,
+      _appBackupsMode = o.appBackups?.mode ?? AppBackupsMode.off,
       _requests = o.requests,
       _activity = o.activityDays > 0 ? o.activity : null,
       _activityDays = o.activity == null ? 0 : o.activityDays,
@@ -612,14 +630,15 @@ final class LanternServer extends _Core
     final saves = options.saves;
     if (auth == null &&
         (saves != null ||
+            options.appBackups != null ||
             options.requests != null ||
             options.sync != null ||
             options.activity != null ||
             options.messages != null ||
             options.telemetry != null)) {
       throw const DocumentException(
-        'backups, requests, sync, activity, messages and telemetry belong to '
-            'accounts: give auth',
+        "backups, the apps' own ones, requests, sync, activity, messages and "
+            'telemetry belong to accounts: give auth',
         'auth',
       );
     }
@@ -665,6 +684,10 @@ final class LanternServer extends _Core
           'saves.limits.chunk',
         );
       }
+    }
+    final appProblem = options.appBackups?.limits.problem;
+    if (appProblem != null) {
+      throw DocumentException(appProblem.$2, appProblem.$1);
     }
     List<String>? fixed;
     final platforms = options.platforms;
@@ -722,7 +745,8 @@ final class LanternServer extends _Core
   void shutdown({int retry = 30}) => _hub?.shutdown(retry);
 
   /// The most a request body may be: a longer one is a 413. Save backups sent
-  /// in one request, and telemetry, may make it longer than [bodyLimit].
+  /// in one request, the apps' own ones and telemetry may make it longer than
+  /// [bodyLimit].
   int get requestBodyLimit => _bodyMax;
 
   /// The most a request body may take in all ([ServerOptions.bodyTimeout]).
@@ -733,10 +757,13 @@ final class LanternServer extends _Core
 
   @override
   int get _bodyMax {
-    // The settings of telemetry may change while the server runs
-    final most = telemetry == null ? bodyLimit : telemetrySizeLimit;
-    final body = _saves?.limits.body ?? 0;
-    return body > most ? body : most;
+    // The settings of telemetry and the mode of the apps' own backups may
+    // change while the server runs
+    return [
+      telemetry == null ? bodyLimit : telemetrySizeLimit,
+      _saves?.limits.body ?? 0,
+      _appBackups?.limits.size ?? 0,
+    ].reduce(max);
   }
 
   /// Whether [path] is one of the server's: the handshake, or below its base.
@@ -957,6 +984,7 @@ final class LanternServer extends _Core
       'admin',
       'account',
       'messages',
+      'app_backups',
       'telemetry',
       'events',
       'sync',
@@ -991,6 +1019,9 @@ final class LanternServer extends _Core
     final parts = messages == null ? const MessageParts.none() : _parts;
     final telemetered = features['telemetry'] == docs.schema ? telemetry : null;
     final asked = telemetered?.settings;
+    final appLimits = features['app_backups'] == docs.schema
+        ? _appBackups?.limits
+        : null;
     final hello = Handshake(
       schema: docs.schema,
       uid: _uid,
@@ -1043,6 +1074,12 @@ final class LanternServer extends _Core
         messageRich: parts.rich == 0 ? null : parts.rich,
         messageImage: parts.image == 0 ? null : parts.image,
         messageViews: parts.views ? true : null,
+        appBackupSize: appLimits?.size,
+        appBackupsKept: appLimits?.kept,
+        appBackupsNew:
+            appLimits != null && _appBackupsMode == AppBackupsMode.closed
+            ? false
+            : null,
         telemetrySize: asked?.size,
         telemetryDays: asked?.days,
         // Without it, there is no limit (L-5.10-35)
