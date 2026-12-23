@@ -39,7 +39,7 @@ public sealed partial class LanternServer
     /// <summary>The app or the homebrew a file is of.</summary>
     private sealed record Deed(string Platform, string? TitleId, string? Homebrew, string? Name);
 
-    private static ServerProblemException UnknownToken() =>
+    internal static ServerProblemException UnknownToken() =>
         ServerProblemException.Unauthorized("Unknown, revoked or expired token.", invalidToken: true);
 
     private static string DeviceNameOf(string value)
@@ -254,7 +254,8 @@ public sealed partial class LanternServer
 
     /// <summary>
     /// Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6). Its account's activity
-    /// says so. For an application's own pages too; <c>false</c> when there is no such device.
+    /// says so, and the telemetry it sent goes (L-5.10-33). For an application's own pages too; <c>false</c> when there is no
+    /// such device.
     /// </summary>
     public async Task<bool> RevokeDeviceAsync(string id, CancellationToken cancellationToken = default)
     {
@@ -276,6 +277,11 @@ public sealed partial class LanternServer
 
         await NotedAsync(revoked.Account, revoked.Id, revoked.Device, "signed_out").ConfigureAwait(false);
         _hub?.Wake();
+        if (_telemetry is { } telemetry)
+        {
+            await telemetry.DeviceGoneAsync(revoked.Account, revoked.Id).ConfigureAwait(false);
+        }
+
         return true;
     }
 
@@ -360,6 +366,9 @@ public sealed partial class LanternServer
                 Requests = May(caller, "requests") ? (await RequestsOf().RequestsAsync(account.Name, ct).ConfigureAwait(false)).Count : null,
                 Messages = counts?.Seen,
                 Unread = counts?.Unread,
+                Telemetry = await MayAsync(caller, "telemetry", ct).ConfigureAwait(false)
+                    ? (await TelemetryOf().EntriesAsync(account.Name, cancellationToken: ct).ConfigureAwait(false)).Count
+                    : null,
             },
         }.ToJson());
     }
