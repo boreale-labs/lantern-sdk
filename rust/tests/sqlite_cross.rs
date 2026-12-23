@@ -15,7 +15,7 @@ use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::generated::models::{MessageAction, MessageBlock};
 use lantern_protocol::server::{
     ActivityStore, MessageStore, SqliteActivity, SqliteMessages, SqliteTelemetry, StoredActivity,
-    StoredImage, StoredMessage, StoredTelemetry, Subject, TelemetryHistory, TelemetryKey,
+    StoredImage, StoredMessage, StoredTelemetry, Subject, Target, TelemetryHistory, TelemetryKey,
     TelemetryStore,
 };
 use serde_json::{Map, Value, json};
@@ -149,7 +149,7 @@ fn the_messages() {
             let store = SqliteMessages::open(path).unwrap();
             for message in whole() {
                 store
-                    .add(message, &["lea".to_owned(), "ada".to_owned()])
+                    .add(message, &["lea".to_owned(), "ada".to_owned()], None)
                     .unwrap();
             }
             assert!(store.mark_read("lea", 1).unwrap());
@@ -205,7 +205,7 @@ fn the_rich_messages() {
             let store = SqliteMessages::open(path).unwrap();
             store.keep_image(&image, data, ELEVEN).unwrap();
             store
-                .add(whole(), &["lea".to_owned(), "ada".to_owned()])
+                .add(whole(), &["lea".to_owned(), "ada".to_owned()], None)
                 .unwrap();
             store.share_views("lea", true).unwrap();
             store
@@ -248,6 +248,49 @@ fn the_rich_messages() {
                     ),
                 ]
             );
+        },
+    );
+}
+
+/// The consoles messages were chosen for: two, one and none, then the second stops
+/// (SPEC.md § 5.9).
+#[test]
+fn the_consoles_of_messages() {
+    let salon = Target {
+        console: "k7Xc2Rj9TqLw4VbZs81NfA".to_owned(),
+        homebrew: "org.example.exampleshelf".to_owned(),
+        device: "Console du salon d'été".to_owned(),
+    };
+    let deck = Target {
+        console: "Hq3mUe5YpB0dWt6KoGx9Cr".to_owned(),
+        homebrew: "org.example.frostline-notes".to_owned(),
+        device: "Deck".to_owned(),
+    };
+    both_ways(
+        "message-targets",
+        |path| {
+            let store = SqliteMessages::open(path).unwrap();
+            let both = [salon.clone(), deck.clone()];
+            for (n, targets) in [Some(&both[..]), Some(&both[1..]), None]
+                .into_iter()
+                .enumerate()
+            {
+                let (id, client) = (format!("m_{}", n + 1), format!("client-{:010}", n + 1));
+                let user = Some("lea");
+                let at = ELEVEN + 1800;
+                let said = StoredMessage::new(&id, "server", "ada", user, &client, at, "Hello");
+                store.add(said, &[], targets).unwrap();
+            }
+            let key = TelemetryKey::new("lea", &deck.console, &deck.homebrew);
+            store.untarget(Some(&key)).unwrap();
+        },
+        |path| {
+            let store = SqliteMessages::open(path).unwrap();
+            let named = store.targets(Some("lea")).unwrap();
+            assert_eq!(named.len(), 2);
+            assert_eq!(named["m_1"], std::slice::from_ref(&salon));
+            assert!(named["m_2"].is_empty());
+            assert_eq!(store.every(None).unwrap().len(), 3);
         },
     );
 }
