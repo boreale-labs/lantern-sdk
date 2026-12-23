@@ -69,7 +69,8 @@ type Options struct {
 	// without page_size gets (default 100).
 	PageLimit, DefaultPageSize int
 	// Secret seals cursors; empty makes a new one at each start (a cursor given before a restart is
-	// then refused as one the server never gave). Keep one for cursors that survive restarts.
+	// then refused as one the server never gave). Keep one for cursors that survive restarts, and so that the ids of
+	// events and the `since` tokens do, with stores that keep what they name.
 	Secret []byte
 	// CursorLifetime is how long a cursor is good (default one hour).
 	CursorLifetime time.Duration
@@ -173,7 +174,7 @@ type Options struct {
 	// long polling (`changes?wait=`), to the callers that may see it. The server tells of a library that implements
 	// ChangeSource (MemoryLibrary does), of the requests, save backups and sync data it keeps and of the pairings that
 	// wait; Server.LibraryChanged tells it of any other change, and Server.Shutdown ends the streams. Events are kept in
-	// memory, in this process.
+	// memory, unless EventOptions.Store names a store: package sqlitestore keeps them in a file.
 	Events *EventOptions
 	// GrantKey offers `peers` (SPEC.md § 19): the Ed25519 key that signs grants (ed25519.NewKeyFromSeed), for grants
 	// alone; its public key is the handshake's `peers.key`. GrantLifetime is how long a grant lives, 1 to 900 seconds

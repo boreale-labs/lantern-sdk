@@ -733,7 +733,12 @@ func TestMessagesAreErasedInTimeAndInNumber(t *testing.T) {
 
 // L-18.2-3
 func TestTheEventTellsEachOnlyWhatItMayKnow(t *testing.T) {
-	d := newDesk(t, server.Options{Events: &server.EventOptions{Heartbeat: 5, Wait: 30}})
+	eachStore(t, eventsOfMessages)
+}
+
+func eventsOfMessages(t *testing.T, store server.EventStore) {
+	t.Helper()
+	d := newDesk(t, server.Options{Events: &server.EventOptions{Heartbeat: 5, Wait: 30, Store: store}})
 	w := &watch{keep: d.keep}
 	streams := map[string]*stream{}
 	for _, who := range []string{"et_lea", "et_noa", "et_ada"} {

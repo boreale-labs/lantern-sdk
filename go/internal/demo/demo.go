@@ -53,15 +53,22 @@ type game struct {
 	size                       int
 }
 
+// addApp adds an app of size bytes made from label, under the same id on each run: a journal kept in a file names it.
+func addApp(lib *server.MemoryLibrary, app lantern.App, label string, size int) (lantern.App, error) {
+	sum := sha256.Sum256([]byte("app " + label))
+	app.ID = "a_" + base64.RawURLEncoding.EncodeToString(sum[:9])
+	return lib.AddAppBytes(app, Blob(label, size))
+}
+
 // Library is the demo's library: Switch games (a base, two updates and an add-on, a second game,
 // variants that need what a device may lack, a package that includes an update, a name with accents)
 // and an Android app.
 func Library() (*server.MemoryLibrary, error) { return LibraryWith("") }
 
 // LibraryWith is Library with a mirror (SPEC.md § 19.2) for the Android app's file: the address of another server of the
-// same bytes (NewMirror), none when empty.
-func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
-	lib := server.NewMemoryLibrary(Base, server.WithJournal(0), server.WithChunks(0))
+// same bytes (NewMirror), none when empty. options are those of the library beyond the demo's.
+func LibraryWith(mirror string, options ...server.MemoryOption) (*server.MemoryLibrary, error) {
+	lib := server.NewMemoryLibrary(Base, append([]server.MemoryOption{server.WithJournal(0), server.WithChunks(0)}, options...)...)
 	games := []game{
 		{"Lumen Drift", "0100AB1200010000", "0100AB1200010000", "base", 0, "1.0.0", "nsp", 5000},
 		{"Lumen Drift", "0100AB1200010000", "0100AB1200010800", "update", 65536, "1.1.0", "nsz", 1200},
@@ -80,7 +87,7 @@ func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
 		if g.versionName != "" {
 			app.VersionName = &g.versionName
 		}
-		if _, err := lib.AddAppBytes(app, Blob(fmt.Sprintf("%sv%d", g.appID, g.code), g.size)); err != nil {
+		if _, err := addApp(lib, app, fmt.Sprintf("%sv%d", g.appID, g.code), g.size); err != nil {
 			return nil, err
 		}
 	}
@@ -105,7 +112,7 @@ func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
 		if v.format == "xcz" { // what the package itself says it is made for (SPEC.md § 6.1)
 			app.Consoles = strs("switch1", "switch2")
 		}
-		if _, err := lib.AddAppBytes(app, Blob(v.label, v.size)); err != nil {
+		if _, err := addApp(lib, app, v.label, v.size); err != nil {
 			return nil, err
 		}
 	}
@@ -116,7 +123,7 @@ func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
 	if mirror != "" {
 		android.Mirrors = []lantern.Mirror{{URL: mirror}}
 	}
-	if _, err := lib.AddAppBytes(android, Blob("lumen-android", 2048)); err != nil {
+	if _, err := addApp(lib, android, "lumen-android", 2048); err != nil {
 		return nil, err
 	}
 	if err := addTitles(lib); err != nil {

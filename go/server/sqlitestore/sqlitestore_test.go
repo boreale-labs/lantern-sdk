@@ -147,6 +147,20 @@ var stores = map[string]func(path string) error{
 		}
 		return store.Close()
 	},
+	"events": func(path string) error {
+		store, err := sqlitestore.OpenEvents(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"journal": func(path string) error {
+		log, err := sqlitestore.OpenJournal(path, 0)
+		if err != nil {
+			return err
+		}
+		return log.Close()
+	},
 	"telemetry": func(path string) error {
 		store, err := sqlitestore.OpenTelemetry(path)
 		if err != nil {
@@ -470,8 +484,8 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 	run := func(action, kind, path string) string {
 		t.Helper()
 		args := []string{fixture, action, kind, path}
-		if kind == "saves" {
-			args = []string{filepath.Join("testdata", "saves.py"), action, path}
+		if kind == "saves" || kind == "events" {
+			args = []string{filepath.Join("testdata", kind+".py"), action, path}
 		}
 		cmd := exec.Command(python, args...)
 		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONDONTWRITEBYTECODE=1")
@@ -491,6 +505,8 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		"requests":        {fillRequests, checkRequests, "not this year"},
 		"sync":            {fillSync, checkSync, `"rev": 2`},
 		"saves":           {fillSaves, checkSaves, "2099-01-01T00:00:00Z"},
+		"events":          {fillEvents, checkEvents, `"id": true`},
+		"journal":         {fillJournal, checkJournal, "a2"},
 		"activity":        {fillActivity, checkActivity, "a_2"},
 		"messages":        {fillMessages, checkMessages, "m_2"},
 		"rich-messages":   {fillRichMessages, checkRichMessages, "2026-11-07T11:32:00Z"},
