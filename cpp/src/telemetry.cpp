@@ -577,8 +577,14 @@ std::string_view telemetry_problem(const Telemetry& document)
         return "uses and refused are lower-case words, each once";
     const auto uses
         = [&](TelemetryUse use) { return std::ranges::contains(document.uses, telemetry_word(use)); };
-    if (!uses(TelemetryUse::view) && !uses(TelemetryUse::statistics) && !uses(TelemetryUse::messages))
-        return "one of the uses view, statistics and messages at least";
+    // A use this library does not know yet, whose form is checked all the same (L-5.10-48)
+    const bool ranked = std::ranges::contains(document.uses, std::string_view("rankings"));
+    if (!ranked && !uses(TelemetryUse::view) && !uses(TelemetryUse::statistics)
+        && !uses(TelemetryUse::messages))
+        return "one of the uses view, statistics, messages and rankings at least";
+    if (ranked
+        && (document.rankings_accounts.value_or(0) == 0 || *document.rankings_accounts > integer_limit))
+        return "rankings needs the number of accounts its user was told";
     if (uses(TelemetryUse::history)
         && (!document.history_days || document.history_days->value == std::uint64_t { 0 }
             || document.history_days->value.value_or(0) > integer_limit))
@@ -610,6 +616,7 @@ Result<bool> prepare_telemetry(const TelemetryPlan& plan, Telemetry& document)
     document.uses.clear();
     document.refused.clear();
     document.history_days.reset();
+    document.rankings_accounts.reset();
     if (!plan.send)
         return false;
     document.consent.assign(plan.agreed.consent_view());

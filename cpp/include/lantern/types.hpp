@@ -259,6 +259,7 @@ struct HandshakeLimits
     std::optional<std::uint64_t> telemetry_size;
     std::optional<std::uint64_t> telemetry_days;
     std::optional<std::uint64_t> telemetry_history_days;
+    std::optional<std::uint64_t> rankings_accounts;
 
     HandshakeLimits() : HandshakeLimits(allocator_type{}) {}
     explicit HandshakeLimits(const allocator_type& allocator)
@@ -293,7 +294,8 @@ struct HandshakeLimits
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
-          telemetry_history_days(other.telemetry_history_days)
+          telemetry_history_days(other.telemetry_history_days),
+          rankings_accounts(other.rankings_accounts)
     {
     }
     HandshakeLimits(HandshakeLimits&& other, const allocator_type& allocator)
@@ -322,7 +324,8 @@ struct HandshakeLimits
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
-          telemetry_history_days(other.telemetry_history_days)
+          telemetry_history_days(other.telemetry_history_days),
+          rankings_accounts(other.rankings_accounts)
     {
     }
     HandshakeLimits(const HandshakeLimits&)            = default;
@@ -1009,6 +1012,37 @@ struct Changes
     ~Changes()                          = default;
 };
 
+// The first and the last week counted.
+struct SectionPeriod
+{
+    using allocator_type = Allocator;
+
+    String first_week;
+    String last_week;
+
+    SectionPeriod() : SectionPeriod(allocator_type{}) {}
+    explicit SectionPeriod(const allocator_type& allocator)
+        : first_week(allocator),
+          last_week(allocator)
+    {
+    }
+    SectionPeriod(const SectionPeriod& other, const allocator_type& allocator)
+        : first_week(other.first_week, allocator),
+          last_week(other.last_week, allocator)
+    {
+    }
+    SectionPeriod(SectionPeriod&& other, const allocator_type& allocator)
+        : first_week(std::move(other.first_week), allocator),
+          last_week(std::move(other.last_week), allocator)
+    {
+    }
+    SectionPeriod(const SectionPeriod&)            = default;
+    SectionPeriod(SectionPeriod&&) noexcept        = default;
+    SectionPeriod& operator=(const SectionPeriod&) = default;
+    SectionPeriod& operator=(SectionPeriod&&)      = default;
+    ~SectionPeriod()                          = default;
+};
+
 struct Section
 {
     using allocator_type = Allocator;
@@ -1016,24 +1050,35 @@ struct Section
     String id;
     String title;
     Vector<String> apps;
+    String kind;
+    std::optional<SectionPeriod> period;
+    String calculated;
 
     Section() : Section(allocator_type{}) {}
     explicit Section(const allocator_type& allocator)
         : id(allocator),
           title(allocator),
-          apps(allocator)
+          apps(allocator),
+          kind(allocator),
+          calculated(allocator)
     {
     }
     Section(const Section& other, const allocator_type& allocator)
         : id(other.id, allocator),
           title(other.title, allocator),
-          apps(other.apps, allocator)
+          apps(other.apps, allocator),
+          kind(other.kind, allocator),
+          period(with_allocator(other.period, allocator)),
+          calculated(other.calculated, allocator)
     {
     }
     Section(Section&& other, const allocator_type& allocator)
         : id(std::move(other.id), allocator),
           title(std::move(other.title), allocator),
-          apps(std::move(other.apps), allocator)
+          apps(std::move(other.apps), allocator),
+          kind(std::move(other.kind), allocator),
+          period(with_allocator(std::move(other.period), allocator)),
+          calculated(std::move(other.calculated), allocator)
     {
     }
     Section(const Section&)            = default;
@@ -3995,6 +4040,7 @@ struct Telemetry
     String consent;
     Vector<String> uses;
     std::optional<U64OrNull> history_days;
+    std::optional<std::uint64_t> rankings_accounts;
     Vector<String> refused;
     ClientApp app;
     std::optional<TelemetrySystem> system;
@@ -4014,6 +4060,7 @@ struct Telemetry
         : consent(other.consent, allocator),
           uses(other.uses, allocator),
           history_days(other.history_days),
+          rankings_accounts(other.rankings_accounts),
           refused(other.refused, allocator),
           app(other.app, allocator),
           system(with_allocator(other.system, allocator)),
@@ -4026,6 +4073,7 @@ struct Telemetry
         : consent(std::move(other.consent), allocator),
           uses(std::move(other.uses), allocator),
           history_days(other.history_days),
+          rankings_accounts(other.rankings_accounts),
           refused(std::move(other.refused), allocator),
           app(std::move(other.app), allocator),
           system(with_allocator(std::move(other.system), allocator)),
@@ -5331,6 +5379,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AppsPage& out);
 [[nodiscard]] bool bind(BindContext& c, Event& out);
 [[nodiscard]] bool bind(BindContext& c, Changes& out);
+[[nodiscard]] bool bind(BindContext& c, SectionPeriod& out);
 [[nodiscard]] bool bind(BindContext& c, Section& out);
 [[nodiscard]] bool bind(BindContext& c, Sections& out);
 [[nodiscard]] bool bind(BindContext& c, TitlePlayers& out);

@@ -25,7 +25,8 @@
             "enum": [
               "view",
               "statistics",
-              "messages"
+              "messages",
+              "rankings"
             ]
           }
         }

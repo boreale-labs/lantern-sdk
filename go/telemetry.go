@@ -352,8 +352,17 @@ func ReadTelemetry(value any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !share(uses, TelemetryMainUses) {
-		return nil, &DocumentError{Where: where + ".uses", Reason: "one of view, statistics and messages at least"}
+	// A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
+	ranked := slices.Contains(uses, "rankings")
+	if !ranked && !share(uses, TelemetryMainUses) {
+		return nil, &DocumentError{Where: where + ".uses", Reason: "one of view, statistics, messages and rankings at least"}
+	}
+	if ranked {
+		accounts := given["rankings_accounts"]
+		if n, _ := integerOf(accounts); !isCount(accounts) || n == 0 {
+			return nil, &DocumentError{Where: where + ".rankings_accounts", Reason: "rankings needs the number of accounts its user was told"}
+		}
+		out["rankings_accounts"] = accounts
 	}
 	if slices.Contains(uses, "history") {
 		days, present := given["history_days"]

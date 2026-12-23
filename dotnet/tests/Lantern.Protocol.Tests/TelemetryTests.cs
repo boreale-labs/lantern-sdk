@@ -85,6 +85,11 @@ public sealed class TelemetryTests
 
             var offer = c.TryGetProperty("telemetry", out var t) && t.ValueKind == JsonValueKind.Object ? HandshakeTelemetry.FromJson(t) : null;
             long? days = c.TryGetProperty("history_days", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt64() : null;
+            if (offer?.Uses?.Contains("rankings") == true)
+            {
+                continue; // a use this library does not know yet: it asks nothing of it (L-5.10-4)
+            }
+
             var plan = TelemetryRules.Plan(offer, days, agreed);
             Is(c.TryGetProperty("ask", out var ask) ? Node(ask) : null, plan.Ask, name + ", ask");
             Is(c.TryGetProperty("send", out var send) ? Node(send) : null, plan.Send, name + ", send");

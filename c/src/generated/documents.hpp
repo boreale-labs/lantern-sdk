@@ -385,6 +385,23 @@ inline lantern_changes* wrap_mutable(lantern::Changes* value) noexcept
     return reinterpret_cast<lantern_changes*>(value);
 }
 
+inline const lantern::SectionPeriod* as(const lantern_section_period* value) noexcept
+{
+    return reinterpret_cast<const lantern::SectionPeriod*>(value);
+}
+inline lantern::SectionPeriod* as_mutable(lantern_section_period* value) noexcept
+{
+    return reinterpret_cast<lantern::SectionPeriod*>(value);
+}
+inline const lantern_section_period* wrap(const lantern::SectionPeriod* value) noexcept
+{
+    return reinterpret_cast<const lantern_section_period*>(value);
+}
+inline lantern_section_period* wrap_mutable(lantern::SectionPeriod* value) noexcept
+{
+    return reinterpret_cast<lantern_section_period*>(value);
+}
+
 inline const lantern::Section* as(const lantern_section* value) noexcept
 {
     return reinterpret_cast<const lantern::Section*>(value);

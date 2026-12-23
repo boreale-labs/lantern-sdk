@@ -252,7 +252,16 @@ export function read(doc: unknown): Omit<Telemetry, "schema"> & { refused: strin
   const out = fields(doc, where, { consent: matches(CONSENT), uses: isList, app: isObject }, { refused: isList });
   const given = doc as Doc;
   const uses = words(out["uses"], `${where}.uses`);
-  if (!hasMainUse(uses)) throw new DocumentError("one of view, statistics and messages at least", `${where}.uses`);
+  // A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
+  const ranked = uses.includes("rankings");
+  if (!ranked && !hasMainUse(uses))
+    throw new DocumentError("one of view, statistics, messages and rankings at least", `${where}.uses`);
+  if (ranked) {
+    const accounts = given["rankings_accounts"];
+    if (!integer(accounts) || accounts === 0)
+      throw new DocumentError("rankings needs the number of accounts its user was told", `${where}.rankings_accounts`);
+    out["rankings_accounts"] = accounts;
+  }
   out["uses"] = uses;
   if (uses.includes("history")) {
     const days = given["history_days"];

@@ -3733,10 +3733,12 @@ public sealed class HandshakeLimits
 
     public long? TelemetryHistoryDays { get; init; }
 
+    public long? RankingsAccounts { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days"];
+    private static readonly HashSet<string> Keys = ["page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static HandshakeLimits FromJson(JsonElement data, string where = "HandshakeLimits")
@@ -3770,6 +3772,7 @@ public sealed class HandshakeLimits
             TelemetrySize = Read.OptionalValue(data, "telemetry_size", where, Read.Long),
             TelemetryDays = Read.OptionalValue(data, "telemetry_days", where, Read.Long),
             TelemetryHistoryDays = Read.OptionalValue(data, "telemetry_history_days", where, Read.Long),
+            RankingsAccounts = Read.OptionalValue(data, "rankings_accounts", where, Read.Long),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -3906,6 +3909,11 @@ public sealed class HandshakeLimits
         if (TelemetryHistoryDays is { } f25)
         {
             o["telemetry_history_days"] = JsonValue.Create(f25);
+        }
+
+        if (RankingsAccounts is { } f26)
+        {
+            o["rankings_accounts"] = JsonValue.Create(f26);
         }
 
         foreach (var (key, value) in Extra)
@@ -6621,10 +6629,16 @@ public sealed class Section
 
     public required IReadOnlyList<string> Apps { get; init; }
 
+    public string? Kind { get; init; }
+
+    public SectionsSectionsPeriod? Period { get; init; }
+
+    public string? Calculated { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["id", "title", "apps"];
+    private static readonly HashSet<string> Keys = ["id", "title", "apps", "kind", "period", "calculated"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Section FromJson(JsonElement data, string where = "Section")
@@ -6635,6 +6649,9 @@ public sealed class Section
             Id = Read.Required(data, "id", where, Read.String),
             Title = Read.Required(data, "title", where, Read.String),
             Apps = Read.Required(data, "apps", where, Read.List(Read.String)),
+            Kind = Read.Optional(data, "kind", where, Read.String),
+            Period = Read.Optional(data, "period", where, SectionsSectionsPeriod.FromJson),
+            Calculated = Read.Optional(data, "calculated", where, Read.String),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -6646,6 +6663,60 @@ public sealed class Section
         o["id"] = JsonValue.Create(Id);
         o["title"] = JsonValue.Create(Title);
         o["apps"] = Write.List(Apps, e91 => JsonValue.Create(e91));
+        if (Kind is { } f3)
+        {
+            o["kind"] = JsonValue.Create(f3);
+        }
+
+        if (Period is { } f4)
+        {
+            o["period"] = f4.ToJson();
+        }
+
+        if (Calculated is { } f5)
+        {
+            o["calculated"] = JsonValue.Create(f5);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>The first and the last week counted. From `sections/sections[]/period`.</summary>
+public sealed class SectionsSectionsPeriod
+{
+    public required string FirstWeek { get; init; }
+
+    public required string LastWeek { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["first_week", "last_week"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static SectionsSectionsPeriod FromJson(JsonElement data, string where = "SectionsSectionsPeriod")
+    {
+        Read.Object(data, where);
+        return new SectionsSectionsPeriod
+        {
+            FirstWeek = Read.Required(data, "first_week", where, Read.String),
+            LastWeek = Read.Required(data, "last_week", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["first_week"] = JsonValue.Create(FirstWeek);
+        o["last_week"] = JsonValue.Create(LastWeek);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -6937,6 +7008,8 @@ public sealed class Telemetry
 
     public long? HistoryDays { get; init; }
 
+    public long? RankingsAccounts { get; init; }
+
     public IReadOnlyList<string>? Refused { get; init; }
 
     public required ClientApp App { get; init; }
@@ -6955,7 +7028,7 @@ public sealed class Telemetry
     /// <summary>The optional fields that came as <c>null</c>, so that <c>ToJson</c> writes them as they came.</summary>
     public IReadOnlySet<string> Nulls { get; init; } = Read.NoNulls;
 
-    private static readonly HashSet<string> Keys = ["schema", "consent", "uses", "history_days", "refused", "app", "system", "apps", "homebrew", "play"];
+    private static readonly HashSet<string> Keys = ["schema", "consent", "uses", "history_days", "rankings_accounts", "refused", "app", "system", "apps", "homebrew", "play"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Telemetry FromJson(JsonElement data, string where = "Telemetry")
@@ -6967,6 +7040,7 @@ public sealed class Telemetry
             Consent = Read.Required(data, "consent", where, Read.String),
             Uses = Read.Required(data, "uses", where, Read.List(Read.String)),
             HistoryDays = Read.Optional(data, "history_days", where, Read.NullableValue(Read.Long)),
+            RankingsAccounts = Read.OptionalValue(data, "rankings_accounts", where, Read.Long),
             Refused = Read.Optional(data, "refused", where, Read.List(Read.String)),
             App = Read.Required(data, "app", where, ClientApp.FromJson),
             System = Read.Optional(data, "system", where, TelemetrySystem.FromJson),
@@ -6998,30 +7072,35 @@ public sealed class Telemetry
             o["history_days"] = null;
         }
 
-        if (Refused is { } f4)
+        if (RankingsAccounts is { } f4)
         {
-            o["refused"] = Write.List(f4, e99 => JsonValue.Create(e99));
+            o["rankings_accounts"] = JsonValue.Create(f4);
+        }
+
+        if (Refused is { } f5)
+        {
+            o["refused"] = Write.List(f5, e99 => JsonValue.Create(e99));
         }
 
         o["app"] = App.ToJson();
-        if (System is { } f6)
+        if (System is { } f7)
         {
-            o["system"] = f6.ToJson();
+            o["system"] = f7.ToJson();
         }
 
-        if (Apps is { } f7)
+        if (Apps is { } f8)
         {
-            o["apps"] = Write.List(f7, e101 => e101.ToJson());
+            o["apps"] = Write.List(f8, e101 => e101.ToJson());
         }
 
-        if (Homebrew is { } f8)
+        if (Homebrew is { } f9)
         {
-            o["homebrew"] = Write.List(f8, e102 => e102.ToJson());
+            o["homebrew"] = Write.List(f9, e102 => e102.ToJson());
         }
 
-        if (Play is { } f9)
+        if (Play is { } f10)
         {
-            o["play"] = f9.ToJson();
+            o["play"] = f10.ToJson();
         }
 
         foreach (var (key, value) in Extra)

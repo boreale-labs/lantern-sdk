@@ -21,6 +21,7 @@ from lantern._generated.models import (
     ClientApp,
     Handshake,
     HandshakeTelemetry,
+    Section,
     Telemetry,
     TelemetryApp,
     TelemetryEntry,
@@ -34,9 +35,14 @@ from lantern.vocabulary import HOMEBREW_ID, WORD
 #: The sections and the uses this library knows, in the specification's order: a client neither sends nor agrees to
 #: another (L-5.10-4).
 SECTIONS = ("system", "apps", "homebrew", "play")
-USES = ("view", "statistics", "messages", "downloads", "history")
+USES = ("view", "statistics", "messages", "rankings", "downloads", "history")
 #: One of these at least: `downloads` and `history` only add to them.
-MAIN_USES = ("view", "statistics", "messages")
+MAIN_USES = ("view", "statistics", "messages", "rankings")
+#: All that the use `rankings` reads of a document: accepted alone, nothing else leaves nor is kept (L-5.10-44,
+#: L-5.10-45).
+RANKED_SECTIONS = ("apps", "play")
+#: The `kind` of a section that is a ranking (SPEC.md § 6.5), in the specification's order.
+RANKINGS = ("most-played", "rising", "most-installed", "most-downloaded")
 #: The weeks a document covers at most.
 WEEKS = 12
 #: The minutes of a week.
@@ -87,6 +93,18 @@ def minutes_played(document: Telemetry, title_id: str, week: str) -> Played:
     return Played(weeks.get(week, 0), week not in (play.partial or ()))
 
 
+def ranking_of(section: Section) -> str | None:
+    """Which of RANKINGS a section is, for an app that shows it under its own words, its first app being the first of
+    the list; None for any other, a kind of a later version included: a shelf like another, with its title
+    (L-6.5-2). Keep the order of its `apps` in both cases (L-6.5-1)."""
+    return section.kind if section.kind in RANKINGS else None
+
+
+def needed(uses: Collection[str]) -> tuple[str, ...]:
+    """The sections that these uses read: two of them for `rankings` without view, statistics nor messages."""
+    return RANKED_SECTIONS if set(uses) & set(MAIN_USES) == {"rankings"} else SECTIONS
+
+
 # A document, checked.
 
 _Good = Callable[[JSONValue], bool]
@@ -94,6 +112,10 @@ _Good = Callable[[JSONValue], bool]
 
 def _integer(value: JSONValue, top: int = _INT_LIMIT) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= top
+
+
+def _positive(value: JSONValue) -> bool:
+    return _integer(value) and value != 0
 
 
 def _text(limit: int) -> _Good:
@@ -252,7 +274,7 @@ def read(doc: JSONValue) -> JSONObject:
     assert isinstance(doc, dict)
     uses = _words(out["uses"], f"{where}.uses")
     if not set(MAIN_USES) & set(uses):
-        raise DocumentError("one of view, statistics and messages at least", f"{where}.uses")
+        raise DocumentError("one of view, statistics, messages and rankings at least", f"{where}.uses")
     if "history" in uses:
         days = doc.get("history_days", 0)
         if not (days is None or (_integer(days) and days)):
@@ -260,6 +282,11 @@ def read(doc: JSONValue) -> JSONObject:
                 "history needs the days its user was told, or null without a limit", f"{where}.history_days"
             )
         out["history_days"] = days
+    if "rankings" in uses:
+        accounts = doc.get("rankings_accounts")
+        if not _positive(accounts):
+            raise DocumentError("rankings needs the number of accounts its user was told", f"{where}.rankings_accounts")
+        out["rankings_accounts"] = accounts
     refused = _words(out.get("refused", []), f"{where}.refused")
     out["refused"] = [*refused]
     out["app"] = _fields(out["app"], f"{where}.app", {"name": _name, "version": _name}, {})
@@ -288,18 +315,22 @@ def longer(a: int | None, b: int | None) -> bool:
 @dataclass(frozen=True, slots=True)
 class Choice:
     """Sections and uses; `history_days` counts only with the use `history`: the days it is kept, None without a
-    limit, which the screen says so (L-5.10-35)."""
+    limit, which the screen says so (L-5.10-35). `rankings_accounts` is there with the use `rankings`: how many accounts
+    a game needs to be in a list that every user of the server sees. The screen says both, and at 1 or 2 that others may
+    guess who plays (L-5.10-58)."""
 
     sections: tuple[str, ...]
     uses: tuple[str, ...]
     history_days: int | None = 0
+    rankings_accounts: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Agreement:
     """What a user agreed to, for one server, one account and one app: what the app keeps, and nobody else's
     (L-5.10-13). `told_*` is what the screen named, `sections` and `uses` what they accepted of it, `consent` the word
-    drawn when they did; the days of a history are 0 when there is none, None without a limit.
+    drawn when they did; the days of a history are 0 when there is none, None without a limit; the accounts of the
+    rankings are None when there is none.
 
     Made by `Plan.answered()`, and changed by `without()`, `taking()` and `ended()`: an agreement never grows
     otherwise. Forget it when the user signs out (§ 5.10): pairing again asks again."""
@@ -311,6 +342,8 @@ class Agreement:
     sections: tuple[str, ...] = ()
     uses: tuple[str, ...] = ()
     history_days: int | None = 0
+    told_rankings_accounts: int | None = None
+    rankings_accounts: int | None = None
 
     def without(self, *choices: str) -> Agreement:
         """Its user stopped these uses or sections: they are not asked again. Tell the server too, before anything
@@ -321,6 +354,7 @@ class Agreement:
             sections=tuple(s for s in self.sections if s not in choices),
             uses=uses,
             history_days=self.history_days if "history" in uses else 0,
+            rankings_accounts=self.rankings_accounts if "rankings" in uses else None,
         )
 
     def ended(self) -> Agreement:
@@ -336,11 +370,15 @@ class Agreement:
         told: JSONObject = {"sections": [*self.told_sections], "uses": [*self.told_uses]}
         if self.told_history_days != 0:
             told["history_days"] = self.told_history_days
+        if self.told_rankings_accounts is not None:
+            told["rankings_accounts"] = self.told_rankings_accounts
         out: JSONObject = {"schema": SCHEMA, "told": told, "sections": [*self.sections], "uses": [*self.uses]}
         if self.consent is not None:
             out["consent"] = self.consent
         if "history" in self.uses:
             out["history_days"] = self.history_days
+        if "rankings" in self.uses and self.rankings_accounts is not None:
+            out["rankings_accounts"] = self.rankings_accounts
         return out
 
     @classmethod
@@ -351,7 +389,12 @@ class Agreement:
             data,
             "agreement",
             {"told": _is_object, "sections": _is_list, "uses": _is_list},
-            {"schema": _integer, "consent": _matches(CONSENT), "history_days": lambda v: v is None or _integer(v)},
+            {
+                "schema": _integer,
+                "consent": _matches(CONSENT),
+                "history_days": lambda v: v is None or _integer(v),
+                "rankings_accounts": _positive,
+            },
         )
         schema = doc.get("schema", SCHEMA)
         if isinstance(schema, int) and schema > SCHEMA:
@@ -360,13 +403,13 @@ class Agreement:
             doc["told"],
             "agreement.told",
             {"sections": _is_list, "uses": _is_list},
-            {"history_days": lambda v: v is None or _integer(v)},
+            {"history_days": lambda v: v is None or _integer(v), "rankings_accounts": _positive},
         )
 
         def days(value: JSONValue) -> int | None:
             return value if isinstance(value, int) else None
 
-        kept = days(doc.get("history_days", 0))
+        kept, accounts = days(doc.get("history_days", 0)), days(doc.get("rankings_accounts"))
         consent = doc.get("consent")
         return cls(
             consent=consent if isinstance(consent, str) else None,
@@ -376,6 +419,8 @@ class Agreement:
             sections=tuple(_words(doc["sections"], "agreement.sections")),
             uses=tuple(_words(doc["uses"], "agreement.uses")),
             history_days=kept,
+            told_rankings_accounts=days(told.get("rankings_accounts", accounts)),
+            rankings_accounts=accounts,
         )
 
 
@@ -393,8 +438,9 @@ class Plan:
         """The agreement once the user answered what `ask` named: with `sections` and `uses`, what they accepted of
         it; with neither, they refused, and are not asked again (L-5.10-9). What they agreed to before stands.
 
-        The screen names the server, each section, each use, how long a history is kept and who reads it; no choice
-        is shown as already made; and refusing is on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
+        The screen names the server, each section, each use, how long a history is kept, who reads it, and for the
+        rankings that every user sees them and how many accounts a game needs (L-5.10-58); no choice is shown as already
+        made; and refusing is on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
         """
         ask, old = self.ask, self.agreed
         if ask is None:
@@ -411,6 +457,8 @@ class Plan:
             sections=_ordered(SECTIONS, (*old.sections, *sections)),
             uses=_ordered(USES, (*old.uses, *uses)),
             history_days=ask.history_days if "history" in uses else old.history_days,
+            told_rankings_accounts=ask.rankings_accounts if "rankings" in ask.uses else old.told_rankings_accounts,
+            rankings_accounts=ask.rankings_accounts if "rankings" in uses else old.rankings_accounts,
         )
 
 
@@ -418,11 +466,20 @@ def _ordered(every: Sequence[str], some: Collection[str]) -> tuple[str, ...]:
     return tuple(x for x in every if x in some)
 
 
-def plan(telemetry: HandshakeTelemetry | None, history_days: int | None, agreed: Agreement | None = None) -> Plan:
+def plan(
+    telemetry: HandshakeTelemetry | None,
+    history_days: int | None,
+    agreed: Agreement | None = None,
+    rankings_accounts: int | None = None,
+) -> Plan:
     """What an app asks its user, and what it may send (L-5.10-4, L-5.10-6, L-5.10-10), from the handshake's
-    `telemetry`, from `limits.telemetry_history_days` (None when it is absent: no limit), and from the agreement it
-    kept, None before the first. `plan_of()` takes the handshake itself."""
-    agreed = agreed or Agreement()
+    `telemetry`, from `limits.telemetry_history_days` (None when it is absent: no limit), from the agreement it kept,
+    None before the first, and from `limits.rankings_accounts` (None when it is absent: read as 1, never as a safer
+    number, L-5.10-47). `plan_of()` takes the handshake itself.
+
+    Rankings of fewer accounts than its user was told are asked again, alone, and left out of what is sent until they
+    answer (L-5.10-50)."""
+    agreed, accounts = agreed or Agreement(), rankings_accounts or 1
     wanted = _ordered(SECTIONS, telemetry.sections if telemetry is not None else ())
     offered = _ordered(USES, telemetry.uses if telemetry is not None else ())
     refused = tuple(s for s in wanted if s in agreed.told_sections and s not in agreed.sections)
@@ -441,12 +498,18 @@ def plan(telemetry: HandshakeTelemetry | None, history_days: int | None, agreed:
         ask = replace(ask, uses=(*ask.uses, "history"))
     if "history" in ask.uses:
         ask = replace(ask, history_days=history_days)
-    send = Choice(
-        tuple(s for s in wanted if s in agreed.sections),
-        tuple(u for u in offered if u in agreed.uses),
-    )
+    told = agreed.told_rankings_accounts
+    fewer = "rankings" in agreed.uses and (agreed.rankings_accounts is None or accounts < agreed.rankings_accounts)
+    if fewer and "rankings" in offered and (told is None or accounts < told):  # not again what they refused
+        ask = replace(ask, uses=(*ask.uses, "rankings"))
+    if "rankings" in ask.uses:
+        ask = replace(ask, rankings_accounts=accounts)
+    uses = tuple(u for u in offered if u in agreed.uses and not (u == "rankings" and fewer))
+    send = Choice(tuple(s for s in wanted if s in agreed.sections and s in needed(uses)), uses)
     if "history" in send.uses:
         send = replace(send, history_days=agreed.history_days)
+    if "rankings" in send.uses:
+        send = replace(send, rankings_accounts=agreed.rankings_accounts)
     may = agreed.consent is not None and set(send.uses) & set(MAIN_USES)
     return Plan(ask if ask.sections or ask.uses else None, send if may else None, refused, agreed)
 
@@ -455,7 +518,12 @@ def plan_of(hello: Handshake, agreed: Agreement | None = None) -> Plan:
     """`plan()` for the handshake a client read: nothing is asked nor sent where the family is at 0."""
     offered = hello.features.get("telemetry", 0) == SCHEMA
     limits = hello.limits
-    return plan(hello.telemetry if offered else None, limits.telemetry_history_days if limits else None, agreed)
+    return plan(
+        hello.telemetry if offered else None,
+        limits.telemetry_history_days if limits else None,
+        agreed,
+        limits.rankings_accounts if limits else None,
+    )
 
 
 def document(
@@ -482,6 +550,7 @@ def document(
         consent=consent,
         uses=[*send.uses],
         history_days=send.history_days if history else None,
+        rankings_accounts=send.rankings_accounts,
         refused=[*planned.refused],
         app=app,
         system=system if "system" in send.sections else None,
@@ -497,6 +566,8 @@ __all__ = [
     "CONSENT",
     "CONSOLE_ID",
     "MAIN_USES",
+    "RANKED_SECTIONS",
+    "RANKINGS",
     "SECTIONS",
     "USES",
     "WEEKS",
@@ -507,9 +578,11 @@ __all__ = [
     "document",
     "longer",
     "minutes_played",
+    "needed",
     "new_console_id",
     "plan",
     "plan_of",
+    "ranking_of",
     "read",
     "week_of",
     "week_start",

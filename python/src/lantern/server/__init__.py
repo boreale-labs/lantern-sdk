@@ -68,6 +68,7 @@ from lantern.server.messages import (
 )
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page
+from lantern.server.rankings import Rankings
 from lantern.server.saves import FileSaveStore, MemorySaveStore, SaveLimits, SaveStore, UploadSession
 from lantern.server.secrets_file import SecretsFile, SecretsSchemaError
 from lantern.server.sqlite_accounts import AccountsSchemaError, SqliteAccounts
@@ -130,6 +131,7 @@ __all__ = [
     "PairingDesk",
     "Pending",
     "ProblemError",
+    "Rankings",
     "Recipient",
     "RequestStore",
     "SaveLimits",

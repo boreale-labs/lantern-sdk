@@ -161,7 +161,7 @@ constant LANTERN_WARN: 1
 define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 30
+define LANTERN_C_API_VERSION: 31
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_NUP_PART: 4294967295ULL
@@ -667,6 +667,7 @@ function lantern_handshake_limits_get_messages_kept: bool lantern_handshake_limi
 function lantern_handshake_limits_get_messages_per_day: bool lantern_handshake_limits_get_messages_per_day(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_messages_per_minute: bool lantern_handshake_limits_get_messages_per_minute(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_page_size: bool lantern_handshake_limits_get_page_size(const lantern_handshake_limits*value, uint64_t*out)
+function lantern_handshake_limits_get_rankings_accounts: bool lantern_handshake_limits_get_rankings_accounts(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_save_body: bool lantern_handshake_limits_get_save_body(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_save_size: bool lantern_handshake_limits_get_save_size(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_saves_kept_per_title: bool lantern_handshake_limits_get_saves_kept_per_title(const lantern_handshake_limits*value, uint64_t*out)
@@ -1152,8 +1153,13 @@ function lantern_saves_get_saves_at: const lantern_save*lantern_saves_get_saves_
 function lantern_saves_get_saves_count: size_t lantern_saves_get_saves_count(const lantern_saves*value)
 function lantern_section_get_apps_at: lantern_str lantern_section_get_apps_at(const lantern_section*value, size_t index)
 function lantern_section_get_apps_count: size_t lantern_section_get_apps_count(const lantern_section*value)
+function lantern_section_get_calculated: lantern_str lantern_section_get_calculated(const lantern_section*value)
 function lantern_section_get_id: lantern_str lantern_section_get_id(const lantern_section*value)
+function lantern_section_get_kind: lantern_str lantern_section_get_kind(const lantern_section*value)
+function lantern_section_get_period: const lantern_section_period*lantern_section_get_period(const lantern_section*value)
 function lantern_section_get_title: lantern_str lantern_section_get_title(const lantern_section*value)
+function lantern_section_period_get_first_week: lantern_str lantern_section_period_get_first_week(const lantern_section_period*value)
+function lantern_section_period_get_last_week: lantern_str lantern_section_period_get_last_week(const lantern_section_period*value)
 function lantern_section_sink_add: lantern_status lantern_section_sink_add(lantern_section_sink*sink, const lantern_section_entry*section)
 function lantern_sections_free: void lantern_sections_free(lantern_sections*value)
 function lantern_sections_get_sections_at: const lantern_section*lantern_sections_get_sections_at(const lantern_sections*value, size_t index)
@@ -1523,6 +1529,7 @@ opaque lantern_save_sink
 opaque lantern_save_store
 opaque lantern_saves
 opaque lantern_section
+opaque lantern_section_period
 opaque lantern_section_sink
 opaque lantern_sections
 opaque lantern_server

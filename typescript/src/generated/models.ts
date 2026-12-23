@@ -1524,6 +1524,7 @@ export interface Limits {
   telemetry_size?: number;
   telemetry_days?: number;
   telemetry_history_days?: number;
+  rankings_accounts?: number;
 }
 
 export function readLimits(value: unknown, where = "Limits"): Limits {
@@ -1554,6 +1555,7 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "telemetry_size", where, m.int);
   m.opt(o, "telemetry_days", where, m.int);
   m.opt(o, "telemetry_history_days", where, m.int);
+  m.opt(o, "rankings_accounts", where, m.int);
   return o as unknown as Limits;
 }
 
@@ -2602,6 +2604,9 @@ export interface Section {
   id: string;
   title: string;
   apps: string[];
+  kind?: string;
+  period?: SectionsSectionsPeriod;
+  calculated?: string;
 }
 
 export function readSection(value: unknown, where = "Section"): Section {
@@ -2609,7 +2614,27 @@ export function readSection(value: unknown, where = "Section"): Section {
   m.req(o, "id", where, m.str);
   m.req(o, "title", where, m.str);
   m.req(o, "apps", where, m.list(m.str));
+  m.opt(o, "kind", where, m.str);
+  m.opt(o, "period", where, readSectionsSectionsPeriod);
+  m.opt(o, "calculated", where, m.str);
   return o as unknown as Section;
+}
+
+/**
+ * The first and the last week counted.
+ *
+ * From sections/sections[]/period.
+ */
+export interface SectionsSectionsPeriod {
+  first_week: string;
+  last_week: string;
+}
+
+export function readSectionsSectionsPeriod(value: unknown, where = "SectionsSectionsPeriod"): SectionsSectionsPeriod {
+  const o = m.obj(value, where);
+  m.req(o, "first_week", where, m.str);
+  m.req(o, "last_week", where, m.str);
+  return o as unknown as SectionsSectionsPeriod;
 }
 
 /**
@@ -2727,6 +2752,7 @@ export interface Telemetry {
   consent: string;
   uses: string[];
   history_days?: number | null;
+  rankings_accounts?: number;
   refused?: string[];
   app: ClientApp;
   system?: TelemetrySystem;
@@ -2741,6 +2767,7 @@ export function readTelemetry(value: unknown, where = "Telemetry"): Telemetry {
   m.req(o, "consent", where, m.str);
   m.req(o, "uses", where, m.list(m.str));
   m.opt(o, "history_days", where, m.nullable(m.int));
+  m.opt(o, "rankings_accounts", where, m.int);
   m.opt(o, "refused", where, m.list(m.str));
   m.req(o, "app", where, readClientApp);
   m.opt(o, "system", where, readTelemetrySystem);

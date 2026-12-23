@@ -136,7 +136,7 @@ def test_sections(app: LanternApp) -> None:
     assert isinstance(lib, MemoryLibrary)
     with pytest.raises(ValueError):
         lib.add_section("", "Nothing", [])
-    bare = make_lantern(MemoryLibrary(families=("library",)), accounts=demo_accounts())
+    bare = make_lantern(MemoryLibrary(families=("library",)), accounts=demo_accounts(), telemetry=None)
     assert doc(call(bare, "GET", "/.well-known/lantern"))["features"]["sections"] == 0
     problem(call(bare, "GET", V1 + "/sections"), 404, "not_found")
 

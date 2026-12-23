@@ -3658,6 +3658,7 @@ final class Limits {
   final int? telemetrySize;
   final int? telemetryDays;
   final int? telemetryHistoryDays;
+  final int? rankingsAccounts;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -3688,10 +3689,11 @@ final class Limits {
     this.telemetrySize,
     this.telemetryDays,
     this.telemetryHistoryDays,
+    this.rankingsAccounts,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'page_size', 'save_body', 'save_size', 'saves_kept_per_title', 'heartbeat', 'event_streams', 'wait', 'sync_items', 'activity_days', 'message_size', 'messages_per_minute', 'messages_per_day', 'messages_kept', 'message_days', 'message_levels', 'message_displays', 'message_actions', 'message_rich', 'message_image', 'message_views', 'app_backup_size', 'app_backups_kept', 'app_backups_new', 'telemetry_size', 'telemetry_days', 'telemetry_history_days'};
+  static const Set<String> keys = <String>{'page_size', 'save_body', 'save_size', 'saves_kept_per_title', 'heartbeat', 'event_streams', 'wait', 'sync_items', 'activity_days', 'message_size', 'messages_per_minute', 'messages_per_day', 'messages_kept', 'message_days', 'message_levels', 'message_displays', 'message_actions', 'message_rich', 'message_image', 'message_views', 'app_backup_size', 'app_backups_kept', 'app_backups_new', 'telemetry_size', 'telemetry_days', 'telemetry_history_days', 'rankings_accounts'};
 
   factory Limits.fromJson(Object? data, [String where = 'Limits']) {
     final o = asObject(data, where);
@@ -3722,6 +3724,7 @@ final class Limits {
       telemetrySize: opt<int>(o, 'telemetry_size', where, asInt),
       telemetryDays: opt<int>(o, 'telemetry_days', where, asInt),
       telemetryHistoryDays: opt<int>(o, 'telemetry_history_days', where, asInt),
+      rankingsAccounts: opt<int>(o, 'rankings_accounts', where, asInt),
       extra: extras(o, keys),
     );
   }
@@ -3832,6 +3835,10 @@ final class Limits {
     final f25 = telemetryHistoryDays;
     if (f25 != null) {
       out['telemetry_history_days'] = f25;
+    }
+    final f26 = rankingsAccounts;
+    if (f26 != null) {
+      out['rankings_accounts'] = f26;
     }
     out.addAll(extra);
     return out;
@@ -6437,6 +6444,9 @@ final class Section {
   final String id;
   final String title;
   final List<String> apps;
+  final String? kind;
+  final SectionsSectionsPeriod? period;
+  final String? calculated;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -6444,10 +6454,13 @@ final class Section {
     required this.id,
     required this.title,
     required this.apps,
+    this.kind,
+    this.period,
+    this.calculated,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'id', 'title', 'apps'};
+  static const Set<String> keys = <String>{'id', 'title', 'apps', 'kind', 'period', 'calculated'};
 
   factory Section.fromJson(Object? data, [String where = 'Section']) {
     final o = asObject(data, where);
@@ -6455,6 +6468,9 @@ final class Section {
       id: req<String>(o, 'id', where, asString),
       title: req<String>(o, 'title', where, asString),
       apps: req<List<String>>(o, 'apps', where, (v, w) => asList<String>(v, w, asString)),
+      kind: opt<String>(o, 'kind', where, asString),
+      period: opt<SectionsSectionsPeriod>(o, 'period', where, SectionsSectionsPeriod.fromJson),
+      calculated: opt<String>(o, 'calculated', where, asString),
       extra: extras(o, keys),
     );
   }
@@ -6468,6 +6484,56 @@ final class Section {
     out['title'] = f1;
     final f2 = apps;
     out['apps'] = [for (final e91 in f2) e91];
+    final f3 = kind;
+    if (f3 != null) {
+      out['kind'] = f3;
+    }
+    final f4 = period;
+    if (f4 != null) {
+      out['period'] = f4.toJson();
+    }
+    final f5 = calculated;
+    if (f5 != null) {
+      out['calculated'] = f5;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// The first and the last week counted.
+///
+/// From `sections/sections[]/period`.
+final class SectionsSectionsPeriod {
+  final String firstWeek;
+  final String lastWeek;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const SectionsSectionsPeriod({
+    required this.firstWeek,
+    required this.lastWeek,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'first_week', 'last_week'};
+
+  factory SectionsSectionsPeriod.fromJson(Object? data, [String where = 'SectionsSectionsPeriod']) {
+    final o = asObject(data, where);
+    return SectionsSectionsPeriod(
+      firstWeek: req<String>(o, 'first_week', where, asString),
+      lastWeek: req<String>(o, 'last_week', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = firstWeek;
+    out['first_week'] = f0;
+    final f1 = lastWeek;
+    out['last_week'] = f1;
     out.addAll(extra);
     return out;
   }
@@ -6739,6 +6805,7 @@ final class Telemetry {
   final String consent;
   final List<String> uses;
   final int? historyDays;
+  final int? rankingsAccounts;
   final List<String>? refused;
   final ClientApp app;
   final TelemetrySystem? system;
@@ -6755,6 +6822,7 @@ final class Telemetry {
     required this.consent,
     required this.uses,
     this.historyDays,
+    this.rankingsAccounts,
     this.refused,
     required this.app,
     this.system,
@@ -6765,7 +6833,7 @@ final class Telemetry {
     this.nulls = const <String>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'consent', 'uses', 'history_days', 'refused', 'app', 'system', 'apps', 'homebrew', 'play'};
+  static const Set<String> keys = <String>{'schema', 'consent', 'uses', 'history_days', 'rankings_accounts', 'refused', 'app', 'system', 'apps', 'homebrew', 'play'};
 
   factory Telemetry.fromJson(Object? data, [String where = 'Telemetry']) {
     final o = asObject(data, where);
@@ -6774,6 +6842,7 @@ final class Telemetry {
       consent: req<String>(o, 'consent', where, asString),
       uses: req<List<String>>(o, 'uses', where, (v, w) => asList<String>(v, w, asString)),
       historyDays: opt<int?>(o, 'history_days', where, (v, w) => asNullable<int>(v, w, asInt)),
+      rankingsAccounts: opt<int>(o, 'rankings_accounts', where, asInt),
       refused: opt<List<String>>(o, 'refused', where, (v, w) => asList<String>(v, w, asString)),
       app: req<ClientApp>(o, 'app', where, ClientApp.fromJson),
       system: opt<TelemetrySystem>(o, 'system', where, TelemetrySystem.fromJson),
@@ -6800,27 +6869,31 @@ final class Telemetry {
     if (f3 != null || nulls.contains('history_days')) {
       out['history_days'] = switch (f3) { final e98? => e98, _ => null };
     }
-    final f4 = refused;
+    final f4 = rankingsAccounts;
     if (f4 != null) {
-      out['refused'] = [for (final e99 in f4) e99];
+      out['rankings_accounts'] = f4;
     }
-    final f5 = app;
-    out['app'] = f5.toJson();
-    final f6 = system;
-    if (f6 != null) {
-      out['system'] = f6.toJson();
+    final f5 = refused;
+    if (f5 != null) {
+      out['refused'] = [for (final e99 in f5) e99];
     }
-    final f7 = apps;
+    final f6 = app;
+    out['app'] = f6.toJson();
+    final f7 = system;
     if (f7 != null) {
-      out['apps'] = [for (final e101 in f7) e101.toJson()];
+      out['system'] = f7.toJson();
     }
-    final f8 = homebrew;
+    final f8 = apps;
     if (f8 != null) {
-      out['homebrew'] = [for (final e102 in f8) e102.toJson()];
+      out['apps'] = [for (final e101 in f8) e101.toJson()];
     }
-    final f9 = play;
+    final f9 = homebrew;
     if (f9 != null) {
-      out['play'] = f9.toJson();
+      out['homebrew'] = [for (final e102 in f9) e102.toJson()];
+    }
+    final f10 = play;
+    if (f10 != null) {
+      out['play'] = f10.toJson();
     }
     out.addAll(extra);
     return out;
