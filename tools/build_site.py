@@ -445,7 +445,7 @@ def page_html(template: str, language: str, page: str, catalog: dict, data: dict
     values.update({
         "lang": boreale.html_lang(language), "root": root, "home": folder(language), "site": SITE_URL, "page": page,
         "url": SDK.address(language, path), "title": catalog[title], "description": boreale.attribute(catalog[description]),
-        "og_locale": OG_LOCALES[language], "social": f"social/{language}.jpg",
+        "og_locale": OG_LOCALES[language], "share_image": SDK.share_image(language, catalog["title_sdk"]),
         "theme": landscape.theme(root if page == "home" else None), "indexing": SDK.indexing(language, path, lost),
         "skip": SDK.skip(catalog), "sky": landscape.sky() if page == "home" else SDK.sky(),
         "header": page_header(language, catalog, root, page), "footer": page_footer(language, catalog, root),

@@ -28,8 +28,12 @@ the next, and an address can carry it: `/examples/?lang=rust`.
 | `tools/build_site.py` | `python3 tools/build_site.py build`; `SITE_OFFLINE=1` skips boreale.dev's `versions.json`. Standard library only. |
 | `tools/check_site.py` | `python3 tools/check_site.py build`: the checks every Boréale site passes (links, catalogs, Content-Security-Policy, UTM, no e-mail address), that each page carries its data, and that the playground runs (needs Node). |
 
-A text added goes in all fifteen catalogs, translated. The site's marks and
-social preview are the brand kit's (`boreale/branding/sdk/`).
+A text added goes in all fifteen catalogs, translated. The site's
+marks are the brand kit's (`boreale/branding/sdk/`).
+
+`site/assets/social/` holds the picture of a shared link in each language. `tools/share_images.py` of `library/boreale-site` draws them from the built home pages: the scene, and the page's title.
+Draw them again when one of those changes (Playwright for Python, and the package `fonts-noto-cjk`):
+`python3 tools/build_site.py build && python3 library/boreale-site/tools/share_images.py build site/assets/social`.
 
 ## The first programs
 
