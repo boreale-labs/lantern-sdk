@@ -24,7 +24,9 @@ namespace
 constexpr std::array<std::string_view, telemetry_sections.size()> section_words { "system", "apps",
     "homebrew", "play" };
 constexpr std::array<std::string_view, telemetry_uses.size()> use_words { "view", "statistics", "messages",
-    "downloads", "history" };
+    "rankings", "downloads", "history" };
+constexpr std::array<std::string_view, ranking_kinds.size()> ranking_words { "most-played", "rising",
+    "most-installed", "most-downloaded" };
 
 constexpr std::uint64_t integer_limit = (std::uint64_t { 1 } << 53U) - 1;
 constexpr std::size_t random_bytes    = 16;
@@ -269,6 +271,14 @@ void write_days(json::Writer& w, const HistoryDays& days)
         w.null();
 }
 
+void write_accounts(json::Writer& w, const std::optional<std::uint64_t>& accounts)
+{
+    if (!accounts)
+        return;
+    w.key("rankings_accounts");
+    w.number(*accounts);
+}
+
 template <class T, class Find> bool read_words(const json::Value* value, TelemetrySet<T>& out, Find find)
 {
     if (value == nullptr || !value->is_array())
@@ -295,12 +305,20 @@ bool read_days(const json::Value& value, HistoryDays& out)
     return days && *days <= integer_limit;
 }
 
+bool read_accounts(const json::Value& value, std::optional<std::uint64_t>& out)
+{
+    out = value.to_u64();
+    return out && *out != 0 && *out <= integer_limit;
+}
+
 bool read_choice(const json::Value& value, TelemetryChoice& out)
 {
-    const json::Value* days = value.find("history_days");
+    const json::Value* days     = value.find("history_days");
+    const json::Value* accounts = value.find("rankings_accounts");
     return value.is_object() && read_words(value.find("sections"), out.sections, find_telemetry_section)
         && read_words(value.find("uses"), out.uses, find_telemetry_use)
-        && (days == nullptr || read_days(*days, out.history_days));
+        && (days == nullptr || read_days(*days, out.history_days))
+        && (accounts == nullptr || read_accounts(*accounts, out.rankings_accounts));
 }
 
 } // namespace
@@ -327,6 +345,17 @@ std::optional<TelemetrySection> find_telemetry_section(std::string_view word) no
 std::optional<TelemetryUse> find_telemetry_use(std::string_view word) noexcept
 {
     return find_word(use_words, telemetry_uses, word);
+}
+
+std::string_view ranking_word(Ranking ranking) noexcept
+{
+    const auto index = static_cast<std::size_t>(ranking);
+    return index < ranking_words.size() ? ranking_words[index] : std::string_view {};
+}
+
+std::optional<Ranking> ranking_of(const Section& section) noexcept
+{
+    return find_word(ranking_words, ranking_kinds, section.kind);
 }
 
 // Weeks.
@@ -410,6 +439,8 @@ void TelemetryAgreement::stop(TelemetryUse use) noexcept
     accepted.uses.erase(use);
     if (use == TelemetryUse::history)
         accepted.history_days = 0;
+    if (use == TelemetryUse::rankings)
+        accepted.rankings_accounts.reset();
 }
 
 void TelemetryAgreement::stop(TelemetrySection section) noexcept
@@ -444,6 +475,7 @@ void write_telemetry_agreement(const TelemetryAgreement& agreed, String& out)
     write_choice(w, agreed.told);
     if (agreed.told.history_days != HistoryDays(0))
         write_days(w, agreed.told.history_days);
+    write_accounts(w, agreed.told.rankings_accounts);
     w.end_object();
     write_choice(w, agreed.accepted);
     if (agreed.consent_size != 0)
@@ -453,6 +485,8 @@ void write_telemetry_agreement(const TelemetryAgreement& agreed, String& out)
     }
     if (agreed.accepted.uses.contains(TelemetryUse::history))
         write_days(w, agreed.accepted.history_days);
+    if (agreed.accepted.uses.contains(TelemetryUse::rankings))
+        write_accounts(w, agreed.accepted.rankings_accounts);
     w.end_object();
 }
 
@@ -473,6 +507,8 @@ Read<TelemetryAgreement> read_telemetry_agreement(std::string_view text, const D
         return fail(Category::invalid_response, "not a telemetry agreement");
     if (told->find("history_days") == nullptr)
         out.told.history_days = out.accepted.history_days;
+    if (!out.told.rankings_accounts)
+        out.told.rankings_accounts = out.accepted.rankings_accounts;
     if (const json::Value* consent = root.find("consent"))
     {
         if (!consent->is_string() || !is_random_text(consent->text(), 16))
@@ -507,15 +543,19 @@ Result<TelemetryAgreement> TelemetryPlan::answered(
     out.told.uses.insert(ask->uses);
     if (ask->uses.contains(TelemetryUse::history))
         out.told.history_days = ask->history_days;
+    if (ask->uses.contains(TelemetryUse::rankings))
+        out.told.rankings_accounts = ask->rankings_accounts;
     out.accepted.sections.insert(sections);
     out.accepted.uses.insert(uses);
     if (uses.contains(TelemetryUse::history))
         out.accepted.history_days = ask->history_days;
+    if (uses.contains(TelemetryUse::rankings))
+        out.accepted.rankings_accounts = ask->rankings_accounts;
     return out;
 }
 
-TelemetryPlan plan_telemetry(
-    const HandshakeTelemetry* offered, const HistoryDays& history_days, const TelemetryAgreement& agreed)
+TelemetryPlan plan_telemetry(const HandshakeTelemetry* offered, const HistoryDays& history_days,
+    const TelemetryAgreement& agreed, std::optional<std::uint64_t> rankings_accounts)
 {
     TelemetryPlan plan;
     plan.agreed = agreed;
@@ -547,14 +587,28 @@ TelemetryPlan plan_telemetry(
         ask.uses.insert(TelemetryUse::history);
     if (ask.uses.contains(TelemetryUse::history))
         ask.history_days = history_days;
+    // So are rankings from fewer accounts than they agreed to, which wait for the answer (L-5.10-50)
+    const std::uint64_t accounts = std::max<std::uint64_t>(rankings_accounts.value_or(1), 1);
+    const auto& held             = agreed.accepted.rankings_accounts;
+    const auto& told             = agreed.told.rankings_accounts;
+    const bool fewer = agreed.accepted.uses.contains(TelemetryUse::rankings) && (!held || accounts < *held);
+    if (fewer && wanted.uses.contains(TelemetryUse::rankings) && (!told || accounts < *told))
+        ask.uses.insert(TelemetryUse::rankings);
+    if (ask.uses.contains(TelemetryUse::rankings))
+        ask.rankings_accounts = accounts;
     if (!ask.sections.empty() || !ask.uses.empty())
         plan.ask = ask;
 
     TelemetryChoice send;
-    send.sections = wanted.sections.common(agreed.accepted.sections);
-    send.uses     = wanted.uses.common(agreed.accepted.uses);
+    send.uses = wanted.uses.common(agreed.accepted.uses);
+    if (fewer)
+        send.uses.erase(TelemetryUse::rankings);
+    send.sections
+        = wanted.sections.common(agreed.accepted.sections).common(telemetry_sections_read(send.uses));
     if (send.uses.contains(TelemetryUse::history))
         send.history_days = agreed.accepted.history_days;
+    if (send.uses.contains(TelemetryUse::rankings))
+        send.rankings_accounts = held;
     if (agreed.consent_size != 0 && send.uses.meets(telemetry_main_uses))
         plan.send = send;
     return plan;
@@ -564,7 +618,8 @@ TelemetryPlan plan_telemetry(const Handshake& handshake, const TelemetryAgreemen
 {
     const bool offered = handshake.features.telemetry.value_or(0) == known_schema && handshake.telemetry;
     return plan_telemetry(offered ? &*handshake.telemetry : nullptr,
-        handshake.limits ? handshake.limits->telemetry_history_days : std::nullopt, agreed);
+        handshake.limits ? handshake.limits->telemetry_history_days : std::nullopt, agreed,
+        handshake.limits ? handshake.limits->rankings_accounts : std::nullopt);
 }
 
 // The document.
@@ -577,13 +632,11 @@ std::string_view telemetry_problem(const Telemetry& document)
         return "uses and refused are lower-case words, each once";
     const auto uses
         = [&](TelemetryUse use) { return std::ranges::contains(document.uses, telemetry_word(use)); };
-    // A use this library does not know yet, whose form is checked all the same (L-5.10-48)
-    const bool ranked = std::ranges::contains(document.uses, std::string_view("rankings"));
-    if (!ranked && !uses(TelemetryUse::view) && !uses(TelemetryUse::statistics)
-        && !uses(TelemetryUse::messages))
+    if (std::ranges::none_of(
+            telemetry_uses, [&](TelemetryUse use) { return telemetry_main_uses.contains(use) && uses(use); }))
         return "one of the uses view, statistics, messages and rankings at least";
     const std::uint64_t accounts = document.rankings_accounts.value_or(0);
-    if (ranked && (accounts == 0 || accounts > integer_limit))
+    if (uses(TelemetryUse::rankings) && (accounts == 0 || accounts > integer_limit))
         return "rankings needs the number of accounts its user was told";
     if (uses(TelemetryUse::history)
         && (!document.history_days || document.history_days->value == std::uint64_t { 0 }
@@ -632,6 +685,7 @@ Result<bool> prepare_telemetry(const TelemetryPlan& plan, Telemetry& document)
     }
     if (plan.send->uses.contains(TelemetryUse::history))
         document.history_days = U64OrNull { plan.send->history_days };
+    document.rankings_accounts = plan.send->rankings_accounts;
     if (const auto problem = telemetry_problem(document); !problem.empty())
         return fail(Category::usage, problem);
     return true;
@@ -673,17 +727,24 @@ Result<void> append_entry(String& url, std::string_view console, std::string_vie
 // Whether a document holds nothing beyond what may leave.
 bool within(const Telemetry& document, std::string_view consent, const TelemetryChoice& send)
 {
-    if (document.consent != consent || !send.sections.includes(sections_of(document)))
+    const TelemetrySections sections = sections_of(document);
+    if (document.consent != consent || !send.sections.includes(sections))
         return false;
-    return std::ranges::all_of(document.uses,
-        [&](const String& word)
-        {
-            const auto use = find_telemetry_use(word);
-            if (!use || !send.uses.contains(*use))
-                return false;
-            return *use != TelemetryUse::history || !document.history_days
-                || !longer_history(document.history_days->value, send.history_days);
-        });
+    TelemetryUses uses;
+    for (const String& word : document.uses)
+    {
+        const auto use = find_telemetry_use(word);
+        if (!use || !send.uses.contains(*use))
+            return false;
+        uses.insert(*use);
+    }
+    if (uses.contains(TelemetryUse::history) && document.history_days
+        && longer_history(document.history_days->value, send.history_days))
+        return false;
+    // The number its user was told, and nothing that the rankings alone do not read (L-5.10-45)
+    if (uses.contains(TelemetryUse::rankings) && document.rankings_accounts != send.rankings_accounts)
+        return false;
+    return telemetry_sections_read(uses).includes(sections);
 }
 
 } // namespace

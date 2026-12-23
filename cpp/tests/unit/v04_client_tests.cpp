@@ -447,6 +447,38 @@ TEST_CASE("pairing: nothing secret over a key nobody verified, and a code of the
     CHECK_FALSE(s.client->start_pairing(options));
 }
 
+TEST_CASE("pairing: a page to approve on without https is told from any other wrong address")
+{
+    Setup s;
+    s.shake();
+    const std::array<std::string_view, 1> scopes { "library" };
+    PairingOptions options;
+    options.device  = "Lea's Switch";
+    options.scopes  = scopes;
+    const auto with = [&](std::string page)
+    {
+        s.transport.respond = [page](const Recorded&)
+        {
+            return json_answer(R"({"schema":1,"code":"KQ4M-7TXD","verify":")" + page
+                + R"(","verify_complete":")" + page
+                + R"(?code=KQ4M-7TXD","poll":"/api/lantern/v1/pairing/p_1","interval":5,"expires":600})");
+        };
+        return s.client->start_pairing(options);
+    };
+    CHECK(with("https://shelf.example.org/pair"));
+    for (const auto& [page, reason] : { std::pair("http://shelf.example.org/pair", Reason::insecure_verify),
+             std::pair("ftp://shelf.example.org/pair", Reason::none), std::pair("/pair", Reason::none) })
+    {
+        CAPTURE(std::string(page));
+        const auto pairing = with(page);
+        REQUIRE_FALSE(pairing);
+        CHECK(pairing.error().category() == Category::invalid_response);
+        CHECK(pairing.error().reason() == reason);
+        // Apps compared these words before there was a reason
+        CHECK(pairing.error().detail() == "a verify address that is not an https URL");
+    }
+}
+
 TEST_CASE("saves: one request's headers, and a resumable upload's conflict")
 {
     Setup s;
