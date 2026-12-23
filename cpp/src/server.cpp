@@ -289,7 +289,7 @@ Answer route(const ServerState& state, const ServerRequest& request)
             offered = state.library->offers_titles();
             break;
         case Route::Kind::sections:
-            offered = state.library->offers_sections();
+            offered = state.library->offers_sections() || detail::ranks_games(state);
             break;
         case Route::Kind::homebrew_list:
         case Route::Kind::homebrew_updates:
@@ -636,6 +636,9 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         return fail(Category::usage, problem);
     if (!options.telemetry_settings.uses.empty() && options.telemetry == nullptr)
         return fail(Category::usage, "telemetry_settings needs telemetry, a store");
+    if (options.telemetry_settings.uses.contains(TelemetryUse::rankings)
+        && !options.telemetry->keeps_rankings())
+        return fail(Category::usage, "the use rankings needs a telemetry store that keeps them");
 
     if (options.requests != nullptr && options.accounts == nullptr)
         return fail(Category::usage, "requests need accounts: a request belongs to one");

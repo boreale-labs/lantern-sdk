@@ -17,7 +17,8 @@ pairing and invitation checks leave their address rate limited for a while):
   (L-9.4-5), nor any app's own backup (`--app-backups off`) or telemetry (`--telemetry off`), families it must then
   not offer (L-9.5-1, L-5.10-1);
 - with the same token against a demo closed to new backups of an app (`--app-backups closed`), which must refuse one
-  and still list those it has (L-9.5-22), and that asks for telemetry for `statistics` alone;
+  and still list those it has (L-9.5-22), and that asks for telemetry for `statistics` and
+  `rankings`, from one account, whose console sent what it plays before the suite starts;
 - twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores,
   persist.hpp): once on a folder that is empty, once on the folder the first left, as after a restart (the
   accounts, their messages, their telemetry, the requests and the sync data of the first are there, and the checks still pass).
@@ -44,6 +45,8 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 ORIGIN = "https://app.example.org"
 # The demo console's token and the phrase its device key is made from: the
@@ -121,6 +124,8 @@ TELEMETRY = [
     "features.telemetry", "telemetry.limits", "telemetry.list", "telemetry.refused", "telemetry.cycle",
     "telemetry.stop", "telemetry.uses", "telemetry.history", "telemetry.end",
 ]
+# With the use `rankings` too: from how many accounts, and what is kept for it alone.
+RANKINGS = ["telemetry.rankings"]
 # The administration API (§ 5.5-5.7), for a token with the scope admin: accounts (the suite makes one of its own
 # and deletes it: --admin-writes), pairings approved with a rating cap that hides what is above it, refused, devices
 # revoked, an invitation redeemed, the requests of every account decided.
@@ -181,7 +186,7 @@ CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+re
 RUNS = [
     ("anonymous", [], False, (), BASE + ANONYMOUS),
     ("token", [], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC),
     ("private, with a token", ["--private", "--telemetry", "view,history"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
@@ -191,17 +196,39 @@ RUNS = [
      CORE_LEVELS,
      BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS
      + PEERS + SYNC),
-    ("closed to new app backups, telemetry for statistics", ["--app-backups", "closed", "--telemetry", "statistics"], True,
+    ("closed to new app backups, telemetry for statistics and rankings",
+     ["--app-backups", "closed", "--telemetry", "statistics,rankings", "--rankings-accounts", "1"], True,
      CORE_LEVELS + ("+encrypted_saves", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS
-     + [check for check in TELEMETRY if check != "telemetry.history"] + ADMIN + EVENTS + PEERS + SYNC),
+     + [check for check in TELEMETRY if check != "telemetry.history"] + RANKINGS + ["sections.rankings"] + ADMIN + EVENTS + PEERS + SYNC),
     ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC),
     ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC),
 ]
+
+
+def play(args, url, seed):
+    """Sends, as the demo's console, that it plays three games of the demo's library: what a ranking needs."""
+    folder = os.path.dirname(os.path.abspath(args.suite))
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    suite = importlib.import_module("run")
+    today = datetime.now(timezone.utc).date()
+    weeks = ["{}-W{:02}".format(*(today - timedelta(weeks=n)).isocalendar()) for n in range(9, 0, -1)]
+    titles = [{"title_id": title, "weeks": {weeks[-1]: 60}}
+              for title in ("0100AB1200010000", "0100CD3400020000", "0100EF5600030000")]
+    document = {"schema": 1, "consent": "Zk3vQ0s1T9bXhR7mWc2LpA", "uses": ["rankings"], "rankings_accounts": 1,
+                "app": {"name": "ExampleShelf", "version": "2.7.0"},
+                "play": {"first_week": weeks[0], "last_week": weeks[-1], "titles": titles}}
+    reply = suite.Client(urlsplit(url), TOKEN, None, 10, seed).request(
+        "PUT", urlsplit(url).path.rstrip("/") + "/api/lantern/v1/telemetry/k7Xc2Rj9TqLw4VbZs81NfA/org.example.exampleshelf",
+        body=document, platform="switch")
+    if reply.status != 201:
+        print(f"the console's telemetry was not taken: {reply}", file=sys.stderr)
+    return reply.status == 201
 
 
 def run_once(args, key_file, name, flags, token, levels_needed, required):
@@ -211,6 +238,8 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
         url = demo.stdout.readline().strip()
         if not url.startswith("http://127.0.0.1:"):
             print(f"the demo server did not say where it listens: {url!r}", file=sys.stderr)
+            return False
+        if "--rankings-accounts" in flags and not play(args, url, hashlib.sha256(KEY_PHRASE.encode()).digest()):
             return False
         command = [sys.executable, args.suite, url, "--origin", args.origin, "--fetch-mirrors"]
         if token:

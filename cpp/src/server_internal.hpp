@@ -29,6 +29,7 @@
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/rankings.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
@@ -324,6 +325,7 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     String software_version;
     String language; // of a text of the server's that has one alone
     Vector<ServerText> motd;
+    Vector<std::pair<Ranking, Vector<ServerText>>> ranking_titles; // those the server's owner chose
     std::optional<AboutState> about;
     Vector<String> cors_origins;
     bool cors_any                   = false;
@@ -441,12 +443,14 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
         , software_version(memory)
         , language(memory)
         , motd(memory)
+        , ranking_titles(memory)
         , cors_origins(memory)
         , verify(memory)
         , runtime(memory)
         , writing(memory)
         , usage(memory)
         , message_runtime(memory)
+        , telemetry_settings { .uses = {}, .unranked = Vector<RankedGame>(memory) }
         , hub(memory)
         , compressed(memory)
     {
@@ -872,6 +876,14 @@ template <class Sink> Pumped pump(const ServerState& state, const ServerRequest&
 [[nodiscard]] TelemetrySettings telemetry_now(const ServerState& state);
 [[nodiscard]] Result<bool> offers_telemetry(const ServerState& state);
 [[nodiscard]] Result<std::size_t> telemetry_count(const ServerState& state, std::string_view user);
+// Whether the server ranks its games, and the week's rankings of those of `names`, as the settings show
+// them; nothing when it does not.
+[[nodiscard]] bool ranks_games(const ServerState& state);
+[[nodiscard]] Read<GameRankings> week_rankings(
+    const ServerState& state, const std::pmr::map<RankedGame, String>& names);
+// What a caller with an account gets of them among the sections: those of enough apps it may see (L-6.5-3).
+[[nodiscard]] Result<Vector<Section>> ranking_sections(const ServerState& state, const ServerRequest& request,
+    const CapFilter& cap, std::optional<std::string_view> platform);
 // Erases what is to go of an account's entries, or, once a minute at most, of everyone's when `user` is
 // empty: for what depends on it. Nothing without a store. Never called with `messages_mutex` held.
 [[nodiscard]] Result<void> settle_telemetry(const ServerState& state, std::string_view user);
@@ -975,6 +987,9 @@ void write_scopes(json::Writer& w, const Vector<String>& scopes);
     const ServerAbout& given, std::string_view language, const Allocator& allocator);
 void write_about(json::Writer& w, const AboutState& about, std::string_view language);
 [[nodiscard]] Result<void> take_presentation(ServerState& state, const ServerOptions& options);
+// A ranking's title, in the best language for the caller.
+[[nodiscard]] std::string_view ranking_title(
+    const ServerState& state, const ServerRequest& request, Ranking ranking);
 void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request);
 [[nodiscard]] Answer icon_route(
     const ServerState& state, const ServerRequest& request, std::string_view name);

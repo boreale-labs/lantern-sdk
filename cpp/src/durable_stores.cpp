@@ -1557,11 +1557,11 @@ Result<void> DurableAppBackupStore::erase(
 namespace
 {
 
-constexpr std::array<std::string_view, 3> telemetry_root { "schema", "seq", "entries" };
+constexpr std::array<std::string_view, 4> telemetry_root { "schema", "seq", "entries", "rankings" };
 constexpr std::array<std::string_view, 4> telemetry_list_keys { "user", "console", "homebrew", "ended" };
-constexpr std::array<std::string_view, 19> telemetry_keys { "schema", "user", "console", "homebrew",
-    "platform", "consent", "received", "device", "device_id", "uses", "sections", "refused", "stopped",
-    "size", "since", "history_days", "seq", "document", "history" };
+constexpr std::array<std::string_view, 20> telemetry_keys { "schema", "user", "console", "homebrew",
+    "platform", "consent", "received", "device", "device_id", "uses", "rankings_accounts", "sections",
+    "refused", "stopped", "size", "since", "history_days", "seq", "document", "history" };
 constexpr std::array<std::string_view, 2> telemetry_history_keys { "changes", "play" };
 constexpr std::size_t telemetry_name_limit = 31;
 
@@ -1607,6 +1607,7 @@ DurableTelemetryStore::DurableTelemetryStore(
     , blobs_(&blobs)
     , name_(name, allocator)
     , kept_(allocator)
+    , rankings_(allocator)
     , extras_(std::make_unique<ExtrasMap>(allocator))
 {
 }
@@ -1656,7 +1657,12 @@ Result<void> DurableTelemetryStore::load()
     auto last = seq_of(root);
     if (!last)
         return std::unexpected(last.error());
-    seq_                    = *last;
+    seq_ = *last;
+    if (const json::Value* rankings = field(root, "rankings"); rankings != nullptr)
+    {
+        json::Writer w(rankings_);
+        w.value(*rankings);
+    }
     const json::Value* list = root.find("entries");
     if (list == nullptr)
         return {};
@@ -1716,6 +1722,8 @@ Result<void> DurableTelemetryStore::load_entry(Kept& kept)
         || !read_words(root, "refused", nullptr, &entry.refused, allocator_)
         || !read_words(root, "stopped", &entry.stopped_uses, &entry.stopped_sections, allocator_))
         return std::unexpected(malformed("an entry of telemetry"));
+    if (const json::Value* told = field(root, "rankings_accounts"); told != nullptr && told->is_number())
+        entry.rankings_accounts = told->to_u64();
     entry.received = *received;
     entry.size     = static_cast<std::uint64_t>(*size);
     entry.seq      = *seq;
@@ -1745,6 +1753,11 @@ Result<void> DurableTelemetryStore::save_list()
     w.key("seq");
     w.number(seq_);
     extras_->write(w, "");
+    if (!rankings_.empty())
+    {
+        w.key("rankings");
+        w.raw(rankings_);
+    }
     w.key("entries");
     w.begin_array();
     for (const Kept& kept : kept_)
@@ -1862,6 +1875,11 @@ Result<std::uint64_t> DurableTelemetryStore::save(
     w.key("received");
     w.number(next.received);
     write_words(w, "uses", next.uses, {});
+    if (next.rankings_accounts)
+    {
+        w.key("rankings_accounts");
+        w.number(*next.rankings_accounts);
+    }
     write_words(w, "sections", {}, next.sections);
     write_words(w, "refused", {}, next.refused);
     write_words(w, "stopped", next.stopped_uses, next.stopped_sections);
@@ -1991,6 +2009,24 @@ Result<void> DurableTelemetryStore::forget(std::string_view user)
             return saved;
     }
     return outcome;
+}
+
+Result<String> DurableTelemetryStore::rankings(const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    return String(rankings_, allocator);
+}
+
+Result<void> DurableTelemetryStore::keep_rankings(std::string_view rankings)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    String before = std::exchange(rankings_, String(rankings, allocator_));
+    auto saved    = save_list();
+    if (!saved)
+        rankings_ = std::move(before); // what is not saved is not kept
+    return saved;
 }
 
 // The sync data.
