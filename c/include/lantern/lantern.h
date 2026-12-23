@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 31
+#define LANTERN_C_API_VERSION 32
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -3712,6 +3712,10 @@ typedef struct lantern_blob_callbacks
         void* user, lantern_str name, const uint8_t* bytes, size_t size, lantern_error* error);
     /* Called once, when the store is freed; may be NULL. */
     void (*release)(void* user);
+    /* Since API 32. Removes the blob; one that is not there is LANTERN_OK.
+     * Only the stores that keep one blob per thing need it, and refuse blobs
+     * without it: lantern_app_backup_store_create_durable(). */
+    lantern_status (*remove)(void* user, lantern_str name, lantern_error* error);
 } lantern_blob_callbacks;
 typedef struct lantern_blob_store lantern_blob_store;
 LANTERN_API lantern_status lantern_blob_store_create(const lantern_blob_callbacks* callbacks,
@@ -4010,6 +4014,89 @@ LANTERN_API lantern_status lantern_save_store_create_memory(
     const lantern_allocator* allocator, lantern_save_store** out, lantern_error* error);
 LANTERN_API void lantern_save_store_free(lantern_save_store* store);
 
+/* ------------------- The apps' own backups, on a server (§ 9.5; API 32) */
+
+/* A backup as a store keeps it (§ 9.5): the entry the server lists, `sha256`
+ * and `size` those of the bytes as sent, which nobody but the user's devices
+ * can open. `device` and `device_id` are "" (or NULL) when absent. */
+typedef struct lantern_stored_app_backup
+{
+    size_t struct_size;
+    const char* platform;
+    const char* homebrew; /* the homebrew's id: "org.example.frostline" */
+    const char* backup_id;
+    const char* created; /* RFC 3339 */
+    uint64_t size;
+    uint8_t sha256[32];
+    const char* device; /* the name of the device that sent it, and its id */
+    const char* device_id;
+    const char* encryption_scheme;
+    const char* encryption_key_id;
+    uint64_t seq; /* its order, 1 or more, which the store gives and never gives again (0 in `keep`) */
+} lantern_stored_app_backup;
+/* What the callback `backups` puts into: each one is copied at once. USAGE for
+ * a backup without its platform, its homebrew, its id, its `created`, its
+ * encryption or its `seq`. */
+typedef struct lantern_app_backup_sink lantern_app_backup_sink;
+LANTERN_API lantern_status lantern_app_backup_sink_add(
+    lantern_app_backup_sink* sink, const lantern_stored_app_backup* backup);
+
+/* Where a server keeps the apps' own backups, for the accounts with the scope
+ * `app_backups`: the library's own, in memory or over blobs, or the app's
+ * callbacks over its disk or database. The server does the protocol's work
+ * (the scheme and the key id a backup begins with, the Content-Digest, the
+ * limits, the same bytes sent again, the oldest dropped); a store keeps bytes
+ * and entries, and has nothing to open them with. The server makes its checks
+ * and the change they lead to one step; several threads call. A callback that
+ * fails makes the request a 500. */
+typedef struct lantern_app_backup_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* The account's backups, of every homebrew, the oldest kept first. */
+    lantern_status (*backups)(
+        void* user, lantern_str account, lantern_app_backup_sink* sink, lantern_error* error);
+    /* A backup's bytes, as sent: put with lantern_file_sink_set(), `size` and
+     * `sha256` those of its entry, "application/octet-stream". Nothing put: the
+     * account has none of that id. */
+    lantern_status (*archive)(void* user, lantern_str account, lantern_str backup_id, lantern_file_sink* sink,
+        lantern_error* error);
+    /* Keeps a new backup as the account's newest, whole or not at all. */
+    lantern_status (*keep)(void* user, lantern_str account, const lantern_stored_app_backup* backup,
+        const uint8_t* bytes, size_t size, lantern_error* error);
+    /* Erases backups of the account, their bytes with them; an id it has not is
+     * nothing. */
+    lantern_status (*drop)(
+        void* user, lantern_str account, const lantern_str* backup_ids, size_t count, lantern_error* error);
+    /* Erases every backup of an account (§ 5.7). */
+    lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
+    /* Called once, when the store is freed; may be NULL. */
+    void (*release)(void* user);
+} lantern_app_backup_callbacks;
+typedef struct lantern_app_backup_store lantern_app_backup_store;
+LANTERN_API lantern_status lantern_app_backup_store_create(const lantern_app_backup_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_app_backup_store** out, lantern_error* error);
+/* In memory, behind a mutex: lost with the store. */
+LANTERN_API lantern_status lantern_app_backup_store_create_memory(
+    const lantern_allocator* allocator, lantern_app_backup_store** out, lantern_error* error);
+/* The list in the blob `name` (NULL: "app_backups"; 24 bytes at most), read
+ * back here, and each backup in a blob of its own, `<name>.<backup id>`.
+ * `blobs` is borrowed: it outlives the store. USAGE when it has no `remove`;
+ * STORAGE when the list cannot be read, or is not one of the library's. */
+LANTERN_API lantern_status lantern_app_backup_store_create_durable(lantern_blob_store* blobs,
+    const char* name, const lantern_allocator* allocator, lantern_app_backup_store** out,
+    lantern_error* error);
+LANTERN_API lantern_durable_state lantern_app_backup_store_state(const lantern_app_backup_store* store);
+LANTERN_API void lantern_app_backup_store_free(lantern_app_backup_store* store);
+/* What the server's owner says of them (L-9.5-1). */
+typedef int32_t lantern_app_backups_mode;
+enum
+{
+    LANTERN_APP_BACKUPS_OFF    = 0, /* not offered; what is kept stays, and is given to nobody */
+    LANTERN_APP_BACKUPS_OPEN   = 1,
+    LANTERN_APP_BACKUPS_CLOSED = 2 /* no new one; those kept are listed, given and erased */
+};
+
 /* What an account keeps of its sync data (§ 20), as the sync store's callbacks
  * give or are given it: an item with its key, its JSON `value` ("" for a
  * deletion, which has `deleted` instead), its `updated` (a sync time as kept)
@@ -4300,6 +4387,22 @@ typedef struct lantern_server_options
     uint32_t messages_per_day;
     uint32_t messages_kept; /* per conversation, and as many announcements (0: 500) */
     uint32_t message_days; /* 1 to 365 (0: 90) */
+    /* Since API 32. The apps' own backups (§ 9.5), for the accounts with the
+     * scope `app_backups`: where they are kept (NULL: the server offers none),
+     * and whether it offers them, which its owner alone decides: OFF until they
+     * say so; lantern_server_set_app_backups_mode() changes it while the server
+     * runs. Whatever the mode, an account deleted takes its backups along. It
+     * needs `accounts`. Borrowed: it outlives the server. */
+    lantern_app_backup_store* app_backups;
+    lantern_app_backups_mode app_backups_mode;
+    /* The backups kept per homebrew, platform and device, the oldest beyond
+     * being dropped (0: 10). */
+    uint32_t app_backups_kept;
+    /* The largest backup, 1 to 64 MiB (0: 8 MiB): the HTTP server must take a
+     * body of that size. And the bytes one account keeps in all, that size at
+     * least (0: 256 MiB): beyond, a 413, and nothing is dropped to make room. */
+    uint64_t app_backup_size;
+    uint64_t app_backups_total;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -4439,6 +4542,23 @@ LANTERN_API lantern_status lantern_server_refuse_pairing(
  * says it signed out. LANTERN_ABSENT when there is no such device. */
 LANTERN_API lantern_status lantern_server_revoke_device(
     const lantern_server* server, const char* id, lantern_error* error);
+/* Since API 32. Deletes an account with all the server keeps of it, as the
+ * administration API does (§ 5.7) without its checks: for the app's own pages,
+ * in place of the store's own `delete_account`, which knows nothing of the
+ * other stores. LANTERN_ABSENT for an account the store does not have, what is
+ * left of it being erased all the same: call it after an account was deleted
+ * straight in your database, or again after an error. USAGE without
+ * `accounts`, and for an account that a store which does not administer still
+ * has. It waits for the requests being handled: never call it from a
+ * callback. */
+LANTERN_API lantern_status lantern_server_delete_account(
+    const lantern_server* server, const char* name, lantern_error* error);
+/* Since API 32. What the server's owner says of the apps' own backups (§ 9.5),
+ * from the next request on. USAGE for a mode other than OFF without
+ * `app_backups`. */
+LANTERN_API lantern_app_backups_mode lantern_server_app_backups_mode(const lantern_server* server);
+LANTERN_API lantern_status lantern_server_set_app_backups_mode(
+    const lantern_server* server, lantern_app_backups_mode mode, lantern_error* error);
 /* Since API 27. A message the administrators write from the app's own pages: to
  * one account, `user`, or to `everyone` there is now. */
 typedef struct lantern_server_message

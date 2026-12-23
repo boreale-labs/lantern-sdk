@@ -49,6 +49,21 @@ lantern_error fresh_error() noexcept
     return error;
 }
 
+std::optional<lantern::AppBackupsMode> app_backups_mode_of(lantern_app_backups_mode mode) noexcept
+{
+    switch (mode)
+    {
+        case LANTERN_APP_BACKUPS_OFF:
+            return lantern::AppBackupsMode::off;
+        case LANTERN_APP_BACKUPS_OPEN:
+            return lantern::AppBackupsMode::open;
+        case LANTERN_APP_BACKUPS_CLOSED:
+            return lantern::AppBackupsMode::closed;
+        default:
+            return std::nullopt;
+    }
+}
+
 // A name in the path of <base>/v1/files/<name>, as a client writes it
 // without any escape.
 bool is_file_name(std::string_view name) noexcept
@@ -1263,6 +1278,22 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     if (given.message_days != 0)
         made.message_limits.days = given.message_days;
 
+    // The apps' own backups (§ 9.5): the app's store, borrowed
+    if (given.app_backups != nullptr && given.accounts == nullptr)
+        return usage(error, "app_backups need accounts");
+    if (given.app_backups != nullptr)
+        made.app_backups = given.app_backups->impl;
+    const auto mode = app_backups_mode_of(given.app_backups_mode);
+    if (!mode)
+        return usage(error, "app_backups_mode is not one of LANTERN_APP_BACKUPS_*");
+    made.app_backups_mode = *mode;
+    if (given.app_backups_kept != 0)
+        made.app_backup_limits.kept = given.app_backups_kept;
+    if (given.app_backup_size != 0)
+        made.app_backup_limits.size = given.app_backup_size;
+    if (given.app_backups_total != 0)
+        made.app_backup_limits.total = given.app_backups_total;
+
     // Differential updates (§ 22) and peers (§ 19.3)
     made.deltas = given.deltas;
     if (given.grant_seed != nullptr)
@@ -1676,6 +1707,47 @@ LANTERN_API lantern_status lantern_server_revoke_device(
         return fail(error, found.error());
     ok(error);
     return *found ? LANTERN_OK : LANTERN_ABSENT;
+}
+
+LANTERN_API lantern_status lantern_server_delete_account(
+    const lantern_server* server, const char* name, lantern_error* error)
+{
+    if (server == nullptr || name == nullptr)
+        return usage(error, "server and name are required");
+    auto found = server->server.delete_account(name);
+    if (!found)
+        return fail(error, found.error());
+    ok(error);
+    return *found ? LANTERN_OK : LANTERN_ABSENT;
+}
+
+LANTERN_API lantern_app_backups_mode lantern_server_app_backups_mode(const lantern_server* server)
+{
+    if (server == nullptr)
+        return LANTERN_APP_BACKUPS_OFF;
+    switch (server->server.app_backups_mode())
+    {
+        case lantern::AppBackupsMode::open:
+            return LANTERN_APP_BACKUPS_OPEN;
+        case lantern::AppBackupsMode::closed:
+            return LANTERN_APP_BACKUPS_CLOSED;
+        case lantern::AppBackupsMode::off:
+            break;
+    }
+    return LANTERN_APP_BACKUPS_OFF;
+}
+
+LANTERN_API lantern_status lantern_server_set_app_backups_mode(
+    const lantern_server* server, lantern_app_backups_mode mode, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    const auto chosen = app_backups_mode_of(mode);
+    if (!chosen)
+        return usage(error, "mode is not one of LANTERN_APP_BACKUPS_*");
+    if (auto set = server->server.set_app_backups_mode(*chosen); !set)
+        return fail(error, set.error());
+    return ok(error);
 }
 
 LANTERN_API size_t lantern_kept_messages_count(const lantern_kept_messages* messages)

@@ -108,6 +108,7 @@ set(LANTERN_C_SOURCES
     src/about.cpp
     src/accounts.cpp
     src/activity_store.cpp
+    src/app_backup_store.cpp
     src/blob_store.cpp
     src/callbacks.cpp
     src/client.cpp

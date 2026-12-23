@@ -38,6 +38,8 @@ extern const test_case consoles_icon_tests[];
 extern const size_t consoles_icon_test_count;
 extern const test_case app_backups_tests[];
 extern const size_t app_backups_test_count;
+extern const test_case app_backups_server_tests[];
+extern const size_t app_backups_server_test_count;
 
 extern const test_case catalog_tests[];
 extern const size_t catalog_test_count;

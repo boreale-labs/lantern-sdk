@@ -47,6 +47,7 @@ set(LANTERN_C_UNIT_SOURCES
     unit/system_tests.c
     unit/server_tests.c
     unit/accounts_tests.c
+    unit/app_backups_server_tests.c
     unit/account_messages_tests.c
     unit/consoles_icon_tests.c
     unit/app_backups_tests.c
