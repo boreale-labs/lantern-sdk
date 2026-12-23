@@ -414,4 +414,86 @@ void main() {
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
+
+  // L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49, L-5.10-55, L-6.5-3
+  for (final accounts in const [1, 2]) {
+    test(
+      'the suite passes with rankings from $accounts account(s)',
+      () async {
+        final running = await start(
+          pairs: true,
+          backups: true,
+          telemetrySettings: TelemetrySettings(
+            uses: const ['view', 'rankings'],
+            rankingsAccounts: accounts,
+          ),
+        );
+        addTearDown(running.stop);
+        final weeks = rankingPeriod(DateTime.now().toUtc());
+        const scopes = ['library', 'account'];
+        String token(int n) => 'fictional-token-of-reader$n-0123456789abcdef';
+        for (var n = 0; n < accounts; n++) {
+          running.accounts.insert(AccountInfo('reader$n', scopes));
+          running.tokens.insert(
+            tokenHash(token(n)),
+            TokenRecord(
+              id: 'd_$n',
+              account: 'reader$n',
+              device: 'console',
+              scopes: scopes,
+              created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            ),
+          );
+          final sent = await raw(
+            running,
+            'PUT',
+            '$demoBase/v1/telemetry/k7Xc2Rj9TqLw4VbZs81NfA/'
+                'org.example.exampleshelf',
+            headers: {
+              'Authorization': 'Bearer ${token(n)}',
+              'Lantern-Platform': 'switch',
+            },
+            json: {
+              'schema': 1,
+              'consent': 'Zk3vQ0s1T9bXhR7mWc2LpA',
+              'uses': ['rankings'],
+              'rankings_accounts': accounts,
+              'app': {'name': 'ExampleShelf', 'version': '2.7.0'},
+              'play': {
+                'first_week': weeks.first,
+                'last_week': weeks.last,
+                'titles': [
+                  for (final id in const [
+                    '0100CD3400020000',
+                    '0100AA7800040000',
+                    '0100AB1200010000',
+                  ])
+                    {
+                      'title_id': id,
+                      'weeks': {weeks.last: 60},
+                    },
+                ],
+              },
+            },
+          );
+          expect(sent.status, 201, reason: sent.text);
+        }
+        final out = await _suite([running.url, '--token', token(0)]);
+        expect(out, matches(RegExp(r'\d+ passed, 0 failed')));
+        for (final id in const [
+          'sections.rankings',
+          'telemetry.rankings',
+          'telemetry.limits',
+          'telemetry.refused',
+        ]) {
+          expect(
+            out,
+            matches(RegExp('PASS\\s+§ \\S+\\s+${RegExp.escape(id)}\\s')),
+          );
+        }
+      },
+      skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 }

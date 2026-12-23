@@ -58,7 +58,13 @@ import '../ratings.dart' show capProblem, hiddenByCap, stricterCap;
 import '../signatures.dart';
 import '../sync.dart' show parseSyncTime, syncCollections, syncWriteLimit;
 import '../telemetry.dart'
-    show isConsoleId, readTelemetry, telemetrySections, telemetryUses;
+    show
+        isConsoleId,
+        rankingKinds,
+        rankingOf,
+        readTelemetry,
+        telemetrySections,
+        telemetryUses;
 import '../transport.dart' show Headers;
 import '../variants.dart' show formatWord, requiresToken, wordsMax;
 import '../vocabulary.dart' as vocabulary;
@@ -73,6 +79,7 @@ import 'message.dart';
 import 'message_parts.dart';
 import 'messages.dart';
 import 'problem.dart';
+import 'rankings.dart';
 import 'requests.dart';
 import 'saves.dart';
 import 'seal.dart';
@@ -231,6 +238,11 @@ final class ServerOptions {
   /// runs.
   final TelemetrySettings telemetrySettings;
 
+  /// What the rankings are called, by kind (`rankingKinds`) then by language:
+  /// `{'most-played': {'fr': 'Les plus joués'}}`; in English for those left out
+  /// ([defaultRankingTitles]). A title says neither who nor how many.
+  final Map<String, Map<String, String>> rankingTitles;
+
   /// Where the random bytes of the server's own come from: the cursors' secret
   /// when none is given, the epoch of the events.
   final Entropy entropy;
@@ -289,6 +301,7 @@ final class ServerOptions {
     this.messageParts = const MessageParts.none(),
     this.telemetry,
     this.telemetrySettings = const TelemetrySettings(),
+    this.rankingTitles = const <String, Map<String, String>>{},
     this.events,
     this.sync,
     this.syncItems = 10000,
@@ -470,6 +483,7 @@ final class LanternServer extends _Core
   bool _viewsToErase;
   // Whether the consoles messages were chosen for are, it having no telemetry
   bool _targetsToErase;
+  final Map<String, Map<String, String>> _rankingTitles;
 
   /// What the consoles say of themselves (SPEC.md § 5.10), for the server's own
   /// pages; `null` without [ServerOptions.telemetry]. Call its
@@ -511,6 +525,7 @@ final class LanternServer extends _Core
       _parts = o.messageParts,
       _viewsToErase = o.messages != null && !o.messageParts.views,
       _targetsToErase = o.messages != null && o.telemetry == null,
+      _rankingTitles = {...defaultRankingTitles, ...o.rankingTitles},
       _messageMinute = _Limiter(o.messageLimits.perMinute, 60),
       _messageDay = _Limiter(o.messageLimits.perDay, 86400),
       _sync = o.sync,
@@ -660,6 +675,21 @@ final class LanternServer extends _Core
         'telemetry',
       );
     }
+    for (final MapEntry(key: kind, value: titles)
+        in options.rankingTitles.entries) {
+      if (!rankingKinds.contains(kind)) {
+        throw DocumentException(
+          'of ${rankingKinds.join(', ')}',
+          'ranking_titles',
+        );
+      }
+      if (titles.isEmpty || titles.values.any((t) => t.isEmpty)) {
+        throw const DocumentException(
+          'a title by language for each',
+          'ranking_titles',
+        );
+      }
+    }
     final motds = options.motds;
     if (motds != null &&
         (motds.isEmpty ||
@@ -739,6 +769,15 @@ final class LanternServer extends _Core
     Map<String, Object?> data, {
     EventAudience audience = const EventAudience(),
   }) => _record(type, data, audience);
+
+  /// The rankings of the week (SPEC.md § 5.10), whole, for the server's own
+  /// pages: a caller of `GET /sections` gets of each what it may see. `null`
+  /// without the use `rankings` of [telemetry].
+  ///
+  /// The first call of a week counts them: make one each Monday (UTC), or the
+  /// activity, kept for [ServerOptions.activityDays], may no longer hold the
+  /// four weeks that `most-downloaded` needs.
+  Future<Rankings?> rankings() async => (await _ranked()).$1;
 
   /// The server stops: every stream gets `shutdown`, then ends (SPEC.md § 18.2,
   /// L-18.2-2). A client connects again after [retry] seconds at least.
@@ -907,7 +946,7 @@ final class LanternServer extends _Core
       final allowed = <String>{for (final r in routes) ...r.methods}.toList();
       throw ServerProblem.methodNotAllowed(allowed);
     }
-    _allow(caller, _scopeOfFamily(route.first.family));
+    _allow(caller, _scopeHere(route.first.family));
     return route.first.handler(request, caller, segments);
   }
 
@@ -991,7 +1030,7 @@ final class LanternServer extends _Core
       'peers',
       'deltas',
     ]) {
-      if (_offers(family) && _allows(caller, _scopeOfFamily(family))) {
+      if (_offers(family) && _allows(caller, _scopeHere(family))) {
         features[family] = docs.schema;
       }
     }
@@ -1085,6 +1124,10 @@ final class LanternServer extends _Core
         // Without it, there is no limit (L-5.10-35)
         telemetryHistoryDays: asked != null && asked.uses.contains('history')
             ? asked.historyDays
+            : null,
+        // L-5.10-46
+        rankingsAccounts: asked != null && asked.uses.contains('rankings')
+            ? asked.rankingsAccounts
             : null,
       ),
       peers: features['peers'] == docs.schema

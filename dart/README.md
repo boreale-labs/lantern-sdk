@@ -210,6 +210,25 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   keeps, `stopAllTelemetry` erases it for every console, and `weekOf` and
   `minutesPlayed` count the weeks of play. The screen, forgetting the agreement
   at sign-out and keeping telemetry out of backups are the app's.
+- **Rankings** (SPEC.md § 5.10, § 6.5): `rankings` puts games in lists that every
+  user of the server sees. The screen of the agreement says so, and that a game
+  needs `ask.rankingsAccounts` accounts to be in one, the server owner's own
+  number; at 1 or 2, that others may guess who plays (L-5.10-58). Lowered since,
+  it is asked again, once. Agreed to without `view`, `statistics` nor `messages`,
+  only the play time and the installed apps leave. To read them, the scope
+  `library` is enough: they come with the other sections, and `rankingOf` tells
+  which is one, and which. The first app of `apps` is the first of the list.
+
+  ```dart
+  for (final section in (await client.sections()).sections) {
+    switch (rankingOf(section)) {
+      case 'most-played': // your own words, or section.title
+        showNumbered('The most played', section.apps, section.period);
+      default: // a shelf like another, or a kind of a later version
+        showShelf(section.title, section.apps);
+    }
+  }
+  ```
 - **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
   and `serverIcon` (of `Client` and `StaticLibrary`) gives its icon's bytes once
   checked (size, SHA-256, PNG or JPEG, a square of 64 to 512 pixels, not
@@ -417,6 +436,42 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   sign-out, by its age or by the owner, the messages kept name the console no
   more (L-5.9-51). A message posted to the route with `targeted` or `targets` is
   refused (L-5.9-49).
+
+  With the use `rankings`, the server makes the most played, rising, most
+  installed and most downloaded games, as sections of the library (§ 6.5):
+
+  ```dart
+  final server = LanternServer(library, ServerOptions(
+    // … with `auth`, and `activity` for the most downloaded
+    telemetry: telemetry,
+    telemetrySettings: const TelemetrySettings(
+      uses: ['view', 'rankings'],
+      rankingsAccounts: 5, // from how many accounts a game is ranked: 1 or more
+      rankings: ['most-played', 'rising', 'most-installed'], // all by default
+      unranked: [('switch', '0100ABCD00010000')], // games the owner leaves out
+    ),
+    rankingTitles: {
+      'most-played': {'en': 'Most played', 'fr': 'Les plus joués'},
+    },
+  ));
+  final rankings = await server.rankings(); // every Monday (UTC)
+  ```
+
+  A game counts the accounts that agreed to it, one each whatever their consoles,
+  over the four weeks that are over, and is ranked from `rankingsAccounts` of them
+  (5 by default). No list says how many, or who. The count is kept with the
+  telemetry and made once a week, by whoever asks first: call `server.rankings()`
+  on Mondays, since the activity, kept for `activityDays`, may no longer hold what
+  the most downloaded need (they also ask for the use `downloads`). Raising the
+  number counts again at once; lowering it asks the users again, and counts only
+  those who agreed to it. A list has 3 to 20 games of the library, of which a
+  caller gets those it may see; under 3, it has none. Only accounts get them, even
+  where the library is public, and a ranking that the library gives by itself is
+  left out. Turning the use off erases the lists; what a person stops is out of
+  the next count. `countRankings` is the rule alone, without a store. A
+  `TelemetryStore` of the application's own keeps the lists with `rankings` and
+  `keepRankings`, and the number each user was told with
+  `StoredTelemetry.rankingsAccounts`.
 
   Nothing of a document is said in an error. An expired token, or one your
   `Tokens` no longer lists, is a device gone: what it sent is erased, so its list

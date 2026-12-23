@@ -70,7 +70,8 @@ for (final close in [
 - **Versioned**: a file written by a newer version is refused
   (`StoreSchemaException`) and left as it is. A file of `SqliteMessages` from before
   the messages' blocks, images, buttons and chosen consoles gains their tables and
-  keeps its schema, so an older version still opens it; one of `SqliteAccounts` of
+  keeps its schema, so an older version still opens it; so does one of
+  `SqliteTelemetry` from before the rankings; one of `SqliteAccounts` of
   schema 1 becomes one of schema 2. An `index.json` of `FileAppBackups` of a newer
   schema reads as no backup, is never written over, and every write answers 503.
 - **Erased for good**: `SqliteTelemetry` overwrites what it erases, in its file

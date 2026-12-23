@@ -40,10 +40,16 @@ CREATE TABLE telemetry_ended (
 )
 ''';
 
+// What the rankings add, to a new file as to one made before them. The schema
+// stays the same: who does not know them reads the file all the same.
+const String _rankings =
+    'CREATE TABLE telemetry_rankings '
+    '(one INTEGER PRIMARY KEY CHECK (one = 1), rankings TEXT NOT NULL)';
+
 const String _columns =
     'user, console, homebrew, platform, consent, received, device, device_id, '
     'uses, sections, refused, stopped, size, since, history_days, history_size, '
-    'seq';
+    'rankings_accounts, seq';
 
 const String _ofKey = 'user = ? AND console = ? AND homebrew = ?';
 
@@ -68,7 +74,8 @@ StoredTelemetry _entry(StoreRow row) => StoredTelemetry(
   since: row.textOrNull(13),
   historyDays: row.integerOrNull(14),
   historySize: row.integer(15),
-  seq: row.integer(16),
+  rankingsAccounts: row.integerOrNull(16),
+  seq: row.integer(17),
 );
 
 /// The accounts' telemetry in a SQLite file (SPEC.md § 5.10): what
@@ -92,6 +99,8 @@ final class SqliteTelemetry implements TelemetryStore {
         what: 'telemetry',
         schema: 1,
         tables: _tables,
+        added: const {'telemetry_rankings': _rankings},
+        columns: const [('telemetry', 'rankings_accounts', 'INTEGER')],
       ) {
     _file.execute('PRAGMA secure_delete = ON');
   }
@@ -148,7 +157,7 @@ final class SqliteTelemetry implements TelemetryStore {
       }
       _file.execute(
         'INSERT INTO telemetry ($_columns, document, history) '
-        'VALUES (${List.filled(19, '?').join(', ')})',
+        'VALUES (${List.filled(20, '?').join(', ')})',
         [
           ..._values(entry.key),
           entry.platform,
@@ -164,6 +173,7 @@ final class SqliteTelemetry implements TelemetryStore {
           entry.since,
           entry.historyDays,
           entry.historySize,
+          entry.rankingsAccounts,
           entry.seq == 0 ? null : entry.seq,
           jsonEncode(document),
           if (history == null) null else jsonEncode(history),
@@ -191,6 +201,24 @@ final class SqliteTelemetry implements TelemetryStore {
   void forget(String user) => _erasing(() {
     for (final table in const ['telemetry', 'telemetry_ended']) {
       _file.execute('DELETE FROM $table WHERE user = ?', [user]);
+    }
+  });
+
+  @override
+  JsonObject? rankings() {
+    final row = _file
+        .select('SELECT rankings FROM telemetry_rankings')
+        .firstOrNull;
+    return row == null ? null : jsonDecode(row.text(0)) as JsonObject;
+  }
+
+  @override
+  void keepRankings(JsonObject? rankings) => _erasing(() {
+    _file.execute('DELETE FROM telemetry_rankings');
+    if (rankings != null) {
+      _file.execute('INSERT INTO telemetry_rankings VALUES (1, ?)', [
+        jsonEncode(rankings),
+      ]);
     }
   });
 }

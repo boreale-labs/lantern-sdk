@@ -733,6 +733,13 @@ void main() {
           _pythonTables(source, 'ADDED'),
           _pythonTables(source, 'TARGETS'),
         ],
+        // What the rankings add, one statement a line
+        if (what == 'telemetry')
+          for (final m in RegExp(
+            r'^    "((?:ALTER|CREATE) .*)",$',
+            multiLine: true,
+          ).allMatches(source))
+            m[1]!,
       ].join(';\n');
       final path = '${folder.path}/$what';
       open(path);
@@ -982,6 +989,79 @@ void main() {
     expect(store.every, throwsFormatException);
     store.close();
   });
+
+  test('a file of telemetry made before the rankings is read, and gains what '
+      'they need', () {
+    final path = '${folder.path}/telemetry';
+    _fillTelemetry(path);
+    sqlite3.open(path)
+      ..execute('ALTER TABLE telemetry DROP COLUMN rankings_accounts')
+      ..execute('DROP TABLE telemetry_rankings')
+      ..close();
+    for (var n = 0; n < 2; n++) {
+      _checkTelemetry(path);
+      final store = SqliteTelemetry.open(path);
+      expect(store.rankings(), isNull);
+      store.keepRankings({'accounts': 1});
+      expect(store.rankings(), {'accounts': 1});
+      store
+        ..keepRankings(null)
+        ..close();
+    }
+  });
+
+  test(
+    'the Python store and this one read each other\'s rankings (L-5.10-54)',
+    () async {
+      const kept = Rankings(
+        calculated: '2026-12-21',
+        firstWeek: '2026-W48',
+        lastWeek: '2026-W51',
+        accounts: 3,
+        kinds: {
+          'most-played': [('switch', '0100ABCD00010000')],
+          'rising': [],
+        },
+      );
+      Future<String> run(List<String> arguments) async {
+        final done = await Process.run(
+          python!,
+          ['test/support/rankings.py', ...arguments],
+          environment: {'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1'},
+        );
+        expect(done.exitCode, 0, reason: '${done.stderr}');
+        return '${done.stdout}';
+      }
+
+      final theirs = '${folder.path}/python';
+      await run(['write', theirs, jsonEncode(kept)]);
+      final read = SqliteTelemetry.open(theirs);
+      final entry = read.entries().single;
+      expect(
+        [entry.uses, entry.rankingsAccounts],
+        [
+          ['rankings'],
+          3,
+        ],
+      );
+      expect(Rankings.fromJson(read.rankings())?.toJson(), kept.toJson());
+      read.close();
+
+      final ours = '${folder.path}/dart';
+      SqliteTelemetry.open(ours)
+        ..save(entry.at(0), const {})
+        ..keepRankings(kept.toJson())
+        ..close();
+      expect(jsonDecode(await run(['read', ours])), {
+        'accounts': [3],
+        'uses': [
+          ['rankings'],
+        ],
+        'rankings': kept.toJson(),
+      });
+    },
+    skip: python == null ? 'LANTERN_PYTHON is not set' : null,
+  );
 
   test('what is erased leaves the file, its pages and its log (L-5.10-29)', () {
     final store = SqliteTelemetry.open('${folder.path}/telemetry');
