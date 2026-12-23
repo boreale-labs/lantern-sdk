@@ -30,13 +30,20 @@ public sealed class TelemetryRecords
     private readonly ITelemetryStore _store;
     private readonly ServerAuth _auth;
     private readonly Func<long> _now;
+
+    /// <summary>
+    /// Called in turn, when the use <c>messages</c> of an entry stops, by whatever way, before anything of it is erased: the
+    /// messages chosen by it name its console no more (L-5.9-51).
+    /// </summary>
+    private readonly Func<StoredTelemetry, CancellationToken, Task> _unchosen;
+
     private readonly Serial _serial = new();
     private volatile TelemetrySettings _settings;
     private long _swept;
     private bool _changed = true; // the histories may still hold a section the server no longer wants, until the next sweep
 
-    internal TelemetryRecords(ITelemetryStore store, TelemetrySettings settings, ServerAuth auth, Func<long> now) =>
-        (_store, _settings, _auth, _now) = (store, settings.Checked(), auth, now);
+    internal TelemetryRecords(ITelemetryStore store, TelemetrySettings settings, ServerAuth auth, Func<long> now, Func<StoredTelemetry, CancellationToken, Task> unchosen) =>
+        (_store, _settings, _auth, _now, _unchosen) = (store, settings.Checked(), auth, now, unchosen);
 
     /// <summary>What the server's owner decided.</summary>
     public TelemetrySettings Settings => _settings;
@@ -137,7 +144,7 @@ public sealed class TelemetryRecords
             }
             else
             {
-                await _store.DropAsync(entry.Key, entry.Consent, ct).ConfigureAwait(false);
+                await DropAsync(entry, entry.Consent, ct).ConfigureAwait(false);
             }
 
             return null;
@@ -148,7 +155,7 @@ public sealed class TelemetryRecords
         var endless = uses.Contains("history") && entry.Since is not null && days is null;
         if (entry.Received < Minute(_now() - (settings.Days * Day)) && !endless)
         {
-            await _store.DropAsync(entry.Key, null, ct).ConfigureAwait(false); // L-5.10-34
+            await DropAsync(entry, null, ct).ConfigureAwait(false); // L-5.10-34
             return null;
         }
 
@@ -175,7 +182,7 @@ public sealed class TelemetryRecords
             history = (await KeptHistoryAsync(entry.Key, ct).ConfigureAwait(false) ?? new TelemetryHistory()).Without(unwanted).Trimmed(first);
         }
 
-        return await SaveAsync(entry with { Uses = uses, Since = history is null ? null : Later(entry.Since!, first) }, document, history, ct).ConfigureAwait(false);
+        return await SaveAsync(entry, entry with { Uses = uses, Since = history is null ? null : Later(entry.Since!, first) }, document, history, ct).ConfigureAwait(false);
     }
 
     private async Task<JsonObject> LoadedAsync(TelemetryKey key, CancellationToken ct) =>
@@ -184,8 +191,25 @@ public sealed class TelemetryRecords
     private async Task<TelemetryHistory?> KeptHistoryAsync(TelemetryKey key, CancellationToken ct) =>
         await _store.HistoryAsync(key, ct).ConfigureAwait(false) is { } text ? TelemetryHistory.FromJson(Parsed(text)) : null;
 
-    private async Task<StoredTelemetry> SaveAsync(StoredTelemetry entry, JsonObject document, TelemetryHistory? history, CancellationToken ct)
+    /// <summary>Erases an entry; <paramref name="ended"/>: as <see cref="ITelemetryStore.DropAsync"/>.</summary>
+    private async Task DropAsync(StoredTelemetry entry, string? ended, CancellationToken ct)
     {
+        if (entry.Uses.Contains("messages"))
+        {
+            await _unchosen(entry, ct).ConfigureAwait(false);
+        }
+
+        await _store.DropAsync(entry.Key, ended, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Keeps an entry in place of <paramref name="was"/>, <c>null</c> for a first one.</summary>
+    private async Task<StoredTelemetry> SaveAsync(StoredTelemetry? was, StoredTelemetry entry, JsonObject document, TelemetryHistory? history, CancellationToken ct)
+    {
+        if (was is not null && was.Uses.Contains("messages") && !entry.Uses.Contains("messages"))
+        {
+            await _unchosen(was, ct).ConfigureAwait(false);
+        }
+
         var text = Canonical.Serialize(document);
         var held = history?.Written();
         return await _store.SaveAsync(
@@ -199,6 +223,18 @@ public sealed class TelemetryRecords
             held,
             ct).ConfigureAwait(false);
     }
+
+    /// <summary>Erases what is to go of an account's telemetry, or, once a minute at most, of everyone's (<c>null</c>): for what depends on it.</summary>
+    internal Task SettleAsync(string? user, CancellationToken ct) => _serial.RunAsync(async () =>
+    {
+        await SweepWhenDueAsync(ct).ConfigureAwait(false);
+        if (user is not null)
+        {
+            await SettledAsync(user, ct).ConfigureAwait(false);
+        }
+
+        return 0;
+    });
 
     // Reading.
 
@@ -251,6 +287,18 @@ public sealed class TelemetryRecords
             await FindAsync(key, cancellationToken).ConfigureAwait(false) is { Since: not null } entry && (use is null || entry.Uses.Contains(use))
                 ? await KeptHistoryAsync(key, cancellationToken).ConfigureAwait(false)
                 : null);
+    }
+
+    /// <summary>
+    /// Gives to <paramref name="write"/> those of an account's entries that a message may still be chosen by, as they stand now:
+    /// the use <c>messages</c> is in effect, under the agreement they were read with. None stops until it is done, so that a
+    /// message is written whole before, or not for it (L-5.9-51).
+    /// </summary>
+    internal Task<T> ChoosingAsync<T>(string user, IReadOnlyCollection<StoredTelemetry> asked, Func<List<StoredTelemetry>, Task<T>> write, CancellationToken ct)
+    {
+        var agreed = asked.Select(e => (e.Key, e.Consent)).ToHashSet();
+        return _serial.RunAsync(async () =>
+            await write([.. (await OfAsync(user, ct).ConfigureAwait(false)).Where(e => e.Uses.Contains("messages") && agreed.Contains((e.Key, e.Consent)))]).ConfigureAwait(false));
     }
 
     /// <summary>An entry as its account reads it.</summary>
@@ -330,7 +378,7 @@ public sealed class TelemetryRecords
             made = made with { Since = since };
         }
 
-        return (await SaveAsync(made, document, history, ct).ConfigureAwait(false), old is null);
+        return (await SaveAsync(old, made, document, history, ct).ConfigureAwait(false), old is null);
     });
 
     /// <summary>
@@ -408,7 +456,7 @@ public sealed class TelemetryRecords
     {
         foreach (var entry in (await OfAsync(user, ct).ConfigureAwait(false)).Where(which))
         {
-            await _store.DropAsync(entry.Key, entry.Consent, ct).ConfigureAwait(false);
+            await DropAsync(entry, entry.Consent, ct).ConfigureAwait(false);
         }
 
         return 0;
@@ -434,7 +482,7 @@ public sealed class TelemetryRecords
             var uses = InEffect(entry.Uses.Where(u => u != choice), _settings.Uses);
             if (entry.Uses.Contains(choice) && uses.Count == 0)
             {
-                await _store.DropAsync(key, entry.Consent, cancellationToken).ConfigureAwait(false);
+                await DropAsync(entry, entry.Consent, cancellationToken).ConfigureAwait(false);
                 return true;
             }
 
@@ -442,6 +490,7 @@ public sealed class TelemetryRecords
             document.Remove(choice);
             var history = uses.Contains("history") ? (await KeptHistoryAsync(key, cancellationToken).ConfigureAwait(false))?.Without([choice]) : null;
             await SaveAsync(
+                entry,
                 entry with { Uses = uses, Stopped = [.. entry.Stopped.Union([choice])], Since = history is null ? null : entry.Since },
                 document,
                 history,
@@ -455,7 +504,7 @@ public sealed class TelemetryRecords
     {
         foreach (var entry in (await _store.EntriesAsync(user).ConfigureAwait(false)).Where(e => e.DeviceId == device))
         {
-            await _store.DropAsync(entry.Key, entry.Consent).ConfigureAwait(false);
+            await DropAsync(entry, entry.Consent, CancellationToken.None).ConfigureAwait(false);
         }
 
         return 0;

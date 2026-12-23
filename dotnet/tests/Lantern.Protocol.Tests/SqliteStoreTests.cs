@@ -94,7 +94,7 @@ public sealed class SqliteStoreTests
     public static TheoryData<string> Kinds => ["activity", "messages", "telemetry"];
 
     /// <summary>The same, and what came to a file later.</summary>
-    public static TheoryData<string> Contents => ["activity", "messages", "rich-messages", "telemetry"];
+    public static TheoryData<string> Contents => ["activity", "messages", "rich-messages", "message-targets", "telemetry"];
 
     private static void Open(string kind, string path)
     {
@@ -111,6 +111,7 @@ public sealed class SqliteStoreTests
         "activity" => FillActivityAsync(path),
         "messages" => FillMessagesAsync(path),
         "rich-messages" => FillRichMessagesAsync(path),
+        "message-targets" => FillMessageTargetsAsync(path),
         _ => FillTelemetryAsync(path),
     };
 
@@ -119,6 +120,7 @@ public sealed class SqliteStoreTests
         "activity" => CheckActivityAsync(path),
         "messages" => CheckMessagesAsync(path),
         "rich-messages" => CheckRichMessagesAsync(path),
+        "message-targets" => CheckMessageTargetsAsync(path),
         _ => CheckTelemetryAsync(path),
     };
 
@@ -191,6 +193,35 @@ public sealed class SqliteStoreTests
         Assert.Equal("yes", (await store.AnswersAsync("lea"))[Rich.Id]);
     }
 
+    // The consoles that messages were chosen for: two, one and none, then the second stops
+    private static readonly StoredTarget Salon = new(Living.Key.Console, Living.Key.Homebrew, "Console du salon d'été");
+
+    private static readonly StoredTarget Deck = new(Ended.Console, Notes.Key.Homebrew, "Deck");
+
+    private static async Task FillMessageTargetsAsync(string path)
+    {
+        using var store = new SqliteMessages(path);
+        var n = 0;
+        foreach (var targets in new StoredTarget[]?[] { [Salon, Deck], [Deck], null })
+        {
+            n++;
+            var id = n.ToString(CultureInfo.InvariantCulture);
+            await store.AddAsync(new StoredMessage("m_" + id, "server", "ada", "lea", "client-000000000" + id, Said, "Hello"), [], targets);
+        }
+
+        await store.UntargetAsync(new TelemetryKey("lea", Deck.Console, Deck.Homebrew));
+    }
+
+    private static async Task CheckMessageTargetsAsync(string path)
+    {
+        using var store = new SqliteMessages(path);
+        var kept = await store.TargetsAsync("lea");
+        Assert.Equal(["m_1", "m_2"], kept.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([Salon], kept["m_1"]);
+        Assert.Empty(kept["m_2"]);
+        Assert.Equal(3, (await store.EveryAsync(null)).Count);
+    }
+
     /// <summary>A version that does not know what messages hold beyond a text opens the file as before.</summary>
     [Fact]
     public async Task AFileOfBeforeGainsThePartsAndKeepsItsSchema()
@@ -199,19 +230,20 @@ public sealed class SqliteStoreTests
         var path = folder.File("messages");
         await FillMessagesAsync(path);
         Raw(path, string.Concat(
-            ((string[])["parts", "removed", "answers", "seen", "views", "images"]).Select(t => "DROP TABLE message_" + t + ";")));
+            ((string[])["parts", "removed", "answers", "seen", "views", "images", "targets"]).Select(t => "DROP TABLE message_" + t + ";")));
         for (var opened = 0; opened < 2; opened++)
         {
             using var store = new SqliteMessages(path);
             Assert.True(Letter.SameContent((await store.EveryAsync("lea"))[0]));
             await store.KeepImageAsync(Image, Picture, Said);
-            await store.AddAsync(Rich with { Id = "m_9", ClientId = "client-0000000009" }, ["lea"]);
+            await store.AddAsync(Rich with { Id = "m_9", ClientId = "client-0000000009" }, ["lea"], [Salon]);
         }
 
         Assert.Equal(["1"], Raw(path, "PRAGMA user_version"));
         Assert.Equal(["m_9"], Raw(path, "SELECT message FROM message_parts"));
         Raw(path, "PRAGMA foreign_keys = ON; DELETE FROM messages"); // as that version erases
         Assert.Empty(Raw(path, "SELECT message FROM message_parts"));
+        Assert.Empty(Raw(path, "SELECT message FROM message_targets"));
     }
 
     private static async Task FillTelemetryAsync(string path)
@@ -369,6 +401,7 @@ public sealed class SqliteStoreTests
         if (kind == "messages")
         {
             Raw(theirs, Tables("_ADDED"));
+            Raw(theirs, Tables("_TARGETS"));
         }
 
         var expected = Raw(theirs, Layout);
@@ -576,6 +609,7 @@ public sealed class SqliteStoreTests
         Again(Notice);
         Again(Rich);
         Again(Image);
+        Again(Salon);
         Again(new StoredRecipient("lea", true) { Seen = Said, Choice = "yes", Answered = Said + 60 });
         Again(Living);
         Again(new TelemetryHistory { Changes = [new("2026-12-01", "system") { Known = false }] });
