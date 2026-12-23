@@ -215,7 +215,7 @@ export abstract class AppAdmin extends AppTelemetry {
       if (e instanceof AccountError) throw new HttpProblem(e.status, e.code, e.detail);
       throw e;
     }
-    // Its save backups, uploads, requests, sync data, activity, telemetry, messages and its apps' own backups (whatever
+    // Its save backups, uploads, requests, sync data, activity, telemetry, messages, events and its apps' own backups (whatever
     // their mode) with it (SPEC.md § 5.7, L-5.7-6, L-5.7-7).
     await this.syncStore?.forget(name);
     await this.saveStore?.forget(name);
@@ -227,6 +227,7 @@ export abstract class AppAdmin extends AppTelemetry {
         await this.messages.forget(name);
         await this.sweepMessageImages();
       });
+    this.hub?.forget(name);
     this.hub?.wake(); // its streams end (SPEC.md § 18.1)
     // Last: a store in a folder says 503 when its index is of a newer schema.
     await this.changingAppBackups(async () => this.appBackupStore?.forget(name));

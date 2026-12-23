@@ -117,14 +117,9 @@ export class SqliteTelemetryStore implements TelemetryStore {
     });
   }
 
-  /** What was erased leaves the write-ahead log too; another connection that reads puts it off, no more. */
-  #emptyLog(): void {
-    this.#file.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all();
-  }
-
   #erase(work: (db: DatabaseSync) => void): void {
     this.#file.transaction(work);
-    this.#emptyLog();
+    this.#file.emptyLog();
   }
 
   #one(column: string, table: string, key: TelemetryKey): string | undefined {
@@ -177,7 +172,7 @@ export class SqliteTelemetryStore implements TelemetryStore {
         )
         .run(...values).lastInsertRowid;
     });
-    this.#emptyLog();
+    this.#file.emptyLog();
     return { ...entry, seq: Number(seq) };
   }
 

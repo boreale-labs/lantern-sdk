@@ -195,6 +195,8 @@ class AdminRoutes(AppBase):
             self.accounts.update_user(args[0], state=doc.state, scopes=scopes)
         except AccountError as e:
             raise ProblemError(e.status, e.code, e.detail) from None
+        if self.hub is not None:
+            self.hub.wake()  # a frozen account's streams and long polls end
         return json_response(request, {"schema": SCHEMA, **self._user_doc(args[0])})
 
     def delete_account(self, name: str) -> None:

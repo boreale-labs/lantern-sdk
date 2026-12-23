@@ -18,7 +18,7 @@
 
 import { randomBytes } from "node:crypto";
 import { toBase64Url } from "../bytes.ts";
-import { type Audience, EventHub, type HubEvent, type LibraryChange } from "../server/events.ts";
+import { type Audience, EventHub, type HubEvent, type LibraryChange, withoutAccount } from "../server/events.ts";
 import { SqliteFile, type SqlRow } from "./sqlite.ts";
 
 /** The schema this version writes (SQLite's `user_version`). */
@@ -62,6 +62,7 @@ export class SqliteEventHub extends EventHub {
     super(keep);
     this.poll = poll;
     this.#file = new SqliteFile(path, { what: "events", schema: EVENTS_SCHEMA, tables: TABLES, sentinel: "meta" });
+    this.#file.db.exec("PRAGMA secure_delete = ON"); // what forget() erases is overwritten
     this.#epoch = this.#file.transaction((db) => {
       db.prepare("INSERT OR IGNORE INTO meta VALUES ('epoch', ?)").run(toBase64Url(randomBytes(6)));
       db.exec("INSERT OR IGNORE INTO meta VALUES ('seq', '0')");
@@ -117,6 +118,18 @@ export class SqliteEventHub extends EventHub {
 
   override after(seq: number): HubEvent[] {
     return this.#file.db.prepare("SELECT * FROM events WHERE position > ? ORDER BY position").all(seq).map(hubEvent);
+  }
+
+  override forget(user: string): void {
+    this.#file.transaction((db) => {
+      for (const event of db.prepare("SELECT * FROM events").all().map(hubEvent)) {
+        const left = withoutAccount(event, user);
+        if (left === undefined) db.prepare("DELETE FROM events WHERE position = ?").run(event.seq);
+        else if (left !== event)
+          db.prepare("UPDATE events SET data = ? WHERE position = ?").run(JSON.stringify(left.data), event.seq);
+      }
+    });
+    this.#file.emptyLog();
   }
 
   /** Waits for an event after the one now (of this process, at once; of another, within `poll`), a wake, `ms` or `signal`. */
