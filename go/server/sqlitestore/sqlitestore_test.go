@@ -161,7 +161,7 @@ func fillMessages(t *testing.T, path string) {
 	for _, m := range []server.StoredMessage{letter, notice} {
 		want := m
 		m.Seq = 0
-		if got, err := store.Add(ctx, m, []string{"lea", "ada", "lea"}); err != nil || !reflect.DeepEqual(got, want) {
+		if got, err := store.Add(ctx, m, []string{"lea", "ada", "lea"}, nil); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("added: %+v %v", got, err)
 		}
 	}
@@ -199,7 +199,7 @@ func checkMessages(t *testing.T, path string) {
 	if err := store.Purge(ctx, notice.Created, at); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := store.Add(ctx, letter, nil); err != nil || next.Seq != 3 {
+	if next, err := store.Add(ctx, letter, nil, nil); err != nil || next.Seq != 3 {
 		t.Errorf("after a purge: %+v %v", next, err)
 	}
 }
@@ -224,7 +224,7 @@ func fillRichMessages(t *testing.T, path string) {
 	unsaid.Seq = 0
 	_, err := store.Answer(ctx, "lea", "m_1", "no", at) // there is no such message yet
 	errs := []error{err, store.KeepImage(ctx, framed, picture, at)}
-	_, err = store.Add(ctx, unsaid, []string{"lea", "ada"})
+	_, err = store.Add(ctx, unsaid, []string{"lea", "ada"}, nil)
 	errs = append(errs, err, store.ShareViews(ctx, "lea", true), store.Saw(ctx, "lea", []string{"m_1"}, told[1].Seen))
 	_, err = store.Answer(ctx, "lea", "m_1", "yes", told[1].Answered)
 	if err := errors.Join(append(errs, err, store.Hide(ctx, "lea", "m_1"), store.Close())...); err != nil {
@@ -253,12 +253,43 @@ func checkRichMessages(t *testing.T, path string) {
 	}
 }
 
+// The consoles messages were chosen for: two, one and none, then the second stops.
+var salon, deck = server.Target{Console: "k7Xc2Rj9TqLw4VbZs81NfA", Homebrew: "org.example.exampleshelf", Device: "Console du salon d'été"},
+	server.Target{Console: "Hq3mUe5YpB0dWt6KoGx9Cr", Homebrew: "org.example.frostline-notes", Device: "Deck"}
+
+func fillMessageTargets(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	for n, targets := range [][]server.Target{{salon, deck}, {deck}, nil} {
+		m := server.StoredMessage{ID: fmt.Sprint("m_", n+1), Sender: "server", By: "ada", User: "lea",
+			ClientID: fmt.Sprint("client-000000000", n+1), Created: time.Date(2026, 11, 7, 11, 30, 0, 0, time.UTC), Body: "Hello"}
+		if _, err := store.Add(ctx, m, nil, targets); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Untarget(ctx, server.TelemetryKey{User: "lea", Console: deck.Console, Homebrew: deck.Homebrew}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkMessageTargets(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	got, err := store.Targets(ctx, "lea")
+	if want := map[string][]server.Target{"m_1": {salon}, "m_2": {}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, not %+v (%v)", got, want, err)
+	}
+	if every, err := store.Every(ctx, ""); err != nil || len(every) != 3 {
+		t.Errorf("%d messages %v", len(every), err)
+	}
+}
+
 // A file of before the messages that hold more than a text gains their tables, and its schema stays.
 func TestAFileOfTextsAloneGainsTheOtherTables(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "messages")
 	fillMessages(t, path)
 	db := raw(t, path)
-	for _, table := range []string{"parts", "removed", "answers", "seen", "views", "images"} {
+	for _, table := range []string{"parts", "removed", "answers", "seen", "views", "images", "targets"} {
 		if _, err := db.Exec("DROP TABLE message_" + table); err != nil {
 			t.Fatal(err)
 		}
@@ -269,8 +300,11 @@ func TestAFileOfTextsAloneGainsTheOtherTables(t *testing.T) {
 	}
 	more := rich
 	more.ID, more.ClientID, more.Seq = "m_3", "client-0000000003", 0
-	if _, err := store.Add(ctx, more, []string{"lea"}); err != nil {
+	if _, err := store.Add(ctx, more, []string{"lea"}, nil); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := store.Targets(ctx, ""); err != nil || len(got) != 0 {
+		t.Errorf("targets: %+v %v", got, err)
 	}
 	if got, err := store.View(ctx, "lea"); err != nil || len(got) != 2 || !reflect.DeepEqual(got[0], notice) || !got[1].SameContent(rich) {
 		t.Errorf("%+v %v", got, err)
@@ -383,6 +417,9 @@ func TestWhatAFileKeepsSurvivesARestart(t *testing.T) {
 	checkActivity(t, activity)
 	fillMessages(t, messages)
 	checkMessages(t, messages)
+	targets := filepath.Join(folder, "targets "+name)
+	fillMessageTargets(t, targets)
+	checkMessageTargets(t, targets)
 	telemetry := filepath.Join(folder, "telemetry "+name)
 	fillTelemetry(t, telemetry)
 	checkTelemetry(t, telemetry)
@@ -413,10 +450,11 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		fill, check func(*testing.T, string)
 		second      string // of what is there, the last
 	}{
-		"activity":      {fillActivity, checkActivity, "a_2"},
-		"messages":      {fillMessages, checkMessages, "m_2"},
-		"rich-messages": {fillRichMessages, checkRichMessages, "2026-11-07T11:32:00Z"},
-		"telemetry":     {fillTelemetry, checkTelemetry, notes.Homebrew},
+		"activity":        {fillActivity, checkActivity, "a_2"},
+		"messages":        {fillMessages, checkMessages, "m_2"},
+		"rich-messages":   {fillRichMessages, checkRichMessages, "2026-11-07T11:32:00Z"},
+		"message-targets": {fillMessageTargets, checkMessageTargets, "m_2"},
+		"telemetry":       {fillTelemetry, checkTelemetry, notes.Homebrew},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			folder := t.TempDir()
@@ -476,9 +514,11 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 		if !found || !strings.Contains(text, "\nSCHEMA = 1\n") {
 			t.Fatalf("%s: the Python store is not as expected", what)
 		}
-		if _, after, more := strings.Cut(text, `_ADDED = """`); more {
-			added, _, _ := strings.Cut(after, `"""`)
-			tables += ";" + added
+		for _, later := range []string{`_ADDED = """`, `_TARGETS = """`} {
+			if _, after, more := strings.Cut(text, later); more {
+				added, _, _ := strings.Cut(after, `"""`)
+				tables += ";" + added
+			}
 		}
 		path := filepath.Join(t.TempDir(), what)
 		if err := open(path); err != nil {

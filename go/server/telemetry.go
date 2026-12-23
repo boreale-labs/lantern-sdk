@@ -346,6 +346,9 @@ type TelemetryRecords struct {
 	store    TelemetryStore
 	accounts Accounts
 	now      func() time.Time
+	// unchosen is called under mu when the use `messages` of an entry stops, by whatever way, before anything of it is
+	// erased: the messages chosen by it name its console no more (L-5.9-51).
+	unchosen func(context.Context, StoredTelemetry) error
 
 	mu       sync.Mutex
 	settings TelemetrySettings
@@ -354,12 +357,12 @@ type TelemetryRecords struct {
 	changed bool
 }
 
-func newTelemetryRecords(store TelemetryStore, settings TelemetrySettings, accounts Accounts, now func() time.Time) (*TelemetryRecords, error) {
+func newTelemetryRecords(store TelemetryStore, settings TelemetrySettings, accounts Accounts, now func() time.Time, unchosen func(context.Context, StoredTelemetry) error) (*TelemetryRecords, error) {
 	settings, err := settings.withDefaults()
 	if err != nil {
 		return nil, err
 	}
-	return &TelemetryRecords{store: store, settings: settings, accounts: accounts, now: func() time.Time { return now().UTC() }, changed: true}, nil
+	return &TelemetryRecords{store: store, settings: settings, accounts: accounts, now: func() time.Time { return now().UTC() }, unchosen: unchosen, changed: true}, nil
 }
 
 // Settings are what the server's owner decided.
@@ -483,7 +486,7 @@ func (t *TelemetryRecords) findLocked(ctx context.Context, key TelemetryKey) (*S
 
 // settleLocked is an entry once what is to go is gone; nil when all of it is.
 func (t *TelemetryRecords) settleLocked(ctx context.Context, e StoredTelemetry, known map[string]bool) (*StoredTelemetry, error) {
-	s := t.settings
+	s, was := t.settings, e
 	if !known[e.DeviceID] { // signed out or revoked: as if all was stopped (L-5.10-33)
 		user, err := t.accounts.User(ctx, e.User)
 		switch {
@@ -492,12 +495,12 @@ func (t *TelemetryRecords) settleLocked(ctx context.Context, e StoredTelemetry, 
 		case user == nil:
 			return nil, t.store.Forget(ctx, e.User)
 		}
-		return nil, t.store.Drop(ctx, e.TelemetryKey, e.Consent)
+		return nil, t.dropLocked(ctx, e, e.Consent)
 	}
 	uses, days := inEffect(e.Uses, s.Uses), shorter(e.HistoryDays, s.HistoryDays)
 	endless := slices.Contains(uses, "history") && e.Since != "" && days == lantern.NoLimit
 	if e.Received.Before(t.now().AddDate(0, 0, -s.Days).Truncate(time.Minute)) && !endless { // L-5.10-34
-		return nil, t.store.Drop(ctx, e.TelemetryKey, "")
+		return nil, t.dropLocked(ctx, e, "")
 	}
 	// A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the document; the
 	// entry stays, for what was stopped is left out as long as the agreement is the same (L-5.10-30).
@@ -532,7 +535,7 @@ func (t *TelemetryRecords) settleLocked(ctx context.Context, e StoredTelemetry, 
 		e.Since = ""
 	}
 	e.Uses = uses
-	kept, err := t.saveLocked(ctx, e, document, history)
+	kept, err := t.saveLocked(ctx, &was, e, document, history)
 	return &kept, err
 }
 
@@ -579,7 +582,23 @@ func (h *TelemetryHistory) trimmed(first string) *TelemetryHistory {
 	return out
 }
 
-func (t *TelemetryRecords) saveLocked(ctx context.Context, e StoredTelemetry, document map[string]any, history *TelemetryHistory) (StoredTelemetry, error) {
+// dropLocked erases an entry; ended: as TelemetryStore.Drop.
+func (t *TelemetryRecords) dropLocked(ctx context.Context, e StoredTelemetry, ended string) error {
+	if slices.Contains(e.Uses, "messages") {
+		if err := t.unchosen(ctx, e); err != nil {
+			return err
+		}
+	}
+	return t.store.Drop(ctx, e.TelemetryKey, ended)
+}
+
+// saveLocked keeps an entry in place of was, nil for a first one.
+func (t *TelemetryRecords) saveLocked(ctx context.Context, was *StoredTelemetry, e StoredTelemetry, document map[string]any, history *TelemetryHistory) (StoredTelemetry, error) {
+	if was != nil && slices.Contains(was.Uses, "messages") && !slices.Contains(e.Uses, "messages") {
+		if err := t.unchosen(ctx, *was); err != nil {
+			return e, err
+		}
+	}
 	text, err := lantern.Canonical(document)
 	if err != nil {
 		return e, err
@@ -593,6 +612,18 @@ func (t *TelemetryRecords) saveLocked(ctx context.Context, e StoredTelemetry, do
 	e.Sections = slices.DeleteFunc(slices.Clone(lantern.TelemetrySections), func(s string) bool { _, kept := document[s]; return !kept })
 	e.Size, e.HistorySize = int64(len(text)), int64(len(held))
 	return t.store.Save(ctx, e, text, held)
+}
+
+// settle erases what is to go of an account's telemetry, or, once a minute at most, of everyone's when user is empty:
+// for what depends on it.
+func (t *TelemetryRecords) settle(ctx context.Context, user string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if user == "" {
+		return t.sweepWhenDueLocked(ctx)
+	}
+	_, err := t.ofLocked(ctx, user)
+	return err
 }
 
 // Reading.
@@ -660,6 +691,22 @@ func (t *TelemetryRecords) History(ctx context.Context, key TelemetryKey, use st
 		return nil, err
 	}
 	return t.historyLocked(ctx, key)
+}
+
+// choosing gives to write those of an account's entries that a message may still be chosen by, as they stand now: the use
+// `messages` is in effect, under the agreement they were read with. None stops until write returns, so that a message is
+// written whole before, or not for it (L-5.9-51).
+func (t *TelemetryRecords) choosing(ctx context.Context, user string, asked []StoredTelemetry, write func([]StoredTelemetry) error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entries, err := t.ofLocked(ctx, user)
+	if err != nil {
+		return err
+	}
+	return write(slices.DeleteFunc(entries, func(e StoredTelemetry) bool {
+		return !slices.Contains(e.Uses, "messages") ||
+			!slices.ContainsFunc(asked, func(a StoredTelemetry) bool { return a.TelemetryKey == e.TelemetryKey && a.Consent == e.Consent })
+	}))
 }
 
 // doc is an entry as its account reads it.
@@ -740,7 +787,7 @@ func (t *TelemetryRecords) put(ctx context.Context, e StoredTelemetry, doc map[s
 			return fail(err)
 		}
 	}
-	kept, err := t.saveLocked(ctx, e, document, history)
+	kept, err := t.saveLocked(ctx, old, e, document, history)
 	return kept, old == nil, err
 }
 
@@ -822,7 +869,7 @@ func (t *TelemetryRecords) stop(ctx context.Context, user string, which func(Sto
 	}
 	for _, e := range entries {
 		if which(e) {
-			if err := t.store.Drop(ctx, e.TelemetryKey, e.Consent); err != nil {
+			if err := t.dropLocked(ctx, e, e.Consent); err != nil {
 				return err
 			}
 		}
@@ -841,7 +888,7 @@ func (t *TelemetryRecords) StopChoice(ctx context.Context, key TelemetryKey, cho
 	}
 	uses := inEffect(slices.DeleteFunc(slices.Clone(e.Uses), func(u string) bool { return u == choice }), t.settings.Uses)
 	if slices.Contains(e.Uses, choice) && len(uses) == 0 {
-		return true, t.store.Drop(ctx, key, e.Consent)
+		return true, t.dropLocked(ctx, *e, e.Consent)
 	}
 	document, err := t.documentLocked(ctx, key)
 	if err != nil {
@@ -862,11 +909,12 @@ func (t *TelemetryRecords) StopChoice(ctx context.Context, key TelemetryKey, cho
 	if history == nil {
 		e.Since = ""
 	}
+	was := *e
 	e.Uses = uses
 	if !slices.Contains(e.Stopped, choice) {
 		e.Stopped = append(slices.Clone(e.Stopped), choice)
 	}
-	_, err = t.saveLocked(ctx, *e, document, history)
+	_, err = t.saveLocked(ctx, &was, *e, document, history)
 	return true, err
 }
 
@@ -880,7 +928,7 @@ func (t *TelemetryRecords) deviceGone(ctx context.Context, user, deviceID string
 	}
 	for _, e := range entries {
 		if e.DeviceID == deviceID {
-			if err := t.store.Drop(ctx, e.TelemetryKey, e.Consent); err != nil {
+			if err := t.dropLocked(ctx, e, e.Consent); err != nil {
 				return err
 			}
 		}

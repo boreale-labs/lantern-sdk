@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -19,12 +20,15 @@ func (s *Server) setupTelemetry(opts Options) error {
 		if t := opts.TelemetrySettings; t.Sections != nil || t.Uses != nil || t.Size != 0 || t.Days != 0 || t.HistoryDays != 0 || t.Entries != 0 {
 			return errors.New("lantern: TelemetrySettings needs Options.Telemetry")
 		}
+		if s.messages != nil { // nothing is shared any more (L-5.9-51)
+			return s.messages.Untarget(context.Background(), TelemetryKey{})
+		}
 		return nil
 	}
 	if opts.Accounts == nil {
 		return errors.New("lantern: telemetry is an account's: it needs Options.Accounts")
 	}
-	records, err := newTelemetryRecords(opts.Telemetry, opts.TelemetrySettings, opts.Accounts, s.now)
+	records, err := newTelemetryRecords(opts.Telemetry, opts.TelemetrySettings, opts.Accounts, s.now, s.unchosen)
 	s.telemetry = records
 	return err
 }
