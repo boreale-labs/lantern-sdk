@@ -24,6 +24,7 @@ import '../json.dart' show JsonObject;
 import '../limits.dart' show ijsonInteger, utf8Length;
 import '../telemetry.dart';
 import 'problem.dart';
+import 'rankings.dart';
 import 'time.dart';
 
 /// The largest `limits.telemetry_size`.
@@ -62,6 +63,19 @@ final class TelemetrySettings {
   /// (64).
   final int entries;
 
+  /// `limits.rankings_accounts`, for the use `rankings`: how many accounts a
+  /// game needs to be in a list, any number from 1, which suits people who know
+  /// each other (5; prefer 10 where they do not). Who agreed to a higher number
+  /// is not counted until they agree again (L-5.10-49).
+  final int rankingsAccounts;
+
+  /// The lists that the use `rankings` gives, of [rankingKinds]: all of them by
+  /// default. `most-downloaded` needs the use `downloads` too.
+  final List<String> rankings;
+
+  /// The games that no ranking shows.
+  final List<RankedGame> unranked;
+
   /// Settings; without a use, telemetry is off.
   const TelemetrySettings({
     this.sections = telemetrySections,
@@ -70,6 +84,9 @@ final class TelemetrySettings {
     this.days = 180,
     this.historyDays = 365,
     this.entries = 64,
+    this.rankingsAccounts = 5,
+    this.rankings = rankingKinds,
+    this.unranked = const <RankedGame>[],
   });
 
   /// What is wrong with them: the field, and why; `null` when nothing is.
@@ -89,6 +106,12 @@ final class TelemetrySettings {
         'one of ${telemetryMainUses.join(', ')}: the others only add to them',
       );
     }
+    if (uses.contains('rankings') && !sections.any(rankedSections.contains)) {
+      return (
+        'telemetry_settings.sections',
+        'one of ${rankedSections.join(', ')}: the use rankings reads no other',
+      );
+    }
     if (size < 1 << 16 || size > telemetrySizeLimit) {
       return ('telemetry_settings.size', '64 KiB to 4 MiB (SPEC.md § 5.10)');
     }
@@ -105,10 +128,17 @@ final class TelemetrySettings {
     if (entries < 1) {
       return ('telemetry_settings.entries', 'a positive integer');
     }
+    if (rankingsAccounts < 1 || rankingsAccounts > ijsonInteger) {
+      return ('telemetry_settings.rankings_accounts', 'a positive integer');
+    }
+    if (!rankings.every(rankingKinds.contains)) {
+      return ('telemetry_settings.rankings', 'of ${rankingKinds.join(', ')}');
+    }
     return null;
   }
 
-  /// The same, each section and each use once and in the specification's order.
+  /// The same, each section, use and ranking once and in the specification's
+  /// order.
   TelemetrySettings get _ordered => TelemetrySettings(
     sections: _of(telemetrySections, sections),
     uses: _of(telemetryUses, uses),
@@ -116,6 +146,9 @@ final class TelemetrySettings {
     days: days,
     historyDays: historyDays,
     entries: entries,
+    rankingsAccounts: rankingsAccounts,
+    rankings: _of(rankingKinds, rankings),
+    unranked: List<RankedGame>.unmodifiable(unranked),
   );
 }
 
@@ -191,6 +224,10 @@ final class StoredTelemetry {
   /// The history's size, in bytes.
   final int historySize;
 
+  /// The number of accounts its user was told, `null` without the use
+  /// `rankings`.
+  final int? rankingsAccounts;
+
   /// The order it was received in, which the store gives.
   final int seq;
 
@@ -210,13 +247,15 @@ final class StoredTelemetry {
     this.since,
     this.historyDays,
     this.historySize = 0,
+    this.rankingsAccounts,
     this.seq = 0,
   });
 
   /// The same entry, at its place.
   StoredTelemetry at(int seq) => _with(since: since, seq: seq);
 
-  /// The same entry with these changed; [since] is always said.
+  /// The same entry with these changed; [since] is always said. Without the use
+  /// `rankings`, the number of accounts goes with it.
   StoredTelemetry _with({
     required String? since,
     List<String>? uses,
@@ -240,6 +279,9 @@ final class StoredTelemetry {
     since: since,
     historyDays: historyDays,
     historySize: historySize ?? this.historySize,
+    rankingsAccounts: (uses ?? this.uses).contains('rankings')
+        ? rankingsAccounts
+        : null,
     seq: seq ?? this.seq,
   );
 }
@@ -339,7 +381,7 @@ final class TelemetryHistory {
   };
 
   /// The history without these [sections].
-  TelemetryHistory _without(List<String> sections) => TelemetryHistory(
+  TelemetryHistory _without(Iterable<String> sections) => TelemetryHistory(
     changes: [
       for (final change in changes)
         if (!sections.contains(change.part)) change,
@@ -349,7 +391,8 @@ final class TelemetryHistory {
 }
 
 /// Where a server keeps telemetry: one entry for each account, console and app,
-/// its document, its history, and the agreements that ended. [MemoryTelemetry]
+/// its document, its history, the agreements that ended, and the week's rankings.
+/// [MemoryTelemetry]
 /// holds it in memory. [TelemetryRecords] calls it for one thing after the
 /// other. What a store throws makes the server answer 500.
 abstract interface class TelemetryStore {
@@ -382,6 +425,14 @@ abstract interface class TelemetryStore {
 
   /// Erases all of an account, what it stopped included (SPEC.md § 5.7).
   FutureOr<void> forget(String user);
+
+  /// The rankings last kept, `null` when there are none: kept with the rest, so
+  /// that a server that starts again does not count twice in a week
+  /// (L-5.10-54).
+  FutureOr<JsonObject?> rankings();
+
+  /// Keeps these [rankings] in place of the last; `null` erases them.
+  FutureOr<void> keepRankings(JsonObject? rankings);
 }
 
 /// A [TelemetryStore] in memory, for tests, demos and small servers.
@@ -390,6 +441,7 @@ final class MemoryTelemetry implements TelemetryStore {
   final Map<TelemetryKey, (StoredTelemetry, String, String?)> _kept = {};
   final Map<TelemetryKey, String> _ended = {};
   int _seq = 0;
+  String? _rankings;
 
   @override
   List<StoredTelemetry> entries([String? user]) => [
@@ -441,6 +493,16 @@ final class MemoryTelemetry implements TelemetryStore {
     _kept.removeWhere((key, _) => key.user == user);
     _ended.removeWhere((key, _) => key.user == user);
   }
+
+  @override
+  JsonObject? rankings() {
+    final text = _rankings;
+    return text == null ? null : jsonDecode(text) as JsonObject;
+  }
+
+  @override
+  void keepRankings(JsonObject? rankings) =>
+      _rankings = rankings == null ? null : jsonEncode(rankings);
 }
 
 // The rules.
@@ -457,11 +519,29 @@ int? _shorter(int? a, int? b) => a == null
     ? a
     : b;
 
-/// The uses that hold (L-5.10-22): none without one of view, statistics and
-/// messages.
-List<String> _inEffect(List<String> uses, List<String> offered) {
-  final kept = _of(_of(telemetryUses, uses), offered);
+/// The uses that hold (L-5.10-22): none without one of view, statistics,
+/// messages and rankings, and not `rankings` where its user was [told] more
+/// accounts than the server asks for now (L-5.10-49).
+List<String> _inEffect(
+  List<String> uses,
+  TelemetrySettings settings,
+  int? told,
+) {
+  final ranked = told != null && told <= settings.rankingsAccounts;
+  final kept = [
+    for (final use in _of(_of(telemetryUses, uses), settings.uses))
+      if (use != 'rankings' || ranked) use,
+  ];
   return hasMainUse(kept) ? kept : const <String>[];
+}
+
+/// The sections that these uses do not read (L-5.10-44).
+List<String> _unread(List<String> uses) {
+  final read = sectionsRead(uses);
+  return [
+    for (final section in telemetrySections)
+      if (!read.contains(section)) section,
+  ];
 }
 
 /// A part of a document by what tells its items apart.
@@ -626,6 +706,10 @@ final class TelemetryRecords {
     for (final entry in await store.entries()) {
       await _settle(entry, known);
     }
+    if (!_settings.uses.contains('rankings') &&
+        await store.rankings() != null) {
+      await store.keepRankings(null); // at once (L-5.10-56)
+    }
     _changed = false;
   }
 
@@ -673,7 +757,7 @@ final class TelemetryRecords {
     }
     final s = _settings;
     final since = e.since;
-    final uses = _inEffect(e.uses, s.uses);
+    final uses = _inEffect(e.uses, s, e.rankingsAccounts);
     final days = _shorter(e.historyDays, s.historyDays);
     final endless = uses.contains('history') && since != null && days == null;
     if (e.received < _minute(s.days) && !endless) {
@@ -686,9 +770,10 @@ final class TelemetryRecords {
     final wanted = uses.isNotEmpty || s.uses.isEmpty
         ? s.sections
         : const <String>[];
+    final read = sectionsRead(uses);
     final unwanted = [
       for (final section in telemetrySections)
-        if (!wanted.contains(section)) section,
+        if (!wanted.contains(section) || !read.contains(section)) section,
     ];
     final first = _firstDay(days);
     final aged =
@@ -819,8 +904,9 @@ final class TelemetryRecords {
   Future<StoredTelemetry?> entry(TelemetryKey key) => _alone(() => _find(key));
 
   /// The document kept, as it would be sent, its uses those in effect; `null`
-  /// without such an entry, or, with [use], when it is not in effect. Without
-  /// [use], it is for the account itself alone.
+  /// without such an entry, or, with [use], when it is not in effect; for
+  /// `rankings`, only what that use reads (L-5.10-44). Without [use], it is for
+  /// the account itself alone.
   Future<Telemetry?> document(TelemetryKey key, {String? use}) =>
       _alone(() async {
         final e = await _find(key);
@@ -832,18 +918,22 @@ final class TelemetryRecords {
           'uses': e.uses,
           'refused': e.refused,
           if (e.since != null) 'history_days': e.historyDays,
-          ...await _documentOf(key),
+          'rankings_accounts': ?e.rankingsAccounts,
+          ...(await _documentOf(key))..removeWhere(
+            (part, _) => use != null && _unread([use]).contains(part),
+          ),
         });
       });
 
   /// The history of a console for an app; `null` when there is none, or, with
-  /// [use] (`view`, `statistics` or `messages`), when that is not in effect.
-  /// Without [use], it is for the account itself alone (L-5.10-39).
+  /// [use] (`view`, `statistics` or `messages`), when that is not in effect; the
+  /// rankings read none. Without [use], it is for the account itself alone (L-5.10-39).
   Future<TelemetryHistory?> history(TelemetryKey key, {String? use}) =>
       _alone(() async {
         final e = await _find(key);
         if (e == null ||
             e.since == null ||
+            use == 'rankings' ||
             (use != null && !e.uses.contains(use))) {
           return null;
         }
@@ -895,6 +985,96 @@ final class TelemetryRecords {
     );
   }
 
+  // The rankings.
+
+  /// The rankings of the week, as the settings show them; `null` without the use
+  /// `rankings`. They are counted the first time they are asked for in a week,
+  /// and kept until the next (L-5.10-54), but counted again when the owner raised
+  /// the number of accounts; a lower one waits for the next week, and people
+  /// agree to it first.
+  ///
+  /// [names] are the library's games, the only ones ranked. [downloads] gives
+  /// what these accounts downloaded since that day, and is asked only of those
+  /// who agreed to it (L-5.10-41); `null` when the activity does not go back that
+  /// far. It must not wait for a method of this class. `LanternServer.rankings`
+  /// gives both.
+  Future<Rankings?> rankings(
+    Map<RankedGame, String> names, [
+    Future<List<RankedDownload>?> Function(DateTime first, Set<String> users)?
+    downloads,
+  ]) => _alone(() async {
+    final s = _settings;
+    if (!s.uses.contains('rankings')) {
+      await _sweepWhenDue();
+      return null;
+    }
+    final today = DateTime.fromMillisecondsSinceEpoch(
+      _clock() * 1000,
+      isUtc: true,
+    );
+    final weeks = rankingPeriod(today);
+    var kept = Rankings.fromJson(await store.rankings());
+    if (kept == null ||
+        kept.firstWeek != weeks.first ||
+        kept.lastWeek != weeks.last ||
+        kept.accounts < s.rankingsAccounts) {
+      await _sweep();
+      kept = await _count(today, names, downloads);
+      await store.keepRankings(kept.toJson());
+    }
+    bool shows(String kind) =>
+        s.rankings.contains(kind) &&
+        switch (kind) {
+          'most-installed' => s.sections.contains('apps'),
+          'most-downloaded' => s.uses.contains('downloads'),
+          _ => s.sections.contains('play'),
+        };
+    return kept.withKinds({
+      for (final MapEntry(key: kind, value: games) in kept.kinds.entries)
+        if (shows(kind))
+          kind: [
+            for (final game in games)
+              if (!s.unranked.contains(game)) game,
+          ],
+    });
+  });
+
+  Future<Rankings> _count(
+    DateTime today,
+    Map<RankedGame, String> names,
+    Future<List<RankedDownload>?> Function(DateTime first, Set<String> users)?
+    downloads,
+  ) async {
+    final sources = <RankingSource>[];
+    for (final e in await store.entries()) {
+      if (e.uses.contains('rankings')) {
+        final document = await _documentOf(e.key);
+        sources.add(
+          RankingSource(
+            account: e.key.user,
+            platform: e.platform,
+            console: e.key.console,
+            deviceId: e.deviceId,
+            uses: e.uses,
+            rankingsAccounts: e.rankingsAccounts,
+            play: document['play'],
+            apps: document['apps'],
+          ),
+        );
+      }
+    }
+    return countRankings(
+      sources,
+      accounts: _settings.rankingsAccounts,
+      day: today,
+      names: names,
+      downloads: await downloads?.call(rankingStart(today), {
+        for (final source in sources)
+          if (source.uses.contains('downloads')) source.account,
+      }),
+    );
+  }
+
   // Writing.
 
   /// Keeps a [document] that [readTelemetry] gave, sent by the device
@@ -930,10 +1110,14 @@ final class TelemetryRecords {
     final stopped = old != null && old.consent == document.consent
         ? old.stopped
         : const <String>[];
-    final uses = _inEffect([
-      for (final use in document.uses)
-        if (!stopped.contains(use)) use,
-    ], s.uses);
+    final uses = _inEffect(
+      [
+        for (final use in document.uses)
+          if (!stopped.contains(use)) use,
+      ],
+      s,
+      document.rankingsAccounts,
+    );
     // L-5.10-23
     if (uses.isEmpty) {
       throw ServerProblem(
@@ -951,10 +1135,13 @@ final class TelemetryRecords {
       );
     }
     final given = document.toJson();
+    final read = sectionsRead(uses);
     final kept = <String, Object?>{
       'app': given['app'],
       for (final section in s.sections)
-        if (given.containsKey(section) && !stopped.contains(section))
+        if (given.containsKey(section) &&
+            !stopped.contains(section) &&
+            read.contains(section))
           section: given[section],
     };
     final hasHistory = uses.contains('history');
@@ -971,6 +1158,7 @@ final class TelemetryRecords {
       stopped: stopped,
       size: 0,
       historyDays: hasHistory ? document.historyDays : null,
+      rankingsAccounts: document.rankingsAccounts,
     );
     if (!hasHistory) {
       return (await _save(entry, kept, null, was: old), old == null);
@@ -996,11 +1184,12 @@ final class TelemetryRecords {
     final before = kept == null
         ? const <String, Object?>{}
         : await _documentOf(entry.key);
-    // Refused, a section goes from the history too
-    final had = (kept ?? const TelemetryHistory())._without(entry.refused);
+    // Refused or read no more, a section goes from the history too
+    final gone = {...entry.refused, ..._unread(entry.uses)};
+    final had = (kept ?? const TelemetryHistory())._without(gone);
     final changes = [...had.changes];
     for (final part in _parts) {
-      if (entry.refused.contains(part)) {
+      if (gone.contains(part)) {
         continue;
       }
       if (!document.containsKey(part)) {
@@ -1059,19 +1248,27 @@ final class TelemetryRecords {
     if (e == null) {
       return false;
     }
-    final uses = _inEffect([
-      for (final use in e.uses)
-        if (use != choice) use,
-    ], _settings.uses);
+    final uses = _inEffect(
+      [
+        for (final use in e.uses)
+          if (use != choice) use,
+      ],
+      _settings,
+      e.rankingsAccounts,
+    );
     if (e.uses.contains(choice) && uses.isEmpty) {
       await _drop(e, e.consent);
       return true;
     }
     final document = await _documentOf(key);
     var history = uses.contains('history') ? await store.history(key) : null;
-    if (telemetrySections.contains(choice)) {
-      document.remove(choice);
-      history = history?._without([choice]);
+    final over = [
+      ..._unread(uses),
+      if (telemetrySections.contains(choice)) choice,
+    ];
+    over.forEach(document.remove);
+    if (over.isNotEmpty) {
+      history = history?._without(over);
     }
     await _save(
       e._with(

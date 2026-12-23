@@ -122,6 +122,7 @@ void main() {
   ]) {
     test('the telemetry, in $where', () => _telemetry(open()));
     test('the agreements that ended, in $where', () => _ended(open()));
+    test('the rankings, in $where', () => _rankings(open()));
   }
   for (final (where, open) in <(String, ActivityStore Function())>[
     ('memory', MemoryActivity.new),
@@ -230,6 +231,35 @@ Future<void> _ended(TelemetryStore store) async {
   await store.forget('lea');
   expect((await store.entries()).single.key, _key('ada'));
   expect(await store.ended(_key()), isNull);
+}
+
+Future<void> _rankings(TelemetryStore store) async {
+  final entry = StoredTelemetry(
+    key: _key(),
+    platform: 'switch',
+    consent: _first,
+    received: _at,
+    device: 'Living room Switch',
+    deviceId: 'd_1',
+    uses: const ['rankings'],
+    sections: const ['play'],
+    size: 64,
+    rankingsAccounts: 3,
+  );
+  expect((await store.save(entry, {})).rankingsAccounts, 3);
+  expect((await store.entries()).single.rankingsAccounts, 3);
+  expect(await store.rankings(), isNull);
+  for (final week in ['2026-W51', '2026-W52']) {
+    final kept = {
+      'period': [week],
+    };
+    await store.keepRankings(kept);
+    expect(await store.rankings(), kept);
+  }
+  await store.forget('lea');
+  expect(await store.rankings(), isNotNull, reason: 'they name nobody');
+  await store.keepRankings(null);
+  expect(await store.rankings(), isNull);
 }
 
 Future<void> _activity(ActivityStore store) async {

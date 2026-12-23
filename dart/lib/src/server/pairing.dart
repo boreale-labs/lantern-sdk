@@ -359,6 +359,7 @@ const Set<String> _accountsOnly = {
   'messages',
   'app_backups',
   _messagesOrAdmin,
+  _accountLibrary,
 };
 
 /// Who calls (SPEC.md § 5.1, § 5.4), and what they may do.
@@ -593,6 +594,9 @@ mixin _AuthPart on _Core {
         return;
       }
       family = 'messages';
+    }
+    if (family == _accountLibrary) {
+      family = 'library';
     }
     if (!caller.scopes.contains(family)) {
       throw ServerProblem(

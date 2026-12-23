@@ -888,4 +888,10 @@ final class _Failing implements TelemetryStore {
 
   @override
   void forget(String user) => _store.forget(user);
+
+  @override
+  JsonObject? rankings() => _store.rankings();
+
+  @override
+  void keepRankings(JsonObject? rankings) => _store.keepRankings(rankings);
 }
