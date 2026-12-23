@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from collections.abc import Callable, Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TypeVar
@@ -52,6 +54,40 @@ SCOPE_OF = {
     "app_backups": "app_backups",
     "telemetry": "account",
 }
+
+
+class Underway:
+    """What is being done with what the accounts have, so that what an account deleted leaves is erased after it.
+
+    A request reads its token, then writes. An account deleted in between would leave what the request writes to
+    whoever is given its name next (L-5.7-7). So the account goes first, which no request that starts later passes;
+    then settle() waits for those that had started, and only then is what is kept of it erased."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._open: dict[object, int] = {}
+
+    @contextmanager
+    def work(self) -> Iterator[None]:
+        """Something that reads whether an account is there, then writes for it. Nothing holds it back."""
+        this = object()
+        with self._changed:
+            self._open[this] = threading.get_ident()
+        try:
+            yield
+        finally:
+            with self._changed:
+                del self._open[this]
+                self._changed.notify_all()
+
+    def settle(self) -> None:
+        """Returns once all the work open now, but this thread's own, has ended; what starts meanwhile is let be."""
+        me = threading.get_ident()
+        with self._changed:
+            before = {this for this, thread in self._open.items() if thread != me}
+            self._changed.wait_for(lambda: before.isdisjoint(self._open))
+
+
 #: How long an invitation may live (SPEC.md § 5.5), and how many may wait at once.
 INVITATION_DAYS = 30
 INVITATIONS_LIMIT = 1000
