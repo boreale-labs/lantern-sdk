@@ -194,13 +194,25 @@ public static partial class TelemetryRules
         const string Where = "telemetry";
         var given = Members(document, Where, new("consent", ConsentPattern()), new("uses", IsList), new("app", IsObject), new("refused", IsList, false));
         var uses = Words(given["uses"], Where + ".uses");
-        if (!uses.Intersect(MainUses).Any())
+        // A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
+        var ranked = uses.Contains("rankings");
+        if (!ranked && !uses.Intersect(MainUses).Any())
         {
-            throw new DocumentException(Where + ".uses", "one of view, statistics and messages at least");
+            throw new DocumentException(Where + ".uses", "one of view, statistics, messages and rankings at least");
         }
 
         var refused = given.TryGetValue("refused", out var list) ? Words(list, Where + ".refused") : [];
         var kept = new JsonObject { ["consent"] = given["consent"].GetString(), ["uses"] = Listed(uses) };
+        if (ranked)
+        {
+            if (!document.TryGetProperty("rankings_accounts", out var accounts) || Count(accounts) is null or 0)
+            {
+                throw new DocumentException(Where + ".rankings_accounts", "rankings needs the number of accounts its user was told");
+            }
+
+            kept["rankings_accounts"] = Count(accounts);
+        }
+
         if (uses.Contains("history"))
         {
             if (!document.TryGetProperty("history_days", out var days) || (days.ValueKind != JsonValueKind.Null && Count(days) is null or 0))

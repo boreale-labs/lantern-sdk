@@ -35,10 +35,11 @@ import 'sync.dart';
 import 'system.dart';
 import 'telemetry.dart';
 import 'transport.dart';
-import 'vocabulary.dart' show families, isHomebrewId;
+import 'vocabulary.dart' show coreId, families, isHomebrewId;
 
 part 'client_account.dart';
 part 'client_admin.dart';
+part 'client_app_backups.dart';
 part 'client_delta.dart';
 part 'client_encrypted.dart';
 part 'client_events.dart';

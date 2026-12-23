@@ -169,6 +169,9 @@ extension _OwnAccount on LanternServer {
     final messages = _messages != null && _allows(caller, 'messages')
         ? await _messageTotals(user)
         : null;
+    final apps = _offers('app_backups') && _allows(caller, 'app_backups')
+        ? _appBackups
+        : null;
     final views = messages != null && _parts.views
         ? await _messagesLock.run(() async => _messagesOf().sharesViews(user))
         : null;
@@ -204,6 +207,11 @@ extension _OwnAccount on LanternServer {
           messages: messages?.seen,
           unread: messages?.unread,
           unreadQuiet: messages?.quiet,
+          appBackups: apps == null
+              ? null
+              : (await _appBackupsLock.run(
+                  () async => apps.store.backups(user),
+                )).length,
           telemetry: reads ? await _telemetryTotal(user) : null,
         ),
       ).toJson(),

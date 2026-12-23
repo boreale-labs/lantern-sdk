@@ -369,6 +369,11 @@ bool bind(BindContext& c, HandshakeLimits& out)
             if (!c.once(seen, 25, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
                 return false;
         }
+        else if (key == "rankings_accounts")
+        {
+            if (!c.once(seen, 26, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
+                return false;
+        }
         else if (!c.skip())
             return false;
     }
@@ -1162,6 +1167,36 @@ bool bind(BindContext& c, Changes& out)
     return true;
 }
 
+bool bind(BindContext& c, SectionPeriod& out)
+{
+    if (!c.begin_object("SectionPeriod"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "first_week")
+        {
+            if (!c.once(seen, 0, "SectionPeriod.first_week") || !c.string(out.first_week, 4096, "SectionPeriod.first_week"))
+                return false;
+        }
+        else if (key == "last_week")
+        {
+            if (!c.once(seen, 1, "SectionPeriod.last_week") || !c.string(out.last_week, 4096, "SectionPeriod.last_week"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "SectionPeriod.first_week", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "SectionPeriod.last_week", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Section& out)
 {
     if (!c.begin_object("Section"))
@@ -1183,6 +1218,21 @@ bool bind(BindContext& c, Section& out)
         else if (key == "apps")
         {
             if (!c.once(seen, 2, "Section.apps") || !c.strings(out.apps, SIZE_MAX, 512, "Section.apps"))
+                return false;
+        }
+        else if (key == "kind")
+        {
+            if (!c.once(seen, 3, "Section.kind") || !c.string(out.kind, 4096, "Section.kind"))
+                return false;
+        }
+        else if (key == "period")
+        {
+            if (!c.once(seen, 4, "Section.period") || !(out.period.emplace(c.allocator()), bind(c, *out.period)))
+                return false;
+        }
+        else if (key == "calculated")
+        {
+            if (!c.once(seen, 5, "Section.calculated") || !c.string(out.calculated, 4096, "Section.calculated"))
                 return false;
         }
         else if (!c.skip())
@@ -4532,34 +4582,39 @@ bool bind(BindContext& c, Telemetry& out)
             if (!c.once(seen, 2, "Telemetry.history_days") || !c.u64_or_null(out.history_days, 1U, UINT64_MAX, "Telemetry.history_days"))
                 return false;
         }
+        else if (key == "rankings_accounts")
+        {
+            if (!c.once(seen, 3, "Telemetry.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "Telemetry.rankings_accounts"))
+                return false;
+        }
         else if (key == "refused")
         {
-            if (!c.once(seen, 3, "Telemetry.refused") || !c.strings(out.refused, 32, 4096, "Telemetry.refused"))
+            if (!c.once(seen, 4, "Telemetry.refused") || !c.strings(out.refused, 32, 4096, "Telemetry.refused"))
                 return false;
         }
         else if (key == "app")
         {
-            if (!c.once(seen, 4, "Telemetry.app") || !bind(c, out.app))
+            if (!c.once(seen, 5, "Telemetry.app") || !bind(c, out.app))
                 return false;
         }
         else if (key == "system")
         {
-            if (!c.once(seen, 5, "Telemetry.system") || !(out.system.emplace(c.allocator()), bind(c, *out.system)))
+            if (!c.once(seen, 6, "Telemetry.system") || !(out.system.emplace(c.allocator()), bind(c, *out.system)))
                 return false;
         }
         else if (key == "apps")
         {
-            if (!c.once(seen, 6, "Telemetry.apps") || !(out.apps.emplace(c.allocator()), c.array(*out.apps, SIZE_MAX, "Telemetry.apps", [&](TelemetryApp& item) { return bind(c, item); })))
+            if (!c.once(seen, 7, "Telemetry.apps") || !(out.apps.emplace(c.allocator()), c.array(*out.apps, SIZE_MAX, "Telemetry.apps", [&](TelemetryApp& item) { return bind(c, item); })))
                 return false;
         }
         else if (key == "homebrew")
         {
-            if (!c.once(seen, 7, "Telemetry.homebrew") || !(out.homebrew.emplace(c.allocator()), c.array(*out.homebrew, SIZE_MAX, "Telemetry.homebrew", [&](TelemetryHomebrew& item) { return bind(c, item); })))
+            if (!c.once(seen, 8, "Telemetry.homebrew") || !(out.homebrew.emplace(c.allocator()), c.array(*out.homebrew, SIZE_MAX, "Telemetry.homebrew", [&](TelemetryHomebrew& item) { return bind(c, item); })))
                 return false;
         }
         else if (key == "play")
         {
-            if (!c.once(seen, 8, "Telemetry.play") || !(out.play.emplace(c.allocator()), bind(c, *out.play)))
+            if (!c.once(seen, 9, "Telemetry.play") || !(out.play.emplace(c.allocator()), bind(c, *out.play)))
                 return false;
         }
         else if (!c.skip())
@@ -4571,7 +4626,7 @@ bool bind(BindContext& c, Telemetry& out)
         return c.fail(Category::invalid_response, "Telemetry.consent", "missing");
     if ((seen & (std::uint64_t{1} << 1U)) == 0)
         return c.fail(Category::invalid_response, "Telemetry.uses", "missing");
-    if ((seen & (std::uint64_t{1} << 4U)) == 0)
+    if ((seen & (std::uint64_t{1} << 5U)) == 0)
         return c.fail(Category::invalid_response, "Telemetry.app", "missing");
     return true;
 }
@@ -6963,6 +7018,11 @@ void write(json::Writer& w, const Telemetry& value)
             w.number(*(*value.history_days).value);
         else
             w.null();
+    }
+    if (value.rankings_accounts)
+    {
+        w.key("rankings_accounts");
+        w.number(*value.rankings_accounts);
     }
     if (!value.refused.empty())
     {

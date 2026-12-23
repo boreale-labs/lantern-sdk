@@ -82,20 +82,23 @@ def choice(c: tm.Choice | None) -> Any:
     if c is None:
         return None
     out: dict[str, Any] = {"sections": [*c.sections], "uses": [*c.uses]}
-    return out | ({"history_days": c.history_days} if "history" in c.uses else {})
+    if "history" in c.uses:
+        out["history_days"] = c.history_days
+    return out | ({"rankings_accounts": c.rankings_accounts} if "rankings" in c.uses else {})
 
 
 @named(VECTORS["plans"])
 def test_the_plans(case: dict[str, Any]) -> None:
-    """L-5.10-4, L-5.10-6, L-5.10-10"""
+    """L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-45, L-5.10-47, L-5.10-50"""
     agreed = tm.Agreement.from_json({"consent": FIRST, **case["agreed"]}) if case["agreed"] else None
-    found = tm.plan(HandshakeTelemetry.from_json(case["telemetry"]), case["history_days"], agreed)
+    offer = HandshakeTelemetry.from_json(case["telemetry"])
+    found = tm.plan(offer, case["history_days"], agreed, case["rankings_accounts"])
     assert (choice(found.ask), choice(found.send)) == (case["ask"], case["send"])
 
 
 @named(VECTORS["documents"])
 def test_the_documents(case: dict[str, Any]) -> None:
-    """L-5.10-15, L-5.10-20, L-5.10-21"""
+    """L-5.10-15, L-5.10-20, L-5.10-21, L-5.10-48"""
     if "kept" in case:
         assert {"schema": 1, **tm.read(case["document"])} == case["kept"]
     else:

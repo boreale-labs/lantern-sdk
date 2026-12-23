@@ -59,6 +59,7 @@ Future<Running> start({
   bool backups = false,
   SaveLimits saveLimits = const SaveLimits(),
   bool encrypted = true,
+  AppBackupOptions? appBackups,
   EventOptions? events,
   bool sync = false,
   PeersOptions? peers,
@@ -86,6 +87,7 @@ Future<Running> start({
           'sync.write',
           'account',
           'messages',
+          'app_backups',
         ],
       ]),
     );
@@ -116,6 +118,11 @@ Future<Running> start({
       saves: backups && pairs
           ? SaveOptions(MemorySaves(), limits: saveLimits, encrypted: encrypted)
           : null,
+      appBackups:
+          appBackups ??
+          (backups && pairs
+              ? AppBackupOptions(MemoryAppBackups(), mode: AppBackupsMode.open)
+              : null),
       about: about ?? demoAbout(),
       activity: activity ?? (backups && pairs ? MemoryActivity() : null),
       activityDays: activityDays,

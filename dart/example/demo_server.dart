@@ -7,8 +7,8 @@
 // It speaks plain HTTP on a loopback address only (SPEC.md § 2): TLS is the
 // application's, and this demo has none. `--pairing public` (or `private`,
 // which asks for a token) also pairs devices (SPEC.md § 5.2) and takes tokens
-// bound to a key (§ 5.4), keeps save backups (§ 9), requests (§ 11), what the
-// devices did (§ 5.8), messages (§ 5.9) and the telemetry their users agreed to
+// bound to a key (§ 5.4), keeps save backups (§ 9), the apps' own ones, which it
+// cannot read (§ 9.5), requests (§ 11), what the devices did (§ 5.8), messages (§ 5.9) and the telemetry their users agreed to
 // (§ 5.10), and offers the administration (§ 5.7). A demo has no sign-in, so it
 // approves nothing: an application's own page calls
 // `LanternServer.approvePairing`, as the tests do.
@@ -58,6 +58,7 @@ Future<void> main(List<String> arguments) async {
           'sync.write',
           'account',
           'messages',
+          'app_backups',
         ]),
       );
     auth = ServerAuth(
@@ -79,6 +80,9 @@ Future<void> main(List<String> arguments) async {
       corsOrigins: const [demoOrigin],
       auth: auth,
       saves: auth == null ? null : SaveOptions(MemorySaves()),
+      appBackups: auth == null
+          ? null
+          : AppBackupOptions(MemoryAppBackups(), mode: AppBackupsMode.open),
       about: demoAbout(),
       activity: auth == null ? null : MemoryActivity(),
       messages: auth == null ? null : MemoryMessages(),

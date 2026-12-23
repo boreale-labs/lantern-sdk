@@ -340,6 +340,10 @@
           "type": "integer",
           "minimum": 1,
           "description": "Days a console's history is kept; absent where history is offered, without a limit (SPEC.md § 5.10)."
+        },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts",
+          "description": "The accounts a game needs to be in a ranking; absent, read as 1 (SPEC.md § 5.10)."
         }
       }
     },
@@ -606,6 +610,51 @@
         "required": [
           "limits",
           "telemetry"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "telemetry": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "rankings"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          }
+        },
+        "required": [
+          "telemetry"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "rankings_accounts"
+            ]
+          },
+          "telemetry": {
+            "properties": {
+              "sections": {
+                "contains": {
+                  "enum": [
+                    "play",
+                    "apps"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "limits"
         ]
       }
     },

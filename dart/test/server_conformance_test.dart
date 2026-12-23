@@ -25,7 +25,7 @@ import 'support/served.dart';
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller
 /// with a token: tools/site_data.py reads them from here for the site.
 const String levels =
-    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas';
+    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas';
 
 /// The levels reached without a token.
 const String anonymousLevels =
@@ -134,6 +134,11 @@ const List<String> requiredWithWrite = [
   'messages.answer',
   'messages.views',
   'messages.event',
+  'app-backups.limits',
+  'app-backups.list',
+  'app-backups.refused',
+  'app-backups.cycle',
+  'app-backups.erase',
   'telemetry.limits',
   'telemetry.list',
   'telemetry.refused',
@@ -270,6 +275,7 @@ void main() {
         'sync.write',
         'account',
         'messages',
+        'app_backups',
       ], key: key);
       await running.server.approvePairing(
         running.server.pairings().single.id,
@@ -297,6 +303,51 @@ void main() {
     skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+
+  // L-9.5-1, L-9.5-22
+  for (final (mode, check) in const [
+    (AppBackupsMode.closed, 'app-backups.closed'),
+    (AppBackupsMode.off, null),
+  ]) {
+    test(
+      "the suite passes with the apps' own backups ${mode.name}",
+      () async {
+        final running = await start(
+          pairs: true,
+          backups: true,
+          appBackups: AppBackupOptions(MemoryAppBackups(), mode: mode),
+        );
+        addTearDown(running.stop);
+        const token = 'fictional-token-of-mila-0123456789abcdef';
+        running.tokens.insert(
+          tokenHash(token),
+          TokenRecord(
+            id: 'd_1',
+            account: 'mila',
+            device: 'console',
+            scopes: const ['library', 'app_backups'],
+            created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ),
+        );
+        final out = await _suite([running.url, '--token', token]);
+        expect(out, matches(RegExp(r'\d+ passed, 0 failed')));
+        final passed = [
+          for (final m in RegExp(
+            r'PASS\s+§ \S+\s+(app-backups\.\S+)',
+          ).allMatches(out))
+            m[1],
+        ];
+        expect(passed, check == null ? isEmpty : contains(check));
+        expect(
+          out.contains('not +app_backups: not offered to this caller'),
+          check == null,
+          reason: out,
+        );
+      },
+      skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 
   // L-5.10-5, L-5.10-23, L-5.10-36, L-5.10-43
   for (final uses in const [

@@ -573,7 +573,8 @@ APP = "org.example.shelf"  # the app's own homebrew id
 console = kept.console or telemetry.new_console_id()  # drawn at random, never from the hardware: keep it
 agreed = telemetry.Agreement.from_json(kept.agreement) if kept.agreement else None
 plan = client.plan_telemetry(agreed)
-if plan.ask:  # name the server, each section, each use, how long a history is kept; nothing is ticked beforehand
+if plan.ask:  # name the server, each section, each use, how long a history is kept, from how many accounts a game is
+    # ranked; nothing is ticked beforehand
     agreed = plan.answered(*my_screen(plan.ask))  # (sections, uses) they accepted; both empty: refused, for good
     kept.agreement = agreed.to_json()
     plan = client.plan_telemetry(agreed)
@@ -599,7 +600,11 @@ agreed = agreed.without("play")
 ```
 
 - `plan_telemetry()` asks for what is new only: a refused section is not asked again, and a longer history than the
-  one agreed to is asked once. A server that does not announce telemetry gets nothing: `ask` and `send` are `None`.
+  one agreed to is asked once, as are rankings from fewer accounts. A server that does not announce telemetry gets
+  nothing: `ask` and `send` are `None`.
+- With the use `rankings`, the screen gives `plan.ask.rankings_accounts`, and says so when it is 1: a game that one
+  person plays may then show in a list. The rankings themselves are sections (§ 6.5): `telemetry.ranking_of(section)`
+  says which one a shelf is, to title it in the user's language, and nothing for a kind it does not know.
 - `document()` leaves out what was not agreed to, says what was refused, and raises `DocumentError` for what a server
   would not take. A section not given is not known, which is not the same as an empty one.
 - All of it asks for the scope `account`, sending included: ask for it when pairing. `iter_telemetry()` and
@@ -1031,7 +1036,7 @@ app.answer_request(request_id, "done")  # or "declined": the account's devices g
 - sections (§ 6.5), on a library that curates them (a `SectionSource`;
   `MemoryLibrary.add_section("new", "New this month", app_ids)`): each
   caller sees the apps of its platform and within its rating cap, and no
-  shelf left empty.
+  shelf left empty. The rankings (below) come after them.
 
 Deleting an account erases its backups, those of its apps, uploads and
 requests with the rest. The Flask and FastAPI adapters read bodies up to `app.body_limit`: a
@@ -1130,6 +1135,39 @@ What consoles say of themselves (§ 5.10), for the accounts that agreed:
   by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted
   to the route with `targeted` or `targets` is refused (L-5.9-49).
 
+### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (§ 5.10, § 6.5):
+
+```python
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    activity=SqliteActivity("activity.sqlite3"),  # for the most downloaded; without it, the three others
+    telemetry=SqliteTelemetry("telemetry.sqlite3"),
+    telemetry_settings=TelemetrySettings(
+        uses=("view", "rankings"),
+        rankings_accounts=5,  # from how many accounts a game is ranked: 1 or more, 5 by default
+        rankings=("most-played", "rising", "most-installed", "most-downloaded"),  # those the owner wants
+        unranked=(("switch", "0100ABCD00010000"),),  # games the owner leaves out: (platform, title id)
+    ),
+    ranking_titles={"most-played": "Les plus joués"},  # in English by default
+)
+app.rankings()  # every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- a game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are
+  over; it is ranked from `rankings_accounts` of them. No list, page or log says how many, or who;
+- the count is kept with the telemetry and made once a week, by whoever asks first: call `app.rankings()` on Mondays,
+  or the activity, kept for `activity_days`, may no longer hold what the most downloaded need. Raising the number
+  counts again at once; lowering it asks the users again, and counts only those who agreed to it;
+- a list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get
+  them, even where the library is public;
+- turning the use off erases the lists. What a person stops is out of the next count;
+- `lantern.server.rankings.count()` is the rule alone, without a store.
+
 ### A peer
 
 `lantern.peer` is a paired console's sharing (§ 19.4): the files of a
@@ -1192,7 +1230,7 @@ What `LanternApp` serves, besides what the previous section says:
   `Cache-Control` and `Vary`.
 
 The families it does not offer (sections without a library that curates
-them; saves and encrypted saves, requests, sync, telemetry and the apps' own
+them, nor rankings; saves and encrypted saves, requests, sync, telemetry and the apps' own
 backups without their store;
 pairing, signatures and admin without `accounts`; peers without a grant
 key) are at 0 in the handshake, and their routes answer `404`; those that

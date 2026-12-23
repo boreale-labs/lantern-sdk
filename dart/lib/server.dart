@@ -14,6 +14,7 @@ library;
 export 'src/release.dart' show lanternVersion;
 export 'src/server/about.dart' show ServerAbout;
 export 'src/server/activity.dart';
+export 'src/server/app_backups.dart';
 export 'src/server/auth.dart';
 export 'src/server/body.dart' show readLimited, readRequestBody;
 export 'src/server/consoles.dart' show archiveConsole, packageConsoles;
@@ -40,6 +41,7 @@ export 'src/server/server.dart'
     show
         AccountAdministration,
         AccountMessages,
+        AppBackupsAdministration,
         Caller,
         CallerState,
         ErrorHook,

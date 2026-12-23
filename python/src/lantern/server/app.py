@@ -129,7 +129,9 @@ class LanternApp(
       themselves, once their user agreed (SPEC.md § 5.10), which this server reads. `telemetry_settings`, a
       TelemetrySettings: the sections it wants, every use it makes of them (none by default: telemetry is then off),
       its size and how long it is kept. `app.telemetry` gives them to this server's own pages, and
-      `app.telemetry.settings` changes them while it runs.
+      `app.telemetry.settings` changes them while it runs. With the use `rankings`, /v1/sections gives the accounts
+      the week's rankings (SPEC.md § 6.5), and `app.rankings()` gives them to this server's own pages;
+      `ranking_titles` names them by kind, each a text or one by language, that says neither who nor how many.
     - `cheat_writes`: with a library that writes cheat sets (a CheatWriter,
       as MemoryLibrary is), take them from the accounts with cheats.write
       (SPEC.md § 10); without, writing answers 405.

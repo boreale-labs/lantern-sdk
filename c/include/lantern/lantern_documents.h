@@ -40,6 +40,7 @@ typedef struct lantern_app lantern_app;
 typedef struct lantern_apps_page lantern_apps_page;
 typedef struct lantern_event lantern_event;
 typedef struct lantern_changes lantern_changes;
+typedef struct lantern_section_period lantern_section_period;
 typedef struct lantern_section lantern_section;
 typedef struct lantern_sections lantern_sections;
 typedef struct lantern_title_players lantern_title_players;
@@ -184,6 +185,7 @@ LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_hand
 LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_days(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_history_days(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_rankings_accounts(const lantern_handshake_limits* value, uint64_t* out);
 
 /* HandshakeAuth: Signed requests. */
 LANTERN_API bool lantern_handshake_auth_get_bearer_only(const lantern_handshake_auth* value, bool* out);
@@ -313,11 +315,18 @@ LANTERN_API lantern_str lantern_changes_get_since(const lantern_changes* value);
 LANTERN_API size_t lantern_changes_get_events_count(const lantern_changes* value);
 LANTERN_API const lantern_event* lantern_changes_get_events_at(const lantern_changes* value, size_t index);
 
+/* SectionPeriod: The first and the last week counted. */
+LANTERN_API lantern_str lantern_section_period_get_first_week(const lantern_section_period* value);
+LANTERN_API lantern_str lantern_section_period_get_last_week(const lantern_section_period* value);
+
 /* Section. */
 LANTERN_API lantern_str lantern_section_get_id(const lantern_section* value);
 LANTERN_API lantern_str lantern_section_get_title(const lantern_section* value);
 LANTERN_API size_t lantern_section_get_apps_count(const lantern_section* value);
 LANTERN_API lantern_str lantern_section_get_apps_at(const lantern_section* value, size_t index);
+LANTERN_API lantern_str lantern_section_get_kind(const lantern_section* value);
+LANTERN_API const lantern_section_period* lantern_section_get_period(const lantern_section* value);
+LANTERN_API lantern_str lantern_section_get_calculated(const lantern_section* value);
 
 /* Sections: GET <base>/v1/sections. */
 LANTERN_API size_t lantern_sections_get_sections_count(const lantern_sections* value);

@@ -439,11 +439,23 @@ pub fn read(document: &Value) -> Result<Map<String, Value>> {
         ],
     )?;
     let uses = words_of(&out, "uses", at)?;
-    if !uses.iter().any(|u| MAIN_USES.contains(&u.as_str())) {
+    // A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
+    let ranked = uses.iter().any(|u| u == "rankings");
+    if !ranked && !uses.iter().any(|u| MAIN_USES.contains(&u.as_str())) {
         return Err(Error::field(
-            "one of view, statistics and messages at least",
+            "one of view, statistics, messages and rankings at least",
             format!("{at}.uses"),
         ));
+    }
+    if ranked {
+        let accounts = document.get("rankings_accounts");
+        let Some(accounts) = accounts.filter(|n| is_integer(n) && n.as_u64() != Some(0)) else {
+            return Err(Error::field(
+                "rankings needs the number of accounts its user was told",
+                format!("{at}.rankings_accounts"),
+            ));
+        };
+        out.insert("rankings_accounts".to_owned(), accounts.clone());
     }
     if uses.iter().any(|u| u == "history") {
         let days = document.get("history_days");
