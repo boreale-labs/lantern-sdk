@@ -27,7 +27,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from lantern._base import JSONObject
 from lantern._generated.models import Rating
@@ -68,6 +68,16 @@ class Recorded:
     platform: str | None = None
     title_id: str | None = None
     changes: Sequence[LibraryChange] = field(default_factory=tuple)
+
+
+def without_account(data: JSONObject, user: str) -> JSONObject:
+    """The data of a `message` without the count of `user`: the same object when it holds none."""
+    out = dict(data)
+    for key in ("unread", "unread_quiet"):
+        counts = data.get(key)
+        if isinstance(counts, dict) and user in counts:
+            out[key] = {name: count for name, count in counts.items() if name != user}
+    return data if out == data else out
 
 
 class EventHub:
@@ -123,6 +133,16 @@ class EventHub:
     def after(self, seq: int) -> list[Recorded]:
         with self.changed:
             return [e for e in self._events if e.seq > seq]
+
+    def forget(self, user: str) -> None:
+        """An account deleted (SPEC.md § 5.7): the events about it are erased, and its counts in the messages' events
+        of the others. The ids stay good: whoever resumes after one gets what is left (L-5.7-7)."""
+        with self.changed:
+            self._events = deque(
+                replace(e, data=without_account(e.data, user)) if e.event == "message" else e
+                for e in self._events
+                if e.user != user
+            )
 
     def wake(self) -> None:
         with self.changed:

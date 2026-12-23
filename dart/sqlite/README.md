@@ -82,9 +82,9 @@ for (final close in [
   `SqliteTelemetry` from before the rankings; one of `SqliteAccounts` of
   schema 1 becomes one of schema 2. An `index.json` of a newer
   schema, in a folder, reads as no backup, is never written over, and every write answers 503.
-- **Erased for good**: `SqliteTelemetry` overwrites what it erases, in its file
-  and in its journal. Keep its file out of backups: a copy would hold what its
-  user erased.
+- **Erased for good**: `SqliteTelemetry` and `SqliteEvents` overwrite what they
+  erase, in their file and in its journal. Keep their files out of backups: a copy
+  would hold what its user erased.
 - **Events that outlive the server**: a client that comes back with the last id it
   read gets what it missed, as long as `EventOptions.keep` events have not come
   since. Give `ServerOptions.secret` the same bytes each time, or its ids are

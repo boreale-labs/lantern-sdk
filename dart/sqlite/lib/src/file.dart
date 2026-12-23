@@ -164,6 +164,15 @@ final class StoreFile {
     }
   }
 
+  /// A change that erases, then the write-ahead log emptied, so that what was
+  /// erased leaves it too; another connection that reads puts it off, no more.
+  /// For a store that sets `secure_delete`.
+  T erase<T>(T Function() change) {
+    final done = write(change);
+    select('PRAGMA wal_checkpoint(TRUNCATE)');
+    return done;
+  }
+
   /// Runs one statement.
   void execute(String sql, [List<Object?> parameters = const []]) =>
       _db.execute(sql, parameters);

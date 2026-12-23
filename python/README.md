@@ -865,8 +865,8 @@ the accounts that hold it:
   listing and answers `404`, as if the server had none;
 - the administration API (§ 5.7): accounts, devices (never their token or
   its hash), waiting pairings, invitations; deleting an account, confirmed
-  by its name, whose devices, invitations, pairings, save backups, requests
-  and sync data go at once.
+  by its name, whose devices, invitations, pairings, save backups, requests,
+  sync data and events go at once: one made again with the name reads none.
 
 Draft 0.5's families, each an option of `LanternApp`:
 

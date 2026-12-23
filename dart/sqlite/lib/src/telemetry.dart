@@ -108,14 +108,6 @@ final class SqliteTelemetry implements TelemetryStore {
   /// Closes the file, once the server has stopped.
   void close() => _file.close();
 
-  /// A change, then the write-ahead log emptied, so that what was erased leaves
-  /// it too; another connection that reads puts it off, no more.
-  T _erasing<T>(T Function() change) {
-    final done = _file.write(change);
-    _file.select('PRAGMA wal_checkpoint(TRUNCATE)');
-    return done;
-  }
-
   /// A column of the row of this key; `null` when it is `NULL` or there is no
   /// row.
   String? _one(String column, String table, TelemetryKey key) => _file
@@ -151,7 +143,7 @@ final class SqliteTelemetry implements TelemetryStore {
     JsonObject document, [
     TelemetryHistory? history,
   ]) => entry.at(
-    _erasing(() {
+    _file.erase(() {
       for (final table in const ['telemetry', 'telemetry_ended']) {
         _file.execute('DELETE FROM $table WHERE $_ofKey', _values(entry.key));
       }
@@ -184,7 +176,7 @@ final class SqliteTelemetry implements TelemetryStore {
   );
 
   @override
-  void drop(TelemetryKey key, [String? ended]) => _erasing(() {
+  void drop(TelemetryKey key, [String? ended]) => _file.erase(() {
     _file.execute('DELETE FROM telemetry WHERE $_ofKey', _values(key));
     if (ended != null) {
       _file.execute(
@@ -198,7 +190,7 @@ final class SqliteTelemetry implements TelemetryStore {
   String? ended(TelemetryKey key) => _one('consent', 'telemetry_ended', key);
 
   @override
-  void forget(String user) => _erasing(() {
+  void forget(String user) => _file.erase(() {
     for (final table in const ['telemetry', 'telemetry_ended']) {
       _file.execute('DELETE FROM $table WHERE user = ?', [user]);
     }
@@ -213,7 +205,7 @@ final class SqliteTelemetry implements TelemetryStore {
   }
 
   @override
-  void keepRankings(JsonObject? rankings) => _erasing(() {
+  void keepRankings(JsonObject? rankings) => _file.erase(() {
     _file.execute('DELETE FROM telemetry_rankings');
     if (rankings != null) {
       _file.execute('INSERT INTO telemetry_rankings VALUES (1, ?)', [

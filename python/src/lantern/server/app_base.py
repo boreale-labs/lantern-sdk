@@ -1353,6 +1353,8 @@ class AppBase:
                 if found or left <= 0 or hub.stopping.is_set():
                     break
                 hub.wait(examined, min(left, 1.0))
+                account = self.account(request)  # its token may no longer hold: told nothing of what came since
+                self.allow(account, "events")
         finally:
             hub.release_stream(key)
         added, removed = self._app_changes(account, since, platform)

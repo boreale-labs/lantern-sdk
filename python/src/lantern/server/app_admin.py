@@ -199,8 +199,8 @@ class AdminRoutes(AppBase):
 
     def delete_account(self, name: str) -> None:
         """Deletes an account and what is kept for it (SPEC.md § 5.7): its devices, invitations, pairings not yet
-        collected, save backups, its apps' backups (whatever their mode), telemetry, requests, activity, messages and
-        sync data go at once, and its streams end at their next wake. For a server's own pages; the administration
+        collected, save backups, its apps' backups (whatever their mode), telemetry, requests, activity, messages, sync
+        data and events go at once, and its streams end at their next wake. For a server's own pages; the administration
         API's DELETE does the same after its checks. AccountError 404 for an unknown account, 409 for one the store
         will not delete."""
         assert self.accounts is not None
@@ -227,12 +227,13 @@ class AdminRoutes(AppBase):
                 self.messages.forget(name)
                 self._sweep_message_images()
         if self.hub is not None:
+            self.hub.forget(name)
             self.hub.wake()
 
     def delete_user(self, request: ServerRequest, account: Account, name: str) -> ServerResponse:
         """DELETE an account (SPEC.md § 5.7): confirmed by its name (400 otherwise), never the caller's own
         (409); its devices, invitations, pairings not yet collected, save backups, its apps' backups, telemetry,
-        requests, activity, messages and sync data go at once, and its streams end at their next wake
+        requests, activity, messages, sync data and events go at once, and its streams end at their next wake
         (L-5.7-6, L-5.7-7, L-18.1-8)."""
         assert self.accounts is not None
         if self.accounts.user(name) is None:

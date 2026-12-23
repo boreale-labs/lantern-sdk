@@ -373,7 +373,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   requests of every account) over an `AccountAdmin` (`MemoryAccounts` is one),
   with invitations a device pairs with (§ 5.5) and `deleteAccount`, which
   erases an account's devices, backups, its apps' own ones, requests, activity,
-  messages and telemetry together. Every account also sees its own devices (`account`, § 5.8: their
+  messages, telemetry, sync data and events together. Every account also sees its own devices (`account`, § 5.8: their
   names, renaming, signing out, a frozen account's device too; a device's key
   and address are never shown) and, given an `ActivityStore`
   (`ServerOptions.activity`, `MemoryActivity`), what they did, for
