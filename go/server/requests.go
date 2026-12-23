@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -195,11 +196,20 @@ func (s *Server) requestEvent(q StoredRequest, withdrawn bool) {
 
 // titleIDOK is whether id is a title id of the platform, in its form (Annex A).
 func titleIDOK(platform, id string) bool {
+	return idOK(platform, id, func(p *lantern.Profile) *regexp.Regexp { return p.TitleID })
+}
+
+// appIDOK is whether id is an app id of the platform, in its form (Annex A).
+func appIDOK(platform, id string) bool {
+	return idOK(platform, id, func(p *lantern.Profile) *regexp.Regexp { return p.AppID })
+}
+
+func idOK(platform, id string, form func(*lantern.Profile) *regexp.Regexp) bool {
 	if !lantern.CoreIDPattern.MatchString(id) {
 		return false
 	}
 	prof := lantern.ProfileOf(platform)
-	return prof == nil || prof.TitleID == nil || prof.TitleID.MatchString(id)
+	return prof == nil || form(prof) == nil || form(prof).MatchString(id)
 }
 
 // handleRequests is GET and POST <base>/v1/requests (SPEC.md § 11).

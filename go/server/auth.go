@@ -142,6 +142,10 @@ func (s *Server) offered(family string) bool {
 		return s.messages != nil
 	case "admin.messages":
 		return s.admin() != nil && s.messages != nil
+	case "messages.image":
+		return s.messages != nil && s.MessageParts().Image > 0
+	case "admin.messages.image":
+		return s.admin() != nil && s.messages != nil && s.MessageParts().Image > 0
 	case "telemetry": // off, at 0 only once nothing is kept (L-5.10-5)
 		return s.telemetry != nil && s.telemetry.offered()
 	case "events":
@@ -260,6 +264,9 @@ func (s *Server) mayUse(c *caller, family string) bool {
 		}
 		return false
 	}
+	if family == "messages.image" && slices.Contains(c.scopes, "admin") { // who may see a message with it (L-5.9-37)
+		return true
+	}
 	return slices.Contains(c.scopes, scopeOf[family])
 }
 
@@ -269,7 +276,7 @@ var scopeOf = map[string]string{
 	"cheats": "cheats", "cheats.write": "cheats.write", "saves": "saves", "encrypted_saves": "saves", "requests": "requests",
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
-	"admin.messages": "admin", "telemetry": "account",
+	"messages.image": "messages", "admin.messages": "admin", "admin.messages.image": "admin", "telemetry": "account",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

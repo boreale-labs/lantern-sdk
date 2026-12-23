@@ -10,9 +10,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -625,25 +627,67 @@ func TestReferenceHostilePublicPeer(t *testing.T) {
 	}
 }
 
+// L-5.9-38: an image that is not the one said is no image, and no error
+func TestReferenceHostileMessageImage(t *testing.T) {
+	covers("message-image")
+	c, h := hostileClient(t, "message-image")
+	ctx := ctx30(t)
+	images := map[string]bool{}
+	for m, err := range c.Messages(ctx) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Image == nil || m.Body == "" {
+			t.Fatalf("%+v", m)
+		}
+		data, err := c.MessageImage(ctx, *m.Image)
+		if err != nil {
+			t.Errorf("%s: %v", m.ID, err)
+		}
+		images[m.ID] = data != nil
+	}
+	want := map[string]bool{"m_right": true, "m_bytes": false, "m_long": false, "m_wide": false, "m_redirect": false, "m_elsewhere": false}
+	if !maps.Equal(images, want) {
+		t.Errorf("%v: %s", images, h.Expect)
+	}
+	log := h.waitFor(t, 7)
+	for _, r := range log {
+		if strings.HasPrefix(r.Path, "/elsewhere/") || strings.Contains(r.Path, "m_elsewhere") {
+			t.Errorf("asked: %+v", r)
+		}
+	}
+	if len(log) < 6 {
+		t.Errorf("%d requests", len(log))
+	}
+}
+
 // TestReferenceHostileEveryScenario fails for a scenario the server lists and no test here covers.
 // It is the last of the file: tests run in the order of the source.
 func TestReferenceHostileEveryScenario(t *testing.T) {
-	out, err := exec.Command(hostilePython(t), hostileTool(t), "--list").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var listed []struct {
+	type scenario struct {
 		Name   string `json:"name"`
 		What   string `json:"what"`
 		Expect string `json:"expect"`
 	}
-	if err := json.Unmarshal(out, &listed); err != nil {
-		t.Fatal(err)
+	list := func(more ...string) (listed []scenario) {
+		t.Helper()
+		out, err := exec.Command(hostilePython(t), append([]string{hostileTool(t), "--list"}, more...)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out, &listed); err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) == 0 {
+			t.Fatal("the server lists no scenario")
+		}
+		return listed
 	}
-	if len(listed) == 0 {
-		t.Fatal("the server lists no scenario")
+	// those that some languages do not have yet (`--all`) and that have their test here are listed there
+	if every := list("--all"); !slices.ContainsFunc(every, func(s scenario) bool { return s.Name == "message-image" }) {
+		t.Error("message-image is no longer listed")
 	}
-	for _, s := range listed {
+	for _, s := range list() {
 		if _, ok := tested.Load(s.Name); !ok {
 			t.Errorf("%s has no test: %s A client must: %s", s.Name, s.What, s.Expect)
 		}

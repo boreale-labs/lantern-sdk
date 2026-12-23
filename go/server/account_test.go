@@ -447,23 +447,31 @@ func TestOptionsOfTheAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	accounts := server.NewMemoryAccounts()
+	parts := func(p server.MessageParts) server.Options {
+		return server.Options{Accounts: accounts, Messages: server.NewMemoryMessages(), MessageParts: p}
+	}
 	for name, opts := range map[string]server.Options{
-		"activity without accounts":     {Activity: server.NewMemoryActivity()},
-		"activity over a plain store":   {Accounts: onlyAccounts{accounts}, Activity: server.NewMemoryActivity()},
-		"days without activity":         {Accounts: accounts, ActivityDays: 3},
-		"91 days":                       {Accounts: accounts, Activity: server.NewMemoryActivity(), ActivityDays: 91},
-		"messages without accounts":     {Messages: server.NewMemoryMessages()},
-		"limits without messages":       {Accounts: accounts, MessageLimits: server.MessageLimits{Size: 1024}},
-		"a message of 5000 bytes":       {Accounts: accounts, Messages: server.NewMemoryMessages(), MessageLimits: server.MessageLimits{Size: 5000}},
-		"messages kept a negative time": {Accounts: accounts, Messages: server.NewMemoryMessages(), MessageLimits: server.MessageLimits{Days: -1}},
-		"a provider on two lines":       {About: &server.ServerAbout{Provider: "a\nb"}},
-		"a blank provider":              {About: &server.ServerAbout{Provider: " "}},
-		"a text too long":               {About: &server.ServerAbout{Text: strings.Repeat("x", 5000)}},
-		"a website over HTTP":           {About: &server.ServerAbout{Website: "http://shelf.example.org/"}},
-		"an account page of a script":   {About: &server.ServerAbout{AccountURL: "javascript:alert(1)"}},
-		"an icon that is an SVG":        {About: &server.ServerAbout{Icon: []byte("<svg/>")}},
-		"an icon too small":             {About: &server.ServerAbout{Icon: demo.Icon(32)}},
-		"an empty message of the day":   {MotdIn: map[string]string{"en": ""}},
+		"activity without accounts":      {Activity: server.NewMemoryActivity()},
+		"activity over a plain store":    {Accounts: onlyAccounts{accounts}, Activity: server.NewMemoryActivity()},
+		"days without activity":          {Accounts: accounts, ActivityDays: 3},
+		"91 days":                        {Accounts: accounts, Activity: server.NewMemoryActivity(), ActivityDays: 91},
+		"messages without accounts":      {Messages: server.NewMemoryMessages()},
+		"limits without messages":        {Accounts: accounts, MessageLimits: server.MessageLimits{Size: 1024}},
+		"a message of 5000 bytes":        {Accounts: accounts, Messages: server.NewMemoryMessages(), MessageLimits: server.MessageLimits{Size: 5000}},
+		"messages kept a negative time":  {Accounts: accounts, Messages: server.NewMemoryMessages(), MessageLimits: server.MessageLimits{Days: -1}},
+		"message parts without messages": {Accounts: accounts, MessageParts: server.MessageParts{Quiet: true}},
+		"65 blocks":                      parts(server.MessageParts{Rich: 65}),
+		"an image of a byte":             parts(server.MessageParts{Image: 1}),
+		"an unknown display":             parts(server.MessageParts{Displays: []string{"popup"}}),
+		"the same button twice":          parts(server.MessageParts{Actions: []string{"link", "link"}}),
+		"a provider on two lines":        {About: &server.ServerAbout{Provider: "a\nb"}},
+		"a blank provider":               {About: &server.ServerAbout{Provider: " "}},
+		"a text too long":                {About: &server.ServerAbout{Text: strings.Repeat("x", 5000)}},
+		"a website over HTTP":            {About: &server.ServerAbout{Website: "http://shelf.example.org/"}},
+		"an account page of a script":    {About: &server.ServerAbout{AccountURL: "javascript:alert(1)"}},
+		"an icon that is an SVG":         {About: &server.ServerAbout{Icon: []byte("<svg/>")}},
+		"an icon too small":              {About: &server.ServerAbout{Icon: demo.Icon(32)}},
+		"an empty message of the day":    {MotdIn: map[string]string{"en": ""}},
 	} {
 		opts.UID, opts.Name = uid, "n"
 		if _, err := server.New(lib, opts); err == nil {
@@ -742,9 +750,9 @@ func TestTheEventTellsEachOnlyWhatItMayKnow(t *testing.T) {
 	next("et_ada", fmt.Sprintf(`{"from":"account","id":%q,"schema":1,"user":"lea"}`, wrote.ID))
 	said := d.message(d.answer("Hello all", map[string]any{"everyone": true}), 201)
 	for _, who := range []string{"et_lea", "et_noa"} { // noa's first: the message of lea was not told
-		next(who, fmt.Sprintf(`{"from":"server","id":%q,"schema":1,"unread":1}`, said.ID))
+		next(who, fmt.Sprintf(`{"from":"server","id":%q,"level":"info","schema":1,"unread":1}`, said.ID))
 	}
-	next("et_ada", fmt.Sprintf(`{"from":"server","id":%q,"schema":1}`, said.ID))
+	next("et_ada", fmt.Sprintf(`{"from":"server","id":%q,"level":"info","schema":1}`, said.ID))
 	d.json("et_lea", "POST", "/messages/read", map[string]any{"schema": 1, "up_to": said.ID})
 	next("et_lea", `{"schema":1,"unread":0}`)
 	d.as("et_lea", "DELETE", "/messages/"+said.ID, nil)
@@ -797,7 +805,10 @@ func TestAServersOwnPagesWrite(t *testing.T) {
 
 func TestActivityStoreContract(t *testing.T) { storetest.Activity(t, server.NewMemoryActivity()) }
 
-func TestMessageStoreContract(t *testing.T) { storetest.Messages(t, server.NewMemoryMessages()) }
+func TestMessageStoreContract(t *testing.T) {
+	storetest.Messages(t, server.NewMemoryMessages())
+	storetest.RichMessages(t, func(*testing.T) server.MessageStore { return server.NewMemoryMessages() })
+}
 
 // again is a record as an application's own store has it after a restart: every field it holds can be read, written to
 // disk and set again from outside the package.

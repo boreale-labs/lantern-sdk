@@ -118,6 +118,7 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		m := s.messageLimits
 		limits.MessageSize, limits.MessagesPerMinute, limits.MessagesPerDay = ptr(int64(m.Size)), ptr(int64(m.PerMinute)), ptr(int64(m.PerDay))
 		limits.MessagesKept, limits.MessageDays = ptr(int64(m.Kept)), ptr(int64(m.Days))
+		s.MessageParts().announce(limits)
 	}
 	hello := lantern.Handshake{
 		Schema: lantern.Schema, UID: s.uid, Name: s.name, Base: s.base, Versions: []int64{1},

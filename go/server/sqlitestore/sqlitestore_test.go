@@ -30,6 +30,7 @@ import (
 func TestTheContracts(t *testing.T) {
 	storetest.Activity(t, openActivity(t, filepath.Join(t.TempDir(), "activity")))
 	storetest.Messages(t, openMessages(t, filepath.Join(t.TempDir(), "messages")))
+	storetest.RichMessages(t, func(t *testing.T) server.MessageStore { return openMessages(t, filepath.Join(t.TempDir(), "messages")) })
 	storetest.Telemetry(t, openTelemetry(t, filepath.Join(t.TempDir(), "telemetry")))
 }
 
@@ -203,6 +204,83 @@ func checkMessages(t *testing.T, path string) {
 	}
 }
 
+// What the messages of fillRichMessages hold beyond a text.
+var (
+	picture = []byte("a picture")
+	framed  = server.StoredImage{SHA256: lantern.SHA256Hex(picture), Type: "image/png", Width: 128, Height: 72, Size: 9}
+	rich    = server.StoredMessage{ID: "m_1", Sender: "server", By: "ada", ClientID: "client-0000000001", Created: at.Add(30 * time.Minute),
+		Body: "Été", Level: "quiet", Display: "list", Image: framed.SHA256, Seq: 1,
+		Rich: []lantern.MessageBlock{lantern.TextBlock{Kind: "paragraph", Runs: []lantern.Run{{Text: "Été", Bold: true}}}.MessageBlock()},
+		Actions: []lantern.MessageAction{lantern.Button{Kind: "answer",
+			Choices: []lantern.Choice{{ID: "yes", Label: "Oui"}, {ID: "no", Label: "Non"}}}.MessageAction()}}
+	told = []server.Recipient{{User: "ada"},
+		{User: "lea", Views: true, Seen: at.Add(31 * time.Minute), Choice: "yes", Answered: at.Add(32 * time.Minute)}}
+)
+
+func fillRichMessages(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	unsaid := rich
+	unsaid.Seq = 0
+	_, err := store.Answer(ctx, "lea", "m_1", "no", at) // there is no such message yet
+	errs := []error{err, store.KeepImage(ctx, framed, picture, at)}
+	_, err = store.Add(ctx, unsaid, []string{"lea", "ada"})
+	errs = append(errs, err, store.ShareViews(ctx, "lea", true), store.Saw(ctx, "lea", []string{"m_1"}, told[1].Seen))
+	_, err = store.Answer(ctx, "lea", "m_1", "yes", told[1].Answered)
+	if err := errors.Join(append(errs, err, store.Hide(ctx, "lea", "m_1"), store.Close())...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkRichMessages(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	got, err := store.Every(ctx, "")
+	if err != nil || len(got) != 1 || !got[0].SameContent(rich) || got[0].ID != rich.ID || got[0].Image != rich.Image {
+		t.Fatalf("read again: %+v %v", got, err)
+	}
+	if blocks, ok := lantern.ReadRich(got[0].Rich); !ok || !blocks[0].Runs[0].Bold || lantern.ReadButton(got[0].Actions[0]).Choices[1].Label != "Non" {
+		t.Errorf("%+v", got[0])
+	}
+	if image, err := store.Image(ctx, framed.SHA256); err != nil || image == nil || *image != framed {
+		t.Errorf("the image: %+v %v", image, err)
+	}
+	if data, err := store.ImageData(ctx, framed.SHA256); err != nil || !bytes.Equal(data, picture) {
+		t.Errorf("its bytes: %q %v", data, err)
+	}
+	if to, err := store.Recipients(ctx, "m_1"); err != nil || !reflect.DeepEqual(to, told) {
+		t.Errorf("whom it went to: %+v %v", to, err)
+	}
+}
+
+// A file of before the messages that hold more than a text gains their tables, and its schema stays.
+func TestAFileOfTextsAloneGainsTheOtherTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages")
+	fillMessages(t, path)
+	db := raw(t, path)
+	for _, table := range []string{"parts", "removed", "answers", "seen", "views", "images"} {
+		if _, err := db.Exec("DROP TABLE message_" + table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := openMessages(t, path)
+	if err := store.KeepImage(ctx, framed, picture, at); err != nil {
+		t.Fatal(err)
+	}
+	more := rich
+	more.ID, more.ClientID, more.Seq = "m_3", "client-0000000003", 0
+	if _, err := store.Add(ctx, more, []string{"lea"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.View(ctx, "lea"); err != nil || len(got) != 2 || !reflect.DeepEqual(got[0], notice) || !got[1].SameContent(rich) {
+		t.Errorf("%+v %v", got, err)
+	}
+	var schema int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&schema); err != nil || schema != 1 {
+		t.Errorf("schema %d %v", schema, err)
+	}
+}
+
 func fillTelemetry(t *testing.T, path string) {
 	t.Helper()
 	store := openTelemetry(t, path)
@@ -335,9 +413,10 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		fill, check func(*testing.T, string)
 		second      string // of what is there, the last
 	}{
-		"activity":  {fillActivity, checkActivity, "a_2"},
-		"messages":  {fillMessages, checkMessages, "m_2"},
-		"telemetry": {fillTelemetry, checkTelemetry, notes.Homebrew},
+		"activity":      {fillActivity, checkActivity, "a_2"},
+		"messages":      {fillMessages, checkMessages, "m_2"},
+		"rich-messages": {fillRichMessages, checkRichMessages, "2026-11-07T11:32:00Z"},
+		"telemetry":     {fillTelemetry, checkTelemetry, notes.Homebrew},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			folder := t.TempDir()
@@ -345,12 +424,22 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 			run("write", kind, theirs)
 			store.fill(t, ours)
 			want := run("read", kind, theirs)
-			if got := run("read", kind, ours); got != want || !strings.Contains(got, store.second) {
+			if got := run("read", kind, ours); !sameJSON(t, got, want) || !strings.Contains(got, store.second) {
 				t.Errorf("Python reads of ours\n%s\nand of its own\n%s", got, want)
 			}
 			store.check(t, theirs)
 		})
 	}
+}
+
+// sameJSON is whether both are the same JSON, whatever the order of their fields.
+func sameJSON(t *testing.T, a, b string) bool {
+	t.Helper()
+	var x, y any
+	if err := errors.Join(json.Unmarshal([]byte(a), &x), json.Unmarshal([]byte(b), &y)); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // The layout is the Python stores' (and so the TypeScript and Rust ones', which have the same test), as read from
@@ -386,6 +475,10 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 		tables, _, found := strings.Cut(after, `"""`)
 		if !found || !strings.Contains(text, "\nSCHEMA = 1\n") {
 			t.Fatalf("%s: the Python store is not as expected", what)
+		}
+		if _, after, more := strings.Cut(text, `_ADDED = """`); more {
+			added, _, _ := strings.Cut(after, `"""`)
+			tables += ";" + added
 		}
 		path := filepath.Join(t.TempDir(), what)
 		if err := open(path); err != nil {

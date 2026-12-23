@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -72,6 +74,12 @@ type StoredMessage struct {
 	Language, ReplyTo, Level, Author, Device string
 	Subject                                  *Subject
 	Expires                                  time.Time // the zero time is never
+	// Display, Rich, Image (the SHA-256 of one kept) and Actions are what an administrator's message holds beyond its
+	// text; empty when it does not.
+	Display string
+	Rich    []lantern.MessageBlock
+	Image   string
+	Actions []lantern.MessageAction
 	// Seq is its order, which the store gives.
 	Seq int64
 }
@@ -80,6 +88,7 @@ type StoredMessage struct {
 func (m StoredMessage) SameContent(o StoredMessage) bool {
 	return m.User == o.User && m.Body == o.Body && m.Language == o.Language && m.ReplyTo == o.ReplyTo && m.Level == o.Level &&
 		m.Author == o.Author && m.Expires.Equal(o.Expires) &&
+		m.Display == o.Display && m.Image == o.Image && sameJSON(m.Rich, o.Rich) && sameJSON(m.Actions, o.Actions) &&
 		(m.Subject == o.Subject || m.Subject != nil && o.Subject != nil && *m.Subject == *o.Subject)
 }
 
@@ -89,7 +98,7 @@ func (m StoredMessage) SameContent(o StoredMessage) bool {
 type MessageStore interface {
 	// Add keeps a message as the newest, and gives it with its Seq; to: the accounts an announcement reaches, those
 	// that exist now (L-5.9-17). When the same Sender and By already have one with this ClientID, it gives that one
-	// and keeps nothing.
+	// and keeps nothing. ErrNoImage, and nothing kept, for an Image the store does not have.
 	Add(ctx context.Context, m StoredMessage, to []string) (StoredMessage, error)
 	// Find is the message a sender wrote with this ClientID; nil when there is none.
 	Find(ctx context.Context, sender, by, clientID string) (*StoredMessage, error)
@@ -103,15 +112,44 @@ type MessageStore interface {
 	ReadUpTo(ctx context.Context, user string) (int64, error)
 	// MarkRead is read up to seq; false, and nothing changed, when the account had read as far (L-5.9-14).
 	MarkRead(ctx context.Context, user string, seq int64) (bool, error)
-	// Hide removes a message from the account's view alone (L-5.9-15).
+	// Hide removes a message from the account's view alone (L-5.9-15): Recipients still gives the account.
 	Hide(ctx context.Context, user, id string) error
 	// Trim erases the oldest beyond kept of an account's conversation, or of the announcements (an empty user).
 	Trim(ctx context.Context, user string, kept int) error
 	// Purge erases what was created at until or before, and what expired at now or before (L-5.9-19).
 	Purge(ctx context.Context, until, now time.Time) error
-	// Forget erases an account's conversation, what it read, and its place among an announcement's accounts, so that
-	// one made later with its name does not see it (SPEC.md § 5.7).
+	// Forget erases an account's conversation, what it read, saw and answered, whether it shares its views, and its place
+	// among an announcement's accounts, so that one made later with its name does not see it (SPEC.md § 5.7).
 	Forget(ctx context.Context, user string) error
+
+	// What a message holds beyond its text. Answers and views go with their message.
+
+	// Answer keeps the account's answer to a message in place of the one before (L-5.9-46); false, and nothing changed,
+	// when it is the same choice or there is no such message.
+	Answer(ctx context.Context, user, id, choice string, at time.Time) (bool, error)
+	// Answers are the account's choices, by the id of the message.
+	Answers(ctx context.Context, user string) (map[string]string, error)
+	// ShareViews is the account that agrees to say which messages it saw, or stops: every view of it is then erased
+	// (L-5.9-58).
+	ShareViews(ctx context.Context, user string, share bool) error
+	// SharesViews is whether it agreed; false at first (L-5.9-53).
+	SharesViews(ctx context.Context, user string) (bool, error)
+	// StopViews erases every view, and every agreement to give them (L-5.9-58).
+	StopViews(ctx context.Context) error
+	// Saw keeps when the account first saw these messages, all of its view; nothing for one that does not share it
+	// (L-5.9-57).
+	Saw(ctx context.Context, user string, ids []string, at time.Time) error
+	// Recipients are the accounts a message was written to, by name, those that removed it included.
+	Recipients(ctx context.Context, id string) ([]Recipient, error)
+	// KeepImage keeps an image a message may name; one already kept has just come again (L-5.9-36).
+	KeepImage(ctx context.Context, image StoredImage, data []byte, at time.Time) error
+	// Image is what is kept of an image; nil when there is none.
+	Image(ctx context.Context, sha256 string) (*StoredImage, error)
+	// ImageData is its bytes; nil when there is none.
+	ImageData(ctx context.Context, sha256 string) ([]byte, error)
+	// SweepImages erases the images whose last message is gone, and those that came before before and that no message
+	// ever named.
+	SweepImages(ctx context.Context, before time.Time) error
 }
 
 // MemoryMessages is a MessageStore in memory.
@@ -122,11 +160,18 @@ type MemoryMessages struct {
 	hidden   map[string]bool
 	read     map[string]int64
 	seq      int64
+	removed  map[string]map[string]bool // the accounts that removed an announcement, by its id
+	answers  map[string]map[string]memoryAnswer
+	seen     map[string]map[string]time.Time // by message, then by account, as answers
+	views    map[string]bool
+	images   map[string]*memoryImage
 }
 
 // NewMemoryMessages is an empty store.
 func NewMemoryMessages() *MemoryMessages {
-	return &MemoryMessages{to: map[string]map[string]bool{}, hidden: map[string]bool{}, read: map[string]int64{}}
+	return &MemoryMessages{to: map[string]map[string]bool{}, hidden: map[string]bool{}, read: map[string]int64{},
+		removed: map[string]map[string]bool{}, answers: map[string]map[string]memoryAnswer{}, seen: map[string]map[string]time.Time{},
+		views: map[string]bool{}, images: map[string]*memoryImage{}}
 }
 
 func (m *MemoryMessages) findLocked(sender, by, clientID string) *StoredMessage {
@@ -155,6 +200,9 @@ func (m *MemoryMessages) dropLocked(drop func(StoredMessage) bool) {
 		}
 		delete(m.hidden, o.ID)
 		delete(m.to, o.ID)
+		delete(m.removed, o.ID)
+		delete(m.answers, o.ID)
+		delete(m.seen, o.ID)
 		return true
 	})
 }
@@ -165,6 +213,13 @@ func (m *MemoryMessages) Add(_ context.Context, msg StoredMessage, to []string) 
 	defer m.mu.Unlock()
 	if old := m.findLocked(msg.Sender, msg.By, msg.ClientID); old != nil {
 		return *old, nil
+	}
+	if msg.Image != "" {
+		image := m.images[msg.Image]
+		if image == nil {
+			return StoredMessage{}, ErrNoImage
+		}
+		image.used = true
 	}
 	m.seq++
 	msg.Seq = m.seq
@@ -227,7 +282,10 @@ func (m *MemoryMessages) Hide(_ context.Context, user, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if to, ok := m.to[id]; ok {
-		delete(to, user)
+		if to[user] {
+			delete(to, user)
+			setIn(m.removed, id, user, true)
+		}
 	} else if slices.ContainsFunc(m.messages, func(o StoredMessage) bool { return o.ID == id && o.User == user }) {
 		m.hidden[id] = true
 	}
@@ -263,9 +321,17 @@ func (m *MemoryMessages) Forget(_ context.Context, user string) error {
 	defer m.mu.Unlock()
 	m.dropLocked(func(o StoredMessage) bool { return o.User == user })
 	delete(m.read, user)
+	delete(m.views, user)
 	for _, to := range m.to {
 		delete(to, user)
 	}
+	for _, removed := range m.removed {
+		delete(removed, user)
+	}
+	for _, answers := range m.answers {
+		delete(answers, user)
+	}
+	m.unseenLocked(user)
 	return nil
 }
 
@@ -279,6 +345,9 @@ func (s *Server) setupMessages(opts Options) error {
 		if opts.MessageLimits != (MessageLimits{}) {
 			return errors.New("lantern: MessageLimits needs Options.Messages")
 		}
+		if opts.MessageParts.any() {
+			return errors.New("lantern: MessageParts needs Options.Messages")
+		}
 		return nil
 	}
 	if opts.Accounts == nil {
@@ -290,7 +359,7 @@ func (s *Server) setupMessages(opts Options) error {
 	}
 	s.messages, s.messageLimits = opts.Messages, limits
 	s.messageMinute, s.messageDay = newLimiter(limits.PerMinute, time.Minute), newLimiter(limits.PerDay, day)
-	return nil
+	return s.SetMessageParts(context.Background(), opts.MessageParts)
 }
 
 // What is read. A name that ends in Locked is called under messagesMu.
@@ -302,6 +371,9 @@ func (s *Server) liveMessagesLocked(ctx context.Context, now bool, found func() 
 	until, second := second(at.Add(-time.Duration(s.messageLimits.Days)*day)), second(at)
 	if s.purges.due("messages", at, now) {
 		if err := s.messages.Purge(ctx, until, second); err != nil {
+			return nil, err
+		}
+		if err := s.sweepImagesLocked(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -318,22 +390,29 @@ func (s *Server) everyMessageLocked(ctx context.Context, user string) ([]StoredM
 	return s.liveMessagesLocked(ctx, false, func() ([]StoredMessage, error) { return s.messages.Every(ctx, user) })
 }
 
-// messageCountsLocked are the messages an account sees, and those of the server it has not read.
-func (s *Server) messageCountsLocked(ctx context.Context, user string) (seen, unread int64, err error) {
+// messageCounts are the messages an account sees, those of the server it has not read, and those of the level `quiet`
+// among these.
+type messageCounts struct{ all, unread, quiet int64 }
+
+func (s *Server) messageCountsLocked(ctx context.Context, user string) (n messageCounts, err error) {
 	messages, err := s.messagesOfLocked(ctx, user)
 	if err != nil {
-		return 0, 0, err
+		return n, err
 	}
 	read, err := s.messages.ReadUpTo(ctx, user)
 	if err != nil {
-		return 0, 0, err
+		return n, err
 	}
+	n.all = int64(len(messages))
 	for _, m := range messages {
 		if m.Sender == "server" && m.Seq > read {
-			unread++
+			n.unread++
+			if m.Level == "quiet" {
+				n.quiet++
+			}
 		}
 	}
-	return int64(len(messages)), unread, nil
+	return n, nil
 }
 
 // EveryMessage is what the administrators see, the oldest first, for a server's own pages: every conversation and the
@@ -355,47 +434,53 @@ func (s *Server) messageEvent(ctx context.Context, users []string, m *StoredMess
 	if s.events == nil {
 		return
 	}
-	data, user := map[string]any{"schema": lantern.Schema}, ""
+	data, user, parts := map[string]any{"schema": lantern.Schema}, "", s.MessageParts()
 	if m != nil {
 		data["id"], data["from"], user = m.ID, m.Sender, m.User
+		if m.Sender == "server" {
+			data["level"] = parts.level(m.Level)
+		}
 	}
-	counts := make(map[string]int64, len(users))
+	unread, quiet := make(map[string]int64, len(users)), make(map[string]int64, len(users))
 	s.messagesMu.Lock()
 	for _, u := range users {
-		_, unread, err := s.messageCountsLocked(ctx, u)
+		n, err := s.messageCountsLocked(ctx, u)
 		if err != nil {
 			s.failed(nil, err)
 			continue
 		}
-		counts[u] = unread
+		unread[u], quiet[u] = n.unread, n.quiet
 	}
 	s.messagesMu.Unlock()
-	data["unread"] = counts
+	data["unread"] = unread
+	if parts.Quiet {
+		data["unread_quiet"] = quiet
+	}
 	s.emit("message", data, user, "", "")
 }
 
 // seenMessage is the event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count;
 // to an admin, with whose conversation it is, when a message was written.
 func seenMessage(c *caller, admin bool, rec *recorded) (map[string]any, bool) {
-	counts, _ := rec.data["unread"].(map[string]int64)
-	unread, mine := counts[c.name]
-	mine = mine && slices.Contains(c.scopes, "messages")
+	out, own := map[string]any{}, map[string]any{}
+	for k, v := range rec.data {
+		if counts, ok := v.(map[string]int64); !ok {
+			out[k] = v
+		} else if n, ok := counts[c.name]; ok {
+			own[k] = n
+		}
+	}
+	mine := len(own) > 0 && slices.Contains(c.scopes, "messages")
 	_, written := rec.data["id"]
 	admin = admin && written
 	if !mine && !admin {
 		return nil, false
 	}
-	out := map[string]any{}
-	for k, v := range rec.data {
-		if k != "unread" {
-			out[k] = v
-		}
-	}
 	if admin && rec.user != "" {
 		out["user"] = rec.user
 	}
 	if mine {
-		out["unread"] = unread
+		maps.Copy(out, own)
 	}
 	return out, true
 }
@@ -408,11 +493,14 @@ type messageView struct {
 	hide  func(platform, titleID string) bool
 	admin bool  // as the administrators see them: with whose conversation it is, and without what the account read
 	read  int64 // the Seq up to which the account has read
+	parts MessageParts
+	// chosen are the account's own answers, by the id of the message.
+	chosen map[string]string
 }
 
 func (s *Server) messageView(r *http.Request, admin bool) messageView {
 	c := callerOf(r)
-	return messageView{s: s, r: r, c: c, hide: s.hideFor(r, c), admin: admin}
+	return messageView{s: s, r: r, c: c, hide: s.hideFor(r, c), admin: admin, parts: s.MessageParts()}
 }
 
 // subject is a subject as this caller sees it: with its name when the library has it and the caller may read it
@@ -461,13 +549,11 @@ func (v messageView) doc(m StoredMessage) lantern.Message {
 		doc.User = &m.User
 	}
 	if m.Sender == "server" {
-		doc.Level = ptr("info")
-		if m.Level != "" {
-			doc.Level = &m.Level
-		}
+		doc.Level = ptr(v.parts.level(m.Level))
 		if !v.admin {
 			doc.Read = ptr(m.Seq <= v.read)
 		}
+		v.addParts(&doc, m)
 	}
 	if m.Subject != nil {
 		doc.Subject = v.subject(*m.Subject)
@@ -603,13 +689,19 @@ func (s *Server) keepMessage(ctx context.Context, draft StoredMessage, to []stri
 		s.messageDay.record(draft.By, now)
 	}
 	kept, err := s.messages.Add(ctx, draft, to)
+	if errors.Is(err, ErrNoImage) {
+		return draft, false, badRequest("image names an image sent before: send its bytes first (SPEC.md § 5.9).")
+	}
 	if err != nil {
 		return draft, false, err
 	}
 	if kept.ID != draft.ID { // another process kept it meanwhile
 		return replayed(kept)
 	}
-	return kept, true, s.messages.Trim(ctx, draft.User, s.messageLimits.Kept)
+	if err := s.messages.Trim(ctx, draft.User, s.messageLimits.Kept); err != nil {
+		return kept, true, err
+	}
+	return kept, true, s.sweepImagesLocked(ctx)
 }
 
 // MessageDraft is a message to write as the administrators do (Server.WriteMessage).
@@ -623,11 +715,17 @@ type MessageDraft struct {
 	// ClientID names this message: the same one again writes nothing. Drawn when empty.
 	ClientID string
 	// Language is the body's language tag, ReplyTo the id of a message of the conversation, Level `info` (the
-	// default) or `important`.
+	// default), `important` or, where MessageParts has it, `quiet`.
 	Language, ReplyTo, Level string
 	Subject                  *Subject
 	// Expires is when it goes; the zero time is never.
 	Expires time.Time
+	// Display is the most it is shown, Rich the same text in blocks (Body is its lantern.PlainRich), Image what
+	// Server.KeepMessageImage gave, Actions 1 to 3 buttons: only of what MessageParts offers.
+	Display string
+	Rich    []lantern.MessageBlock
+	Image   string
+	Actions []lantern.MessageAction
 }
 
 // WriteMessage writes as the administrators do, for a server's own pages: to one account, or to everyone. The
@@ -644,7 +742,7 @@ func (s *Server) WriteMessage(ctx context.Context, d MessageDraft) (StoredMessag
 	if d.Everyone {
 		doc["everyone"] = true
 	}
-	for key, value := range map[string]string{"user": d.User, "level": d.Level, "language": d.Language, "reply_to": d.ReplyTo, "author": d.Author} {
+	for key, value := range map[string]string{"user": d.User, "level": d.Level, "language": d.Language, "reply_to": d.ReplyTo, "author": d.Author, "display": d.Display} {
 		if value != "" {
 			doc[key] = value
 		}
@@ -659,19 +757,27 @@ func (s *Server) WriteMessage(ctx context.Context, d MessageDraft) (StoredMessag
 		}
 		doc["subject"] = map[string]any{"kind": d.Subject.Kind, "platform": d.Subject.Platform, key: d.Subject.ID}
 	}
+	if d.Image != "" {
+		doc["image"] = map[string]any{"sha256": d.Image}
+	}
+	for key, value := range map[string]any{"rich": d.Rich, "actions": d.Actions} {
+		if reflect.ValueOf(value).IsNil() {
+			continue
+		}
+		var err error
+		if doc[key], err = asJSON(value); err != nil {
+			return StoredMessage{}, badRequest(key + " is not JSON.")
+		}
+	}
 	kept, _, err := s.writeAsServer(ctx, doc, d.By)
 	return kept, err
 }
 
-// untaken are the parts of an administrator's message that this toolkit does not take yet, so does not announce, and what
-// no administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26).
-var untaken = []string{"display", "rich", "image", "actions", "targeted", "targets"}
-
 func (s *Server) writeAsServer(ctx context.Context, doc map[string]any, by string) (StoredMessage, bool, error) {
 	fail := func(err error) (StoredMessage, bool, error) { return StoredMessage{}, false, err }
-	for _, key := range untaken {
-		if doc[key] != nil {
-			return fail(badRequest("This server takes no " + key + " in a message (SPEC.md § 5.9)."))
+	for _, key := range []string{"targeted", "targets"} {
+		if _, said := doc[key]; said { // L-5.9-49
+			return fail(badRequest("A message says that telemetry chose it when this server chose by it (SPEC.md § 5.9)."))
 		}
 	}
 	user, named, p := textOf(doc, "user")
@@ -712,8 +818,9 @@ func (s *Server) writeAsServer(ctx context.Context, doc map[string]any, by strin
 	if !said {
 		level = "info"
 	}
-	if level != "info" && level != "important" {
-		return fail(badRequest("level is info or important."))
+	parts := s.MessageParts()
+	if levels := parts.levels(); !slices.Contains(levels, level) {
+		return fail(badRequest("level is one of " + strings.Join(levels, ", ") + "."))
 	}
 	author, said, p := textOf(doc, "author")
 	if p != nil {
@@ -742,6 +849,9 @@ func (s *Server) writeAsServer(ctx context.Context, doc map[string]any, by strin
 		return fail(badRequest("An announcement answers no one: no reply_to with everyone (SPEC.md § 5.9)."))
 	}
 	draft.Level, draft.Author, draft.Expires = level, author, expires
+	if err := parts.read(doc, &draft); err != nil {
+		return fail(badRequest(err.Error() + " (SPEC.md § 5.9)"))
+	}
 	kept, made, err := s.keepMessage(ctx, draft, to, func() ([]StoredMessage, error) { return s.messages.Every(ctx, user) })
 	if err != nil {
 		return fail(err)
@@ -779,12 +889,15 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) *Problem
 		s.messagesMu.Lock()
 		mine, err := s.messagesOfLocked(ctx, c.name)
 		view := s.messageView(r, false)
-		var unread int64
+		var n messageCounts
 		if err == nil {
 			view.read, err = s.messages.ReadUpTo(ctx, c.name)
 		}
 		if err == nil {
-			_, unread, err = s.messageCountsLocked(ctx, c.name)
+			view.chosen, err = s.messages.Answers(ctx, c.name)
+		}
+		if err == nil {
+			n, err = s.messageCountsLocked(ctx, c.name)
 		}
 		s.messagesMu.Unlock()
 		if err != nil {
@@ -794,7 +907,11 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) *Problem
 		if p != nil {
 			return p
 		}
-		s.writeJSON(w, r, http.StatusOK, lantern.Messages{Schema: lantern.Schema, Items: items, Total: &total, Unread: unread, Next: next})
+		doc := lantern.Messages{Schema: lantern.Schema, Items: items, Total: &total, Unread: n.unread, Next: next}
+		if view.parts.Quiet {
+			doc.UnreadQuiet = &n.quiet
+		}
+		s.writeJSON(w, r, http.StatusOK, doc)
 		return nil
 	}
 	if _, p := query(r); p != nil {
@@ -804,7 +921,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) *Problem
 	if p != nil {
 		return p
 	}
-	// level, expires, author, announcement and device are not the account's to give (L-5.9-4, L-5.9-11).
+	// level, expires, author, announcement, device and the parts beyond a text are not the account's to give (L-5.9-4,
+	// L-5.9-11).
 	draft, p := s.newMessage(doc, "account", c.name, c.name)
 	if p != nil {
 		return p
@@ -834,25 +952,23 @@ func (s *Server) messageInViewLocked(ctx context.Context, user, id string) (Stor
 	return mine[i], nil
 }
 
-// handleMessagesRead is POST <base>/v1/messages/read: what the account has read, up to a message.
+// handleMessagesRead is POST <base>/v1/messages/read: what the account has read, up to a message, and which it saw.
 func (s *Server) handleMessagesRead(w http.ResponseWriter, r *http.Request) *Problem {
 	if _, p := query(r); p != nil {
 		return p
 	}
-	doc, p := adminDocument[lantern.MessageRead](r, "What is read is {schema, up_to}, the id of the last message read.")
+	doc, p := adminDocument[lantern.MessageRead](r, "What is read is {schema, up_to?, seen?}, the id of the last message read and the ids of those seen.")
 	if p != nil {
 		return p
 	}
-	if doc.UpTo == nil {
-		return badRequest("up_to is the id of the last message read.")
+	if doc.UpTo == nil && doc.Seen == nil {
+		return badRequest("Give up_to, the id of the last message read, seen, the ids of those seen, or both.")
 	}
-	user, changed := callerOf(r).name, false
-	s.messagesMu.Lock()
-	last, err := s.messageInViewLocked(r.Context(), user, *doc.UpTo)
-	if err == nil {
-		changed, err = s.messages.MarkRead(r.Context(), user, last.Seq)
+	if doc.Seen != nil && (len(doc.Seen) == 0 || len(doc.Seen) > lantern.MaxSeenAtOnce) {
+		return badRequest(fmt.Sprintf("seen lists 1 to %d ids of messages.", lantern.MaxSeenAtOnce))
 	}
-	s.messagesMu.Unlock()
+	user := callerOf(r).name
+	changed, err := s.markMessages(r.Context(), user, doc.UpTo, doc.Seen)
 	if err != nil {
 		return s.fail(r, err)
 	}
@@ -860,6 +976,39 @@ func (s *Server) handleMessagesRead(w http.ResponseWriter, r *http.Request) *Pro
 		s.messageEvent(r.Context(), []string{user}, nil)
 	}
 	return noContent(w, r)
+}
+
+// markMessages keeps what an account has read, up to upTo when it is given, and which it saw when it agreed to say it;
+// whether what it has not read changed.
+func (s *Server) markMessages(ctx context.Context, user string, upTo *string, seen []string) (changed bool, err error) {
+	s.messagesMu.Lock()
+	defer s.messagesMu.Unlock()
+	if upTo != nil {
+		last, err := s.messageInViewLocked(ctx, user, *upTo)
+		if err != nil {
+			return false, err
+		}
+		if changed, err = s.messages.MarkRead(ctx, user, last.Seq); err != nil {
+			return false, err
+		}
+	}
+	if seen == nil || !s.MessageParts().Views {
+		return changed, nil
+	}
+	if shares, err := s.messages.SharesViews(ctx, user); err != nil || !shares {
+		return changed, err
+	}
+	mine, err := s.messagesOfLocked(ctx, user)
+	if err != nil {
+		return changed, err
+	}
+	var found []string // the others are ignored: they may have gone since (L-5.9-57)
+	for _, m := range mine {
+		if m.Sender == "server" && slices.Contains(seen, m.ID) {
+			found = append(found, m.ID)
+		}
+	}
+	return changed, s.messages.Saw(ctx, user, found, s.now().UTC().Truncate(time.Minute))
 }
 
 // handleMessageDelete is DELETE <base>/v1/messages/{id}: it removes a message from the account's view alone
