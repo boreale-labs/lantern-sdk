@@ -9,10 +9,10 @@ The file is a format read by another program (the site's build), so it carries `
 does: a field added keeps it, a field that changes meaning raises it, and a reader skips what it does not know.
 
     schema     1
-    sdk        version, spec_draft, c_api_version, c_abi_version, release (null until a release is published),
+    sdk        version, spec_draft, c_api_version, c_abi_version, release (the last one in CHANGELOG.md; null before the first),
                repository, releases (the page of releases)
     languages  [id, name, folder (null: planned), status (complete | building | planned), role (client | both),
-               package, install (null before the first release), requires, adapters, readme, doc_languages?]
+               package, install (null until the package is on its registry), requires, adapters, readme, doc_languages?]
     families   [family, support: {language: {client, server}}]  (yes | partial | no, from the libraries' READMEs)
     levels     {language: "Lantern Core +titles …"} the levels the language's server reaches in CI
     calls      [id, spec, calls: {language: name | null}, where: {language: file}]  (tools/sdk-calls.json)
@@ -38,7 +38,8 @@ OUT = ROOT / "sdk.json"
 SCHEMA = 1
 REPOSITORY = "https://github.com/boreale-labs/lantern-sdk"
 
-#: What cannot be read from the sources: how each language is used. `install` is for after the first release.
+#: What cannot be read from the sources: how each language is used. `install` stays None until the package is on its
+#: registry: the page shows it as a line to copy.
 LANGUAGES: list[dict[str, Any]] = [
     {
         "id": "cpp", "name": "C++23", "folder": "cpp", "status": "complete", "role": "both",
@@ -50,15 +51,15 @@ LANGUAGES: list[dict[str, Any]] = [
     },
     {
         "id": "python", "name": "Python", "folder": "python", "status": "complete", "role": "both",
-        "package": "lantern-protocol", "install": "pip install lantern-protocol", "adapters": ["Flask", "FastAPI", "httpx"],
+        "package": "lantern-protocol", "install": None, "adapters": ["Flask", "FastAPI", "httpx"],
     },
     {
         "id": "typescript", "name": "TypeScript", "folder": "typescript", "status": "complete", "role": "both",
-        "package": "lantern-protocol", "install": "npm install lantern-protocol", "adapters": ["node:http", "Hono (web Requests)"],
+        "package": "lantern-protocol", "install": None, "adapters": ["node:http", "Hono (web Requests)"],
     },
     {
         "id": "go", "name": "Go", "folder": "go", "status": "building", "role": "both",
-        "package": "github.com/boreale-labs/lantern-sdk/go", "install": "go get github.com/boreale-labs/lantern-sdk/go",
+        "package": "github.com/boreale-labs/lantern-sdk/go", "install": None,
         "adapters": ["net/http"],
     },
     {
@@ -102,13 +103,19 @@ def one(pattern: str, path: str) -> str:
     return found.group(1)
 
 
+def release() -> str | None:
+    """The last release: release-please writes it at the top of CHANGELOG.md, in the pull request that releases it."""
+    found = re.search(r"^## \[?(\d+\.\d+\.\d+)", text("CHANGELOG.md"), re.M)
+    return found.group(1) if found else None
+
+
 def sdk() -> dict[str, Any]:
     return {
         "version": one(r'^__version__ = "([^"]+)"', "python/src/lantern/_version.py"),
         "spec_draft": one(r'^SPEC_DRAFT = "([^"]+)"', "python/src/lantern/_version.py"),
         "c_api_version": int(one(r"^#define LANTERN_C_API_VERSION (\d+)", "c/include/lantern/lantern.h")),
         "c_abi_version": int(one(r"^#define LANTERN_C_ABI_VERSION (\d+)", "c/include/lantern/lantern.h")),
-        "release": None,
+        "release": release(),
         "repository": REPOSITORY,
         "releases": f"{REPOSITORY}/releases",
     }

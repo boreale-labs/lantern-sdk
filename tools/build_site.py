@@ -126,6 +126,8 @@ def sdk_head(catalog: dict, data: dict) -> str:
     sdk = data.get("sdk", {})
     release = sdk.get("release")
     state = catalog["sdk_released"].replace("{v}", str(release)) if release else catalog["sdk_unreleased"]
+    if release and not any(lang.get("install") for lang in data.get("languages", [])):
+        state += " " + catalog["sdk_unpublished"]
     chips = [("sdk_k_version", sdk.get("version", "")), ("sdk_k_draft", sdk.get("spec_draft", "")),
              ("sdk_k_capi", sdk.get("c_api_version", ""))]
     items = "".join(f'<li>{catalog[k]} <strong>{html.escape(str(v))}</strong></li>' for k, v in chips if v != "")
