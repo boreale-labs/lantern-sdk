@@ -376,13 +376,26 @@ Telemetry readTelemetry(Object? document) {
   );
   final given = asObject(document, where);
   final uses = _words(out['uses'], '$where.uses');
-  if (!hasMainUse(uses)) {
+  // A use this library does not make of a document, whose form a server checks
+  // all the same (L-5.10-48).
+  final ranked = uses.contains('rankings');
+  if (!ranked && !hasMainUse(uses)) {
     throw const DocumentException(
-      'one of view, statistics and messages at least',
+      'one of view, statistics, messages and rankings at least',
       '$where.uses',
     );
   }
   out['uses'] = uses;
+  if (ranked) {
+    final accounts = given['rankings_accounts'];
+    if (!_integer(accounts) || accounts == 0) {
+      throw const DocumentException(
+        'rankings needs the number of accounts its user was told',
+        '$where.rankings_accounts',
+      );
+    }
+    out['rankings_accounts'] = accounts;
+  }
   if (uses.contains('history')) {
     final days = given['history_days'];
     if (!given.containsKey('history_days') || !_isDays(days) || days == 0) {

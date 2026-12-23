@@ -80,6 +80,10 @@ fn choice(choice: Option<&Choice>) -> Value {
 fn the_plans() {
     // L-5.10-4, L-5.10-6, L-5.10-10
     for case in vectors("plans") {
+        let uses = case["telemetry"]["uses"].as_array().unwrap();
+        if uses.contains(&json!("rankings")) {
+            continue; // a use this library does not know yet: it asks nothing of it (L-5.10-4)
+        }
         let agreed = case["agreed"].is_object().then(|| {
             let mut kept = case["agreed"].clone();
             if kept.get("consent").is_none() {

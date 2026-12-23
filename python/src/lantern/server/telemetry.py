@@ -14,12 +14,13 @@ import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
 from lantern._base import JSONObject, JSONValue
 from lantern.server.http import ProblemError, gone, unauthorized
-from lantern.telemetry import MAIN_USES, SECTIONS, USES, week_of, week_start
+from lantern.server.rankings import PERIOD_WEEKS, Download, Game, Rankings, Shared, count, period_of
+from lantern.telemetry import MAIN_USES, RANKED_SECTIONS, RANKINGS, SECTIONS, USES, needed, week_of, week_start
 
 #: The largest `limits.telemetry_size`.
 TELEMETRY_MOST = 4 << 20
@@ -35,7 +36,12 @@ class TelemetrySettings:
     each of which it must name and none that it does not make (L-5.10-2): without one, telemetry is off. `size` is
     `limits.telemetry_size` (64 KiB to 4 MiB), `days` `limits.telemetry_days` (30 to 366), `history_days`
     `limits.telemetry_history_days` (1 or more, None to keep a history without a limit), and `entries` how many an
-    account may have (413 beyond, and none is dropped)."""
+    account may have (413 beyond, and none is dropped).
+
+    With the use `rankings`: `rankings_accounts`, `limits.rankings_accounts`, is how many accounts a game needs to be in
+    a list, from 1, which suits people who know each other (5 is a fair default, and 10 where they do not); who agreed
+    to a higher number is not counted until they agree again (L-5.10-49). `rankings` are the lists given, of
+    lantern.telemetry.RANKINGS, and `unranked` the games, (platform, title_id), that none shows."""
 
     sections: Sequence[str] = SECTIONS
     uses: Sequence[str] = ()
@@ -43,24 +49,31 @@ class TelemetrySettings:
     days: int = 180
     history_days: int | None = 365
     entries: int = 64
+    rankings_accounts: int = 5
+    rankings: Sequence[str] = RANKINGS
+    unranked: Collection[Game] = ()
 
     def __post_init__(self) -> None:
-        for name, every in (("sections", SECTIONS), ("uses", USES)):
+        for name, every in (("sections", SECTIONS), ("uses", USES), ("rankings", RANKINGS)):
             some = getattr(self, name)
             if isinstance(some, str) or not set(some) <= set(every):
                 raise ValueError(f"telemetry {name} are of {', '.join(every)}")
             object.__setattr__(self, name, tuple(x for x in every if x in some))
         if self.uses and not set(self.uses) & set(MAIN_USES):
-            raise ValueError("telemetry uses hold view, statistics or messages: the others only add to them")
+            raise ValueError("telemetry uses hold view, statistics, messages or rankings: the others only add to them")
+        if "rankings" in self.uses and not set(self.sections) & set(RANKED_SECTIONS):
+            raise ValueError("telemetry sections hold play or apps for the use rankings, which reads no other")
+        object.__setattr__(self, "unranked", frozenset(self.unranked))
         if not (
             1 << 16 <= self.size <= TELEMETRY_MOST
             and 30 <= self.days <= 366
             and (self.history_days is None or self.history_days >= 1)
             and self.entries >= 1
+            and self.rankings_accounts >= 1
         ):
             raise ValueError(
-                "telemetry limits: size 64 KiB to 4 MiB, days 30 to 366, history_days 1 or more, or None, entries 1 "
-                "or more (SPEC.md § 5.10)"
+                "telemetry limits: size 64 KiB to 4 MiB, days 30 to 366, history_days 1 or more, or None, entries "
+                "and rankings_accounts 1 or more (SPEC.md § 5.10)"
             )
 
 
@@ -68,7 +81,8 @@ class TelemetrySettings:
 class StoredTelemetry:
     """An entry, as kept, without its document: `seq`, the order it was received in, which the store gives; `uses` those
     in effect, `sections` those kept, `size` the document's, in bytes; `since`, the first day of its history, None
-    when it has none; `history_days`, what its user agreed to (None without a limit); `history_size`, in bytes."""
+    when it has none; `history_days`, what its user agreed to (None without a limit); `history_size`, in bytes;
+    `rankings_accounts`, the number of accounts its user was told, None without the use `rankings`."""
 
     user: str
     console: str
@@ -87,6 +101,7 @@ class StoredTelemetry:
     history_days: int | None = None
     history_size: int = 0
     seq: int = 0
+    rankings_accounts: int | None = None
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -153,6 +168,15 @@ class TelemetryStore(Protocol):
         """Erases all of an account, what it stopped included (SPEC.md § 5.7)."""
         ...
 
+    def rankings(self) -> JSONObject | None:
+        """The rankings last kept, None when there are none: kept with the rest, so that a server that starts again
+        does not count twice in a week (L-5.10-54)."""
+        ...
+
+    def keep_rankings(self, rankings: JSONObject | None) -> None:
+        """Keeps these rankings in place of the last; None erases them."""
+        ...
+
 
 def compact(document: JSONObject) -> str:
     """A document's text, as it is kept and measured."""
@@ -167,6 +191,7 @@ class MemoryTelemetry:
         self._kept: dict[tuple[str, str, str], tuple[StoredTelemetry, str, str | None]] = {}
         self._ended: dict[tuple[str, str, str], str] = {}
         self._seq = 0
+        self._rankings: str | None = None
 
     def entries(self, user: str | None = None) -> Sequence[StoredTelemetry]:
         return sorted((e for e, _, _ in self._kept.values() if user in (None, e.user)), key=lambda e: e.seq)
@@ -199,6 +224,12 @@ class MemoryTelemetry:
         self._kept = {k: v for k, v in self._kept.items() if k[0] != user}
         self._ended = {k: v for k, v in self._ended.items() if k[0] != user}
 
+    def rankings(self) -> JSONObject | None:
+        return _loaded(self._rankings) if self._rankings is not None else None
+
+    def keep_rankings(self, rankings: JSONObject | None) -> None:
+        self._rankings = compact(rankings) if rankings is not None else None
+
 
 def _loaded(text: str) -> JSONObject:
     doc: JSONObject = json.loads(text)
@@ -213,10 +244,17 @@ def _shorter(a: int | None, b: int | None) -> int | None:
     return b if a is None else a if b is None else min(a, b)
 
 
-def _in_effect(uses: Collection[str], offered: Collection[str]) -> tuple[str, ...]:
-    """The uses that hold (L-5.10-22): none without one of view, statistics and messages."""
-    kept = tuple(u for u in USES if u in uses and u in offered)
+def _in_effect(uses: Collection[str], settings: TelemetrySettings, told: int | None) -> tuple[str, ...]:
+    """The uses that hold (L-5.10-22): none without one of view, statistics, messages and rankings, and not `rankings`
+    where its user was `told` more accounts than the server asks for now (L-5.10-49)."""
+    ranked = told is not None and told <= settings.rankings_accounts
+    kept = tuple(u for u in USES if u in uses and u in settings.uses and (u != "rankings" or ranked))
     return kept if set(kept) & set(MAIN_USES) else ()
+
+
+def _unread(uses: Collection[str]) -> tuple[str, ...]:
+    """The sections that these uses do not read (L-5.10-44)."""
+    return tuple(s for s in SECTIONS if s not in needed(uses))
 
 
 def _items(part: str, value: JSONValue) -> dict[str, JSONValue]:
@@ -299,6 +337,8 @@ class TelemetryRecords:
         out: JSONObject = {"telemetry_size": s.size, "telemetry_days": s.days}
         if "history" in s.uses and s.history_days is not None:
             out["telemetry_history_days"] = s.history_days
+        if "rankings" in s.uses:
+            out["rankings_accounts"] = s.rankings_accounts  # L-5.10-46
         return out
 
     # What goes by itself.
@@ -310,6 +350,8 @@ class TelemetryRecords:
             known = self._devices(None)
             for e in self.store.entries():
                 self._settle(e, known)
+            if "rankings" not in self._settings.uses and self.store.rankings() is not None:
+                self.store.keep_rankings(None)  # at once (L-5.10-56)
             self._changed = False
 
     def _sweep_when_due(self) -> None:
@@ -345,7 +387,7 @@ class TelemetryRecords:
             else:
                 self.store.forget(e.user)
             return None
-        uses = _in_effect(e.uses, s.uses)
+        uses = _in_effect(e.uses, s, e.rankings_accounts)
         days = _shorter(e.history_days, s.history_days)
         endless = "history" in uses and e.since is not None and days is None
         if e.received < f"{self.now() - timedelta(days=s.days):%Y-%m-%dT%H:%M:00Z}" and not endless:  # L-5.10-34
@@ -354,7 +396,7 @@ class TelemetryRecords:
         # A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the document; the
         # entry stays, for what was stopped is left out as long as the agreement is the same (L-5.10-30).
         wanted = s.sections if uses or not s.uses else ()
-        unwanted = tuple(x for x in SECTIONS if x not in wanted)
+        unwanted = tuple(x for x in SECTIONS if x not in wanted or x not in needed(uses))
         first = self._first(days)
         aged = e.since is not None and (self._changed or (first is not None and e.since < first))
         if uses == e.uses and not set(e.sections) & set(unwanted) and not aged:
@@ -408,6 +450,7 @@ class TelemetryRecords:
                 sections=tuple(s for s in SECTIONS if s in document),
                 size=len(compact(document).encode()),
                 history_size=len(compact(history.to_json()).encode()) if history is not None else 0,
+                rankings_accounts=entry.rankings_accounts if "rankings" in entry.uses else None,
             ),
             document,
             history,
@@ -431,7 +474,8 @@ class TelemetryRecords:
 
     def document(self, user: str, console: str, homebrew: str, *, use: str | None = None) -> JSONObject | None:
         """The document kept, as it would be sent, its uses those in effect; None without such an entry, or, with
-        `use`, when it is not in effect. Without `use`, it is for the account itself alone."""
+        `use`, when it is not in effect, and for `rankings` what that use reads (L-5.10-44). Without `use`, it is for
+        the account itself alone."""
         with self._lock:
             e = self._find((user, console, homebrew))
             if e is None or (use is not None and use not in e.uses):
@@ -439,14 +483,19 @@ class TelemetryRecords:
             out: JSONObject = {"consent": e.consent, "uses": [*e.uses], "refused": [*e.refused]}
             if e.since is not None:
                 out["history_days"] = e.history_days
-            return {**out, **(self.store.document(e.key) or {})}
+            if e.rankings_accounts is not None:
+                out["rankings_accounts"] = e.rankings_accounts
+            kept = self.store.document(e.key) or {}
+            unread = _unread((use,)) if use is not None else ()
+            return {**out, **{k: v for k, v in kept.items() if k not in unread}}
 
     def history(self, user: str, console: str, homebrew: str, *, use: str | None = None) -> TelemetryHistory | None:
         """The history of a console for an app; None when there is none, or, with `use` (`view`, `statistics` or
-        `messages`), when that is not in effect. Without `use`, it is for the account itself alone (L-5.10-39)."""
+        `messages`), when that is not in effect; the rankings read none. Without `use`, it is for the account itself
+        alone (L-5.10-39)."""
         with self._lock:
             e = self._find((user, console, homebrew))
-            if e is None or e.since is None or (use is not None and use not in e.uses):
+            if e is None or e.since is None or use == "rankings" or (use is not None and use not in e.uses):
                 return None
             return self.store.history(e.key)
 
@@ -478,6 +527,66 @@ class TelemetryRecords:
             out["history"] = {"since": e.since, "days": _shorter(e.history_days, self._settings.history_days)}
         return out
 
+    # The rankings.
+
+    def rankings(
+        self,
+        names: Mapping[Game, str],
+        downloads: Callable[[date, Collection[str]], Iterable[Download] | None] = lambda first, users: None,
+    ) -> Rankings | None:
+        """The rankings of the week, as the settings show them; None without the use `rankings`. They are counted the
+        first time they are asked for in a week and kept until the next (L-5.10-54), but counted again when the owner
+        raised the number of accounts; a lower one waits for the next week, and people agree to it first.
+
+        `names` are the library's games, the only ones ranked. `downloads(first, users)` gives what these accounts
+        downloaded since that day, and is asked only of those who agreed to it (L-5.10-41); None when the activity does
+        not go back that far. LanternApp.rankings() gives both."""
+        with self._lock:
+            s = self._settings
+            if "rankings" not in s.uses:
+                self._sweep_when_due()
+                return None
+            today = self.now().date()
+            kept = Rankings.from_json(self.store.rankings())
+            weeks = period_of(today)
+            if kept is None or kept.period != (weeks[0], weeks[-1]) or kept.accounts < s.rankings_accounts:
+                self.sweep()
+                kept = self._count(today, names, downloads)
+                self.store.keep_rankings(kept.to_json())
+        reads = {"most-played": "play", "rising": "play", "most-installed": "apps"}
+        shown = {
+            kind: tuple(g for g in games if g not in s.unranked)
+            for kind, games in kept.kinds.items()
+            if kind in s.rankings and (reads[kind] in s.sections if kind in reads else "downloads" in s.uses)
+        }
+        return replace(kept, kinds=shown)
+
+    def _count(
+        self,
+        today: date,
+        names: Mapping[Game, str],
+        downloads: Callable[[date, Collection[str]], Iterable[Download] | None],
+    ) -> Rankings:
+        shared = []
+        for e in self.store.entries():
+            if "rankings" in e.uses:
+                document = self.store.document(e.key) or {}
+                shared.append(
+                    Shared(
+                        account=e.user,
+                        platform=e.platform,
+                        console=e.console,
+                        device_id=e.device_id,
+                        uses=e.uses,
+                        rankings_accounts=e.rankings_accounts,
+                        play=document.get("play"),
+                        apps=document.get("apps"),
+                    )
+                )
+        first = today - timedelta(days=today.weekday(), weeks=PERIOD_WEEKS)
+        found = downloads(first, {x.account for x in shared if "downloads" in x.uses})
+        return count(shared, self._settings.rankings_accounts, today, names, found)
+
     # Writing.
 
     def put(
@@ -495,7 +604,9 @@ class TelemetryRecords:
             if self.store.ended(key) == consent:  # L-5.10-31
                 raise gone("Its user stopped this telemetry: nothing more is taken until they agree again.")
             stopped = old.stopped if old is not None and old.consent == consent else ()
-            uses = _in_effect([u for u in _strings(doc["uses"]) if u not in stopped], s.uses)
+            told = doc.get("rankings_accounts")
+            told = told if isinstance(told, int) else None
+            uses = _in_effect([u for u in _strings(doc["uses"]) if u not in stopped], s, told)
             if not uses:  # L-5.10-23
                 raise ProblemError(403, "forbidden", "This server makes none of these uses of telemetry.")
             if old is None and len(mine) >= s.entries:
@@ -503,7 +614,7 @@ class TelemetryRecords:
                     413, "too_large", f"This account has {s.entries} entries of telemetry here: stop one first."
                 )
             document: JSONObject = {"app": doc["app"]}
-            document.update({x: doc[x] for x in s.sections if x in doc and x not in stopped})
+            document.update({x: doc[x] for x in s.sections if x in doc and x not in stopped and x in needed(uses)})
             entry = StoredTelemetry(
                 user=user,
                 console=console,
@@ -516,6 +627,7 @@ class TelemetryRecords:
                 uses=uses,
                 refused=tuple(x for x in refused if x in s.sections),
                 stopped=stopped,
+                rankings_accounts=told,
             )
             history = None
             if "history" in uses:
@@ -534,10 +646,11 @@ class TelemetryRecords:
         had = self.store.history(old.key) if old is not None and old.since is not None else None
         since = old.since if old is not None and old.since is not None and had is not None else today
         before = (self.store.document(entry.key) or {}) if had is not None else {}
-        had = _without(had or TelemetryHistory(), entry.refused)  # refused, a section goes from the history too
+        gone_too = {*entry.refused, *_unread(entry.uses)}  # refused or read no more, it goes from the history too
+        had = _without(had or TelemetryHistory(), gone_too)
         changes = [*had.changes]
         for part in _PARTS:
-            if part in entry.refused:
+            if part in gone_too:
                 continue
             if part not in document:  # not known is no change (L-5.10-16)
                 if part in before:
@@ -572,15 +685,16 @@ class TelemetryRecords:
             e = self._find((user, console, homebrew))
             if e is None:
                 return False
-            uses = _in_effect([u for u in e.uses if u != choice], self._settings.uses)
+            uses = _in_effect([u for u in e.uses if u != choice], self._settings, e.rankings_accounts)
             if choice in e.uses and not uses:
                 self._drop(e, e.consent)
                 return True
             document = self.store.document(e.key) or {}
             history = self.store.history(e.key) if "history" in uses else None
-            if choice in SECTIONS:
-                document.pop(choice, None)
-                history = _without(history, (choice,)) if history is not None else None
+            over = (*_unread(uses), *([choice] if choice in SECTIONS else []))
+            for section in over:
+                document.pop(section, None)
+            history = _without(history, over) if history is not None and over else history
             stopped = e.stopped if choice in e.stopped else (*e.stopped, choice)
             self._save(
                 replace(e, uses=uses, stopped=stopped, since=e.since if history is not None else None),

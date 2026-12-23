@@ -2459,7 +2459,7 @@
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
     "telemetry_use": {
-      "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, downloads or history. A later version adds some: a client agrees to none that it does not know.",
+      "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, rankings, downloads or history. A later version adds some: a client agrees to none that it does not know.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
@@ -2486,6 +2486,11 @@
           "type": "null"
         }
       ]
+    },
+    "rankings_accounts": {
+      "description": "The accounts that must count for a game before a ranking holds it (SPEC.md § 5.10): 1 or more.",
+      "type": "integer",
+      "minimum": 1
     },
     "telemetry_module": {
       "description": "What runs in the background of a console (SPEC.md § 5.10).",
@@ -2684,6 +2689,9 @@
         "history_days": {
           "$ref": "common.json#/$defs/history_days"
         },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts"
+        },
         "refused": {
           "type": "array",
           "maxItems": 32,
@@ -2736,6 +2744,25 @@
           "then": {
             "required": [
               "history_days"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "rankings"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          },
+          "then": {
+            "required": [
+              "rankings_accounts"
             ]
           }
         },

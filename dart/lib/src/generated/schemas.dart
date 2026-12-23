@@ -4046,7 +4046,7 @@ const Map<String, String> schemas = <String, String>{
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
     "telemetry_use": {
-      "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, downloads or history. A later version adds some: a client agrees to none that it does not know.",
+      "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, rankings, downloads or history. A later version adds some: a client agrees to none that it does not know.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
@@ -4073,6 +4073,11 @@ const Map<String, String> schemas = <String, String>{
           "type": "null"
         }
       ]
+    },
+    "rankings_accounts": {
+      "description": "The accounts that must count for a game before a ranking holds it (SPEC.md § 5.10): 1 or more.",
+      "type": "integer",
+      "minimum": 1
     },
     "telemetry_module": {
       "description": "What runs in the background of a console (SPEC.md § 5.10).",
@@ -4271,6 +4276,9 @@ const Map<String, String> schemas = <String, String>{
         "history_days": {
           "$ref": "common.json#/$defs/history_days"
         },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts"
+        },
         "refused": {
           "type": "array",
           "maxItems": 32,
@@ -4323,6 +4331,25 @@ const Map<String, String> schemas = <String, String>{
           "then": {
             "required": [
               "history_days"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "rankings"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          },
+          "then": {
+            "required": [
+              "rankings_accounts"
             ]
           }
         },
@@ -6503,6 +6530,10 @@ const Map<String, String> schemas = <String, String>{
           "type": "integer",
           "minimum": 1,
           "description": "Days a console's history is kept; absent where history is offered, without a limit (SPEC.md § 5.10)."
+        },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts",
+          "description": "The accounts a game needs to be in a ranking; absent, read as 1 (SPEC.md § 5.10)."
         }
       }
     },
@@ -6769,6 +6800,51 @@ const Map<String, String> schemas = <String, String>{
         "required": [
           "limits",
           "telemetry"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "telemetry": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "rankings"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          }
+        },
+        "required": [
+          "telemetry"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "rankings_accounts"
+            ]
+          },
+          "telemetry": {
+            "properties": {
+              "sections": {
+                "contains": {
+                  "enum": [
+                    "play",
+                    "apps"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "limits"
         ]
       }
     },
@@ -7703,12 +7779,95 @@ const Map<String, String> schemas = <String, String>{
             "items": {
               "$ref": "common.json#/$defs/opaque"
             }
+          },
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "description": "What the section is: most-played, rising, most-installed or most-downloaded (SPEC.md § 5.10). A later version adds some: a section of a kind that is not known is read as one without."
+          },
+          "period": {
+            "type": "object",
+            "description": "The first and the last week counted.",
+            "properties": {
+              "first_week": {
+                "$ref": "common.json#/$defs/week"
+              },
+              "last_week": {
+                "$ref": "common.json#/$defs/week"
+              }
+            },
+            "required": [
+              "first_week",
+              "last_week"
+            ]
+          },
+          "calculated": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "The day of the count, in UTC."
           }
         },
         "required": [
           "id",
           "title",
           "apps"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "most-played",
+                    "rising",
+                    "most-installed",
+                    "most-downloaded"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "description": "A ranking says neither who, nor how many, nor how much.",
+              "properties": {
+                "apps": {
+                  "minItems": 3,
+                  "maxItems": 20,
+                  "uniqueItems": true
+                },
+                "accounts": false,
+                "minutes": false,
+                "counts": false
+              },
+              "required": [
+                "calculated"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "most-played",
+                    "rising",
+                    "most-downloaded"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "period"
+              ]
+            }
+          }
         ]
       }
     }
@@ -8000,7 +8159,8 @@ const Map<String, String> schemas = <String, String>{
             "enum": [
               "view",
               "statistics",
-              "messages"
+              "messages",
+              "rankings"
             ]
           }
         }

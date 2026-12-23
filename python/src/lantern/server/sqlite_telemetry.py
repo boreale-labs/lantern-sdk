@@ -55,9 +55,16 @@ CREATE TABLE telemetry_ended (
 )
 """
 
+#: What the rankings add, to a new file as to one made before them. The schema stays the same: who does not know them
+#: reads the file all the same.
+_RANKINGS = (
+    "ALTER TABLE telemetry ADD COLUMN rankings_accounts INTEGER",
+    "CREATE TABLE telemetry_rankings (one INTEGER PRIMARY KEY CHECK (one = 1), rankings TEXT NOT NULL)",
+)
+
 _COLUMNS = (
     "user, console, homebrew, platform, consent, received, device, device_id, uses, sections, refused, stopped, size, "
-    "since, history_days, history_size"
+    "since, history_days, history_size, rankings_accounts"
 )
 _KEY = "user = ? AND console = ? AND homebrew = ?"
 
@@ -83,7 +90,8 @@ def _entry(row: tuple[object, ...]) -> StoredTelemetry:
         since=None if row[13] is None else str(row[13]),
         history_days=None if row[14] is None else int(str(row[14])),
         history_size=int(str(row[15])),
-        seq=int(str(row[16])),
+        rankings_accounts=None if row[16] is None else int(str(row[16])),
+        seq=int(str(row[17])),
     )
 
 
@@ -93,6 +101,20 @@ class SqliteTelemetry:
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self._file = SqliteFile(path, what="telemetry", schema=SCHEMA, tables=_TABLES, sentinel="telemetry")
         self._file.db.execute("PRAGMA secure_delete = ON").fetchall()
+        self._add_rankings()
+
+    def _add_rankings(self) -> None:
+        with self._file.lock:
+            if self._ranked():
+                return
+        with self._file.transaction() as db:
+            if not self._ranked():  # another process may have done it meanwhile
+                for statement in _RANKINGS:
+                    db.execute(statement)
+
+    def _ranked(self) -> bool:
+        found = self._file.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'telemetry_rankings'")
+        return found.fetchone() is not None
 
     def close(self) -> None:
         self._file.close()
@@ -143,6 +165,7 @@ class SqliteTelemetry:
             entry.since,
             entry.history_days,
             entry.history_size,
+            entry.rankings_accounts,
             compact(document),
             compact(history.to_json()) if history is not None else None,
             entry.seq or None,
@@ -176,6 +199,18 @@ class SqliteTelemetry:
         with self._file.transaction() as db:
             for table in ("telemetry", "telemetry_ended"):
                 db.execute(f"DELETE FROM {table} WHERE user = ?", (user,))  # noqa: S608
+        self._empty_log()
+
+    def rankings(self) -> JSONObject | None:
+        with self._file.lock:
+            row = self._file.db.execute("SELECT rankings FROM telemetry_rankings").fetchone()
+        return None if row is None else _loaded(str(row[0]))
+
+    def keep_rankings(self, rankings: JSONObject | None) -> None:
+        with self._file.transaction() as db:
+            db.execute("DELETE FROM telemetry_rankings")
+            if rankings is not None:
+                db.execute("INSERT INTO telemetry_rankings VALUES (1, ?)", (compact(rankings),))
         self._empty_log()
 
 

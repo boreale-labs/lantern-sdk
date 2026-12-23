@@ -2633,9 +2633,10 @@ class Limits:
     telemetry_size: int | None = None
     telemetry_days: int | None = None
     telemetry_history_days: int | None = None
+    rankings_accounts: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2667,6 +2668,7 @@ class Limits:
             telemetry_size=_m.opt(o, "telemetry_size", where, _m.as_int),
             telemetry_days=_m.opt(o, "telemetry_days", where, _m.as_int),
             telemetry_history_days=_m.opt(o, "telemetry_history_days", where, _m.as_int),
+            rankings_accounts=_m.opt(o, "rankings_accounts", where, _m.as_int),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2724,6 +2726,8 @@ class Limits:
             out["telemetry_days"] = self.telemetry_days
         if self.telemetry_history_days is not None:
             out["telemetry_history_days"] = self.telemetry_history_days
+        if self.rankings_accounts is not None:
+            out["rankings_accounts"] = self.rankings_accounts
         out.update(self.extra)
         return out
 
@@ -4610,9 +4614,12 @@ class Section:
     id: str
     title: str
     apps: list[str]
+    kind: str | None = None
+    period: SectionsSectionsPeriod | None = None
+    calculated: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "title", "apps"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "title", "apps", "kind", "period", "calculated"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Section") -> Section:
@@ -4621,6 +4628,9 @@ class Section:
             id=_m.req(o, "id", where, _m.as_str),
             title=_m.req(o, "title", where, _m.as_str),
             apps=_m.req(o, "apps", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            kind=_m.opt(o, "kind", where, _m.as_str),
+            period=_m.opt(o, "period", where, SectionsSectionsPeriod.from_json),
+            calculated=_m.opt(o, "calculated", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -4629,6 +4639,42 @@ class Section:
         out["id"] = self.id
         out["title"] = self.title
         out["apps"] = _m.json_list(self.apps)
+        if self.kind is not None:
+            out["kind"] = self.kind
+        if self.period is not None:
+            out["period"] = self.period.to_json()
+        if self.calculated is not None:
+            out["calculated"] = self.calculated
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class SectionsSectionsPeriod:
+    """The first and the last week counted.
+
+    From sections/sections[]/period.
+    """
+
+    first_week: str
+    last_week: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"first_week", "last_week"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "SectionsSectionsPeriod") -> SectionsSectionsPeriod:
+        o = _m.obj(data, where)
+        return cls(
+            first_week=_m.req(o, "first_week", where, _m.as_str),
+            last_week=_m.req(o, "last_week", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["first_week"] = self.first_week
+        out["last_week"] = self.last_week
         out.update(self.extra)
         return out
 
@@ -4831,6 +4877,7 @@ class Telemetry:
     consent: str
     uses: list[str]
     history_days: int | None = None
+    rankings_accounts: int | None = None
     refused: list[str] | None = None
     app: ClientApp
     system: TelemetrySystem | None = None
@@ -4840,7 +4887,7 @@ class Telemetry:
     extra: JSONObject = field(default_factory=dict)
     nulls: frozenset[str] = frozenset()
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "consent", "uses", "history_days", "refused", "app", "system", "apps", "homebrew", "play"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "consent", "uses", "history_days", "rankings_accounts", "refused", "app", "system", "apps", "homebrew", "play"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Telemetry") -> Telemetry:
@@ -4850,6 +4897,7 @@ class Telemetry:
             consent=_m.req(o, "consent", where, _m.as_str),
             uses=_m.req(o, "uses", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             history_days=_m.opt(o, "history_days", where, _m.nullable(_m.as_int)),
+            rankings_accounts=_m.opt(o, "rankings_accounts", where, _m.as_int),
             refused=_m.opt(o, "refused", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             app=_m.req(o, "app", where, ClientApp.from_json),
             system=_m.opt(o, "system", where, TelemetrySystem.from_json),
@@ -4868,6 +4916,8 @@ class Telemetry:
         out["uses"] = _m.json_list(self.uses)
         if self.history_days is not None or "history_days" in self.nulls:
             out["history_days"] = None if self.history_days is None else self.history_days
+        if self.rankings_accounts is not None:
+            out["rankings_accounts"] = self.rankings_accounts
         if self.refused is not None:
             out["refused"] = _m.json_list(self.refused)
         out["app"] = self.app.to_json()
@@ -5851,6 +5901,7 @@ __all__ = [
     "Saves",
     "Section",
     "Sections",
+    "SectionsSectionsPeriod",
     "ServerIcon",
     "Signature",
     "Software",

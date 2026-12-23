@@ -1276,6 +1276,8 @@ pub struct Limits {
     pub telemetry_days: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_history_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rankings_accounts: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2174,6 +2176,25 @@ pub struct Section {
     pub id: String,
     pub title: String,
     pub apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<SectionsSectionsPeriod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calculated: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The first and the last week counted.
+///
+/// From `sections/sections[]/period`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SectionsSectionsPeriod {
+    pub first_week: String,
+    pub last_week: String,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2271,6 +2292,8 @@ pub struct Telemetry {
     pub uses: Vec<String>,
     #[serde(default, with = "nullable", skip_serializing_if = "Option::is_none")]
     pub history_days: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rankings_accounts: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<Vec<String>>,
     pub app: ClientApp,

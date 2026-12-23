@@ -435,6 +435,7 @@ describe("a file of the TypeScript stores is read by Python's", () => {
       history_days: historyDays,
       history_size: historySize,
       since: since ?? null,
+      rankings_accounts: null, // a use these stores do not know yet
     });
     assert.deepEqual(await python("read", "telemetry", path), {
       entries: [

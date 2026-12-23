@@ -541,6 +541,15 @@ LANTERN_API bool lantern_handshake_limits_get_telemetry_history_days(const lante
     return true;
 }
 
+LANTERN_API bool lantern_handshake_limits_get_rankings_accounts(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->rankings_accounts)
+        return false;
+    *out = *v->rankings_accounts;
+    return true;
+}
+
 LANTERN_API bool lantern_handshake_auth_get_bearer_only(const lantern_handshake_auth* value, bool* out)
 {
     const auto* v = as(value);
@@ -1191,6 +1200,18 @@ LANTERN_API const lantern_event* lantern_changes_get_events_at(const lantern_cha
     return wrap(&v->events[index]);
 }
 
+LANTERN_API lantern_str lantern_section_period_get_first_week(const lantern_section_period* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->first_week) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_section_period_get_last_week(const lantern_section_period* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->last_week) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_section_get_id(const lantern_section* value)
 {
     const auto* v = as(value);
@@ -1215,6 +1236,24 @@ LANTERN_API lantern_str lantern_section_get_apps_at(const lantern_section* value
     if (v == nullptr || index >= v->apps.size())
         return empty_str();
     return view(v->apps[index]);
+}
+
+LANTERN_API lantern_str lantern_section_get_kind(const lantern_section* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->kind) : empty_str();
+}
+
+LANTERN_API const lantern_section_period* lantern_section_get_period(const lantern_section* value)
+{
+    const auto* v = as(value);
+    return v && v->period ? wrap(&*v->period) : nullptr;
+}
+
+LANTERN_API lantern_str lantern_section_get_calculated(const lantern_section* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->calculated) : empty_str();
 }
 
 LANTERN_API size_t lantern_sections_get_sections_count(const lantern_sections* value)

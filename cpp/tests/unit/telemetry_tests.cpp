@@ -203,6 +203,9 @@ TEST_CASE("telemetry: what to ask and what may leave, by the vectors")
             offered.sections.emplace_back(word.text());
         for (const json::Value& word : item.find("telemetry")->find("uses")->items())
             offered.uses.emplace_back(word.text());
+        // A use this library does not know yet: it asks nothing of it (L-5.10-4)
+        if (std::ranges::contains(offered.uses, std::string_view("rankings")))
+            continue;
         TelemetryAgreement agreed;
         if (const json::Value& kept = *item.find("agreed"); kept.is_object())
         {
@@ -227,12 +230,15 @@ TEST_CASE("telemetry: the documents a server takes, and those it refuses")
     for (const json::Value& item : file.root().find("documents")->items())
     {
         CAPTURE(std::string(item.find("name")->text()));
-        const auto document = read_telemetry(text_of(*item.find("document")));
-        const bool good     = document && *document && telemetry_problem(**document).empty();
-        const auto* kept    = item.find("kept");
+        auto document    = read_telemetry(text_of(*item.find("document")));
+        const bool good  = document && *document && telemetry_problem(**document).empty();
+        const auto* kept = item.find("kept");
         CHECK(good == (kept != nullptr));
         if (!good || kept == nullptr)
             continue;
+        // What a server leaves out, and there is none here for telemetry
+        if (!std::ranges::contains((*document)->uses, std::string_view("rankings")))
+            (*document)->rankings_accounts.reset();
         // An empty `refused` or `partial` is left out, which says the same
         std::string expected = text_of(*kept);
         for (const std::string_view none : { R"(,"refused":[])", R"(,"partial":[])" })

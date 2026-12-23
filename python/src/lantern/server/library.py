@@ -149,7 +149,8 @@ class SectionSource(Protocol):
 
     def sections(self, languages: Sequence[str]) -> Iterable[Section]:
         """Every shelf, its title in the best of `languages` it has; LanternApp leaves out the apps a caller
-        does not see (another platform, a rating cap) and the shelves left empty."""
+        does not see (another platform, a rating cap) and the shelves left empty. A ranking (lantern.telemetry.RANKINGS)
+        is not a shelf to give here: LanternApp makes them, of what its telemetry's users agreed to."""
         ...
 
 

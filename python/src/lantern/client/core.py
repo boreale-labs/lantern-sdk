@@ -1033,6 +1033,8 @@ class ClientCore:
             and set(document.uses) <= set(send.uses)
             and set(telemetering.SECTIONS) & doc.keys() <= set(send.sections)
             and ("history" not in document.uses or not telemetering.longer(document.history_days, send.history_days))
+            and ("rankings" not in document.uses or document.rankings_accounts == send.rankings_accounts)
+            and set(telemetering.SECTIONS) & doc.keys() <= set(telemetering.needed(document.uses))
         ):
             raise LanternError("this telemetry is not what its user agreed to: make it with telemetry.document()")
         limits = self.hello.limits if self.hello is not None else None

@@ -893,11 +893,27 @@ def an_account_deleted_leaves_no_telemetry(store: TelemetryStore) -> None:
     assert store.ended(key) is None
 
 
+def the_rankings_are_kept(store: TelemetryStore) -> None:
+    ranked = dataclasses.replace(_TELEMETRY, uses=("rankings",), since=None, rankings_accounts=3)
+    kept = store.save(ranked, {}, None)
+    assert [*store.entries()] == [kept]
+    assert kept.rankings_accounts == 3
+    assert store.rankings() is None
+    for week in ("2026-W51", "2026-W52"):
+        store.keep_rankings({"period": [week]})
+        assert store.rankings() == {"period": [week]}
+    store.forget("lea")
+    assert store.rankings() == {"period": ["2026-W52"]}, "they name nobody"
+    store.keep_rankings(None)
+    assert store.rankings() is None
+
+
 TELEMETRY_CONTRACT: tuple[Callable[[TelemetryStore], None], ...] = (
     an_entry_is_kept_whole,
     an_entry_received_again_comes_last,
     an_agreement_that_ended_is_remembered,
     an_account_deleted_leaves_no_telemetry,
+    the_rankings_are_kept,
 )
 
 

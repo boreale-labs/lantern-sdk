@@ -11,8 +11,8 @@ import secrets
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qsl
 
 from lantern import ed25519, ratings
@@ -23,6 +23,8 @@ from lantern._generated.models import (
     Homebrew,
     MissingRequest,
     Rating,
+    Section,
+    SectionsSectionsPeriod,
 )
 from lantern.grants import LIFETIME_LIMIT, make_grant
 from lantern.homebrew import packages_of
@@ -87,6 +89,7 @@ from lantern.server.message_parts import MessageParts
 from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
 from lantern.server.paging import Cursors, Sealer, SinceTokens, SortKey, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page, slow_down
+from lantern.server.rankings import FEWEST_APPS, MOST_APPS, TITLES, Download, Game, Rankings
 from lantern.server.saves import (
     SaveLimits,
     SaveStore,
@@ -101,6 +104,7 @@ from lantern.server.telemetry import (
 )
 from lantern.server.title_requests import RequestStore, StoredRequest
 from lantern.spki import short as spki_short
+from lantern.telemetry import RANKINGS
 from lantern.text import caseless
 from lantern.uid import check_uid
 from lantern.vocabulary import (
@@ -167,6 +171,7 @@ class AppBase:
         app_backup_limits: AppBackupLimits | None = None,
         telemetry: TelemetryStore | None = None,
         telemetry_settings: TelemetrySettings | None = None,
+        ranking_titles: Mapping[str, Text] | None = None,
         cheat_writes: bool = True,
         cors_origins: Iterable[str] = (),
         hsts: bool = False,
@@ -194,6 +199,8 @@ class AppBase:
             raise ValueError("activity, messages, app_backups and telemetry are an account's: give accounts too")
         if telemetry is None and telemetry_settings is not None:
             raise ValueError("telemetry_settings needs telemetry, a store")
+        if bad := sorted(set(ranking_titles or ()) - set(RANKINGS)):
+            raise ValueError(f"ranking_titles are of {', '.join(RANKINGS)}, not {bad[0]}")
         if not 0 <= activity_days <= ACTIVITY_DAYS_LIMIT:
             raise ValueError(f"activity_days is 0 to {ACTIVITY_DAYS_LIMIT} (SPEC.md § 5.8)")
         origins = frozenset(cors_origins)
@@ -252,6 +259,7 @@ class AppBase:
             if telemetry is not None and accounts is not None
             else None
         )
+        self.ranking_titles: dict[str, Text] = {**TITLES, **(ranking_titles or {})}
         self._used: tuple[str, set[str]] = ("", set())  # the devices whose last_used is this minute already
         self._purged: dict[str, float] = {}
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
@@ -595,7 +603,7 @@ class AppBase:
         if family == "requests":
             return self.requests is not None
         if family == "sections":
-            return "sections" in self.library.families and isinstance(self.library, SectionSource)
+            return self.curates() or self.ranks()
         if family == "cheats.write":
             return "cheats" in self.library.families and self.cheat_writes and isinstance(self.library, CheatWriter)
         return family in self.library.families
@@ -607,6 +615,8 @@ class AppBase:
             return
         if account.state == "anonymous" and (not self.public or family in ACCOUNT_FAMILIES):
             raise unauthorized("This server asks for a token.")
+        if family == "sections" and account.state == "anonymous" and not self.curates():
+            raise unauthorized("The rankings are for the accounts.")  # even where the library is public (L-5.10-55)
         if family == "sign_out":  # a frozen account's device too (L-5.8-7)
             return
         if account.state == "frozen":
@@ -794,6 +804,84 @@ class AppBase:
         if self._due("activity"):
             self.activity.purge(since)
         return self.activity.activity(user, since)
+
+    # The rankings (SPEC.md § 5.10, § 6.5).
+
+    def curates(self) -> bool:
+        """Whether the library has shelves of its own."""
+        return "sections" in self.library.families and isinstance(self.library, SectionSource)
+
+    def ranks(self) -> bool:
+        """Whether this server ranks its games: the use `rankings` of its telemetry."""
+        return (
+            self.telemetry is not None
+            and "rankings" in self.telemetry.settings.uses
+            and "library" in self.library.families
+        )
+
+    def rankings(self) -> Rankings | None:
+        """The rankings of the week, whole, for this server's own pages: a caller gets of each what it may see. None
+        without the use `rankings`. The first call of a week counts them: make one each Monday (UTC), or the activity,
+        kept for `activity_days`, may no longer hold the four weeks that `most-downloaded` needs."""
+        return self._ranked()[0]
+
+    def _ranked(self) -> tuple[Rankings | None, dict[Game, App]]:
+        """The rankings, and the app that stands for each game: its newest base."""
+        if self.telemetry is None or not self.ranks():
+            return None, {}
+        bases: dict[Game, App] = {}
+        for a in self.library.apps():
+            game = (a.platform, a.title_id)
+            if a.type == "base" and (game not in bases or a.version_code > bases[game].version_code):
+                bases[game] = a
+        names = {g: a.name or g[1] for g, a in bases.items()}
+        if "titles" in self.library.families:
+            names.update({g: t.name for t in self.library.titles(()) if (g := (t.platform, t.title_id)) in bases})
+        found = self.telemetry.rankings(names, self._downloads)
+        if found is not None and self.activity is None:  # turned off since they were counted
+            found = dataclasses.replace(found, kinds={k: v for k, v in found.kinds.items() if k != "most-downloaded"})
+        return found, bases
+
+    def _downloads(self, first: date, users: Collection[str]) -> list[Download] | None:
+        """What these accounts downloaded since that day; None when the activity does not go back that far."""
+        assert self.telemetry is not None
+        start = datetime(first.year, first.month, first.day, tzinfo=UTC)
+        if self.activity is None or self.telemetry.now() - start > timedelta(days=self.activity_days):
+            return None
+        since = utc(start - timedelta(seconds=1))
+        return [
+            Download(user, i.device_id, i.time[:10], i.platform, i.title_id)
+            for user in users
+            for i in self.activity.activity(user, since)
+            if i.kind == "download" and i.platform is not None and i.title_id is not None
+        ]
+
+    def ranking_sections(self, account: Account, platform: str | None, languages: Sequence[str]) -> list[Section]:
+        """The rankings as this caller gets them (L-6.5-3): none without an account (L-5.10-55), nor of fewer than 3
+        games it may see."""
+        if account.state == "anonymous":
+            return []
+        found, bases = self._ranked()
+        hide, out = self.hides(account), []
+        for kind, games in found.kinds.items() if found is not None else ():
+            seen = [g for g in games if g in bases and platform in (None, g[0]) and not hide(*g)][:MOST_APPS]
+            if found is None or len(seen) < FEWEST_APPS:
+                continue
+            title = self.ranking_titles[kind]
+            first, last = found.period
+            out.append(
+                Section(
+                    id=f"ranking-{kind}",
+                    title=in_language(title, language_of(title, languages, self.language)),
+                    apps=[bases[g].id for g in seen],
+                    kind=kind,
+                    period=SectionsSectionsPeriod(first_week=first, last_week=last)
+                    if kind != "most-installed"
+                    else None,
+                    calculated=found.calculated,
+                )
+            )
+        return out
 
     def _device_paired(self, device: Device) -> None:
         self.note_activity(device.user, device.id, device.device, "signed_in")

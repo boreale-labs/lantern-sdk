@@ -1259,6 +1259,7 @@ type Limits struct {
 	TelemetrySize        *int64   `json:"telemetry_size"`
 	TelemetryDays        *int64   `json:"telemetry_days"`
 	TelemetryHistoryDays *int64   `json:"telemetry_history_days"`
+	RankingsAccounts     *int64   `json:"rankings_accounts"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2174,9 +2175,12 @@ func (m Sections) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From sections/sections[].
 type Section struct {
-	ID    string   `json:"id" lantern:"required"`
-	Title string   `json:"title" lantern:"required"`
-	Apps  []string `json:"apps" lantern:"required"`
+	ID         string                  `json:"id" lantern:"required"`
+	Title      string                  `json:"title" lantern:"required"`
+	Apps       []string                `json:"apps" lantern:"required"`
+	Kind       *string                 `json:"kind"`
+	Period     *SectionsSectionsPeriod `json:"period"`
+	Calculated *string                 `json:"calculated"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2186,6 +2190,22 @@ func (m *Section) UnmarshalJSON(data []byte) error { return model.Decode(data, m
 
 // MarshalJSON writes Section with the fields it kept.
 func (m Section) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// SectionsSectionsPeriod is the first and the last week counted.
+//
+// From sections/sections[]/period.
+type SectionsSectionsPeriod struct {
+	FirstWeek string `json:"first_week" lantern:"required"`
+	LastWeek  string `json:"last_week" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads SectionsSectionsPeriod, keeping the fields it does not know.
+func (m *SectionsSectionsPeriod) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes SectionsSectionsPeriod with the fields it kept.
+func (m SectionsSectionsPeriod) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Sync is GET <base>/v1/sync (SPEC.md § 20.3): what the account keeps, and the caller's device id.
 //
@@ -2283,16 +2303,17 @@ func (m SyncWrite) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From common.json#/$defs/telemetry.
 type Telemetry struct {
-	Schema      *int64              `json:"schema"`
-	Consent     string              `json:"consent" lantern:"required"`
-	Uses        []string            `json:"uses" lantern:"required"`
-	HistoryDays *int64              `json:"history_days" lantern:"nullable"`
-	Refused     []string            `json:"refused"`
-	App         ClientApp           `json:"app" lantern:"required"`
-	System      *TelemetrySystem    `json:"system"`
-	Apps        []TelemetryApp      `json:"apps"`
-	Homebrew    []TelemetryHomebrew `json:"homebrew"`
-	Play        *TelemetryPlay      `json:"play"`
+	Schema           *int64              `json:"schema"`
+	Consent          string              `json:"consent" lantern:"required"`
+	Uses             []string            `json:"uses" lantern:"required"`
+	HistoryDays      *int64              `json:"history_days" lantern:"nullable"`
+	RankingsAccounts *int64              `json:"rankings_accounts"`
+	Refused          []string            `json:"refused"`
+	App              ClientApp           `json:"app" lantern:"required"`
+	System           *TelemetrySystem    `json:"system"`
+	Apps             []TelemetryApp      `json:"apps"`
+	Homebrew         []TelemetryHomebrew `json:"homebrew"`
+	Play             *TelemetryPlay      `json:"play"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 	// Nulls holds the optional fields that were given as null, so that they are written back as null.
