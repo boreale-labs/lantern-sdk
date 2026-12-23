@@ -37,11 +37,12 @@ public sealed partial class LanternServer
         "cheats.write" => "cheats.write",
         "saves" or "encrypted_saves" => "saves",
         "requests" => "requests",
-        "admin" or "admin.requests" or "admin.messages" => "admin",
+        "admin" or "admin.requests" or "admin.messages" or "admin.messages.image" => "admin",
         "account" => AnyDevice,
         "account.read" or "telemetry" => "account",
         "sign_out" => EvenFrozen,
         "messages" => "messages",
+        "messages.image" => MessagesOrAdmin,
         "events" => "events",
         "sync" => "sync.read",
         _ => "library",
@@ -61,6 +62,7 @@ public sealed partial class LanternServer
         "requests" => _gate is not null && _requests is not null,
         "account" or "account.read" or "sign_out" => _gate is not null,
         "messages" or "admin.messages" => _gate is not null && _messages is not null,
+        "messages.image" or "admin.messages.image" => _gate is not null && _messages is not null && MessageParts.Image > 0,
         "telemetry" => _telemetry is not null, // and OfferedAsync
         "events" => _hub is not null,
         "sync" => _gate is not null && _sync is not null,
@@ -225,6 +227,7 @@ public sealed partial class LanternServer
                     break;
                 case "account":
                     Add("account", Read, (r, c, _, t) => AccountRouteAsync(r, c, t));
+                    Add("messages", ["PATCH"], (r, c, _, t) => AccountUpdateAsync(r, c, t));
                     break;
                 case "messages":
                     Add("messages", ["GET", "HEAD", "POST"], (r, c, _, t) => MessagesRouteAsync(r, c, t));
@@ -305,6 +308,21 @@ public sealed partial class LanternServer
         {
             Add("account", ["PATCH"], (r, c, _, t) => AccountDeviceUpdateAsync(r, c, t));
             Add("sign_out", ["DELETE"], (r, c, _, t) => SignOutAsync(r, c, t));
+            return routes;
+        }
+
+        if (n == 3 && first == "messages" && segments[1].Length > 0 && segments[2].Length > 0)
+        {
+            string id = segments[1], last = segments[2];
+            if (id == "images")
+            {
+                Add("messages.image", Read, (r, c, _, t) => MessageImageRouteAsync(r, c, last, t));
+            }
+            else if (last == "answer")
+            {
+                Add("messages", ["PUT"], (r, c, _, t) => MessageAnswerAsync(r, c, id, t));
+            }
+
             return routes;
         }
 

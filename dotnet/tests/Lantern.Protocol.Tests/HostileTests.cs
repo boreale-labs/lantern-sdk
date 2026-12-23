@@ -389,18 +389,53 @@ public sealed class HostileTests : IDisposable
         Assert.All(seen, r => Assert.DoesNotContain(r.Path, c => c <= ' ' || c == '\u007f'));
     }
 
+    // L-5.9-38: an image that is not the one said is no image, and no error
+    [Fact]
+    public async Task AMessageImageThatIsNotTheOneSaidIsNotGiven()
+    {
+        var h = await Scenario("message-image");
+        var client = ClientOf(h);
+        var shown = new List<string>();
+        var messages = await All(client.AllMessagesAsync());
+        Assert.Equal(6, messages.Count);
+        foreach (var message in messages)
+        {
+            Assert.NotEmpty(message.Body);
+            if (await client.MessageImageAsync(message.Image!) is not null)
+            {
+                shown.Add(message.Id);
+            }
+        }
+
+        Assert.Equal(["m_right"], shown);
+        var seen = await h.WaitForAsync(7);
+        Assert.Equal(7, seen.Count);
+        Assert.DoesNotContain(seen, r => r.Path.StartsWith("/elsewhere/", StringComparison.Ordinal) || r.Path.Contains("m_elsewhere", StringComparison.Ordinal));
+    }
+
+    private static async Task<List<string>> ListedAsync(params string[] more)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(HostileServer.Python!) { RedirectStandardOutput = true, UseShellExecute = false };
+        foreach (var argument in (string[])[Path.Combine(HostileServer.Root, "python", "tools", "hostile_server.py"), "--list", .. more])
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var run = System.Diagnostics.Process.Start(start)!;
+        var output = await run.StandardOutput.ReadToEndAsync();
+        await run.WaitForExitAsync();
+        return [.. JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetProperty("name").GetString()!)];
+    }
+
     [Fact]
     public async Task EveryScenarioOfTheServerIsTestedOrOwnedByALaterSlice()
     {
         HostileServer.RequirePython();
-        var start = new System.Diagnostics.ProcessStartInfo(HostileServer.Python!) { RedirectStandardOutput = true, UseShellExecute = false };
-        start.ArgumentList.Add(Path.Combine(HostileServer.Root, "python", "tools", "hostile_server.py"));
-        start.ArgumentList.Add("--list");
-        using var run = System.Diagnostics.Process.Start(start)!;
-        var output = await run.StandardOutput.ReadToEndAsync();
-        await run.WaitForExitAsync();
-        var listed = JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetProperty("name").GetString()!).ToList();
+        var listed = await ListedAsync();
         Assert.NotEmpty(listed);
+
+        // Those that some languages do not have yet, and that have their test here, are listed with --all
+        Assert.Contains("message-image", await ListedAsync("--all"));
 
         // The scenarios are run by the tests above; this one only checks the names the tests mean to cover.
         string[] tested =
@@ -411,7 +446,7 @@ public sealed class HostileTests : IDisposable
             "small-order-key", "pairing-elsewhere", "pairing-interval", "oversized-event", "forged-grant", "expired-grant", "mirror-wrong-bytes",
             "mirror-url-injection", "file-url-injection", "static-newer-schema", "public-peer", "upload-chunk-size",
         ];
-        var missing = listed.Where(n => !tested.Contains(n) && !Later.ContainsKey(n)).ToList();
+        var missing = listed.Where(n => n != "message-image" && !tested.Contains(n) && !Later.ContainsKey(n)).ToList();
         Assert.True(missing.Count == 0, "a scenario without a test: " + string.Join(", ", missing));
         var gone = tested.Concat(Later.Keys).Where(n => !listed.Contains(n)).ToList();
         Assert.True(gone.Count == 0, "a scenario that the server no longer lists: " + string.Join(", ", gone));
