@@ -99,7 +99,8 @@ type MessageStore interface {
 	// Add keeps a message as the newest, and gives it with its Seq; to: the accounts an announcement reaches, those
 	// that exist now (L-5.9-17). When the same Sender and By already have one with this ClientID, it gives that one
 	// and keeps nothing. ErrNoImage, and nothing kept, for an Image the store does not have.
-	Add(ctx context.Context, m StoredMessage, to []string) (StoredMessage, error)
+	// targets are the consoles it was chosen for by their telemetry, nil for a message that was not.
+	Add(ctx context.Context, m StoredMessage, to []string, targets []Target) (StoredMessage, error)
 	// Find is the message a sender wrote with this ClientID; nil when there is none.
 	Find(ctx context.Context, sender, by, clientID string) (*StoredMessage, error)
 	// View is what an account sees, the oldest first: its conversation without what it removed, and the announcements
@@ -141,6 +142,12 @@ type MessageStore interface {
 	Saw(ctx context.Context, user string, ids []string, at time.Time) error
 	// Recipients are the accounts a message was written to, by name, those that removed it included.
 	Recipients(ctx context.Context, id string) ([]Recipient, error)
+	// Targets are the consoles for which the messages chosen by telemetry were, by the id of the message: those of an
+	// account's conversation, or every one when user is empty. A message whose consoles all stopped is there, with none.
+	Targets(ctx context.Context, user string) (map[string][]Target, error)
+	// Untarget takes a console, by its entry, out of the targets of its account's messages, which stay (L-5.9-51); the
+	// zero key takes every console out of everyone's.
+	Untarget(ctx context.Context, key TelemetryKey) error
 	// KeepImage keeps an image a message may name; one already kept has just come again (L-5.9-36).
 	KeepImage(ctx context.Context, image StoredImage, data []byte, at time.Time) error
 	// Image is what is kept of an image; nil when there is none.
@@ -165,13 +172,14 @@ type MemoryMessages struct {
 	seen     map[string]map[string]time.Time // by message, then by account, as answers
 	views    map[string]bool
 	images   map[string]*memoryImage
+	targets  map[string][]Target // of the messages chosen by telemetry, by their id
 }
 
 // NewMemoryMessages is an empty store.
 func NewMemoryMessages() *MemoryMessages {
 	return &MemoryMessages{to: map[string]map[string]bool{}, hidden: map[string]bool{}, read: map[string]int64{},
 		removed: map[string]map[string]bool{}, answers: map[string]map[string]memoryAnswer{}, seen: map[string]map[string]time.Time{},
-		views: map[string]bool{}, images: map[string]*memoryImage{}}
+		views: map[string]bool{}, images: map[string]*memoryImage{}, targets: map[string][]Target{}}
 }
 
 func (m *MemoryMessages) findLocked(sender, by, clientID string) *StoredMessage {
@@ -203,12 +211,13 @@ func (m *MemoryMessages) dropLocked(drop func(StoredMessage) bool) {
 		delete(m.removed, o.ID)
 		delete(m.answers, o.ID)
 		delete(m.seen, o.ID)
+		delete(m.targets, o.ID)
 		return true
 	})
 }
 
 // Add implements MessageStore.
-func (m *MemoryMessages) Add(_ context.Context, msg StoredMessage, to []string) (StoredMessage, error) {
+func (m *MemoryMessages) Add(_ context.Context, msg StoredMessage, to []string, targets []Target) (StoredMessage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if old := m.findLocked(msg.Sender, msg.By, msg.ClientID); old != nil {
@@ -229,6 +238,9 @@ func (m *MemoryMessages) Add(_ context.Context, msg StoredMessage, to []string) 
 		for _, user := range to {
 			m.to[msg.ID][user] = true
 		}
+	}
+	if targets != nil {
+		m.targets[msg.ID] = slices.Clone(targets)
 	}
 	return msg, nil
 }
@@ -496,6 +508,8 @@ type messageView struct {
 	parts MessageParts
 	// chosen are the account's own answers, by the id of the message.
 	chosen map[string]string
+	// targets are the consoles of the messages chosen by telemetry, by the id of the message.
+	targets map[string][]Target
 }
 
 func (s *Server) messageView(r *http.Request, admin bool) messageView {
@@ -554,6 +568,9 @@ func (v messageView) doc(m StoredMessage) lantern.Message {
 			doc.Read = ptr(m.Seq <= v.read)
 		}
 		v.addParts(&doc, m)
+		if targets, targeted := v.targets[m.ID]; targeted {
+			doc.Targeted, doc.Targets = ptr(true), targetsDoc(targets)
+		}
 	}
 	if m.Subject != nil {
 		doc.Subject = v.subject(*m.Subject)
@@ -656,8 +673,9 @@ func (s *Server) newMessage(doc map[string]any, sender, by, user string) (Stored
 }
 
 // keepMessage keeps a message, and says whether it is new. The same ClientID again gives the one already kept, and
-// counts for nothing (L-5.9-9); with another content, 409 (L-5.9-10). view is where its ReplyTo is looked for.
-func (s *Server) keepMessage(ctx context.Context, draft StoredMessage, to []string, view func() ([]StoredMessage, error)) (StoredMessage, bool, error) {
+// counts for nothing (L-5.9-9); with another content, 409 (L-5.9-10). targets: as MessageStore.Add; view is where its
+// ReplyTo is looked for.
+func (s *Server) keepMessage(ctx context.Context, draft StoredMessage, to []string, targets []Target, view func() ([]StoredMessage, error)) (StoredMessage, bool, error) {
 	replayed := func(old StoredMessage) (StoredMessage, bool, error) {
 		if !old.SameContent(draft) {
 			return old, false, NewProblem(409, "conflict", "This client_id is another message's (SPEC.md § 5.9).")
@@ -688,7 +706,7 @@ func (s *Server) keepMessage(ctx context.Context, draft StoredMessage, to []stri
 		s.messageMinute.record(draft.By, now)
 		s.messageDay.record(draft.By, now)
 	}
-	kept, err := s.messages.Add(ctx, draft, to)
+	kept, err := s.messages.Add(ctx, draft, to, targets)
 	if errors.Is(err, ErrNoImage) {
 		return draft, false, badRequest("image names an image sent before: send its bytes first (SPEC.md § 5.9).")
 	}
@@ -738,6 +756,16 @@ func (s *Server) WriteMessage(ctx context.Context, d MessageDraft) (StoredMessag
 	if d.ClientID == "" {
 		d.ClientID = randomID("", 18)
 	}
+	doc, err := d.document()
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	kept, _, err := s.writeAsServer(ctx, doc, d.By)
+	return kept, err
+}
+
+// document is the draft as an administrator's request would give it.
+func (d MessageDraft) document() (map[string]any, error) {
 	doc := map[string]any{"client_id": d.ClientID, "body": d.Body}
 	if d.Everyone {
 		doc["everyone"] = true
@@ -766,15 +794,23 @@ func (s *Server) WriteMessage(ctx context.Context, d MessageDraft) (StoredMessag
 		}
 		var err error
 		if doc[key], err = asJSON(value); err != nil {
-			return StoredMessage{}, badRequest(key + " is not JSON.")
+			return nil, badRequest(key + " is not JSON.")
 		}
 	}
-	kept, _, err := s.writeAsServer(ctx, doc, d.By)
-	return kept, err
+	return doc, nil
 }
 
 func (s *Server) writeAsServer(ctx context.Context, doc map[string]any, by string) (StoredMessage, bool, error) {
-	fail := func(err error) (StoredMessage, bool, error) { return StoredMessage{}, false, err }
+	kept, made, to, err := s.keepAsServer(ctx, doc, by, nil)
+	if err == nil && made {
+		s.messageEvent(ctx, to, &kept)
+	}
+	return kept, made, err
+}
+
+// keepAsServer is writeAsServer without the event, and gives the accounts to tell; targets: as MessageStore.Add.
+func (s *Server) keepAsServer(ctx context.Context, doc map[string]any, by string, targets []Target) (StoredMessage, bool, []string, error) {
+	fail := func(err error) (StoredMessage, bool, []string, error) { return StoredMessage{}, false, nil, err }
 	for _, key := range []string{"targeted", "targets"} {
 		if _, said := doc[key]; said { // L-5.9-49
 			return fail(badRequest("A message says that telemetry chose it when this server chose by it (SPEC.md § 5.9)."))
@@ -852,14 +888,11 @@ func (s *Server) writeAsServer(ctx context.Context, doc map[string]any, by strin
 	if err := parts.read(doc, &draft); err != nil {
 		return fail(badRequest(err.Error() + " (SPEC.md § 5.9)"))
 	}
-	kept, made, err := s.keepMessage(ctx, draft, to, func() ([]StoredMessage, error) { return s.messages.Every(ctx, user) })
+	kept, made, err := s.keepMessage(ctx, draft, to, targets, func() ([]StoredMessage, error) { return s.messages.Every(ctx, user) })
 	if err != nil {
 		return fail(err)
 	}
-	if made {
-		s.messageEvent(ctx, to, &kept)
-	}
-	return kept, made, nil
+	return kept, made, to, nil
 }
 
 // messageDocument reads the body of a message: one above `limits.message_size` answers 413, not § 13's 400, so its
@@ -886,6 +919,9 @@ func (s *Server) writeMessageDoc(w http.ResponseWriter, r *http.Request, m Store
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) *Problem {
 	c, ctx := callerOf(r), r.Context()
 	if r.Method != http.MethodPost {
+		if err := s.settleTargets(ctx, c.name); err != nil {
+			return s.fail(r, err)
+		}
 		s.messagesMu.Lock()
 		mine, err := s.messagesOfLocked(ctx, c.name)
 		view := s.messageView(r, false)
@@ -895,6 +931,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) *Problem
 		}
 		if err == nil {
 			view.chosen, err = s.messages.Answers(ctx, c.name)
+		}
+		if err == nil {
+			view.targets, err = s.messages.Targets(ctx, c.name)
 		}
 		if err == nil {
 			n, err = s.messageCountsLocked(ctx, c.name)
@@ -928,7 +967,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) *Problem
 		return p
 	}
 	draft.Device = c.device
-	kept, made, err := s.keepMessage(ctx, draft, nil, func() ([]StoredMessage, error) { return s.messages.View(ctx, c.name) })
+	kept, made, err := s.keepMessage(ctx, draft, nil, nil, func() ([]StoredMessage, error) { return s.messages.View(ctx, c.name) })
 	if err != nil {
 		return s.fail(r, err)
 	}
@@ -1038,13 +1077,20 @@ func (s *Server) handleAdminMessages(w http.ResponseWriter, r *http.Request) *Pr
 		return p
 	}
 	if r.Method != http.MethodPost {
+		if err := s.settleTargets(r.Context(), ""); err != nil {
+			return s.fail(r, err)
+		}
+		view := s.messageView(r, true)
 		s.messagesMu.Lock()
 		found, err := s.everyMessageLocked(r.Context(), q["user"])
+		if err == nil {
+			view.targets, err = s.messages.Targets(r.Context(), q["user"])
+		}
 		s.messagesMu.Unlock()
 		if err != nil {
 			return s.fail(r, err)
 		}
-		items, total, next, p := s.messageView(r, true).page(found, scope("admin-messages", q["user"]))
+		items, total, next, p := view.page(found, scope("admin-messages", q["user"]))
 		if p != nil {
 			return p
 		}

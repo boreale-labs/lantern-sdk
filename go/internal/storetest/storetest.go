@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func Messages(t *testing.T, store server.MessageStore) {
 	ctx, at := context.Background(), time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	add := func(id, user string, to ...string) server.StoredMessage {
 		t.Helper()
-		m, err := store.Add(ctx, server.StoredMessage{ID: id, Sender: "server", By: "ada", User: user, ClientID: "c" + id, Created: at, Body: id}, to)
+		m, err := store.Add(ctx, server.StoredMessage{ID: id, Sender: "server", By: "ada", User: user, ClientID: "c" + id, Created: at, Body: id}, to, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +104,7 @@ func Messages(t *testing.T, store server.MessageStore) {
 	if a.Seq <= 0 || b.Seq <= a.Seq {
 		t.Errorf("the order: %d, %d", a.Seq, b.Seq)
 	}
-	again, err := store.Add(ctx, server.StoredMessage{ID: "z", Sender: "server", By: "ada", ClientID: "ca", User: "lea"}, nil)
+	again, err := store.Add(ctx, server.StoredMessage{ID: "z", Sender: "server", By: "ada", ClientID: "ca", User: "lea"}, nil, nil)
 	if err != nil || again.ID != "a" {
 		t.Errorf("the same client id: %+v %v", again, err)
 	}
@@ -144,7 +145,7 @@ func Messages(t *testing.T, store server.MessageStore) {
 		t.Fatal(err)
 	}
 	expect("one announcement kept", list(store.Every(ctx, "")), "acde")
-	if _, err := store.Add(ctx, server.StoredMessage{ID: "f", ClientID: "cf", User: "noa", Created: at.Add(time.Hour), Expires: at.Add(2 * time.Hour)}, nil); err != nil {
+	if _, err := store.Add(ctx, server.StoredMessage{ID: "f", ClientID: "cf", User: "noa", Created: at.Add(time.Hour), Expires: at.Add(2 * time.Hour)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Forget(ctx, "lea"); err != nil {
@@ -195,7 +196,7 @@ func RichMessages(t *testing.T, open func(t *testing.T) server.MessageStore) {
 				if m.Created.IsZero() {
 					m.Created = days[0]
 				}
-				kept, err := s.Add(ctx, m, to)
+				kept, err := s.Add(ctx, m, to, nil)
 				s.ok(err)
 				return kept
 			}
@@ -208,6 +209,32 @@ func RichMessages(t *testing.T, open func(t *testing.T) server.MessageStore) {
 			test(s)
 		})
 	}
+	run("the consoles a message was chosen for", func(s shelf) { // L-5.9-48, L-5.9-51
+		console := server.Target{Console: "console-1", Homebrew: "org.example.shelf", Device: "Switch"}
+		notes, other := console, console
+		notes.Homebrew, other.Console, other.Device = "org.example.notes", "console-2", "Deck"
+		put := func(id, user string, targets []server.Target) {
+			s.Helper()
+			_, err := s.Add(ctx, server.StoredMessage{ID: id, ClientID: "c" + id, Sender: "server", User: user, Created: days[0], Body: "Hello"}, nil, targets)
+			s.ok(err)
+		}
+		expect := func(what, user string, want map[string][]server.Target) {
+			s.Helper()
+			if got, err := s.Targets(ctx, user); err != nil || !reflect.DeepEqual(got, want) {
+				s.Errorf("%s: %+v, not %+v (%v)", what, got, want, err)
+			}
+		}
+		put("a", "lea", []server.Target{console, notes, other})
+		put("b", "ada", []server.Target{console})
+		put("c", "lea", nil)
+		expect("of an account", "lea", map[string][]server.Target{"a": {console, notes, other}})
+		s.ok(s.Untarget(ctx, server.TelemetryKey{User: "lea", Console: console.Console, Homebrew: console.Homebrew}))
+		expect("one console by one app", "", map[string][]server.Target{"a": {notes, other}, "b": {console}})
+		s.ok(s.Untarget(ctx, server.TelemetryKey{}))
+		expect("all of them", "", map[string][]server.Target{"a": {}, "b": {}})
+		s.ok(s.Forget(ctx, "ada"))
+		expect("an account forgotten", "", map[string][]server.Target{"a": {}})
+	})
 	run("a message is kept whole", func(s shelf) {
 		run := []lantern.Run{{Text: "Message 1\nof <two> lines", Bold: true}}
 		said := s.add(server.StoredMessage{User: "lea", Display: "banner", Expires: days[2],
@@ -342,7 +369,7 @@ func RichMessages(t *testing.T, open func(t *testing.T) server.MessageStore) {
 		keep(0, days[0])
 		keep(1, days[0])
 		has("kept", true, true, false)
-		if _, err := s.Add(ctx, server.StoredMessage{ID: "m_x", ClientID: "cx", Sender: "server", User: "lea", Created: days[0], Image: images[2].SHA256}, nil); !errors.Is(err, server.ErrNoImage) {
+		if _, err := s.Add(ctx, server.StoredMessage{ID: "m_x", ClientID: "cx", Sender: "server", User: "lea", Created: days[0], Image: images[2].SHA256}, nil, nil); !errors.Is(err, server.ErrNoImage) {
 			s.Errorf("an image it does not have: %v", err)
 		}
 		if every, err := s.Every(ctx, ""); err != nil || len(every) != 0 {
