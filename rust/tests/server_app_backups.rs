@@ -755,13 +755,13 @@ fn an_account_deleted_meanwhile_keeps_nothing() {
         o.auth.as_mut().unwrap().accounts = Arc::clone(&leaving) as _;
     });
     shelf.kept("lea", FROSTLINE, &sealed(0, 200));
-    // The last question a send asks is the one under the lock.
+    // The last question but one that a send asks is the one under the lock: the last is its activity's.
     let each = leaving.asked.load(Ordering::SeqCst);
-    leaving.gone_at.store(2 * each, Ordering::SeqCst);
+    leaving.gone_at.store(2 * each - 1, Ordering::SeqCst);
     shelf
         .send("lea", FROSTLINE, &sealed(1, 200), &[])
         .problem(401, "unauthorized");
-    assert_eq!(leaving.asked.load(Ordering::SeqCst), 2 * each);
+    assert_eq!(leaving.asked.load(Ordering::SeqCst), 2 * each - 1);
     assert_eq!(store.backups("lea").unwrap().len(), 1);
     assert!(shelf.accounts.account("lea").unwrap().is_some());
 }

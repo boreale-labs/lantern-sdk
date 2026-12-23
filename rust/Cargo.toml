@@ -93,6 +93,10 @@ name = "server_app_backups"
 required-features = ["server"]
 
 [[test]]
+name = "server_underway"
+required-features = ["server"]
+
+[[test]]
 name = "app_backups_cross"
 required-features = ["axum", "http", "os-entropy"]
 

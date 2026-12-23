@@ -73,6 +73,7 @@ public sealed partial class LanternServer
             throw ServerProblemException.BadRequest("client_id is 16 to 64 letters, digits, _ and -, drawn for this message.");
         }
 
+        using var work = _underway.Begin();
         var written = new List<StoredMessage>();
         foreach (var asked in consoles.GroupBy(e => e.Key.User, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
         {

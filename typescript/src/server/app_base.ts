@@ -89,6 +89,7 @@ import { MemoryRequestStore, type RequestStore } from "./requests.ts";
 import { MemorySaveStore, type SaveStore } from "./saves.ts";
 import { MemorySyncStore, type SyncStore } from "./sync.ts";
 import { MemoryTelemetryStore, TELEMETRY_MOST, TelemetryRecords } from "./telemetry.ts";
+import { Underway } from "./underway.ts";
 
 /** What a file is of: an app's title, or a homebrew. */
 type Downloaded = Pick<NewActivity, "platform" | "titleId" | "homebrew" | "name">;
@@ -127,6 +128,7 @@ export abstract class AppBase {
   readonly attempts = new Limiter(10, 600);
   /** The journal of events, when the family `events` is on. */
   readonly hub: EventHub | undefined;
+  protected readonly underway = new Underway();
   readonly streams: Streams;
   readonly syncStore: SyncStore | undefined;
   readonly syncItems: number;
@@ -386,8 +388,18 @@ export abstract class AppBase {
    * Its scope is its type's (EVENT_SCOPES) unless `audience.scope` says.
    */
   async emit(event: string, data: Record<string, unknown>, audience: Audience = {}): Promise<void> {
-    if (this.hub === undefined) return;
-    this.hub.emit(event, data, audience, [], await this.position());
+    const { hub } = this;
+    if (hub === undefined) return;
+    await this.underway.run(async () => {
+      const position = await this.position();
+      if (audience.user === undefined || (await this.remains(audience.user)))
+        hub.emit(event, data, audience, [], position);
+    });
+  }
+
+  /** Whether something may still be kept for `user`: not for an account deleted meanwhile (L-5.7-7). */
+  private async remains(user: string): Promise<boolean> {
+    return this.accounts === undefined || (await this.accounts.user(user)) !== undefined;
   }
 
   /**
@@ -788,6 +800,22 @@ export abstract class AppBase {
       if (!icon.route.methods.includes(request.method)) throw methodNotAllowed([...icon.route.methods]);
       return this.hServerIcon(request, icon.args[0] ?? "");
     }
+    // A long poll waits, and writes nothing; deleting an account waits for the others.
+    const waits = matched.some(
+      ({ route: { handler } }) =>
+        handler === "hEvents" ||
+        (handler === "hChanges" && request.query.has("wait")) ||
+        (handler === "hAdminUser" && request.method === "DELETE"),
+    );
+    const answer = (): Promise<ServerResponse> => this.answer(request, matched);
+    return waits ? answer() : this.underway.run(answer);
+  }
+
+  /** The answer of the route of `matched` that takes the request, for the caller its token says. */
+  private async answer(
+    request: ServerRequest,
+    matched: readonly { route: Route; args: string[] }[],
+  ): Promise<ServerResponse> {
     const account = await this.account(request);
     await this.checkSignature(request, account);
     await this.deviceUsed(account);
@@ -1177,9 +1205,13 @@ export abstract class AppBase {
    * the same one, however many requests it takes (L-5.8-11).
    */
   async noteActivity(item: Omit<NewActivity, "id" | "time">): Promise<void> {
-    if (this.activityStore === undefined) return;
-    await this.activityOf(item.user);
-    await this.activityStore.add({ ...item, id: newActivityId(), time: utc() }, AppBase.ago(86400));
+    const { activityStore } = this;
+    if (activityStore === undefined) return;
+    await this.underway.run(async () => {
+      if (!(await this.remains(item.user))) return;
+      await this.activityOf(item.user);
+      await activityStore.add({ ...item, id: newActivityId(), time: utc() }, AppBase.ago(86400));
+    });
   }
 
   /** Notes what the caller's device did with a title. */

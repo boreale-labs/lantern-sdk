@@ -477,6 +477,7 @@ final class LanternServer extends _Core
   final _Limiter _messageMinute;
   final _Limiter _messageDay;
   final _Serial _messagesLock = _Serial();
+  final _Underway _underway = _Underway();
   int? _messagesPurged;
   MessageParts _parts;
   // Whether the views kept are still to be erased, the server taking none
@@ -936,6 +937,26 @@ final class LanternServer extends _Core
     if (routes.isEmpty) {
       throw notFound;
     }
+    // A long poll waits, and writes nothing; deleting an account waits for the
+    // others
+    final waits =
+        segments[0] == 'events' ||
+        segments[0] == 'changes' ||
+        (request.method == 'DELETE' &&
+            segments.length == 3 &&
+            segments[0] == 'admin' &&
+            segments[1] == 'users');
+    Future<ServerReply> answer() => _answer(request, routes, segments);
+    return waits ? answer() : _underway.run(answer);
+  }
+
+  /// The answer of the route of [routes] that takes [request], for the caller
+  /// its token says.
+  Future<ServerReply> _answer(
+    ServerRequest request,
+    List<_Route> routes,
+    List<String> segments,
+  ) async {
     final caller = await _caller(request);
     final route = routes.where((r) => r.methods.contains(request.method));
     if (route.isEmpty) {
@@ -1335,6 +1356,34 @@ final class _Serial {
       done.complete();
     }
   }
+}
+
+/// What is being done with what the accounts have, so that what a deleted
+/// account leaves is erased after it.
+///
+/// A request reads its token, then writes. An account deleted in between would
+/// leave what the request writes to whoever is given its name next (L-5.7-7).
+/// So the account goes first, which no request that starts later passes; then
+/// [settle] waits for those that had started, and only then is what is kept of
+/// it erased.
+final class _Underway {
+  final Set<Future<void>> _open = {};
+
+  /// Runs [work], which reads whether an account is there, then writes for it.
+  /// Nothing holds it back.
+  Future<T> run<T>(Future<T> Function() work) async {
+    final over = Completer<void>();
+    _open.add(over.future);
+    try {
+      return await work();
+    } finally {
+      _open.remove(over.future);
+      over.complete();
+    }
+  }
+
+  /// Once all the work open now has ended; what starts meanwhile is let be.
+  Future<void> settle() => Future.wait(_open.toList());
 }
 
 enum _Sort {

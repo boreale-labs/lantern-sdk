@@ -118,6 +118,7 @@ pub mod static_export;
 mod sync;
 mod telemetry;
 mod time;
+mod underway;
 
 pub use about::{ServerAbout, Text};
 pub use activity::{
@@ -515,6 +516,7 @@ pub struct Server {
     events: Option<Arc<Hub>>,
     peers: Option<PeersOptions>,
     sync: Option<Arc<dyn SyncStore>>,
+    underway: underway::Underway,
     pub(crate) clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -683,6 +685,7 @@ impl Server {
             library.on_change(events::listener(hub, epoch));
         }
         Ok(Self {
+            underway: underway::Underway::default(),
             lib: library,
             uid: options.uid,
             name: clip(&options.name, NAME),
@@ -909,6 +912,10 @@ impl Server {
         if routes.is_empty() {
             return Err(not_found());
         }
+        // A long poll waits, and writes nothing; deleting an account waits for the others.
+        let waits = routes.iter().any(|(family, _, _)| *family == "events")
+            || (request.method == "DELETE" && matches!(segments.as_slice(), ["admin", "users", _]));
+        let _work = (!waits).then(|| self.underway.begin());
         let caller = self.caller(request)?;
         self.device_used(request, &caller);
         let Some((family, _, handler)) = routes

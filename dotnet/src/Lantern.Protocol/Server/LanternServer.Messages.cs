@@ -21,6 +21,7 @@ public sealed partial class LanternServer
     private readonly Limiter _messageMinute;
     private readonly Limiter _messageDay;
     private readonly Serial _messagesLock = new();
+    private readonly Underway _underway = new();
     private volatile MessageParts _messageParts;
 
     /// <summary>Whether the store may hold views although none are taken: those of before, to erase at the first use (L-5.9-58).</summary>
@@ -341,6 +342,7 @@ public sealed partial class LanternServer
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(by);
         MessagesOf();
+        using var work = _underway.Begin();
         return (await WriteAsServerAsync(JsonSerializer.SerializeToElement(message.ToJson()), by, cancellationToken).ConfigureAwait(false)).Kept;
     }
 

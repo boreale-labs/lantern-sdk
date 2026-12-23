@@ -1101,7 +1101,7 @@ extension AccountMessages on LanternServer {
     List<MessageBlock>? rich,
     String? image,
     List<MessageAction>? actions,
-  }) async {
+  }) => _underway.run(() async {
     final (kept, _) = await _writeAsServer({
       ..._administeredDoc(
         body,
@@ -1121,7 +1121,7 @@ extension AccountMessages on LanternServer {
       'reply_to': replyTo,
     }, by);
     return kept;
-  }
+  });
 
   String _drawnClientId() =>
       toBase64Url(_random(_pairingGate().auth.entropy, 18));
@@ -1153,7 +1153,7 @@ extension AccountMessages on LanternServer {
     List<MessageBlock>? rich,
     String? image,
     List<MessageAction>? actions,
-  }) async {
+  }) => _underway.run(() async {
     final records = telemetry;
     if (records == null || _messages == null) {
       throw StateError(
@@ -1207,7 +1207,7 @@ extension AccountMessages on LanternServer {
       });
     }
     return out;
-  }
+  });
 
   /// Keeps an image for the messages to come, for a day at least, and gives its
   /// SHA-256, by which a message names it (L-5.9-36).

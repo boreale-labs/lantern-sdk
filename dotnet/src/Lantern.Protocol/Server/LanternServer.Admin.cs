@@ -275,6 +275,11 @@ public sealed partial class LanternServer
             throw Conflict("This account is defined by the server's configuration: it is not deleted here.");
         }
 
+        // The account is gone: whoever asked may leave, what is kept of it is erased all the same. A request that had read
+        // its token may still write for it.
+        cancellationToken = CancellationToken.None;
+        await _underway.SettleAsync().ConfigureAwait(false);
+
         // The invitations, the devices and the pairings of the account, at once.
         foreach (var i in (await admin.InvitationsAsync(cancellationToken).ConfigureAwait(false)).Where(i => i.User == name))
         {

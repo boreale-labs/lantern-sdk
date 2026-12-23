@@ -830,6 +830,10 @@ impl Server {
     /// the streams that may see it. It does nothing without events.
     pub(super) fn emit(&self, event: StoredEvent) {
         if let Some(hub) = &self.events {
+            let _work = self.underway.begin();
+            if event.user.as_deref().is_some_and(|u| !self.remains(u)) {
+                return;
+            }
             let (epoch, position) = self.journal_point();
             hub.emit(&epoch, position, event);
         }
