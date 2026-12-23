@@ -258,10 +258,17 @@ export abstract class AppBase {
         {
           devices: async (user) => new Set((await accounts.devices(user)).map((d) => d.id)),
           exists: async (user) => (await accounts.user(user)) !== undefined,
+          // The telemetry's turn is therefore always taken before the messages' (writingMessages()), never after.
+          unchosen: async (entry) => {
+            if (this.messageStore !== undefined) await this.writingMessages(async () => this.messages.untarget(entry));
+          },
         },
         options.telemetrySettings,
       );
     void this.stopUnsharedViews().catch((e) => this.onError(e));
+    if (this.messageStore !== undefined && this.telemetry === undefined)
+      // Nothing is shared any more (L-5.9-51).
+      void this.writingMessages(async () => this.messages.untarget()).catch((e) => this.onError(e));
     for (const origin of options.corsOrigins ?? []) {
       if (origin !== "*" && !ORIGIN.test(origin))
         throw new RangeError(

@@ -53,6 +53,7 @@ CPP_CONFORMANCE = {
     "peers": "features.peers",
     "sync": "features.sync",
     "encrypted_saves": "e2e.upload",
+    "app_backups": "app-backups.cycle",
     "deltas": "features.deltas",
 }
 #: The calls that read each family in the Rust client (`fn name`, under rust/src), the Go client (`func … Name`, under
@@ -92,6 +93,14 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
             "admin_messages",
             "send_admin_message",
         ],
+        "telemetry": [
+            "plan_telemetry",
+            "send_telemetry",
+            "telemetry",
+            "telemetry_entry",
+            "stop_telemetry",
+            "stop_all_telemetry",
+        ],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],
@@ -112,6 +121,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "deltas": ["DownloadWithSeeds"],
         "account": ["Account", "AccountDevices", "UpdateCurrentDevice", "SignOut", "AccountActivity", "EraseActivity"],
         "messages": ["Messages", "SendMessage", "MarkMessagesRead", "RemoveMessage", "AdminMessages", "SendAdminMessage"],
+        "telemetry": ["PlanTelemetry", "SendTelemetry", "Telemetry", "TelemetryEntry", "StopTelemetry", "StopAllTelemetry"],
     },
     # The Dart client grows by slice (plans/lantern/sdk-dart.md of the workbench): a family appears with its calls.
     "Dart": {

@@ -12,21 +12,22 @@ final RegExp _languageTag = RegExp(r'^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$');
 /// read here, not there.
 const Map<String, int> _bodyCaps = {'body': bodyLimit};
 
-/// The parts of an administrator's message that this toolkit does not take
-/// yet, so does not announce, and what no administrator writes (L-5.9-49):
-/// refused, never dropped in silence (L-5.9-26).
-const List<String> _untaken = [
-  'display',
-  'rich',
-  'image',
-  'actions',
-  'targeted',
-  'targets',
-];
+/// What no administrator writes: the server says it when it chose by telemetry
+/// (L-5.9-49).
+const List<String> _notWritten = ['targeted', 'targets'];
 
 /// How many messages an account sees, and how many of the server's it has not
 /// read.
 typedef MessageCounts = ({int seen, int unread});
+
+typedef _MessageTotals = ({int seen, int unread, int? quiet});
+
+void _checkParts(MessageParts parts) {
+  final problem = parts.problem;
+  if (problem != null) {
+    throw DocumentException(problem.$2, problem.$1);
+  }
+}
 
 String? _textOf(Map<String, Object?> doc, String key) {
   final value = doc[key];
@@ -92,6 +93,12 @@ extension _Messages on LanternServer {
     ],
     [final id] when id.isNotEmpty => [
       _Route('messages', ['DELETE'], (r, c, s) => _messageRemove(r, c, id)),
+    ],
+    ['images', final sha] => [
+      _Route('messages.image', _read, (r, c, s) => _messageImage(r, c, sha)),
+    ],
+    [final id, 'answer'] when id.isNotEmpty => [
+      _Route('messages', ['PUT'], (r, c, s) => _messageAnswer(r, c, id)),
     ],
     _ => const [],
   };
@@ -203,11 +210,20 @@ extension _Messages on LanternServer {
         _messageMinute.record(draft.by, now);
         _messageDay.record(draft.by, now);
       }
-      final kept = await store.add(draft, to);
+      final StoredMessage kept;
+      try {
+        kept = await store.add(draft, to);
+      } on UnknownImageException {
+        throw ServerProblem.badRequest(
+          'image names an image sent before: send its bytes first '
+          '(SPEC.md § 5.9).',
+        );
+      }
       if (kept.id != draft.id) {
         return replayed(kept); // another process kept it meanwhile
       }
       await store.trim(draft.user, _messageLimits.kept);
+      await _sweepImages(store);
       return (kept, true);
     });
   }
@@ -217,12 +233,11 @@ extension _Messages on LanternServer {
     String by,
   ) async {
     final auth = _pairingGate().auth;
-    for (final key in _untaken) {
-      if (doc[key] != null) {
-        throw ServerProblem.badRequest(
-          'This server takes no $key in a message (SPEC.md § 5.9).',
-        );
-      }
+    if (_notWritten.any(doc.containsKey)) {
+      throw ServerProblem.badRequest(
+        'A message says that telemetry chose it when this server chose by it '
+        '(SPEC.md § 5.9).',
+      );
     }
     final user = _textOf(doc, 'user');
     final everyone = doc['everyone'];
@@ -239,8 +254,11 @@ extension _Messages on LanternServer {
         'No account named ${limits.clip(user, 64)}.',
       );
     }
-    if (level is! String || !messageLevels.contains(level)) {
-      throw ServerProblem.badRequest('level is info or important.');
+    final offered = _parts;
+    if (level is! String || !offered.levels.contains(level)) {
+      throw ServerProblem.badRequest(
+        'level is one of ${offered.levels.join(', ')}.',
+      );
     }
     final author = _textOf(doc, 'author')?.trim();
     if (author != null && !lineOk(author, limits.nameBytes)) {
@@ -256,7 +274,7 @@ extension _Messages on LanternServer {
         'expires is an RFC 3339 time in the future.',
       );
     }
-    final draft = _draft(
+    var draft = _draft(
       doc,
       sender: 'server',
       by: by,
@@ -270,6 +288,20 @@ extension _Messages on LanternServer {
         'An announcement answers no one: no reply_to with everyone '
         '(SPEC.md § 5.9).',
       );
+    }
+    try {
+      draft = withParts(
+        draft,
+        readParts(
+          doc,
+          offered,
+          body: draft.body,
+          level: level,
+          ends: expires != null,
+        ),
+      );
+    } on FormatException catch (e) {
+      throw ServerProblem.badRequest('${e.message} (SPEC.md § 5.9)');
     }
     final List<String> to;
     if (user == null) {
@@ -300,11 +332,30 @@ extension _Messages on LanternServer {
   /// messages' lock.
   Future<void> _purgeMessages(MessageStore store, {bool always = false}) async {
     final now = _now();
+    await _eraseViews();
     if (always || _due(_messagesPurged, now)) {
       _messagesPurged = now;
       await store.purge(now - _messageLimits.days * 86400, now);
+      await _sweepImages(store);
     }
   }
+
+  /// Erases the views and the agreements to give them, once this server takes
+  /// none (L-5.9-58). Called under the messages' lock.
+  Future<void> _eraseViews() async {
+    if (_viewsToErase) {
+      await _messages?.stopViews();
+      _viewsToErase = false;
+    }
+  }
+
+  /// Erases the images whose last message is gone, and those no message named
+  /// within a day (L-5.9-36). Called under the messages' lock.
+  Future<void> _sweepImages(MessageStore store) async =>
+      store.sweepImages(_now() - 86400);
+
+  /// When an answer or a view came: to the minute.
+  int _thisMinute() => _now() ~/ 60 * 60;
 
   /// Those not yet to be erased: none is shown past its time, whenever it is
   /// erased.
@@ -318,7 +369,7 @@ extension _Messages on LanternServer {
   }
 
   /// The event `message` (SPEC.md § 18.2): of a new one, or of what is read or
-  /// removed alone; with each account's own count, which [_visibleMessage]
+  /// removed alone; with each account's own counts, which [_visibleMessage]
   /// gives to it alone. Never the text.
   Future<void> _messageEvent(
     List<String> users, [
@@ -327,21 +378,36 @@ extension _Messages on LanternServer {
     if (_hub == null) {
       return;
     }
-    final unread = <String, Object?>{
-      for (final user in users) user: (await messageCounts(user)).unread,
-    };
+    final totals = {for (final user in users) user: await _messageTotals(user)};
     _record('message', {
-      if (message != null) ...{'id': message.id, 'from': message.sender},
-      'unread': unread,
+      if (message != null) ...{
+        'id': message.id,
+        'from': message.sender,
+        if (message.sender == 'server') 'level': _levelOf(message),
+      },
+      'unread': <String, Object?>{
+        for (final MapEntry(key: user, :value) in totals.entries)
+          user: value.unread,
+      },
+      if (_parts.quiet)
+        'unread_quiet': <String, Object?>{
+          for (final MapEntry(key: user, :value) in totals.entries)
+            user: value.quiet,
+        },
     }, EventAudience(user: message?.user));
   }
 
   /// The event `message` for this caller (SPEC.md § 18.2): to an account it is
-  /// about, with its own count; to an admin, with whose conversation it is,
+  /// about, with its own counts; to an admin, with whose conversation it is,
   /// when a message was written. `null` when it may not see it.
   Map<String, Object?>? _visibleMessage(Caller caller, HubEvent e) {
-    final counts = e.data['unread'];
-    final unread = counts is Map<String, Object?> ? counts[caller.name] : null;
+    Object? own(String key) {
+      final counts = e.data[key];
+      return counts is Map<String, Object?> ? counts[caller.name] : null;
+    }
+
+    final unread = own('unread');
+    final quiet = own('unread_quiet');
     final mine = unread != null && caller.scopes.contains('messages');
     final admin = e.data.containsKey('id') && caller.scopes.contains('admin');
     if (!mine && !admin) {
@@ -349,10 +415,68 @@ extension _Messages on LanternServer {
     }
     final user = e.audience.user;
     return {
-      ...e.data,
+      for (final MapEntry(:key, :value) in e.data.entries)
+        if (key != 'unread' && key != 'unread_quiet') key: value,
       if (admin && user != null) 'user': user,
       if (mine) 'unread': unread,
-    }..removeWhere((key, _) => key == 'unread' && !mine);
+      if (mine) 'unread_quiet': ?quiet,
+    };
+  }
+
+  /// The level given of a message of the server: `info` for one that is not
+  /// announced (L-5.9-25).
+  String _levelOf(StoredMessage m) {
+    final level = m.level;
+    return level != null && _parts.levels.contains(level) ? level : 'info';
+  }
+
+  /// A button as this caller sees it, with the name of what it opens; `null`
+  /// when a rating cap hides that (L-5.9-20). [chosen]: the account's own answer.
+  Future<MessageAction?> _actionDoc(
+    Caller caller,
+    Map<String, Object?> action,
+    _Hider hider,
+    String? chosen,
+  ) async {
+    final platform = action['platform'];
+    final titleId = action['title_id'];
+    final homebrew = action['homebrew'];
+    String? name;
+    if (platform is String && (titleId ?? homebrew) is String) {
+      final opened = await _subjectDoc(
+        caller,
+        titleId is String
+            ? Subject.title(platform, titleId)
+            : Subject.homebrew(platform, '$homebrew'),
+        hider,
+      );
+      if (opened == null) {
+        return null;
+      }
+      name = opened.name;
+    }
+    return MessageAction.fromJson({
+      ...action,
+      'name': ?name,
+      if (action['kind'] == 'answer') 'chosen': ?chosen,
+    });
+  }
+
+  /// The images of these messages, by their SHA-256.
+  Future<Map<String, StoredImage>> _imagesOf(List<StoredMessage> found) async {
+    final named = {
+      if (_parts.image > 0)
+        for (final m in found) ?m.image,
+    };
+    if (named.isEmpty) {
+      return const {};
+    }
+    final store = _messagesOf();
+    return _messagesLock.run(
+      () async => {
+        for (final sha256 in named) sha256: ?await store.image(sha256),
+      },
+    );
   }
 
   /// A subject as this caller sees it: with its name when the library has it
@@ -402,12 +526,24 @@ extension _Messages on LanternServer {
     StoredMessage m, {
     required bool admin,
     required _Hider hider,
+    required Map<String, StoredImage> images,
     int read = 0,
+    String? chosen,
     int? schema,
   }) async {
     final subject = m.subject;
     final expires = m.expires;
     final server = m.sender == 'server';
+    // What it holds beyond its text, of what this server announces now
+    // (L-5.9-25)
+    final display = m.display;
+    final rich = m.rich;
+    final image = _parts.image > 0 ? images[m.image] : null;
+    final actions = [
+      for (final action in m.actions ?? const <Map<String, Object?>>[])
+        if (_parts.actions.contains(action['kind']))
+          ?await _actionDoc(caller, action, hider, chosen),
+    ];
     return Message(
       schema: schema,
       id: m.id,
@@ -417,7 +553,7 @@ extension _Messages on LanternServer {
       body: m.body,
       language: m.language,
       created: formatRfc3339(m.created),
-      level: server ? m.level ?? 'info' : null,
+      level: server ? _levelOf(m) : null,
       expires: expires == null ? null : formatRfc3339(expires),
       replyTo: m.replyTo,
       subject: subject == null
@@ -426,6 +562,23 @@ extension _Messages on LanternServer {
       read: server && !admin ? m.seq <= read : null,
       device: m.device,
       user: admin ? m.user : null,
+      display: display != null && _parts.displays.contains(display)
+          ? display
+          : null,
+      rich: rich != null && rich.length <= _parts.rich
+          ? [for (final block in rich) MessageBlock.fromJson(block)]
+          : null,
+      image: image == null
+          ? null
+          : MessageImage(
+              url: '$base/v1/messages/images/${image.sha256}',
+              sha256: image.sha256,
+              type: image.type,
+              width: image.width,
+              height: image.height,
+              size: image.size,
+            ),
+      actions: actions.isEmpty ? null : actions,
     );
   }
 
@@ -438,6 +591,7 @@ extension _Messages on LanternServer {
     String scope, {
     required bool admin,
     int read = 0,
+    Map<String, String> chosen = const <String, String>{},
   }) async {
     final page = await _adminPage(
       request,
@@ -447,10 +601,19 @@ extension _Messages on LanternServer {
       scope,
     );
     final hider = await _hider(caller);
+    final images = await _imagesOf(page.items);
     return Page(
       [
         for (final m in page.items)
-          await _messageDoc(caller, m, admin: admin, hider: hider, read: read),
+          await _messageDoc(
+            caller,
+            m,
+            admin: admin,
+            hider: hider,
+            images: images,
+            read: read,
+            chosen: chosen[m.id],
+          ),
       ],
       page.next,
       page.total,
@@ -482,9 +645,13 @@ extension _Messages on LanternServer {
       }
       return _messageReply(request, caller, kept, isNew, admin: false);
     }
-    final (seen, read) = await _messagesLock.run(() async {
+    final (seen, read, chosen) = await _messagesLock.run(() async {
       await _purgeMessages(store);
-      return (_live(await store.view(user)), await store.readUpTo(user));
+      return (
+        _live(await store.view(user)),
+        await store.readUpTo(user),
+        await store.answers(user),
+      );
     });
     final page = await _messagePage(
       request,
@@ -494,7 +661,9 @@ extension _Messages on LanternServer {
       scopeOf(['messages', user]),
       admin: false,
       read: read,
+      chosen: chosen,
     );
+    final totals = _totalsOf(seen, read);
     return _jsonReply(
       request,
       200,
@@ -502,7 +671,8 @@ extension _Messages on LanternServer {
         schema: docs.schema,
         items: page.items,
         total: page.total,
-        unread: _unread(seen, read),
+        unread: totals.unread,
+        unreadQuiet: totals.quiet,
         next: page.next,
       ).toJson(),
     );
@@ -525,14 +695,39 @@ extension _Messages on LanternServer {
       kept,
       admin: admin,
       hider: await _hider(caller),
+      images: await _imagesOf([kept]),
       read: read,
       schema: docs.schema,
     );
     return _jsonReply(request, isNew ? 201 : 200, doc.toJson());
   }
 
-  int _unread(List<StoredMessage> seen, int read) =>
-      seen.where((m) => m.sender == 'server' && m.seq > read).length;
+  /// How many an account sees, how many of the server's it has not read, and
+  /// how many of those are of the level `quiet`: `null` on a server without it.
+  _MessageTotals _totalsOf(List<StoredMessage> seen, int read) {
+    final unread = [
+      for (final m in seen)
+        if (m.sender == 'server' && m.seq > read) m,
+    ];
+    return (
+      seen: seen.length,
+      unread: unread.length,
+      quiet: _parts.quiet
+          ? unread.where((m) => m.level == 'quiet').length
+          : null,
+    );
+  }
+
+  Future<_MessageTotals> _messageTotals(String user) {
+    final store = _messagesOf();
+    return _messagesLock.run(() async {
+      await _purgeMessages(store);
+      return _totalsOf(
+        _live(await store.view(user)),
+        await store.readUpTo(user),
+      );
+    });
+  }
 
   /// The message [id] of an account's view, 404 when it is not there. Called
   /// under the messages' lock.
@@ -550,7 +745,7 @@ extension _Messages on LanternServer {
     throw ServerProblem.notFound('No such message.');
   }
 
-  /// `POST <base>/v1/messages/read` (L-5.9-14).
+  /// `POST <base>/v1/messages/read` (L-5.9-14, L-5.9-57).
   Future<ServerReply> _messagesRead(
     ServerRequest request,
     Caller caller,
@@ -558,25 +753,171 @@ extension _Messages on LanternServer {
     final store = _messagesOf();
     final user = _owner(caller);
     _query(request);
-    final body = _typedDocument(
-      request,
-      'up_to is the id of the last message read.',
-      MessageRead.fromJson,
-    );
+    const shape =
+        'Give up_to, the id of the last message read, seen, the ids of those '
+        'seen, or both.';
+    final body = _typedDocument(request, shape, MessageRead.fromJson);
     final upTo = body.upTo;
-    if (upTo == null) {
+    final seen = body.seen;
+    if (upTo == null && seen == null) {
+      throw ServerProblem.badRequest(shape);
+    }
+    if (seen != null && (seen.isEmpty || seen.length > seenAtOnce)) {
       throw ServerProblem.badRequest(
-        'up_to is the id of the last message read.',
+        'seen lists 1 to $seenAtOnce ids of messages.',
       );
     }
     final changed = await _messagesLock.run(() async {
-      final last = await _messageInView(store, user, upTo);
-      return store.markRead(user, last.seq);
+      final changed =
+          upTo != null &&
+          await store.markRead(
+            user,
+            (await _messageInView(store, user, upTo)).seq,
+          );
+      // An id that is not of a message of the server in the view is ignored: it
+      // may have gone since (L-5.9-57)
+      if (seen != null && _parts.views && await store.sharesViews(user)) {
+        await store.saw(user, {
+          for (final m in _live(await store.view(user)))
+            if (m.sender == 'server' && seen.contains(m.id)) m.id,
+        }, _thisMinute());
+      }
+      return changed;
     });
     if (changed) {
       await _messageEvent([user]);
     }
     return _noContent(request);
+  }
+
+  /// `PUT <base>/v1/messages/{id}/answer`: the account's answer, the last one
+  /// for all its devices (L-5.9-46).
+  Future<ServerReply> _messageAnswer(
+    ServerRequest request,
+    Caller caller,
+    String id,
+  ) async {
+    final store = _messagesOf();
+    final user = _owner(caller);
+    _query(request);
+    const shape = "choice is the id of one of the message's choices.";
+    final choice = _typedDocument(
+      request,
+      shape,
+      MessageAnswer.fromJson,
+    ).choice;
+    final changed = await _messagesLock.run(() async {
+      final m = await _messageInView(store, user, id);
+      final asked = [
+        if (_parts.actions.contains('answer'))
+          for (final a in m.actions ?? const <Map<String, Object?>>[])
+            if (a['kind'] == 'answer') a['choices'],
+      ].firstOrNull;
+      if (asked is! List) {
+        throw ServerProblem.badRequest('This message asks for no answer.');
+      }
+      if (!asked.any((c) => c is Map && c['id'] == choice)) {
+        throw ServerProblem.badRequest(shape);
+      }
+      return store.answer(user, m.id, choice, _thisMinute());
+    });
+    if (changed) {
+      await _messageEvent([user]); // `chosen` changed for its other devices
+    }
+    return _noContent(request);
+  }
+
+  /// `GET <base>/v1/messages/images/{sha256}`: for an account whose view holds a
+  /// message with it, and for an admin (L-5.9-37). Reading it is no view, and
+  /// nothing is kept of it (L-5.9-39).
+  Future<ServerReply> _messageImage(
+    ServerRequest request,
+    Caller caller,
+    String sha256,
+  ) async {
+    final store = _messagesOf();
+    final user = _owner(caller);
+    _query(request);
+    final (image, data) = await _messagesLock.run(() async {
+      await _purgeMessages(store);
+      final seen =
+          caller.scopes.contains('admin') ||
+          _live(await store.view(user)).any((m) => m.image == sha256);
+      return seen
+          ? (await store.image(sha256), await store.imageData(sha256))
+          : (null, null);
+    });
+    if (image == null || data == null) {
+      throw ServerProblem.notFound('No such image.');
+    }
+    final file = LibraryFile.fromBytes(data, contentType: image.type);
+    final reply =
+        _etagMatches(request.headers['If-None-Match'] ?? '', file.etag)
+        ? ServerReply(304, Headers()..set('ETag', file.etag))
+        : _serveFile(request, file);
+    reply.headers.set('Cache-Control', 'private, max-age=31536000, immutable');
+    return reply;
+  }
+
+  /// `PUT <base>/v1/admin/messages/images/{sha256}` (L-5.9-36).
+  Future<ServerReply> _adminMessageImage(
+    ServerRequest request,
+    String sha256,
+  ) async {
+    _query(request);
+    if (!vocabulary.isLowerSha256(sha256)) {
+      throw ServerProblem.notFound('Not a SHA-256.');
+    }
+    final data = request.body;
+    if (data.length <= _parts.image && sha256Hex(data) != sha256) {
+      throw ServerProblem.badRequest('These bytes have another SHA-256.');
+    }
+    await keepMessageImage(data);
+    return _noContent(request);
+  }
+
+  /// `GET <base>/v1/admin/messages/{id}/recipients`.
+  Future<ServerReply> _adminMessageRecipients(
+    ServerRequest request,
+    String id,
+  ) async {
+    final q = _query(request);
+    final page = await _adminPage(
+      request,
+      q,
+      await messageRecipients(id),
+      (r) => <Object>[r.user],
+      scopeOf(['admin-message-recipients', id]),
+    );
+    final views = _parts.views;
+    return _jsonReply(
+      request,
+      200,
+      AdminMessageRecipients(
+        schema: docs.schema,
+        items: [
+          for (final r in page.items)
+            MessageRecipient(
+              user: r.user,
+              // And never "not seen" for who does not share them (L-5.9-59)
+              views: views ? r.views : null,
+              seen: switch (r.seen) {
+                final int time when views && r.views => formatRfc3339(time),
+                _ => null,
+              },
+              answer: switch (r.answer) {
+                (:final choice, :final time) => MessageRecipientAnswer(
+                  choice: choice,
+                  time: formatRfc3339(time),
+                ),
+                null => null,
+              },
+            ),
+        ],
+        total: page.total,
+        next: page.next,
+      ).toJson(),
+    );
   }
 
   /// `DELETE <base>/v1/messages/{id}`: from the account's own view (L-5.9-15).
@@ -634,11 +975,31 @@ extension _Messages on LanternServer {
 /// What an application calls on a [LanternServer] to read and answer the
 /// messages of its accounts (SPEC.md § 5.9), for its own pages.
 extension AccountMessages on LanternServer {
+  /// What the administrators' messages may hold beyond a text (SPEC.md § 5.9),
+  /// and whether views are taken.
+  MessageParts get messageParts => _parts;
+
+  /// Changes [messageParts] while the server runs: a part turned off leaves
+  /// every message, those written before included (L-5.9-25), and turning
+  /// `views` off erases every view and every agreement to give them (L-5.9-58).
+  ///
+  /// Throws a [DocumentException] for parts that SPEC.md does not allow.
+  Future<void> setMessageParts(MessageParts parts) {
+    _checkParts(parts);
+    return _messagesLock.run(() async {
+      _parts = parts;
+      _viewsToErase = _viewsToErase || (_messages != null && !parts.views);
+      await _eraseViews();
+    });
+  }
+
   /// Writes as the administrators do: to the account [user], or to [everyone].
   /// [by] is the administrator's account when there is one: it is never shown;
   /// [author] is the name they sign with. The account's devices and the
   /// administrators' get the event `message` (§ 18.2). [expires] is Unix
-  /// seconds.
+  /// seconds. [display], [rich], [image] (what [keepMessageImage] gave) and
+  /// [actions] are those of the protocol, and only of what [messageParts]
+  /// offers.
   ///
   /// Throws a [ServerProblem] as the route answers: 400 for a text or an
   /// account that is not one, 409 for a [clientId] already used for something
@@ -655,6 +1016,10 @@ extension AccountMessages on LanternServer {
     String level = 'info',
     int? expires,
     String? author,
+    String? display,
+    List<MessageBlock>? rich,
+    String? image,
+    List<MessageAction>? actions,
   }) async {
     final (kept, _) = await _writeAsServer({
       'client_id':
@@ -667,6 +1032,10 @@ extension AccountMessages on LanternServer {
       'reply_to': replyTo,
       'expires': expires == null ? null : formatRfc3339(expires),
       'author': author,
+      'display': display,
+      'rich': rich == null ? null : [for (final b in rich) b.toJson()],
+      'image': image == null ? null : <String, Object?>{'sha256': image},
+      'actions': actions == null ? null : [for (final a in actions) a.toJson()],
       if (subject != null)
         'subject': <String, Object?>{
           'kind': subject.kind,
@@ -675,6 +1044,65 @@ extension AccountMessages on LanternServer {
         },
     }, by);
     return kept;
+  }
+
+  /// Keeps an image for the messages to come, for a day at least, and gives its
+  /// SHA-256, by which a message names it (L-5.9-36).
+  ///
+  /// Throws a [ServerProblem]: 413 above [MessageParts.image] bytes, 400 for
+  /// what is not a PNG or a JPEG, whole, not animated, of 64 by 64 to 1280 by
+  /// 720 pixels, 404 when no image is offered.
+  Future<String> keepMessageImage(Uint8List data) async {
+    final store = _messagesOf();
+    final most = _parts.image;
+    if (most == 0) {
+      throw ServerProblem.notFound('This server takes no image in a message.');
+    }
+    if (data.length > most) {
+      throw ServerProblem(
+        413,
+        'too_large',
+        'An image is $most bytes at most here.',
+      );
+    }
+    final StoredImage image;
+    try {
+      final (type, width, height) = readImage(data);
+      image = StoredImage(
+        sha256: sha256Hex(data),
+        type: type,
+        width: width,
+        height: height,
+        size: data.length,
+      );
+    } on FormatException catch (e) {
+      throw ServerProblem.badRequest(
+        'Not an image a message may hold: ${e.message}.',
+      );
+    }
+    await _messagesLock.run(() async => store.keepImage(image, data, _now()));
+    return image.sha256;
+  }
+
+  /// Whom the message [id] of the server was written to, of the accounts there
+  /// still are, by name: their answers, and what those that agreed say they saw.
+  /// Never show as "not seen" an account that does not share its views
+  /// (L-5.9-59). Throws a [ServerProblem], 404, for another message.
+  Future<List<Recipient>> messageRecipients(String id) async {
+    final store = _messagesOf();
+    final found = await _messagesLock.run(() async {
+      await _purgeMessages(store);
+      final known = _live(await store.every());
+      if (!known.any((m) => m.id == id && m.sender == 'server')) {
+        throw ServerProblem.notFound('No such message of the server.');
+      }
+      return store.recipients(id);
+    });
+    final accounts = _pairingGate().auth.accounts;
+    return [
+      for (final r in found)
+        if (await accounts.account(r.user) != null) r,
+    ];
   }
 
   /// What the account [user] sees, the oldest first.
@@ -698,15 +1126,8 @@ extension AccountMessages on LanternServer {
 
   /// How many messages [user] sees, and how many of the server's it has not
   /// read.
-  Future<MessageCounts> messageCounts(String user) {
-    final store = _messagesOf();
-    return _messagesLock.run(() async {
-      await _purgeMessages(store);
-      final seen = _live(await store.view(user));
-      return (
-        seen: seen.length,
-        unread: _unread(seen, await store.readUpTo(user)),
-      );
-    });
+  Future<MessageCounts> messageCounts(String user) async {
+    final (:seen, :unread, quiet: _) = await _messageTotals(user);
+    return (seen: seen, unread: unread);
   }
 }

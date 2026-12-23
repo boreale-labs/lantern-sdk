@@ -21,6 +21,7 @@ import {
   type NewMessage,
   type StoredImage,
   type StoredMessage,
+  type Target,
 } from "../../src/server/index.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "lantern-letters-"));
@@ -329,6 +330,27 @@ for (const [kind, make] of messageStores) {
       await store.trim("lea", 0);
       await store.sweepImages("2026-12-22T09:00:00Z"); // used once: gone at once
       assert.equal(await store.image(IMAGE.sha256), undefined);
+    });
+
+    test("the consoles a message was chosen for (L-5.9-48, L-5.9-51)", async () => {
+      const store = make();
+      const shelf: Target = { console: "console-1", homebrew: "org.example.shelf", device: "Switch" };
+      const notes: Target = { ...shelf, homebrew: "org.example.notes" };
+      const other: Target = { console: "console-2", homebrew: "org.example.shelf", device: "Deck" };
+      const targets = async (user?: string) => Object.fromEntries(await store.targets(user));
+      const server = { sender: "server", by: "" } as const;
+      const [one, two] = [id("m", 1), id("m", 2)];
+      await store.add(letter(1, server), [], [shelf, notes, other]);
+      await store.add(letter(2, { ...server, user: "ada" }), [], [shelf]);
+      await store.add(letter(3, server));
+      assert.deepEqual(await targets("lea"), { [one]: [shelf, notes, other] });
+      assert.deepEqual(Object.keys(await targets()).sort(), [one, two]);
+      await store.untarget({ user: "lea", console: shelf.console, homebrew: shelf.homebrew });
+      assert.deepEqual(await targets(), { [one]: [notes, other], [two]: [shelf] });
+      await store.untarget();
+      assert.deepEqual(await targets(), { [one]: [], [two]: [] });
+      await store.forget("ada");
+      assert.deepEqual(await targets(), { [one]: [] });
     });
   });
 }

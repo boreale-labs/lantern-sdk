@@ -142,6 +142,15 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
         w.key("requests");
         w.number(static_cast<std::uint64_t>(requests->size()));
     }
+    if (detail::offers_app_backups(state) && may("app_backups"))
+    {
+        const std::scoped_lock lock(state.app_backups_mutex);
+        const auto backups = state.app_backups->backups(caller.name, allocator);
+        if (!backups)
+            return std::unexpected(detail::internal_error(state));
+        w.key("app_backups");
+        w.number(static_cast<std::uint64_t>(backups->size()));
+    }
     if (state.messages != nullptr && may("messages"))
     {
         const auto counts = detail::message_counts(state, caller.name);

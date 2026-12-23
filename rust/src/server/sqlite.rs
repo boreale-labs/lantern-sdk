@@ -1,5 +1,5 @@
-//! Stores in a `SQLite` file (feature `sqlite`): what [`MemoryActivity`] and
-//! [`MemoryMessages`] keep, surviving a restart. The files are those of the
+//! Stores in a `SQLite` file (feature `sqlite`): what [`MemoryActivity`],
+//! [`MemoryMessages`] and [`MemoryTelemetry`] keep, surviving a restart. The files are those of the
 //! Python and TypeScript stores: a server may be written again in another
 //! language and keep its own.
 //!
@@ -9,6 +9,7 @@
 //!
 //! [`MemoryActivity`]: super::MemoryActivity
 //! [`MemoryMessages`]: super::MemoryMessages
+//! [`MemoryTelemetry`]: super::MemoryTelemetry
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -20,10 +21,12 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use super::activity::{ACTIVITY_LIMIT, ActivityStore, StoredActivity};
 use super::auth::StoreError;
 use super::messages::{MessageStore, NoSuchImage, Recipient, StoredImage, StoredMessage, Subject};
+use super::telemetry::{StoredTelemetry, TelemetryHistory, TelemetryKey, TelemetryStore};
 use super::time::{format_rfc3339, parse_rfc3339};
 
 /// The file was written by a newer version, whose schema this one does not
@@ -31,7 +34,7 @@ use super::time::{format_rfc3339, parse_rfc3339};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StoreSchemaError {
-    /// What the file keeps: `activity` or `messages`.
+    /// What the file keeps: `activity`, `messages` or `telemetry`.
     pub what: &'static str,
     /// The file's schema.
     pub found: i64,
@@ -819,6 +822,238 @@ impl MessageStore for SqliteMessages {
                  (SELECT 1 FROM message_parts p WHERE p.image = message_images.sha256)",
                 [format_rfc3339(before)],
             )?;
+            Ok(())
+        })
+    }
+}
+
+const TELEMETRY_SCHEMA: i64 = 1;
+
+const TELEMETRY_TABLES: &str = "
+CREATE TABLE telemetry (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    user TEXT NOT NULL,
+    console TEXT NOT NULL,
+    homebrew TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    consent TEXT NOT NULL,
+    received TEXT NOT NULL,
+    device TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    uses TEXT NOT NULL,
+    sections TEXT NOT NULL,
+    refused TEXT NOT NULL,
+    stopped TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    since TEXT,
+    history_days INTEGER,
+    history_size INTEGER NOT NULL,
+    document TEXT NOT NULL,
+    history TEXT,
+    UNIQUE (user, console, homebrew)
+);
+CREATE TABLE telemetry_ended (
+    user TEXT NOT NULL,
+    console TEXT NOT NULL,
+    homebrew TEXT NOT NULL,
+    consent TEXT NOT NULL,
+    PRIMARY KEY (user, console, homebrew)
+)
+";
+
+const TELEMETRY_KEY: &str = "user = ? AND console = ? AND homebrew = ?";
+
+/// A [`TelemetryStore`] in a `SQLite` file, safe from several threads of one
+/// process. Give it to [`Options::telemetry`](super::Options::telemetry).
+///
+/// What is erased is erased from the file too: its pages are overwritten, and
+/// its log emptied. Keep the file out of the server's own backups, which would
+/// bring back what a person erased (L-5.10-40).
+#[derive(Debug)]
+pub struct SqliteTelemetry {
+    file: SqliteFile,
+}
+
+impl SqliteTelemetry {
+    /// Opens the file at `path`, made when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be opened, is a link, or was written by a newer version
+    /// (a [`StoreSchemaError`]).
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let file = SqliteFile::open(
+            path.as_ref(),
+            "telemetry",
+            TELEMETRY_SCHEMA,
+            TELEMETRY_TABLES,
+            "",
+        )?;
+        file.lock()
+            .query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
+        Ok(Self { file })
+    }
+
+    /// A change, then the write-ahead log emptied, so that what was erased leaves
+    /// it too; another connection that reads puts it off, no more.
+    fn erasing<T>(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let done = self.file.write(change)?;
+        self.file
+            .lock()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(done)
+    }
+
+    /// A column of the row of this key; `None` when it is `NULL` or there is no row.
+    fn one(
+        &self,
+        column: &str,
+        table: &str,
+        key: &TelemetryKey,
+    ) -> Result<Option<String>, StoreError> {
+        let found = self
+            .file
+            .lock()
+            .query_row(
+                &format!("SELECT {column} FROM {table} WHERE {TELEMETRY_KEY}"),
+                params![key.user, key.console, key.homebrew],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.flatten())
+    }
+}
+
+/// A column that holds words, a space between them.
+fn words(row: &Row<'_>, at: usize) -> rusqlite::Result<Vec<String>> {
+    let text: String = row.get(at)?;
+    Ok(text.split_whitespace().map(str::to_owned).collect())
+}
+
+fn telemetry_of(row: &Row<'_>) -> rusqlite::Result<StoredTelemetry> {
+    let (user, console, homebrew): (String, String, String) =
+        (row.get(0)?, row.get(1)?, row.get(2)?);
+    Ok(StoredTelemetry {
+        key: TelemetryKey {
+            user,
+            console,
+            homebrew,
+        },
+        platform: row.get(3)?,
+        consent: row.get(4)?,
+        received: seconds(row, 5)?,
+        device: row.get(6)?,
+        device_id: row.get(7)?,
+        uses: words(row, 8)?,
+        sections: words(row, 9)?,
+        refused: words(row, 10)?,
+        stopped: words(row, 11)?,
+        size: row.get(12)?,
+        since: row.get(13)?,
+        history_days: row.get(14)?,
+        history_size: row.get(15)?,
+        seq: row.get(16)?,
+    })
+}
+
+impl TelemetryStore for SqliteTelemetry {
+    fn entries(&self, user: Option<&str>) -> Result<Vec<StoredTelemetry>, StoreError> {
+        let db = self.file.lock();
+        let mut found = db.prepare(
+            "SELECT user, console, homebrew, platform, consent, received, device, device_id, uses, \
+             sections, refused, stopped, size, since, history_days, history_size, seq \
+             FROM telemetry WHERE ?1 IS NULL OR user = ?1 ORDER BY seq",
+        )?;
+        let entries = found.query_map([user], telemetry_of)?;
+        Ok(entries.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn document(&self, key: &TelemetryKey) -> Result<Option<Map<String, Value>>, StoreError> {
+        let text = self.one("document", "telemetry", key)?;
+        Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
+    }
+
+    fn history(&self, key: &TelemetryKey) -> Result<Option<TelemetryHistory>, StoreError> {
+        let text = self.one("history", "telemetry", key)?;
+        let kept: Option<Value> = text.map(|text| serde_json::from_str(&text)).transpose()?;
+        Ok(kept.as_ref().map(TelemetryHistory::from_json))
+    }
+
+    fn save(
+        &self,
+        mut entry: StoredTelemetry,
+        document: &Map<String, Value>,
+        history: Option<&TelemetryHistory>,
+    ) -> Result<StoredTelemetry, StoreError> {
+        let document = serde_json::to_string(document)?;
+        let history = to_json(history)?;
+        entry.seq = self.erasing(|db| {
+            let key = &entry.key;
+            for table in ["telemetry", "telemetry_ended"] {
+                db.execute(
+                    &format!("DELETE FROM {table} WHERE {TELEMETRY_KEY}"),
+                    params![key.user, key.console, key.homebrew],
+                )?;
+            }
+            db.execute(
+                "INSERT INTO telemetry (user, console, homebrew, platform, consent, received, \
+                 device, device_id, uses, sections, refused, stopped, size, since, history_days, \
+                 history_size, document, history, seq) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    key.user,
+                    key.console,
+                    key.homebrew,
+                    entry.platform,
+                    entry.consent,
+                    format_rfc3339(entry.received),
+                    entry.device,
+                    entry.device_id,
+                    entry.uses.join(" "),
+                    entry.sections.join(" "),
+                    entry.refused.join(" "),
+                    entry.stopped.join(" "),
+                    entry.size,
+                    entry.since,
+                    entry.history_days,
+                    entry.history_size,
+                    document,
+                    history,
+                    (entry.seq != 0).then_some(entry.seq),
+                ],
+            )?;
+            Ok(db.last_insert_rowid())
+        })?;
+        Ok(entry)
+    }
+
+    fn drop(&self, key: &TelemetryKey, ended: Option<&str>) -> Result<(), StoreError> {
+        self.erasing(|db| {
+            db.execute(
+                &format!("DELETE FROM telemetry WHERE {TELEMETRY_KEY}"),
+                params![key.user, key.console, key.homebrew],
+            )?;
+            if let Some(consent) = ended {
+                db.execute(
+                    "INSERT OR REPLACE INTO telemetry_ended VALUES (?, ?, ?, ?)",
+                    params![key.user, key.console, key.homebrew, consent],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    fn ended(&self, key: &TelemetryKey) -> Result<Option<String>, StoreError> {
+        self.one("consent", "telemetry_ended", key)
+    }
+
+    fn forget(&self, user: &str) -> Result<(), StoreError> {
+        self.erasing(|db| {
+            db.execute("DELETE FROM telemetry WHERE user = ?", [user])?;
+            db.execute("DELETE FROM telemetry_ended WHERE user = ?", [user])?;
             Ok(())
         })
     }

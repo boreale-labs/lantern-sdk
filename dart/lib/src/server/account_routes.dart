@@ -46,7 +46,10 @@ ClientApp? _clientApp(ClientApp? app) {
 extension _OwnAccount on LanternServer {
   /// The routes of the family `account`, for a path of `account/…`.
   List<_Route> _accountRoutes(List<String> rest) => switch (rest) {
-    [] => [_Route('account', _read, (r, c, s) => _account(r, c))],
+    [] => [
+      _Route('account', _read, (r, c, s) => _account(r, c)),
+      _Route('messages', ['PATCH'], (r, c, s) => _accountUpdate(r, c)),
+    ],
     ['devices'] => [
       _Route('account.read', _read, (r, c, s) => _accountDevices(r, c)),
     ],
@@ -154,7 +157,10 @@ extension _OwnAccount on LanternServer {
     final saves = _saves;
     final requests = _requests;
     final messages = _messages != null && _allows(caller, 'messages')
-        ? await messageCounts(user)
+        ? await _messageTotals(user)
+        : null;
+    final views = messages != null && _parts.views
+        ? await _messagesLock.run(() async => _messagesOf().sharesViews(user))
         : null;
     final created = account.created;
     return _jsonReply(
@@ -171,6 +177,7 @@ extension _OwnAccount on LanternServer {
                   if (account.scopes.contains(s)) s,
               ]
             : null,
+        views: views,
         device: _ownDevice(caller, account, device),
         totals: AccountTotals(
           devices: reads ? (await _devicesOf(user)).length : null,
@@ -186,9 +193,36 @@ extension _OwnAccount on LanternServer {
               : null,
           messages: messages?.seen,
           unread: messages?.unread,
+          unreadQuiet: messages?.quiet,
         ),
       ).toJson(),
     );
+  }
+
+  /// `PATCH <base>/v1/account`: `views`, whether the account says which
+  /// messages it saw (SPEC.md § 5.9), which it alone sets (L-5.9-53).
+  Future<ServerReply> _accountUpdate(
+    ServerRequest request,
+    Caller caller,
+  ) async {
+    final store = _messagesOf();
+    _query(request);
+    final views = _typedDocument(
+      request,
+      'views is true or false.',
+      AccountUpdate.fromJson,
+    ).views;
+    await _messagesLock.run(() async {
+      if (views && !_parts.views) {
+        throw ServerProblem(
+          403,
+          'forbidden',
+          'This server does not keep which messages were seen.',
+        );
+      }
+      await store.shareViews(_owner(caller), share: views);
+    });
+    return _account(request, caller);
   }
 
   /// `GET <base>/v1/account/devices`: the last paired first.

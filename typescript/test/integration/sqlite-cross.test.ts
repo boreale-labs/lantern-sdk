@@ -27,6 +27,7 @@ import type {
   NewMessage,
   StoredImage,
   StoredTelemetry,
+  Target,
   TelemetryHistory,
 } from "../../src/server/index.ts";
 import { PACKAGE, PYTHON } from "../helpers.ts";
@@ -53,6 +54,24 @@ const KEY = new Uint8Array(32).fill(107);
 const APP = { name: "Paper Shelf", version: "2.1.0" };
 const LATER = "2099-01-01T00:00:00Z";
 const NOW = Date.parse("2026-11-07T12:00:00Z");
+
+/** What write_message_targets of the Python side keeps, before the second console stops. */
+const SALON: Target = {
+  console: "k7Xc2Rj9TqLw4VbZs81NfA",
+  homebrew: "org.example.exampleshelf",
+  device: "Console du salon d'été",
+};
+const DECK: Target = { console: "Hq3mUe5YpB0dWt6KoGx9Cr", homebrew: "org.example.frostline-notes", device: "Deck" };
+const CHOSEN = [[SALON, DECK], [DECK], undefined];
+const chosenMessage = (n: number): NewMessage => ({
+  id: `m_${n}`,
+  sender: "server",
+  by: "ada",
+  user: "lea",
+  clientId: `client-000000000${n}`,
+  created: "2026-11-07T11:30:00Z",
+  body: "Hello",
+});
 
 /** What write_activity of the Python side keeps, the newest first. */
 const DEEDS: NewActivity[] = [
@@ -393,6 +412,15 @@ describe("a file of the TypeScript stores is read by Python's", () => {
     });
   });
 
+  test("the consoles messages were chosen for, and one that stopped", async () => {
+    const path = file("message-targets");
+    const store = new SqliteMessageStore(path);
+    for (const [n, targets] of CHOSEN.entries()) store.add(chosenMessage(n + 1), [], targets);
+    store.untarget({ user: "lea", ...DECK });
+    store.close();
+    assert.deepEqual(await python("read", "message-targets", path), { m_1: [SALON], m_2: [] });
+  });
+
   test("telemetry: an entry, its document and its history, and an agreement that ended", async () => {
     const path = file("telemetry");
     const store = new SqliteTelemetryStore(path);
@@ -562,6 +590,18 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
         { user: "lea", views: true, seen: SEEN, answer: { choice: "yes", time: ANSWERED } },
       ]);
       assert.deepEqual([...store.answers("lea")], [["m_1", "yes"]]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("the consoles messages were chosen for, and one that stopped", async () => {
+    const path = file("message-targets");
+    await python("write", "message-targets", path);
+    const store = new SqliteMessageStore(path);
+    try {
+      assert.deepEqual(Object.fromEntries(store.targets("lea")), { m_1: [SALON], m_2: [] });
+      assert.equal(store.every().length, 3);
     } finally {
       store.close();
     }

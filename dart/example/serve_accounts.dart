@@ -116,6 +116,8 @@ Future<void> main(List<String> arguments) async {
       // when it likes.
       activity: MemoryActivity(),
       messages: MemoryMessages(),
+      // The administrators may write blocks, images, buttons and questions.
+      messageParts: const MessageParts(),
       // Shown to every caller, with or without a token.
       about: ServerAbout(
         provider: 'Camille',

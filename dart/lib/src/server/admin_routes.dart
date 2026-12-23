@@ -116,7 +116,21 @@ extension _Admin on LanternServer {
         _ => const [],
       };
     }
-    return const [];
+    return switch (rest) {
+      ['messages', 'images', final sha] => [
+        route('admin.messages.image', [
+          'PUT',
+        ], (r, c, s) => _adminMessageImage(r, sha)),
+      ],
+      ['messages', final id, 'recipients'] when id.isNotEmpty => [
+        route(
+          'admin.messages',
+          _read,
+          (r, c, s) => _adminMessageRecipients(r, id),
+        ),
+      ],
+      _ => const [],
+    };
   }
 
   AccountAdmin _adminOf(_Gate gate) =>
@@ -710,7 +724,10 @@ extension AccountAdministration on LanternServer {
     await _activity?.forget(name);
     final messages = _messages;
     if (messages != null) {
-      await _messagesLock.run(() async => messages.forget(name));
+      await _messagesLock.run(() async {
+        await messages.forget(name);
+        await _sweepImages(messages);
+      });
     }
     _hub?.wake(); // its streams end
   }

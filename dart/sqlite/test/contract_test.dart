@@ -5,6 +5,7 @@
 // stores in memory and for those in files.
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol_sqlite/lantern_protocol_sqlite.dart';
@@ -40,6 +41,11 @@ void main() {
     ('a file', messagesFile),
   ]) {
     test('the messages, in $where', () => _messages(open()));
+    test('what a message holds beyond its text, in $where', () async {
+      await _parts(open());
+    });
+    test('answers, views and recipients, in $where', () => _said(open()));
+    test('the images, in $where', () => _images(open()));
   }
 }
 
@@ -162,4 +168,190 @@ Future<void> _messages(MessageStore store) async {
   expect(ids(await store.every()), 'f', reason: 'created until then');
   await store.purge(_at, _at + 7200);
   expect(await store.every(), isEmpty, reason: 'expired');
+}
+
+StoredMessage _rich(
+  String id, {
+  String? user,
+  int? expires,
+  String? display,
+  List<Map<String, Object?>>? rich,
+  String? image,
+  List<Map<String, Object?>>? actions,
+}) => StoredMessage(
+  id: id,
+  sender: 'server',
+  by: 'ada',
+  user: user,
+  clientId: 'c$id',
+  created: _at,
+  expires: expires,
+  body: id,
+  display: display,
+  rich: rich,
+  image: image,
+  actions: actions,
+);
+
+StoredImage _image(String sha256) => StoredImage(
+  sha256: sha256,
+  type: 'image/png',
+  width: 128,
+  height: 72,
+  size: 3,
+);
+
+final Uint8List _bytes = Uint8List.fromList(const [0, 1, 255]);
+
+Future<void> _parts(MessageStore store) async {
+  const rich = [
+    {
+      'kind': 'paragraph',
+      'runs': [
+        {'text': 'Été', 'bold': true},
+      ],
+    },
+  ];
+  const actions = [
+    {'kind': 'open_messages'},
+  ];
+  await store.keepImage(_image('aa'), _bytes, _at);
+  await store.add(
+    _rich(
+      'a',
+      user: 'lea',
+      display: 'banner',
+      rich: rich,
+      image: 'aa',
+      actions: actions,
+    ),
+  );
+  await store.add(_rich('b', user: 'lea', display: 'list'));
+  await store.add(_rich('c', user: 'lea'));
+  List<Object?> parts(StoredMessage m) => [
+    m.display,
+    m.rich,
+    m.image,
+    m.actions,
+  ];
+  for (final kept in [await store.view('lea'), await store.every()]) {
+    expect(kept.map(parts), [
+      ['banner', rich, 'aa', actions],
+      ['list', null, null, null],
+      [null, null, null, null],
+    ]);
+  }
+  final found = await store.find('server', 'ada', 'ca');
+  expect(found == null ? null : parts(found), ['banner', rich, 'aa', actions]);
+}
+
+Future<void> _said(MessageStore store) async {
+  Future<List<Object?>> whom(String id) async => [
+    for (final r in await store.recipients(id))
+      (r.user, r.views, r.seen, r.answer),
+  ];
+
+  await store.add(_rich('a'), ['noa', 'lea']);
+  await store.add(_rich('b', user: 'lea'));
+  expect(await whom('a'), [
+    ('lea', false, null, null),
+    ('noa', false, null, null),
+  ]);
+  expect(await whom('b'), [('lea', false, null, null)]);
+  expect(await whom('gone'), isEmpty);
+
+  expect(await store.answer('lea', 'a', 'yes', _at + 1), isTrue);
+  expect(await store.answer('lea', 'a', 'yes', _at + 2), isFalse);
+  expect(await store.answer('lea', 'gone', 'yes', _at + 2), isFalse);
+  expect(await store.answers('lea'), {'a': 'yes'});
+  expect(await store.answers('noa'), isEmpty);
+  expect(await store.answer('lea', 'a', 'no', _at + 3), isTrue);
+  expect(await store.answers('lea'), {'a': 'no'});
+
+  // Nothing is kept of what an account that did not agree saw
+  await store.saw('lea', {'a', 'b'}, _at + 4);
+  expect(await store.sharesViews('lea'), isFalse);
+  await store.shareViews('lea', share: true);
+  await store.shareViews('lea', share: true);
+  expect(await store.sharesViews('lea'), isTrue);
+  expect((await store.recipients('b')).single.seen, isNull);
+  await store.saw('lea', {'a', 'gone'}, _at + 5);
+  await store.saw('lea', {'a', 'b'}, _at + 6);
+  final said = ('lea', true, _at + 5, (choice: 'no', time: _at + 3));
+  expect(await whom('a'), [said, ('noa', false, null, null)]);
+  expect((await store.recipients('b')).single.seen, _at + 6);
+
+  // Removed from its view, the account is still one the message went to
+  await store.hide('lea', 'a');
+  await store.hide('lea', 'a');
+  await store.hide('lea', 'b');
+  expect(await store.view('lea'), isEmpty);
+  expect(await whom('a'), [said, ('noa', false, null, null)]);
+  expect(await store.recipients('b'), hasLength(1));
+
+  // It takes its agreement back: what it saw goes, its answers stay
+  await store.shareViews('lea', share: false);
+  expect(await store.sharesViews('lea'), isFalse);
+  await store.shareViews('lea', share: true);
+  final again = (await store.recipients('a')).first;
+  expect((again.seen, again.answer?.choice), (null, 'no'));
+
+  await store.shareViews('noa', share: true);
+  await store.saw('noa', {'a'}, _at + 7);
+  await store.stopViews();
+  expect(await store.sharesViews('lea'), isFalse);
+  expect(await store.sharesViews('noa'), isFalse);
+  await store.shareViews('noa', share: true);
+  expect((await store.recipients('a')).last.seen, isNull);
+
+  await store.saw('noa', {'a'}, _at + 8);
+  await store.answer('noa', 'a', 'yes', _at + 8);
+  await store.forget('noa');
+  expect((await store.recipients('a')).map((r) => r.user), ['lea']);
+  expect(await store.answers('noa'), isEmpty);
+  expect(await store.sharesViews('noa'), isFalse);
+
+  await store.purge(_at, _at);
+  expect(await store.answers('lea'), isEmpty, reason: 'gone with the message');
+  expect(await store.recipients('a'), isEmpty);
+}
+
+Future<void> _images(MessageStore store) async {
+  Future<List<String>> kept() async => [
+    for (final sha256 in ['aa', 'bb', 'cc'])
+      if (await store.image(sha256) != null) sha256,
+  ];
+
+  await expectLater(
+    () async => store.add(_rich('a', user: 'lea', image: 'aa')),
+    throwsA(isA<UnknownImageException>()),
+  );
+  expect(await store.every(), isEmpty, reason: 'nothing was kept');
+  expect(await store.image('aa'), isNull);
+  expect(await store.imageData('aa'), isNull);
+
+  for (final sha256 in ['aa', 'bb', 'cc']) {
+    await store.keepImage(_image(sha256), _bytes, _at);
+  }
+  final image = await store.image('aa');
+  expect(
+    (image?.sha256, image?.type, image?.width, image?.height, image?.size),
+    ('aa', 'image/png', 128, 72, 3),
+  );
+  expect(await store.imageData('aa'), _bytes);
+
+  await store.add(_rich('a', user: 'lea', image: 'aa', expires: _at + 60));
+  await store.add(_rich('b', user: 'lea', image: 'aa'));
+  await store.keepImage(_image('cc'), _bytes, _at + 10); // it came again
+  await store.sweepImages(_at);
+  expect(await kept(), ['aa', 'bb', 'cc'], reason: 'none came before');
+  await store.sweepImages(_at + 10);
+  expect(await kept(), ['aa', 'cc'], reason: 'no message ever named it');
+
+  await store.purge(0, _at + 60);
+  await store.sweepImages(0);
+  expect(await kept(), ['aa', 'cc'], reason: 'another message has it');
+  await store.forget('lea');
+  await store.sweepImages(0);
+  expect(await kept(), ['cc'], reason: 'its last message is gone');
 }

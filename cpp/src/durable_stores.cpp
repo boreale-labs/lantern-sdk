@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <memory_resource>
+#include <tuple>
+#include <utility>
 
 #include <lantern/hkdf.hpp>
 
@@ -975,6 +978,286 @@ Result<void> DurableMessageStore::changed()
     if (saved && blob_state_ == DurableState::nothing)
         blob_state_ = DurableState::loaded;
     return saved;
+}
+
+// The apps' own backups.
+
+namespace
+{
+
+constexpr std::array<std::string_view, 3> backups_root { "schema", "seq", "backups" };
+constexpr std::array<std::string_view, 11> backup_keys { "user", "seq", "platform", "homebrew", "backup_id",
+    "created", "size", "sha256", "device", "device_id", "encryption" };
+constexpr std::array<std::string_view, 2> encryption_keys { "scheme", "key_id" };
+constexpr std::size_t backups_name_limit = 24;
+
+// A blob's bytes, as they were read.
+class StringReader final : public FileReader
+{
+  public:
+    explicit StringReader(String bytes)
+        : bytes_(std::move(bytes))
+    {
+    }
+
+    [[nodiscard]] Result<std::size_t> read(std::uint64_t offset, std::span<std::byte> buffer) override
+    {
+        if (offset >= bytes_.size())
+            return 0;
+        const auto left = std::as_bytes(std::span(bytes_.data(), bytes_.size()))
+                              .subspan(static_cast<std::size_t>(offset));
+        const std::size_t take = std::min(left.size(), buffer.size());
+        std::ranges::copy(left.first(take), buffer.begin());
+        return take;
+    }
+
+  private:
+    String bytes_;
+};
+
+} // namespace
+
+DurableAppBackupStore::DurableAppBackupStore(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : allocator_(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , kept_(allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableAppBackupStore::~DurableAppBackupStore() = default;
+
+Result<std::unique_ptr<DurableAppBackupStore>> DurableAppBackupStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name) || name.size() > backups_name_limit)
+        return fail(Category::usage, "not a blob's name, or one of more than 24 bytes");
+    std::unique_ptr<DurableAppBackupStore> store(new DurableAppBackupStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+String DurableAppBackupStore::blob_of(std::string_view backup_id) const
+{
+    String out(name_, allocator_);
+    out.push_back('.');
+    out.append(backup_id);
+    return out;
+}
+
+Result<void> DurableAppBackupStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the apps' backups", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, backups_root);
+    const std::scoped_lock lock(mutex_);
+    auto last = seq_of(root);
+    if (!last)
+        return std::unexpected(last.error());
+    seq_                    = *last;
+    const json::Value* list = root.find("backups");
+    if (list == nullptr)
+        return {};
+    if (!list->is_array())
+        return std::unexpected(malformed("backups"));
+    for (const json::Value& item : list->items())
+    {
+        Kept kept { String(allocator_), StoredAppBackup(allocator_) };
+        AppBackup& entry = kept.backup.entry;
+        String sha256(allocator_);
+        const std::array<TextMember, 8> texts { { { "user", &kept.user }, { "platform", &entry.platform },
+            { "homebrew", &entry.homebrew }, { "backup_id", &entry.backup_id }, { "created", &entry.created },
+            { "device_id", &entry.device_id }, { "sha256", &sha256 }, { "device", &entry.device } } };
+        const std::array<TextMember, 2> sealing { { { "scheme", &entry.encryption.scheme },
+            { "key_id", &entry.encryption.key_id } } };
+        auto read                     = read_texts(item, texts, texts.size(), allocator_);
+        auto size                     = integer_of(item, "size", -1);
+        auto seq                      = seq_of(item);
+        const json::Value* encryption = field(item, "encryption");
+        if (!read || !size || *size < 0 || !seq || encryption == nullptr
+            || !read_texts(*encryption, sealing, sealing.size(), allocator_)
+            || !detail::hex_decode(sha256, entry.sha256) || !is_blob_name(blob_of(entry.backup_id)))
+            return std::unexpected(malformed("an app's backup"));
+        entry.size      = static_cast<std::uint64_t>(*size);
+        kept.backup.seq = *seq;
+        seq_            = std::max(seq_, *seq);
+        String path     = path_of("backup", entry.backup_id, allocator_);
+        extras_->keep(path, item, backup_keys);
+        path.append("/encryption");
+        extras_->keep(path, *encryption, encryption_keys);
+        kept_.push_back(std::move(kept));
+    }
+    return {};
+}
+
+Result<void> DurableAppBackupStore::save()
+{
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    w.key("seq");
+    w.number(seq_);
+    extras_->write(w, "");
+    w.key("backups");
+    w.begin_array();
+    for (const auto& [user, backup] : kept_)
+    {
+        const AppBackup& entry = backup.entry;
+        String sha256(allocator_);
+        detail::hex_encode(entry.sha256, sha256);
+        String path = path_of("backup", entry.backup_id, allocator_);
+        w.begin_object();
+        w.key("user");
+        w.string(user);
+        w.key("seq");
+        w.number(backup.seq);
+        w.key("platform");
+        w.string(entry.platform);
+        w.key("homebrew");
+        w.string(entry.homebrew);
+        w.key("backup_id");
+        w.string(entry.backup_id);
+        w.key("created");
+        w.string(entry.created);
+        w.key("size");
+        w.number(entry.size);
+        w.key("sha256");
+        w.string(sha256);
+        w.key("device");
+        w.string(entry.device);
+        w.key("device_id");
+        w.string(entry.device_id);
+        extras_->write(w, path);
+        w.key("encryption");
+        w.begin_object();
+        w.key("scheme");
+        w.string(entry.encryption.scheme);
+        w.key("key_id");
+        w.string(entry.encryption.key_id);
+        path.append("/encryption");
+        extras_->write(w, path);
+        w.end_object();
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    auto saved = detail::write_blob(*blobs_, name_, text);
+    if (saved)
+        state_ = DurableState::loaded;
+    return saved;
+}
+
+Result<Vector<StoredAppBackup>> DurableAppBackupStore::backups(
+    std::string_view user, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    Vector<StoredAppBackup> out(allocator);
+    for (const Kept& item : kept_)
+    {
+        if (item.user == user)
+            out.emplace_back(item.backup);
+    }
+    return out;
+}
+
+Result<std::optional<LibraryFile>> DurableAppBackupStore::archive(
+    std::string_view user, std::string_view backup_id, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found = std::ranges::find_if(kept_,
+        [&](const Kept& item) { return item.user == user && item.backup.entry.backup_id == backup_id; });
+    if (found == kept_.end())
+        return std::optional<LibraryFile> {};
+    const AppBackup& entry = found->backup.entry;
+    auto bytes             = blobs_->read(blob_of(backup_id), detail::blob_limit, allocator);
+    if (!bytes)
+        return std::unexpected(bytes.error());
+    if (!*bytes)
+        return std::optional<LibraryFile> {};
+    if ((*bytes)->size() != entry.size)
+        return fail(Category::storage, "an app's backup is not of the size it was kept with");
+    LibraryFile file(allocator);
+    file.size   = entry.size;
+    file.sha256 = entry.sha256;
+    file.reader = std::allocate_shared<StringReader>(
+        std::pmr::polymorphic_allocator<StringReader>(allocator), std::move(**bytes));
+    return std::optional<LibraryFile>(std::move(file));
+}
+
+Result<void> DurableAppBackupStore::keep(
+    std::string_view user, const AppBackup& entry, std::span<const std::byte> bytes)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    // The bytes first: a crash between the two leaves bytes no list names, never an entry without its bytes
+    const String blob = blob_of(entry.backup_id);
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (auto written = detail::write_blob(*blobs_, blob, text); !written)
+        return written;
+    Kept kept { String(user, allocator_), StoredAppBackup(allocator_) };
+    kept.backup.seq   = ++seq_;
+    kept.backup.entry = AppBackup(entry, allocator_);
+    kept_.push_back(std::move(kept));
+    if (auto saved = save(); !saved)
+    {
+        kept_.pop_back(); // what is not saved is not kept
+        std::ignore = blobs_->remove(blob);
+        return saved;
+    }
+    return {};
+}
+
+Result<void> DurableAppBackupStore::drop(std::string_view user, std::span<const std::string_view> backup_ids)
+{
+    return erase(user, backup_ids);
+}
+
+Result<void> DurableAppBackupStore::forget(std::string_view user)
+{
+    return erase(user, std::nullopt);
+}
+
+Result<void> DurableAppBackupStore::erase(
+    std::string_view user, std::optional<std::span<const std::string_view>> backup_ids)
+{
+    const std::scoped_lock lock(mutex_);
+    // Said even when nothing is listed: what a later version kept of this account is still there
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    // The bytes first: a crash between the two leaves an entry to erase again, never bytes. What could not be
+    // erased stays listed, and the call fails once the rest is gone.
+    Result<void> outcome;
+    const std::size_t erased = std::erase_if(kept_,
+        [&](const Kept& item)
+        {
+            const std::string_view id = item.backup.entry.backup_id;
+            if (item.user != user || (backup_ids && std::ranges::find(*backup_ids, id) == backup_ids->end()))
+                return false;
+            if (auto removed = blobs_->remove(blob_of(id)); !removed)
+            {
+                outcome = std::unexpected(removed.error());
+                return false;
+            }
+            extras_->forget(path_of("backup", id, allocator_));
+            return true;
+        });
+    if (erased != 0)
+    {
+        if (auto saved = save(); !saved)
+            return saved;
+    }
+    return outcome;
 }
 
 // The sync data.

@@ -44,6 +44,7 @@ mod requests;
 mod saves;
 mod sources;
 mod sync;
+mod telemetry;
 
 pub use account::ACTIVITY_KINDS;
 pub use admin::{AdminDevicesOptions, AdminList, AdminRequestsOptions, Approval};

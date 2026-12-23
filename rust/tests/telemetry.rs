@@ -1,0 +1,384 @@
+//! Telemetry (SPEC.md § 5.10) without a server: the specification's vectors,
+//! what an app asks its user, and what it makes of their answer.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use lantern_protocol::client::Entropy;
+use lantern_protocol::error::Error;
+use lantern_protocol::generated::models::{
+    ClientApp, HandshakeTelemetry, Telemetry, TelemetryEntry, TelemetryHomebrew, TelemetryPlay,
+    TelemetrySystem,
+};
+use lantern_protocol::telemetry::{
+    Agreement, Choice, Plan, Readings, document, is_consent, is_console_id, minutes_played,
+    new_console_id, plan, read, week_of, week_start,
+};
+use serde_json::{Value, json};
+
+const CONSENT: &str = "Zk3vQ0s1T9bXhR7mWc2LpA";
+
+struct Counter;
+impl Entropy for Counter {
+    fn fill(&self, buffer: &mut [u8]) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst).to_le_bytes();
+        for (i, byte) in buffer.iter_mut().enumerate() {
+            *byte = n[i % 8];
+        }
+    }
+}
+
+fn vectors(kind: &str) -> Vec<Value> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../spec/vectors/telemetry.json"
+    );
+    let all: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let cases = all[kind].as_array().unwrap().clone();
+    assert!(!cases.is_empty());
+    cases
+}
+
+fn sent(name: &str) -> Telemetry {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../spec/vectors/telemetry.json"
+    );
+    let all: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    serde_json::from_value(all["sent"][name].clone()).unwrap()
+}
+
+#[test]
+fn the_minutes_of_a_week() {
+    // L-5.10-17
+    for case in vectors("minutes") {
+        let text = |key: &str| case[key].as_str().unwrap();
+        let found = minutes_played(&sent(text("document")), text("title_id"), text("week"));
+        assert_eq!(
+            (json!(found.minutes), json!(found.whole)),
+            (case["minutes"].clone(), case["whole"].clone()),
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+fn choice(choice: Option<&Choice>) -> Value {
+    choice.map_or(Value::Null, |c| {
+        let mut out = json!({"sections": c.sections, "uses": c.uses});
+        if c.uses.iter().any(|u| u == "history") {
+            out["history_days"] = json!(c.history_days);
+        }
+        out
+    })
+}
+
+#[test]
+fn the_plans() {
+    // L-5.10-4, L-5.10-6, L-5.10-10
+    for case in vectors("plans") {
+        let agreed = case["agreed"].is_object().then(|| {
+            let mut kept = case["agreed"].clone();
+            if kept.get("consent").is_none() {
+                kept["consent"] = CONSENT.into();
+            }
+            Agreement::from_json(&kept).unwrap()
+        });
+        let said: HandshakeTelemetry = serde_json::from_value(case["telemetry"].clone()).unwrap();
+        let found = plan(Some(&said), case["history_days"].as_i64(), agreed.as_ref());
+        assert_eq!(
+            (choice(found.ask.as_ref()), choice(found.send.as_ref())),
+            (case["ask"].clone(), case["send"].clone()),
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn the_documents() {
+    // L-5.10-15, L-5.10-20, L-5.10-21
+    for case in vectors("documents") {
+        let found = read(&case["document"]);
+        if let Some(kept) = case.get("kept") {
+            let mut found = found.unwrap();
+            found.insert("schema".to_owned(), 1.into());
+            assert_eq!(&Value::Object(found), kept, "{}", case["name"]);
+        } else {
+            assert_eq!(
+                (case["status"].as_i64(), case["code"].as_str()),
+                (Some(400), Some("bad_request"))
+            );
+            assert!(
+                matches!(found, Err(Error::Document { .. })),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+}
+
+/// What the vectors leave out of what a server refuses.
+#[test]
+fn what_a_document_may_not_be() {
+    // L-5.10-20
+    let good = json!({
+        "consent": CONSENT, "uses": ["view"], "app": {"name": "ExampleShelf", "version": "2.7.0"},
+    });
+    let week =
+        |first: &str, last: &str| json!({"first_week": first, "last_week": last, "titles": []});
+    assert!(read(&good).is_ok());
+    for (field, bad, at) in [
+        ("app", json!({"name": "ExampleShelf"}), "app"),
+        ("app", json!({"name": " ", "version": "1"}), "app.name"),
+        ("uses", json!(["view", "view"]), "uses"),
+        ("uses", json!(["view", "View"]), "uses"),
+        ("refused", json!([1]), "refused"),
+        ("system", json!([]), "system"),
+        (
+            "system",
+            json!({"custom": {"version": "1"}}),
+            "system.custom",
+        ),
+        ("system", json!({"model": "Switch OLED"}), "system.model"),
+        (
+            "system",
+            json!({"modules": vec![json!({"name": "Agent"}); 65]}),
+            "system.modules",
+        ),
+        (
+            "system",
+            json!({"modules": [{"name": "Agent"}, {"id": "org.example.agent"}]}),
+            "system.modules[1]",
+        ),
+        ("apps", json!({}), "apps"),
+        ("homebrew", json!([{"version": "1"}]), "homebrew"),
+        (
+            "homebrew",
+            json!([{"name": "Radio", "source": "elsewhere"}]),
+            "homebrew[0].source",
+        ),
+        ("play", week("2026-W40", "2026-W52"), "play"),
+        ("play", week("2026-W52", "2026-W51"), "play"),
+        ("play", week("2026-W52", "2026-W54"), "play.last_week"),
+    ] {
+        let mut document = good.clone();
+        document[field] = bad;
+        let Err(Error::Document { message, field }) = read(&document) else {
+            unreachable!("{document} is taken");
+        };
+        assert_eq!(field, format!("telemetry.{at}"), "{message}");
+    }
+    assert!(read(&json!([])).is_err());
+}
+
+fn offer() -> HandshakeTelemetry {
+    let said =
+        json!({"sections": ["system", "apps", "play"], "uses": ["view", "statistics", "history"]});
+    serde_json::from_value(said).unwrap()
+}
+
+fn planned(history_days: Option<i64>, agreed: Option<&Agreement>) -> Plan {
+    plan(Some(&offer()), history_days, agreed)
+}
+
+fn answered(plan: &Plan, sections: &[&str], uses: &[&str]) -> Agreement {
+    plan.answered(sections, uses, &Counter).unwrap()
+}
+
+#[test]
+fn an_agreement_from_the_first_question_to_the_last() {
+    // L-5.10-9, L-5.10-10, L-5.10-14: what was refused is not asked again; a new consent only for a yes.
+    let first = planned(Some(30), None);
+    assert_eq!(first.send, None);
+    let none = answered(&first, &[], &[]);
+    assert_eq!(none.consent, None);
+    let then = planned(Some(30), Some(&none));
+    assert_eq!((then.ask, then.send), (None, None));
+
+    let some = answered(&first, &["system"], &["view", "history"]);
+    assert!(is_consent(some.consent.as_deref().unwrap()));
+    let then = planned(Some(30), Some(&some));
+    assert_eq!(then.ask, None);
+    assert_eq!(then.refused, ["apps", "play"]);
+    assert_eq!(
+        choice(then.send.as_ref()),
+        json!({"sections": ["system"], "uses": ["view", "history"], "history_days": 30})
+    );
+
+    let more = planned(None, Some(&some)); // the history is now kept without a limit
+    assert_eq!(
+        choice(more.ask.as_ref()),
+        json!({"sections": [], "uses": ["history"], "history_days": null})
+    );
+    assert_eq!(more.send, then.send, "until they answer, as it was");
+    let refused = answered(&more, &[], &[]);
+    assert_eq!(refused.consent, some.consent);
+    assert_eq!(refused.history_days, Some(30));
+    assert_eq!(planned(None, Some(&refused)).ask, None);
+    let accepted = answered(&more, &[], &["history"]);
+    assert!(accepted.consent.is_some() && accepted.consent != some.consent);
+    assert_eq!(
+        choice(planned(None, Some(&accepted)).send.as_ref()),
+        json!({"sections": ["system"], "uses": ["view", "history"], "history_days": null})
+    );
+    assert!(then.answered(&[], &["view"], &Counter).is_err());
+    assert!(first.answered(&[], &["messages"], &Counter).is_err());
+    assert!(first.answered(&["homebrew"], &[], &Counter).is_err());
+}
+
+#[test]
+fn an_agreement_is_kept_as_json() {
+    let first = planned(None, None);
+    let limited = answered(
+        &planned(Some(30), None),
+        &["apps"],
+        &["statistics", "history"],
+    );
+    for agreed in [
+        Agreement::default(),
+        answered(&first, &[], &[]),
+        answered(&first, &["system"], &["view"]),
+        answered(&first, &["system"], &["view", "history"]),
+        limited.without(&["history"]),
+        limited,
+    ] {
+        assert_eq!(Agreement::from_json(&agreed.to_json()).unwrap(), agreed);
+    }
+    let kept = answered(&first, &["system"], &["view"]).to_json();
+    let with = |key: &str, value: Value| {
+        let mut out = kept.clone();
+        out[key] = value;
+        out
+    };
+    let newer = Agreement::from_json(&with("schema", 2.into()));
+    assert!(matches!(newer, Err(Error::NewerSchema { schema: 2, .. })));
+    for bad in [
+        json!({}),
+        json!([]),
+        with("schema", "1".into()),
+        with("consent", "short".into()),
+        with("uses", json!(["view", "view"])),
+        with("history_days", (-1).into()),
+        with("told", json!({"sections": []})),
+    ] {
+        let found = Agreement::from_json(&bad);
+        assert!(matches!(found, Err(Error::Document { .. })), "{bad}");
+    }
+}
+
+#[test]
+fn what_was_stopped_is_the_users_own_choice() {
+    // L-5.10-11, L-5.10-32
+    let agreed = answered(
+        &planned(Some(30), None),
+        &["system", "play"],
+        &["view", "history"],
+    );
+    let mut entry = TelemetryEntry::default();
+    entry.stopped = vec!["play".to_owned(), "history".to_owned()];
+    let after = agreed.taking(&entry);
+    assert_eq!(after.sections, ["system"]);
+    assert_eq!(after.uses, ["view"]);
+    assert_eq!(after.history_days, Some(0));
+    assert_eq!(after.consent, agreed.consent);
+    assert_eq!(planned(Some(30), Some(&after)).ask, None);
+    let over = planned(Some(30), Some(&agreed.ended()));
+    assert_eq!((over.ask, over.send), (None, None));
+}
+
+fn app() -> ClientApp {
+    ClientApp::new("ExampleShelf", "2.7.0")
+}
+
+fn system(version: &str) -> TelemetrySystem {
+    let mut system = TelemetrySystem::default();
+    system.model = Some("switch-oled".to_owned());
+    system.version = Some(version.to_owned());
+    system
+}
+
+#[test]
+fn a_document_holds_what_was_agreed_to_alone() {
+    // L-5.10-4, L-5.10-16, L-5.10-18
+    let agreed = answered(
+        &planned(None, None),
+        &["system", "apps"],
+        &["view", "history"],
+    );
+    let plan = planned(None, Some(&agreed));
+    let mut radio = TelemetryHomebrew::default();
+    radio.name = Some("Pocket Radio".to_owned());
+    let mut weeks = TelemetryPlay::default();
+    (weeks.first_week, weeks.last_week) = ("2026-W52".to_owned(), "2026-W52".to_owned());
+    let mut known = system("23.0.1");
+    let _ = known.extra.insert("serial".to_owned(), "fictional".into());
+    let made = document(
+        &plan,
+        &app(),
+        Readings {
+            system: Some(known.clone()),
+            apps: Some(Vec::new()),
+            homebrew: Some(vec![radio]),
+            play: Some(weeks),
+        },
+    );
+    assert_eq!(
+        serde_json::to_value(made.unwrap().unwrap()).unwrap(),
+        json!({
+            "schema": 1,
+            "consent": agreed.consent,
+            "uses": ["view", "history"],
+            "history_days": null,
+            "refused": ["play"],
+            "app": {"name": "ExampleShelf", "version": "2.7.0"},
+            "system": {"model": "switch-oled", "version": "23.0.1"},
+            "apps": [],
+        })
+    );
+    let of = |system| Readings {
+        system: Some(system),
+        ..Readings::default()
+    };
+    let unread = document(&plan, &app(), of(known)).unwrap().unwrap();
+    assert_eq!(unread.apps, None, "not known is not empty");
+    let before = document(&planned(None, None), &app(), of(system("23.0.1")));
+    assert_eq!(before.unwrap(), None);
+    let long = document(&plan, &app(), of(system(&"x".repeat(65))));
+    assert!(matches!(long, Err(Error::Document { field, .. }) if field.ends_with("version")));
+}
+
+#[test]
+fn weeks_and_ids() {
+    for (date, week) in [
+        ((2026, 12, 21), "2026-W52"),
+        ((2027, 1, 3), "2026-W53"),
+        ((2027, 1, 4), "2027-W01"),
+        ((2024, 12, 30), "2025-W01"),
+        ((1970, 1, 1), "1970-W01"),
+    ] {
+        assert_eq!(week_of(date.0, date.1, date.2).as_deref(), Some(week));
+    }
+    assert_eq!(week_of(2026, 2, 29), None);
+    assert_eq!(week_of(2026, 13, 1), None);
+    assert_eq!(week_start("2026-W52"), Some((2026, 12, 21)));
+    assert_eq!(week_start("2026-W53"), Some((2026, 12, 28)));
+    for bad in [
+        "2026-W54",
+        "2025-W53",
+        "2026-W00",
+        "0000-W01",
+        "2026-W52\n",
+        "2026-12-21",
+        "",
+    ] {
+        assert_eq!(week_start(bad), None, "{bad:?}");
+    }
+    // L-5.10-19
+    let ids: HashSet<String> = (0..50).map(|_| new_console_id(&Counter)).collect();
+    assert_eq!(ids.len(), 50);
+    assert!(ids.iter().all(|id| is_console_id(id)));
+}

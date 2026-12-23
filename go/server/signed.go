@@ -144,11 +144,14 @@ func (s *Server) readBody(r *http.Request) ([]byte, *Problem) {
 }
 
 // signedBodyLimit is how much of a body a signature covers at most: a document's 1 MiB, or, on the routes that take
-// a save or a chunk of one, what they take.
+// a save, a chunk of one or telemetry, what they take.
 func (s *Server) signedBodyLimit(r *http.Request) int64 {
 	if s.saves != nil && (r.Method == http.MethodPost || r.Method == http.MethodPatch) &&
 		(strings.HasPrefix(r.URL.Path, s.base+"/v1/saves/") || strings.HasPrefix(r.URL.Path, s.base+"/v1/uploads/")) {
 		return max(s.saveLimits.Body, s.saveLimits.Chunk)
+	}
+	if s.telemetrySent(r) {
+		return max(int64(s.telemetry.Settings().Size), bodyLimit)
 	}
 	return int64(bodyLimit)
 }

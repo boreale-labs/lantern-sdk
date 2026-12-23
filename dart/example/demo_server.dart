@@ -79,6 +79,7 @@ Future<void> main(List<String> arguments) async {
       about: demoAbout(),
       activity: auth == null ? null : MemoryActivity(),
       messages: auth == null ? null : MemoryMessages(),
+      messageParts: const MessageParts(),
       requests: auth == null ? null : MemoryRequests(),
       sync: auth == null ? null : MemorySyncStore(),
       events: const EventOptions(),

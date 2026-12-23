@@ -57,6 +57,9 @@ def load_cpp_generator():
 # The sync values (gen_types.py's VALUES) given accessors here.
 C_VALUES = {"Wish"}
 
+# The documents of the C++ library that the C API does not read yet.
+CPP_ONLY = {"telemetry.json", "telemetry-entries.json", "telemetry-entry.json"}
+
 
 def snake(name):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
@@ -90,14 +93,8 @@ class Model:
         g = gt.Generator(schemas)
         self.documents = []  # (file, C++ reader, C++ type)
         for file, function, type_name, direction in gt.DOCUMENTS:
-            schema = schemas.files[file]
-            named = g.ref_name(schema, file)
-            if named:
-                target, _, _ = schemas.resolve_ref(f"common.json#/$defs/{named}", file)
-                name = g.object_type(target, "common.json", gt.NAMED[named])
-            else:
-                name = g.object_type(schema, file, type_name)
-            if direction == "read":
+            name = g.document_type(file, type_name)
+            if direction == "read" and file not in CPP_ONLY:
                 self.documents.append((file, function, name))
         # The values of a sync item the C API reads through accessors (the
         # C++ library's read_wish); `installed` is read by hand (lantern.h),
