@@ -59,6 +59,9 @@ void main() {
     });
     test('answers, views and recipients, in $where', () => _said(open()));
     test('the images, in $where', () => _images(open()));
+    test('the consoles a message was chosen for, in $where', () async {
+      await _targets(open());
+    });
   }
 }
 
@@ -414,6 +417,41 @@ Future<void> _said(MessageStore store) async {
   await store.purge(_at, _at);
   expect(await store.answers('lea'), isEmpty, reason: 'gone with the message');
   expect(await store.recipients('a'), isEmpty);
+}
+
+// [L-5.9-48] [L-5.9-51]
+Future<void> _targets(MessageStore store) async {
+  Target target(String console, String homebrew, String device) =>
+      Target(console: console, homebrew: homebrew, device: device);
+  final shelf = target('console-1', _shelf, 'Switch');
+  final notes = target('console-1', _notes, 'Switch');
+  final other = target('console-2', _shelf, 'Deck');
+  Future<Map<String, List<Object?>>> kept([String? user]) async => {
+    for (final MapEntry(key: id, value: found) in (await store.targets(
+      user,
+    )).entries)
+      id: [for (final t in found) (t.console, t.homebrew, t.device)],
+  };
+  List<Object?> are(List<Target> targets) => [
+    for (final t in targets) (t.console, t.homebrew, t.device),
+  ];
+
+  await store.add(_rich('a', user: 'lea'), const [], [shelf, notes, other]);
+  await store.add(_rich('b', user: 'noa'), const [], [shelf]);
+  await store.add(_rich('c', user: 'lea'));
+  expect(await kept('lea'), {
+    'a': are([shelf, notes, other]),
+  });
+  expect((await kept()).keys, unorderedEquals(['a', 'b']));
+  await store.untarget(TelemetryKey('lea', shelf.console, shelf.homebrew));
+  expect(await kept(), {
+    'a': are([notes, other]),
+    'b': are([shelf]),
+  });
+  await store.untarget();
+  expect(await kept(), {'a': isEmpty, 'b': isEmpty});
+  await store.forget('noa');
+  expect(await kept(), {'a': isEmpty});
 }
 
 Future<void> _images(MessageStore store) async {

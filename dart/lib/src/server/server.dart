@@ -452,6 +452,8 @@ final class LanternServer extends _Core
   MessageParts _parts;
   // Whether the views kept are still to be erased, the server taking none
   bool _viewsToErase;
+  // Whether the consoles messages were chosen for are, it having no telemetry
+  bool _targetsToErase;
 
   /// What the consoles say of themselves (SPEC.md § 5.10), for the server's own
   /// pages; `null` without [ServerOptions.telemetry]. Call its
@@ -490,6 +492,7 @@ final class LanternServer extends _Core
       _messageLimits = o.messageLimits,
       _parts = o.messageParts,
       _viewsToErase = o.messages != null && !o.messageParts.views,
+      _targetsToErase = o.messages != null && o.telemetry == null,
       _messageMinute = _Limiter(o.messageLimits.perMinute, 60),
       _messageDay = _Limiter(o.messageLimits.perDay, 86400),
       _sync = o.sync,
@@ -514,11 +517,12 @@ final class LanternServer extends _Core
             exists: (user) async =>
                 await _pairingGate().auth.accounts.account(user) != null,
             clock: _now,
+            unchosen: _unchosen,
             settings: o.telemetrySettings,
           );
-    if (_viewsToErase) {
+    if (_viewsToErase || _targetsToErase) {
       // At once; what fails is tried again with the next message
-      unawaited(_messagesLock.run(_eraseViews).catchError((Object _) {}));
+      unawaited(_messagesLock.run(_eraseUnshared).catchError((Object _) {}));
     }
     final hub = _hub;
     if (hub != null || _requests != null) {

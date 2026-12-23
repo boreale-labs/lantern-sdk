@@ -523,6 +523,9 @@ final class TelemetryRecords {
   /// Whether there is such an account.
   final Future<bool> Function(String user) _exists;
 
+  /// Called when the use `messages` of an entry stops.
+  final Future<void> Function(StoredTelemetry entry)? _unchosen;
+
   final int Function() _clock;
   TelemetrySettings _settings;
   Future<void> _work = Future<void>.value();
@@ -539,15 +542,21 @@ final class TelemetryRecords {
   /// the devices, of an account or of everyone's, that still have a token, and
   /// whether there is such an account. The [clock] is in Unix seconds.
   ///
+  /// [unchosen] is called when the use `messages` of an entry stops, by whatever
+  /// way, before anything of it is erased: the messages chosen by it name its
+  /// console no more (L-5.9-51). It must not wait for a method of this class.
+  ///
   /// Throws a [DocumentException] for settings outside of SPEC.md § 5.10.
   TelemetryRecords(
     this.store, {
     required Future<Set<String>> Function([String? user]) devices,
     required Future<bool> Function(String user) exists,
     required int Function() clock,
+    Future<void> Function(StoredTelemetry entry)? unchosen,
     TelemetrySettings settings = const TelemetrySettings(),
   }) : _devices = devices,
        _exists = exists,
+       _unchosen = unchosen,
        _clock = clock,
        _settings = _checked(settings);
 
@@ -628,6 +637,12 @@ final class TelemetryRecords {
     }
   }
 
+  /// Erases what is to go of the telemetry of [user], or, once a minute at most,
+  /// of everyone's: for what depends on it.
+  Future<void> settle([String? user]) => _alone(
+    () async => user == null ? await _sweepWhenDue() : await _ofUser(user),
+  );
+
   /// The account's entries as they stand now, the last received first.
   Future<List<StoredTelemetry>> _ofUser(String user) async {
     await _sweepWhenDue();
@@ -650,7 +665,7 @@ final class TelemetryRecords {
     if (!known.contains(e.deviceId)) {
       // Signed out or revoked: as if all was stopped (L-5.10-33)
       if (await _exists(e.key.user)) {
-        await store.drop(e.key, e.consent);
+        await _drop(e, e.consent);
       } else {
         await store.forget(e.key.user);
       }
@@ -662,7 +677,7 @@ final class TelemetryRecords {
     final days = _shorter(e.historyDays, s.historyDays);
     final endless = uses.contains('history') && since != null && days == null;
     if (e.received < _minute(s.days) && !endless) {
-      await store.drop(e.key); // L-5.10-34
+      await _drop(e); // L-5.10-34
       return null;
     }
     // A server that makes other uses of telemetry, none of which is this
@@ -687,11 +702,16 @@ final class TelemetryRecords {
     final document = await _documentOf(e.key);
     unwanted.forEach(document.remove);
     if (since == null || !uses.contains('history')) {
-      return _save(e._with(since: null, uses: uses), document, null);
+      return _save(e._with(since: null, uses: uses), document, null, was: e);
     }
     final held = await store.history(e.key) ?? const TelemetryHistory();
     final (history, from) = _trimmed(held._without(unwanted), since, days);
-    return _save(e._with(since: from, uses: uses), document, history);
+    return _save(
+      e._with(since: from, uses: uses),
+      document,
+      history,
+      was: e,
+    );
   }
 
   Future<JsonObject> _documentOf(TelemetryKey key) async =>
@@ -743,21 +763,37 @@ final class TelemetryRecords {
     );
   }
 
-  /// Keeps an entry, measured.
+  /// Erases an entry; with [ended], remembers that its agreement did.
+  Future<void> _drop(StoredTelemetry e, [String? ended]) async {
+    if (e.uses.contains('messages')) {
+      await _unchosen?.call(e);
+    }
+    await store.drop(e.key, ended);
+  }
+
+  /// Keeps an entry, measured, in place of [was].
   Future<StoredTelemetry> _save(
     StoredTelemetry entry,
     JsonObject document,
-    TelemetryHistory? history,
-  ) async => store.save(
-    entry._with(
-      since: entry.since,
-      sections: _of(telemetrySections, document.keys.toList()),
-      size: utf8Length(jsonEncode(document)),
-      historySize: history == null ? 0 : utf8Length(jsonEncode(history)),
-    ),
-    document,
-    history,
-  );
+    TelemetryHistory? history, {
+    required StoredTelemetry? was,
+  }) async {
+    if (was != null &&
+        was.uses.contains('messages') &&
+        !entry.uses.contains('messages')) {
+      await _unchosen?.call(was);
+    }
+    return store.save(
+      entry._with(
+        since: entry.since,
+        sections: _of(telemetrySections, document.keys.toList()),
+        size: utf8Length(jsonEncode(document)),
+        historySize: history == null ? 0 : utf8Length(jsonEncode(history)),
+      ),
+      document,
+      history,
+    );
+  }
 
   // Reading.
 
@@ -813,6 +849,26 @@ final class TelemetryRecords {
         }
         return store.history(key);
       });
+
+  /// Gives to [write] those of the [entries] of [user] that a message may still
+  /// be chosen by, as they stand now: the use `messages` is in effect, under the
+  /// agreement they were read with. None stops until [write] is done, so that a
+  /// message is written whole before, or not for it (L-5.9-51). [write] must not
+  /// wait for another method of this class, which would wait for it.
+  Future<T> chosen<T>(
+    String user,
+    Iterable<StoredTelemetry> entries,
+    Future<T> Function(List<StoredTelemetry> chosen) write,
+  ) {
+    final asked = {for (final e in entries) (e.key, e.consent)};
+    return _alone(
+      () async => write([
+        for (final e in await _ofUser(user))
+          if (e.uses.contains('messages') && asked.contains((e.key, e.consent)))
+            e,
+      ]),
+    );
+  }
 
   /// An entry as its account reads it.
   TelemetryEntry entryDocument(StoredTelemetry e, {int? schema}) {
@@ -917,10 +973,13 @@ final class TelemetryRecords {
       historyDays: hasHistory ? document.historyDays : null,
     );
     if (!hasHistory) {
-      return (await _save(entry, kept, null), old == null);
+      return (await _save(entry, kept, null, was: old), old == null);
     }
     final (history, since) = await _historyWith(old, entry, kept);
-    return (await _save(entry._with(since: since), kept, history), old == null);
+    return (
+      await _save(entry._with(since: since), kept, history, was: old),
+      old == null,
+    );
   });
 
   /// The history with what changed since the last document, dated by the day
@@ -982,14 +1041,14 @@ final class TelemetryRecords {
   Future<void> stop(TelemetryKey key) => _alone(() async {
     final e = await _find(key);
     if (e != null) {
-      await store.drop(key, e.consent);
+      await _drop(e, e.consent);
     }
   });
 
   /// Stops every entry of [user], as [stop] does.
   Future<void> stopAll(String user) => _alone(() async {
     for (final e in await _ofUser(user)) {
-      await store.drop(e.key, e.consent);
+      await _drop(e, e.consent);
     }
   });
 
@@ -1005,7 +1064,7 @@ final class TelemetryRecords {
         if (use != choice) use,
     ], _settings.uses);
     if (e.uses.contains(choice) && uses.isEmpty) {
-      await store.drop(key, e.consent);
+      await _drop(e, e.consent);
       return true;
     }
     final document = await _documentOf(key);
@@ -1024,6 +1083,7 @@ final class TelemetryRecords {
       ),
       document,
       history,
+      was: e,
     );
     return true;
   });
@@ -1033,7 +1093,7 @@ final class TelemetryRecords {
   Future<void> deviceGone(String user, String deviceId) => _alone(() async {
     for (final e in await store.entries(user)) {
       if (e.deviceId == deviceId) {
-        await store.drop(e.key, e.consent);
+        await _drop(e, e.consent);
       }
     }
   });

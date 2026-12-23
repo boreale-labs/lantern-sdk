@@ -31,6 +31,7 @@ export 'src/server/messages.dart'
         StoredImage,
         StoredMessage,
         Subject,
+        Target,
         UnknownImageException;
 export 'src/server/problem.dart';
 export 'src/server/requests.dart';

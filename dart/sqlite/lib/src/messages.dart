@@ -83,6 +83,15 @@ CREATE TABLE IF NOT EXISTS message_images (
 )
 ''';
 
+// What came after those, in the same way: the messages chosen by telemetry,
+// with their consoles as a JSON list.
+const String _targets = '''
+CREATE TABLE IF NOT EXISTS message_targets (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    targets TEXT NOT NULL
+)
+''';
+
 const String _columns =
     'id, sender, by, user, client_id, created, body, language, reply_to, '
     'subject_kind, subject_platform, subject_ident, level, expires, author, '
@@ -106,8 +115,7 @@ final class SqliteMessages implements MessageStore {
         what: 'messages',
         schema: 1,
         tables: _tables,
-        added: _added,
-        lastAdded: 'message_images',
+        added: const {'message_images': _added, 'message_targets': _targets},
       );
 
   /// Closes the file, once the server has stopped.
@@ -117,6 +125,7 @@ final class SqliteMessages implements MessageStore {
   StoredMessage add(
     StoredMessage message, [
     List<String> to = const <String>[],
+    List<Target>? targets,
   ]) => _file.write(() {
     final old = find(message.sender, message.by, message.clientId);
     if (old != null) {
@@ -173,6 +182,12 @@ final class SqliteMessages implements MessageStore {
       _file.execute('INSERT INTO message_parts VALUES (?, ?, ?, ?, ?)', [
         message.id,
         ...parts,
+      ]);
+    }
+    if (targets != null) {
+      _file.execute('INSERT INTO message_targets VALUES (?, ?)', [
+        message.id,
+        _targetsText(targets),
       ]);
     }
     return kept;
@@ -342,6 +357,42 @@ final class SqliteMessages implements MessageStore {
   ];
 
   @override
+  Map<String, List<Target>> targets([String? user]) => {
+    for (final row in _file.select(
+      'SELECT t.message, t.targets FROM message_targets t '
+      'JOIN messages m ON m.id = t.message WHERE ?1 IS NULL OR m.user = ?1',
+      [user],
+    ))
+      row.text(0): [
+        for (final target in _objects(row.text(1))!)
+          Target(
+            console: target['console']! as String,
+            homebrew: target['homebrew']! as String,
+            device: target['device']! as String,
+          ),
+      ],
+  };
+
+  @override
+  void untarget([TelemetryKey? entry]) => _file.write(() {
+    for (final MapEntry(key: id, value: found) in targets(
+      entry?.user,
+    ).entries) {
+      final left = [
+        if (entry != null)
+          for (final t in found)
+            if (t.console != entry.console || t.homebrew != entry.homebrew) t,
+      ];
+      if (left.length != found.length) {
+        _file.execute(
+          'UPDATE message_targets SET targets = ? WHERE message = ?',
+          [_targetsText(left), id],
+        );
+      }
+    }
+  });
+
+  @override
   void keepImage(StoredImage image, Uint8List data, int time) => _file.write(
     () => _file.execute(
       'INSERT INTO message_images '
@@ -428,6 +479,11 @@ final class SqliteMessages implements MessageStore {
       ),
   ];
 }
+
+String _targetsText(List<Target> targets) => jsonEncode([
+  for (final t in targets)
+    {'console': t.console, 'homebrew': t.homebrew, 'device': t.device},
+]);
 
 String? _json(List<Map<String, Object?>>? value) =>
     value == null ? null : jsonEncode(value);

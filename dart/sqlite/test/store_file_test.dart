@@ -203,6 +203,57 @@ void _checkRichMessages(String path) {
   store.close();
 }
 
+const Target _salon = Target(
+  console: _console,
+  homebrew: _shelf,
+  device: 'Console du salon d\'été',
+);
+const Target _deck = Target(
+  console: 'Hq3mUe5YpB0dWt6KoGx9Cr',
+  homebrew: 'org.example.frostline-notes',
+  device: 'Deck',
+);
+
+void _fillTargets(String path) {
+  final store = SqliteMessages.open(path);
+  for (final (at, targets) in [
+    [_salon, _deck],
+    [_deck],
+    null,
+  ].indexed) {
+    store.add(
+      StoredMessage(
+        id: 'm_${at + 1}',
+        sender: 'server',
+        by: 'ada',
+        user: 'lea',
+        clientId: 'client-000000000${at + 1}',
+        created: _at + 1800,
+        body: 'Hello',
+      ),
+      const [],
+      targets,
+    );
+  }
+  store
+    ..untarget(TelemetryKey('lea', _deck.console, _deck.homebrew))
+    ..close();
+}
+
+void _checkTargets(String path) {
+  final store = SqliteMessages.open(path);
+  expect(store.every(), hasLength(3));
+  final kept = store.targets();
+  expect(kept.keys, unorderedEquals(['m_1', 'm_2']));
+  final salon = kept['m_1']!.single;
+  expect(
+    [salon.console, salon.homebrew, salon.device],
+    [_salon.console, _salon.homebrew, _salon.device],
+  );
+  expect(kept['m_2'], isEmpty);
+  store.close();
+}
+
 const String _console = 'k7Xc2Rj9TqLw4VbZs81NfA';
 const String _shelf = 'org.example.exampleshelf';
 const String _consent = 'Zk3vQ0s1T9bXhR7mWc2LpA';
@@ -332,6 +383,9 @@ void main() {
     final rich = '${folder.path}/rich $name';
     _fillRichMessages(rich);
     _checkRichMessages(rich);
+    final targets = '${folder.path}/targets $name';
+    _fillTargets(targets);
+    _checkTargets(targets);
     final telemetry = '${folder.path}/telemetry $name';
     _fillTelemetry(telemetry);
     _checkTelemetry(telemetry);
@@ -370,6 +424,7 @@ void main() {
     ('activity', _fillActivity, _checkActivity, '_2'),
     ('messages', _fillMessages, _checkMessages, '_2'),
     ('rich-messages', _fillRichMessages, _checkRichMessages, _picture),
+    ('message-targets', _fillTargets, _checkTargets, _console),
     ('telemetry', _fillTelemetry, _checkTelemetry, _console),
   ]) {
     test('the Python store and this one read each other\'s $kind', () async {
@@ -420,8 +475,12 @@ void main() {
       expect(source, contains('\nSCHEMA = 1\n'));
       final tables = [
         _pythonTables(source, 'TABLES'),
-        // Those that hold what a message has beyond its text
-        if (what == 'messages') _pythonTables(source, 'ADDED'),
+        // Those that hold what a message has beyond its text, and the consoles
+        // it was chosen for
+        if (what == 'messages') ...[
+          _pythonTables(source, 'ADDED'),
+          _pythonTables(source, 'TARGETS'),
+        ],
       ].join(';\n');
       final path = '${folder.path}/$what';
       open(path);
@@ -448,6 +507,7 @@ void main() {
     expect(store.every().single.rich, isNull);
     expect(store.answer('lea', 'm_0', 'yes', _at), isTrue);
     expect(store.recipients('m_0').single.answer?.choice, 'yes');
+    expect(store.targets(), isEmpty);
     store.close();
     final db = sqlite3.open(path);
     expect(db.userVersion, 1);

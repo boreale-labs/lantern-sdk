@@ -37,8 +37,8 @@ telemetry.close();
   the folder's rights). A link in its place is refused.
 - **Versioned**: a file written by a newer version is refused
   (`StoreSchemaException`) and left as it is. A file of `SqliteMessages` from before
-  the messages' blocks, images and buttons gains their tables and keeps its
-  schema, so an older version still opens it.
+  the messages' blocks, images, buttons and chosen consoles gains their tables and
+  keeps its schema, so an older version still opens it.
 - **Erased for good**: `SqliteTelemetry` overwrites what it erases, in its file
   and in its journal. Keep its file out of backups: a copy would hold what its
   user erased.
