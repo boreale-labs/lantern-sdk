@@ -1320,7 +1320,8 @@ Result<StoredMessage> Server::write_message(const ServerMessage& message, const 
     if (!written)
         return std::unexpected(written.error());
     written->client_id = *client_id;
-    auto kept          = write_as_server(state, *written, message.by);
+    const detail::Underway::Work work(state.underway);
+    auto kept = write_as_server(state, *written, message.by);
     if (!kept)
         return std::unexpected(error_of(kept.error()));
     return StoredMessage(std::move(kept->message), allocator);
@@ -1355,6 +1356,7 @@ Result<Vector<StoredMessage>> Server::write_to_consoles(
     Vector<StoredMessage> out(allocator);
     for (const std::string_view user : users)
     {
+        const detail::Underway::Work work(state.underway);
         // The same send gives an account the same message, whatever it gives the others
         String named(*send, state.allocator);
         named.push_back('\n');

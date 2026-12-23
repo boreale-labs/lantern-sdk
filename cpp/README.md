@@ -719,6 +719,8 @@ with nothing to say yet is a `ServerResponse` with `hold_ms`: the adapter waits 
 request (`resumed`, `waited_ms`), whose token is looked at again: `401` once it is revoked or its account
 deleted, `403` once the account is frozen. An adapter that does neither must leave `events` off. An account deleted
 takes its events with it, so that one made again with its name reads none of them.
+The deletion first waits for the requests being handled, so that none of them writes for the account after it is
+erased; it waits for no client: a save whose body comes slowly has its token looked at again once it is there.
 `unit/server_events_tests.cpp` plays both with a clock of its own, so that no test sleeps.
 
 **Peers** (§ 19.3; `options.grant_seed`, the 32 bytes of an Ed25519 key, and `grant_lifetime`,

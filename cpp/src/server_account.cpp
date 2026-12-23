@@ -485,6 +485,10 @@ void note_activity(const ServerState& state, StoredActivity item)
 {
     if (state.activity == nullptr)
         return;
+    // An account deleted meanwhile keeps nothing (L-5.7-7)
+    const Underway::Work work(state.underway);
+    if (const auto account = state.accounts->account(item.user, state.allocator); !account || !*account)
+        return;
     const std::int64_t now = state.clock->unix_seconds();
     bool purges            = false;
     {

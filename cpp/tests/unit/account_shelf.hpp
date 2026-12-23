@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -47,7 +48,7 @@ class CountingRandom final : public RandomSource
     }
 
   private:
-    std::uint64_t counter_ = 0;
+    std::atomic<std::uint64_t> counter_ = 0;
 };
 
 class FakeClock final : public Clock
