@@ -698,6 +698,8 @@ auto week = server->rankings();                          // every Monday (UTC): 
   the apps ask them again.
 - A list has 3 to 20 games of the library, of which a caller gets those it may see; under 3, it has none. Only accounts
   get them, even where the library is public. A ranking that the `Library` gives by itself is left out.
+- Each `title_id` is a game of its own: two editions of one game are counted apart, here as in the other languages'
+  servers. The specification lets a server that knows them count them as one; none does so far.
 - Turning the use off erases the lists. What a person stops is out of the next count.
 - A `TelemetryStore` of your own keeps them with `keeps_rankings()`, `rankings()` and `keep_rankings()`, and the number
   that each user was told, `StoredTelemetry::rankings_accounts`. One without them still works: the use `rankings` is then
@@ -753,6 +755,9 @@ deleted, `403` once the account is frozen. An adapter that does neither must lea
 takes its events with it, so that one made again with its name reads none of them.
 The deletion first waits for the requests being handled, so that none of them writes for the account after it is
 erased; it waits for no client: a save whose body comes slowly has its token looked at again once it is there.
+Your own pages delete an account with `Server::delete_account(name)`, which does all of this. An `AccountStore` knows
+nothing of the other stores: after an account was deleted straight in it, or in your database, call it all the same, for
+it then erases what is left (and gives `false`).
 `unit/server_events_tests.cpp` plays both with a clock of its own, so that no test sleeps.
 
 **Peers** (§ 19.3; `options.grant_seed`, the 32 bytes of an Ed25519 key, and `grant_lifetime`,

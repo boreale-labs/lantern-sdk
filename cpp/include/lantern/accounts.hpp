@@ -444,7 +444,8 @@ class AccountStore
         return fail(Category::unsupported, "this store changes no account");
     }
     // Forgets an account at once and whole (§ 5.7): its devices, its
-    // invitations and the pairings approved for it. False when there is none.
+    // invitations and the pairings approved for it. False when there is none. The server erases the rest
+    // (its messages, backups, telemetry…): an app calls Server::delete_account(), not this.
     [[nodiscard]] virtual Result<bool> delete_account(std::string_view /*name*/)
     {
         return fail(Category::unsupported, "this store deletes no account");
