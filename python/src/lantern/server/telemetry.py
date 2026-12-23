@@ -25,6 +25,8 @@ from lantern.telemetry import MAIN_USES, SECTIONS, USES, week_of, week_start
 TELEMETRY_MOST = 4 << 20
 #: The parts of a document whose changes a history holds, and `play`, which it holds by week.
 _PARTS = ("app", "system", "apps", "homebrew")
+#: About two thousand years: a longer history is as good as one without a limit, and a date holds it.
+_DAYS_MOST = 730_000
 
 
 @dataclass(frozen=True)
@@ -368,7 +370,7 @@ class TelemetryRecords:
 
     def _first(self, days: int | None) -> str | None:
         """The first day a history of `days` holds; None without a limit."""
-        return None if days is None else (self.now().date() - timedelta(days=days)).isoformat()
+        return None if days is None else (self.now().date() - timedelta(days=min(days, _DAYS_MOST))).isoformat()
 
     def _trimmed(self, history: TelemetryHistory, since: str, days: int | None) -> tuple[TelemetryHistory, str]:
         """The history and its first day, without what is older than `days` (L-5.10-36)."""

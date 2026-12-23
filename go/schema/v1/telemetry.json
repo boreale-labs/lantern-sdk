@@ -15,6 +15,21 @@
   "allOf": [
     {
       "$ref": "common.json#/$defs/telemetry"
+    },
+    {
+      "description": "What is sent is for a use at least: downloads and history only add to the others.",
+      "properties": {
+        "uses": {
+          "minItems": 1,
+          "contains": {
+            "enum": [
+              "view",
+              "statistics",
+              "messages"
+            ]
+          }
+        }
+      }
     }
   ]
 }

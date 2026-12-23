@@ -677,6 +677,30 @@ TEST_CASE("telemetry: an entry without a use is read as another")
     CHECK_FALSE(telemetry_problem(document).empty()); // a document that is sent has a use
 }
 
+TEST_CASE("telemetry: the entries a server gives, one with no use left too (L-5.10-43)")
+{
+    const json::Document file = vectors();
+    const json::Value* items  = file.root().find("entries");
+    REQUIRE(items != nullptr);
+    REQUIRE_FALSE(items->items().empty());
+    for (const json::Value& item : items->items())
+    {
+        CAPTURE(std::string(item.find("name")->text()));
+        const json::Value& given = *item.find("entry");
+        const auto entry         = read_telemetry_entry(text_of(given));
+        REQUIRE(entry);
+        REQUIRE(*entry);
+        REQUIRE((*entry)->telemetry);
+        const Telemetry& document = *(*entry)->telemetry;
+        CHECK((*entry)->uses.size() == given.find("uses")->items().size());
+        CHECK((*entry)->sections.size() == given.find("sections")->items().size());
+        CHECK(document.uses == (*entry)->uses);
+        CHECK(document.app.name == "ExampleShelf");
+        // A document that is sent needs a use
+        CHECK(telemetry_problem(document).empty() == !document.uses.empty());
+    }
+}
+
 // A console has little memory, and gives its own: a library of 300 games, their updates and 12 weeks of play.
 TEST_CASE("telemetry: what a large document takes of memory")
 {
