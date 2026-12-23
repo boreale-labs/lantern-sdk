@@ -12,6 +12,7 @@ import { WORDS_MAX } from "../variants.ts";
 import type { LocalText, ServerAbout } from "./about.ts";
 import type { Accounts } from "./accounts.ts";
 import type { ActivityStore } from "./activity.ts";
+import type { AppBackupLimits, AppBackupStore, AppBackupsMode } from "./app_backups.ts";
 import type { Deprecated } from "./deprecation.ts";
 import type { EventHub } from "./events.ts";
 import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerResponse } from "./http.ts";
@@ -41,6 +42,7 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   sync: "sync.read",
   "account.read": "account",
   messages: "messages",
+  app_backups: "app_backups",
   telemetry: "account",
 };
 /** Browsers (SPEC.md § 2.5): an origin's form, what a preflight may ask for and what a page may read of an answer. */
@@ -103,6 +105,7 @@ export const ACCOUNT_FAMILIES = new Set([
   "account",
   "account.read",
   "messages",
+  "app_backups",
   "telemetry",
 ]);
 /** Save kinds (SPEC.md § 9.1), and a slot's form. */
@@ -157,6 +160,15 @@ export const ROUTES: Route[] = [
   { pattern: ["saves", "{}", "uploads"], methods: ["POST"], family: "saves", handler: "hUploadOpen" },
   { pattern: ["saves", "{}", "{}"], methods: ["GET", "HEAD", "DELETE"], family: "saves", handler: "hSave" },
   { pattern: ["uploads", "{}"], methods: ["HEAD", "PATCH", "DELETE"], family: "saves", handler: "hUpload" },
+  { pattern: ["app-backups"], methods: ["GET", "HEAD"], family: "app_backups", handler: "hAppBackups" },
+  { pattern: ["app-backups", "{}"], methods: ["POST"], family: "app_backups", handler: "hAppBackupPost" },
+  { pattern: ["app-backups", "{}"], methods: ["DELETE"], family: "app_backups", handler: "hAppBackupsErase" },
+  {
+    pattern: ["app-backups", "{}", "{}"],
+    methods: ["GET", "HEAD", "DELETE"],
+    family: "app_backups",
+    handler: "hAppBackup",
+  },
   { pattern: ["requests"], methods: ["GET", "HEAD", "POST"], family: "requests", handler: "hRequests" },
   { pattern: ["requests", "{}"], methods: ["DELETE"], family: "requests", handler: "hRequest" },
   { pattern: ["server", "icon", "{}"], methods: ["GET", "HEAD"], family: "icon", handler: "hServerIcon" },
@@ -328,15 +340,20 @@ export function encryptionOf(value: { scheme?: unknown; key_id?: unknown }): Enc
   return { scheme: e2e.SCHEME, key_id: value.key_id };
 }
 
-/** Lantern-Save-Encryption: lantern-save-e2e-1; key_id=<16 hex> (SPEC.md § 9.4). */
-export function encryptionHeader(header: string): Encryption {
+/** What Lantern-Save-Encryption says, `<scheme>; key_id=<id>`, of whatever scheme and form. */
+export function encryptionField(header: string): { scheme: string; key_id: string | undefined } {
   const [scheme = "", ...params] = header.split(";");
   let keyId: string | undefined;
   for (const p of params) {
     const eq = p.indexOf("=");
     if (eq > 0 && p.slice(0, eq).trim() === "key_id") keyId = p.slice(eq + 1).trim();
   }
-  return encryptionOf({ scheme: scheme.trim(), key_id: keyId });
+  return { scheme: scheme.trim(), key_id: keyId };
+}
+
+/** Lantern-Save-Encryption: lantern-save-e2e-1; key_id=<16 hex> (SPEC.md § 9.4). */
+export function encryptionHeader(header: string): Encryption {
+  return encryptionOf(encryptionField(header));
 }
 
 /** The bytes a backup begins with: a zip's (in clear), or lantern-save-e2e-1's header and key id (SPEC.md § 9.4). */
@@ -475,6 +492,18 @@ export interface LanternAppOptions {
    * true for everything, or what differs from it (`{ views: false }`). Without it, a text alone.
    */
   messageParts?: Partial<MessageParts> | true;
+  /**
+   * The apps' own backups (SPEC.md § 9.5), encrypted on the device under a key this server never has: where they are
+   * kept (true: MemoryAppBackupStore; FileAppBackupStore keeps them in a folder). `appBackupsMode` turns them on.
+   */
+  appBackups?: AppBackupStore | true;
+  /**
+   * `off` (the default: the family is at 0; what is kept stays, and is given to nobody), `open`, or `closed` (no new
+   * one; those kept are listed, given and erased). `app.appBackupsMode` changes it while the server runs.
+   */
+  appBackupsMode?: AppBackupsMode;
+  /** The largest backup, how many are kept per homebrew, platform and device, and an account's bytes in all. */
+  appBackupLimits?: Partial<AppBackupLimits>;
   /**
    * What the accounts' consoles say of themselves, once their user agreed (SPEC.md § 5.10): where it is kept (true:
    * MemoryTelemetryStore; `SqliteTelemetryStore` of `lantern-protocol/node` in a file). `app.telemetry` gives it to

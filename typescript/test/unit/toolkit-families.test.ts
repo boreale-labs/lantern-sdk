@@ -162,7 +162,7 @@ describe("the handshake of the families that write", () => {
   });
 
   test("the adapters read a body as large as the largest the app takes", async () => {
-    const app = await lantern({ saveBody: 5 << 20 });
+    const app = await lantern({ saveBody: 5 << 20, appBackupLimits: { size: 1 << 20 } });
     assert.equal(app.bodyLimit, (5 << 20) + 1024);
     const data = archive("big", 2 << 20);
     const init = (body: Uint8Array): RequestInit => ({

@@ -5,8 +5,8 @@
  * and with a token bound to its key, with `--admin-writes` (accounts made,
  * then deleted) and `--peer` (a PeerServer of the toolkit's, holding the
  * demo's files). The demo offers every family of draft 0.11: sections, save
- * backups (encrypted ones too), cheat writes, requests, messages and telemetry
- * among them, which the suite writes then deletes. With its token, which holds every scope, the
+ * backups (encrypted ones too), the apps' own backups, cheat writes, requests,
+ * messages and telemetry among them, which the suite writes then deletes. With its token, which holds every scope, the
  * demo reaches every level LEVELS says. Then lantern-static writes
  * the demo as a static library, which the suite's `--static` checks.
  */
@@ -207,6 +207,11 @@ const WITH_TOKEN = [
   "messages.answer",
   "messages.views",
   "messages.event",
+  "app-backups.limits",
+  "app-backups.list",
+  "app-backups.refused",
+  "app-backups.cycle",
+  "app-backups.erase",
   "telemetry.limits",
   "telemetry.list",
   "telemetry.refused",
@@ -238,11 +243,11 @@ const WITH_TOKEN = [
   "sync.installed",
   "sync.malformed",
   "sync.limits",
-  ...["events", "peers", "sync", "telemetry"].map((f) => `features.${f}`),
+  ...["events", "peers", "sync", "app_backups", "telemetry"].map((f) => `features.${f}`),
 ];
 /** The levels the demo reaches with its token (SPEC.md § 17). */
 const LEVELS =
-  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas";
+  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas";
 
 /** A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4). */
 async function demoPeer(app: LanternApp): Promise<{ url: string; discoveryPort: number; close(): Promise<void> }> {
@@ -442,6 +447,28 @@ describe("the conformance suite against the demo, with other settings of telemet
       assert.equal(mine.get("telemetry.cycle") === "PASS", uses.length > 0, report);
       assert.equal(mine.get("telemetry.list"), "PASS", report);
       assert.equal(report.includes("1 entries, 1 without a use in effect"), !uses.includes("view"), report);
+    });
+});
+
+describe("the conformance suite against the demo, the apps' own backups closed or off", () => {
+  for (const appBackupsMode of ["closed", "off"] as const)
+    test(`${appBackupsMode} (L-9.5-1, L-9.5-22)`, async () => {
+      const app = await makeLantern({ appBackupsMode });
+      const served = await listen(app);
+      let report: string;
+      try {
+        ({ report } = await suite(served.url, true));
+      } finally {
+        app.shutdown(1);
+        await served.close();
+      }
+      const mine = new Map(
+        [...report.matchAll(/^(\w+)\s+§ \S+\s+(app-backups\.\S+|features\.app_backups)/gm)].map((m) => [m[2], m[1]]),
+      );
+      assert.ok(mine.size > 0, report);
+      assert.equal([...mine.values()].includes("FAIL"), false, report);
+      assert.equal(mine.get("app-backups.closed") === "PASS", appBackupsMode === "closed", report);
+      assert.equal(mine.get("app-backups.list") === "PASS", appBackupsMode === "closed", report);
     });
 });
 

@@ -7,7 +7,8 @@
  * answers the administration API (deleting accounts included), streams
  * events, signs grants, serves chunk indexes (differential updates, § 22),
  * answers a browser's page (CORS, § 2.5), and keeps sync data, save backups (encrypted ones as
- * sent; MemorySaveStore, FileSaveStore), requests (MemoryRequestStore), each
+ * sent; MemorySaveStore, FileSaveStore), the apps' own backups (§ 9.5, encrypted on
+ * the device; MemoryAppBackupStore, FileAppBackupStore), requests (MemoryRequestStore), each
  * account's activity (MemoryActivityStore), its messages with the
  * administrators (MemoryMessageStore) and what its consoles say of themselves
  * once their user agreed (telemetry, MemoryTelemetryStore), from which it
@@ -51,6 +52,17 @@ export {
 } from "./activity.ts";
 export { type AdapterOptions, fetchHandler, listen, nodeHandler } from "./adapters.ts";
 export { CHEAT_BODY, checkContentDigest, LanternApp, type LanternAppOptions } from "./app.ts";
+export {
+  APP_BACKUPS_MODES,
+  type AppBackupLimits,
+  type AppBackupStore,
+  type AppBackupsMode,
+  appBackupLimits,
+  FileAppBackupStore,
+  MemoryAppBackupStore,
+  newAppBackupId,
+  type StoredAppBackup,
+} from "./app_backups.ts";
 export type { WriteMessageOptions, WriteToConsolesOptions } from "./app_messages.ts";
 export { archiveConsole, packageConsoles } from "./consoles.ts";
 export { Deprecated, type DeprecatedOptions } from "./deprecation.ts";

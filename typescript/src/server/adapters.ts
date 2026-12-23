@@ -245,6 +245,16 @@ export async function listen(
   };
 }
 
+function warnNoRemote(): void {
+  const text =
+    "fetchHandler() without `remote`: callers cannot be told apart, so they share the limits of pairing; give it the caller's address.";
+  // Outside Node (a service worker, some edge runtimes) there is no `process`, or one without warnings.
+  const node = (globalThis as { process?: Partial<NodeJS.Process> }).process;
+  if (typeof node?.emitWarning === "function")
+    node.emitWarning(text, { type: "LanternWarning", code: "LANTERN_NO_REMOTE" });
+  else console.warn(`LanternWarning: ${text}`);
+}
+
 /**
  * A handler of web Requests (the Fetch API's), for Hono and its kind. The
  * request target a signature covers is the URL's path and query as the
@@ -257,11 +267,7 @@ export function fetchHandler(
 ): (request: Request) => Promise<Response> {
   const limit = options.bodyLimit ?? app.bodyLimit;
   // Without it every caller has the address "", and the limits of pairing are shared by all of them.
-  if (options.remote === undefined)
-    process.emitWarning(
-      "fetchHandler() without `remote`: callers cannot be told apart, so they share the limits of pairing; give it the caller's address.",
-      { type: "LanternWarning", code: "LANTERN_NO_REMOTE" },
-    );
+  if (options.remote === undefined) warnNoRemote();
   return async (request) => {
     const url = new URL(request.url);
     const target = url.pathname + url.search;
