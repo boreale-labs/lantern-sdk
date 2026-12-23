@@ -205,7 +205,7 @@ revoked, err := srv.RevokeDevice(ctx, id) // what the account's activity then sa
 
 `About` is in the handshake of every caller, with or without a token: put in it only what may be public.
 
-**What survives a restart.** `sqlitestore.OpenActivity`, `sqlitestore.OpenMessages` and `sqlitestore.OpenTelemetry` keep the activity, the messages and the telemetry in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript and Rust stores (telemetry: Python's and TypeScript's). A link in the file's place is refused, and so is a file written by a newer version (`*sqlitestore.SchemaError`), which is left as it is. A file of messages from a version before their parts gains the tables for them and keeps its schema. `Close` them once the server has stopped. The package registers the `database/sql` driver `sqlite`: a program cannot also import another driver of that name.
+**What survives a restart.** `sqlitestore.OpenActivity`, `sqlitestore.OpenMessages` and `sqlitestore.OpenTelemetry` keep the activity, the messages and the telemetry in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript and Rust stores (telemetry: Python's and TypeScript's). A link in the file's place is refused, and so is a file written by a newer version (`*sqlitestore.SchemaError`), which is left as it is. A file of messages from a version before their parts gains the tables for them and keeps its schema, and so does a file of telemetry from before the rankings. `Close` them once the server has stopped. The package registers the `database/sql` driver `sqlite`: a program cannot also import another driver of that name.
 
 The stores `NewMemory…` forget everything at a restart. Accounts, devices, invitations, requests, saves and sync have no SQLite store in Go yet: a real server implements their interfaces over its own. Every field of what it keeps (`User`, `Device`, `Invitation`, `StoredRequest`, `UploadSession`) is exported, so it can set again what it reads; set them all, since a `Key`, an `Expires` or a `RatingCap` left out gives a device more than was approved.
 
@@ -251,8 +251,9 @@ agreed = agreed.Without("play")
 ```
 
 - `PlanTelemetry` asks for what is new only: a refused section is not asked again, and a longer history than the one agreed to is asked once (`HistoryDays` is `lantern.NoLimit` for one without a limit). A server that does not announce telemetry gets nothing: `Ask` and `Send` are nil.
+- `rankings` puts games in lists that every user of the server sees: the screen says so, and that a game needs `Ask.RankingsAccounts` accounts to be in one, the server owner's own number; at 1 or 2, that others may guess who plays (L-5.10-58). Lowered since, it is asked again, once. Agreed to without `view`, `statistics` nor `messages`, only the play time and the installed apps leave.
 - `Document` leaves out what was not agreed to, says what was refused, and gives an error for what a server would not take. A section left nil is not known, which is not the same as an empty one; `lantern.MinutesPlayed` keeps the two apart when reading.
-- All of it asks for the scope `account`, sending included: ask for it when pairing. `c.Telemetry(ctx)` and `c.TelemetryEntry(ctx, console, homebrew)` give back what the server keeps.
+- All of it asks for the scope `account`, sending included: ask for it when pairing (the rankings, sections of the library, ask for `library` alone). `c.Telemetry(ctx)` and `c.TelemetryEntry(ctx, console, homebrew)` give back what the server keeps.
 - What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and keeping telemetry out of its own backups.
 
 On the server's side:
@@ -293,6 +294,44 @@ err = srv.Telemetry().Sweep(ctx)                                                
   ```
 
   Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was chosen, or agreed anew, is left out: compare what was sent with what was asked. Whenever the use stops, by its user, by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted to the route with `targeted` or `targets` is refused (L-5.9-49). A `MessageStore` of your own keeps them with `Targets`, `Untarget` and what `Add` is given.
+
+### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (§ 5.10, § 6.5):
+
+```go
+srv, err := server.New(lib, server.Options{
+	Accounts:  accounts,
+	Activity:  activity,  // for the most downloaded; without it, the three others
+	Telemetry: telemetry, // sqlitestore.OpenTelemetry keeps the week's lists with the rest
+	TelemetrySettings: server.TelemetrySettings{
+		Uses:             []string{"view", "rankings"},
+		RankingsAccounts: 5, // from how many accounts a game is ranked: 1 or more, 5 by default
+		Rankings:         []string{"most-played", "rising", "most-installed"}, // those the owner wants: all by default
+		Unranked:         []server.Game{{Platform: "switch", TitleID: "0100ABCD00010000"}}, // games the owner leaves out
+	},
+	RankingTitles: map[string]map[string]string{"most-played": {"en": "Most played", "fr": "Les plus joués"}}, // in English by default
+})
+rankings, err := srv.Rankings(ctx) // every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- A game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are over; it is ranked from `RankingsAccounts` of them. No list, page or log says how many, or who.
+- The count is kept with the telemetry and made once a week, by whoever asks first: call `srv.Rankings` on Mondays, or the activity, kept for `Options.ActivityDays`, may no longer hold what the most downloaded need, which also ask for the use `downloads`. Raising the number counts again at once; lowering it asks the users again, and counts only those who agreed to it.
+- A list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get them, even where the library is public. A `SectionSource` that gives a ranking of its own is not listened to for that one.
+- Turning the use off erases the lists. What a person stops is out of the next count.
+- `server.CountRankings` is the rule alone, without a store. A `TelemetryStore` of your own keeps the lists with `Rankings` and `KeepRankings`, and the number each user was told with `StoredTelemetry.RankingsAccounts`.
+
+In an app, they come with the other sections. `lantern.RankingOf` tells which is one, and which: the first app of `Apps` is the first of the list.
+
+```go
+sections, err := c.Sections(ctx)
+for _, section := range sections.Sections {
+	switch lantern.RankingOf(&section) { // "" for a shelf like another, or for a kind of a later version: show its Title
+	case "most-played":
+		showNumbered("The most played", section.Apps, section.Period) // your own words, or section.Title
+	}
+}
+```
 
 ### The apps' own backups
 

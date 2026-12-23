@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,10 +29,15 @@ import (
 
 // The sections and the uses this library knows, in the specification's order: a client neither sends nor agrees to
 // another (L-5.10-4). One of TelemetryMainUses at least is needed: downloads and history only add to them.
+// TelemetryRankedSections are all that the use `rankings` reads (L-5.10-44), RankingKinds the `kind` of a section that
+// is a ranking (SPEC.md § 6.5).
 var (
 	TelemetrySections = []string{"system", "apps", "homebrew", "play"}
-	TelemetryUses     = []string{"view", "statistics", "messages", "downloads", "history"}
-	TelemetryMainUses = []string{"view", "statistics", "messages"}
+	TelemetryUses     = []string{"view", "statistics", "messages", "rankings", "downloads", "history"}
+	TelemetryMainUses = []string{"view", "statistics", "messages", "rankings"}
+
+	TelemetryRankedSections = []string{"apps", "play"}
+	RankingKinds            = []string{"most-played", "rising", "most-installed", "most-downloaded"}
 )
 
 const (
@@ -104,6 +110,25 @@ func covers(first, last, week string) bool {
 	return ok1 && ok2 && ok3 && !day.Before(from) && !day.After(to)
 }
 
+// RankingOf is which of RankingKinds a section is, for an app that shows it under its own words, its first app being the
+// first of the list. It is "" for any other, a kind of a later version included: a shelf like another, with its title
+// (L-6.5-2). Keep the order of its Apps in both cases (L-6.5-1).
+func RankingOf(section *Section) string {
+	if section == nil || section.Kind == nil || !slices.Contains(RankingKinds, *section.Kind) {
+		return ""
+	}
+	return *section.Kind
+}
+
+// TelemetryRead are the sections that these uses read: `rankings` without view, statistics nor messages reads two of
+// them, and nothing else leaves nor is kept for it (L-5.10-44, L-5.10-45).
+func TelemetryRead(uses []string) []string {
+	if main := ordered(TelemetryMainUses, uses...); len(main) == 1 && main[0] == "rankings" {
+		return slices.Clone(TelemetryRankedSections)
+	}
+	return slices.Clone(TelemetrySections)
+}
+
 // A document, checked.
 
 // member is one a telemetry object may have: good is what its value must be.
@@ -129,6 +154,11 @@ func integerOf(value any) (int64, bool) {
 }
 
 func isCount(value any) bool { return integerUpTo(value, 1<<53-1) }
+
+func isPositive(value any) bool {
+	n, _ := integerOf(value)
+	return isCount(value) && n > 0
+}
 
 func textUpTo(limit int) func(any) bool {
 	return func(value any) bool {
@@ -352,21 +382,19 @@ func ReadTelemetry(value any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
-	ranked := slices.Contains(uses, "rankings")
-	if !ranked && !share(uses, TelemetryMainUses) {
+	if !share(uses, TelemetryMainUses) {
 		return nil, &DocumentError{Where: where + ".uses", Reason: "one of view, statistics, messages and rankings at least"}
 	}
-	if ranked {
+	if slices.Contains(uses, "rankings") {
 		accounts := given["rankings_accounts"]
-		if n, _ := integerOf(accounts); !isCount(accounts) || n == 0 {
+		if !isPositive(accounts) {
 			return nil, &DocumentError{Where: where + ".rankings_accounts", Reason: "rankings needs the number of accounts its user was told"}
 		}
 		out["rankings_accounts"] = accounts
 	}
 	if slices.Contains(uses, "history") {
 		days, present := given["history_days"]
-		if n, _ := integerOf(days); !present || (days != nil && (!isCount(days) || n == 0)) {
+		if !present || (days != nil && !isPositive(days)) {
 			return nil, &DocumentError{Where: where + ".history_days", Reason: "history needs the days its user was told, or null without a limit"}
 		}
 		out["history_days"] = days
@@ -411,10 +439,13 @@ func NewConsoleID() string { return base64.RawURLEncoding.EncodeToString(rnd.Byt
 func longerHistory(a, b int64) bool { return b != NoLimit && (a == NoLimit || a > b) }
 
 // TelemetryChoice is sections and uses. HistoryDays counts only with the use `history`: the days it is kept, NoLimit
-// without a limit, 0 when there is none.
+// without a limit, 0 when there is none. RankingsAccounts counts only with the use `rankings`: how many accounts a game
+// needs to be in a list that every user of the server sees, 0 when there is none. The screen says both, and at 1 or 2
+// that others may guess who plays (L-5.10-58).
 type TelemetryChoice struct {
-	Sections, Uses []string
-	HistoryDays    int64
+	Sections, Uses   []string
+	HistoryDays      int64
+	RankingsAccounts int64
 }
 
 func (c TelemetryChoice) has(use string) bool { return slices.Contains(c.Uses, use) }
@@ -441,6 +472,9 @@ func (a TelemetryAgreement) Without(choices ...string) TelemetryAgreement {
 	if !a.Accepted.has("history") {
 		a.Accepted.HistoryDays = 0
 	}
+	if !a.Accepted.has("rankings") {
+		a.Accepted.RankingsAccounts = 0
+	}
 	return a
 }
 
@@ -465,6 +499,9 @@ func (c TelemetryChoice) document() map[string]any {
 	default:
 		out["history_days"] = c.HistoryDays
 	}
+	if c.RankingsAccounts > 0 {
+		out["rankings_accounts"] = c.RankingsAccounts
+	}
 	return out
 }
 
@@ -487,7 +524,8 @@ func (a *TelemetryAgreement) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	isDays := func(v any) bool { return v == nil || isCount(v) }
-	defined := []member{{"sections", true, isList}, {"uses", true, isList}, {"history_days", false, isDays}}
+	defined := []member{{"sections", true, isList}, {"uses", true, isList}, {"history_days", false, isDays},
+		{"rankings_accounts", false, isPositive}}
 	doc, err := members(value, where, append(defined, member{"told", true, isObject}, member{"schema", false, isCount},
 		member{"consent", false, matching(ConsentPattern.MatchString)})...)
 	if err != nil {
@@ -509,6 +547,7 @@ func (a *TelemetryAgreement) UnmarshalJSON(data []byte) error {
 		} else {
 			c.HistoryDays, _ = integerOf(days)
 		}
+		c.RankingsAccounts, _ = integerOf(doc["rankings_accounts"])
 		c.Uses, err = wordsOf(doc["uses"], where+".uses")
 		return c, err
 	}
@@ -522,6 +561,9 @@ func (a *TelemetryAgreement) UnmarshalJSON(data []byte) error {
 	}
 	if _, present := told["history_days"]; !present {
 		out.Told.HistoryDays = out.Accepted.HistoryDays
+	}
+	if _, present := told["rankings_accounts"]; !present {
+		out.Told.RankingsAccounts = out.Accepted.RankingsAccounts
 	}
 	*a = out
 	return nil
@@ -547,9 +589,14 @@ func ordered(every []string, some ...string) []string {
 }
 
 // PlanTelemetry is what an app asks its user, and what it may send (L-5.10-4, L-5.10-6, L-5.10-10), from the
-// handshake's `telemetry` (nil without), from `limits.telemetry_history_days` (NoLimit when it is absent), and from
-// the agreement it kept, its zero value before the first. PlanTelemetryOf takes the handshake itself.
-func PlanTelemetry(telemetry *HandshakeTelemetry, historyDays int64, agreed TelemetryAgreement) TelemetryPlan {
+// handshake's `telemetry` (nil without), from `limits.telemetry_history_days` (NoLimit when it is absent), from
+// `limits.rankings_accounts` (0 when it is absent: read as 1, never as a safer number, L-5.10-47), and from the
+// agreement it kept, its zero value before the first. PlanTelemetryOf takes the handshake itself.
+//
+// Rankings of fewer accounts than its user was told are asked again, alone, and left out of what is sent until they
+// answer (L-5.10-50).
+func PlanTelemetry(telemetry *HandshakeTelemetry, historyDays, rankingsAccounts int64, agreed TelemetryAgreement) TelemetryPlan {
+	rankingsAccounts = max(rankingsAccounts, 1)
 	var wanted, offered []string
 	if telemetry != nil {
 		wanted, offered = ordered(TelemetrySections, telemetry.Sections...), ordered(TelemetryUses, telemetry.Uses...)
@@ -568,22 +615,34 @@ func PlanTelemetry(telemetry *HandshakeTelemetry, historyDays int64, agreed Tele
 	if !share(offered, TelemetryMainUses) {
 		return plan
 	}
+	fewer := accepted.has("rankings") && rankingsAccounts < orMost(accepted.RankingsAccounts)
+	uses := []string{} // those that may leave
 	for _, u := range offered {
 		longer := u == "history" && accepted.has(u) && longerHistory(historyDays, accepted.HistoryDays) &&
 			longerHistory(historyDays, told.HistoryDays) // not again what they refused
-		if !told.has(u) || longer {
+		lower := u == "rankings" && fewer && rankingsAccounts < orMost(told.RankingsAccounts) // nor here
+		if !told.has(u) || longer || lower {
 			ask.Uses = append(ask.Uses, u)
+		}
+		if accepted.has(u) && (u != "rankings" || !fewer) {
+			uses = append(uses, u)
 		}
 	}
 	if ask.has("history") {
 		ask.HistoryDays = historyDays
 	}
+	if ask.has("rankings") {
+		ask.RankingsAccounts = rankingsAccounts
+	}
 	if len(ask.Sections) > 0 || len(ask.Uses) > 0 {
 		plan.Ask = &ask
 	}
-	send := TelemetryChoice{Sections: ordered(wanted, accepted.Sections...), Uses: ordered(offered, accepted.Uses...)}
+	send := TelemetryChoice{Sections: ordered(ordered(wanted, accepted.Sections...), TelemetryRead(uses)...), Uses: uses}
 	if send.has("history") {
 		send.HistoryDays = accepted.HistoryDays
+	}
+	if send.has("rankings") {
+		send.RankingsAccounts = accepted.RankingsAccounts
 	}
 	if agreed.Consent != "" && share(send.Uses, TelemetryMainUses) {
 		plan.Send = &send
@@ -591,25 +650,37 @@ func PlanTelemetry(telemetry *HandshakeTelemetry, historyDays int64, agreed Tele
 	return plan
 }
 
+// orMost is a number of accounts, or more than any when it is not known (0).
+func orMost(accounts int64) int64 {
+	if accounts == 0 {
+		return math.MaxInt64
+	}
+	return accounts
+}
+
 // PlanTelemetryOf is PlanTelemetry for the handshake a client read: nothing is asked nor sent where the family is
 // at 0.
 func PlanTelemetryOf(hello *Handshake, agreed TelemetryAgreement) TelemetryPlan {
 	if hello == nil || hello.Features["telemetry"] != Schema {
-		return PlanTelemetry(nil, NoLimit, agreed)
+		return PlanTelemetry(nil, NoLimit, 0, agreed)
 	}
-	days := int64(NoLimit)
-	if hello.Limits != nil && hello.Limits.TelemetryHistoryDays != nil {
-		days = *hello.Limits.TelemetryHistoryDays
+	days, accounts := int64(NoLimit), int64(0)
+	if l := hello.Limits; l != nil && l.TelemetryHistoryDays != nil {
+		days = *l.TelemetryHistoryDays
 	}
-	return PlanTelemetry(hello.Telemetry, days, agreed)
+	if l := hello.Limits; l != nil && l.RankingsAccounts != nil {
+		accounts = *l.RankingsAccounts
+	}
+	return PlanTelemetry(hello.Telemetry, days, accounts, agreed)
 }
 
 // Answered is the agreement once the user answered what Ask named: with sections and uses, what they accepted of it;
 // with neither, they refused, and are not asked again (L-5.10-9). What they agreed to before stands. An error when
 // there was nothing to ask, or for what they were not asked.
 //
-// The screen names the server, each section, each use, how long a history is kept and who reads it; no choice is
-// shown as already made; and refusing is on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
+// The screen names the server, each section, each use, how long a history is kept, who reads it, and for the rankings
+// that every user sees them and how many accounts a game needs (L-5.10-58); no choice is shown as already made; and
+// refusing is on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
 func (p TelemetryPlan) Answered(sections, uses []string) (TelemetryAgreement, error) {
 	if p.Ask == nil {
 		return p.Agreed, errors.New("lantern: there was nothing to ask")
@@ -619,9 +690,13 @@ func (p TelemetryPlan) Answered(sections, uses []string) (TelemetryAgreement, er
 	}
 	add := func(old TelemetryChoice, sections, uses []string) TelemetryChoice {
 		out := TelemetryChoice{Sections: ordered(TelemetrySections, slices.Concat(old.Sections, sections)...),
-			Uses: ordered(TelemetryUses, slices.Concat(old.Uses, uses)...), HistoryDays: old.HistoryDays}
+			Uses: ordered(TelemetryUses, slices.Concat(old.Uses, uses)...), HistoryDays: old.HistoryDays,
+			RankingsAccounts: old.RankingsAccounts}
 		if slices.Contains(uses, "history") {
 			out.HistoryDays = p.Ask.HistoryDays
+		}
+		if slices.Contains(uses, "rankings") {
+			out.RankingsAccounts = p.Ask.RankingsAccounts
 		}
 		return out
 	}
@@ -667,6 +742,10 @@ func (p TelemetryPlan) Document(app ClientApp, content TelemetryContent) (*Telem
 			made.HistoryDays = &days
 		}
 	}
+	if p.Send.has("rankings") {
+		accounts := p.Send.RankingsAccounts
+		made.RankingsAccounts = &accounts
+	}
 	for _, section := range p.Send.Sections {
 		switch section {
 		case "system":
@@ -707,9 +786,14 @@ func (p TelemetryPlan) Check(document *Telemetry) (*Telemetry, error) {
 	}
 	beyond := doc["consent"] != p.Agreed.Consent || !within(document.Uses, p.Send.Uses) ||
 		(slices.Contains(document.Uses, "history") && longerHistory(days, p.Send.HistoryDays))
+	if slices.Contains(document.Uses, "rankings") {
+		accounts, _ := integerOf(doc["rankings_accounts"])
+		beyond = beyond || accounts != p.Send.RankingsAccounts
+	}
+	read := TelemetryRead(document.Uses)
 	for _, section := range TelemetrySections {
 		_, sent := doc[section]
-		beyond = beyond || (sent && !slices.Contains(p.Send.Sections, section))
+		beyond = beyond || (sent && (!slices.Contains(p.Send.Sections, section) || !slices.Contains(read, section)))
 	}
 	if beyond {
 		return nil, errors.New("lantern: this telemetry is not what its user agreed to: make it with TelemetryPlan.Document")

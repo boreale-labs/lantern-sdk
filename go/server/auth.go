@@ -117,7 +117,7 @@ func (s *Server) offered(family string) bool {
 	case "changes":
 		return s.journal() != nil
 	case "sections":
-		return s.sectionSource() != nil
+		return s.sectionSource() != nil || s.ranks()
 	case "homebrew":
 		return s.homebrewSource() != nil
 	case "cheats":
@@ -234,6 +234,9 @@ func (s *Server) allow(c *caller, family string) *Problem {
 	}
 	if c.state == "anonymous" && !s.mayUse(c, family) {
 		return unauthorized("This server asks for a token.", false)
+	}
+	if c.state == "anonymous" && family == "sections" && s.sectionSource() == nil { // even where the library is public (L-5.10-55)
+		return unauthorized("The rankings are for the accounts.", false)
 	}
 	if family == "sign_out" { // whatever the token's scopes, and a frozen account's device too (L-5.8-7)
 		return nil

@@ -255,7 +255,8 @@ func TestTelemetrySettingsThatSayWhatTheyMayNot(t *testing.T) {
 	d := newHousehold(t, server.NewMemoryTelemetry(), allUses)
 	before := d.records.Settings()
 	for _, bad := range []server.TelemetrySettings{{Uses: []string{"history"}}, {Uses: []string{"view", "sale"}}, {Sections: []string{"serial"}},
-		{Size: 1 << 15}, {Size: 4<<20 + 1}, {Days: 29}, {Days: 367}, {HistoryDays: -2}, {Entries: -1}} {
+		{Size: 1 << 15}, {Size: 4<<20 + 1}, {Days: 29}, {Days: 367}, {HistoryDays: -2}, {Entries: -1},
+		{RankingsAccounts: -1}, {Rankings: []string{"most-hated"}}, {Uses: []string{"rankings"}, Sections: []string{"system", "homebrew"}}} {
 		if err := d.records.SetSettings(context.Background(), bad); err == nil {
 			t.Errorf("%+v taken", bad)
 		}

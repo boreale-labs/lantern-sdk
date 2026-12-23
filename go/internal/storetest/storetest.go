@@ -403,7 +403,7 @@ func Telemetry(t *testing.T, store server.TelemetryStore) {
 	entry := server.StoredTelemetry{TelemetryKey: shelf, Platform: "switch", Consent: "Zk3vQ0s1T9bXhR7mWc2LpA",
 		Received: time.Date(2026, 12, 22, 19, 30, 0, 0, time.UTC), Device: "Living room Switch", DeviceID: "d_1",
 		Uses: []string{"view", "history"}, Sections: []string{"system"}, Refused: []string{"play"}, Stopped: []string{"messages"},
-		Size: 64, HistorySize: 32, Since: "2026-12-01", HistoryDays: lantern.NoLimit}
+		Size: 64, HistorySize: 32, Since: "2026-12-01", HistoryDays: lantern.NoLimit, RankingsAccounts: 5}
 	document, history := `{"app":{"name":"Étagère","version":"2.7.0"}}`, `{"changes":[],"play":{"2026-W51":{"0100ABCD00010000":340}}}`
 	save := func(e server.StoredTelemetry, document, history string) server.StoredTelemetry {
 		t.Helper()
@@ -456,7 +456,7 @@ func Telemetry(t *testing.T, store server.TelemetryStore) {
 	ofAda.User = "ada"
 	has("another account's", ofAda, "", "", "")
 	limited := kept
-	limited.HistoryDays, limited.Since, limited.Refused, limited.Stopped = 30, "", nil, nil
+	limited.HistoryDays, limited.Since, limited.Refused, limited.Stopped, limited.RankingsAccounts = 30, "", nil, nil, 0
 	save(limited, "{}", "")
 	holds("saved again, in its place", "", limited)
 	has("without a history", shelf, "{}", "", "")
@@ -485,6 +485,25 @@ func Telemetry(t *testing.T, store server.TelemetryStore) {
 	save(entry, "{}", "")
 	has("a new agreement", shelf, "{}", "", "")
 
+	// ranked is whether the rankings kept are these, "" being none.
+	ranked := func(want string) {
+		t.Helper()
+		if got, err := store.Rankings(ctx); err != nil || string(got) != want || (got == nil) != (want == "") {
+			t.Errorf("rankings: %s, not %s (%v)", got, want, err)
+		}
+	}
+	keep := func(rankings []byte) {
+		t.Helper()
+		if err := store.KeepRankings(ctx, rankings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ranked("")
+	keep(nil)
+	keep([]byte(`{"accounts":1}`))
+	keep([]byte(`{"accounts":2}`))
+	ranked(`{"accounts":2}`)
+
 	hers := entry
 	hers.User = "ada"
 	hers = save(hers, "{}", "")
@@ -494,6 +513,9 @@ func Telemetry(t *testing.T, store server.TelemetryStore) {
 	}
 	holds("an account deleted", "", hers)
 	has("what it stopped", shelf, "", "", "")
+	ranked(`{"accounts":2}`) // they name nobody
+	keep(nil)
+	ranked("")
 }
 
 // AppBackups is what an AppBackupStore does, whatever keeps it; store is empty.

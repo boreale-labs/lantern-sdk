@@ -17,7 +17,8 @@ import (
 
 func (s *Server) setupTelemetry(opts Options) error {
 	if opts.Telemetry == nil {
-		if t := opts.TelemetrySettings; t.Sections != nil || t.Uses != nil || t.Size != 0 || t.Days != 0 || t.HistoryDays != 0 || t.Entries != 0 {
+		if t := opts.TelemetrySettings; t.Sections != nil || t.Uses != nil || t.Size != 0 || t.Days != 0 || t.HistoryDays != 0 || t.Entries != 0 ||
+			t.RankingsAccounts != 0 || t.Rankings != nil || t.Unranked != nil {
 			return errors.New("lantern: TelemetrySettings needs Options.Telemetry")
 		}
 		if s.messages != nil { // nothing is shared any more (L-5.9-51)
@@ -45,6 +46,9 @@ func (s *Server) announceTelemetry(hello *lantern.Handshake) {
 	hello.Limits.TelemetrySize, hello.Limits.TelemetryDays = ptr(int64(t.Size)), ptr(int64(t.Days))
 	if slices.Contains(t.Uses, "history") && t.HistoryDays != lantern.NoLimit {
 		hello.Limits.TelemetryHistoryDays = ptr(t.HistoryDays)
+	}
+	if t.ranks() { // L-5.10-46
+		hello.Limits.RankingsAccounts = ptr(int64(t.RankingsAccounts))
 	}
 }
 
