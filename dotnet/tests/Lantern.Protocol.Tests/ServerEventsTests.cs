@@ -532,6 +532,37 @@ public sealed class ServerEventsTests
         Assert.Contains("event: ready", lines);
     }
 
+    /// <summary>What holds a request open hears at once that its caller may no longer read. L-18.1-8</summary>
+    [Theory]
+    [InlineData("revoked", 401, "unauthorized")]
+    [InlineData("frozen", 403, "account_frozen")]
+    [InlineData("narrowed", 403, "forbidden")]
+    public async Task WhatWaitsEndsAtOnceWhenItsCallerMayNoLongerRead(string change, int status, string code)
+    {
+        var rig = new Rig();
+        var (token, _) = await rig.TokenAsync("mila", ["library"]);
+        var (admin, _) = await rig.TokenAsync("boss", ["library", "admin"]);
+        var since = EventsToken((await rig.AskAsync(token, "GET", Api + "/changes")).Json);
+        var (open, _) = await rig.AskAsync(token, "GET", Api + "/events");
+        var stream = ReadAsync(open, _ => false, seconds: 30);
+        var poll = rig.AskAsync(token, "GET", Api + "/changes", Since(since, 30));
+        await Task.Delay(300);
+        Assert.False(poll.IsCompleted);
+
+        var device = (await rig.Tokens.ListAsync()).Single(e => e.Record.Account == "mila").Record.Id;
+        var (done, _) = change switch
+        {
+            "revoked" => await rig.AskAsync(admin, "DELETE", Api + "/admin/devices/" + device),
+            "frozen" => await rig.AskAsync(admin, "PATCH", Api + "/admin/users/mila", body: new JsonObject { ["schema"] = 1, ["state"] = "frozen" }),
+            _ => await rig.AskAsync(admin, "PATCH", Api + "/admin/users/mila", body: new JsonObject { ["schema"] = 1, ["scopes"] = new JsonArray() }),
+        };
+        Assert.InRange(done.Status, 200, 204);
+        var (reply, json) = await poll.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(status, reply.Status);
+        Assert.Equal(code, (string?)json!["code"]);
+        Assert.Contains("event: ready", await stream.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
     [Fact]
     public async Task TheStreamSaysHeartbeatsWhenNothingHappens()
     {

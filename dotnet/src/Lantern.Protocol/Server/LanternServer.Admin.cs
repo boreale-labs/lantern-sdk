@@ -222,6 +222,7 @@ public sealed partial class LanternServer
         };
         var account = await admin.UpdateUserAsync(name, frozen, body.Scopes is { } given ? ScopesOf(given, "scopes") : null, ct).ConfigureAwait(false)
             ?? throw ServerProblemException.NotFound("No such account.");
+        _hub?.Wake(); // its streams and long polls look again at what it may read
         return JsonReply(request, 200, (await UserDocAsync(gate, account, Documents.Schema, ct).ConfigureAwait(false)).ToJson());
     }
 

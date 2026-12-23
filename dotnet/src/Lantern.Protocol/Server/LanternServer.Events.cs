@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -353,8 +354,10 @@ public sealed partial class LanternServer
         var last = from;
         yield return Encoding.UTF8.GetBytes(Text.Format($"retry: {options.Retry * 1000}\n\n"));
         yield return Sse(ready, "ready", new JsonObject { ["schema"] = Documents.Schema });
-        var ends = DateTime.UtcNow.AddSeconds(options.Lifetime);
-        var beat = DateTime.UtcNow;
+        // Not the time of day, which a machine that sets its clock moves
+        var opened = Stopwatch.GetTimestamp();
+        var lifetime = TimeSpan.FromSeconds(options.Lifetime);
+        var beat = opened;
         var beating = TimeSpan.FromSeconds(options.Heartbeat);
         while (!ct.IsCancellationRequested)
         {
@@ -368,7 +371,7 @@ public sealed partial class LanternServer
                 }
 
                 yield return Sse(e.Id, e.Event, data);
-                beat = DateTime.UtcNow;
+                beat = Stopwatch.GetTimestamp();
             }
 
             last = top;
@@ -378,18 +381,18 @@ public sealed partial class LanternServer
                 yield break;
             }
 
-            if (DateTime.UtcNow - beat >= beating)
+            if (Stopwatch.GetElapsedTime(beat) >= beating)
             {
                 yield return Encoding.UTF8.GetBytes(": heartbeat\n\n");
-                beat = DateTime.UtcNow;
+                beat = Stopwatch.GetTimestamp();
             }
 
-            if (DateTime.UtcNow >= ends)
+            if (Stopwatch.GetElapsedTime(opened) >= lifetime)
             {
                 yield break;
             }
 
-            var left = beating - (DateTime.UtcNow - beat);
+            var left = beating - Stopwatch.GetElapsedTime(beat);
             await hub.WaitAsync(last, left < TimeSpan.FromMilliseconds(50) ? TimeSpan.FromMilliseconds(50) : left, ct).ConfigureAwait(false);
 
             // Before anything more is read for it: its account may have been deleted, and another made with the same name
@@ -430,7 +433,8 @@ public sealed partial class LanternServer
         }
 
         var seconds = int.Parse(wait, System.Globalization.CultureInfo.InvariantCulture);
-        var deadline = DateTime.UtcNow.AddSeconds(Math.Min(seconds, options.Wait));
+        var limit = TimeSpan.FromSeconds(Math.Min(seconds, options.Wait));
+        var asked = Stopwatch.GetTimestamp();
         List<(StoredEvent Event, JsonObject Data)> found;
         int top;
         // A waiting poll holds a slot like a stream does, as many as a stream's (SPEC.md § 18.4), counted apart.
@@ -442,7 +446,7 @@ public sealed partial class LanternServer
                 top = hub.Seq;
                 var seen = top;
                 found = [.. (await VisibleAsync(caller, platform, start, ct).ConfigureAwait(false)).Where(f => f.Event.Seq <= seen)];
-                var left = deadline - DateTime.UtcNow;
+                var left = limit - Stopwatch.GetElapsedTime(asked);
                 if (found.Count > 0 || left <= TimeSpan.Zero || hub.Stopping is not null)
                 {
                     break;
