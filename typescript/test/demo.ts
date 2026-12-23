@@ -8,7 +8,7 @@
  *     python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --token et_demo-… --key /tmp/demo.key
  *
  * It offers events (a heartbeat every 5 seconds), grants of a fixed key,
- * sync, save backups (encrypted ones too), requests, the accounts' activity,
+ * sync, save backups (encrypted ones too), the apps' own backups, requests, the accounts' activity,
  * their messages (with all they may hold) and their consoles' telemetry (for every use) in memory, cheat writes and two shelves (sections). It says
  * who it is (a provider, a text in two languages, an icon drawn here). Its accounts are the toolkit's own: mira holds every scope it serves, and
  * DEMO_TOKEN, her console's, is bound to the device key DEMO_KEY: every
@@ -52,6 +52,7 @@ export const EVERY_SCOPE = [
   "sync.write",
   "account",
   "messages",
+  "app_backups",
 ];
 /** The demo's grant key (SPEC.md § 19.3), from a fixed phrase: the demo's alone. */
 export const GRANT_SEED = new Uint8Array(createHash("sha256").update("Demo shelf's fictional grant key").digest());
@@ -538,6 +539,8 @@ export async function makeLantern(
     activity: true,
     messages: true,
     messageParts: true,
+    appBackups: true,
+    ...(options.appBackupsMode === undefined ? { appBackupsMode: "open" as const } : {}),
     ...(options.telemetry === undefined ? { telemetry: true, telemetrySettings: { uses: USES } } : {}),
     corsOrigins: [DEMO_ORIGIN],
     ...options,

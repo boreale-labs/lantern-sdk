@@ -4,8 +4,8 @@ import type { Telemetry, TelemetryEntries, TelemetryEntry } from "../generated/m
 import * as models from "../generated/models.ts";
 import * as telemetering from "../telemetry.ts";
 import { HOMEBREW_ID } from "../vocabulary.ts";
+import { ClientAppBackups } from "./client_app_backups.ts";
 import { type Call, type ListOptions, listing, platformQuery, segment } from "./client_common.ts";
-import { ClientMessages } from "./client_messages.ts";
 
 /** Where a console's telemetry for an app is; every one's without them. A RangeError for ids no server takes. */
 function telemetryPath(console?: string, homebrew?: string, choice?: string): string {
@@ -32,7 +32,7 @@ function within(some: readonly string[], all: readonly string[]): boolean {
  * Telemetry (SPEC.md § 5.10): what this console says of itself, once its user agreed; `telemetry` (telemetry.ts) says
  * what to ask them and makes the document.
  */
-export abstract class ClientTelemetry extends ClientMessages {
+export abstract class ClientTelemetry extends ClientAppBackups {
   protected _telemetry(o: ListOptions): Call<TelemetryEntries> {
     return {
       method: "GET",

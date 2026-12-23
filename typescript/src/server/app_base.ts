@@ -21,6 +21,14 @@ import {
   type StoredActivity,
 } from "./activity.ts";
 import {
+  APP_BACKUPS_MODES,
+  type AppBackupLimits,
+  type AppBackupStore,
+  type AppBackupsMode,
+  appBackupLimits,
+  MemoryAppBackupStore,
+} from "./app_backups.ts";
+import {
   ACCOUNT_FAMILIES,
   CHEAT_BODY,
   CORS_EXPOSED,
@@ -135,6 +143,9 @@ export abstract class AppBase {
   readonly activityDays: number;
   readonly messageStore: MessageStore | undefined;
   readonly messageLimits: MessageLimits;
+  /** The apps' own backups (SPEC.md § 9.5); undefined without a store. */
+  readonly appBackupStore: AppBackupStore | undefined;
+  readonly appBackupLimits: AppBackupLimits;
   /** The accounts' telemetry (SPEC.md § 5.10), for this server's own pages too; undefined without a store. */
   readonly telemetry: TelemetryRecords | undefined;
   /** What the rankings are called, by kind. */
@@ -147,6 +158,8 @@ export abstract class AppBase {
   readonly #fileOf = new Map<string, Downloaded>();
   #messageWrites: Promise<unknown> = Promise.resolve();
   #messageParts: Readonly<MessageParts>;
+  #appBackupWrites: Promise<unknown> = Promise.resolve();
+  #appBackupsMode: AppBackupsMode = "off";
   /** The origins whose pages may read this server (SPEC.md § 2.5), `*` for every one. */
   readonly corsOrigins: ReadonlySet<string>;
   /** The routes going away (SPEC.md § 3.4), by path below the base. */
@@ -259,6 +272,11 @@ export abstract class AppBase {
     this.messageMinute = new Limiter(this.messageLimits.perMinute, 60);
     this.messageDay = new Limiter(this.messageLimits.perDay, 86400);
     this.#messageParts = partsOffered(options.messageParts);
+    if (options.appBackups !== undefined && options.accounts === undefined)
+      throw new TypeError("appBackups are an account's: give accounts too");
+    this.appBackupStore = options.appBackups === true ? new MemoryAppBackupStore() : options.appBackups;
+    this.appBackupLimits = appBackupLimits(options.appBackupLimits);
+    this.appBackupsMode = options.appBackupsMode ?? "off";
     const { accounts } = options;
     if (options.telemetry !== undefined && accounts === undefined)
       throw new TypeError("telemetry is an account's: give accounts too");
@@ -316,6 +334,22 @@ export abstract class AppBase {
     await this.stopUnsharedViews();
   }
 
+  /**
+   * What the server's owner says of the apps' own backups (SPEC.md § 9.5): `off` (the family is at 0, what is kept
+   * stays and is given to nobody), `open`, or `closed` (no new one; those kept are listed, given and erased). It may
+   * be set while the server runs.
+   */
+  get appBackupsMode(): AppBackupsMode {
+    return this.#appBackupsMode;
+  }
+
+  set appBackupsMode(mode: AppBackupsMode) {
+    if (!APP_BACKUPS_MODES.includes(mode)) throw new RangeError("appBackupsMode is off, open or closed");
+    if (mode !== "off" && this.appBackupStore === undefined)
+      throw new TypeError("appBackupsMode needs appBackups, a store");
+    this.#appBackupsMode = mode;
+  }
+
   /** Erases every view when none is taken (L-5.9-58). */
   private async stopUnsharedViews(): Promise<void> {
     if (this.messageStore !== undefined && !this.#messageParts.views)
@@ -325,12 +359,15 @@ export abstract class AppBase {
   /**
    * The largest request body the adapters read (beyond it, 413): a request
    * document's, a cheat set's when the library writes them, a backup's in one
-   * request and an upload's chunk when saves are on.
+   * request and an upload's chunk when saves are on, an app's own backup when
+   * they are kept.
    */
   get bodyLimit(): number {
     let limit = BODY_LIMIT;
     if (this.library.writeCheat !== undefined) limit = Math.max(limit, CHEAT_BODY);
     if (this.saveStore !== undefined) limit = Math.max(limit, this.saveBody, this.saveChunk);
+    // Whatever the mode, which may change while the server runs.
+    if (this.appBackupStore !== undefined) limit = Math.max(limit, this.appBackupLimits.size);
     // The most its settings, which may change while the server runs, can say.
     if (this.telemetry !== undefined) limit = Math.max(limit, TELEMETRY_MOST);
     return limit + 1024;
@@ -875,6 +912,8 @@ export abstract class AppBase {
     if (family === "messages" || family === "admin.messages") return this.messageStore !== undefined;
     if (family === "messages.image" || family === "admin.messages.image")
       return this.messageStore !== undefined && this.messageParts.image > 0;
+    // Until the server's owner turns it on, nothing (L-9.5-1).
+    if (family === "app_backups") return this.appBackupStore !== undefined && this.appBackupsMode !== "off";
     if (family === "telemetry") return this.telemetry?.offered === true; // off, 0 once nothing is kept (L-5.10-5)
     if (family === "icon") return this.about?.iconFile !== undefined;
     if (family === "changes") return this.library.families.has("library") && this.library.journal() !== undefined;
@@ -1000,6 +1039,11 @@ export abstract class AppBase {
       limits["messages_kept"] = m.kept;
       limits["message_days"] = m.days;
       Object.assign(limits, partsLimits(this.messageParts));
+    }
+    if (features["app_backups"]) {
+      limits["app_backup_size"] = this.appBackupLimits.size;
+      limits["app_backups_kept"] = this.appBackupLimits.kept;
+      if (this.appBackupsMode === "closed") limits["app_backups_new"] = false;
     }
     if (this.telemetry !== undefined && features["telemetry"]) {
       Object.assign(limits, this.telemetry.limits());
@@ -1242,6 +1286,13 @@ export abstract class AppBase {
   protected writingMessages<T>(write: () => Promise<T>): Promise<T> {
     const done = this.#messageWrites.then(write);
     this.#messageWrites = done.catch(() => undefined);
+    return done;
+  }
+
+  /** Runs `job` once the changes of the apps' own backups before it are done: a store may be async. */
+  protected changingAppBackups<T>(job: () => Promise<T>): Promise<T> {
+    const done = this.#appBackupWrites.then(job);
+    this.#appBackupWrites = done.catch(() => undefined);
     return done;
   }
 
