@@ -13,7 +13,7 @@ internal static class Families
     private const string Host = "127.0.0.1:8080";
 
     /// <summary>The scopes the demo's account holds.</summary>
-    public static readonly string[] Held = ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages"];
+    public static readonly string[] Held = ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"];
 
     public static async Task<string> RunAsync()
     {
@@ -39,6 +39,7 @@ internal static class Families
                 Auth = new ServerAuth(accounts, new MemoryTokens()) { Entropy = Entropy, Admin = accounts },
                 Entropy = Entropy,
                 Saves = new SaveOptions(new MemorySaves()),
+                AppBackups = new AppBackupOptions(new MemoryAppBackups()) { Mode = AppBackupsMode.Open },
                 Requests = new MemoryRequests(),
                 Activity = new MemoryActivity(),
                 Messages = new MemoryMessages(),

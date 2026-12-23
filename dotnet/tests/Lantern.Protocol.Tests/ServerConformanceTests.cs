@@ -18,7 +18,7 @@ namespace Lantern.Tests;
 public sealed partial class ServerConformanceTests
 {
     /// <summary>The conformance levels the demo server reaches (SPEC.md § 17): tools/site_data.py reads them from here for the site.</summary>
-    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas";
+    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas";
 
     /// <summary>The levels reached without a token.</summary>
     public const string AnonymousLevels = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -45,6 +45,7 @@ public sealed partial class ServerConformanceTests
         "account.view", "account.own", "account.devices", "account.activity", "account.download", "account.device", "account.sign-out",
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
         "messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views",
+        "app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.erase",
     ];
 
     /// <summary>The checks of the telemetry of a server that makes every use of it.</summary>
@@ -158,11 +159,12 @@ public sealed partial class ServerConformanceTests
 
         using var stores = new Stores(inFile);
         var accounts = new MemoryAccounts();
-        accounts.Insert(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages"]));
+        accounts.Insert(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"]));
         await using var served = await Served.StartAsync(Served.Options() with
         {
             Auth = new ServerAuth(accounts, new MemoryTokens()) { PairInterval = 1, Admin = accounts },
             Saves = new SaveOptions(new MemorySaves()),
+            AppBackups = new AppBackupOptions(new MemoryAppBackups()) { Mode = AppBackupsMode.Open },
             Requests = new MemoryRequests(),
             Activity = stores.Activity,
             Messages = stores.Messages,
@@ -177,7 +179,7 @@ public sealed partial class ServerConformanceTests
         var key = SigningKey.FromSeed([.. Enumerable.Range(0, 32).Select(i => (byte)(7 * i + 1))]);
         using var transport = new HttpTransport();
         var device = new LanternClient(served.Url, transport, new ClientOptions { Platform = "switch" });
-        var pairing = await device.PairAsync("Conformance console", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages"], new PairOptions { Key = key });
+        var pairing = await device.PairAsync("Conformance console", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"], new PairOptions { Key = key });
         await served.Server.ApprovePairingAsync(served.Server.PendingPairings().Single().Id, "mila");
         await Task.Delay(1100);
         var token = (await device.PollPairingAsync(pairing))!;
@@ -247,6 +249,37 @@ public sealed partial class ServerConformanceTests
         Assert.True(Ran("telemetry.list"), output);
         Assert.Equal(made.Length > 0, Ran("telemetry.cycle"));
         Assert.Equal(!made.Contains("view"), output.Contains("1 entries, 1 without a use in effect", StringComparison.Ordinal));
+    }
+
+    // L-9.5-1, L-9.5-22
+    [Theory]
+    [InlineData(AppBackupsMode.Closed)]
+    [InlineData(AppBackupsMode.Off)]
+    public async Task TheSuitePassesWithTheAppsOwnBackupsClosedOrOff(AppBackupsMode mode)
+    {
+        if (Python is null)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        const string Token = "fictional-token-of-mila-0123456789abcdef";
+        string[] scopes = ["library", "app_backups"];
+        var accounts = new MemoryAccounts();
+        accounts.Insert(new AccountInfo("mila", scopes));
+        var tokens = new MemoryTokens();
+        await tokens.InsertAsync(
+            TokenStore.Hash(Token), new TokenRecord { Id = "d_1", Account = "mila", Device = "console", Scopes = scopes, Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        await using var served = await Served.StartAsync(Served.Options() with
+        {
+            Auth = new ServerAuth(accounts, tokens) { BearerOnly = true },
+            AppBackups = new AppBackupOptions(new MemoryAppBackups()) { Mode = mode },
+        });
+
+        var output = await RunAsync([served.Url, "--token", Token]);
+        Assert.Matches(Passed(), output);
+        var closed = mode == AppBackupsMode.Closed;
+        Assert.Equal(closed, Regex.IsMatch(output, @"(?m)^PASS\s+§ \S+\s+app-backups\.closed\s"));
+        Assert.Equal(!closed, output.Contains("not +app_backups: not offered to this caller", StringComparison.Ordinal));
     }
 
     [GeneratedRegex(@"\d+ passed, 0 failed")]

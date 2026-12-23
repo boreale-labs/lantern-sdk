@@ -76,6 +76,13 @@ public sealed record ServerOptions
     /// </summary>
     public SaveOptions? Saves { get; init; }
 
+    /// <summary>
+    /// The apps' own backups (SPEC.md § 9.5), which this server cannot read: it takes none in clear. <c>null</c> offers
+    /// none, and so does their <see cref="AppBackupOptions.Mode"/> until the server's owner changes it. They belong to the
+    /// accounts that hold the scope <c>app_backups</c>, so <see cref="Auth"/> is needed.
+    /// </summary>
+    public AppBackupOptions? AppBackups { get; init; }
+
     /// <summary>Where the requests for games (SPEC.md § 11) are kept. They belong to accounts, so <see cref="Auth"/> is needed.</summary>
     public IRequestStore? Requests { get; init; }
 
