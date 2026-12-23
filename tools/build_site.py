@@ -178,22 +178,24 @@ def adapters(data: dict, lang: str) -> list:
     return [html.escape(one) for one in found]
 
 
-def step(number: int, title: str, body: str, note: str = "") -> str:
-    return (f'<div class="step"><h3><span class="step-number" aria-hidden="true">{number}</span>{title}</h3>{body}'
+def step(number: int, title: str, body: str, note: str = "", fold: bool = False) -> str:
+    """A step; `fold`: on a phone, its title opens the rest."""
+    return (f'<div class="step{" fold-one" if fold else ""}"><h3><span class="step-number" aria-hidden="true">{number}</span>{title}</h3>{body}'
             + (f'<p class="note">{note}</p>' if note else "") + "</div>")
 
 
-def program(catalog: dict, data: dict, lang: str, one: dict, root: str, after: str, note: str) -> str:
-    """A first program, in the visitor's order: get the library, write the file, run it and see `after`."""
+def program(catalog: dict, data: dict, lang: str, one: dict, root: str, after: str, note: str,
+            fold: bool = False) -> str:
+    """A first program, in the visitor's order: get the library, write the file, run it and see `after`. `fold`: its steps'."""
     files = [(path, filled((QUICKSTART / source).read_text(encoding="utf-8"), data)) for path, source in one["files"].items()]
     path, source = files[-1]
     if one["get"]:
         first = terminal(catalog, [filled(line, data) for line in one["get"]])
     else:  # a first file does it (CMake's)
         first = code_block(catalog, files[0][0], html.escape(files[0][1].rstrip("\n")))
-    first = step(1, catalog["step_get"], first, note)
-    second = step(2, catalog["step_write"], source_block(catalog, path, source, lang))
-    third = step(3, catalog["step_run"], terminal(catalog, one["run"]) + after)
+    first = step(1, catalog["step_get"], first, note, fold)
+    second = step(2, catalog["step_write"], source_block(catalog, path, source, lang), fold=fold)
+    third = step(3, catalog["step_run"], terminal(catalog, one["run"]) + after, fold=fold)
     readme = next(e["readme"] for e in data["languages"] if e["id"] == lang)
     links = (f'<p class="links"><a href="{BLOB}/{readme}">{catalog["link_docs"].replace("{name}", NAMES[lang])}</a> '
              f'<a href="{root}{{folder}}examples/?lang={lang}">{catalog["link_examples"].replace("{name}", NAMES[lang])}</a></p>')
@@ -218,7 +220,7 @@ def home_serve(catalog: dict, data: dict, root: str) -> str:
     for lang in LANGS:
         one = MANIFEST["serve"].get(lang)
         if one:
-            panels[lang] = program(catalog, data, lang, one, root, after, catalog["serve_works"].replace("{what}", SERVERS[lang]))
+            panels[lang] = program(catalog, data, lang, one, root, after, catalog["serve_works"].replace("{what}", SERVERS[lang]), fold=True)
             continue
         demo = next(e["path"] for e in data["examples"] if e["language"] == lang and e["id"] == "demo-server")
         panels[lang] = (f'<div class="native"><p>{catalog["serve_native"].replace("{name}", NAMES[lang])}</p>'
@@ -242,7 +244,7 @@ def home_try(catalog: dict) -> str:
     calls = [code.replace("\\n", "\n") for code in re.findall(r"await step\(\s*`((?:[^`\\]|\\.)*)`", source)]
     if len(calls) != 4:
         sys.exit("build_site: the playground's four calls are not found in playground.ts")
-    return '<ol class="try">' + "".join(
+    return '<ol class="try swipe">' + "".join(
         f'<li class="card"><h3>{catalog[f"sdk_try_s{n}"]}</h3><pre tabindex="0"><code>{highlight(code, "typescript")}</code></pre>'
         '<div class="try-out" hidden></div></li>' for n, code in enumerate(calls, 1)) + "</ol>"
 
@@ -267,7 +269,7 @@ def home_same(catalog: dict, data: dict) -> str:
 def home_trust(catalog: dict) -> str:
     cards = (("suite", f"{LANTERN_URL}conformance/"), ("hostile", f"{BLOB}/python/tools/hostile_server.py"),
              ("release", f"{BLOB}/SECURITY.md#verifying-a-release"))
-    return '<ul class="cards">' + "".join(
+    return '<ul class="cards swipe">' + "".join(
         f'<li class="card"><h3><a href="{href}">{catalog[f"trust_{key}_t"]}</a></h3><p>{catalog[f"trust_{key}"]}</p></li>'
         for key, href in cards) + "</ul>"
 
@@ -289,7 +291,7 @@ def home(catalog: dict, data: dict, root: str, sections: dict) -> dict:
                  f'    <div class="actions"><p class="pick-label">{catalog["hero_pick"]}</p>{home_pick(catalog)}<small>{catalog["hero_state"]}</small></div>\n  </div>\n'
                  + landscape.scene(PLACE, catalog["scene_label"])),
         "start": home_start(catalog, data, root), "serve": home_serve(catalog, data, root), "try": home_try(catalog),
-        "hard": landscape.rows([(catalog[f"hard_{k}_t"], catalog[f"hard_{k}"].replace("SHA-256", '<span class="nowrap">SHA-256</span>')) for k in ("download", "pair", "refuse", "saves")]),
+        "hard": landscape.rows([(catalog[f"hard_{k}_t"], catalog[f"hard_{k}"].replace("SHA-256", '<span class="nowrap">SHA-256</span>')) for k in ("download", "pair", "refuse", "saves")], phone="fold"),
         "same": home_same(catalog, data), "trust": home_trust(catalog), "questions": home_questions(catalog),
     }
 

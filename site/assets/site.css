@@ -99,6 +99,12 @@
 .step { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .step h3 { display: flex; align-items: center; gap: 14px; }
 .step-number { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font: 600 17px var(--display); letter-spacing: 0; }
+/* A step folded on a phone (boreale-site's `fold-one`): its number stays beside its title. */
+.fold-one.folds { gap: 0; border-bottom: 1px solid var(--line); }
+.fold-one.folds .fold-button > span { display: flex; align-items: center; gap: 14px; }
+.fold-one.folds > :not(:first-child):not([hidden]) { margin-bottom: 20px; }
+.program:has(.folds), .program:has(.folds) .program-run { gap: 0; }
+.program:has(.folds) .links { margin-top: 16px; }
 .check { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
 .check h4 { font-size: 1.125rem; letter-spacing: -0.015em; }
 .native { display: grid; justify-items: start; gap: 24px; padding: clamp(28px, 4vw, 48px); border: 1px solid var(--line); border-radius: var(--round-card); background: var(--surface); }
@@ -133,6 +139,7 @@
 .reach tbody th { font: 600 1.1875rem/1.35 var(--display); letter-spacing: -0.02em; }
 .reach strong { color: var(--text); }
 .reach :is(th, td) { vertical-align: baseline; }
+@media (max-width: 600px) { .reach :is(th, td) { padding-block: 10px; } }
 /* On a phone, how far each language goes; the rest is in its own steps. */
 @media (max-width: 700px) { .reach :is(th, td):nth-child(n + 4) { display: none; } }
 /* What each library covers. */
