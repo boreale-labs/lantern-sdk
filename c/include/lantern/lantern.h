@@ -4389,8 +4389,9 @@ LANTERN_API bool lantern_server_response_hold(
 /* A stream (§ 18.1) is an answer of status 200 with no `Content-Length` and no
  * body: after the head, step it as often as the HTTP server's clock lets it
  * (every few tens of milliseconds gives events in good time, and at the least
- * once within the heartbeat) and write what it says, until it gives false or
- * the client leaves, then close the connection. */
+ * once in a tenth of the heartbeat, or its comment comes too late) and write
+ * what it says, until it gives false or the client leaves, then close the
+ * connection. */
 LANTERN_API bool lantern_server_response_is_stream(const lantern_server_response* response);
 /* Steps a stream at `now_ms`, milliseconds of a steady clock of the app's (any
  * origin, never going back). `*out` is what it says now (borrowed until the

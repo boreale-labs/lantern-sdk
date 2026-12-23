@@ -407,7 +407,9 @@ class StreamBody final : public EventStream
         }
         if (out.size() != before)
             beat_ = now_ms;
-        else if (now_ms >= beat_ && now_ms - beat_ >= std::uint64_t { state_->heartbeat } * 1000)
+        // `heartbeat` is the longest silence promised (L-18.1-6): the comment leaves a fifth sooner, which
+        // leaves the adapter, a slow machine and the network the time to carry it
+        else if (now_ms >= beat_ && now_ms - beat_ >= std::uint64_t { state_->heartbeat } * 800)
         {
             // A token revoked, or an account frozen or deleted, ends its stream by its next heartbeat
             // (L-18.1-8)

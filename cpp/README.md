@@ -712,7 +712,7 @@ apps, titles, homebrew and cheat sets; `Server::library_changed()` for any other
 `shutdown` on `Server::shutdown()`. The core starts no thread and keeps no timer: a stream
 is an `EventStream` that the adapter steps with its own clock
 (`step(now_ms, out)`: `retry` and `ready` first, the events after the id resumed from before
-the first heartbeat, a comment at least every `heartbeat` seconds, the end of the stream
+the first heartbeat, a comment after four fifths of `heartbeat` without a word, the end of the stream
 once its token is revoked or its account frozen, at the next heartbeat), and a long poll
 with nothing to say yet is a `ServerResponse` with `hold_ms`: the adapter waits until
 `Server::event_mark()` changes or the time is up, then calls `handle()` again with the same
