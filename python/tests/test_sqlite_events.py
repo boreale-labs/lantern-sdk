@@ -144,6 +144,24 @@ def test_a_long_poll_ends_with_its_account(again: bool) -> None:
     assert [(a.status, code(a)) for a in answers] == [(401, "unauthorized")]
 
 
+@pytest.mark.parametrize(("end", "answer"), [("revoked", (401, "unauthorized")), ("frozen", (403, "account_frozen"))])
+def test_a_long_poll_ends_with_its_token(end: str, answer: tuple[int, str]) -> None:
+    """L-18.1-8: a device revoked, or an account an administrator freezes, wakes the poll it left waiting."""
+    shelf = Shelf()
+    since = read(shelf("lea", "GET", "/changes"))["since"]
+    answers = []
+    poll = threading.Thread(target=lambda: answers.append(shelf("lea", "GET", f"/changes?since={since}&wait=30")))
+    poll.start()
+    while not shelf.app.hub or not shelf.app.hub.streams:
+        time.sleep(0.01)
+    if end == "revoked":
+        assert shelf.app.revoke_device(next(d.id for d in shelf.accounts.devices() if d.user == "lea"))
+    else:
+        assert shelf("ada", "PATCH", "/admin/users/lea", {"schema": 1, "state": "frozen"}).status == 200
+    poll.join(10)
+    assert [(a.status, code(a)) for a in answers] == [answer]
+
+
 def test_two_processes_share_one_hub(tmp_path: Path) -> None:
     """Two hubs on one file (as two processes have): an event of one is read, and waited for, by the other."""
     path = tmp_path / "events.db"

@@ -169,15 +169,19 @@ export abstract class AppLibrary extends AppBase {
     const deadline = Date.now() + Math.min(Number(wait), this.streams.wait) * 1000;
     let found: [HubEvent, Record<string, unknown>][] = [];
     let top = hub.seq;
+    let caller = account;
     // A waiting poll holds a slot like a stream does, as many as a stream's (SPEC.md § 18.4), counted apart.
     const release = this.takeSlot(`p:${this.slotKey(request)}`);
     try {
       for (;;) {
         top = hub.seq;
-        found = (await this.visible(account, platform, start)).filter(([e]) => e.seq <= top);
+        found = (await this.visible(caller, platform, start)).filter(([e]) => e.seq <= top);
         const left = deadline - Date.now();
         if (found.length > 0 || left <= 0 || hub.stopping) break;
         await hub.wait(left);
+        // Its token may no longer hold: told nothing of what came since
+        caller = await this.account(request);
+        this.allow(caller, "events");
       }
     } finally {
       release();
@@ -187,7 +191,7 @@ export abstract class AppLibrary extends AppBase {
     let position = await this.position();
     let changesAllowed = false;
     try {
-      this.allow(account, "changes");
+      this.allow(caller, "changes");
       changesAllowed = journal !== undefined;
     } catch (e) {
       if (!(e instanceof HttpProblem)) throw e;
@@ -197,7 +201,7 @@ export abstract class AppLibrary extends AppBase {
       const n = typeof opened["n"] === "number" ? opened["n"] : 0;
       if (opened["e"] === journal.epoch && n >= (await journal.oldest()) && n <= position) {
         const [added, removed] = await journal.appChanges(n, platform);
-        const hide = await this.hides(account);
+        const hide = await this.hides(caller);
         doc["added"] = added.filter((a) => !hide(a.platform, a.title_id));
         doc["removed"] = removed;
       }

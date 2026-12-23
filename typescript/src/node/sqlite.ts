@@ -125,6 +125,11 @@ export class SqliteFile {
     }
   }
 
+  /** What was erased leaves the write-ahead log too; another connection that reads puts it off, no more. */
+  emptyLog(): void {
+    this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all();
+  }
+
   close(): void {
     if (this.db.isOpen) this.db.close();
   }

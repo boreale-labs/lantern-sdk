@@ -304,6 +304,34 @@ void main() {
       expect(await streamed, isNot(contains('id: new')));
     });
 
+    // [L-18.1-8]: revoked or frozen, the poll left waiting ends at once
+    for (final (end, status) in [('revoked', 401), ('frozen', 403)]) {
+      test('a long poll ends with its token, $end', () async {
+        final running = await serving();
+        addTearDown(running.stop);
+        final token = lea(running, 'console');
+        final admin = tokenOf(running, 'phone', ['library', 'admin']);
+        final waiting = poll(running, token, await since(running, token), 30);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (end == 'revoked') {
+          expect(await running.server.revokeDevice('d_console'), isTrue);
+        } else {
+          final frozen = await raw(
+            running,
+            'PATCH',
+            '$api/admin/users/lea',
+            headers: {...auth(admin), 'Content-Type': 'application/json'},
+            body: utf8.encode('{"schema":1,"state":"frozen"}'),
+          );
+          expect(frozen.status, 200);
+        }
+        expect(
+          (await waiting.timeout(const Duration(seconds: 10))).status,
+          status,
+        );
+      });
+    }
+
     // [L-18.2-2]
     test('a server that stops says so, and when to come back', () async {
       final running = await serving();

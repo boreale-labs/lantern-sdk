@@ -982,8 +982,8 @@ What `LanternApp` serves, with `accounts`:
   (`app.setRequestStatus(id, "declined")`);
 - deleting an account (§ 5.7): `?confirm=` repeating its name, never the
   caller's own, its devices, invitations, save backups, uploads, its apps' own backups, requests,
-  activity, telemetry, messages and sync data with it, at once (`Accounts.deleteUser`; a store without it
-  answers 409);
+  activity, telemetry, messages, sync data and events with it, at once (`Accounts.deleteUser`; a store without it
+  answers 409). A `SqliteEventHub` overwrites what it erases, in its file and in its log;
 - the account (§ 5.8): `GET /account` for any active token, its devices and its activity for the scope `account`,
   the device's new name, and signing out, a frozen account's device too. When each device last came is kept to
   the minute; its key and its address are never shown. Activity is kept only with `activity` (`true`, or an

@@ -284,6 +284,7 @@ extension _Admin on LanternServer {
     if (account == null) {
       throw ServerProblem.notFound('No such account.');
     }
+    _hub?.wake(); // a frozen account's streams and long polls end
     return _jsonReply(
       request,
       200,

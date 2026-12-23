@@ -585,15 +585,16 @@ export abstract class AppBase {
             );
             return;
           }
-          const still = await app.stillAllowed(request);
-          if (still === undefined) return;
-          caller = still;
           if (Date.now() - beat >= app.streams.heartbeat * 1000) {
             yield encoder.encode(": heartbeat\n\n");
             beat = Date.now();
           }
           if (Date.now() >= ends) return;
           await hub.wait(Math.max(50, app.streams.heartbeat * 1000 - (Date.now() - beat)), abort.signal);
+          // Before what came is written: it may be of an account made again with the name of the caller's
+          const still = await app.stillAllowed(request);
+          if (still === undefined) return;
+          caller = still;
         }
       } finally {
         release();

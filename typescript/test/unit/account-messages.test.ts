@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { Conflict, DeviceKey, newClientId, type ServerEvent, Unauthorized, validate } from "../../src/index.ts";
-import { NodeLanternClient, SqliteActivityStore, SqliteMessageStore } from "../../src/node/index.ts";
+import { NodeLanternClient, SqliteActivityStore, SqliteEventHub, SqliteMessageStore } from "../../src/node/index.ts";
 import {
   EventHub,
   HttpProblem,
@@ -484,6 +484,94 @@ async function all<T>(items: AsyncIterable<T>): Promise<T[]> {
   for await (const item of items) out.push(item);
   return out;
 }
+
+describe("the events of an account that ends (SPEC.md § 5.7, § 18)", () => {
+  const since = async (shelf: Shelf, who: string): Promise<string> =>
+    encodeURIComponent(String((await shelf.call(who, "GET", "/changes")).json["since"]));
+  const again = async (shelf: Shelf): Promise<void> => {
+    await shelf.accounts.createUser("lea", ALL);
+    await shelf.pair("lea", "lea-console");
+  };
+  const events = (answer: Answer): [unknown, unknown][] =>
+    (answer.json["events"] as Doc[]).map((e) => {
+      const data = e["data"] as Doc;
+      return [e["event"], data["user"] ?? data["unread"]];
+    });
+
+  for (const where of ["memory", "a file"])
+    test(`an account made again reads none of the one deleted, in ${where} (L-5.7-7)`, async () => {
+      const folder = mkdtempSync(join(tmpdir(), "lantern-events-"));
+      const hub = where === "memory" ? new EventHub() : new SqliteEventHub(join(folder, "events.db"));
+      try {
+        const shelf = await Shelf.open({ events: { hub } });
+        const told = async (who: string): Promise<[unknown, unknown][]> =>
+          events(await shelf.call(who, "GET", `/changes?since=${old}&wait=0`));
+        const old = await since(shelf, "lea");
+        hub.emit("save", { save_id: "s_1" }, { user: "lea" });
+        hub.emit("request", { id: "r_1" }, { user: "lea" });
+        await shelf.write("lea");
+        await shelf.answer({ body: "To all", everyone: true });
+        assert.deepEqual(
+          (await told("lea")).map(([event]) => event),
+          ["save", "request", "message", "message"],
+        );
+        assert.ok((await told("ada")).some(([, user]) => user === "lea"));
+        const place = hub.seq;
+
+        assert.equal((await shelf.call("ada", "DELETE", "/admin/users/lea?confirm=lea")).status, 204);
+        await again(shelf);
+        assert.deepEqual(await told("lea"), []);
+        assert.ok((await told("ada")).every(([, user]) => user !== "lea"));
+        assert.deepEqual(await told("noa"), [["message", 1]]); // the announcement, to who still has it
+        assert.equal(hub.seq, place);
+        hub.emit("save", { save_id: "s_2" }, { user: "lea" });
+        assert.deepEqual(await told("lea"), [["save", undefined]]);
+      } finally {
+        if (hub instanceof SqliteEventHub) hub.close();
+        rmSync(folder, { recursive: true });
+      }
+    });
+
+  for (const [what, end, status, code] of [
+    ["revoked", (s: Shelf) => s.app.revokeDevice(s.ids.get("lea-console") as string), 401, "unauthorized"],
+    [
+      "frozen",
+      (s: Shelf) => s.call("ada", "PATCH", "/admin/users/lea", { schema: 1, state: "frozen" }),
+      403,
+      "account_frozen",
+    ],
+    [
+      "deleted and made again",
+      async (s: Shelf) => {
+        // As another process does it: this one is woken by the event alone
+        await s.accounts.deleteUser?.("lea");
+        await again(s);
+        s.app.hub?.emit("save", { save_id: "s_2" }, { user: "lea" });
+      },
+      401,
+      "unauthorized",
+    ],
+  ] as const)
+    test(`a long poll and a stream left open end, ${what} (L-18.1-8)`, { timeout: 10_000 }, async () => {
+      const shelf = await Shelf.open({ events: {} });
+      const poll = shelf.request("lea", "GET", `/changes?since=${await since(shelf, "lea")}&wait=30`);
+      const waiting = shelf.app.handle(poll);
+      const opened = await shelf.app.handle(shelf.request("lea", "GET", "/events"));
+      let streamed = "";
+      const reading = (async () => {
+        const { stream } = opened.body as { stream: AsyncIterable<Uint8Array> };
+        for await (const chunk of stream) streamed += new TextDecoder().decode(chunk);
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.match(streamed, /event: ready/);
+      await end(shelf);
+      const answer = await waiting;
+      assert.equal(answer.status, status);
+      assert.equal(JSON.parse(new TextDecoder().decode(answer.body as Uint8Array)).code, code);
+      await reading;
+      assert.doesNotMatch(streamed, /s_2/);
+    });
+});
 
 describe("the client", () => {
   test("its account and its messages, over HTTP and signed (L-5.8-8, L-5.9-8)", async () => {
