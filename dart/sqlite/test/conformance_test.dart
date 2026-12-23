@@ -105,6 +105,11 @@ void main() {
         'messages.list',
         'messages.write',
         'messages.admin',
+        'messages.parts',
+        'messages.quiet',
+        'messages.image',
+        'messages.answer',
+        'messages.views',
       ]) {
         expect(
           out,

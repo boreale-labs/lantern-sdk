@@ -41,6 +41,10 @@ bool _cheatLineOk(String line) => _cheatLine.hasMatch(line);
 const String _anyToken = '(a token)';
 const String _ownToken = '(its own token)';
 
+/// What stands for the scopes `messages` and `admin`, either of which reads a
+/// message's image (L-5.9-37).
+const String _messagesOrAdmin = '(messages or admin)';
+
 /// The scope a family is read or written with.
 String _scopeOfFamily(String family) => switch (family) {
   'cheats.write' => 'cheats.write',
@@ -53,7 +57,8 @@ String _scopeOfFamily(String family) => switch (family) {
   'sign_out' => _ownToken,
   'account.read' => 'account',
   'messages' => 'messages',
-  'admin.messages' => 'admin',
+  'messages.image' => _messagesOrAdmin,
+  'admin.messages' || 'admin.messages.image' => 'admin',
   _ => 'library',
 };
 
@@ -130,7 +135,10 @@ extension _Families on LanternServer {
     'admin.requests' => _gate?.auth.admin != null && _requests != null,
     'account' || 'account.read' || 'sign_out' => _gate != null,
     'messages' => _messages != null,
+    'messages.image' => _messages != null && _parts.image > 0,
     'admin.messages' => _gate?.auth.admin != null && _messages != null,
+    'admin.messages.image' =>
+      _gate?.auth.admin != null && _messages != null && _parts.image > 0,
     final other => _lib.offers(other),
   };
 

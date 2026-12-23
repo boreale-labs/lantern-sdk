@@ -19,7 +19,8 @@ func (s *Server) deviceKeeper() DeviceKeeper {
 }
 
 // RevokeDevice revokes a device's token at once: its next request gets 401 and its streams end (L-5.8-6). It is noted
-// in its account's activity. A server's own pages call it, rather than Accounts.Revoke; false when there is no such
+// in its account's activity, and the telemetry it sent goes, as if all of it was stopped (L-5.10-33). A server's own
+// pages call it, rather than Accounts.Revoke; false when there is no such
 // device.
 func (s *Server) RevokeDevice(ctx context.Context, deviceID string) (bool, error) {
 	devices, err := s.accounts.Devices(ctx, "")
@@ -32,9 +33,12 @@ func (s *Server) RevokeDevice(ctx context.Context, deviceID string) (bool, error
 	}
 	if i := slices.IndexFunc(devices, func(d Device) bool { return d.ID == deviceID }); i >= 0 {
 		s.noteActivity(ctx, devices[i].User, deviceID, devices[i].Name, StoredActivity{Kind: "signed_out"})
+		if s.telemetry != nil {
+			err = s.telemetry.deviceGone(ctx, devices[i].User, deviceID)
+		}
 	}
 	s.wakeStreams()
-	return true, nil
+	return true, err
 }
 
 // me is the caller's account, and its devices, as they are now; which of them it is calling with.
@@ -109,6 +113,13 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) *Problem 
 			return s.fail(r, err)
 		}
 		doc.Totals.Messages, doc.Totals.Unread = &seen, &unread
+	}
+	if s.allow(c, "telemetry") == nil {
+		entries, err := s.telemetry.Entries(r.Context(), c.name, "")
+		if err != nil {
+			return s.fail(r, err)
+		}
+		doc.Totals.Telemetry = ptr(int64(len(entries)))
 	}
 	s.writeJSON(w, r, http.StatusOK, doc)
 	return nil

@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|requests|sync|telemetry PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|requests|sync|telemetry PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -23,7 +23,7 @@ sys.path.insert(0, str(REPOSITORY / "python" / "src"))
 
 from lantern._generated.models import ClientApp, RatingCap  # noqa: E402
 from lantern.server.activity import StoredActivity  # noqa: E402
-from lantern.server.messages import StoredImage, StoredMessage, Subject  # noqa: E402
+from lantern.server.messages import StoredImage, StoredMessage, Subject, Target  # noqa: E402
 from lantern.server.sqlite_accounts import SqliteAccounts  # noqa: E402
 from lantern.server.sqlite_activity import SqliteActivity  # noqa: E402
 from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
@@ -257,6 +257,23 @@ def write_rich_messages(path: str) -> None:
         store.hide("lea", "m_1")
 
 
+def read_message_targets(path: str) -> object:
+    """The consoles for which the messages chosen by telemetry were (§ 5.9)."""
+    with SqliteMessages(path) as store:
+        return {i: [dataclasses.asdict(t) for t in found] for i, found in store.targets().items()}
+
+
+def write_message_targets(path: str) -> None:
+    with SqliteMessages(path) as store:
+        shelf, notes = "org.example.exampleshelf", "org.example.frostline-notes"
+        salon = Target("k7Xc2Rj9TqLw4VbZs81NfA", shelf, "Console du salon d'été")
+        other = Target("Hq3mUe5YpB0dWt6KoGx9Cr", notes, "Deck")
+        for n, targets in ((1, [salon, other]), (2, [other]), (3, None)):
+            made = StoredMessage(f"m_{n}", "server", "ada", "lea", f"client-000000000{n}", "2026-11-07T11:30:00Z", "Hello")
+            store.add(made, targets=targets)
+        store.untarget("lea", other.console, other.homebrew)
+
+
 def read_telemetry(path: str) -> object:
     with SqliteTelemetry(path) as store:
         found = [(e, store.history(e.key)) for e in store.entries()]
@@ -302,6 +319,7 @@ READ = {
     "activity": read_activity,
     "messages": read_messages,
     "rich-messages": read_rich_messages,
+    "message-targets": read_message_targets,
     "accounts": read_accounts,
     "journal": read_journal,
     "requests": read_requests,
@@ -312,6 +330,7 @@ WRITE = {
     "activity": write_activity,
     "messages": write_messages,
     "rich-messages": write_rich_messages,
+    "message-targets": write_message_targets,
     "accounts": write_accounts,
     "journal": write_journal,
     "requests": write_requests,

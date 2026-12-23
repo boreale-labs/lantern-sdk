@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { isObject, SCHEMA } from "../base.ts";
-import { utf8Length } from "../bytes.ts";
+import { utf8, utf8Length } from "../bytes.ts";
 import * as models from "../generated/models.ts";
 import { NAME, printable } from "../limits.ts";
 import { type MessageButton, type RichBlock, SEEN_AT_ONCE } from "../messages.ts";
@@ -35,14 +35,19 @@ import {
   type StoredMessage,
   type Subject,
   sameContent,
+  type Target,
 } from "./messages.ts";
+import { compareKeys } from "./paging.ts";
 import { slowDown } from "./pairing.ts";
+import type { StoredTelemetry } from "./telemetry.ts";
 
 const LANGUAGE = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/;
 /** A control character other than the line feed. */
 const CONTROL = /(?!\n)\p{Cc}/u;
 /** A body above `limits.message_size` answers 413, not § 13's 400: its size is read here, not there. */
 const CAPS = { body: BODY_LIMIT };
+/** The most consoles a message names, the most its document may. */
+const TARGETS = 64;
 
 /** When an answer or a view came: to the minute. */
 function thisMinute(): string {
@@ -104,6 +109,40 @@ export interface WriteMessageOptions {
   actions?: readonly MessageButton[];
 }
 
+/** What `LanternApp.writeToConsoles()` takes beside the text and the consoles. */
+export type WriteToConsolesOptions = Omit<WriteMessageOptions, "user" | "everyone" | "replyTo">;
+
+/** What an administrator's message says, as their request would give it. */
+function administeredDoc(body: string, options: WriteMessageOptions): Record<string, unknown> {
+  const { subject } = options;
+  const doc: Record<string, unknown> = {
+    client_id: options.clientId,
+    body,
+    user: options.user,
+    everyone: options.everyone === true ? true : undefined,
+    level: options.level,
+    language: options.language,
+    reply_to: options.replyTo,
+    expires: options.expires,
+    author: options.author,
+    display: options.display,
+    rich: options.rich,
+    image: options.image !== undefined ? { sha256: options.image } : undefined,
+    actions: options.actions,
+  };
+  if (subject !== undefined)
+    doc["subject"] = {
+      kind: subject.kind,
+      platform: subject.platform,
+      [subject.kind === "title" ? "title_id" : "homebrew"]: subject.ident,
+    };
+  return doc;
+}
+
+function newClientId(): string {
+  return randomBytes(18).toString("base64url");
+}
+
 /** The routes of messages between an account and the administrators (SPEC.md § 5.9). */
 export abstract class AppMessages extends AppAccount {
   // What is written.
@@ -147,6 +186,7 @@ export abstract class AppMessages extends AppAccount {
     draft: NewMessage,
     view: () => Promise<readonly StoredMessage[]>,
     to: readonly string[] = [],
+    targets?: readonly Target[],
   ): Promise<[StoredMessage, boolean]> {
     const replayed = (old: StoredMessage): [StoredMessage, boolean] => {
       if (!sameContent(old, draft))
@@ -167,7 +207,7 @@ export abstract class AppMessages extends AppAccount {
         this.messageMinute.record(draft.by);
         this.messageDay.record(draft.by);
       }
-      const kept = await this.messages.add(draft, to);
+      const kept = await this.messages.add(draft, to, targets);
       if (kept === undefined)
         throw badRequest("image names an image sent before: send its bytes first (SPEC.md § 5.9).");
       if (kept.id !== draft.id) return replayed(kept); // another process kept it meanwhile
@@ -182,32 +222,50 @@ export abstract class AppMessages extends AppAccount {
    * devices and the admins' get the event (§ 18.2). An HttpProblem as the route answers.
    */
   async writeMessage(body: string, options: WriteMessageOptions): Promise<StoredMessage> {
-    const { subject } = options;
-    const doc: Record<string, unknown> = {
-      client_id: options.clientId ?? randomBytes(18).toString("base64url"),
-      body,
-      user: options.user,
-      everyone: options.everyone === true ? true : undefined,
-      level: options.level,
-      language: options.language,
-      reply_to: options.replyTo,
-      expires: options.expires,
-      author: options.author,
-      display: options.display,
-      rich: options.rich,
-      image: options.image !== undefined ? { sha256: options.image } : undefined,
-      actions: options.actions,
-    };
-    if (subject !== undefined)
-      doc["subject"] = {
-        kind: subject.kind,
-        platform: subject.platform,
-        [subject.kind === "title" ? "title_id" : "homebrew"]: subject.ident,
-      };
+    const doc = administeredDoc(body, { ...options, clientId: options.clientId ?? newClientId() });
     return (await this.writeAsServer(doc, options.by ?? ""))[0];
   }
 
-  private async writeAsServer(doc: Record<string, unknown>, by: string): Promise<[StoredMessage, boolean]> {
+  /**
+   * Writes to the accounts of the `consoles` chosen by their telemetry, as writeMessage() does, for a server's own
+   * pages: one message for each account, by name, that says it was chosen and for which consoles (L-5.9-48).
+   *
+   * `consoles` are entries that `telemetry.entries({ use: "messages" })` gave: that use is the only agreement to be
+   * chosen. One that stopped it since, or agreed anew, is left out, and an account with none left gets nothing
+   * (L-5.9-51): count what is given back. The same `clientId` again gives the same messages, and writes those that a
+   * cut kept from being written.
+   */
+  async writeToConsoles(
+    body: string,
+    consoles: Iterable<StoredTelemetry>,
+    options: WriteToConsolesOptions = {},
+  ): Promise<StoredMessage[]> {
+    const { telemetry } = this;
+    if (telemetry === undefined || this.messageStore === undefined)
+      throw new TypeError("writeToConsoles() needs messages and telemetry, a store of each");
+    const send = options.clientId ?? newClientId();
+    if (!CLIENT_ID.test(send))
+      throw badRequest("client_id is 16 to 64 letters, digits, _ and -, drawn for this message.");
+    const byUser = new Map<string, StoredTelemetry[]>();
+    for (const e of consoles) byUser.set(e.user, [...(byUser.get(e.user) ?? []), e]);
+    const out: StoredMessage[] = [];
+    for (const [user, asked] of [...byUser].sort(([a], [b]) => compareKeys([a], [b]))) {
+      const clientId = sha256Hex(utf8(`${send}\n${user}`));
+      const doc = administeredDoc(body, { ...options, clientId, user });
+      await telemetry.chosen(user, asked, async (chosen) => {
+        if (chosen.length === 0 || (await (this.accounts as Accounts).user(user)) === undefined) return;
+        const targets = chosen.map(({ console: id, homebrew, device }) => ({ console: id, homebrew, device }));
+        out.push((await this.writeAsServer(doc, options.by ?? "", targets))[0]);
+      });
+    }
+    return out;
+  }
+
+  private async writeAsServer(
+    doc: Record<string, unknown>,
+    by: string,
+    targets?: readonly Target[],
+  ): Promise<[StoredMessage, boolean]> {
     const accounts = this.accounts as Accounts;
     if ("targeted" in doc || "targets" in doc)
       // L-5.9-49
@@ -247,7 +305,8 @@ export abstract class AppMessages extends AppAccount {
     }
     Object.assign(draft, parts);
     const to = user !== undefined ? [user] : (await accounts.users()).map((u) => u.name);
-    const [kept, isNew] = await this.keepMessage(draft, () => this.everyMessage(user), user === undefined ? to : []);
+    const reached = user === undefined ? to : [];
+    const [kept, isNew] = await this.keepMessage(draft, () => this.everyMessage(user), reached, targets);
     if (isNew) await this.messageEvent(to, kept);
     return [kept, isNew];
   }
@@ -377,13 +436,15 @@ export abstract class AppMessages extends AppAccount {
 
   /**
    * A message as its account sees it, `read` up to that `seq`, `chosen` being its own answer; or, without `read`, as
-   * the administrators do: with whose conversation it is, and without what the account read.
+   * the administrators do: with whose conversation it is, and without what the account read. `targets`: the consoles it
+   * was chosen for by telemetry, undefined when it was not.
    */
   private async messageDoc(
     account: Account,
     m: StoredMessage,
     read?: number,
     chosen?: string,
+    targets?: readonly Target[],
   ): Promise<Record<string, unknown>> {
     const doc: Record<string, unknown> = { id: m.id, from: m.sender, created: m.created, body: m.body };
     for (const [key, value] of [
@@ -400,6 +461,14 @@ export abstract class AppMessages extends AppAccount {
       doc["level"] = this.levelOf(m);
       if (read !== undefined) doc["read"] = m.seq <= read;
       Object.assign(doc, await this.partsDoc(account, m, chosen));
+      if (targets !== undefined) {
+        doc["targeted"] = true;
+        // Each console once, whichever of its apps it was chosen by.
+        const devices = new Map<string, string>();
+        for (const t of targets) if (!devices.has(t.console)) devices.set(t.console, t.device);
+        const named = [...devices].slice(0, TARGETS).map(([id, device]) => ({ console: id, device }));
+        if (named.length > 0) doc["targets"] = named;
+      }
     }
     const subject = m.subject !== undefined ? await this.subjectDoc(account, m.subject) : undefined;
     if (subject !== undefined) doc["subject"] = subject;
@@ -420,14 +489,19 @@ export abstract class AppMessages extends AppAccount {
       scope,
     });
     const items: Record<string, unknown>[] = [];
-    const chosen = read !== undefined ? await this.messages.answers(AppBase.owner(account)) : undefined;
-    for (const m of page.items) items.push(await this.messageDoc(account, m, read, chosen?.get(m.id)));
+    const user = read !== undefined ? AppBase.owner(account) : undefined;
+    const chosen = user !== undefined ? await this.messages.answers(user) : undefined;
+    // In its turn: once what stopped before is taken out (L-5.9-51).
+    const targets = await this.writingMessages(async () => this.messages.targets(user));
+    for (const m of page.items)
+      items.push(await this.messageDoc(account, m, read, chosen?.get(m.id), targets.get(m.id)));
     return { schema: SCHEMA, items, total: page.total, next: page.next };
   }
 
   async hMessages(request: ServerRequest, account: Account): Promise<ServerResponse> {
     const user = AppBase.owner(account);
     if (request.method !== "POST") {
+      await this.telemetry?.settle(user);
       const read = await this.messages.readUpTo(user);
       const found = await this.messagesOf(user);
       const doc = await this.messagePage(request, account, found, this.cursors.scope("messages", user), read);
@@ -559,6 +633,7 @@ export abstract class AppMessages extends AppAccount {
   async hAdminMessages(request: ServerRequest, account: Account): Promise<ServerResponse> {
     if (request.method !== "POST") {
       const user = request.query.get("user");
+      await this.telemetry?.settle();
       const found = await this.everyMessage(user);
       return jsonResponse(
         request,

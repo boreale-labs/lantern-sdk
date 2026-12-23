@@ -1,5 +1,5 @@
-// The stores a server keeps across a restart (§ 5, § 11, § 20): the accounts, devices and invitations, the
-// requests for games, the activity, the messages and the sync data, in the blobs of a BlobStore
+// The stores a server keeps across a restart (§ 5, § 9.5, § 11, § 20): the accounts, devices and invitations,
+// the requests for games, the activity, the messages and the sync data, in the blobs of a BlobStore
 // (persist.hpp). Each is the memory store of the same name with a snapshot written after every change, so
 // that what they answer is exactly what the memory store answers; a restart reads the snapshot back.
 //
@@ -10,6 +10,8 @@
 //   are about to hand over: a pairing a restart cuts is started again by the device.
 // - requests: every request.
 // - activity: what the accounts' devices did, until the server erases it (§ 5.8).
+// - apps' own backups (§ 9.5): the list in the blob `<name>`, each backup's bytes, as sent, in
+//   `<name>.<backup id>`, read when asked.
 // - messages: the conversations and the announcements, what each account removed from its view and read.
 // - sync: per account, the generation, the collections with their revision, floor and items, deletions
 //   included; the blob `<name>.<account>`.
@@ -26,13 +28,17 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <span>
 #include <string_view>
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/messages.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/requests.hpp>
@@ -146,6 +152,57 @@ class DurableMessageStore final : public MemoryMessageStore
     BlobStore* blobs_;
     String name_;
     DurableState blob_state_ = DurableState::nothing;
+    std::unique_ptr<detail::ExtrasMap> extras_;
+};
+
+class DurableAppBackupStore final : public AppBackupStore
+{
+  public:
+    // `name` is the list's blob, and the prefix of the backups', `<name>.<backup id>`: 24 bytes at most.
+    [[nodiscard]] static Result<std::unique_ptr<DurableAppBackupStore>> open(
+        BlobStore& blobs, std::string_view name = "app_backups", const Allocator& allocator = {});
+
+    ~DurableAppBackupStore() override;
+    DurableAppBackupStore(const DurableAppBackupStore&)            = delete;
+    DurableAppBackupStore& operator=(const DurableAppBackupStore&) = delete;
+    DurableAppBackupStore(DurableAppBackupStore&&)                 = delete;
+    DurableAppBackupStore& operator=(DurableAppBackupStore&&)      = delete;
+
+    [[nodiscard]] Result<Vector<StoredAppBackup>> backups(
+        std::string_view user, const Allocator& allocator) override;
+    // Nothing for a backup whose bytes are gone: it can still be erased.
+    [[nodiscard]] Result<std::optional<LibraryFile>> archive(
+        std::string_view user, std::string_view backup_id, const Allocator& allocator) override;
+    [[nodiscard]] Result<void> keep(
+        std::string_view user, const AppBackup& entry, std::span<const std::byte> bytes) override;
+    [[nodiscard]] Result<void> drop(
+        std::string_view user, std::span<const std::string_view> backup_ids) override;
+    [[nodiscard]] Result<void> forget(std::string_view user) override;
+
+    [[nodiscard]] DurableState state() const noexcept { return state_; }
+
+  private:
+    struct Kept
+    {
+        String user;
+        StoredAppBackup backup;
+    };
+
+    DurableAppBackupStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
+    [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> save();
+    // Erases the account's backups of these ids, or all of them.
+    [[nodiscard]] Result<void> erase(
+        std::string_view user, std::optional<std::span<const std::string_view>> backup_ids);
+    [[nodiscard]] String blob_of(std::string_view backup_id) const;
+
+    Allocator allocator_;
+    BlobStore* blobs_;
+    String name_;
+    std::mutex mutex_;
+    DurableState state_ = DurableState::nothing;
+    std::uint64_t seq_  = 0;
+    Vector<Kept> kept_;
     std::unique_ptr<detail::ExtrasMap> extras_;
 };
 

@@ -256,7 +256,7 @@ func (s *Server) handleAdminUser(w http.ResponseWriter, r *http.Request) *Proble
 }
 
 // deleteUser is DELETE <base>/v1/admin/users/{name}?confirm=<name> (SPEC.md § 5.7): the account, its devices,
-// invitations, pairings waiting, save backups, requests, activity and messages go at once (L-5.7-7).
+// invitations, pairings waiting, save backups, requests, activity, messages and telemetry go at once (L-5.7-7).
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, name string) *Problem {
 	q, p := query(r)
 	if p != nil {
@@ -282,7 +282,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // DeleteAccount deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations,
-// pairings approved and not yet collected, save backups, requests, activity and messages. For an application's own pages; the
+// pairings approved and not yet collected, save backups, requests, activity, messages and telemetry. For an application's own pages; the
 // administration API's DELETE does the same after its checks. A *Problem 404 for an unknown account, 409 for one
 // the store will not delete.
 func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
@@ -325,6 +325,11 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 		err := s.messages.Forget(ctx, name)
 		s.messagesMu.Unlock()
 		if err != nil {
+			return s.fail(r, err)
+		}
+	}
+	if s.telemetry != nil {
+		if err := s.telemetry.forget(ctx, name); err != nil {
 			return s.fail(r, err)
 		}
 	}

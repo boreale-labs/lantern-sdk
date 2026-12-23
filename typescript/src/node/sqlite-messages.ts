@@ -1,7 +1,16 @@
 /** Messages kept in a SQLite file (SPEC.md § 5.9): what `MemoryMessageStore` is, surviving a restart. */
 
 import type { MessageButton, RichBlock } from "../messages.ts";
-import type { MessageStore, NewMessage, Recipient, StoredImage, StoredMessage } from "../server/messages.ts";
+import {
+  type MessageStore,
+  type NewMessage,
+  type Recipient,
+  type StoredImage,
+  type StoredMessage,
+  type Target,
+  targetsWithout,
+} from "../server/messages.ts";
+import type { TelemetryKey } from "../server/telemetry.ts";
 import { SqliteFile, type SqlRow, type SqlValue, text } from "./sqlite.ts";
 
 /** The schema this version writes (SQLite's `user_version`). */
@@ -81,6 +90,13 @@ CREATE TABLE IF NOT EXISTS message_images (
     data BLOB NOT NULL
 )`;
 
+/** What came after those, in the same way: the messages chosen by telemetry, with their consoles as a JSON list. */
+const TARGETS = `
+CREATE TABLE IF NOT EXISTS message_targets (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    targets TEXT NOT NULL
+)`;
+
 const COLUMNS =
   "id, sender, by, user, client_id, created, body, language, reply_to, subject_kind, subject_platform, subject_ident, level, expires, author, device";
 
@@ -127,6 +143,10 @@ function json(value: unknown): string | null {
   return value !== undefined ? JSON.stringify(value) : null;
 }
 
+function targetsText(targets: readonly Target[]): string {
+  return JSON.stringify(targets.map(({ console: id, homebrew, device }) => ({ console: id, homebrew, device })));
+}
+
 /** The same messages as `MemoryMessageStore`, in a SQLite file. */
 export class SqliteMessageStore implements MessageStore {
   readonly #file: SqliteFile;
@@ -141,8 +161,12 @@ export class SqliteMessageStore implements MessageStore {
     });
     try {
       this.#file.db.exec("PRAGMA foreign_keys = ON"); // an announcement's accounts go with it
-      if (this.#file.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'message_images'").get() === undefined)
-        this.#file.transaction((db) => db.exec(ADDED));
+      for (const [last, tables] of [
+        ["message_images", ADDED],
+        ["message_targets", TARGETS],
+      ] as const)
+        if (this.#file.db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(last) === undefined)
+          this.#file.transaction((db) => db.exec(tables));
     } catch (e) {
       this.#file.close();
       throw e;
@@ -159,7 +183,7 @@ export class SqliteMessageStore implements MessageStore {
       .map(message);
   }
 
-  add(m: NewMessage, to: readonly string[] = []): StoredMessage | undefined {
+  add(m: NewMessage, to: readonly string[] = [], targets?: readonly Target[]): StoredMessage | undefined {
     return this.#file.transaction((db) => {
       const old = this.find(m.sender, m.by, m.clientId);
       if (old !== undefined) return old;
@@ -196,6 +220,8 @@ export class SqliteMessageStore implements MessageStore {
           m.id,
           ...parts,
         );
+      if (targets !== undefined)
+        db.prepare("INSERT INTO message_targets (message, targets) VALUES (?, ?)").run(m.id, targetsText(targets));
       return this.#select("id = ?", m.id)[0];
     });
   }
@@ -331,6 +357,26 @@ export class SqliteMessageStore implements MessageStore {
         ...(seen !== undefined ? { seen } : {}),
         ...(choice !== undefined && time !== undefined ? { answer: { choice, time } } : {}),
       };
+    });
+  }
+
+  targets(user?: string): Map<string, Target[]> {
+    const rows = this.#file.db
+      .prepare(
+        `SELECT t.message, t.targets FROM message_targets t JOIN messages m ON m.id = t.message
+         WHERE $user IS NULL OR m.user = $user`,
+      )
+      .all({ $user: user ?? null });
+    return new Map(rows.map((row) => [String(row["message"]), JSON.parse(String(row["targets"])) as Target[]]));
+  }
+
+  untarget(entry?: TelemetryKey): void {
+    this.#file.transaction((db) => {
+      const update = db.prepare("UPDATE message_targets SET targets = ? WHERE message = ?");
+      for (const [id, found] of this.targets(entry?.user)) {
+        const left = targetsWithout(found, entry);
+        if (left.length !== found.length) update.run(targetsText(left), id);
+      }
     });
   }
 

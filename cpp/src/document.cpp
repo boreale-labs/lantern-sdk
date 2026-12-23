@@ -225,6 +225,34 @@ bool BindContext::u64(
     return true;
 }
 
+bool BindContext::u64_or_null(
+    U64OrNull& out, std::uint64_t min, std::uint64_t max, std::string_view where) noexcept
+{
+    json::Event event {};
+    if (!value_event(event))
+        return false;
+    out.value.reset();
+    if (event == json::Event::null)
+        return true;
+    std::uint64_t value = 0;
+    if (event != json::Event::number || !parse_integer(reader_.text(), value))
+        return fail(Category::invalid_response, where, "neither an integer of its range nor null");
+    if (value < min || value > max)
+        return fail(Category::invalid_response, where, "outside its range");
+    out.value = value;
+    return true;
+}
+
+bool BindContext::u64_or_null(
+    std::optional<U64OrNull>& out, std::uint64_t min, std::uint64_t max, std::string_view where) noexcept
+{
+    U64OrNull value;
+    if (!u64_or_null(value, min, max, where))
+        return false;
+    out = value;
+    return true;
+}
+
 bool BindContext::i64(std::int64_t& out, std::int64_t min, std::int64_t max, std::string_view where) noexcept
 {
     json::Event event {};
@@ -340,6 +368,27 @@ bool BindContext::integers(Vector<std::uint64_t>& out, std::size_t max_items, st
     std::uint64_t max, std::string_view where)
 {
     return array(out, max_items, where, [&](std::uint64_t& item) { return u64(item, min, max, where); });
+}
+
+bool BindContext::counts(Vector<std::pair<String, std::uint64_t>>& out, std::size_t max_items,
+    std::uint64_t min, std::uint64_t max, std::string_view where)
+{
+    if (!begin_object(where))
+        return false;
+    std::string_view key;
+    while (next_key(key))
+    {
+        if (out.size() >= max_items)
+            return fail(Category::limit, where, "more members than the limit");
+        if (!grow(out) || !charge(key.size() + 1))
+            return false;
+        // The key is in the tokenizer's scratch: copied before the value is read
+        out.emplace_back();
+        out.back().first.assign(key);
+        if (!u64(out.back().second, min, max, where))
+            return false;
+    }
+    return !failed();
 }
 
 bool BindContext::keep_member(

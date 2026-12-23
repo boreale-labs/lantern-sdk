@@ -10,6 +10,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol_sqlite/lantern_protocol_sqlite.dart';
@@ -125,11 +126,92 @@ void _checkMessages(String path) {
   store.close();
 }
 
+// The SHA-256 of `a picture`
+const String _picture =
+    '92b2fa58028958317e408bd84ecfa70f5ee35b121991dbc232c49d166353708b';
+const StoredMessage _poll = StoredMessage(
+  id: 'm_1',
+  sender: 'server',
+  by: 'ada',
+  user: null,
+  clientId: 'client-0000000001',
+  created: _at + 1800,
+  body: 'Été',
+  level: 'quiet',
+  display: 'list',
+  rich: [
+    {
+      'kind': 'paragraph',
+      'runs': [
+        {'text': 'Été', 'bold': true},
+      ],
+    },
+  ],
+  image: _picture,
+  actions: [
+    {
+      'kind': 'answer',
+      'choices': [
+        {'id': 'yes', 'label': 'Oui'},
+        {'id': 'no', 'label': 'Non'},
+      ],
+    },
+  ],
+);
+
+void _fillRichMessages(String path) {
+  final data = Uint8List.fromList(utf8.encode('a picture'));
+  final image = StoredImage(
+    sha256: _picture,
+    type: 'image/png',
+    width: 128,
+    height: 72,
+    size: data.length,
+  );
+  SqliteMessages.open(path)
+    ..keepImage(image, data, _at)
+    ..add(_poll, ['lea', 'ada'])
+    ..shareViews('lea', share: true)
+    ..saw('lea', {'m_1'}, _at + 1860)
+    ..answer('lea', 'm_1', 'yes', _at + 1920)
+    ..hide('lea', 'm_1')
+    ..close();
+}
+
+void _checkRichMessages(String path) {
+  final store = SqliteMessages.open(path);
+  expect(store.view('lea'), isEmpty);
+  final poll = store.view('ada').single;
+  expect(_message(poll), _message(_poll.at(1)));
+  expect(
+    [poll.display, poll.rich, poll.image, poll.actions],
+    [_poll.display, _poll.rich, _poll.image, _poll.actions],
+  );
+  expect(store.imageData(_picture), utf8.encode('a picture'));
+  expect(store.image(_picture)?.width, 128);
+  expect(store.answers('lea'), {'m_1': 'yes'});
+  expect(
+    [
+      for (final r in store.recipients('m_1'))
+        (r.user, r.views, r.seen, r.answer),
+    ],
+    [
+      ('ada', false, null, null),
+      ('lea', true, _at + 1860, (choice: 'yes', time: _at + 1920)),
+    ],
+  );
+  store.close();
+}
+
 /// Each store, opened and closed at once.
 final Map<String, void Function(String)> _stores = {
   'activity': (path) => SqliteActivity.open(path).close(),
   'messages': (path) => SqliteMessages.open(path).close(),
 };
+
+/// The SQL that a Python store ([source]) names [name].
+String _pythonTables(String source, String name) =>
+    RegExp('_$name = """(.*?)"""', dotAll: true).firstMatch(source)![1]!;
 
 void main() {
   late Directory folder;
@@ -145,6 +227,9 @@ void main() {
     _checkActivity(activity);
     _fillMessages(messages);
     _checkMessages(messages);
+    final rich = '${folder.path}/rich $name';
+    _fillRichMessages(rich);
+    _checkRichMessages(rich);
     expect(File(activity).existsSync(), isTrue);
     expect(File(messages).existsSync(), isTrue);
   });
@@ -176,9 +261,10 @@ void main() {
   });
 
   final python = Platform.environment['LANTERN_PYTHON'];
-  for (final (kind, fill, check) in [
-    ('activity', _fillActivity, _checkActivity),
-    ('messages', _fillMessages, _checkMessages),
+  for (final (kind, fill, check, holds) in [
+    ('activity', _fillActivity, _checkActivity, '_2'),
+    ('messages', _fillMessages, _checkMessages, '_2'),
+    ('rich-messages', _fillRichMessages, _checkRichMessages, _picture),
   ]) {
     test('the Python store and this one read each other\'s $kind', () async {
       Future<String> run(String action, String path) async {
@@ -201,7 +287,7 @@ void main() {
       await run('write', theirs);
       fill(ours);
       final read = await run('read', ours);
-      expect(read, contains('_2'));
+      expect(read, contains(holds));
       expect(read, await run('read', theirs));
       check(theirs);
     }, skip: python == null ? 'LANTERN_PYTHON is not set' : null);
@@ -226,14 +312,40 @@ void main() {
         '../../python/src/lantern/server/sqlite_$what.py',
       ).readAsStringSync().replaceAll('\r\n', '\n');
       expect(source, contains('\nSCHEMA = 1\n'));
-      final tables = RegExp(
-        '_TABLES = """(.*?)"""',
-        dotAll: true,
-      ).firstMatch(source)![1]!;
+      final tables = [
+        _pythonTables(source, 'TABLES'),
+        // Those that hold what a message has beyond its text
+        if (what == 'messages') _pythonTables(source, 'ADDED'),
+      ].join(';\n');
       final path = '${folder.path}/$what';
       open(path);
       expect(layout(path), layout('$path-python', tables), reason: what);
     }
+  });
+
+  test('a file from before the parts gains them, and keeps its schema', () {
+    final source = File(
+      '../../python/src/lantern/server/sqlite_messages.py',
+    ).readAsStringSync().replaceAll('\r\n', '\n');
+    final path = '${folder.path}/messages';
+    sqlite3.open(path)
+      ..execute(_pythonTables(source, 'TABLES'))
+      ..execute(
+        'INSERT INTO messages (id, sender, by, user, client_id, created, body) '
+        "VALUES ('m_0', 'server', 'ada', 'lea', 'c', '2026-11-07T11:00:00Z', "
+        "'Before')",
+      )
+      ..userVersion = 1
+      ..close();
+    final store = SqliteMessages.open(path);
+    expect(store.every().single.body, 'Before');
+    expect(store.every().single.rich, isNull);
+    expect(store.answer('lea', 'm_0', 'yes', _at), isTrue);
+    expect(store.recipients('m_0').single.answer?.choice, 'yes');
+    store.close();
+    final db = sqlite3.open(path);
+    expect(db.userVersion, 1);
+    db.close();
   });
 
   test('a file of a newer version is refused, and left as it is', () {

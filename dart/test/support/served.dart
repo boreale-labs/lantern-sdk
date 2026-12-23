@@ -67,6 +67,7 @@ Future<Running> start({
   int activityDays = 30,
   MessageStore? messages,
   MessageLimits messageLimits = const MessageLimits(),
+  MessageParts messageParts = const MessageParts(),
 }) async {
   final accounts = MemoryAccounts()
     ..insert(
@@ -116,6 +117,7 @@ Future<Running> start({
       activityDays: activityDays,
       messages: messages ?? (backups && pairs ? MemoryMessages() : null),
       messageLimits: messageLimits,
+      messageParts: messageParts,
       requests: backups && pairs ? MemoryRequests() : null,
       sync: sync && backups && pairs
           ? MemorySyncStore(clock: clock == null ? null : () => clock() * 1000)

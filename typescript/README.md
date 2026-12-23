@@ -994,6 +994,20 @@ await app.telemetry.sweep(); // once a day
 - Nothing of a document is logged, or said in an error. An entry past `entries` (64) for one account gets `413`, and none
   is dropped.
 - Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
+- With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```ts
+  const old: StoredTelemetry[] = [];
+  for (const entry of await app.telemetry.entries({ use: "messages" }))
+    if (runsAnOldSystem(await app.telemetry.document(entry, { use: "messages" }))) old.push(entry); // your own condition
+  const sent = await app.writeToConsoles("System 23.0.1 is out.", old, { clientId: keptWithTheDraft }); // one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was
+  chosen, or agreed anew, is left out: compare what was sent with what was asked. Whenever the use stops, by its user,
+  by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted
+  to the route with `targeted` or `targets` is refused (L-5.9-49). A `MessageStore` of the server's own keeps them with
+  `targets()`, `untarget()` and what `add()` is given.
 
 `PeerServer` is a console's sharing (§ 19.4): one route, a file served by
 its SHA-256 to the holder of a grant that verifies by its server's

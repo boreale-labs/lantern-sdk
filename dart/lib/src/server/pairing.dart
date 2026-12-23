@@ -345,7 +345,13 @@ List<int>? _v6Groups(String text) {
 
 /// What only an account has: a public library's anonymous caller is asked for a
 /// token there.
-const Set<String> _accountsOnly = {_anyToken, _ownToken, 'account', 'messages'};
+const Set<String> _accountsOnly = {
+  _anyToken,
+  _ownToken,
+  'account',
+  'messages',
+  _messagesOrAdmin,
+};
 
 /// Who calls (SPEC.md § 5.1, § 5.4), and what they may do.
 mixin _AuthPart on _Core {
@@ -571,6 +577,12 @@ mixin _AuthPart on _Core {
         );
       }
       return;
+    }
+    if (family == _messagesOrAdmin) {
+      if (caller.scopes.contains('admin')) {
+        return;
+      }
+      family = 'messages';
     }
     if (!caller.scopes.contains(family)) {
       throw ServerProblem(

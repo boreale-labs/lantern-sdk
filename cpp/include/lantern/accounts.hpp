@@ -30,8 +30,8 @@ namespace lantern
 {
 
 // The scopes of § 4.2, in the order the handshake and the stores list them.
-inline constexpr std::array<std::string_view, 10> known_scopes { "library", "saves", "cheats", "cheats.write",
-    "requests", "admin", "sync.read", "sync.write", "account", "messages" };
+inline constexpr std::array<std::string_view, 11> known_scopes { "library", "saves", "cheats", "cheats.write",
+    "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups" };
 
 [[nodiscard]] bool is_known_scope(std::string_view scope) noexcept;
 // The known scopes among `scopes`, in their order, each once.
