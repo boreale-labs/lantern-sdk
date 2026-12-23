@@ -43,9 +43,9 @@ def serve(accounts: str) -> None:
             ("127.0.0.1", 0), ls.Library(fiction.make(root / "library"), root / "state.json"), ls.Accounts(users),
             rescan=0, quiet=True, telemetry_options={"uses": ["view", "rankings"], "rankings_accounts": int(accounts)})
         tokens = [server.tokens.issue(n, f"{n}'s console", SCOPES) for n in ("lea", "noa")]
-        bases = [e["doc"] for e in server.library.apps.values()]
-        games = {d["title_id"]: d["id"] for d in sorted(bases, key=lambda d: d["version_code"])  # the newest stands for it
-                 if (d["platform"], d["type"]) == ("switch", "base")}
+        bases = [d for e in server.library.apps.values() for d in [e["doc"]] if (d["platform"], d["type"]) == ("switch", "base")]
+        # The newest stands for a game, and of two of one version the first, as for the server: reversed, it is kept last.
+        games = {d["title_id"]: d["id"] for d in sorted(reversed(bases), key=lambda d: d["version_code"])}
         threading.Thread(target=server.serve_forever, daemon=True).start()
         print(json.dumps({"url": f"http://127.0.0.1:{server.server_address[1]}/", "tokens": tokens, "games": games}),
               flush=True)
