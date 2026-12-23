@@ -18,7 +18,7 @@ namespace Lantern.Tests;
 public sealed partial class ServerConformanceTests
 {
     /// <summary>The conformance levels the demo server reaches (SPEC.md § 17): tools/site_data.py reads them from here for the site.</summary>
-    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas";
+    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas";
 
     /// <summary>The levels reached without a token.</summary>
     public const string AnonymousLevels = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -44,6 +44,13 @@ public sealed partial class ServerConformanceTests
         "sync.future", "sync.if-match", "sync.generation", "sync.installed", "sync.malformed", "sync.limits",
         "account.view", "account.own", "account.devices", "account.activity", "account.download", "account.device", "account.sign-out",
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
+    ];
+
+    /// <summary>The checks of the telemetry of a server that makes every use of it.</summary>
+    private static readonly string[] RequiredOfTelemetry =
+    [
+        "telemetry.limits", "telemetry.list", "telemetry.refused", "telemetry.cycle", "telemetry.uses", "telemetry.stop", "telemetry.end",
+        "telemetry.history", "telemetry.erase",
     ];
 
     private static readonly string[] Discovery = ["discovery.reply", "discovery.rate", "discovery.dns-sd"];
@@ -137,7 +144,7 @@ public sealed partial class ServerConformanceTests
         }
     }
 
-    /// <summary>With what the devices did and the messages in memory, then in files.</summary>
+    /// <summary>With what the devices did, the messages and the telemetry in memory, then in files.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -158,6 +165,8 @@ public sealed partial class ServerConformanceTests
             Requests = new MemoryRequests(),
             Activity = stores.Activity,
             Messages = stores.Messages,
+            Telemetry = stores.Telemetry,
+            TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses },
             Sync = new MemorySyncStore(),
             About = DemoAbout.About,
             Events = new EventOptions(),
@@ -179,10 +188,10 @@ public sealed partial class ServerConformanceTests
             Assert.Matches(Passed(), output);
             Assert.DoesNotContain("FAIL", output, StringComparison.Ordinal);
             Assert.Contains("Levels reached (SPEC.md § 17, draft 0.11): " + Levels + "\n", output, StringComparison.Ordinal);
-            foreach (var id in Required.Concat(RequiredWithWrite))
+            foreach (var id in Required.Concat(RequiredWithWrite).Concat(RequiredOfTelemetry))
             {
                 var lines = output.Split('\n').Where(l => Regex.IsMatch(l, @"^\w+\s+§ \S+\s+" + Regex.Escape(id) + @"\s")).ToList();
-                Assert.True(lines.Count > 0 || !RequiredWithWrite.Contains(id), id + " did not run:\n" + output);
+                Assert.True(lines.Count > 0 || Required.Contains(id), id + " did not run:\n" + output);
                 Assert.All(lines, l => Assert.StartsWith("PASS", l, StringComparison.Ordinal));
             }
         }
@@ -190,6 +199,52 @@ public sealed partial class ServerConformanceTests
         {
             folder.Delete(recursive: true);
         }
+    }
+
+    /// <summary>
+    /// The telemetry with other uses than every one, for an account that has an entry of the use <c>view</c>, offered before.
+    /// L-5.10-5, L-5.10-23, L-5.10-36, L-5.10-43
+    /// </summary>
+    [Theory]
+    [InlineData("view history")]
+    [InlineData("statistics")]
+    [InlineData("")]
+    public async Task TheSuitePassesWithOtherSettingsOfTelemetry(string uses)
+    {
+        if (Python is null)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        const string Token = "fictional-token-of-mila-0123456789abcdef";
+        string[] scopes = ["library", "account"], made = uses.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var accounts = new MemoryAccounts();
+        accounts.Insert(new AccountInfo("mila", scopes));
+        var tokens = new MemoryTokens();
+        await tokens.InsertAsync(
+            TokenStore.Hash(Token), new TokenRecord { Id = "d_1", Account = "mila", Device = "console", Scopes = scopes, Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        var settings = new TelemetrySettings { Uses = ["view"], HistoryDays = null, Size = 1 << 16 };
+        await using var served = await Served.StartAsync(Served.Options() with
+        {
+            Auth = new ServerAuth(accounts, tokens) { BearerOnly = true },
+            Telemetry = new MemoryTelemetry(),
+            TelemetrySettings = settings,
+        });
+        using var transport = new HttpTransport();
+        var client = new LanternClient(served.Url, transport, new ClientOptions { Platform = "switch" });
+        client.SetToken(Token);
+        var agreed = (await client.PlanTelemetryAsync()).Answered(["system"], ["view"]);
+        var document = (await client.PlanTelemetryAsync(agreed)).Document(
+            new ClientApp { Name = "ExampleShelf", Version = "2.7.0" }, new TelemetryContent { System = new TelemetrySystem { Model = "switch-oled" } });
+        await client.SendTelemetryAsync("k7Xc2Rj9TqLw4VbZs81NfA", "org.example.exampleshelf", document!, agreed);
+        await served.Server.Telemetry!.SetSettingsAsync(settings with { Uses = made });
+
+        var output = await RunAsync([served.Url, "--token", Token]);
+        Assert.Matches(Passed(), output);
+        bool Ran(string id) => Regex.IsMatch(output, @"(?m)^PASS\s+§ \S+\s+" + Regex.Escape(id) + @"\s");
+        Assert.True(Ran("telemetry.list"), output);
+        Assert.Equal(made.Length > 0, Ran("telemetry.cycle"));
+        Assert.Equal(!made.Contains("view"), output.Contains("1 entries, 1 without a use in effect", StringComparison.Ordinal));
     }
 
     [GeneratedRegex(@"\d+ passed, 0 failed")]

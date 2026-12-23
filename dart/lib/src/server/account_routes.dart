@@ -119,6 +119,16 @@ extension _OwnAccount on LanternServer {
     ];
   }
 
+  /// The ids of the devices, of [user] or of everyone, whose token still works.
+  Future<Set<String>> _deviceIds([String? user]) async {
+    final now = _now();
+    return {
+      for (final (_, r) in await _pairingGate().auth.tokens.list())
+        if ((user == null || r.account == user) && (r.expires ?? now + 1) > now)
+          r.id,
+    };
+  }
+
   /// A device of the caller's account, for its user: no key, no address
   /// (L-5.8-4).
   AccountDevice _ownDevice(
@@ -194,9 +204,19 @@ extension _OwnAccount on LanternServer {
           messages: messages?.seen,
           unread: messages?.unread,
           unreadQuiet: messages?.quiet,
+          telemetry: reads ? await _telemetryTotal(user) : null,
         ),
       ).toJson(),
     );
+  }
+
+  /// How many entries of telemetry the account has; `null` without the family.
+  Future<int?> _telemetryTotal(String user) async {
+    final records = telemetry;
+    await records?.refresh();
+    return records == null || !records.offered
+        ? null
+        : (await records.entries(user: user)).length;
   }
 
   /// `PATCH <base>/v1/account`: `views`, whether the account says which

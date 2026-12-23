@@ -30,6 +30,19 @@ void main() {
     return store;
   }
 
+  SqliteTelemetry telemetryFile() {
+    final store = SqliteTelemetry.open('${folder.path}/telemetry');
+    addTearDown(store.close);
+    return store;
+  }
+
+  for (final (where, open) in <(String, TelemetryStore Function())>[
+    ('memory', MemoryTelemetry.new),
+    ('a file', telemetryFile),
+  ]) {
+    test('the telemetry, in $where', () => _telemetry(open()));
+    test('the agreements that ended, in $where', () => _ended(open()));
+  }
   for (final (where, open) in <(String, ActivityStore Function())>[
     ('memory', MemoryActivity.new),
     ('a file', activityFile),
@@ -47,6 +60,93 @@ void main() {
     test('answers, views and recipients, in $where', () => _said(open()));
     test('the images, in $where', () => _images(open()));
   }
+}
+
+const String _first = 'Zk3vQ0s1T9bXhR7mWc2LpA';
+const String _shelf = 'org.example.exampleshelf';
+const String _notes = 'org.example.frostline-notes';
+
+TelemetryKey _key([String user = 'lea', String homebrew = _shelf]) =>
+    TelemetryKey(user, 'k7Xc2Rj9TqLw4VbZs81NfA', homebrew);
+
+StoredTelemetry _sent({
+  TelemetryKey? key,
+  String consent = _first,
+  List<String> uses = const ['view', 'history'],
+  String? since,
+  int seq = 0,
+}) => StoredTelemetry(
+  key: key ?? _key(),
+  platform: 'switch',
+  consent: consent,
+  received: _at,
+  device: 'Living room Switch',
+  deviceId: 'd_1',
+  uses: uses,
+  sections: const ['system'],
+  size: 64,
+  since: since,
+  seq: seq,
+);
+
+Future<void> _telemetry(TelemetryStore store) async {
+  const document = {
+    'app': {'name': 'Étagère', 'version': '2.7.0'},
+  };
+  const past = TelemetryHistory(
+    play: {
+      '2026-W49': {'0100ABCD00010000': 340},
+    },
+  );
+  Future<List<String>> apps([String? user]) async => [
+    for (final e in await store.entries(user)) e.key.homebrew,
+  ];
+
+  final first = await store.save(_sent(since: '2026-12-01'), document, past);
+  expect(first.seq, greaterThan(0));
+  expect((await store.entries()).single.since, '2026-12-01');
+  expect(await store.document(_key()), document);
+  expect((await store.history(_key()))?.toJson(), past.toJson());
+  expect(await store.document(_key('ada')), isNull);
+  expect(await store.history(_key('ada')), isNull);
+  (await store.document(_key()))!.clear();
+  expect(await store.document(_key()), document, reason: 'a copy');
+
+  final second = await store.save(_sent(key: _key('lea', _notes)), {});
+  expect(second.seq, greaterThan(first.seq));
+  // A choice stopped: received no later
+  await store.save(_sent(uses: ['view'], seq: first.seq), {});
+  expect(await apps(), [_shelf, _notes]);
+  expect((await store.entries()).first.uses, ['view']);
+  expect(await store.history(_key()), isNull);
+  final again = await store.save(_sent(), {});
+  expect(again.seq, greaterThan(second.seq));
+  expect(await apps('lea'), [_notes, _shelf], reason: 'received again');
+  expect(await apps('ada'), isEmpty);
+  await store.drop(_key());
+  expect(await apps(), [_notes]);
+  expect((await store.save(_sent(), {})).seq, greaterThan(again.seq));
+}
+
+Future<void> _ended(TelemetryStore store) async {
+  await store.save(_sent(), {});
+  await store.drop(_key());
+  expect(await store.ended(_key()), isNull, reason: 'nobody stopped it');
+  await store.save(_sent(), {});
+  await store.drop(_key(), _first);
+  expect(await store.entries(), isEmpty);
+  expect(await store.document(_key()), isNull);
+  expect(await store.ended(_key()), _first);
+  expect(await store.ended(_key('ada')), isNull);
+  await store.save(_sent(consent: 'b8NwYf6JrD1uEo5SaHi7Mg'), {});
+  expect(await store.ended(_key()), isNull);
+
+  await store.save(_sent(key: _key('lea', _notes)), {});
+  await store.save(_sent(key: _key('ada')), {});
+  await store.drop(_key(), _first);
+  await store.forget('lea');
+  expect((await store.entries()).single.key, _key('ada'));
+  expect(await store.ended(_key()), isNull);
 }
 
 Future<void> _activity(ActivityStore store) async {

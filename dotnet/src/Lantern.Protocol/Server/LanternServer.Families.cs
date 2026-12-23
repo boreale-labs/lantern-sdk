@@ -21,7 +21,7 @@ public sealed partial class LanternServer
     private static readonly string[] OfferedFamilies =
     [
         "library", "titles", "changes", "sections", "homebrew", "cheats", "saves", "encrypted_saves", "requests", "admin",
-        "events", "sync", "peers", "deltas", "account", "messages",
+        "events", "sync", "peers", "deltas", "account", "messages", "telemetry",
     ];
 
     // One run of blanks is read by one \s* only: two that share it cost O(N^2) on a line of N blanks then a stray character.
@@ -39,7 +39,7 @@ public sealed partial class LanternServer
         "requests" => "requests",
         "admin" or "admin.requests" or "admin.messages" => "admin",
         "account" => AnyDevice,
-        "account.read" => "account",
+        "account.read" or "telemetry" => "account",
         "sign_out" => EvenFrozen,
         "messages" => "messages",
         "events" => "events",
@@ -61,6 +61,7 @@ public sealed partial class LanternServer
         "requests" => _gate is not null && _requests is not null,
         "account" or "account.read" or "sign_out" => _gate is not null,
         "messages" or "admin.messages" => _gate is not null && _messages is not null,
+        "telemetry" => _telemetry is not null, // and OfferedAsync
         "events" => _hub is not null,
         "sync" => _gate is not null && _sync is not null,
         "peers" => _grantKey is not null,
@@ -228,6 +229,9 @@ public sealed partial class LanternServer
                 case "messages":
                     Add("messages", ["GET", "HEAD", "POST"], (r, c, _, t) => MessagesRouteAsync(r, c, t));
                     break;
+                case "telemetry":
+                    Add("telemetry", ["GET", "HEAD", "DELETE"], (r, c, _, t) => TelemetryRouteAsync(r, c, t));
+                    break;
                 case "requests":
                     Add("requests", ["GET", "HEAD", "POST"], (r, c, _, t) => RequestsRouteAsync(r, c, t));
                     break;
@@ -301,6 +305,22 @@ public sealed partial class LanternServer
         {
             Add("account", ["PATCH"], (r, c, _, t) => AccountDeviceUpdateAsync(r, c, t));
             Add("sign_out", ["DELETE"], (r, c, _, t) => SignOutAsync(r, c, t));
+            return routes;
+        }
+
+        if (first == "telemetry" && n is 3 or 4 && segments.TrueForAll(s => s.Length > 0))
+        {
+            string console = segments[1], app = segments[2];
+            if (n == 3)
+            {
+                Add("telemetry", ["GET", "HEAD", "PUT", "DELETE"], (r, c, _, t) => TelemetryOneAsync(r, c, console, app, t));
+            }
+            else
+            {
+                var choice = segments[3];
+                Add("telemetry", ["DELETE"], (r, c, _, t) => TelemetryChoiceAsync(r, c, console, app, choice, t));
+            }
+
             return routes;
         }
 

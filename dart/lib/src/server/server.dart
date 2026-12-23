@@ -53,6 +53,8 @@ import '../profiles.dart' show profile, titleIdOk;
 import '../ratings.dart' show capProblem, hiddenByCap, stricterCap;
 import '../signatures.dart';
 import '../sync.dart' show parseSyncTime, syncCollections, syncWriteLimit;
+import '../telemetry.dart'
+    show isConsoleId, readTelemetry, telemetrySections, telemetryUses;
 import '../transport.dart' show Headers;
 import '../variants.dart' show formatWord, requiresToken, wordsMax;
 import '../vocabulary.dart' as vocabulary;
@@ -70,6 +72,7 @@ import 'requests.dart';
 import 'saves.dart';
 import 'seal.dart';
 import 'sync.dart';
+import 'telemetry.dart';
 import 'time.dart';
 
 part 'account_routes.dart';
@@ -78,6 +81,7 @@ part 'events_routes.dart';
 part 'messages_routes.dart';
 part 'peers_routes.dart';
 part 'sync_routes.dart';
+part 'telemetry_routes.dart';
 part 'families.dart';
 part 'files.dart';
 part 'pairing.dart';
@@ -205,6 +209,16 @@ final class ServerOptions {
   /// it while the server runs.
   final MessageParts messageParts;
 
+  /// Where what the consoles say of themselves is kept, for the accounts that
+  /// agreed (SPEC.md § 5.10); `null` offers none. It needs [auth], and a use
+  /// named in [telemetrySettings].
+  final TelemetryStore? telemetry;
+
+  /// What the server's owner decides of telemetry; off by default, until it
+  /// names a use. [TelemetryRecords.setSettings] changes it while the server
+  /// runs.
+  final TelemetrySettings telemetrySettings;
+
   /// Where the random bytes of the server's own come from: the cursors' secret
   /// when none is given, the epoch of the events.
   final Entropy entropy;
@@ -260,6 +274,8 @@ final class ServerOptions {
     this.messages,
     this.messageLimits = const MessageLimits(),
     this.messageParts = const MessageParts.none(),
+    this.telemetry,
+    this.telemetrySettings = const TelemetrySettings(),
     this.events,
     this.sync,
     this.syncItems = 10000,
@@ -437,6 +453,11 @@ final class LanternServer extends _Core
   // Whether the views kept are still to be erased, the server taking none
   bool _viewsToErase;
 
+  /// What the consoles say of themselves (SPEC.md § 5.10), for the server's own
+  /// pages; `null` without [ServerOptions.telemetry]. Call its
+  /// [TelemetryRecords.sweep] once a day.
+  late final TelemetryRecords? telemetry;
+
   LanternServer._(this._lib, ServerOptions o, this._fixed, this._origins)
     : _uid = o.uid,
       _name = limits.clip(o.name, limits.nameBytes),
@@ -484,6 +505,17 @@ final class LanternServer extends _Core
           : EventHub(keep: o.events!.keep, entropy: o.entropy),
       _eventOptions = o.events,
       _clock = o.clock {
+    final kept = o.telemetry;
+    telemetry = kept == null
+        ? null
+        : TelemetryRecords(
+            kept,
+            devices: _deviceIds,
+            exists: (user) async =>
+                await _pairingGate().auth.accounts.account(user) != null,
+            clock: _now,
+            settings: o.telemetrySettings,
+          );
     if (_viewsToErase) {
       // At once; what fails is tried again with the next message
       unawaited(_messagesLock.run(_eraseViews).catchError((Object _) {}));
@@ -579,10 +611,11 @@ final class LanternServer extends _Core
             options.requests != null ||
             options.sync != null ||
             options.activity != null ||
-            options.messages != null)) {
+            options.messages != null ||
+            options.telemetry != null)) {
       throw const DocumentException(
-        'backups, requests, sync, activity and messages belong to accounts: '
-            'give auth',
+        'backups, requests, sync, activity, messages and telemetry belong to '
+            'accounts: give auth',
         'auth',
       );
     }
@@ -597,6 +630,13 @@ final class LanternServer extends _Core
       throw DocumentException(messageProblem.$2, messageProblem.$1);
     }
     _checkParts(options.messageParts);
+    if (options.telemetry == null &&
+        options.telemetrySettings.uses.isNotEmpty) {
+      throw const DocumentException(
+        'uses of telemetry need a store: give telemetry',
+        'telemetry',
+      );
+    }
     final motds = options.motds;
     if (motds != null &&
         (motds.isEmpty ||
@@ -678,7 +718,7 @@ final class LanternServer extends _Core
   void shutdown({int retry = 30}) => _hub?.shutdown(retry);
 
   /// The most a request body may be: a longer one is a 413. Save backups sent
-  /// in one request may make it longer than [bodyLimit].
+  /// in one request, and telemetry, may make it longer than [bodyLimit].
   int get requestBodyLimit => _bodyMax;
 
   /// The most a request body may take in all ([ServerOptions.bodyTimeout]).
@@ -689,8 +729,10 @@ final class LanternServer extends _Core
 
   @override
   int get _bodyMax {
+    // The settings of telemetry may change while the server runs
+    final most = telemetry == null ? bodyLimit : telemetrySizeLimit;
     final body = _saves?.limits.body ?? 0;
-    return body > bodyLimit ? body : bodyLimit;
+    return body > most ? body : most;
   }
 
   /// Whether [path] is one of the server's: the handshake, or below its base.
@@ -819,6 +861,9 @@ final class LanternServer extends _Core
         _Route('library', ['GET', 'HEAD'], (r, c, s) => _file(r, c, s[1])),
       ..._familyRoutes(segments),
     ];
+    if (segments.first == 'telemetry') {
+      await telemetry?.refresh();
+    }
     // A route of a family the server does not have is not one; so a method of
     // a family it has not (writing cheat sets) is one the route does not take.
     routes.removeWhere((r) => !_offers(r.family));
@@ -891,6 +936,7 @@ final class LanternServer extends _Core
   /// The handshake (SPEC.md § 4.2): the same at `/.well-known/lantern` and at
   /// `<base>/v1/`, for every caller.
   Future<ServerReply> _handshake(ServerRequest request, Caller caller) async {
+    await telemetry?.refresh();
     final apps = await _allApps();
     final features = <String, int>{for (final f in vocabulary.families) f: 0};
     // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
@@ -907,6 +953,7 @@ final class LanternServer extends _Core
       'admin',
       'account',
       'messages',
+      'telemetry',
       'events',
       'sync',
       'peers',
@@ -938,6 +985,8 @@ final class LanternServer extends _Core
         ? _messageLimits
         : null;
     final parts = messages == null ? const MessageParts.none() : _parts;
+    final telemetered = features['telemetry'] == docs.schema ? telemetry : null;
+    final asked = telemetered?.settings;
     final hello = Handshake(
       schema: docs.schema,
       uid: _uid,
@@ -990,6 +1039,12 @@ final class LanternServer extends _Core
         messageRich: parts.rich == 0 ? null : parts.rich,
         messageImage: parts.image == 0 ? null : parts.image,
         messageViews: parts.views ? true : null,
+        telemetrySize: asked?.size,
+        telemetryDays: asked?.days,
+        // Without it, there is no limit (L-5.10-35)
+        telemetryHistoryDays: asked != null && asked.uses.contains('history')
+            ? asked.historyDays
+            : null,
       ),
       peers: features['peers'] == docs.schema
           ? HandshakePeers(
@@ -997,6 +1052,7 @@ final class LanternServer extends _Core
               grantLifetime: _grantLifetime,
             )
           : null,
+      telemetry: telemetered?.announced,
       language: language,
     );
     final reply = await _jsonReply(request, 200, hello.toJson());

@@ -323,6 +323,9 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 	if s.messages != nil {
 		s.messagesMu.Lock()
 		err := s.messages.Forget(ctx, name)
+		if err == nil {
+			err = s.sweepImagesLocked(ctx)
+		}
 		s.messagesMu.Unlock()
 		if err != nil {
 			return s.fail(r, err)

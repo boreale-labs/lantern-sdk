@@ -6,6 +6,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -162,6 +163,208 @@ func Messages(t *testing.T, store server.MessageStore) {
 		t.Fatal(err)
 	}
 	expect("expired purged", list(store.Every(ctx, "")), "")
+}
+
+// RichMessages is what a MessageStore does of what a message holds beyond its text, whatever keeps it; open gives an
+// empty store.
+func RichMessages(t *testing.T, open func(t *testing.T) server.MessageStore) {
+	t.Helper()
+	ctx := context.Background()
+	days := []time.Time{time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)}
+	minute, next := time.Date(2026, 12, 22, 18, 42, 0, 0, time.UTC), time.Date(2026, 12, 22, 18, 43, 0, 0, time.UTC)
+	type shelf struct {
+		*testing.T
+		server.MessageStore
+		add   func(m server.StoredMessage, to ...string) server.StoredMessage
+		ok    func(err error)
+		wrote func(what, id string, want ...server.Recipient)
+	}
+	run := func(name string, test func(s shelf)) {
+		t.Run(name, func(t *testing.T) {
+			s, n := shelf{T: t, MessageStore: open(t)}, 0
+			s.ok = func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.add = func(m server.StoredMessage, to ...string) server.StoredMessage {
+				t.Helper()
+				n++
+				m.ID, m.ClientID, m.Sender, m.By, m.Body = fmt.Sprint("m_", n), fmt.Sprint("c", n), "server", "ada", "Hello"
+				if m.Created.IsZero() {
+					m.Created = days[0]
+				}
+				kept, err := s.Add(ctx, m, to)
+				s.ok(err)
+				return kept
+			}
+			s.wrote = func(what, id string, want ...server.Recipient) {
+				t.Helper()
+				if got, err := s.Recipients(ctx, id); err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+					t.Errorf("%s: %+v, not %+v (%v)", what, got, want, err)
+				}
+			}
+			test(s)
+		})
+	}
+	run("a message is kept whole", func(s shelf) {
+		run := []lantern.Run{{Text: "Message 1\nof <two> lines", Bold: true}}
+		said := s.add(server.StoredMessage{User: "lea", Display: "banner", Expires: days[2],
+			Rich:    []lantern.MessageBlock{lantern.TextBlock{Kind: "paragraph", Runs: run}.MessageBlock()},
+			Actions: []lantern.MessageAction{lantern.Button{Kind: "link", URL: "https://games.example.org/", Label: "Été"}.MessageAction()}})
+		mine, err := s.View(ctx, "lea")
+		if err != nil || len(mine) != 1 || !mine[0].SameContent(said) || mine[0].Display != "banner" || len(mine[0].Rich) != 1 || len(mine[0].Actions) != 1 {
+			s.Fatalf("%+v %v", mine, err)
+		}
+		if got := lantern.ReadButton(mine[0].Actions[0]); got.Label != "Été" {
+			s.Errorf("%+v", got)
+		}
+		for name, other := range map[string]func(m *server.StoredMessage){
+			"display": func(m *server.StoredMessage) { m.Display = "poster" }, "image": func(m *server.StoredMessage) { m.Image = "a" },
+			"rich": func(m *server.StoredMessage) { m.Rich = nil }, "actions": func(m *server.StoredMessage) { m.Actions = nil },
+		} {
+			m := said
+			if other(&m); m.SameContent(said) {
+				s.Errorf("another %s is the same content", name)
+			}
+		}
+	})
+	// L-5.9-46
+	run("an answer is the account's last", func(s shelf) {
+		said, asked := s.add(server.StoredMessage{}, "lea", "ada"), s.add(server.StoredMessage{User: "lea", Created: days[1]})
+		answer := func(user, id, choice string, at time.Time, want bool) {
+			s.Helper()
+			if changed, err := s.Answer(ctx, user, id, choice, at); err != nil || changed != want {
+				s.Errorf("%s answers %s: %v %v", user, choice, changed, err)
+			}
+		}
+		answers := func(user string, want map[string]string) {
+			s.Helper()
+			if got, err := s.Answers(ctx, user); err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+				s.Errorf("the answers of %s: %v, not %v (%v)", user, got, want, err)
+			}
+		}
+		answers("lea", nil)
+		answer("lea", said.ID, "yes", minute, true)
+		answer("lea", said.ID, "yes", next, false) // and its time stays
+		answer("ada", said.ID, "no", minute, true)
+		answer("lea", asked.ID, "a", minute, true)
+		s.wrote("answered", said.ID, server.Recipient{User: "ada", Choice: "no", Answered: minute}, server.Recipient{User: "lea", Choice: "yes", Answered: minute})
+		answer("lea", said.ID, "no", next, true)
+		answers("lea", map[string]string{said.ID: "no", asked.ID: "a"})
+		answers("ada", map[string]string{said.ID: "no"})
+		answer("lea", "m_none", "yes", minute, false)
+		s.ok(s.Purge(ctx, days[0], days[0]))
+		answers("lea", map[string]string{asked.ID: "a"})
+		s.wrote("purged", said.ID)
+	})
+	// L-5.9-53, L-5.9-57, L-5.9-58
+	run("what was seen is kept for who agreed", func(s shelf) {
+		said := s.add(server.StoredMessage{}, "lea", "ada")
+		shares := func(user string, want bool) {
+			s.Helper()
+			if got, err := s.SharesViews(ctx, user); err != nil || got != want {
+				s.Errorf("%s shares: %v %v", user, got, err)
+			}
+		}
+		ada, lea := server.Recipient{User: "ada"}, server.Recipient{User: "lea", Views: true}
+		s.ok(s.Saw(ctx, "lea", []string{said.ID}, minute))
+		shares("lea", false)
+		s.ok(s.ShareViews(ctx, "lea", true))
+		s.ok(s.ShareViews(ctx, "lea", true))
+		shares("lea", true)
+		shares("ada", false)
+		s.wrote("nothing from before", said.ID, ada, lea)
+		s.ok(s.Saw(ctx, "lea", []string{said.ID, "m_none"}, minute))
+		s.ok(s.Saw(ctx, "lea", []string{said.ID}, next)) // the first time alone
+		s.wrote("seen", said.ID, ada, server.Recipient{User: "lea", Views: true, Seen: minute})
+		s.ok(s.ShareViews(ctx, "lea", false))
+		s.ok(s.ShareViews(ctx, "lea", true))
+		s.wrote("erased with the agreement", said.ID, ada, lea)
+		s.ok(s.Saw(ctx, "lea", []string{said.ID}, next))
+		s.ok(s.ShareViews(ctx, "ada", true))
+		s.ok(s.StopViews(ctx))
+		shares("lea", false)
+		shares("ada", false)
+		s.ok(s.ShareViews(ctx, "lea", true))
+		s.wrote("all erased", said.ID, ada, lea)
+	})
+	// L-5.9-59: who removed it is listed as any other
+	run("whom it was written to", func(s shelf) {
+		said, mine := s.add(server.StoredMessage{}, "lea", "ada"), s.add(server.StoredMessage{User: "lea"})
+		if _, err := s.Answer(ctx, "lea", said.ID, "yes", minute); err != nil {
+			s.Fatal(err)
+		}
+		s.ok(s.Hide(ctx, "lea", said.ID))
+		s.ok(s.Hide(ctx, "lea", said.ID))
+		s.ok(s.Hide(ctx, "lea", mine.ID))
+		s.ok(s.Hide(ctx, "bob", said.ID)) // it never had it
+		s.wrote("an announcement", said.ID, server.Recipient{User: "ada"}, server.Recipient{User: "lea", Choice: "yes", Answered: minute})
+		s.wrote("a conversation", mine.ID, server.Recipient{User: "lea"})
+		s.wrote("none", "m_none")
+	})
+	run("an account deleted leaves nothing", func(s shelf) {
+		said, gone := s.add(server.StoredMessage{}, "lea", "ada"), s.add(server.StoredMessage{}, "lea", "ada")
+		s.ok(s.ShareViews(ctx, "lea", true))
+		s.ok(s.Saw(ctx, "lea", []string{said.ID}, minute))
+		if _, err := s.Answer(ctx, "lea", said.ID, "yes", minute); err != nil {
+			s.Fatal(err)
+		}
+		s.ok(s.Hide(ctx, "lea", gone.ID))
+		s.ok(s.Forget(ctx, "lea"))
+		s.wrote("forgotten", said.ID, server.Recipient{User: "ada"})
+		s.wrote("forgotten where it had removed it", gone.ID, server.Recipient{User: "ada"})
+		answers, err := s.Answers(ctx, "lea")
+		if shares, _ := s.SharesViews(ctx, "lea"); shares || err != nil || len(answers) != 0 {
+			s.Errorf("%v %v %v", shares, answers, err)
+		}
+	})
+	// L-5.9-36
+	run("an image goes with its last message", func(s shelf) {
+		images := make([]server.StoredImage, 3)
+		data := make([][]byte, 3)
+		for n := range images {
+			data[n] = append([]byte("\x89PNG"), byte(n))
+			images[n] = server.StoredImage{SHA256: lantern.SHA256Hex(data[n]), Type: "image/png", Width: 128, Height: 72, Size: 5}
+		}
+		keep := func(n int, at time.Time) { s.Helper(); s.ok(s.KeepImage(ctx, images[n], data[n], at)) }
+		has := func(what string, want ...bool) {
+			s.Helper()
+			for n, held := range want {
+				image, err := s.Image(ctx, images[n].SHA256)
+				raw, err2 := s.ImageData(ctx, images[n].SHA256)
+				if err != nil || err2 != nil || (image != nil) != held || (raw != nil) != held || held && (*image != images[n] || string(raw) != string(data[n])) {
+					s.Errorf("%s: image %d: %+v %q (%v %v)", what, n, image, raw, err, err2)
+				}
+			}
+		}
+		keep(0, days[0])
+		keep(1, days[0])
+		has("kept", true, true, false)
+		if _, err := s.Add(ctx, server.StoredMessage{ID: "m_x", ClientID: "cx", Sender: "server", User: "lea", Created: days[0], Image: images[2].SHA256}, nil); !errors.Is(err, server.ErrNoImage) {
+			s.Errorf("an image it does not have: %v", err)
+		}
+		if every, err := s.Every(ctx, ""); err != nil || len(every) != 0 {
+			s.Errorf("kept: %+v %v", every, err)
+		}
+		s.add(server.StoredMessage{User: "lea", Image: images[0].SHA256})
+		s.add(server.StoredMessage{Image: images[0].SHA256, Created: days[1]}, "ada")
+		if mine, err := s.View(ctx, "lea"); err != nil || len(mine) != 1 || mine[0].Image != images[0].SHA256 {
+			s.Errorf("%+v %v", mine, err)
+		}
+		s.ok(s.SweepImages(ctx, days[0]))
+		has("it came then, not before", true, true)
+		keep(1, days[1]) // it comes again: a day more
+		s.ok(s.Purge(ctx, days[0], days[0]))
+		s.ok(s.SweepImages(ctx, days[1]))
+		has("an announcement holds the first", true, true)
+		s.ok(s.Purge(ctx, days[1], days[0]))
+		s.ok(s.SweepImages(ctx, days[0]))
+		has("its last message is gone", false, true)
+		s.ok(s.SweepImages(ctx, days[2]))
+		has("no message ever named the second", false, false)
+	})
 }
 
 // Telemetry is what a TelemetryStore does, whatever keeps it; store is empty.

@@ -77,7 +77,8 @@ var keptChecks = []string{
 	"admin.devices", "admin.invitations", "admin.requests", "invitations.rate-limit", "schema.refused.saves",
 	"schema.refused.requests",
 }
-var writeChecks = []string{"admin.users-write", "admin.users-delete", "account.own", "messages.write", "messages.admin", "messages.event", "messages.rate-limit"}
+var writeChecks = []string{"admin.users-write", "admin.users-delete", "account.own", "messages.write", "messages.admin", "messages.event", "messages.rate-limit",
+	"messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views"}
 
 // accountChecks are the checks of one's own account and its messages; those that need accounts of the suite's own are in
 // writeChecks.

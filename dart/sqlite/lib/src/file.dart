@@ -15,7 +15,7 @@ import 'package:sqlite3/sqlite3.dart';
 /// Thrown for a file written by a newer version, whose schema this one does
 /// not know: it is left as it is.
 final class StoreSchemaException implements Exception {
-  /// What the file keeps: `activity` or `messages`.
+  /// What the file keeps: `activity`, `messages` or `telemetry`.
   final String what;
 
   /// The file's schema.
@@ -190,6 +190,15 @@ extension type StoreRow._(List<Object?> _values) {
     final int value => value,
     _ => throw FormatException('column $at is not an integer'),
   };
+
+  /// An integer, or `null` when there is none.
+  int? integerOrNull(int at) => _values[at] == null ? null : integer(at);
+
+  /// Words, a space between them.
+  List<String> words(int at) => [
+    for (final word in text(at).split(' '))
+      if (word.isNotEmpty) word,
+  ];
 
   /// A date as Unix seconds, or `null` when there is none.
   int? timeOrNull(int at) => switch (textOrNull(at)) {

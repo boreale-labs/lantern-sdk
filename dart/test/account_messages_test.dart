@@ -37,6 +37,7 @@ void main() {
         'messages': 0,
         'unread': 0,
         'unread_quiet': 0,
+        'telemetry': 0,
       });
       final little = (await s.call('phone', 'GET', '/account')).json;
       expect(little.containsKey('scopes'), isFalse);

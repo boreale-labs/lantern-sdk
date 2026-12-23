@@ -99,6 +99,16 @@ public sealed record ServerOptions
     public MessageLimits MessageLimits { get; init; } = new();
 
     /// <summary>
+    /// Telemetry (SPEC.md § 5.10): where what the accounts' consoles say of themselves is kept; <c>null</c> takes none. It is
+    /// off until <see cref="TelemetrySettings"/> names a use, and needs <see cref="Auth"/>. Keep the store out of the server's
+    /// own backups, which would bring back what a person erased (L-5.10-40).
+    /// </summary>
+    public ITelemetryStore? Telemetry { get; init; }
+
+    /// <summary>What the server wants of <see cref="Telemetry"/>, does with it and keeps; <see cref="TelemetryRecords.SetSettingsAsync"/> changes it.</summary>
+    public TelemetrySettings? TelemetrySettings { get; init; }
+
+    /// <summary>
     /// Events (SPEC.md § 18): the stream and the long poll, with these limits; <c>null</c>, the default, offers none.
     /// </summary>
     public EventOptions? Events { get; init; }

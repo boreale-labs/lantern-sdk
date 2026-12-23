@@ -25,7 +25,7 @@ import 'support/served.dart';
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller
 /// with a token: tools/site_data.py reads them from here for the site.
 const String levels =
-    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas';
+    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas';
 
 /// The levels reached without a token.
 const String anonymousLevels =
@@ -134,6 +134,14 @@ const List<String> requiredWithWrite = [
   'messages.answer',
   'messages.views',
   'messages.event',
+  'telemetry.limits',
+  'telemetry.list',
+  'telemetry.refused',
+  'telemetry.cycle',
+  'telemetry.stop',
+  'telemetry.uses',
+  'telemetry.history',
+  'telemetry.end',
 ];
 
 /// The checks of LAN discovery, when the suite is given the responders.
@@ -289,4 +297,70 @@ void main() {
     skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+
+  // L-5.10-5, L-5.10-23, L-5.10-36, L-5.10-43
+  for (final uses in const [
+    ['view', 'history'],
+    ['statistics'],
+    <String>[],
+  ]) {
+    test(
+      'the suite passes with the uses $uses of telemetry, over an entry of view',
+      () async {
+        TelemetrySettings settings(List<String> uses) =>
+            TelemetrySettings(uses: uses, historyDays: null, size: 1 << 16);
+        final running = await start(
+          pairs: true,
+          backups: true,
+          telemetrySettings: settings(['view']),
+        );
+        addTearDown(running.stop);
+        const token = 'fictional-token-of-mira-0123456789abcdef';
+        const scopes = ['library', 'account'];
+        running.accounts.insert(const AccountInfo('mira', scopes));
+        running.tokens.insert(
+          tokenHash(token),
+          TokenRecord(
+            id: 'd_1',
+            account: 'mira',
+            device: 'console',
+            scopes: scopes,
+            created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ),
+        );
+        final sent = await raw(
+          running,
+          'PUT',
+          '$demoBase/v1/telemetry/k7Xc2Rj9TqLw4VbZs81NfA/'
+              'org.example.exampleshelf',
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Lantern-Platform': 'switch',
+          },
+          json: {
+            'schema': 1,
+            'consent': 'Zk3vQ0s1T9bXhR7mWc2LpA',
+            'uses': ['view'],
+            'app': {'name': 'ExampleShelf', 'version': '2.7.0'},
+            'system': {'model': 'switch-oled', 'version': '23.0.1'},
+          },
+        );
+        expect(sent.status, 201, reason: sent.text);
+        await running.server.telemetry!.setSettings(settings(uses));
+        final out = await _suite([running.url, '--token', token]);
+        expect(out, matches(RegExp(r'\d+ passed, 0 failed')));
+        bool passed(String id) =>
+            RegExp('PASS\\s+§ \\S+\\s+${RegExp.escape(id)}\\s').hasMatch(out);
+        expect(passed('telemetry.list'), isTrue, reason: out);
+        expect(passed('telemetry.cycle'), uses.isNotEmpty, reason: out);
+        expect(
+          out.contains('1 entries, 1 without a use in effect'),
+          !uses.contains('view'),
+          reason: out,
+        );
+      },
+      skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 }

@@ -46,6 +46,7 @@ export 'src/spki.dart';
 export 'src/static_library.dart';
 export 'src/sync.dart';
 export 'src/system.dart';
+export 'src/telemetry.dart';
 export 'src/transport.dart';
 export 'src/uid.dart';
 export 'src/vocabulary.dart'

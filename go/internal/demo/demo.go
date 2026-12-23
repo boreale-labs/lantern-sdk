@@ -393,6 +393,7 @@ func Serve(opts *server.Options, withAccounts bool) {
 	if withAccounts {
 		opts.Sync = server.NewMemorySync(0)
 		opts.Activity, opts.Messages = server.NewMemoryActivity(), server.NewMemoryMessages()
+		opts.MessageParts = server.AllMessageParts()
 		opts.Telemetry, opts.TelemetrySettings = server.NewMemoryTelemetry(), server.TelemetrySettings{Uses: lantern.TelemetryUses}
 	}
 }

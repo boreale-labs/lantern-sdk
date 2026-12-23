@@ -13,12 +13,12 @@ does: a field added keeps it, a field that changes meaning raises it, and a read
                repository, releases (the page of releases)
     languages  [id, name, folder (null: planned), status (complete | building | planned), role (client | both),
                package, install (null until the package is on its registry), requires, adapters, readme, doc_languages?]
-    families   [family, support: {language: {client, server}}]  (yes | partial | no, from the README's table)
+    families   [family, support: {language: {client, server}}]  (yes | partial | no, from the libraries' READMEs)
     levels     {language: "Lantern Core +titles …"} the levels the language's server reaches in CI
     calls      [id, spec, calls: {language: name | null}, where: {language: file}]  (tools/sdk-calls.json)
     examples   [id, language, path, title, source]  (the files of each language's examples/ folder)
 
-Everything is read from the sources (versions, the README's table, the files of examples/, the calls' names),
+Everything is read from the sources (versions, the READMEs' tables, the files of examples/, the calls' names),
 so it cannot drift; what is said by hand (a language's role, its install line) is in LANGUAGES below.
 Standard library only.
 """
@@ -90,7 +90,6 @@ LEVEL_FILES = {
     "dotnet": ("dotnet/tests/Lantern.Protocol.Tests/ServerConformanceTests.cs", r'^    public const string Levels = "(.*)";$'),
 }
 SUPPORT = {"✓": "yes", "◐": "partial", "–": "no"}
-COLUMN_ID = {"C++": "cpp", "C": "c", "Python": "python", "TypeScript": "typescript", "Go": "go", "Rust": "rust", "Dart": "dart", "C#": "dotnet"}
 
 
 def text(path: str) -> str:
@@ -147,20 +146,16 @@ def languages() -> list[dict[str, Any]]:
 
 
 def families() -> list[dict[str, Any]]:
-    found = re.search(r"<!-- families:start -->(.*?)<!-- families:end -->", text("README.md"), re.S)
-    if found is None:
-        sys.exit("site_data.py: README.md has no table of families")
-    rows = [line for line in found.group(1).splitlines() if line.startswith("|")]
-    header = [c.strip() for c in rows[0].strip("|").split("|")][1:]
-    out = []
-    for row in rows[2:]:
-        cells = [c.strip() for c in row.strip("|").split("|")]
-        support = {}
-        for column, cell in zip(header, cells[1:], strict=True):
-            client, server = (SUPPORT[part.strip()] for part in cell.split("/"))
-            support[COLUMN_ID[column]] = {"client": client, "server": server}
-        out.append({"family": cells[0].strip("`"), "support": support})
-    return out
+    support: dict[str, dict[str, dict[str, str]]] = {}
+    for language in LANGUAGES:
+        readme = f"{language['folder']}/README.md"
+        found = re.search(r"<!-- families:start -->(.*?)<!-- families:end -->", text(readme), re.S)
+        if found is None:
+            sys.exit(f"site_data.py: {readme} has no table of families")
+        for row in [line for line in found.group(1).splitlines() if line.startswith("|")][2:]:
+            family, client, server = (cell.strip() for cell in row.strip("|").split("|"))
+            support.setdefault(family.strip("`"), {})[language["id"]] = {"client": SUPPORT[client], "server": SUPPORT[server]}
+    return [{"family": family, "support": cells} for family, cells in support.items()]
 
 
 def levels() -> dict[str, str]:
@@ -225,7 +220,10 @@ def document() -> dict[str, Any]:
 
 
 def render() -> str:
-    return json.dumps(document(), indent=2, ensure_ascii=False) + "\n"
+    out = json.dumps(document(), indent=2, ensure_ascii=False) + "\n"
+    # A blank line between two languages' levels: git merges two pull requests that each raise one, which it does not
+    # when the lines touch.
+    return re.sub(r'(?m)^(    "\w+": "Lantern Core.*",)$', r"\1\n", out)
 
 
 def main(argv: list[str] | None = None) -> int:

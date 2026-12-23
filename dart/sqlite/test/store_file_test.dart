@@ -203,10 +203,112 @@ void _checkRichMessages(String path) {
   store.close();
 }
 
+const String _console = 'k7Xc2Rj9TqLw4VbZs81NfA';
+const String _shelf = 'org.example.exampleshelf';
+const String _consent = 'Zk3vQ0s1T9bXhR7mWc2LpA';
+const TelemetryKey _stopped = TelemetryKey(
+  'lea',
+  'Hq3mUe5YpB0dWt6KoGx9Cr',
+  _shelf,
+);
+const StoredTelemetry _entry = StoredTelemetry(
+  key: TelemetryKey('lea', _console, _shelf),
+  platform: 'switch',
+  consent: _consent,
+  received: 1797967800, // 2026-12-22T19:30:00Z
+  device: 'Console du salon',
+  deviceId: 'd_1',
+  uses: ['view', 'history'],
+  sections: ['system'],
+  refused: ['apps', 'play'],
+  stopped: ['messages'],
+  size: 75,
+  since: '2026-12-01',
+  historySize: 120,
+);
+const StoredTelemetry _bare = StoredTelemetry(
+  key: TelemetryKey('lea', _console, 'org.example.frostline-notes'),
+  platform: 'switch',
+  consent: _consent,
+  received: 1797967800,
+  device: 'Console du salon',
+  deviceId: 'd_1',
+  uses: ['view', 'history'],
+  sections: ['system'],
+  refused: ['apps', 'play'],
+  stopped: ['messages'],
+  size: 75,
+  historyDays: 30,
+);
+const Map<String, Object?> _said = {
+  'app': {'name': 'Étagère', 'version': '2.7.0'},
+  'system': {'version': '23.0.1'},
+};
+const TelemetryHistory _past = TelemetryHistory(
+  changes: [
+    TelemetryChange(
+      day: '2026-12-01',
+      part: 'system',
+      after: {'version': '23.0.1'},
+    ),
+  ],
+  play: {
+    '2026-W51': {'0100ABCD00010000': 340},
+  },
+);
+
+List<Object?> _telemetry(StoredTelemetry e) => [
+  e.key, e.platform, e.consent, e.received, e.device, e.deviceId, //
+  e.uses, e.sections, e.refused, e.stopped, e.size, e.since, //
+  e.historyDays, e.historySize, e.seq,
+];
+
+void _fillTelemetry(String path) {
+  final store = SqliteTelemetry.open(path);
+  expect(
+    _telemetry(store.save(_entry, _said, _past)),
+    _telemetry(_entry.at(1)),
+  );
+  store
+    ..save(_bare, {'app': <String, Object?>{}})
+    ..save(
+      StoredTelemetry(
+        key: _stopped,
+        platform: _entry.platform,
+        consent: _consent,
+        received: _entry.received,
+        device: _entry.device,
+        deviceId: _entry.deviceId,
+        uses: _entry.uses,
+        sections: _entry.sections,
+        size: 2,
+      ),
+      const {},
+    )
+    ..drop(_stopped, _consent)
+    ..close();
+}
+
+void _checkTelemetry(String path) {
+  final store = SqliteTelemetry.open(path);
+  expect(store.entries().map(_telemetry), [
+    _telemetry(_entry.at(1)),
+    _telemetry(_bare.at(2)),
+  ]);
+  expect(store.document(_entry.key), _said);
+  expect(store.document(_bare.key), {'app': <String, Object?>{}});
+  expect(store.history(_entry.key)?.toJson(), _past.toJson());
+  expect(store.history(_bare.key), isNull);
+  expect(store.ended(_stopped), _consent);
+  expect(store.ended(_entry.key), isNull);
+  store.close();
+}
+
 /// Each store, opened and closed at once.
 final Map<String, void Function(String)> _stores = {
   'activity': (path) => SqliteActivity.open(path).close(),
   'messages': (path) => SqliteMessages.open(path).close(),
+  'telemetry': (path) => SqliteTelemetry.open(path).close(),
 };
 
 /// The SQL that a Python store ([source]) names [name].
@@ -230,6 +332,9 @@ void main() {
     final rich = '${folder.path}/rich $name';
     _fillRichMessages(rich);
     _checkRichMessages(rich);
+    final telemetry = '${folder.path}/telemetry $name';
+    _fillTelemetry(telemetry);
+    _checkTelemetry(telemetry);
     expect(File(activity).existsSync(), isTrue);
     expect(File(messages).existsSync(), isTrue);
   });
@@ -265,6 +370,7 @@ void main() {
     ('activity', _fillActivity, _checkActivity, '_2'),
     ('messages', _fillMessages, _checkMessages, '_2'),
     ('rich-messages', _fillRichMessages, _checkRichMessages, _picture),
+    ('telemetry', _fillTelemetry, _checkTelemetry, _console),
   ]) {
     test('the Python store and this one read each other\'s $kind', () async {
       Future<String> run(String action, String path) async {
@@ -416,6 +522,25 @@ void main() {
       ..close();
     final store = SqliteMessages.open(path);
     expect(store.every, throwsFormatException);
+    store.close();
+  });
+
+  test('what is erased leaves the file, its pages and its log (L-5.10-29)', () {
+    final store = SqliteTelemetry.open('${folder.path}/telemetry');
+    bool held(String text) => folder.listSync().whereType<File>().any(
+      (file) => latin1.decode(file.readAsBytesSync()).contains(text),
+    );
+    const marked = 'marker-of-this-console';
+    final kept = store.save(_entry, {
+      'app': {'name': marked},
+    }, _past);
+    expect([held(marked), held('0100ABCD00010000')], [true, true]);
+    store.save(kept, _said, _past);
+    expect([held(marked), held('0100ABCD00010000')], [false, true]);
+    store.drop(_entry.key, _consent);
+    expect([held('0100ABCD00010000'), held(_consent)], [false, true]);
+    store.forget('lea');
+    expect(held(_consent), isFalse);
     store.close();
   });
 

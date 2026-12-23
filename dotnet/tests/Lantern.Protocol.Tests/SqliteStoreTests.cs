@@ -3,6 +3,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Text;
+using System.Text.Json.Nodes;
 using Lantern.Server;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -10,8 +12,8 @@ using Xunit;
 namespace Lantern.Tests;
 
 /// <summary>
-/// The files of <see cref="SqliteActivity"/> and <see cref="SqliteMessages"/>. What a store does, in memory or in a file,
-/// is in <see cref="ServerAccountTests"/>.
+/// The files of <see cref="SqliteActivity"/>, <see cref="SqliteMessages"/> and <see cref="SqliteTelemetry"/>. What a store
+/// does, in memory or in a file, is in <see cref="ServerAccountTests"/> and <see cref="ServerTelemetryTests"/>.
 /// </summary>
 public sealed class SqliteStoreTests
 {
@@ -40,16 +42,63 @@ public sealed class SqliteStoreTests
         Seq = 2,
     };
 
-    public static TheoryData<string> Kinds => ["activity", "messages"];
+    private static readonly StoredTelemetry Living = new(
+        new("lea", "k7Xc2Rj9TqLw4VbZs81NfA", "org.example.exampleshelf"), "switch", "Zk3vQ0s1T9bXhR7mWc2LpA", 1_797_967_800, "Console du salon", "d_1")
+    {
+        Uses = ["view", "history"],
+        Sections = ["system"],
+        Refused = ["apps", "play"],
+        Stopped = ["messages"],
+        Size = 75,
+        Since = "2026-12-01",
+        HistoryDays = null, // no limit
+        HistorySize = 120,
+        Seq = 1,
+    };
+
+    // The same console by another app, with no history yet
+    private static readonly StoredTelemetry Notes = Living with
+    {
+        Key = Living.Key with { Homebrew = "org.example.frostline-notes" },
+        Since = null,
+        HistoryDays = 30,
+        HistorySize = 0,
+        Seq = 2,
+    };
+
+    // A console whose user stopped it all
+    private static readonly TelemetryKey Ended = Living.Key with { Console = "Hq3mUe5YpB0dWt6KoGx9Cr" };
+
+    private const string LivingDocument = """{"app":{"name":"Étagère","version":"2.7.0"},"system":{"version":"23.0.1"}}""";
+
+    private const string LivingHistory =
+        """{"changes":[{"day":"2026-12-01","part":"system","after":{"version":"23.0.1"}}],"play":{"2026-W51":{"0100ABCD00010000":340}}}""";
+
+    public static TheoryData<string> Kinds => ["activity", "messages", "telemetry"];
 
     private static void Open(string kind, string path)
     {
-        using IDisposable store = kind == "activity" ? new SqliteActivity(path) : new SqliteMessages(path);
+        using IDisposable store = kind switch
+        {
+            "activity" => new SqliteActivity(path),
+            "messages" => new SqliteMessages(path),
+            _ => new SqliteTelemetry(path),
+        };
     }
 
-    private static Task FillAsync(string kind, string path) => kind == "activity" ? FillActivityAsync(path) : FillMessagesAsync(path);
+    private static Task FillAsync(string kind, string path) => kind switch
+    {
+        "activity" => FillActivityAsync(path),
+        "messages" => FillMessagesAsync(path),
+        _ => FillTelemetryAsync(path),
+    };
 
-    private static Task CheckAsync(string kind, string path) => kind == "activity" ? CheckActivityAsync(path) : CheckMessagesAsync(path);
+    private static Task CheckAsync(string kind, string path) => kind switch
+    {
+        "activity" => CheckActivityAsync(path),
+        "messages" => CheckMessagesAsync(path),
+        _ => CheckTelemetryAsync(path),
+    };
 
     private static async Task FillActivityAsync(string path)
     {
@@ -92,6 +141,51 @@ public sealed class SqliteStoreTests
         await store.PurgeAsync(Notice.Created, At);
         Assert.Empty(await store.EveryAsync(null));
         Assert.Equal(3, (await store.AddAsync(Letter, [])).Seq);
+    }
+
+    private static async Task FillTelemetryAsync(string path)
+    {
+        using var store = new SqliteTelemetry(path);
+        await store.SaveAsync(Living with { Seq = 0 }, LivingDocument, LivingHistory);
+        await store.SaveAsync(Notes with { Seq = 0 }, """{"app":{}}""", null);
+        await store.DropAsync(Ended, Living.Consent);
+    }
+
+    private static async Task CheckTelemetryAsync(string path)
+    {
+        using var store = new SqliteTelemetry(path);
+        Assert.Equivalent(new[] { Living, Notes }, await store.EntriesAsync("lea"), strict: true);
+        static void Same(string expected, string? got) => Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(got!)), got);
+        Same(LivingDocument, await store.DocumentAsync(Living.Key));
+        Same(LivingHistory, await store.HistoryAsync(Living.Key));
+        Assert.Null(await store.HistoryAsync(Notes.Key));
+        Assert.Equal(Living.Consent, await store.EndedAsync(Ended));
+    }
+
+    /// <summary>What is erased leaves the file: its pages and its log. L-5.10-29</summary>
+    [Fact]
+    public async Task TelemetryThatIsErasedLeavesTheFile()
+    {
+        using var folder = new TempFolder();
+        using var store = new SqliteTelemetry(folder.File("telemetry"));
+        bool Held(string marker) => Directory.GetFiles(folder.Path).Any(path =>
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var bytes = new MemoryStream();
+            file.CopyTo(bytes);
+            return bytes.ToArray().AsSpan().IndexOf(Encoding.UTF8.GetBytes(marker)) >= 0;
+        });
+        var many = string.Concat(Enumerable.Repeat("marker-of-this-console ", 1000)); // over several pages of the file
+        await store.SaveAsync(Living, "{\"system\":\"" + many + "\"}", LivingHistory);
+        Assert.True(Held("marker-of-this-console"));
+        await store.SaveAsync(Living, """{"app":"another-marker"}""", LivingHistory);
+        Assert.False(Held("marker-of-this-console"));
+        Assert.True(Held("another-marker"));
+        await store.DropAsync(Living.Key, Living.Consent);
+        Assert.False(Held("another-marker") || Held("0100ABCD00010000"));
+        Assert.True(Held(Living.Consent));
+        await store.ForgetAsync("lea");
+        Assert.False(Held(Living.Consent));
     }
 
     [Theory]
@@ -160,7 +254,7 @@ public sealed class SqliteStoreTests
         await Python("write", theirs);
         await FillAsync(kind, ours);
         var expected = await Python("read", theirs);
-        Assert.Contains("_2", expected, StringComparison.Ordinal);
+        Assert.Contains(kind == "telemetry" ? Notes.Key.Homebrew : "_2", expected, StringComparison.Ordinal);
         Assert.Equal(expected, await Python("read", ours));
         await CheckAsync(kind, theirs);
     }
@@ -400,6 +494,8 @@ public sealed class SqliteStoreTests
 
         Again(Letter);
         Again(Notice);
+        Again(Living);
+        Again(new TelemetryHistory { Changes = [new("2026-12-01", "system") { Known = false }] });
     }
 
     /// <summary>
