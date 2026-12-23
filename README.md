@@ -2,28 +2,28 @@
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset=".github/readme/banner-light.webp">
-  <img src=".github/readme/banner-dark.webp" alt="Lantern SDK: speak Lantern from your own code" width="100%">
+  <img src=".github/readme/banner-dark.webp" alt="Lantern SDK: client and server libraries for Lantern" width="760">
 </picture>
-
-### Lantern SDK — Client and server libraries for Lantern.
-
-Lantern is the open protocol between a game library and the consoles that read it.<br>
-A few lines read a library, a few more serve yours, in eight languages.
-
-[![Latest release](https://img.shields.io/github/v/release/boreale-labs/lantern-sdk?label=release&color=blue)](https://github.com/boreale-labs/lantern-sdk/releases)
-[![Lantern draft 0.11](https://img.shields.io/badge/Lantern-draft%200.11-8A5CFF.svg)](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSES/MIT.txt)
-
-[**Run&nbsp;it&nbsp;in&nbsp;your&nbsp;browser**](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) ·
-[**Packages**](#packages) ·
-[**Compare&nbsp;the&nbsp;languages**](https://sdk.lantern.boreale.dev/compare/?utm_source=github&utm_medium=readme) ·
-[**The&nbsp;protocol**](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
 
 </div>
 
-## Read your first library
+# Lantern SDK
 
-The library below is public and its games are made up, so there is no server to set up. Download the Python package from [the releases page](https://github.com/boreale-labs/lantern-sdk/releases/latest), then:
+Client and server libraries for [Lantern](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme), the open protocol between a game library server and its clients, in C++, C, Python, TypeScript, Go, Rust, Dart and C#.
+
+[![Latest release](https://img.shields.io/github/v/release/boreale-labs/lantern-sdk?label=release&color=blue)](https://github.com/boreale-labs/lantern-sdk/releases)
+[![Lantern draft 0.11](https://img.shields.io/badge/Lantern-draft%200.11-8A5CFF.svg)](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
+[![ci](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSES/MIT.txt)
+
+[Packages](#packages) · [Comparison of the languages](https://sdk.lantern.boreale.dev/compare/?utm_source=github&utm_medium=readme) · [Examples](https://sdk.lantern.boreale.dev/examples/?utm_source=github&utm_medium=readme) · [The protocol](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
+
+> [!WARNING]
+> **The protocol is a draft (0.11), so calls can still change before 1.0.** Each release says what changed. No package is on a registry (PyPI, npm, pub.dev, NuGet, crates.io) yet.
+
+## Client example
+
+This reads the public demo library (made-up games). Download the Python package from [the releases page](https://github.com/boreale-labs/lantern-sdk/releases/latest), then:
 
 ```sh
 pip install ./lantern_protocol-<version>-py3-none-any.whl
@@ -49,9 +49,9 @@ base Glacier Post
 
 [The same program in C++, C, TypeScript, Go, Rust, Dart and C#](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme), each with its install.
 
-## Serve your own
+## Server example
 
-The same package answers as a server. In a Flask app:
+The same package has a server toolkit. In a Flask app:
 
 ```python
 from flask import Flask
@@ -63,19 +63,16 @@ app = Flask(__name__)
 init_app(app, LanternApp(library, uid=SERVER_UID, name="Living room shelf", authenticate=authenticate, secret=SECRET))
 ```
 
-FastAPI is `lantern.server.fastapi.include(app, lantern_app)`; in Node, `LanternApp` runs on `node:http` or on any framework of web Requests. The other languages have theirs, to put in front of the files you have.
+FastAPI is `lantern.server.fastapi.include(app, lantern_app)`; in Node, `LanternApp` runs on `node:http` or on any framework of web Requests. The other languages have their own, listed below.
 
-## The hard parts are already written
+## What it implements
 
-- **Downloads you can trust.** A download resumes where it stopped, and the file takes its final name only once its SHA-256 matches.
-- **Pairing without a password.** The device shows a code and someone approves it. From then on, every request is signed with the device's own key.
-- **Servers that lie are refused.** A changed key, a wrong digest or a malformed document stops with a clear error.
-- **Saves only their owner can read.** A save can be encrypted on the device before it leaves: the server keeps it without being able to open it.
-- **No server needed.** A library can be a folder of JSON files, on GitHub Pages, a NAS or a USB stick, and the SDK writes it.
-- **One test suite for all.** Every server passes the protocol's own conformance suite, and every client runs against a server built to deceive it, at every change.
-
-> [!WARNING]
-> **The protocol is a draft (0.11), so calls can still change before 1.0.** Each release says what changed. No package is on a registry (PyPI, npm, pub.dev, NuGet, crates.io) yet.
+- **Downloads**: resumed after an interruption, renamed to their final name only once the SHA-256 matches.
+- **Pairing**: a code approved on the server, then every request signed with the device's own key (RFC 9421).
+- **Validation**: a changed server key, a wrong digest or a malformed document stops with an error; sizes and depths are bounded.
+- **Save encryption** on the device, so that the server only stores ciphertext.
+- **Static libraries**: read and generated, as JSON files for any web host, a NAS or a USB drive.
+- **Tests**: every server runs the protocol's conformance suite, and every client runs against a malicious server ([`python/tools/hostile_server.py`](python/tools/hostile_server.py)), at every change.
 
 ## Packages
 
@@ -118,8 +115,6 @@ One version for the whole SDK, the same in every language, with notes by languag
 The website first: [sdk.lantern.boreale.dev](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) (every library, the families it covers, the same call in each language), then [the protocol's](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme). Each folder's README (see [Packages](#packages)) has the details, and [RELEASING.md](RELEASING.md) says how a release is made.
 
 ## Contributing
-
-[![ci](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml)
 
 [CONTRIBUTING.md](CONTRIBUTING.md) · [Releasing](RELEASING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
 
