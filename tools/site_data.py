@@ -46,7 +46,7 @@ LANGUAGES: list[dict[str, Any]] = [
         "package": "lantern", "install": None, "adapters": ["libcurl", "mbedTLS", "POSIX sockets"],
     },
     {
-        "id": "c", "name": "C", "folder": "c", "status": "complete", "role": "client",
+        "id": "c", "name": "C", "folder": "c", "status": "complete", "role": "both",
         "package": "lantern (C ABI)", "install": None, "adapters": ["Swift", "Kotlin (JNI)"],
     },
     {
@@ -64,7 +64,7 @@ LANGUAGES: list[dict[str, Any]] = [
     },
     {
         "id": "rust", "name": "Rust", "folder": "rust", "status": "building", "role": "both",
-        "package": "lantern-protocol", "install": None, "adapters": [],
+        "package": "lantern-protocol", "install": None, "adapters": ["axum"],
     },
     {
         "id": "dart", "name": "Dart", "folder": "dart", "status": "building", "role": "both",
@@ -76,11 +76,8 @@ LANGUAGES: list[dict[str, Any]] = [
     },
 ]
 #: Where each language's calls are looked for.
-SOURCES = {"cpp": "cpp/include", "c": "c/include", "python": "python/src", "typescript": "typescript/src", "dart": "dart/lib",
-           "dotnet": "dotnet/src"}
-SUFFIXES = {"cpp": {".hpp"}, "c": {".h"}, "python": {".py"}, "typescript": {".ts"}, "dart": {".dart"}, "dotnet": {".cs"}}
 EXAMPLES = {"cpp": ("cpp/examples", {".cpp"}), "c": ("c/examples", {".c"}), "python": ("python/examples", {".py"}),
-            "typescript": ("typescript/examples", {".ts"}), "dart": ("dart/example", {".dart"}), "dotnet": ("dotnet/examples", {".cs"})}
+            "typescript": ("typescript/examples", {".ts"}), "dart": ("dart/example", {".dart"}), "rust": ("rust/examples", {".rs"}), "dotnet": ("dotnet/examples", {".cs"})}
 LEVEL_FILES = {
     "python": ("python/tests/test_conformance.py", r'^LEVELS = "(.*)"(?:  # noqa: E501)?$'),
     "typescript": ("typescript/test/integration/conformance.test.ts", r'^const LEVELS =\s*"(.*)";$'),
@@ -163,22 +160,18 @@ def levels() -> dict[str, str]:
 
 
 def calls() -> list[dict[str, Any]]:
-    gestures = json.loads(text("tools/sdk-calls.json"))["gestures"]
-    sources = {
-        lang: [p for p in sorted((ROOT / folder).rglob("*")) if p.suffix in SUFFIXES[lang] and not {"obj", "bin"} & set(p.relative_to(ROOT).parts)]
-        for lang, folder in SOURCES.items()
-    }
     out = []
-    for gesture in gestures:
+    for gesture in json.loads(text("tools/sdk-calls.json"))["gestures"]:
         where: dict[str, str] = {}
         for lang, name in gesture["calls"].items():
             if name is None:
                 continue
-            word = re.compile(rf"\b{re.escape(name)}\b")
-            hits = [p for p in sources[lang] if word.search(p.read_text(encoding="utf-8"))]
-            if not hits:
-                sys.exit(f"site_data.py: {gesture['id']}: {lang} has no `{name}` in {SOURCES[lang]}")
-            where[lang] = hits[0].relative_to(ROOT).as_posix()
+            path = gesture.get("where", {}).get(lang)
+            if path is None or not (ROOT / path).is_file():
+                sys.exit(f"site_data.py: {gesture['id']}: {lang}: no file {path}")
+            if not re.search(rf"\b{re.escape(name)}\b", text(path)):
+                sys.exit(f"site_data.py: {gesture['id']}: {lang} has no `{name}` in {path}")
+            where[lang] = path
         out.append({"id": gesture["id"], "spec": gesture["spec"], "calls": gesture["calls"], "where": where})
     return out
 

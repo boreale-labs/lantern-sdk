@@ -1,76 +1,59 @@
-  {{sdk_nav}}
-
-  <section id="pick">
+  <section id="start" class="section">
     <div class="section-head">
-      <h2>{{sdk_pick_title}}</h2>
-      <p>{{sdk_pick}}</p>
+      <h2>{{start_title}}</h2>
+      <p>{{start_text}}</p>
     </div>
-    {{sdk_head}}
-    {{sdk_nodata}}
-    {{sdk_use}}
-    {{sdk_cards}}
+    {{start}}
   </section>
 
-  <section id="parity">
+  <section id="serve" class="section">
     <div class="section-head">
-      <h2>{{sdk_parity_title}}</h2>
-      <p>{{sdk_parity_text}}</p>
+      <h2>{{serve_title}}</h2>
+      <p>{{serve_text}}</p>
     </div>
-    {{sdk_parity}}
-    <p class="note">{{sdk_legend}}</p>
-    <h3>{{sdk_levels_title}}</h3>
-    <p>{{sdk_levels_text}}</p>
-    {{sdk_levels}}
+    {{serve}}
   </section>
 
-  <section id="calls">
-    <div class="section-head">
-      <h2>{{sdk_calls_title}}</h2>
-      <p>{{sdk_calls_text}}</p>
-    </div>
-    {{sdk_calls}}
-  </section>
-
-  <section id="examples">
-    <div class="section-head">
-      <h2>{{sdk_examples_title}}</h2>
-      <p>{{sdk_examples_text}}</p>
-    </div>
-    {{sdk_examples}}
-  </section>
-
-  <section id="try" hidden
-    data-s1="{{sdk_try_s1}}" data-s2="{{sdk_try_s2}}" data-s3="{{sdk_try_s3}}" data-s4="{{sdk_try_s4}}"
-    data-requests="{{sdk_try_requests}}" data-result="{{sdk_try_result}}"
-    data-run="{{sdk_try_run}}" data-again="{{sdk_try_again}}" data-running="{{sdk_try_running}}" data-error="{{sdk_try_error}}">
+  <section id="try" class="section" data-requests="{{sdk_try_requests}}" data-result="{{sdk_try_result}}"
+    data-again="{{sdk_try_again}}" data-running="{{sdk_try_running}}" data-error="{{sdk_try_error}}">
     <div class="section-head">
       <h2>{{sdk_try_title}}</h2>
       <p>{{sdk_try_text}}</p>
     </div>
-    <p><button type="button" class="button try-run"></button></p>
-    <div class="try-out" aria-live="polite"></div>
+    <p class="actions try-actions"><button type="button" class="button try-run">{{sdk_try_run}}</button> <small class="try-state" role="status"></small></p>
+    {{try}}
   </section>
 
-  <section id="trust">
+  <section class="section split">
+    <h2>{{hard_title}}</h2>
+    {{hard}}
+  </section>
+
+  <section id="languages" class="section">
     <div class="section-head">
-      <h2>{{sdk_trust_title}}</h2>
+      <h2>{{same_title}}</h2>
+      <p>{{same_text}}</p>
     </div>
-    {{sdk_trust}}
+    {{same}}
+    <p class="links"><a href="{{root}}{{home}}compare/">{{same_link}}</a></p>
   </section>
 
-  <section id="versions">
-    <div class="section-head">
-      <h2>{{sdk_versions_title}}</h2>
-      <p>{{sdk_versions_text}}</p>
-    </div>
-    {{sdk_versions}}
-    {{sdk_origin}}
+  <section class="section">
+    <h2>{{trust_title}}</h2>
+    {{trust}}
   </section>
 
-  <section>
-    <div class="cta">
-      <h2>{{sdk_cta_title}}</h2>
-      <p>{{sdk_cta}}</p>
-      <div class="actions"><a class="button" href="{{repo}}">{{sdk_cta_link}}</a> <a class="button ghost" href="{{lantern}}demo/">{{sdk_cta_demo}}</a></div>
-    </div>
+  <section class="section split">
+    <h2>{{questions_title}}</h2>
+    {{questions}}
   </section>
+
+  <div class="ground">
+    <section class="section">
+      <div class="section-head">
+        <h2>{{close_title}}</h2>
+        <p>{{close_text}}</p>
+      </div>
+      <p class="actions"><a class="button primary" href="#start">{{nav_start}}</a> <a class="button" href="{{repo}}">{{close_code}}</a></p>
+    </section>
+  </div>
