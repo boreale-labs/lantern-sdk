@@ -30,6 +30,7 @@ use common::demo;
 use lantern_protocol::client::Entropy;
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::mdns::Responder;
+use lantern_protocol::server::rankings::period_of;
 use lantern_protocol::server::static_export::{
     FolderSink, StaticExportOptions, export_static_library,
 };
@@ -670,6 +671,75 @@ fn the_suite_passes_with_other_settings_of_telemetry() {
             !uses.contains(&"view"),
             "{uses:?}:\n{report}"
         );
+    }
+}
+
+/// A server that has rankings to give, of the games that this many accounts played.
+#[test]
+fn the_suite_passes_with_rankings() {
+    // L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49, L-5.10-55, L-6.5-3
+    if !python_available() {
+        return;
+    }
+    for asked in [1, 2] {
+        let scopes = ["library", "account"];
+        let accounts = Arc::new(MemoryAccounts::new());
+        let tokens = Arc::new(MemoryTokens::new());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .try_into()
+            .unwrap();
+        let token = |n: u32| format!("fictional-token-of-reader{n}-0123456789abcdef");
+        for n in 0..asked {
+            let user = format!("reader{n}");
+            accounts.insert(AccountInfo::new(&user, &scopes));
+            let scopes = scopes.map(str::to_owned).to_vec();
+            let device = TokenRecord::new(&format!("d_{n}"), &user, "console", scopes, now);
+            tokens.insert(&token_hash(&token(n)), device).unwrap();
+        }
+        let mut options = options();
+        options.auth = Some(Auth::new(accounts, tokens, Arc::new(Counter)));
+        options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+        options.telemetry_settings = TelemetrySettings::new(&["view", "rankings"]);
+        options.telemetry_settings.rankings_accounts = asked;
+        let server = demo_server(options);
+        let port = serve(&server);
+        let weeks = period_of(now);
+        let titles = ["0100CD3400020000", "0100AA7800040000", "0100AB1200010000"]
+            .map(|id| serde_json::json!({"title_id": id, "weeks": {&weeks[3]: 60}}));
+        let document = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "consent": "Zk3vQ0s1T9bXhR7mWc2LpA",
+            "uses": ["rankings"],
+            "rankings_accounts": asked,
+            "app": {"name": "ExampleShelf", "version": "2.7.0"},
+            "play": {"first_week": weeks[0], "last_week": weeks[3], "titles": titles},
+        }))
+        .unwrap();
+        for n in 0..asked {
+            let headers = [
+                ("Authorization", format!("Bearer {}", token(n))),
+                ("Content-Type", "application/json".to_owned()),
+                ("Lantern-Platform", "switch".to_owned()),
+            ]
+            .map(|(name, value)| (name.to_owned(), value));
+            let path = "/api/lantern/v1/telemetry/k7Xc2Rj9TqLw4VbZs81NfA/org.example.exampleshelf";
+            let (status, answer) = http(port, "PUT", path, &headers, &document);
+            assert_eq!(status, 201, "{}", String::from_utf8_lossy(&answer));
+        }
+        let report = report_of(&["--token".to_owned(), token(0)], port);
+        for id in [
+            "sections.rankings",
+            "telemetry.rankings",
+            "telemetry.limits",
+            "telemetry.refused",
+        ] {
+            let passed =
+                Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
+            assert!(passed.is_match(&report), "{id}, {asked}:\n{report}");
+        }
     }
 }
 

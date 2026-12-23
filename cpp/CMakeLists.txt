@@ -130,6 +130,7 @@ add_library(lantern
     src/server_requests.cpp
     src/server_saves.cpp
     src/server_sync.cpp
+    src/server_telemetry.cpp
     src/sha256.cpp
     src/sharing.cpp
     src/static_export.cpp
@@ -138,6 +139,7 @@ add_library(lantern
     src/sync_client.cpp
     src/sync_store.cpp
     src/telemetry.cpp
+    src/telemetry_store.cpp
     src/tls.cpp
     src/url.cpp
     src/writes.cpp

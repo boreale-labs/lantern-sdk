@@ -25,7 +25,7 @@ use crate::client::Entropy;
 use crate::documents::SCHEMA;
 use crate::error::{Error, Result};
 use crate::generated::models::{
-    ClientApp, Handshake, HandshakeTelemetry, Telemetry, TelemetryApp, TelemetryEntry,
+    ClientApp, Handshake, HandshakeTelemetry, Section, Telemetry, TelemetryApp, TelemetryEntry,
     TelemetryHomebrew, TelemetryPlay, TelemetrySystem,
 };
 use crate::limits::{IJSON_INTEGER, NAME};
@@ -37,9 +37,22 @@ use crate::vocabulary::{CORE_ID, PLATFORM, WORD, is_homebrew_id, pattern};
 /// neither sends nor agrees to another (L-5.10-4).
 pub const SECTIONS: [&str; 4] = ["system", "apps", "homebrew", "play"];
 /// The uses this library knows, in the specification's order.
-pub const USES: [&str; 5] = ["view", "statistics", "messages", "downloads", "history"];
+pub const USES: [&str; 6] = [
+    "view",
+    "statistics",
+    "messages",
+    "rankings",
+    "downloads",
+    "history",
+];
 /// One of these at least: `downloads` and `history` only add to them.
-pub const MAIN_USES: [&str; 3] = ["view", "statistics", "messages"];
+pub const MAIN_USES: [&str; 4] = ["view", "statistics", "messages", "rankings"];
+/// All that the use `rankings` reads of a document: accepted alone, nothing else
+/// leaves nor is kept (L-5.10-44, L-5.10-45).
+pub const RANKED_SECTIONS: [&str; 2] = ["apps", "play"];
+/// The `kind` of a section that is a ranking (SPEC.md § 6.5), in the
+/// specification's order.
+pub const RANKINGS: [&str; 4] = ["most-played", "rising", "most-installed", "most-downloaded"];
 /// The weeks a document covers at most.
 pub const WEEKS: i64 = 12;
 /// The minutes of a week.
@@ -67,6 +80,30 @@ pub fn is_choice(word: &str) -> bool {
     USES.contains(&word) || SECTIONS.contains(&word)
 }
 
+/// Which of [`RANKINGS`] a section is, for an app that shows it under its own
+/// words, its first app being the first of the list. `None` for any other, a
+/// kind of a later version included: a shelf like another, with its title
+/// (L-6.5-2). Keep the order of its `apps` in both cases (L-6.5-1).
+#[must_use]
+pub fn ranking_of(section: &Section) -> Option<&'static str> {
+    let kind = section.kind.as_deref()?;
+    RANKINGS.into_iter().find(|ranking| *ranking == kind)
+}
+
+/// The sections that these uses read: [`RANKED_SECTIONS`] for `rankings` without
+/// view, statistics nor messages, and every one otherwise.
+#[must_use]
+pub fn needed<S: AsRef<str>>(uses: &[S]) -> &'static [&'static str] {
+    let made = |main: &str| uses.iter().any(|u| u.as_ref() == main);
+    if MAIN_USES
+        .iter()
+        .all(|main| made(main) == (*main == "rankings"))
+    {
+        return &RANKED_SECTIONS;
+    }
+    &SECTIONS
+}
+
 // Weeks.
 
 /// The Monday a week starts on, in days since 1970-01-01.
@@ -84,7 +121,7 @@ pub(crate) fn week_day(week: &str) -> Option<i64> {
 }
 
 /// The Monday of the week of a day.
-fn monday_of(day: i64) -> i64 {
+pub(crate) fn monday_of(day: i64) -> i64 {
     // 1970-01-01 was a Thursday.
     day - (day + 3).rem_euclid(7)
 }
@@ -160,6 +197,10 @@ type Field = (&'static str, bool, Good);
 
 fn is_integer(value: &Value) -> bool {
     value.as_u64().is_some_and(|n| n <= IJSON_INTEGER)
+}
+
+fn is_positive(value: &Value) -> bool {
+    is_integer(value) && value.as_u64() != Some(0)
 }
 
 fn is_text(value: &Value, limit: usize) -> bool {
@@ -439,17 +480,16 @@ pub fn read(document: &Value) -> Result<Map<String, Value>> {
         ],
     )?;
     let uses = words_of(&out, "uses", at)?;
-    // A use this library does not make of a document, whose form a server checks all the same (L-5.10-48).
-    let ranked = uses.iter().any(|u| u == "rankings");
-    if !ranked && !uses.iter().any(|u| MAIN_USES.contains(&u.as_str())) {
+    if !uses.iter().any(|u| MAIN_USES.contains(&u.as_str())) {
         return Err(Error::field(
             "one of view, statistics, messages and rankings at least",
             format!("{at}.uses"),
         ));
     }
-    if ranked {
+    if uses.iter().any(|u| u == "rankings") {
+        // L-5.10-48
         let accounts = document.get("rankings_accounts");
-        let Some(accounts) = accounts.filter(|n| is_integer(n) && n.as_u64() != Some(0)) else {
+        let Some(accounts) = accounts.filter(|n| is_positive(n)) else {
             return Err(Error::field(
                 "rankings needs the number of accounts its user was told",
                 format!("{at}.rankings_accounts"),
@@ -527,6 +567,10 @@ pub struct Choice {
     /// `None` without a limit, which the screen says so (L-5.10-35), `Some(0)`
     /// without that use.
     pub history_days: Option<i64>,
+    /// With the use `rankings`, how many accounts a game needs to be in a list
+    /// that every user of the server sees; `None` without that use. The screen
+    /// says both, and at 1 or 2 that others may guess who plays (L-5.10-58).
+    pub rankings_accounts: Option<i64>,
 }
 
 /// What a user agreed to, for one server, one account and one app: what the app
@@ -553,6 +597,11 @@ pub struct Agreement {
     pub uses: Vec<String>,
     /// The days of the history they accepted: `Some(0)` when there is none.
     pub history_days: Option<i64>,
+    /// The number of accounts of the rankings the screen named; `None` when it
+    /// named none.
+    pub told_rankings_accounts: Option<i64>,
+    /// The number of accounts of the rankings they accepted; `None` without them.
+    pub rankings_accounts: Option<i64>,
 }
 
 impl Default for Agreement {
@@ -566,6 +615,8 @@ impl Default for Agreement {
             sections: Vec::new(),
             uses: Vec::new(),
             history_days: Some(0),
+            told_rankings_accounts: None,
+            rankings_accounts: None,
         }
     }
 }
@@ -598,6 +649,9 @@ impl Agreement {
         if !has(&out.uses, "history") {
             out.history_days = Some(0);
         }
+        if !has(&out.uses, "rankings") {
+            out.rankings_accounts = None;
+        }
         out
     }
 
@@ -626,6 +680,15 @@ impl Agreement {
             }
             if has(&self.uses, "history") {
                 out.insert("history_days".to_owned(), self.history_days.into());
+            }
+            if let Some(accounts) = self.told_rankings_accounts {
+                told.insert("rankings_accounts".to_owned(), accounts.into());
+            }
+            if let Some(accounts) = self
+                .rankings_accounts
+                .filter(|_| has(&self.uses, "rankings"))
+            {
+                out.insert("rankings_accounts".to_owned(), accounts.into());
             }
             if let Some(consent) = &self.consent {
                 out.insert("consent".to_owned(), consent.as_str().into());
@@ -660,6 +723,7 @@ impl Agreement {
                 ("schema", false, is_integer),
                 ("consent", false, is_consent_value),
                 ("history_days", false, is_days),
+                ("rankings_accounts", false, is_positive),
             ],
         )?;
         let in_told = format!("{at}.told");
@@ -670,10 +734,13 @@ impl Agreement {
                 ("sections", true, Value::is_array),
                 ("uses", true, Value::is_array),
                 ("history_days", false, is_days),
+                ("rankings_accounts", false, is_positive),
             ],
         )?;
         let days = |from: &Map<String, Value>| from.get("history_days").map(Value::as_i64);
         let kept = days(&doc).unwrap_or(Some(0));
+        let accounts =
+            |from: &Map<String, Value>| from.get("rankings_accounts").and_then(Value::as_i64);
         Ok(Self {
             consent: doc
                 .get("consent")
@@ -685,6 +752,8 @@ impl Agreement {
             sections: words_of(&doc, "sections", at)?,
             uses: words_of(&doc, "uses", at)?,
             history_days: kept,
+            told_rankings_accounts: accounts(&told).or_else(|| accounts(&doc)),
+            rankings_accounts: accounts(&doc),
         })
     }
 }
@@ -711,9 +780,10 @@ impl Plan {
     /// and only then (L-5.10-14).
     ///
     /// The screen names the server, each section, each use, how long a history
-    /// is kept and who reads it; no choice is shown as already made; and
-    /// refusing is on it too, in one act, with the same weight (L-5.10-6 to
-    /// L-5.10-8).
+    /// is kept, who reads it, and for the rankings that every user sees them and
+    /// how many accounts a game needs (L-5.10-58); no choice is shown as already
+    /// made; and refusing is on it too, in one act, with the same weight
+    /// (L-5.10-6 to L-5.10-8).
     ///
     /// # Errors
     ///
@@ -760,22 +830,38 @@ impl Plan {
             } else {
                 old.history_days
             },
+            told_rankings_accounts: if has(&ask.uses, "rankings") {
+                ask.rankings_accounts
+            } else {
+                old.told_rankings_accounts
+            },
+            rankings_accounts: if uses.contains(&"rankings") {
+                ask.rankings_accounts
+            } else {
+                old.rankings_accounts
+            },
         })
     }
 }
 
 /// What an app asks its user, and what it may send (L-5.10-4, L-5.10-6,
 /// L-5.10-10), from the handshake's `telemetry`, from
-/// `limits.telemetry_history_days` (`None` when it is absent: no limit), and
-/// from the agreement it kept, `None` before the first. [`plan_of`] takes the
-/// handshake itself.
+/// `limits.telemetry_history_days` (`None` when it is absent: no limit), from
+/// the agreement it kept, `None` before the first, and from
+/// `limits.rankings_accounts` (`None` when it is absent: read as 1, never as a
+/// safer number, L-5.10-47). [`plan_of`] takes the handshake itself.
+///
+/// Rankings of fewer accounts than its user was told are asked again, alone, and
+/// left out of what is sent until they answer (L-5.10-50).
 #[must_use]
 pub fn plan(
     telemetry: Option<&HandshakeTelemetry>,
     history_days: Option<i64>,
     agreed: Option<&Agreement>,
+    rankings_accounts: Option<i64>,
 ) -> Plan {
     let agreed = agreed.cloned().unwrap_or_default();
+    let accounts = rankings_accounts.unwrap_or(1);
     let wanted = ordered(&SECTIONS, |s| {
         telemetry.is_some_and(|t| has(&t.sections, s))
     });
@@ -801,18 +887,30 @@ pub fn plan(
         && has(&agreed.uses, "history")
         && longer(history_days, agreed.history_days)
         && longer(history_days, agreed.told_history_days); // not again what they refused
+    let below = |told: Option<i64>| told.is_none_or(|told| accounts < told);
+    let fewer = has(&agreed.uses, "rankings") && below(agreed.rankings_accounts);
+    let fewer_now = fewer && below(agreed.told_rankings_accounts); // nor this
     let asked = picked(&offered, &|u| {
-        !has(&agreed.told_uses, u) || (u == "history" && longer_now)
+        !has(&agreed.told_uses, u)
+            || (u == "history" && longer_now)
+            || (u == "rankings" && fewer_now)
     });
     let ask = Choice {
         sections: picked(&wanted, &|s| !has(&agreed.told_sections, s)),
         history_days: days_of(&asked, history_days),
+        rankings_accounts: has(&asked, "rankings").then_some(accounts),
         uses: asked,
     };
-    let leaving = picked(&offered, &|u| has(&agreed.uses, u));
+    let leaving = picked(&offered, &|u| {
+        has(&agreed.uses, u) && !(u == "rankings" && fewer)
+    });
+    let read = needed(&leaving);
     let send = Choice {
-        sections: picked(&wanted, &|s| has(&agreed.sections, s)),
+        sections: picked(&wanted, &|s| has(&agreed.sections, s) && read.contains(&s)),
         history_days: days_of(&leaving, agreed.history_days),
+        rankings_accounts: agreed
+            .rankings_accounts
+            .filter(|_| has(&leaving, "rankings")),
         uses: leaving,
     };
     Plan {
@@ -833,6 +931,7 @@ pub fn plan_of(hello: &Handshake, agreed: Option<&Agreement>) -> Plan {
         hello.telemetry.as_ref().filter(|_| offered),
         limits.and_then(|l| l.telemetry_history_days),
         agreed,
+        limits.and_then(|l| l.rankings_accounts),
     )
 }
 
@@ -870,6 +969,7 @@ pub fn document(planned: &Plan, app: &ClientApp, read_of: Readings) -> Result<Op
         consent: consent.clone(),
         uses: send.uses.clone(),
         history_days: has(&send.uses, "history").then_some(send.history_days),
+        rankings_accounts: send.rankings_accounts,
         refused: Some(planned.refused.clone()),
         app: app.clone(),
         system: read_of.system.filter(|_| may("system")),

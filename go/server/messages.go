@@ -473,23 +473,32 @@ func (s *Server) messageEvent(ctx context.Context, users []string, m *StoredMess
 
 // seenMessage is the event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count;
 // to an admin, with whose conversation it is, when a message was written.
-func seenMessage(c *caller, admin bool, rec *recorded) (map[string]any, bool) {
+func seenMessage(c *caller, admin bool, rec *StoredEvent) (map[string]any, bool) {
 	out, own := map[string]any{}, map[string]any{}
-	for k, v := range rec.data {
-		if counts, ok := v.(map[string]int64); !ok {
+	for k, v := range rec.Data {
+		if k != "unread" && k != "unread_quiet" {
 			out[k] = v
-		} else if n, ok := counts[c.name]; ok {
-			own[k] = n
+			continue
+		}
+		switch counts := v.(type) {
+		case map[string]int64: // as emitted
+			if n, ok := counts[c.name]; ok {
+				own[k] = n
+			}
+		case map[string]any: // as read again from a file
+			if n, ok := counts[c.name]; ok {
+				own[k] = n
+			}
 		}
 	}
 	mine := len(own) > 0 && slices.Contains(c.scopes, "messages")
-	_, written := rec.data["id"]
+	_, written := rec.Data["id"]
 	admin = admin && written
 	if !mine && !admin {
 		return nil, false
 	}
-	if admin && rec.user != "" {
-		out["user"] = rec.user
+	if admin && rec.User != "" {
+		out["user"] = rec.User
 	}
 	if mine {
 		maps.Copy(out, own)

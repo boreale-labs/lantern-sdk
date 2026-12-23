@@ -44,7 +44,7 @@ type MemoryLibrary struct {
 	cheatFiles map[string]File
 	sections   []lantern.Section
 	media      map[string]File
-	journal    *memoryJournal
+	journal    *libraryJournal
 	families   map[string]bool
 	listeners  []func(int64, []LibraryChange)
 	chunkSize  int64

@@ -28,8 +28,8 @@ page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +app_backups +deltas +account +messages +telemetry**, every level of the draft,
 in the specification's conformance suite, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
-[What is not there yet](#what-is-not-there-yet). Nothing is published on
-PyPI before the first release.
+[What is not there yet](#what-is-not-there-yet). The versions are
+on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on PyPI yet.
 
 ## Families
 
@@ -65,17 +65,20 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 ## Installing
 
 Python 3.11 or later. The core needs nothing but the standard library;
-extras add what they say:
+extras add what they say. It is not on PyPI yet: take
+`lantern_protocol-<version>-py3-none-any.whl` from
+[the releases page](https://github.com/boreale-labs/lantern-sdk/releases).
 
 ```sh
-pip install lantern-protocol              # the core: models, checks, a stdlib client
-pip install "lantern-protocol[httpx]"     # an httpx transport, and the async client
-pip install "lantern-protocol[flask]"     # the Flask adapter
-pip install "lantern-protocol[fastapi]"   # the FastAPI adapter
-pip install "lantern-protocol[crypto]"    # ed25519 by `cryptography`, and encrypted saves (XChaCha20-Poly1305)
-pip install "lantern-protocol[dnssd]"     # DNS-SD discovery and advertising (zeroconf)
-pip install "lantern-protocol[keyring]"   # the device key in the system's keyring
-pip install "lantern-protocol[zstd]"      # zstd before Python 3.14 (3.14 has it already)
+WHEEL="./lantern_protocol-<version>-py3-none-any.whl"
+pip install "$WHEEL"            # the core: models, checks, a stdlib client
+pip install "$WHEEL[httpx]"     # an httpx transport, and the async client
+pip install "$WHEEL[flask]"     # the Flask adapter
+pip install "$WHEEL[fastapi]"   # the FastAPI adapter
+pip install "$WHEEL[crypto]"    # ed25519 by `cryptography`, and encrypted saves (XChaCha20-Poly1305)
+pip install "$WHEEL[dnssd]"     # DNS-SD discovery and advertising (zeroconf)
+pip install "$WHEEL[keyring]"   # the device key in the system's keyring
+pip install "$WHEEL[zstd]"      # zstd before Python 3.14 (3.14 has it already)
 ```
 
 A device that signs its requests should install `crypto`: the pure-Python

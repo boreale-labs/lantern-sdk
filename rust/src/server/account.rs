@@ -306,4 +306,16 @@ impl Server {
             other => Self::allow(caller, super::families::scope_of(other)),
         }
     }
+
+    /// As [`Server::permit`], on this server: the rankings are for the accounts,
+    /// even where the library is public (L-5.10-55).
+    pub(super) fn admit(&self, caller: &Caller, family: &str) -> Result<(), Problem> {
+        if family == "sections" && caller.state == State::Anonymous && !self.curates() {
+            return Err(Problem::unauthorized(
+                "This asks for a token: pair this device first.",
+                false,
+            ));
+        }
+        Self::permit(caller, family)
+    }
 }

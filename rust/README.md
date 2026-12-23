@@ -2,8 +2,13 @@
 
 The Rust library of the [Lantern protocol](https://lantern.boreale.dev/), the
 open protocol between console homebrews and the library servers people run at
-home. Draft 0.11, nothing released yet. The plan is in the workbench; this
-README says what is there.
+home. Draft 0.11: the API changes until 1.0. The versions are on
+[the releases page](https://github.com/boreale-labs/lantern-sdk/releases), since
+0.5.0, and not on crates.io yet: name the tag of one in `Cargo.toml`.
+
+```toml
+lantern-protocol = { git = "https://github.com/boreale-labs/lantern-sdk", tag = "v<version>" }
+```
 
 ## Families
 
@@ -245,6 +250,27 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   the server keeps, `stop_all_telemetry` erases it for every console, and
   `week_of` and `minutes_played` count the weeks of play. The screen, forgetting
   the agreement at sign-out and keeping telemetry out of backups are the app's.
+
+- **Rankings** (SPEC.md § 5.10, § 6.5): the use `rankings` puts games in lists
+  that every user of the server sees. The screen of the agreement says so, and
+  that a game needs `ask.rankings_accounts` accounts to be in one, the server
+  owner's own number; at 1 or 2, that others may guess who plays (L-5.10-58).
+  Lowered since, it is asked again, once. Agreed to without `view`,
+  `statistics` nor `messages`, only the play time and the installed apps leave.
+  To read them, the scope `library` is enough: they come with the other
+  sections, and `ranking_of` tells which is one, and which.
+
+  ```rust
+  use lantern_protocol::telemetry::ranking_of;
+
+  for section in client.sections()?.sections {
+      match ranking_of(&section) {
+          // Your own words, or `section.title`; the first of `apps` is the first of the list.
+          Some("most-played") => show_numbered("The most played", &section.apps),
+          _ => show_shelf(&section.title, &section.apps), // a shelf like another
+      }
+  }
+  ```
 
 - **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
   and `server_icon`, the icon read without the token, on the server's origin
@@ -549,11 +575,43 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     stops, by its user, by a sign-out, by its age or by the owner, the messages
     kept name the console no more (L-5.9-51). A message posted to the route with
     `targeted` or `targets` is refused (L-5.9-49).
+  - **Rankings** (`Server::rankings`, `Options::ranking_titles`; SPEC.md
+    § 5.10, § 6.5): the most played, rising, most installed and most downloaded
+    games, as sections of the library, once the telemetry has the use
+    `rankings`:
+
+    ```rust
+    let mut settings = TelemetrySettings::new(&["view", "rankings"]);
+    settings.rankings_accounts = 5; // from how many accounts a game is ranked: 1 or more
+    settings.rankings = vec!["most-played".into(), "rising".into()]; // all by default
+    settings.unranked = vec![Game::new("switch", "0100ABCD00010000")]; // left out by the owner
+    options.telemetry_settings = settings;
+    let titles = [("en", "Most played"), ("fr", "Les plus joués")]; // in English by default
+    options.ranking_titles.insert("most-played".into(), Text::by_language(titles));
+
+    let week = server.rankings()?; // every Monday (UTC)
+    ```
+
+    A game counts the accounts that agreed to it, one each whatever their
+    consoles, over the four weeks that are over, and is ranked from
+    `rankings_accounts` of them (5 by default). No list says how many, or who.
+    The count is kept with the telemetry and made once a week, by whoever asks
+    first: call `Server::rankings` on Mondays, since the activity, kept for
+    `Options::activity_days`, may no longer hold what the most downloaded need
+    (they also ask for the use `downloads`). Raising the number counts again at
+    once; lowering it asks the users again, and counts only those who agreed to
+    it. A list has 3 to 20 games of the library, of which a caller gets those it
+    may see; under 3, it has none. Only accounts get them, even where the
+    library is public, and a ranking that the library gives by itself is left
+    out. Turning the use off erases the lists; what a person stops is out of the
+    next count. `server::rankings::count` is the rule alone, without a store. A
+    `TelemetryStore` of your own has `rankings` and `keep_rankings` to add, and
+    keeps the number each user was told, `StoredTelemetry::rankings_accounts`.
   - **What survives a restart** (feature `sqlite`): `SqliteActivity::open`,
     `SqliteMessages::open` and `SqliteTelemetry::open` keep the activity, the
     messages and the telemetry in a file each, readable by its owner alone, the
-    same files as the Python and TypeScript stores. A file of a version before the messages' parts gains their tables and
-    keeps its schema. One written by a newer version is refused (`StoreSchemaError`) and
+    same files as the Python and TypeScript stores. A file of a version before the messages' parts or the
+    rankings gains their tables and keeps its schema. One written by a newer version is refused (`StoreSchemaError`) and
     left as it is. `SqliteTelemetry` overwrites what it erases, in its file and in
     its journal. SQLite is built with the crate, so a C compiler is needed.
     Accounts, tokens, requests, saves, the apps' own backups and sync are kept in memory or by the

@@ -345,6 +345,11 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 			return s.fail(r, err)
 		}
 	}
+	if s.events != nil { // after what may still tell of the account
+		if err := s.events.forget(ctx, name); err != nil {
+			return s.fail(r, err)
+		}
+	}
 	// Whatever the family's mode (§ 9.5), and last: an index that cannot be written keeps nothing else of the account.
 	if s.appBackups != nil {
 		s.appBackupsMu.Lock()

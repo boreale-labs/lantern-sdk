@@ -170,5 +170,6 @@
   "lost_title": "夜の中で迷子に",
   "lost_text": "このページは存在しないか、なくなりました。",
   "lost_back": "ホームページに戻る",
-  "lost_page_title": "ページが見つかりません · Lantern SDK"
+  "lost_page_title": "ページが見つかりません · Lantern SDK",
+  "foot_about": "MIT ライセンスの、無料のオープンソースです。"
 }

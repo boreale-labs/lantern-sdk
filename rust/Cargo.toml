@@ -96,6 +96,14 @@ name = "app_backups_cross"
 required-features = ["axum", "http", "os-entropy"]
 
 [[test]]
+name = "rankings_cross"
+required-features = ["axum", "http", "os-entropy"]
+
+[[test]]
+name = "server_rankings"
+required-features = ["server"]
+
+[[test]]
 name = "server"
 required-features = ["server"]
 

@@ -170,5 +170,6 @@
   "lost_title": "迷失在夜色中",
   "lost_text": "此頁面不存在，或已不存在。",
   "lost_back": "回到首頁",
-  "lost_page_title": "找不到頁面 · Lantern SDK"
+  "lost_page_title": "找不到頁面 · Lantern SDK",
+  "foot_about": "免費開源，採用 MIT 授權條款。"
 }

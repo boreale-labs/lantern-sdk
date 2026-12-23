@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use lantern_protocol::client::Entropy;
 use lantern_protocol::error::Error;
 use lantern_protocol::generated::models::{
-    ClientApp, HandshakeTelemetry, Telemetry, TelemetryEntry, TelemetryHomebrew, TelemetryPlay,
-    TelemetrySystem,
+    ClientApp, HandshakeTelemetry, Sections, Telemetry, TelemetryEntry, TelemetryHomebrew,
+    TelemetryPlay, TelemetrySystem,
 };
 use lantern_protocol::telemetry::{
-    Agreement, Choice, Plan, Readings, document, is_consent, is_console_id, minutes_played,
-    new_console_id, plan, read, week_of, week_start,
+    Agreement, Choice, Plan, RANKINGS, Readings, document, is_consent, is_console_id,
+    minutes_played, new_console_id, plan, ranking_of, read, week_of, week_start,
 };
 use serde_json::{Value, json};
 
@@ -72,18 +72,17 @@ fn choice(choice: Option<&Choice>) -> Value {
         if c.uses.iter().any(|u| u == "history") {
             out["history_days"] = json!(c.history_days);
         }
+        if c.uses.iter().any(|u| u == "rankings") {
+            out["rankings_accounts"] = json!(c.rankings_accounts);
+        }
         out
     })
 }
 
 #[test]
 fn the_plans() {
-    // L-5.10-4, L-5.10-6, L-5.10-10
+    // L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-45, L-5.10-47, L-5.10-50
     for case in vectors("plans") {
-        let uses = case["telemetry"]["uses"].as_array().unwrap();
-        if uses.contains(&json!("rankings")) {
-            continue; // a use this library does not know yet: it asks nothing of it (L-5.10-4)
-        }
         let agreed = case["agreed"].is_object().then(|| {
             let mut kept = case["agreed"].clone();
             if kept.get("consent").is_none() {
@@ -92,7 +91,12 @@ fn the_plans() {
             Agreement::from_json(&kept).unwrap()
         });
         let said: HandshakeTelemetry = serde_json::from_value(case["telemetry"].clone()).unwrap();
-        let found = plan(Some(&said), case["history_days"].as_i64(), agreed.as_ref());
+        let found = plan(
+            Some(&said),
+            case["history_days"].as_i64(),
+            agreed.as_ref(),
+            case["rankings_accounts"].as_i64(),
+        );
         assert_eq!(
             (choice(found.ask.as_ref()), choice(found.send.as_ref())),
             (case["ask"].clone(), case["send"].clone()),
@@ -104,7 +108,7 @@ fn the_plans() {
 
 #[test]
 fn the_documents() {
-    // L-5.10-15, L-5.10-20, L-5.10-21
+    // L-5.10-15, L-5.10-20, L-5.10-21, L-5.10-48
     for case in vectors("documents") {
         let found = read(&case["document"]);
         if let Some(kept) = case.get("kept") {
@@ -201,7 +205,7 @@ fn offer() -> HandshakeTelemetry {
 }
 
 fn planned(history_days: Option<i64>, agreed: Option<&Agreement>) -> Plan {
-    plan(Some(&offer()), history_days, agreed)
+    plan(Some(&offer()), history_days, agreed, None)
 }
 
 fn answered(plan: &Plan, sections: &[&str], uses: &[&str]) -> Agreement {
@@ -250,6 +254,81 @@ fn an_agreement_from_the_first_question_to_the_last() {
 }
 
 #[test]
+fn a_lower_number_of_accounts_is_another_agreement() {
+    // L-5.10-10, L-5.10-47, L-5.10-50: asked again once; what they refused is not, and the number
+    // they agreed to holds again when the server comes back to it.
+    let said = json!({"sections": ["system", "apps", "play"], "uses": ["view", "rankings"]});
+    let offer: HandshakeTelemetry = serde_json::from_value(said).unwrap();
+    let from = |accounts: Option<i64>, agreed: Option<&Agreement>| {
+        plan(Some(&offer), None, agreed, accounts)
+    };
+    let asked = |accounts: Option<i64>, agreed: &Agreement| {
+        from(accounts, Some(agreed))
+            .ask
+            .map(|ask| (ask.sections, ask.uses, ask.rankings_accounts))
+    };
+    let alone = |n: i64| Some((Vec::new(), vec!["rankings".to_owned()], Some(n)));
+    let kept = |agreed: &Agreement| Agreement::from_json(&agreed.to_json()).unwrap();
+
+    let first = from(Some(5), None);
+    assert_eq!(first.ask.as_ref().unwrap().rankings_accounts, Some(5));
+    let agreed = answered(&first, &["system", "apps"], &["view", "rankings"]);
+    assert_eq!(kept(&agreed), agreed);
+    let lower = from(Some(3), Some(&agreed));
+    assert_eq!(asked(Some(3), &agreed), alone(3));
+    assert_eq!(
+        choice(lower.send.as_ref()),
+        json!({"sections": ["system", "apps"], "uses": ["view"]})
+    );
+
+    let refused = answered(&lower, &[], &[]);
+    assert_eq!(kept(&refused), refused);
+    assert_eq!(
+        (&refused.consent, refused.rankings_accounts),
+        (&agreed.consent, Some(5))
+    );
+    assert_eq!(asked(Some(3), &refused), None);
+    assert_eq!(asked(Some(4), &refused), None);
+    let again = from(Some(5), Some(&refused)).send.unwrap();
+    assert_eq!(again.uses, ["view", "rankings"]);
+    assert_eq!(again.rankings_accounts, Some(5));
+    assert_eq!(asked(None, &refused), alone(1), "absent, it is 1");
+
+    let accepted = answered(&lower, &[], &["rankings"]);
+    assert!(accepted.consent.is_some() && accepted.consent != agreed.consent);
+    let then = from(Some(3), Some(&accepted));
+    assert_eq!(then.ask, None);
+    assert_eq!(then.send.unwrap().rankings_accounts, Some(3));
+    let stopped = accepted.without(&["rankings"]);
+    assert_eq!(stopped.rankings_accounts, None);
+    assert_eq!(asked(Some(1), &stopped), None);
+    let mut unknown = agreed;
+    unknown.rankings_accounts = None;
+    unknown.told_rankings_accounts = None;
+    assert_eq!(asked(Some(50), &unknown), alone(50));
+}
+
+#[test]
+fn a_client_tells_a_ranking_from_a_shelf() {
+    // L-6.5-1, L-6.5-2: on the specification's example, whose order is kept
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../spec/examples/v1/sections.json"
+    );
+    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let found: Sections = serde_json::from_value(example.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&found).unwrap(), example);
+    let kinds: Vec<_> = found.sections.iter().map(ranking_of).collect();
+    for (section, kind) in found.sections.iter().zip(&kinds) {
+        let known = section.kind.as_deref().filter(|k| RANKINGS.contains(k));
+        assert_eq!(*kind, known, "{}", section.title);
+    }
+    for kind in [None, Some("most-played"), Some("most-installed")] {
+        assert!(kinds.contains(&kind), "{kind:?}");
+    }
+}
+
+#[test]
 fn an_agreement_is_kept_as_json() {
     let first = planned(None, None);
     let limited = answered(
@@ -282,6 +361,7 @@ fn an_agreement_is_kept_as_json() {
         with("consent", "short".into()),
         with("uses", json!(["view", "view"])),
         with("history_days", (-1).into()),
+        with("rankings_accounts", 0.into()),
         with("told", json!({"sections": []})),
     ] {
         let found = Agreement::from_json(&bad);

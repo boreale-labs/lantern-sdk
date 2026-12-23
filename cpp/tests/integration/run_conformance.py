@@ -12,23 +12,24 @@ pairing and invitation checks leave their address rate limited for a while):
   requests, the account and its messages, and the administration API
   (--admin-writes: the suite makes an account of its own and deletes it);
 - with the same token against the private demo (`--private`), which asks for
-  a token on the library;
+  a token on the library, and for telemetry to show it and to keep its history alone (`--telemetry view,history`);
 - with the same token against a demo that keeps no encrypted save (`--no-encrypted-saves`), which must refuse one
-  (L-9.4-5), nor any app's own backup (`--app-backups off`), a family it must then not offer (L-9.5-1);
+  (L-9.4-5), nor any app's own backup (`--app-backups off`) or telemetry (`--telemetry off`), families it must then
+  not offer (L-9.5-1, L-5.10-1);
 - with the same token against a demo closed to new backups of an app (`--app-backups closed`), which must refuse one
-  and still list those it has (L-9.5-22);
+  and still list those it has (L-9.5-22), and that asks for telemetry for `statistics` alone;
 - twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores,
   persist.hpp): once on a folder that is empty, once on the folder the first left, as after a restart (the
-  accounts, their messages, the requests and the sync data of the first are there, and the checks still pass).
+  accounts, their messages, their telemetry, the requests and the sync data of the first are there, and the checks still pass).
 
 Each run starts the demo (examples/demo_server.cpp, on a free loopback port,
 which the demo prints as its URL), runs `run.py URL --origin ORIGIN`, and stops
 the demo. It fails when a check fails, when a check of the families the demo
 serves (the library with its titles, changes and sections, homebrew, cheats, saves with the encrypted ones, the
-apps' own backups, requests, the account, messages, administration with its invitations and rating caps, events with their long poll,
+apps' own backups, requests, the account, messages, telemetry, administration with its invitations and rating caps, events with their long poll,
 grants for peers, sync, pairing, signatures) is not a pass, when an unexpected
 warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests,
-+account, +messages, +admin, +events, +peers and +sync (+app_backups where the demo takes them) are not among the levels reached (without one the suite cannot
++account, +messages, +admin, +events, +peers and +sync (+app_backups and +telemetry where the demo takes them) are not among the levels reached (without one the suite cannot
 check signed requests, nor the saves, which need the scope `saves`, and says so).
 Warnings allowed: plain HTTP on loopback, and JSON that is not compressed with zstd or br unless the build links
 libzstd or libbrotli (`--compressed`: compression.json must then pass). Standard library only; the suite's schema checks need jsonschema and referencing
@@ -114,6 +115,12 @@ MESSAGES = [
 # What a message holds beyond its text, where the server offers it (the C API's demo does not): blocks, buttons and ways
 # to be shown, the level quiet, an image, the account's answer, what was seen by who agrees.
 MESSAGE_PARTS = ["messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views"]
+# Telemetry (§ 5.10), for a token with the scope account: the limits, the listing, what is refused, an entry sent and
+# read back, a choice stopped, the uses in effect alone, its history, what ends it.
+TELEMETRY = [
+    "features.telemetry", "telemetry.limits", "telemetry.list", "telemetry.refused", "telemetry.cycle",
+    "telemetry.stop", "telemetry.uses", "telemetry.history", "telemetry.end",
+]
 # The administration API (§ 5.5-5.7), for a token with the scope admin: accounts (the suite makes one of its own
 # and deletes it: --admin-writes), pairings approved with a rating cap that hides what is above it, refused, devices
 # revoked, an invitation redeemed, the requests of every account decided.
@@ -173,20 +180,27 @@ CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+re
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)
 RUNS = [
     ("anonymous", [], False, (), BASE + ANONYMOUS),
-    ("token", [], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
-    ("private, with a token", ["--private"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC
+    ("token", [], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+     + PEERS + SYNC),
+    ("private, with a token", ["--private", "--telemetry", "view,history"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+     + PEERS + SYNC
      + PRIVATE),
-    ("without encrypted saves nor app backups", ["--no-encrypted-saves", "--app-backups", "off"], True, CORE_LEVELS,
-     BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
-    ("closed to new app backups", ["--app-backups", "closed"], True, CORE_LEVELS + ("+encrypted_saves",),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN
-     + EVENTS + PEERS + SYNC),
-    ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
-    ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS + PEERS + SYNC),
+    ("without encrypted saves, app backups nor telemetry", ["--no-encrypted-saves", "--app-backups", "off", "--telemetry", "off"], True,
+     CORE_LEVELS,
+     BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS
+     + PEERS + SYNC),
+    ("closed to new app backups, telemetry for statistics", ["--app-backups", "closed", "--telemetry", "statistics"], True,
+     CORE_LEVELS + ("+encrypted_saves", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS
+     + [check for check in TELEMETRY if check != "telemetry.history"] + ADMIN + EVENTS + PEERS + SYNC),
+    ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+     + PEERS + SYNC),
+    ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+     + PEERS + SYNC),
 ]
 
 
@@ -224,8 +238,9 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
         problems.append(f"levels reached: {levels.group(1)}")
     if token and "+encrypted_saves" not in levels_needed and "+encrypted_saves" in levels.group(1):
         problems.append(f"levels reached: {levels.group(1)}, but this server keeps no encrypted backup")
-    if "off" in flags and "+app_backups" in levels.group(1):
-        problems.append(f"levels reached: {levels.group(1)}, but this server does not offer the apps' own backups")
+    for flag, level in (("--app-backups", "+app_backups"), ("--telemetry", "+telemetry")):
+        if flag in flags and flags[flags.index(flag) + 1] == "off" and level in levels.group(1):
+            problems.append(f"levels reached: {levels.group(1)}, but this server runs with {flag} off")
     problems += [f"{check}: {status.get(check, 'absent')}, expected PASS" for check in required
                  if status.get(check) != "PASS"]
     if args.compressed and status.get("compression.json") != "PASS":

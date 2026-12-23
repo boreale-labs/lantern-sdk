@@ -67,6 +67,7 @@ if (LANTERN_BUILD_TESTS)
         unit/server_requests_tests.cpp
         unit/server_saves_tests.cpp
         unit/server_sync_tests.cpp
+        unit/server_telemetry_tests.cpp
         unit/server_tests.cpp
         unit/signing_tests.cpp
         unit/url_tests.cpp
@@ -105,7 +106,7 @@ if (LANTERN_BUILD_TESTS)
     set(LANTERN_UNIT_GROUPS
         "crypto=crypto_tests,signing_tests,encrypted_save_tests"
         "codecs=deflate_tests,inflate_tests,compression_cache_tests,coding_tests"
-        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_message_parts_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_tests,static_export_tests"
+        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_message_parts_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_telemetry_tests,server_tests,static_export_tests"
         "client=client_tests,app_backups_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,telemetry_tests,v07_tests,v09_tests,v11_tests")
     set(LANTERN_UNIT_NAMED "")
     foreach (entry IN LISTS LANTERN_UNIT_GROUPS)

@@ -2,7 +2,8 @@
 // conformance run:
 //
 //     lantern_demo_server [port] [--private] [--no-encrypted-saves]
-//                         [--app-backups open|closed|off] [--state DIR]
+//                         [--app-backups open|closed|off] [--telemetry USES]
+//                         [--state DIR]
 //                         [--discovery-port N] [--dnssd-port N] [--mdns]
 //     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
 //
@@ -19,15 +20,17 @@
 // chunk indexes of its large files (differential updates, § 22), and pairs
 // devices: the accounts of demo_accounts.hpp, a token bound to a key, signed
 // requests, invitations. An account reads its devices and its activity and signs a device out (§ 5.8), and
-// writes to those who run the server, who answer (§ 5.9): both kept in memory. An account with the scope
-// admin runs the administration API: accounts, devices, pairings, invitations, requests, messages.
+// writes to those who run the server, who answer (§ 5.9): both kept in memory. It keeps the telemetry an
+// account agreed to send, with its history (§ 5.10). An account with the scope admin runs the administration
+// API: accounts, devices, pairings, invitations, requests, messages.
 // `--private` asks for a token on the library; `--no-encrypted-saves` keeps
 // no save encrypted on the device (a 400, § 9.4); `--app-backups closed` takes no new backup of an app, `off`
-// does not offer them. `--state DIR` keeps the accounts, their activity,
-// their messages and their apps' backups, the requests, the sync data, the journal of events and the secret
-// of the cursors in files of DIR, so that a restart finds them (persist.hpp): the demo accounts are made the
-// first time only. Plain HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0:
-// a free one.
+// does not offer them. `--telemetry USES` says what telemetry is asked for, as `view,history`, and
+// `off` that none is. `--state DIR` keeps the accounts, their activity,
+// their telemetry, their messages and their apps' backups, the requests, the sync data, the journal of events
+// and the secret of the cursors in files of DIR, so that a restart finds them (persist.hpp): the demo
+// accounts are made the first time only. Plain HTTP on 127.0.0.1; it prints its URL and serves until it is
+// stopped. No port, or 0: a free one.
 //
 // It announces itself (announce.hpp) when asked: `--discovery-port N` answers the datagram of § 4.1 on UDP N
 // (47115 is the protocol's), `--dnssd-port N` answers DNS-SD questions on UDP N, on loopback, advertising
@@ -87,6 +90,9 @@ int main(int argc, char** argv)
     long dnssd_port       = -1;
     bool mdns             = false;
     auto app_backups_mode = lantern::AppBackupsMode::open;
+    // Every use this server makes of telemetry: no history without another, no rankings yet
+    lantern::TelemetryUses telemetry_uses { lantern::TelemetryUse::view, lantern::TelemetryUse::statistics,
+        lantern::TelemetryUse::messages, lantern::TelemetryUse::downloads, lantern::TelemetryUse::history };
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view flag(argv[i]);
@@ -127,6 +133,24 @@ int main(int argc, char** argv)
                                               : lantern::AppBackupsMode::off;
             continue;
         }
+        if (std::string_view(argv[i]) == "--telemetry" && i + 1 < argc)
+        {
+            const std::string_view uses(argv[++i]);
+            telemetry_uses = {};
+            for (std::size_t at = 0; uses != "off" && at <= uses.size();)
+            {
+                const std::size_t end = std::min(uses.find(',', at), uses.size());
+                const auto use        = lantern::find_telemetry_use(uses.substr(at, end - at));
+                if (!use)
+                {
+                    std::fprintf(stderr, "--telemetry is off, or uses as view,history\n");
+                    return 2;
+                }
+                telemetry_uses.insert(*use);
+                at = end + 1;
+            }
+            continue;
+        }
         if (std::string_view(argv[i]) == "--private")
         {
             is_private = true;
@@ -143,7 +167,7 @@ int main(int argc, char** argv)
         {
             std::fprintf(stderr,
                 "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] "
-                "[--app-backups open|closed|off] [--state DIR] "
+                "[--app-backups open|closed|off] [--telemetry USES] [--state DIR] "
                 "[--discovery-port N] [--dnssd-port N] [--mdns]\n");
             return 2;
         }
@@ -194,6 +218,7 @@ int main(int argc, char** argv)
     std::unique_ptr<lantern::DurableActivityStore> durable_activity;
     std::unique_ptr<lantern::DurableMessageStore> durable_messages;
     std::unique_ptr<lantern::DurableAppBackupStore> durable_app_backups;
+    std::unique_ptr<lantern::DurableTelemetryStore> durable_telemetry;
     std::unique_ptr<lantern::DurableEventLog> event_log;
     lantern::MemoryAccountStore memory_accounts;
     lantern::MemoryRequestStore memory_requests;
@@ -201,12 +226,14 @@ int main(int argc, char** argv)
     lantern::MemoryActivityStore memory_activity;
     lantern::MemoryMessageStore memory_messages;
     lantern::MemoryAppBackupStore memory_app_backups;
+    lantern::MemoryTelemetryStore memory_telemetry;
     lantern::AccountStore* account_store   = &memory_accounts;
     lantern::RequestStore* request_store   = &memory_requests;
     lantern::SyncStore* sync_store         = &memory_sync;
     lantern::ActivityStore* activity_store = &memory_activity;
     lantern::MessageStore* message_store   = &memory_messages;
     lantern::AppBackupStore* app_backups   = &memory_app_backups;
+    lantern::TelemetryStore* telemetry     = &memory_telemetry;
     std::optional<std::array<std::uint8_t, 32>> secret;
     bool fresh_accounts = true;
     if (!state_dir.empty())
@@ -215,17 +242,20 @@ int main(int argc, char** argv)
         if (!opened)
             return report(opened.error());
         blobs.emplace(std::move(*opened));
-        auto accounts_open = lantern::DurableAccountStore::open(*blobs);
-        auto requests_open = lantern::DurableRequestStore::open(*blobs);
-        auto sync_open     = lantern::DurableSyncStore::open(*blobs, random);
-        auto activity_open = lantern::DurableActivityStore::open(*blobs);
-        auto messages_open = lantern::DurableMessageStore::open(*blobs);
-        auto apps_open     = lantern::DurableAppBackupStore::open(*blobs);
-        auto kept_secret   = lantern::durable_secret(*blobs, "secret", random);
+        auto accounts_open  = lantern::DurableAccountStore::open(*blobs);
+        auto requests_open  = lantern::DurableRequestStore::open(*blobs);
+        auto sync_open      = lantern::DurableSyncStore::open(*blobs, random);
+        auto activity_open  = lantern::DurableActivityStore::open(*blobs);
+        auto messages_open  = lantern::DurableMessageStore::open(*blobs);
+        auto apps_open      = lantern::DurableAppBackupStore::open(*blobs);
+        auto telemetry_open = lantern::DurableTelemetryStore::open(*blobs);
+        auto kept_secret    = lantern::durable_secret(*blobs, "secret", random);
         if (!activity_open || !messages_open)
             return report(!activity_open ? activity_open.error() : messages_open.error());
         if (!apps_open)
             return report(apps_open.error());
+        if (!telemetry_open)
+            return report(telemetry_open.error());
         if (!accounts_open || !requests_open || !sync_open || !kept_secret)
             return report(!accounts_open ? accounts_open.error()
                     : !requests_open     ? requests_open.error()
@@ -237,6 +267,7 @@ int main(int argc, char** argv)
         durable_activity    = std::move(*activity_open);
         durable_messages    = std::move(*messages_open);
         durable_app_backups = std::move(*apps_open);
+        durable_telemetry   = std::move(*telemetry_open);
         event_log           = std::make_unique<lantern::DurableEventLog>(*blobs);
         account_store       = durable_accounts.get();
         request_store       = durable_requests.get();
@@ -244,6 +275,7 @@ int main(int argc, char** argv)
         activity_store      = durable_activity.get();
         message_store       = durable_messages.get();
         app_backups         = durable_app_backups.get();
+        telemetry           = durable_telemetry.get();
         secret              = kept_secret->secret;
         fresh_accounts      = durable_accounts->state() != lantern::DurableState::loaded;
     }
@@ -259,29 +291,31 @@ int main(int argc, char** argv)
     lantern::MemorySaveStore saves;
     const std::array<std::string_view, 1> origins { lantern::demo::origin };
     lantern::ServerOptions options;
-    options.uid              = lantern::demo::uid;
-    options.name             = "Demo shelf";
-    options.base             = lantern::demo::base;
-    options.scheme           = "http";
-    options.cors_origins     = origins;
-    options.software_name    = "lantern-sdk C++ demo";
-    options.software_version = "0.1";
-    options.accounts         = account_store;
-    options.require_auth     = is_private;
-    options.saves            = &saves;
-    options.app_backups      = app_backups;
-    options.app_backups_mode = app_backups_mode;
-    options.requests         = request_store;
-    options.sync             = sync_store;
-    options.activity         = activity_store;
-    options.messages         = message_store;
-    options.message_parts    = lantern::MessageParts::all();
-    options.about            = lantern::demo::about();
-    options.secret           = secret;
-    options.event_log        = event_log.get();
-    options.grant_seed       = lantern::demo::grant_seed();
-    options.encrypted_saves  = encrypted;
-    options.deltas           = true;
+    options.uid                     = lantern::demo::uid;
+    options.name                    = "Demo shelf";
+    options.base                    = lantern::demo::base;
+    options.scheme                  = "http";
+    options.cors_origins            = origins;
+    options.software_name           = "lantern-sdk C++ demo";
+    options.software_version        = "0.1";
+    options.accounts                = account_store;
+    options.require_auth            = is_private;
+    options.saves                   = &saves;
+    options.app_backups             = app_backups;
+    options.app_backups_mode        = app_backups_mode;
+    options.telemetry               = telemetry;
+    options.telemetry_settings.uses = telemetry_uses;
+    options.requests                = request_store;
+    options.sync                    = sync_store;
+    options.activity                = activity_store;
+    options.messages                = message_store;
+    options.message_parts           = lantern::MessageParts::all();
+    options.about                   = lantern::demo::about();
+    options.secret                  = secret;
+    options.event_log               = event_log.get();
+    options.grant_seed              = lantern::demo::grant_seed();
+    options.encrypted_saves         = encrypted;
+    options.deltas                  = true;
     // Events: a line on a stream every 5 seconds at least, which keeps the conformance run short
     options.events     = true;
     options.heartbeat  = 5;

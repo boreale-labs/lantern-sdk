@@ -152,6 +152,18 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
         w.key("app_backups");
         w.number(static_cast<std::uint64_t>(backups->size()));
     }
+    if (may("account"))
+    {
+        const auto offered = detail::offers_telemetry(state);
+        const auto kept    = offered && *offered ? detail::telemetry_count(state, caller.name) : 0;
+        if (!offered || !kept)
+            return std::unexpected(detail::internal_error(state));
+        if (*offered)
+        {
+            w.key("telemetry");
+            w.number(static_cast<std::uint64_t>(*kept));
+        }
+    }
     if (state.messages != nullptr && may("messages"))
     {
         const auto counts = detail::message_counts(state, caller.name);
@@ -587,6 +599,8 @@ Result<bool> revoke_device(const ServerState& state, std::string_view id, std::s
         return revoked;
     if (!item.user.empty())
         note_activity(state, std::move(item));
+    // What it sent last goes (L-5.10-33); left by a store that failed, it goes when next read
+    std::ignore = telemetry_device_gone(state, id);
     wake_streams(state);
     return true;
 }
@@ -598,6 +612,8 @@ Result<void> forget_account_data(const ServerState& state, std::string_view user
         if (auto erased = state.activity->forget(user); !erased)
             return erased;
     }
+    if (auto erased = forget_telemetry(state, user); !erased)
+        return erased;
     if (state.messages != nullptr)
     {
         const std::scoped_lock lock(state.messages_mutex);

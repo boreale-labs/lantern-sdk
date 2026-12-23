@@ -66,12 +66,17 @@ struct Route
         app_backups,
         app_backups_of, // a homebrew's: sending one, erasing them all
         app_backup,
+        telemetry,
+        telemetry_one, // a console's, for an app
+        telemetry_choice, // a use or a section of it
     };
     Kind kind = Kind::none;
     std::string_view allowed; // the methods it takes
     std::string_view
         name; // the file's, the pairing's poll address, a title's, an upload's, an admin resource
     std::string_view second; // a save's id, an admin resource's name or id
+    // A use or a section of telemetry. GCC warns of the routes that leave it out without the initializer.
+    std::string_view third = {}; // NOLINT(readability-redundant-member-init)
 };
 
 // <base>/v1/<rest>: the route it names, if this server has one.
@@ -88,6 +93,14 @@ Route route_of(std::string_view rest) noexcept
         if (slash == std::string_view::npos)
             break;
         rest.remove_prefix(slash + 1);
+    }
+    if (segments[0] == "telemetry" && count > 1)
+    {
+        if (count == 2 || segments[1].empty() || segments[2].empty() || (count == 4 && segments[3].empty()))
+            return {};
+        if (count == 3)
+            return { Route::Kind::telemetry_one, "GET, HEAD, PUT, DELETE", segments[1], segments[2] };
+        return { Route::Kind::telemetry_choice, "DELETE", segments[1], segments[2], segments[3] };
     }
     if (count == 4)
     {
@@ -143,6 +156,8 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::app_backups_of, "POST, DELETE", segments[1], {} };
     if (count == 3 && segments[0] == "app-backups" && !segments[1].empty() && !segments[2].empty())
         return { Route::Kind::app_backup, "GET, HEAD, DELETE", segments[1], segments[2] };
+    if (count == 1 && segments[0] == "telemetry")
+        return { Route::Kind::telemetry, "GET, HEAD, DELETE", {}, {} };
     if (count == 1 && segments[0] == "events")
         return { Route::Kind::events, "GET", {}, {} };
     if (count == 1 && segments[0] == "sync")
@@ -195,6 +210,12 @@ bool is_saves_route(Route::Kind kind) noexcept
 {
     return kind == Route::Kind::saves || kind == Route::Kind::save_post || kind == Route::Kind::upload_open
         || kind == Route::Kind::save || kind == Route::Kind::upload;
+}
+
+bool is_telemetry_route(Route::Kind kind) noexcept
+{
+    return kind == Route::Kind::telemetry || kind == Route::Kind::telemetry_one
+        || kind == Route::Kind::telemetry_choice;
 }
 
 bool takes(std::string_view allowed, std::string_view method) noexcept
@@ -328,6 +349,16 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::app_backup:
             offered = detail::offers_app_backups(state);
             break;
+        case Route::Kind::telemetry:
+        case Route::Kind::telemetry_one:
+        case Route::Kind::telemetry_choice:
+        {
+            const auto kept = detail::offers_telemetry(state);
+            if (!kept)
+                return std::unexpected(detail::internal_error(state));
+            offered = *kept;
+            break;
+        }
         default:
             break;
     }
@@ -374,7 +405,7 @@ Answer route(const ServerState& state, const ServerRequest& request)
             scope = "admin";
         if (chosen.kind == Route::Kind::sync_all || chosen.kind == Route::Kind::sync_collection)
             scope = reading ? "sync.read" : "sync.write";
-        if (chosen.kind == Route::Kind::account_part)
+        if (chosen.kind == Route::Kind::account_part || is_telemetry_route(chosen.kind))
             scope = "account";
         if (chosen.kind == Route::Kind::messages || chosen.kind == Route::Kind::messages_read
             || chosen.kind == Route::Kind::message || chosen.kind == Route::Kind::message_answer
@@ -408,10 +439,12 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return std::unexpected(std::move(*refused));
         }
     }
-    // A body the adapter left unread (too large to buffer) is for the backups sent alone
+    // A body the adapter left unread (too large to buffer) is for the backups, the images and the telemetry
+    // sent alone
     if (request.stream != nullptr && chosen.kind != Route::Kind::save_post
         && chosen.kind != Route::Kind::upload && chosen.kind != Route::Kind::app_backups_of
-        && chosen.kind != Route::Kind::admin_message_image)
+        && chosen.kind != Route::Kind::admin_message_image
+        && (chosen.kind != Route::Kind::telemetry_one || request.method != "PUT"))
         return std::unexpected(
             detail::make_problem(state, 413, Code::too_large, "That body is larger than this route takes."));
     switch (chosen.kind)
@@ -499,6 +532,13 @@ Answer route(const ServerState& state, const ServerRequest& request)
                 : detail::app_backup_post_route(state, request, *caller, chosen.name);
         case Route::Kind::app_backup:
             return detail::app_backup_route(state, request, *caller, chosen.name, chosen.second);
+        case Route::Kind::telemetry:
+            return detail::telemetry_route(state, request, *caller);
+        case Route::Kind::telemetry_one:
+            return detail::telemetry_one_route(state, request, *caller, chosen.name, chosen.second);
+        case Route::Kind::telemetry_choice:
+            return detail::telemetry_choice_route(
+                state, request, *caller, chosen.name, chosen.second, chosen.third);
         case Route::Kind::pairing_start:
             return detail::pairing_start(state, request);
         case Route::Kind::pairing_poll:
@@ -581,6 +621,13 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         || limits.size > max_app_backup_size || limits.kept < 1 || limits.total < limits.size)
         return fail(Category::usage,
             "app_backup_limits: size 1 to 64 MiB, kept 1 or more, total size or more (SPEC.md 9.5)");
+
+    if (options.telemetry != nullptr && options.accounts == nullptr)
+        return fail(Category::usage, "telemetry needs accounts: an entry belongs to one");
+    if (const auto problem = telemetry_settings_problem(options.telemetry_settings); !problem.empty())
+        return fail(Category::usage, problem);
+    if (!options.telemetry_settings.uses.empty() && options.telemetry == nullptr)
+        return fail(Category::usage, "telemetry_settings needs telemetry, a store");
 
     if (options.requests != nullptr && options.accounts == nullptr)
         return fail(Category::usage, "requests need accounts: a request belongs to one");
@@ -672,6 +719,8 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->app_backups         = options.app_backups;
     state->app_backup_limits   = options.app_backup_limits;
     state->app_backups_mode    = options.app_backups_mode;
+    state->telemetry           = options.telemetry;
+    state->telemetry_settings  = options.telemetry_settings;
     state->requests            = options.requests;
     state->sync                = options.sync;
     state->activity            = options.activity_days != 0 ? options.activity : nullptr;
