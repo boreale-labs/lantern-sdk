@@ -41,6 +41,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
@@ -144,6 +145,9 @@ type Options struct {
 	// Package sqlitestore keeps them in a file.
 	Messages      MessageStore
 	MessageLimits MessageLimits
+	// MessageParts are what the administrators' messages may hold beyond a text, and whether views are taken: nothing by
+	// default, AllMessageParts() for everything. Server.SetMessageParts changes them while the server runs.
+	MessageParts MessageParts
 	// Telemetry is where the server keeps what its accounts' consoles say of themselves once their user agreed (SPEC.md
 	// § 5.10), offered with the scope `account` when Accounts is set. TelemetrySettings are the sections it wants, every
 	// use it makes of them (none by default: telemetry is then off), its size and how long it is kept.
@@ -227,6 +231,7 @@ type Server struct {
 	messages      MessageStore
 	messageLimits MessageLimits
 	messagesMu    sync.Mutex // serializes what the messages' store keeps
+	messageParts  atomic.Pointer[MessageParts]
 	messageMinute *limiter
 	messageDay    *limiter
 
@@ -417,6 +422,7 @@ func (rt route) applies(s *Server, r *http.Request) bool {
 
 var routes = []route{
 	{"account", []string{"account"}, []string{"GET", "HEAD"}, (*Server).handleAccount},
+	{"messages", []string{"account"}, []string{"PATCH"}, (*Server).handleAccountUpdate},
 	{"account.read", []string{"account", "devices"}, []string{"GET", "HEAD"}, (*Server).handleAccountDevices},
 	{"account", []string{"account", "devices", "current"}, []string{"PATCH"}, (*Server).handleAccountDeviceUpdate},
 	{"sign_out", []string{"account", "devices", "current"}, []string{"DELETE"}, (*Server).handleSignOut},
@@ -424,7 +430,11 @@ var routes = []route{
 	{"messages", []string{"messages"}, []string{"GET", "HEAD", "POST"}, (*Server).handleMessages},
 	{"messages", []string{"messages", "read"}, []string{"POST"}, (*Server).handleMessagesRead},
 	{"messages", []string{"messages", "{}"}, []string{"DELETE"}, (*Server).handleMessageDelete},
+	{"messages", []string{"messages", "{}", "answer"}, []string{"PUT"}, (*Server).handleMessageAnswer},
+	{"messages.image", []string{"messages", "images", "{}"}, []string{"GET", "HEAD"}, (*Server).handleMessageImage},
 	{"admin.messages", []string{"admin", "messages"}, []string{"GET", "HEAD", "POST"}, (*Server).handleAdminMessages},
+	{"admin.messages", []string{"admin", "messages", "{}", "recipients"}, []string{"GET", "HEAD"}, (*Server).handleMessageRecipients},
+	{"admin.messages.image", []string{"admin", "messages", "images", "{}"}, []string{"PUT"}, (*Server).handleAdminMessageImage},
 	{"telemetry", []string{"telemetry"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleTelemetry},
 	{"telemetry", []string{"telemetry", "{}", "{}"}, []string{"GET", "HEAD", "PUT", "DELETE"}, (*Server).handleTelemetryOne},
 	{"telemetry", []string{"telemetry", "{}", "{}", "{}"}, []string{"DELETE"}, (*Server).handleTelemetryChoice},

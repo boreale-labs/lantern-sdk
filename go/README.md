@@ -155,6 +155,27 @@ err = c.RemoveMessage(ctx, sent.ID)             // from the account's view alone
 
 A message's size is counted in bytes of UTF-8 (`Limits.MessageSize`), not in characters. Show `Body` and `Author` as plain text, open no address found in them unless the user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23). With the scope `admin`, `AdminMessages(ctx, user)` reads the conversations and `SendAdminMessage` answers one account (`User`) or all of them (`Everyone`); the event `message` says when to read again, and never holds the text.
 
+A message of the server may hold more than its text: a level, a display, blocks, an image, buttons. `lantern.Abilities.Show` says what to show of it from what your app can do: the level, whether it counts in the badge, the display, its blocks or its `Body`, the buttons. A part it does not know is never an error, and the text is always enough:
+
+```go
+able := lantern.Abilities{Actions: []string{"open_title", "link", "answer"}}
+for m, err := range c.Messages(ctx) {
+	if err != nil {
+		return err
+	}
+	shown := able.Show(m) // shown.Rich: lantern.ReadRich(m.Rich) gives the blocks; shown.Actions: which of m.Actions
+	if m.Image != nil {
+		picture, err := c.MessageImage(ctx, *m.Image) // checked before anything decodes it; nil: show the message without it
+	}
+	for _, i := range shown.Actions {
+		button := lantern.ReadButton(m.Actions[i])
+	}
+}
+err = c.AnswerMessage(ctx, id, "yes") // a choice of its button `answer`
+```
+
+Before a link opens, ask, with its host (`lantern.LinkHost`). `ShareViews(ctx, true)`, only when the user says so, lets the administrators see when a message was seen; `SaySeen` then says it, and sends nothing while the account did not agree. An administrator's app writes the same parts with `AdminMessageOptions` (`Rich`, of which `lantern.PlainRich` gives the text of the body, `Display`, `Actions`, and `Image`, which `KeepMessageImage` sends first): they are refused before they are sent when the server does not announce them in `limits`. `AdminMessageRecipients` gives whom a message went to and their answers: an account whose `Views` is false does not share what it saw, never show it as "not seen".
+
 What a server says of itself is `Handshake.About` (§ 4.2: `Provider`, `Text`, `Website`, `AccountURL`), and `c.ServerIcon(ctx)` gives its icon's bytes once checked, or none: then show something of your own. It proves nothing of who the server is.
 
 On the server's side:
@@ -166,6 +187,7 @@ srv, err := server.New(lib, server.Options{
 	Accounts: accounts,
 	Activity: activity, ActivityDays: 30, // or server.NewMemoryActivity(), or your own ActivityStore; 90 days at most
 	Messages: messages,                   // or server.NewMemoryMessages(), or your own MessageStore
+	MessageParts: server.AllMessageParts(), // what the administrators may put beyond a text (below)
 	About: &server.ServerAbout{
 		Provider: "Lea",
 		TextIn:   map[string]string{"en": "The games I lend.", "fr": "Les jeux que je prête."},
@@ -179,9 +201,11 @@ all, err := srv.EveryMessage(ctx, "")
 revoked, err := srv.RevokeDevice(ctx, id) // what the account's activity then says
 ```
 
+`Options.MessageParts` says what the administrators may put in a message beyond a text: `server.AllMessageParts()` is everything (the level `quiet`, displays, text in blocks, an image, buttons, who saw it), the zero value a text alone. `SetMessageParts` changes it while the server runs: a part turned off leaves every message, those written before included, and turning `Views` off erases what was seen. `KeepMessageImage` and `MessageRecipients` are for your own pages. A `MessageStore` of your own has these methods to add (`Answer`, `Saw`, `Recipients`, `KeepImage`…).
+
 `About` is in the handshake of every caller, with or without a token: put in it only what may be public.
 
-**What survives a restart.** `sqlitestore.OpenActivity`, `sqlitestore.OpenMessages` and `sqlitestore.OpenTelemetry` keep the activity, the messages and the telemetry in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript and Rust stores (telemetry: Python's and TypeScript's). A link in the file's place is refused, and so is a file written by a newer version (`*sqlitestore.SchemaError`), which is left as it is. `Close` them once the server has stopped. The package registers the `database/sql` driver `sqlite`: a program cannot also import another driver of that name.
+**What survives a restart.** `sqlitestore.OpenActivity`, `sqlitestore.OpenMessages` and `sqlitestore.OpenTelemetry` keep the activity, the messages and the telemetry in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript and Rust stores (telemetry: Python's and TypeScript's). A link in the file's place is refused, and so is a file written by a newer version (`*sqlitestore.SchemaError`), which is left as it is. A file of messages from a version before their parts gains the tables for them and keeps its schema. `Close` them once the server has stopped. The package registers the `database/sql` driver `sqlite`: a program cannot also import another driver of that name.
 
 The stores `NewMemory…` forget everything at a restart. Accounts, devices, invitations, requests, saves and sync have no SQLite store in Go yet: a real server implements their interfaces over its own. Every field of what it keeps (`User`, `Device`, `Invitation`, `StoredRequest`, `UploadSession`) is exported, so it can set again what it reads; set them all, since a `Key`, an `Expires` or a `RatingCap` left out gives a device more than was approved.
 
