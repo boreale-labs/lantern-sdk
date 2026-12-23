@@ -12,6 +12,8 @@ folder, then starts reference servers on it (python3 -m server):
   port of its own (SPEC.md § 4.1);
 - a private one, paired as a console would (spec/tools/pair_for_ci.py),
   whose token holds every scope and is bound to a device key (§ 5.4);
+- a copy of it, that knows the same token and key, whose rankings need one
+  account (§ 5.10) and hold nothing yet;
 - a reference peer (spec/server/peer.py, § 19.4) holding the library's
   files, with the public server's grants, answering discovery for peers on
   a UDP port of its own;
@@ -27,7 +29,7 @@ folder, then starts reference servers on it (python3 -m server):
   scenarios over plain HTTP; with it, those over TLS.
 
 The test binary reads LANTERN_TEST_PUBLIC, LANTERN_TEST_PRIVATE,
-LANTERN_TEST_TOKEN, LANTERN_TEST_KEY (the device key's seed, base64),
+LANTERN_TEST_RANKED (the copy of the private one), LANTERN_TEST_TOKEN, LANTERN_TEST_KEY (the device key's seed, base64),
 LANTERN_TEST_DISCOVERY_PORT, LANTERN_TEST_PEER (the peer's origin),
 LANTERN_TEST_PEER_DISCOVERY_PORT, LANTERN_TEST_STATIC (the static
 library's root URL) and LANTERN_TEST_STATIC_DIR (its folder), and with
@@ -50,6 +52,7 @@ import http.server
 import json
 import os
 import random
+import shutil
 import signal
 import socket
 import ssl
@@ -325,6 +328,21 @@ def main(argv=None):
             env["LANTERN_TEST_PRIVATE"] = f"http://127.0.0.1:{private_port}"
             env["LANTERN_TEST_TOKEN"] = paired.stdout.strip()
             env["LANTERN_TEST_KEY"] = (private_dir / "device.key").read_text(encoding="ascii").strip()
+            # The same accounts and tokens, from the state as pairing left it
+            ranked_dir, ranked_port = tmp / "ranked", free_port()
+            ranked_dir.mkdir()
+            for name in ("users.json", "state.json"):
+                shutil.copy(private_dir / name, ranked_dir / name)
+            log = tmp / "ranked.log"
+            ranked = subprocess.Popen(
+                [python, "-m", "server", "--library", str(library), "--port", str(ranked_port), "--quiet",
+                 "--users", str(ranked_dir / "users.json"), "--state", str(ranked_dir / "state.json"),
+                 "--saves", str(ranked_dir / "saves"), "--telemetry", "view,rankings", "--rankings-accounts", "1"],
+                cwd=spec, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log.open("ab"),
+                start_new_session=True)
+            others.append((ranked, log))
+            wait_for(f"http://127.0.0.1:{ranked_port}", ranked)
+            env["LANTERN_TEST_RANKED"] = f"http://127.0.0.1:{ranked_port}"
             env["LANTERN_TEST_DISCOVERY_PORT"] = str(discovery_port)
             env["LANTERN_TEST_DNSSD_PORT"] = str(dnssd_port)
             # Backups of an app sealed by the Python library for the C++ one, then the other way round

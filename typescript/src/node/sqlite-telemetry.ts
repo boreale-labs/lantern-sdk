@@ -49,9 +49,18 @@ CREATE TABLE telemetry_ended (
     PRIMARY KEY (user, console, homebrew)
 )`;
 
+/**
+ * What the rankings add, to a new file as to one made before them. The schema stays the same: who does not know them
+ * reads the file all the same.
+ */
+const WITH_RANKINGS = [
+  "ALTER TABLE telemetry ADD COLUMN rankings_accounts INTEGER",
+  "CREATE TABLE telemetry_rankings (one INTEGER PRIMARY KEY CHECK (one = 1), rankings TEXT NOT NULL)",
+];
+
 const COLUMNS =
   "user, console, homebrew, platform, consent, received, device, device_id, uses, sections, refused, stopped, size, " +
-  "since, history_days, history_size";
+  "since, history_days, history_size, rankings_accounts";
 const KEY = "user = ? AND console = ? AND homebrew = ?";
 
 function keyValues(key: TelemetryKey): [string, string, string] {
@@ -78,6 +87,7 @@ function entryOf(row: SqlRow): StoredTelemetry {
     ...(since !== undefined ? { since } : {}),
     historyDays: row["history_days"] === null ? null : Number(row["history_days"]),
     historySize: Number(row["history_size"]),
+    ...(row["rankings_accounts"] !== null ? { rankingsAccounts: Number(row["rankings_accounts"]) } : {}),
     seq: Number(row["seq"]),
   };
 }
@@ -95,6 +105,16 @@ export class SqliteTelemetryStore implements TelemetryStore {
       sentinel: "telemetry",
     });
     this.#file.db.exec("PRAGMA secure_delete = ON");
+    this.#addRankings();
+  }
+
+  #addRankings(): void {
+    const ranked = (): boolean =>
+      this.#file.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'telemetry_rankings'").get() !== undefined;
+    if (ranked()) return;
+    this.#file.transaction((db) => {
+      if (!ranked()) for (const statement of WITH_RANKINGS) db.exec(statement); // another process may have meanwhile
+    });
   }
 
   /** What was erased leaves the write-ahead log too; another connection that reads puts it off, no more. */
@@ -143,6 +163,7 @@ export class SqliteTelemetryStore implements TelemetryStore {
       entry.since ?? null,
       entry.historyDays,
       entry.historySize,
+      entry.rankingsAccounts ?? null,
       JSON.stringify(document),
       history !== undefined ? JSON.stringify(history) : null,
       entry.seq || null,
@@ -175,6 +196,19 @@ export class SqliteTelemetryStore implements TelemetryStore {
   forget(user: string): void {
     this.#erase((db) => {
       for (const table of ["telemetry", "telemetry_ended"]) db.prepare(`DELETE FROM ${table} WHERE user = ?`).run(user);
+    });
+  }
+
+  rankings(): Record<string, unknown> | undefined {
+    const kept = text(this.#file.db.prepare("SELECT rankings FROM telemetry_rankings").get()?.["rankings"]);
+    return kept !== undefined ? (JSON.parse(kept) as Record<string, unknown>) : undefined;
+  }
+
+  keepRankings(rankings: Record<string, unknown> | undefined): void {
+    this.#erase((db) => {
+      db.exec("DELETE FROM telemetry_rankings");
+      if (rankings !== undefined)
+        db.prepare("INSERT INTO telemetry_rankings VALUES (1, ?)").run(JSON.stringify(rankings));
     });
   }
 

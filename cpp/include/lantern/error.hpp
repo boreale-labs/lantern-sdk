@@ -59,6 +59,15 @@ enum class Code : std::uint8_t
     precondition_failed, // 412: a sync write whose If-Match is not the collection's (§ 20.4)
 };
 
+// Why a local error came, where an app has something of its own to say of it: the detail is for a log.
+enum class Reason : std::uint8_t
+{
+    none,
+    // invalid_response: the page to approve a pairing on is plain http, off a loopback address (§ 2). Often a
+    // proxy in front of the server that does not tell it that people come over https (X-Forwarded-Proto).
+    insecure_verify,
+};
+
 // The code a status implies (§ 12's table), for a code the library does not
 // know: 422, which has two codes, gives `unknown`.
 [[nodiscard]] Code code_for_status(std::uint16_t status) noexcept;
@@ -95,6 +104,8 @@ class Error
     [[nodiscard]] Code code() const noexcept { return code_; }
     // The code to act on: the server's, or the one its status implies.
     [[nodiscard]] Code effective_code() const noexcept;
+    // What a local error is about, or Reason::none.
+    [[nodiscard]] Reason reason() const noexcept { return reason_; }
     // The HTTP status, or 0 for a local error.
     [[nodiscard]] std::uint16_t status() const noexcept { return status_; }
     // Retry-After, in seconds, on a 429 or a 503 (0: none given).
@@ -106,6 +117,7 @@ class Error
     [[nodiscard]] std::string_view code_text() const noexcept { return code_text_.view(); }
 
     void set_code(Code code, std::string_view text) noexcept;
+    void set_reason(Reason reason) noexcept { reason_ = reason; }
     void set_status(std::uint16_t status) noexcept { status_ = status; }
     void set_retry_after(std::uint32_t seconds) noexcept { retry_after_ = seconds; }
     void set_detail(std::string_view text) noexcept { detail_.assign(text); }
@@ -114,6 +126,7 @@ class Error
   private:
     Category category_         = Category::usage;
     Code code_                 = Code::none;
+    Reason reason_             = Reason::none;
     std::uint16_t status_      = 0;
     std::uint32_t retry_after_ = 0;
     FixedText<200> detail_;

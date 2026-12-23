@@ -106,8 +106,13 @@ extension ClientTelemetry on Client {
     if (checked.consent != agreed.consent ||
         !checked.uses.every(send.uses.contains) ||
         telemetrySections.any(
-          (s) => body.containsKey(s) && !send.sections.contains(s),
+          (s) =>
+              body.containsKey(s) &&
+              (!send.sections.contains(s) ||
+                  !sectionsRead(checked.uses).contains(s)),
         ) ||
+        (checked.uses.contains('rankings') &&
+            checked.rankingsAccounts != send.rankingsAccounts) ||
         (checked.uses.contains('history') &&
             longerHistory(checked.historyDays, send.historyDays))) {
       throw const ConsentRequiredException(

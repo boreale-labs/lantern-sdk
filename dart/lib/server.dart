@@ -35,6 +35,7 @@ export 'src/server/messages.dart'
         Target,
         UnknownImageException;
 export 'src/server/problem.dart';
+export 'src/server/rankings.dart';
 export 'src/server/requests.dart';
 export 'src/server/saves.dart';
 export 'src/server/server.dart'

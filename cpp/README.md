@@ -66,7 +66,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   (§ 5.4), whose polls are signed; an **invitation**'s code or link
   (§ 5.5), approved at once. The token, the key and the pinned server key
   go to a `CredentialStore` the app implements, as homebrew pins do, and
-  come back from it by the server's `uid`.
+  come back from it by the server's `uid`. A page to approve on that is plain
+  `http://` is refused, and `Error::reason()` says so
+  (`Reason::insecure_verify`): it is often a proxy that does not tell the
+  server that people come over https.
 - **Signed requests** (§ 5.4, RFC 9421): every request that carries a
   bound token signed by the `RequestSigner` the client fills,
   `DeviceSigner`, exactly as § 5.4 writes it: the label `lantern`,
@@ -112,7 +115,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   be shown (`rich_messages.hpp`), and ask for an answer.
 - **Telemetry** (§ 5.10, `telemetry.hpp`): what this console says of itself (its system,
   its games, its homebrew, the minutes played by week) to a server that asks for it, once
-  its user agreed to each section and each use; nothing leaves outside of that agreement.
+  its user agreed to each section and each use, counting in the server's rankings of games
+  being one; nothing leaves outside of that agreement. `ranking_of()` says which ranking a
+  section is (§ 6.5).
   The client's side only: the server core does not take telemetry yet.
 - **What a server says of itself** (§ 4.2, `icon.hpp`): `about` in the
   handshake, and its icon, checked before anything decodes it.
@@ -1152,7 +1157,8 @@ auto plan = client->plan_telemetry(agreed);             // after the handshake
 if (plan->ask)                                          // what is new alone; what was refused is not asked again
 {
     // The screen names the server, each section, each use, how long a history is kept (ask->history_days: nothing
-    // is no limit) and who reads it; no choice is ticked beforehand, and refusing is as easy as accepting
+    // is no limit), from how many accounts a game is ranked, and who reads it; no choice is ticked beforehand, and
+    // refusing is as easy as accepting
     const Answer answer = my_screen(*plan->ask);
     agreed = *plan->answered(answer.sections, answer.uses, random);   // both empty: refused, for good
     keep(agreed);                                       // lantern::write_telemetry_agreement()
@@ -1190,6 +1196,13 @@ keep(agreed);
 client->stop_telemetry(kept.console, app, lantern::TelemetrySection::play);   // before anything else is sent
 ```
 
+- `plan_telemetry()` asks for what is new only: a refused section is not asked again, and a longer history than the
+  one agreed to is asked once, as are rankings from fewer accounts.
+- With the use `rankings`, the screen says that every user of the server sees these lists, and gives
+  `ask->rankings_accounts`: a game needs so many accounts to be in one. At 1 or 2, it says that others may guess who
+  plays (L-5.10-58). Accepted alone, only `apps` and `play` leave.
+- The rankings themselves are sections (§ 6.5) that `client->sections()` gives: `ranking_of(section)` says which one a
+  shelf is, to title it in the user's language, and nothing for a kind it does not know. Keep the order of its `apps`.
 - `prepare_telemetry()` completes the document in place, without a copy: it removes each section that was not agreed
   to, writes what was refused, and gives `Category::usage` for what a server would not take. A section left absent is
   not known, which is not the same as an empty one.

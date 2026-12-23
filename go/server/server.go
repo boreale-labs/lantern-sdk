@@ -164,6 +164,10 @@ type Options struct {
 	// Package sqlitestore keeps it in a file.
 	Telemetry         TelemetryStore
 	TelemetrySettings TelemetrySettings
+	// RankingTitles name the rankings of the telemetry's use `rankings` (SPEC.md § 6.5): by kind (lantern.RankingKinds),
+	// the title by language (`en`, `fr`…), of which each caller gets the best it asks for. A kind left out keeps its
+	// English title. A title says neither who nor how many (L-5.10-53).
+	RankingTitles map[string]map[string]string
 
 	// Events offers the family `events` (SPEC.md § 18): what changed, pushed on a stream at <base>/v1/events and read by
 	// long polling (`changes?wait=`), to the callers that may see it. The server tells of a library that implements
@@ -249,7 +253,8 @@ type Server struct {
 	messageMinute *limiter
 	messageDay    *limiter
 
-	telemetry *TelemetryRecords
+	telemetry     *TelemetryRecords
+	rankingTitles map[string]localized
 
 	events        *hub
 	grantKey      ed25519.PrivateKey
@@ -356,6 +361,9 @@ func New(lib Library, opts Options) (*Server, error) {
 		return nil, err
 	}
 	if err := s.setupTelemetry(opts); err != nil {
+		return nil, err
+	}
+	if err := s.setupRankings(opts); err != nil {
 		return nil, err
 	}
 	if opts.Sync != nil {

@@ -10,7 +10,8 @@
  * sent; MemorySaveStore, FileSaveStore), requests (MemoryRequestStore), each
  * account's activity (MemoryActivityStore), its messages with the
  * administrators (MemoryMessageStore) and what its consoles say of themselves
- * once their user agreed (telemetry, MemoryTelemetryStore);
+ * once their user agreed (telemetry, MemoryTelemetryStore), from which it
+ * ranks its games (countRankings());
  * PeerServer is a console's sharing (§ 19.4). The
  * pieces it is made of (problem+json, cursors, files with ranges and digests,
  * the platform filter, the pairing desk, LAN discovery) are usable on their own.
@@ -117,6 +118,23 @@ export {
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";
 export { type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
+export {
+  countRankings,
+  FEWEST_APPS,
+  type Game,
+  type GameDownload,
+  gameKey,
+  MOST_APPS,
+  type NamedGame,
+  PERIOD_WEEKS,
+  PLAYED_MINUTES,
+  periodOf,
+  RANKING_TITLES,
+  type Rankings,
+  rankingsDoc,
+  rankingsOf,
+  type Shared,
+} from "./rankings.ts";
 export {
   MemoryRequestStore,
   REQUEST_STATUSES,

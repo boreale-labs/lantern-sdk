@@ -7,7 +7,9 @@
 // send nothing outside of them:
 //
 //     auto plan = client.plan_telemetry(agreed);      // `agreed`: what the app kept
-//     if (plan->ask)                                  // name the server, each section, each use, the history
+//     if (plan->ask)                                  // name the server, each section, each use, the
+//     history,
+//                                                     // and from how many accounts a game is ranked
 //         agreed = *plan->answered(sections, uses, random);   // what they accepted; nothing: refused
 //     …plan again, then, once a day at most…
 //     Telemetry document(allocator);
@@ -56,14 +58,15 @@ enum class TelemetryUse : std::uint8_t
     view, // shown to the server's administrators, console by console
     statistics, // counted with the other consoles'
     messages, // chooses whom an administrator's message goes to
-    downloads, // for the two above, looks at the account's downloads too
+    rankings, // counts the account's games in lists that every user of the server sees
+    downloads, // for the uses above, looks at the account's downloads too
     history, // keeps what changed, not only the last state
 };
 
 inline constexpr std::array telemetry_sections { TelemetrySection::system, TelemetrySection::apps,
     TelemetrySection::homebrew, TelemetrySection::play };
 inline constexpr std::array telemetry_uses { TelemetryUse::view, TelemetryUse::statistics,
-    TelemetryUse::messages, TelemetryUse::downloads, TelemetryUse::history };
+    TelemetryUse::messages, TelemetryUse::rankings, TelemetryUse::downloads, TelemetryUse::history };
 
 // The word a document has for it, and back; nothing for a word this library does not know.
 [[nodiscard]] std::string_view telemetry_word(TelemetrySection section) noexcept;
@@ -124,7 +127,17 @@ using TelemetryUses     = TelemetrySet<TelemetryUse>;
 
 // One of these at least: `downloads` and `history` only add to them.
 inline constexpr TelemetryUses telemetry_main_uses { TelemetryUse::view, TelemetryUse::statistics,
-    TelemetryUse::messages };
+    TelemetryUse::messages, TelemetryUse::rankings };
+
+// The sections that these uses read: `apps` and `play` alone for `rankings` without view, statistics nor
+// messages, and nothing else leaves then (L-5.10-45).
+[[nodiscard]] constexpr TelemetrySections telemetry_sections_read(TelemetryUses uses) noexcept
+{
+    if (uses.common(telemetry_main_uses) == TelemetryUses { TelemetryUse::rankings })
+        return { TelemetrySection::apps, TelemetrySection::play };
+    return { TelemetrySection::system, TelemetrySection::apps, TelemetrySection::homebrew,
+        TelemetrySection::play };
+}
 
 // The days a history is kept: 0 when there is none, nothing for no limit, which the screen says so
 // (L-5.10-35).
@@ -137,6 +150,10 @@ struct TelemetryChoice
     TelemetrySections sections;
     TelemetryUses uses;
     HistoryDays history_days = 0; // counts only with TelemetryUse::history
+    // With TelemetryUse::rankings, and nothing without: how many accounts a game needs to be in a list. The
+    // screen says that every user of the server sees these lists, and this number; at 1 or 2, that others may
+    // guess who plays (L-5.10-58).
+    std::optional<std::uint64_t> rankings_accounts = std::nullopt;
 
     friend bool operator==(const TelemetryChoice&, const TelemetryChoice&) = default;
 };
@@ -192,16 +209,20 @@ struct TelemetryPlan
 };
 
 // From the handshake's `telemetry` (null when absent), from limits.telemetry_history_days (nothing when
-// absent: no limit) and from the agreement the app kept (L-5.10-4, L-5.10-6, L-5.10-10).
+// absent: no limit), from the agreement the app kept (L-5.10-4, L-5.10-6, L-5.10-10) and from
+// limits.rankings_accounts (nothing when absent: read as 1, never as a safer number, L-5.10-47).
+//
+// Rankings from fewer accounts than its user was told are asked again, alone, and left out of what is sent
+// until they answer (L-5.10-50).
 [[nodiscard]] TelemetryPlan plan_telemetry(const HandshakeTelemetry* offered, const HistoryDays& history_days,
-    const TelemetryAgreement& agreed = {});
+    const TelemetryAgreement& agreed = {}, std::optional<std::uint64_t> rankings_accounts = std::nullopt);
 // The same from a whole handshake: nothing is asked nor sent where the family is not offered.
 [[nodiscard]] TelemetryPlan plan_telemetry(const Handshake& handshake, const TelemetryAgreement& agreed = {});
 
 // Completes, in place, a document in which the app wrote `app` and the sections it could read: writes
-// `consent`, `uses`, `history_days` and `refused`, and removes each section its user did not agree to or the
-// server does not want. False when nothing may be sent: every section is then removed. Category::usage for
-// what a server would refuse.
+// `consent`, `uses`, `history_days`, `rankings_accounts` and `refused`, and removes each section its user did
+// not agree to or the server does not want. False when nothing may be sent: every section is then removed.
+// Category::usage for what a server would refuse.
 //
 // A section the app could not read stays absent, which says that it is not known; one with nothing in it is
 // there and empty (L-5.10-16).
@@ -233,5 +254,23 @@ struct TelemetryPlayed
 // What a document says of a game in a week (L-5.10-17).
 [[nodiscard]] TelemetryPlayed minutes_played(
     const Telemetry& document, std::string_view title_id, std::string_view week) noexcept;
+
+// The rankings a server may give among its sections (SPEC.md § 6.5), in the specification's order.
+enum class Ranking : std::uint8_t
+{
+    most_played,
+    rising,
+    most_installed,
+    most_downloaded,
+};
+inline constexpr std::array ranking_kinds { Ranking::most_played, Ranking::rising, Ranking::most_installed,
+    Ranking::most_downloaded };
+
+// The `kind` a section has for it.
+[[nodiscard]] std::string_view ranking_word(Ranking ranking) noexcept;
+// Which ranking a section is, for an app that shows it under its own words, its first app being the first of
+// the list. Nothing for any other, a kind of a later version included: a shelf like another, with its title
+// (L-6.5-2). Keep the order of its `apps` in both cases (L-6.5-1).
+[[nodiscard]] std::optional<Ranking> ranking_of(const Section& section) noexcept;
 
 } // namespace lantern

@@ -56,7 +56,7 @@ Future<Running> start({
   List<String> corsOrigins = const [demoOrigin],
   void Function(ServerAuth)? tune,
   ErrorHook? onError,
-  MemoryLibrary? library,
+  LanternLibrary? library,
   bool backups = false,
   SaveLimits saveLimits = const SaveLimits(),
   bool encrypted = true,
@@ -77,6 +77,7 @@ Future<Running> start({
   TelemetrySettings telemetrySettings = const TelemetrySettings(
     uses: telemetryUses,
   ),
+  Map<String, Map<String, String>> rankingTitles = const {},
 }) async {
   final accounts = MemoryAccounts()
     ..insert(
@@ -138,6 +139,7 @@ Future<Running> start({
       telemetrySettings: backups && pairs
           ? telemetrySettings
           : const TelemetrySettings(),
+      rankingTitles: rankingTitles,
       requests: backups && pairs ? requests ?? MemoryRequests() : null,
       sync: sync && backups && pairs
           ? syncStore ??

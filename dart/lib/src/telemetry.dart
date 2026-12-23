@@ -38,6 +38,7 @@ const List<String> telemetryUses = <String>[
   'view',
   'statistics',
   'messages',
+  'rankings',
   'downloads',
   'history',
 ];
@@ -47,6 +48,20 @@ const List<String> telemetryMainUses = <String>[
   'view',
   'statistics',
   'messages',
+  'rankings',
+];
+
+/// All that the use `rankings` reads of a document: accepted alone, nothing else
+/// leaves nor is kept (L-5.10-44, L-5.10-45).
+const List<String> rankedSections = <String>['apps', 'play'];
+
+/// The `kind` of a section that is a ranking (SPEC.md § 6.5), in the
+/// specification's order.
+const List<String> rankingKinds = <String>[
+  'most-played',
+  'rising',
+  'most-installed',
+  'most-downloaded',
 ];
 
 /// The weeks a document covers at most.
@@ -64,9 +79,25 @@ final RegExp _week = RegExp(r'^([0-9]{4})-W([0-9]{2})$');
 /// letters, digits, `_` and `-`.
 bool isConsoleId(String id) => _consoleId.hasMatch(id);
 
-/// Whether one of view, statistics and messages is among [uses]: without one,
-/// nothing may be sent nor kept.
+/// Whether one of view, statistics, messages and rankings is among [uses]:
+/// without one, nothing may be sent nor kept.
 bool hasMainUse(Iterable<String> uses) => uses.any(telemetryMainUses.contains);
+
+/// The sections that these [uses] read: two of them for `rankings` without
+/// view, statistics nor messages.
+List<String> sectionsRead(Iterable<String> uses) {
+  final main = uses.where(telemetryMainUses.contains);
+  return main.isNotEmpty && main.every((use) => use == 'rankings')
+      ? rankedSections
+      : telemetrySections;
+}
+
+/// Which of [rankingKinds] a [section] is, for an app that shows it under its
+/// own words, its first app being the first of the list; `null` for any other,
+/// a kind of a later version included: a shelf like another, with its title
+/// (L-6.5-2). Keep the order of its `apps` in both cases (L-6.5-1).
+String? rankingOf(Section section) =>
+    rankingKinds.contains(section.kind) ? section.kind : null;
 
 // Weeks.
 
@@ -188,6 +219,8 @@ bool _isWeek(Object? v) => v is String && weekStart(v) != null;
 
 /// Days a history is kept, `null` without a limit.
 bool _isDays(Object? v) => v == null || _integer(v);
+
+bool _isAccounts(Object? v) => _integer(v) && v != 0;
 
 /// The members of [value] the specification defines, checked; the others are
 /// dropped (L-5.10-21).
@@ -376,19 +409,16 @@ Telemetry readTelemetry(Object? document) {
   );
   final given = asObject(document, where);
   final uses = _words(out['uses'], '$where.uses');
-  // A use this library does not make of a document, whose form a server checks
-  // all the same (L-5.10-48).
-  final ranked = uses.contains('rankings');
-  if (!ranked && !hasMainUse(uses)) {
+  if (!hasMainUse(uses)) {
     throw const DocumentException(
       'one of view, statistics, messages and rankings at least',
       '$where.uses',
     );
   }
   out['uses'] = uses;
-  if (ranked) {
+  if (uses.contains('rankings')) {
     final accounts = given['rankings_accounts'];
-    if (!_integer(accounts) || accounts == 0) {
+    if (!_isAccounts(accounts)) {
       throw const DocumentException(
         'rankings needs the number of accounts its user was told',
         '$where.rankings_accounts',
@@ -461,17 +491,27 @@ final class TelemetryChoice {
   /// without it, `null` for no limit, which the screen says so (L-5.10-35).
   final int? historyDays;
 
+  /// With the use `rankings`, how many accounts a game needs to be in a list
+  /// that every user of the server sees; `null` without it. The screen says
+  /// both, and at 1 or 2 that others may guess who plays (L-5.10-58).
+  final int? rankingsAccounts;
+
   /// Sections and uses.
   const TelemetryChoice({
     this.sections = const <String>[],
     this.uses = const <String>[],
     this.historyDays = 0,
+    this.rankingsAccounts,
   });
 
-  /// The days of a history count for nothing without one.
-  TelemetryChoice get _kept => uses.contains('history')
-      ? this
-      : TelemetryChoice(sections: sections, uses: uses);
+  /// The days of a history count for nothing without one, nor do the accounts
+  /// of the rankings.
+  TelemetryChoice get _kept => TelemetryChoice(
+    sections: sections,
+    uses: uses,
+    historyDays: uses.contains('history') ? historyDays : 0,
+    rankingsAccounts: uses.contains('rankings') ? rankingsAccounts : null,
+  );
 }
 
 /// What a user agreed to, for one server, one account and one app: what the app
@@ -508,6 +548,10 @@ final class TelemetryAgreement {
   /// limit.
   int? get historyDays => accepted.historyDays;
 
+  /// How many accounts a game needs to be ranked, as its user was told when
+  /// they agreed to it; `null` without the use `rankings`.
+  int? get rankingsAccounts => accepted.rankingsAccounts;
+
   /// Its user stopped these uses or sections: they are not asked again. Tell
   /// the server too, before anything else is sent: `stopTelemetry`
   /// (L-5.10-11, L-5.10-12).
@@ -526,6 +570,7 @@ final class TelemetryAgreement {
             if (!gone.contains(u)) u,
         ],
         historyDays: historyDays,
+        rankingsAccounts: rankingsAccounts,
       )._kept,
     );
   }
@@ -545,11 +590,13 @@ final class TelemetryAgreement {
       'sections': [...told.sections],
       'uses': [...told.uses],
       if (told.historyDays != 0) 'history_days': told.historyDays,
+      'rankings_accounts': ?told.rankingsAccounts,
     },
     'sections': [...sections],
     'uses': [...uses],
     if (consent != null) 'consent': consent,
     if (uses.contains('history')) 'history_days': historyDays,
+    if (uses.contains('rankings')) 'rankings_accounts': ?rankingsAccounts,
   };
 
   /// What [toJson] gave.
@@ -567,29 +614,38 @@ final class TelemetryAgreement {
       data,
       where,
       {'told': _isObject, 'sections': _isList, 'uses': _isList},
-      {'schema': _integer, 'consent': _agreed, 'history_days': _isDays},
+      {
+        'schema': _integer,
+        'consent': _agreed,
+        'history_days': _isDays,
+        'rankings_accounts': _isAccounts,
+      },
     );
     final told = _fields(
       doc['told'],
       '$where.told',
       {'sections': _isList, 'uses': _isList},
-      {'history_days': _isDays},
+      {'history_days': _isDays, 'rankings_accounts': _isAccounts},
     );
     int? days(JsonObject of, int? absent) => of.containsKey('history_days')
         ? (of['history_days'] as num?)?.toInt()
         : absent;
+    int? accounts(JsonObject of) => (of['rankings_accounts'] as num?)?.toInt();
     final kept = days(doc, 0);
+    final ranked = accounts(doc);
     return TelemetryAgreement(
       consent: doc['consent'] as String?,
       told: TelemetryChoice(
         sections: _words(told['sections'], '$where.told.sections'),
         uses: _words(told['uses'], '$where.told.uses'),
         historyDays: days(told, kept),
+        rankingsAccounts: accounts(told) ?? ranked,
       ),
       accepted: TelemetryChoice(
         sections: _words(doc['sections'], '$where.sections'),
         uses: _words(doc['uses'], '$where.uses'),
         historyDays: kept,
+        rankingsAccounts: ranked,
       ),
     );
   }
@@ -606,6 +662,9 @@ List<String> _ordered(
 
 /// What an app asks its user, and what it may send (L-5.10-4, L-5.10-6,
 /// L-5.10-10).
+///
+/// Rankings of fewer accounts than its user was told are asked again, alone, and
+/// left out of what is sent until they answer (L-5.10-50).
 final class TelemetryPlan {
   /// What to ask the user; `null` when there is nothing to.
   final TelemetryChoice? ask;
@@ -624,13 +683,17 @@ final class TelemetryPlan {
   /// The plan for what a server announces: the handshake's `telemetry`, `null`
   /// without the family, and `limits.telemetry_history_days`, `null` when it is
   /// absent (no limit). [agreed] is what the app kept, nothing before the
-  /// first time. [TelemetryPlan.of] takes the handshake itself.
+  /// first time. [rankingsAccounts] is `limits.rankings_accounts`: absent, it is
+  /// read as 1, never as a safer number (L-5.10-47). [TelemetryPlan.of] takes
+  /// the handshake itself.
   factory TelemetryPlan(
     HandshakeTelemetry? telemetry,
     int? historyDays, [
     TelemetryAgreement? agreed,
+    int? rankingsAccounts,
   ]) {
     final old = agreed ?? const TelemetryAgreement();
+    final accounts = rankingsAccounts ?? 1;
     final told = old.told;
     final wanted = _ordered(
       telemetrySections,
@@ -651,6 +714,9 @@ final class TelemetryPlan {
         old.uses.contains('history') &&
         longerHistory(historyDays, old.historyDays) &&
         longerHistory(historyDays, told.historyDays); // not what they refused
+    bool below(int? number) => number == null || accounts < number;
+    final fewer = old.uses.contains('rankings') && below(old.rankingsAccounts);
+    final again = fewer && below(told.rankingsAccounts); // nor this
     final ask = TelemetryChoice(
       sections: [
         for (final s in wanted)
@@ -658,14 +724,23 @@ final class TelemetryPlan {
       ],
       uses: [
         for (final u in offered)
-          if (!told.uses.contains(u) || (u == 'history' && extended)) u,
+          if (!told.uses.contains(u) ||
+              (u == 'history' && extended) ||
+              (u == 'rankings' && again))
+            u,
       ],
       historyDays: historyDays,
+      rankingsAccounts: accounts,
     )._kept;
+    final uses = [
+      for (final u in _ordered(offered, old.uses))
+        if (u != 'rankings' || !fewer) u,
+    ];
     final send = TelemetryChoice(
-      sections: _ordered(wanted, old.sections),
-      uses: _ordered(offered, old.uses),
+      sections: _ordered(_ordered(wanted, old.sections), sectionsRead(uses)),
+      uses: uses,
       historyDays: old.historyDays,
+      rankingsAccounts: old.rankingsAccounts,
     )._kept;
     return TelemetryPlan._(
       ask.sections.isEmpty && ask.uses.isEmpty ? null : ask,
@@ -682,6 +757,7 @@ final class TelemetryPlan {
         hello.features['telemetry'] == schema ? hello.telemetry : null,
         hello.limits?.telemetryHistoryDays,
         agreed,
+        hello.limits?.rankingsAccounts,
       );
 
   /// The agreement once the user answered what [ask] named: with [sections] and
@@ -689,8 +765,10 @@ final class TelemetryPlan {
   /// asked again (L-5.10-9). What they agreed to before stands.
   ///
   /// The screen names the server, each section, each use, how long a history is
-  /// kept and who reads it; no choice is shown as already made; and refusing is
-  /// on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
+  /// kept, who reads it, and for the rankings that every user sees them and how
+  /// many accounts a game needs (L-5.10-58); no choice is shown as already made;
+  /// and refusing is on it too, in one act, with the same weight (L-5.10-6 to
+  /// L-5.10-8).
   ///
   /// Throws a [DocumentException] when nothing was to be asked, or for what was
   /// not.
@@ -727,6 +805,7 @@ final class TelemetryPlan {
         historyDays: asked.uses.contains('history')
             ? asked.historyDays
             : told.historyDays,
+        rankingsAccounts: asked.rankingsAccounts ?? told.rankingsAccounts,
       ),
       accepted: TelemetryChoice(
         sections: _ordered(telemetrySections, agreed.sections, sections),
@@ -734,6 +813,9 @@ final class TelemetryPlan {
         historyDays: uses.contains('history')
             ? asked.historyDays
             : agreed.historyDays,
+        rankingsAccounts: uses.contains('rankings')
+            ? asked.rankingsAccounts
+            : agreed.rankingsAccounts,
       ),
     );
   }
@@ -771,6 +853,7 @@ final class TelemetryPlan {
         'consent': consent,
         'uses': may.uses,
         if (may.uses.contains('history')) 'history_days': may.historyDays,
+        'rankings_accounts': ?may.rankingsAccounts,
         'refused': refused,
         'app': app.toJson(),
         for (final section in may.sections)

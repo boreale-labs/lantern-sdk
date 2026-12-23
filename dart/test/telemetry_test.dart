@@ -50,6 +50,8 @@ Map<String, Object?>? _said(TelemetryChoice? c) => c == null
         'sections': c.sections,
         'uses': c.uses,
         if (c.uses.contains('history')) 'history_days': c.historyDays,
+        if (c.uses.contains('rankings'))
+          'rankings_accounts': c.rankingsAccounts,
       };
 
 Matcher _refused(String field, [String said = '']) => throwsA(
@@ -76,15 +78,10 @@ void main() {
     }
   });
 
-  test('the vectors of plans (L-5.10-4, L-5.10-6, L-5.10-10)', () {
+  test('the vectors of plans (L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-45, '
+      'L-5.10-47, L-5.10-50)', () {
     expect(_cases('plans'), isNotEmpty);
     for (final v in _cases('plans')) {
-      // A use this library does not know yet: it asks nothing of it (L-5.10-4).
-      if (v['telemetry'] case {
-        'uses': final List<Object?> uses,
-      } when uses.contains('rankings')) {
-        continue;
-      }
       final kept = v['agreed'];
       final found = TelemetryPlan(
         HandshakeTelemetry.fromJson(v['telemetry']),
@@ -92,6 +89,7 @@ void main() {
         kept == null
             ? null
             : TelemetryAgreement.fromJson({'consent': _first, ...map(kept)}),
+        v['rankings_accounts'] as int?,
       );
       expect(
         [_said(found.ask), _said(found.send)],
@@ -101,7 +99,8 @@ void main() {
     }
   });
 
-  test('the vectors of documents (L-5.10-15, L-5.10-20, L-5.10-21)', () {
+  test('the vectors of documents (L-5.10-15, L-5.10-20, L-5.10-21, '
+      'L-5.10-48)', () {
     expect(_cases('documents'), isNotEmpty);
     for (final v in _cases('documents')) {
       if (v['kept'] case final Object kept) {

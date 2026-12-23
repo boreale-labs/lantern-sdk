@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { SCHEMA } from "../base.ts";
 import { toBase64 } from "../bytes.ts";
 import * as ed25519 from "../ed25519.ts";
-import type { Homebrew, Rating } from "../generated/models.ts";
+import type { App, Homebrew, Rating, Section } from "../generated/models.ts";
 import { packagesOf } from "../homebrew.ts";
 import * as ratings from "../ratings.ts";
 import * as sig from "../signatures.ts";
 import { short } from "../spki.ts";
+import { RANKINGS } from "../telemetry.ts";
 import { FAMILIES } from "../vocabulary.ts";
 import { inLanguage, type LocalText, languageOf, type ServerAbout } from "./about.ts";
 import { type Accounts, type Device, utc } from "./accounts.ts";
@@ -67,6 +68,15 @@ import {
 } from "./messages.ts";
 import { Cursors, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 import { approvalPage, Limiter, PairingDesk, slowDown } from "./pairing.ts";
+import {
+  FEWEST_APPS,
+  type GameDownload,
+  gameKey,
+  MOST_APPS,
+  type NamedGame,
+  RANKING_TITLES,
+  type Rankings,
+} from "./rankings.ts";
 import { MemoryRequestStore, type RequestStore } from "./requests.ts";
 import { MemorySaveStore, type SaveStore } from "./saves.ts";
 import { MemorySyncStore, type SyncStore } from "./sync.ts";
@@ -127,6 +137,8 @@ export abstract class AppBase {
   readonly messageLimits: MessageLimits;
   /** The accounts' telemetry (SPEC.md § 5.10), for this server's own pages too; undefined without a store. */
   readonly telemetry: TelemetryRecords | undefined;
+  /** What the rankings are called, by kind. */
+  readonly rankingTitles: Readonly<Record<string, LocalText>>;
   protected readonly messageMinute: Limiter;
   protected readonly messageDay: Limiter;
   /** The devices whose `lastUsed` is this minute already. */
@@ -265,6 +277,10 @@ export abstract class AppBase {
         },
         options.telemetrySettings,
       );
+    const kinds: readonly string[] = RANKINGS;
+    if (Object.keys(options.rankingTitles ?? {}).some((kind) => !kinds.includes(kind)))
+      throw new RangeError(`rankingTitles are of ${RANKINGS.join(", ")}`);
+    this.rankingTitles = { ...RANKING_TITLES, ...options.rankingTitles };
     void this.stopUnsharedViews().catch((e) => this.onError(e));
     if (this.messageStore !== undefined && this.telemetry === undefined)
       // Nothing is shared any more (L-5.9-51).
@@ -853,7 +869,7 @@ export abstract class AppBase {
     if (family === "encrypted_saves") return this.encryptedSaves && this.offered("saves");
     if (family === "requests") return this.requestStore !== undefined;
     if (family === "deltas") return this.library.families.has("deltas") && this.library.chunks !== undefined;
-    if (family === "sections") return this.library.families.has("sections") && this.library.sections !== undefined;
+    if (family === "sections") return this.curates() || this.ranks();
     if (["pairing", "signatures", "admin", "account", "account.read", "sign_out"].includes(family))
       return this.accounts !== undefined;
     if (family === "messages" || family === "admin.messages") return this.messageStore !== undefined;
@@ -879,6 +895,9 @@ export abstract class AppBase {
     if (family === "pairing") return; // whoever reaches the server may ask to pair (SPEC.md § 4.2, § 5.2)
     if (account.state === "anonymous" && (!this.public || ACCOUNT_FAMILIES.has(family)))
       throw unauthorized("This server asks for a token.");
+    // Even where the library is public (L-5.10-55).
+    if (family === "sections" && account.state === "anonymous" && !this.curates())
+      throw unauthorized("The rankings are for the accounts.");
     if (family === "sign_out") return; // a frozen account's device too (L-5.8-7)
     if (account.state === "frozen")
       throw new HttpProblem(403, "account_frozen", "This account may do nothing for now.", { title: "Account frozen" });
@@ -992,6 +1011,97 @@ export abstract class AppBase {
 
   /** The server's icon (L-4.2-14), without a token. */
   protected abstract hServerIcon(request: ServerRequest, name: string): ServerResponse;
+
+  // The rankings (SPEC.md § 5.10, § 6.5).
+
+  /** Whether the library has shelves of its own. */
+  protected curates(): boolean {
+    return this.library.families.has("sections") && this.library.sections !== undefined;
+  }
+
+  /** Whether this server ranks its games: the use `rankings` of its telemetry. */
+  private ranks(): boolean {
+    return this.telemetry?.settings.uses.includes("rankings") === true && this.library.families.has("library");
+  }
+
+  /**
+   * The rankings of the week, whole, for this server's own pages: a caller gets of each what it may see. Undefined
+   * without the use `rankings`. The first call of a week counts them: make one each Monday (UTC), or the activity, kept
+   * for `activityDays`, may no longer hold the four weeks that `most-downloaded` needs.
+   */
+  async rankings(): Promise<Rankings | undefined> {
+    return (await this.ranked())[0];
+  }
+
+  /** The rankings, and the app that stands for each game: its newest base. */
+  private async ranked(): Promise<[Rankings | undefined, ReadonlyMap<string, App>]> {
+    const bases = new Map<string, App>();
+    if (this.telemetry === undefined || !this.ranks()) return [undefined, bases];
+    for (const a of await this.library.apps()) {
+      const key = gameKey({ platform: a.platform, titleId: a.title_id });
+      const old = bases.get(key);
+      if (a.type === "base" && (old === undefined || a.version_code > old.version_code)) bases.set(key, a);
+    }
+    const names = new Map<string, string>();
+    if (this.library.families.has("titles"))
+      for (const t of await this.library.titles([]))
+        names.set(gameKey({ platform: t.platform, titleId: t.title_id }), t.name);
+    const games = [...bases].map(([key, a]): NamedGame => {
+      return { platform: a.platform, titleId: a.title_id, name: names.get(key) ?? (a.name || a.title_id) };
+    });
+    const found = await this.telemetry.rankings(games, (first, users) => this.downloadsOf(first, users));
+    if (found === undefined || this.activityStore !== undefined) return [found, bases];
+    const { "most-downloaded": _off, ...kinds } = found.kinds; // the activity was turned off since they were counted
+    return [{ ...found, kinds }, bases];
+  }
+
+  /** What these accounts downloaded since that day; undefined when the activity does not go back that far. */
+  private async downloadsOf(first: string, users: readonly string[]): Promise<GameDownload[] | undefined> {
+    const start = Date.parse(first);
+    const now = this.telemetry?.now().getTime() ?? 0;
+    if (this.activityStore === undefined || now - start > this.activityDays * 86_400_000) return undefined;
+    const since = utc(new Date(start - 1000));
+    const out: GameDownload[] = [];
+    for (const account of users)
+      for (const { kind, deviceId, time, platform, titleId } of await this.activityStore.activity(account, since))
+        if (kind === "download" && platform !== undefined && titleId !== undefined)
+          out.push({ account, deviceId, day: time.slice(0, 10), platform, titleId });
+    return out;
+  }
+
+  /**
+   * The rankings as this caller gets them (L-6.5-3), without the games that `hide` says: none without an account
+   * (L-5.10-55), nor of fewer than FEWEST_APPS games it may see.
+   */
+  protected async rankingSections(
+    account: Account,
+    platform: string | undefined,
+    languages: readonly string[],
+    hide: (platform: string, titleId: string) => boolean,
+  ): Promise<Section[]> {
+    if (account.state === "anonymous") return [];
+    const [found, bases] = await this.ranked();
+    if (found === undefined) return [];
+    const [first_week, last_week] = found.period;
+    return Object.entries(found.kinds).flatMap(([kind, games]): Section[] => {
+      const apps = games
+        .filter((g) => (platform === undefined || g.platform === platform) && !hide(g.platform, g.titleId))
+        .flatMap((g) => bases.get(gameKey(g))?.id ?? [])
+        .slice(0, MOST_APPS);
+      if (apps.length < FEWEST_APPS) return [];
+      const title = this.rankingTitles[kind] ?? kind;
+      return [
+        {
+          id: `ranking-${kind}`,
+          title: inLanguage(title, languageOf(title, languages, this.language)),
+          apps,
+          kind,
+          ...(kind !== "most-installed" ? { period: { first_week, last_week } } : {}),
+          calculated: found.calculated,
+        },
+      ];
+    });
+  }
 
   // What an account's devices did (SPEC.md § 5.8).
 

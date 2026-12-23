@@ -46,6 +46,13 @@ CREATE TABLE telemetry_ended (
 )
 `
 
+// telemetryRankings came after the tables above, with the rankings. They are made when they are not there, and the schema
+// stays: who does not know them reads the file all the same.
+const telemetryRankings = `
+ALTER TABLE telemetry ADD COLUMN rankings_accounts INTEGER;
+CREATE TABLE telemetry_rankings (one INTEGER PRIMARY KEY CHECK (one = 1), rankings TEXT NOT NULL)
+`
+
 const ofKey = " WHERE user = ? AND console = ? AND homebrew = ?"
 
 // Telemetry is a server.TelemetryStore in a SQLite file, safe from several goroutines of one process: give it to
@@ -64,7 +71,29 @@ func OpenTelemetry(path string) (*Telemetry, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := addRankings(f); err != nil {
+		return nil, errors.Join(err, f.db.Close())
+	}
 	return &Telemetry{f}, nil
+}
+
+// addRankings makes telemetryRankings in a file that has none.
+func addRankings(f *file) error {
+	there := func(q querier) (bool, error) {
+		var n int
+		err := q.QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'telemetry_rankings'").Scan(&n)
+		return n > 0, err
+	}
+	if done, err := there(f.db); done || err != nil {
+		return err
+	}
+	return f.write(func(tx *sql.Tx) error {
+		if done, err := there(tx); done || err != nil { // another process may have done it meanwhile
+			return err
+		}
+		_, err := tx.Exec(telemetryRankings)
+		return err
+	})
 }
 
 // Close closes the file, once the server no longer uses it.
@@ -95,20 +124,20 @@ func (t *Telemetry) Entries(_ context.Context, user string) ([]server.StoredTele
 	return all(t.file.db, func(rows *sql.Rows) (e server.StoredTelemetry, err error) {
 		var received, since sql.NullString
 		var uses, sections, refused, stopped string
-		var days sql.NullInt64
+		var days, accounts sql.NullInt64
 		if err := rows.Scan(&e.User, &e.Console, &e.Homebrew, &e.Platform, &e.Consent, &received, &e.Device, &e.DeviceID,
-			&uses, &sections, &refused, &stopped, &e.Size, &since, &days, &e.HistorySize, &e.Seq); err != nil {
+			&uses, &sections, &refused, &stopped, &e.Size, &since, &days, &e.HistorySize, &accounts, &e.Seq); err != nil {
 			return e, err
 		}
 		e.Uses, e.Sections, e.Refused, e.Stopped = strings.Fields(uses), strings.Fields(sections), strings.Fields(refused), strings.Fields(stopped)
-		e.Since, e.HistoryDays = since.String, days.Int64
+		e.Since, e.HistoryDays, e.RankingsAccounts = since.String, days.Int64, accounts.Int64
 		if since.Valid && !days.Valid {
 			e.HistoryDays = lantern.NoLimit
 		}
 		e.Received, err = moment(received)
 		return e, err
 	}, "SELECT user, console, homebrew, platform, consent, received, device, device_id, uses, sections, refused, stopped, size, "+
-		"since, history_days, history_size, seq FROM telemetry WHERE ?1 = '' OR user = ?1 ORDER BY seq", user)
+		"since, history_days, history_size, rankings_accounts, seq FROM telemetry WHERE ?1 = '' OR user = ?1 ORDER BY seq", user)
 }
 
 // Document implements server.TelemetryStore.
@@ -125,6 +154,7 @@ func (t *Telemetry) History(_ context.Context, key server.TelemetryKey) ([]byte,
 func (t *Telemetry) Save(_ context.Context, e server.StoredTelemetry, document, history []byte) (server.StoredTelemetry, error) {
 	words := func(list []string) string { return strings.Join(list, " ") }
 	days := sql.NullInt64{Int64: e.HistoryDays, Valid: e.HistoryDays > 0}
+	accounts := sql.NullInt64{Int64: e.RankingsAccounts, Valid: e.RankingsAccounts > 0}
 	seq := sql.NullInt64{Int64: e.Seq, Valid: e.Seq != 0}
 	err := t.write(func(tx *sql.Tx) error {
 		for _, table := range []string{"telemetry", "telemetry_ended"} {
@@ -133,10 +163,10 @@ func (t *Telemetry) Save(_ context.Context, e server.StoredTelemetry, document, 
 			}
 		}
 		done, err := tx.Exec("INSERT INTO telemetry (user, console, homebrew, platform, consent, received, device, device_id, uses, "+
-			"sections, refused, stopped, size, since, history_days, history_size, document, history, seq) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", e.User, e.Console, e.Homebrew, e.Platform, e.Consent,
+			"sections, refused, stopped, size, since, history_days, history_size, rankings_accounts, document, history, seq) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", e.User, e.Console, e.Homebrew, e.Platform, e.Consent,
 			stamp(e.Received), e.Device, e.DeviceID, words(e.Uses), words(e.Sections), words(e.Refused), words(e.Stopped), e.Size,
-			text(e.Since), days, e.HistorySize, string(document), text(string(history)), seq)
+			text(e.Since), days, e.HistorySize, accounts, string(document), text(string(history)), seq)
 		if err != nil {
 			return err
 		}
@@ -173,5 +203,27 @@ func (t *Telemetry) Forget(_ context.Context, user string) error {
 			}
 		}
 		return nil
+	})
+}
+
+// Rankings implements server.TelemetryStore.
+func (t *Telemetry) Rankings(context.Context) ([]byte, error) {
+	var found []byte
+	err := t.file.db.QueryRow("SELECT rankings FROM telemetry_rankings").Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return found, err
+}
+
+// KeepRankings implements server.TelemetryStore.
+func (t *Telemetry) KeepRankings(_ context.Context, rankings []byte) error {
+	return t.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec("DELETE FROM telemetry_rankings")
+		if err != nil || rankings == nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT INTO telemetry_rankings VALUES (1, ?)", string(rankings))
+		return err
 	})
 }
