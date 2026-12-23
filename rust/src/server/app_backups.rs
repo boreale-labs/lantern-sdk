@@ -331,7 +331,7 @@ impl Server {
         kept.store
             .backups(name)
             .map(|found| found.len())
-            .map_err(|e| self.failed(request, &e.to_string()))
+            .map_err(|e| self.store_error(request, &e))
     }
 
     /// Erases an account's, whatever the mode (SPEC.md § 5.7, L-5.7-7).
@@ -342,7 +342,7 @@ impl Server {
         let _only_one = kept.only_one();
         kept.store
             .forget(name)
-            .map_err(|e| self.failed(request, &e.to_string()))
+            .map_err(|e| self.store_error(request, &e))
     }
 
     /// `GET <base>/v1/app-backups?homebrew=&platform=` (SPEC.md § 9.5): the
@@ -363,7 +363,7 @@ impl Server {
         let found = {
             let _only_one = kept.only_one();
             kept.of(owner, homebrew, platform.as_deref())
-                .map_err(|e| self.failed(request, &e.to_string()))?
+                .map_err(|e| self.store_error(request, &e))?
         };
         let (items, total, next) = self.admin_page(
             request,
@@ -428,10 +428,10 @@ impl Server {
         let owner = Self::owner(caller)?;
         let gate = self.pairing_gate()?;
         let device_id = caller.device_id.clone().unwrap_or_default();
-        let fail = |e: StoreError| self.failed(request, &e.to_string());
+        let fail = |e: StoreError| self.store_error(request, &e);
 
         let _only_one = kept.only_one();
-        if gate.auth.accounts.account(owner).is_none() {
+        if gate.auth.accounts.account(owner).map_err(fail)?.is_none() {
             // Deleted since the token was read: nothing of it is kept again (L-5.7-7).
             return Err(Problem::unauthorized("This account is gone.", true));
         }
@@ -508,7 +508,7 @@ impl Server {
         let platform = platform_of(request, &q, false)?;
         let owner = Self::owner(caller)?;
         let kept = self.app_backups_of()?;
-        let fail = |e: StoreError| self.failed(request, &e.to_string());
+        let fail = |e: StoreError| self.store_error(request, &e);
         let _only_one = kept.only_one();
         let gone: Vec<String> = kept
             .of(owner, Some(homebrew), platform.as_deref())
@@ -535,7 +535,7 @@ impl Server {
         let platform = platform_of(request, &q, false)?;
         let owner = Self::owner(caller)?;
         let kept = self.app_backups_of()?;
-        let fail = |e: StoreError| self.failed(request, &e.to_string());
+        let fail = |e: StoreError| self.store_error(request, &e);
         let gone = || Problem::not_found("No such backup.");
         let file = {
             let _only_one = kept.only_one();

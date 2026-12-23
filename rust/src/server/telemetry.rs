@@ -848,33 +848,36 @@ struct Work<'a> {
 impl Work<'_> {
     /// The ids of the devices of an account, or of everyone's, that still have a
     /// token: what another one sent goes (L-5.10-33).
-    fn devices(&self, user: Option<&str>) -> HashSet<String> {
+    fn devices(&self, user: Option<&str>) -> Result<HashSet<String>, StoreError> {
         let mut accounts: HashMap<String, bool> = HashMap::new();
         let mut out = HashSet::new();
-        for (_, record) in self.auth.tokens.list() {
+        for (_, record) in self.auth.tokens.list()? {
             if user.is_some_and(|u| record.account != u)
                 || record.expires.is_some_and(|expires| self.now >= expires)
             {
                 continue;
             }
-            let account = accounts.entry(record.account);
-            let name = account.key().clone();
-            if *account.or_insert_with(|| self.exists(&name)) {
+            let there = match accounts.get(&record.account) {
+                Some(there) => *there,
+                None => self.exists(&record.account)?,
+            };
+            accounts.insert(record.account, there);
+            if there {
                 out.insert(record.id);
             }
         }
-        out
+        Ok(out)
     }
 
-    fn exists(&self, user: &str) -> bool {
-        self.auth.accounts.account(user).is_some()
+    fn exists(&self, user: &str) -> Result<bool, StoreError> {
+        Ok(self.auth.accounts.account(user)?.is_some())
     }
 
     // What goes by itself.
 
     fn sweep(&mut self) -> Result<(), StoreError> {
         self.state.swept = Some(self.now);
-        let known = self.devices(None);
+        let known = self.devices(None)?;
         for entry in self.store.entries(None)? {
             self.settle(entry, &known)?;
         }
@@ -897,7 +900,7 @@ impl Work<'_> {
     /// The account's entries as they stand now, the last received first.
     fn of(&mut self, user: &str) -> Result<Vec<StoredTelemetry>, StoreError> {
         self.sweep_when_due()?;
-        let known = self.devices(Some(user));
+        let known = self.devices(Some(user))?;
         let mut out = Vec::new();
         for entry in self.store.entries(Some(user))? {
             out.extend(self.settle(entry, &known)?);
@@ -924,7 +927,7 @@ impl Work<'_> {
         let settings = &self.state.settings;
         if !known.contains(&entry.device_id) {
             // Signed out or revoked: as if all was stopped (L-5.10-33).
-            if self.exists(&entry.key.user) {
+            if self.exists(&entry.key.user)? {
                 self.erase(&entry, Some(&entry.consent))?;
             } else {
                 self.store.forget(&entry.key.user)?;
@@ -1061,7 +1064,7 @@ impl Work<'_> {
         sent: Sent<'_>,
     ) -> Result<(StoredTelemetry, bool), Refused> {
         let doc = sent.doc;
-        if !self.devices(Some(&key.user)).contains(sent.device_id) {
+        if !self.devices(Some(&key.user))?.contains(sent.device_id) {
             // Gone since its request came.
             let gone = Problem::unauthorized("Unknown, revoked or expired token.", true);
             return Err(gone.into());
@@ -1360,7 +1363,7 @@ impl Server {
         self.records()?
             .entries(Some(user), None)
             .map(|found| found.len())
-            .map_err(|e| self.failed(request, &e.to_string()))
+            .map_err(|e| self.store_error(request, &e))
     }
 
     /// A device signed out or was revoked: what it sent last goes, as if all was
@@ -1384,7 +1387,7 @@ impl Server {
     pub(super) fn forget_telemetry(&self, request: &Request, user: &str) -> Result<(), Problem> {
         self.telemetry().map_or(Ok(()), |records| {
             let forgotten = records.work().store.forget(user);
-            forgotten.map_err(|e| self.failed(request, &e.to_string()))
+            forgotten.map_err(|e| self.store_error(request, &e))
         })
     }
 
@@ -1402,7 +1405,7 @@ impl Server {
                 None => work.sweep_when_due(),
             };
             drop(work);
-            settled.map_err(|e| self.failed(request, &e.to_string()))
+            settled.map_err(|e| self.store_error(request, &e))
         })
     }
 
@@ -1445,7 +1448,7 @@ impl Server {
         let user = Self::owner_of(caller)?;
         query(request)?;
         let records = self.records()?;
-        let fail = |e: StoreError| self.failed(request, &e.to_string());
+        let fail = |e: StoreError| self.store_error(request, &e);
         if request.method == "DELETE" {
             records.stop_all(user).map_err(fail)?;
             return Ok(no_content(request));
@@ -1499,7 +1502,7 @@ impl Server {
     ) -> Result<Reply, Problem> {
         let key = Self::telemetry_key(caller, console, homebrew)?;
         let records = self.records()?;
-        let fail = |e: StoreError| self.failed(request, &e.to_string());
+        let fail = |e: StoreError| self.store_error(request, &e);
         if request.method == "PUT" {
             return self.telemetry_put(request, caller, key);
         }
@@ -1573,7 +1576,7 @@ impl Server {
         };
         let (entry, new) = records.put(key, sent).map_err(|refused| match refused {
             Refused::Problem(problem) => problem,
-            Refused::Store(error) => self.failed(request, &error.to_string()),
+            Refused::Store(error) => self.store_error(request, &error),
         })?;
         let entry = TelemetryEntry {
             schema: Some(SCHEMA),
@@ -1599,7 +1602,7 @@ impl Server {
             ));
         }
         let stopped = self.records()?.stop_choice(&key, choice);
-        if stopped.map_err(|e| self.failed(request, &e.to_string()))? {
+        if stopped.map_err(|e| self.store_error(request, &e))? {
             return Ok(no_content(request));
         }
         Err(Problem::not_found(NOTHING))

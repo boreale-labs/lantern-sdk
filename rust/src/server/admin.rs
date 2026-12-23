@@ -3,6 +3,7 @@
 //! waiting and invitations, and the requests of every account (§ 11). Every
 //! route needs the scope `admin`.
 
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::sync::{LazyLock, PoisonError};
@@ -438,8 +439,26 @@ impl Server {
             .ok_or_else(|| Problem::not_found("This server does not offer it."))
     }
 
-    fn store_failed(&self, request: &Request, error: &dyn fmt::Display) -> Problem {
-        self.failed(request, &error.to_string())
+    /// What an administration of accounts failed with, when it is not a refusal.
+    fn admin_failed(&self, request: &Request, error: &AdminError) -> Problem {
+        match error {
+            AdminError::Store(error) => self.store_error(request, error),
+            other => self.failed(request, &other.to_string()),
+        }
+    }
+
+    /// How many devices each account has.
+    fn devices_by_account(
+        &self,
+        request: &Request,
+        gate: &Gate,
+    ) -> Result<HashMap<String, usize>, Problem> {
+        let mut out = HashMap::new();
+        let all = gate.auth.tokens.list();
+        for (_, record) in all.map_err(|e| self.store_error(request, &e))? {
+            *out.entry(record.account).or_insert(0) += 1;
+        }
+        Ok(out)
     }
 
     /// A page of a list of the administration (SPEC.md § 5.7, § 6.2): the
@@ -471,14 +490,8 @@ impl Server {
         ))
     }
 
-    fn user_doc(gate: &Gate, account: &AccountInfo) -> AdminUser {
-        let devices = gate
-            .auth
-            .tokens
-            .list()
-            .iter()
-            .filter(|(_, record)| record.account == account.name)
-            .count();
+    fn user_doc(devices: &HashMap<String, usize>, account: &AccountInfo) -> AdminUser {
+        let devices = devices.get(&account.name).copied().unwrap_or(0);
         AdminUser {
             schema: None,
             name: account.name.clone(),
@@ -499,8 +512,9 @@ impl Server {
         if request.method == "POST" {
             return self.create_user(request, gate, admin);
         }
-        let users = admin.users().map_err(|e| self.store_failed(request, &e))?;
-        let docs: Vec<AdminUser> = users.iter().map(|u| Self::user_doc(gate, u)).collect();
+        let users = admin.users().map_err(|e| self.store_error(request, &e))?;
+        let devices = self.devices_by_account(request, gate)?;
+        let docs: Vec<AdminUser> = users.iter().map(|u| Self::user_doc(&devices, u)).collect();
         let (items, total, next) = self.admin_page(
             request,
             &docs,
@@ -549,9 +563,9 @@ impl Server {
         match admin.create_user(account.clone()) {
             Ok(()) => {}
             Err(AdminError::Exists) => return Err(conflict("An account of this name exists.")),
-            Err(error) => return Err(self.store_failed(request, &error)),
+            Err(error) => return Err(self.admin_failed(request, &error)),
         }
-        let mut doc = Self::user_doc(gate, &account);
+        let mut doc = Self::user_doc(&self.devices_by_account(request, gate)?, &account);
         doc.schema = Some(SCHEMA);
         json_reply(request, 201, &doc)
     }
@@ -589,9 +603,10 @@ impl Server {
             .transpose()?;
         let account = admin
             .update_user(name, frozen, scopes)
-            .map_err(|e| self.store_failed(request, &e))?
+            .map_err(|e| self.store_error(request, &e))?
             .ok_or_else(|| Problem::not_found("No such account."))?;
-        let mut doc = Self::user_doc(gate, &account);
+        self.wake_streams(); // those of an account frozen end now
+        let mut doc = Self::user_doc(&self.devices_by_account(request, gate)?, &account);
         doc.schema = Some(SCHEMA);
         json_reply(request, 200, &doc)
     }
@@ -607,7 +622,13 @@ impl Server {
         name: &str,
     ) -> Result<Reply, Problem> {
         let q = query(request)?;
-        if gate.auth.accounts.account(name).is_none() {
+        if gate
+            .auth
+            .accounts
+            .account(name)
+            .map_err(|e| self.store_error(request, &e))?
+            .is_none()
+        {
             return Err(Problem::not_found("No such account."));
         }
         if q.get("confirm").map(String::as_str) != Some(name) {
@@ -624,7 +645,8 @@ impl Server {
 
     /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
     /// devices, invitations, pairings approved and not yet collected, save and
-    /// app backups and requests. For an application's own pages; the
+    /// app backups, requests, sync data, activity, messages, telemetry and
+    /// events. For an application's own pages; the
     /// administration API's `DELETE` does the same after its checks.
     ///
     /// # Errors
@@ -648,33 +670,48 @@ impl Server {
                     "This account is defined by the server's configuration: it is not deleted here.",
                 ));
             }
-            Err(error) => return Err(self.store_failed(request, &error)),
+            Err(error) => return Err(self.admin_failed(request, &error)),
         }
-        // The invitations, the devices and the pairings of the account, at once.
-        for invitation in admin
-            .invitations()
-            .map_err(|e| self.store_failed(request, &e))?
-            .iter()
-            .filter(|i| i.user == name)
-        {
-            admin
-                .revoke_invitation(&invitation.id)
-                .map_err(|e| self.store_failed(request, &e))?;
-        }
-        for (hash, record) in gate.auth.tokens.list() {
-            if record.account == name {
-                gate.auth.tokens.revoke(&hash);
+        // Each of them, even when one fails: an account made again under the name finds nothing.
+        let erased = [
+            self.forget_invitations(request, admin, name),
+            self.forget_tokens(request, gate, name),
+            self.revoke_pairing_tokens_of(name),
+            self.forget_saves(request, name),
+            self.forget_app_backups(request, name),
+            self.forget_requests(request, name),
+            self.forget_sync(request, name),
+            self.forget_activity(request, name),
+            self.forget_messages(request, name),
+            self.forget_telemetry(request, name),
+            self.forget_events(request, name), // after what may still tell of the account
+        ];
+        self.wake_streams();
+        erased.into_iter().collect()
+    }
+
+    fn forget_invitations(
+        &self,
+        request: &Request,
+        admin: &dyn AccountAdmin,
+        name: &str,
+    ) -> Result<(), Problem> {
+        let failed = |e: StoreError| self.store_error(request, &e);
+        for invitation in admin.invitations().map_err(failed)? {
+            if invitation.user == name {
+                admin.revoke_invitation(&invitation.id).map_err(failed)?;
             }
         }
-        self.revoke_pairing_tokens_of(name);
-        self.forget_saves(request, name)?;
-        self.forget_app_backups(request, name)?;
-        self.forget_requests(request, name)?;
-        self.forget_sync(request, name)?;
-        self.forget_activity(request, name)?;
-        self.forget_messages(request, name)?;
-        self.forget_telemetry(request, name)?;
-        self.wake_streams();
+        Ok(())
+    }
+
+    fn forget_tokens(&self, request: &Request, gate: &Gate, name: &str) -> Result<(), Problem> {
+        let failed = |e: StoreError| self.store_error(request, &e);
+        for (hash, record) in gate.auth.tokens.list().map_err(failed)? {
+            if record.account == name {
+                gate.auth.tokens.revoke(&hash).map_err(failed)?;
+            }
+        }
         Ok(())
     }
 
@@ -692,6 +729,7 @@ impl Server {
             .auth
             .tokens
             .list()
+            .map_err(|e| self.store_error(request, &e))?
             .into_iter()
             .filter(|(_, r)| user.is_none_or(|u| r.account == u))
             .map(|(_, r)| AdminDevice {
@@ -738,7 +776,7 @@ impl Server {
     /// `DELETE <base>/v1/admin/devices/{id}`: the device's token stops working at once (L-5.7-3).
     fn handle_admin_device(&self, request: &Request, id: &str) -> Result<Reply, Problem> {
         query(request)?;
-        if self.revoke_device(id) {
+        if self.revoke_device(id)? {
             Ok(no_content(request))
         } else {
             Err(Problem::not_found("No such device."))
@@ -817,7 +855,13 @@ impl Server {
                     .clone()
                     .or_else(|| caller.name.clone())
                     .unwrap_or_default();
-                if gate.auth.accounts.account(&name).is_none() {
+                if gate
+                    .auth
+                    .accounts
+                    .account(&name)
+                    .map_err(|e| self.store_error(request, &e))?
+                    .is_none()
+                {
                     return Err(Problem::bad_request(&format!(
                         "No account named {}.",
                         crate::limits::clip(&name, 64)
@@ -883,7 +927,7 @@ impl Server {
         let now = self.now();
         let docs = admin
             .invitations()
-            .map_err(|e| self.store_failed(request, &e))?
+            .map_err(|e| self.store_error(request, &e))?
             .iter()
             .filter(|i| i.redeemable(now))
             .map(|i| Self::invitation_doc(request, gate, i))
@@ -923,9 +967,14 @@ impl Server {
             request,
             "An invitation is {schema, user, scopes, expires, devices, rating_cap?, note?}.",
         )?;
-        let account = gate.auth.accounts.account(&body.user).ok_or_else(|| {
-            Problem::bad_request("user is the account the devices join, which exists.")
-        })?;
+        let account = gate
+            .auth
+            .accounts
+            .account(&body.user)
+            .map_err(|e| self.store_error(request, &e))?
+            .ok_or_else(|| {
+                Problem::bad_request("user is the account the devices join, which exists.")
+            })?;
         let scopes = scopes_of(&body.scopes, "scopes")?;
         if scopes.is_empty() || scopes.iter().any(|s| !account.scopes.contains(s)) {
             return Err(Problem::bad_request(
@@ -956,7 +1005,7 @@ impl Server {
         cap_checked(body.rating_cap.as_ref())?;
         let open = admin
             .invitations()
-            .map_err(|e| self.store_failed(request, &e))?;
+            .map_err(|e| self.store_error(request, &e))?;
         if open.iter().filter(|i| i.redeemable(now)).count() >= INVITATIONS_LIMIT {
             return Err(slow_down(3600, "At most 1000 invitations at once."));
         }
@@ -984,7 +1033,7 @@ impl Server {
         };
         admin
             .create_invitation(made.clone())
-            .map_err(|e| self.store_failed(request, &e))?;
+            .map_err(|e| self.store_error(request, &e))?;
         let mut doc = Self::invitation_doc(request, gate, &made)?;
         doc.schema = Some(SCHEMA);
         json_reply(request, 201, &doc)
@@ -997,7 +1046,7 @@ impl Server {
         query(request)?;
         if admin
             .revoke_invitation(id)
-            .map_err(|e| self.store_failed(request, &e))?
+            .map_err(|e| self.store_error(request, &e))?
         {
             Ok(no_content(request))
         } else {
@@ -1021,7 +1070,7 @@ impl Server {
         let mut found: Option<Invitation> = None;
         for invitation in admin
             .invitations()
-            .map_err(|e| self.store_failed(&request, &e))?
+            .map_err(|e| self.store_error(&request, &e))?
         {
             if same(&typed(&invitation.code), code) && invitation.redeemable(now) {
                 found = Some(invitation);
@@ -1030,7 +1079,12 @@ impl Server {
         let Some(invitation) = found else {
             return Ok(None);
         };
-        let Some(account) = gate.auth.accounts.account(&invitation.user) else {
+        let Some(account) = gate
+            .auth
+            .accounts
+            .account(&invitation.user)
+            .map_err(|e| self.store_error(&request, &e))?
+        else {
             return Ok(None);
         };
         let scopes: Vec<String> = asked
@@ -1045,7 +1099,7 @@ impl Server {
         }
         let Some(redeemed) = admin
             .redeem(code, now)
-            .map_err(|e| self.store_failed(&request, &e))?
+            .map_err(|e| self.store_error(&request, &e))?
         else {
             return Ok(None);
         };

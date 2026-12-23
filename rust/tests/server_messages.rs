@@ -242,7 +242,7 @@ impl Shelf {
     }
 
     fn device_id(&self, device: &str) -> String {
-        let all = self.tokens.list();
+        let all = self.tokens.list().unwrap();
         let found = all.iter().find(|(_, r)| r.device == device);
         found.unwrap().1.id.clone()
     }
@@ -460,7 +460,7 @@ fn signing_out() {
         );
         let again = shelf.call(&shelf.lea, "DELETE", path, &Value::Null);
         assert_eq!(again.code(), "unauthorized");
-        let left = shelf.tokens.list();
+        let left = shelf.tokens.list().unwrap();
         let left: Vec<_> = left.iter().filter(|(_, r)| r.account == "lea").collect();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].1.device, "phone");
@@ -490,7 +490,12 @@ fn the_activity_of_every_device() {
         shelf.call(&shelf.lea, "POST", "/requests", &asked).status,
         201
     );
-    assert!(shelf.server.revoke_device(&shelf.device_id("phone")));
+    assert!(
+        shelf
+            .server
+            .revoke_device(&shelf.device_id("phone"))
+            .unwrap()
+    );
     assert_eq!(shelf.get(&phone, "/account").status, 401);
     let page = shelf.get(&shelf.lea, "/account/activity").json();
     assert_eq!(
@@ -1529,13 +1534,13 @@ fn a_device_says_its_app_and_when_it_came() {
         .unwrap();
     assert_eq!(changed.app, Some(newer)); // not named: left as it is
     shelf.tokens.used(&id, NOW).unwrap();
-    let count = shelf.tokens.list().len();
+    let count = shelf.tokens.list().unwrap().len();
     shelf.tokens.used("d_0000000000000000", NOW).unwrap(); // revoked meanwhile: nothing to say
     let none = shelf
         .tokens
         .update_device("d_0000000000000000", Some("x"), None);
     assert!(none.unwrap().is_none());
-    let all = shelf.tokens.list();
+    let all = shelf.tokens.list().unwrap();
     assert_eq!(all.len(), count);
     let found = all.iter().find(|(_, r)| r.id == id).unwrap();
     assert_eq!(found.1.last_used, Some(NOW));
@@ -1874,7 +1879,8 @@ mod sqlite {
     use std::path::{Path, PathBuf};
 
     use lantern_protocol::server::{
-        SqliteActivity, SqliteMessages, SqliteTelemetry, StoreError, StoreSchemaError,
+        SqliteAccounts, SqliteActivity, SqliteEvents, SqliteJournal, SqliteMessages,
+        SqliteRequests, SqliteSync, SqliteTelemetry, StoreError, StoreSchemaError,
     };
     use rusqlite::Connection;
 
@@ -1911,11 +1917,21 @@ mod sqlite {
 
     /// Opens a store and says why it did not.
     type Open = fn(&Path) -> std::result::Result<(), StoreError>;
-    const OPEN: [(&str, Open); 3] = [
+    const OPEN: [(&str, Open); 8] = [
+        ("accounts", |path| SqliteAccounts::open(path).map(drop)),
         ("activity", |path| SqliteActivity::open(path).map(drop)),
+        ("events", |path| SqliteEvents::open(path).map(drop)),
+        ("journal", |path| SqliteJournal::open(path).map(drop)),
         ("messages", |path| SqliteMessages::open(path).map(drop)),
+        ("requests", |path| SqliteRequests::open(path).map(drop)),
+        ("sync", |path| SqliteSync::open(path).map(drop)),
         ("telemetry", |path| SqliteTelemetry::open(path).map(drop)),
     ];
+
+    /// The schema of a file of `what`.
+    fn schema(what: &str) -> i64 {
+        if what == "accounts" { 2 } else { 1 }
+    }
 
     #[test]
     fn the_stores_in_a_file_keep_the_contracts() {
@@ -1988,7 +2004,10 @@ mod sqlite {
             let before = std::fs::read(&path).unwrap();
             let error = open(&path).unwrap_err();
             let error = error.downcast_ref::<StoreSchemaError>().unwrap();
-            assert_eq!((error.what, error.found, error.known), (what, 99, 1));
+            assert_eq!(
+                (error.what, error.found, error.known),
+                (what, 99, schema(what))
+            );
             assert!(error.to_string().contains("schema 99"));
             assert_eq!(std::fs::read(&path).unwrap(), before);
         }
@@ -2112,7 +2131,7 @@ mod sqlite {
             let source = std::fs::read_to_string(source)
                 .unwrap()
                 .replace("\r\n", "\n"); // as Git may check it out on Windows
-            assert!(source.contains("\nSCHEMA = 1\n"));
+            assert!(source.contains(&format!("\nSCHEMA = {}\n", schema(what))));
             let tables = source.split("_TABLES = \"\"\"").nth(1).unwrap();
             let theirs = Connection::open_in_memory().unwrap();
             theirs
@@ -2146,7 +2165,7 @@ mod sqlite {
 #[test]
 fn stored_records_are_built_again() {
     let shelf = shelf();
-    let mut found = shelf.tokens.list();
+    let mut found = shelf.tokens.list().unwrap();
     let (hash, was) = found.pop().unwrap();
     let mut again = TokenRecord::new(
         &was.id,
@@ -2161,10 +2180,11 @@ fn stored_records_are_built_again() {
     again.invitation.clone_from(&was.invitation);
     again.app.clone_from(&was.app);
     again.last_used = was.last_used;
+    again.suspended = was.suspended;
     assert_eq!(again, was);
-    assert!(shelf.tokens.revoke(&hash));
+    assert!(shelf.tokens.revoke(&hash).unwrap());
     shelf.tokens.insert(&hash, again).unwrap();
-    assert_eq!(shelf.tokens.find(&hash), Some(was));
+    assert_eq!(shelf.tokens.find(&hash).unwrap(), Some(was));
 
     let request = StoredRequest::new("r_1", "lea", "switch", GAME, NOW);
     assert_eq!(

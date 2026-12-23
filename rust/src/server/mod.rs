@@ -80,13 +80,18 @@ mod auth;
 #[cfg(feature = "axum")]
 pub mod axum_adapter;
 mod caps;
+mod change_log;
 mod coding_cache;
 mod cors;
 mod deltas;
 mod discovery;
+mod event_store;
 mod events;
 mod families;
+mod file_app_backups;
+mod file_saves;
 mod files;
+mod folder;
 mod library;
 pub mod mdns;
 mod message_parts;
@@ -101,6 +106,14 @@ mod respond;
 mod saves;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+#[cfg(feature = "sqlite")]
+mod sqlite_accounts;
+#[cfg(feature = "sqlite")]
+mod sqlite_events;
+#[cfg(feature = "sqlite")]
+mod sqlite_requests;
+#[cfg(feature = "sqlite")]
+mod sqlite_sync;
 pub mod static_export;
 mod sync;
 mod telemetry;
@@ -118,8 +131,12 @@ pub use auth::{
     AccountInfo, Accounts, Approver, Auth, MemoryAccounts, MemoryTokens, StoreError, TokenRecord,
     Tokens, token_hash,
 };
+pub use change_log::{ChangeKind, ChangeLog, LoggedChange, MemoryJournal};
 pub use discovery::Discovery;
+pub use event_store::{EventStore, MemoryEvents, StoredEvent};
 pub use events::{ChangeListener, EventOptions, LibraryChange};
+pub use file_app_backups::FileAppBackups;
+pub use file_saves::FileSaves;
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
 };
@@ -136,6 +153,14 @@ pub use requests::{MemoryRequests, RequestStore, StoredRequest};
 pub use saves::{MemorySaves, SAVE_SCHEME, SaveLimits, SaveOptions, SaveStore, UploadSession};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteActivity, SqliteMessages, SqliteTelemetry, StoreSchemaError};
+#[cfg(feature = "sqlite")]
+pub use sqlite_accounts::SqliteAccounts;
+#[cfg(feature = "sqlite")]
+pub use sqlite_events::{SqliteEvents, SqliteJournal};
+#[cfg(feature = "sqlite")]
+pub use sqlite_requests::SqliteRequests;
+#[cfg(feature = "sqlite")]
+pub use sqlite_sync::SqliteSync;
 pub use sync::{
     MemorySync, SYNC_ITEMS, SYNC_ITEMS_LIMIT, SyncError, SyncOverview, SyncRead, SyncStore,
     SyncWriteRequest,
@@ -311,7 +336,8 @@ pub struct Options {
     pub default_page_size: usize,
     /// The secret that seals cursors; the random bytes of [`Options::new`] by
     /// default, so a cursor given before a restart is then refused as one the
-    /// server never gave. Keep one for cursors that survive restarts.
+    /// server never gave, like the ids of the events and the `since` of the changes. Keep one
+    /// for those that survive restarts, with the stores that do ([`EventOptions::store`]).
     pub secret: Vec<u8>,
     /// How long a cursor is good (one hour by default).
     pub cursor_lifetime: Duration,
@@ -649,6 +675,7 @@ impl Server {
             Arc::new(Hub::new(
                 opts,
                 Since::new(Sealer::new(options.secret.clone())),
+                options.on_error.clone(),
             ))
         });
         if let Some(hub) = &events {
@@ -763,6 +790,14 @@ impl Server {
             on_error(request, message);
         }
         Problem::internal()
+    }
+
+    /// What a store failed with: the [`Problem`] it means, or a 500.
+    pub(crate) fn store_error(&self, request: &Request, error: &StoreError) -> Problem {
+        match error.downcast_ref::<Problem>() {
+            Some(problem) => problem.clone(),
+            None => self.failed(request, &error.to_string()),
+        }
     }
 
     fn fail(&self, request: &Request, error: LibraryError) -> Problem {

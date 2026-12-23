@@ -18,8 +18,9 @@ use crate::signatures::{
 use super::admin::AccountAdmin;
 use super::{Problem, Request, Server};
 
-/// What a store of accounts or tokens fails with: the server answers 500
-/// `internal` after telling [`Options::on_error`](super::Options::on_error).
+/// What a store fails with: the server answers 500 `internal` after telling
+/// [`Options::on_error`](super::Options::on_error), or the [`Problem`] it is
+/// when it is one (a 503 for a while).
 pub type StoreError = Box<dyn StdError + Send + Sync>;
 
 /// An account: who it is, what it may do, whether it is frozen (SPEC.md § 4.2).
@@ -57,7 +58,12 @@ impl AccountInfo {
 pub trait Accounts: Send + Sync {
     /// The account `name`, or `None` when there is none (its tokens then
     /// give 401, as a revoked one does).
-    fn account(&self, name: &str) -> Option<AccountInfo>;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the server then answers 500, not the 401 that
+    /// would have the device forget its token.
+    fn account(&self, name: &str) -> Result<Option<AccountInfo>, StoreError>;
 }
 
 /// Accounts in memory, for tests, demos and small servers.
@@ -99,12 +105,13 @@ impl MemoryAccounts {
 }
 
 impl Accounts for MemoryAccounts {
-    fn account(&self, name: &str) -> Option<AccountInfo> {
-        self.table
+    fn account(&self, name: &str) -> Result<Option<AccountInfo>, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
-            .cloned()
+            .cloned())
     }
 }
 
@@ -136,6 +143,9 @@ pub struct TokenRecord {
     pub app: Option<ClientApp>,
     /// When a request last came with the token, Unix seconds, to the minute (SPEC.md § 5.8).
     pub last_used: Option<i64>,
+    /// The device alone is held back: it may do nothing, as one of a frozen
+    /// account, and keeps its token.
+    pub suspended: bool,
 }
 
 impl TokenRecord {
@@ -157,6 +167,7 @@ impl TokenRecord {
             invitation: None,
             app: None,
             last_used: None,
+            suspended: false,
         }
     }
 }
@@ -172,18 +183,35 @@ pub trait Tokens: Send + Sync {
     /// When the store fails: the pairing then fails with 500.
     fn insert(&self, hash: &str, record: TokenRecord) -> Result<(), StoreError>;
     /// The record under `hash`, when there is one (expired or not: the server decides).
-    fn find(&self, hash: &str) -> Option<TokenRecord>;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the server then answers 500, not the 401 that
+    /// would have the device forget its token.
+    fn find(&self, hash: &str) -> Result<Option<TokenRecord>, StoreError>;
     /// Every record, with its hash: the devices of an account's user, for
     /// listing and revoking them (SPEC.md § 5.1).
-    fn list(&self) -> Vec<(String, TokenRecord)>;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    fn list(&self) -> Result<Vec<(String, TokenRecord)>, StoreError>;
     /// Forgets the token under `hash`; false when there is none.
-    fn revoke(&self, hash: &str) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the token may then still work.
+    fn revoke(&self, hash: &str) -> Result<bool, StoreError>;
     /// Forgets the token of the device `id` (SPEC.md § 5.7); false when there is none.
-    fn revoke_device(&self, id: &str) -> bool {
-        self.list()
-            .into_iter()
-            .find(|(_, record)| record.id == id)
-            .is_some_and(|(hash, _)| self.revoke(&hash))
+    ///
+    /// # Errors
+    ///
+    /// As [`Tokens::revoke`].
+    fn revoke_device(&self, id: &str) -> Result<bool, StoreError> {
+        match self.list()?.into_iter().find(|(_, r)| r.id == id) {
+            Some((hash, _)) => self.revoke(&hash),
+            None => Ok(false),
+        }
     }
     /// Changes the device `id`'s name, the app it says it runs, or both (SPEC.md § 5.8):
     /// what is `None` stays as it is. The record after it; `None` when there is no such
@@ -232,29 +260,32 @@ impl Tokens for MemoryTokens {
         Ok(())
     }
 
-    fn find(&self, hash: &str) -> Option<TokenRecord> {
-        self.table
+    fn find(&self, hash: &str) -> Result<Option<TokenRecord>, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(hash)
-            .cloned()
+            .cloned())
     }
 
-    fn list(&self) -> Vec<(String, TokenRecord)> {
-        self.table
+    fn list(&self) -> Result<Vec<(String, TokenRecord)>, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|(hash, record)| (hash.clone(), record.clone()))
-            .collect()
+            .collect())
     }
 
-    fn revoke(&self, hash: &str) -> bool {
-        self.table
+    fn revoke(&self, hash: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(hash)
-            .is_some()
+            .is_some())
     }
 
     fn update_device(
@@ -474,6 +505,14 @@ impl State {
     }
 }
 
+/// The scopes a token has now: those it was given that its account still has.
+pub(crate) fn granted(record: &TokenRecord, account: &AccountInfo) -> Vec<String> {
+    let held = record.scopes.iter();
+    held.filter(|s| account.scopes.contains(s))
+        .cloned()
+        .collect()
+}
+
 /// Who a request is from, once its token and its signature were checked.
 #[derive(Debug, Clone)]
 pub(crate) struct Caller {
@@ -574,12 +613,14 @@ impl Server {
             .auth
             .tokens
             .find(&token_hash(token))
+            .map_err(|e| self.store_error(request, &e))?
             .filter(|r| r.expires.is_none_or(|expires| self.now() < expires))
             .ok_or_else(invalid)?;
         let account = gate
             .auth
             .accounts
             .account(&record.account)
+            .map_err(|e| self.store_error(request, &e))?
             .ok_or_else(invalid)?;
         match &record.key {
             Some(key) => self.check_signature(request, key, true)?,
@@ -595,14 +636,9 @@ impl Server {
             None => {}
         }
         check_digest(request, self.body_limit())?;
-        let scopes = record
-            .scopes
-            .iter()
-            .filter(|s| account.scopes.contains(s))
-            .cloned()
-            .collect();
+        let scopes = granted(&record, &account);
         Ok(Caller {
-            state: if account.frozen {
+            state: if account.frozen || record.suspended {
                 State::Frozen
             } else {
                 State::Active

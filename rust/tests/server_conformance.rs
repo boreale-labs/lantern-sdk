@@ -34,6 +34,11 @@ use lantern_protocol::server::rankings::period_of;
 use lantern_protocol::server::static_export::{
     FolderSink, StaticExportOptions, export_static_library,
 };
+#[cfg(feature = "sqlite")]
+use lantern_protocol::server::{
+    AccountAdmin, FileAppBackups, FileSaves, SqliteAccounts, SqliteActivity, SqliteEvents,
+    SqliteMessages, SqliteRequests, SqliteSync, SqliteTelemetry,
+};
 use lantern_protocol::server::{
     AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, MemoryAccounts,
     MemoryAppBackups, MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens,
@@ -42,8 +47,6 @@ use lantern_protocol::server::{
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
-#[cfg(feature = "sqlite")]
-use lantern_protocol::server::{SqliteActivity, SqliteMessages, SqliteTelemetry};
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::telemetry::USES;
 use regex::Regex;
@@ -396,6 +399,28 @@ impl Kept {
     fn telemetry(&self) -> Arc<dyn TelemetryStore> {
         Arc::new(SqliteTelemetry::open(self.0.join("telemetry.sqlite3")).unwrap())
     }
+
+    /// The other stores, in the place of those in memory.
+    fn others(&self, options: &mut Options) {
+        let accounts = SqliteAccounts::open(self.0.join("accounts.sqlite3")).unwrap();
+        let lea = AccountInfo::new("lea", &demo::SCOPES);
+        accounts.create_user(lea).unwrap();
+        let accounts = Arc::new(accounts);
+        let auth = options.auth.as_mut().unwrap();
+        auth.accounts = accounts.clone();
+        auth.tokens = accounts.clone();
+        auth.admin = Some(accounts);
+        let saves = FileSaves::open(self.0.join("saves")).unwrap();
+        options.saves = Some(SaveOptions::new(Arc::new(saves)));
+        let backups = FileAppBackups::open(self.0.join("app-backups")).unwrap();
+        options.app_backups = Some(Arc::new(backups));
+        let requests = SqliteRequests::open(self.0.join("requests.sqlite3")).unwrap();
+        options.requests = Some(Arc::new(requests));
+        let sync = SqliteSync::open(self.0.join("sync.sqlite3")).unwrap();
+        options.sync = Some(Arc::new(sync));
+        let events = SqliteEvents::open(self.0.join("events.sqlite3")).unwrap();
+        options.events.as_mut().unwrap().store = Some(Arc::new(events));
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -426,6 +451,8 @@ impl Kept {
     fn telemetry(&self) -> Arc<dyn TelemetryStore> {
         Arc::new(MemoryTelemetry::new())
     }
+
+    fn others(&self, _: &mut Options) {}
 }
 
 fn python_available() -> bool {
@@ -515,6 +542,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
     let kept = Kept::new();
+    kept.others(&mut options);
     options.activity = Some(kept.activity());
     options.messages = Some(kept.messages());
     options.message_parts = MessageParts::default();

@@ -260,7 +260,7 @@ impl MemorySaves {
     }
 }
 
-fn missing_upload() -> StoreError {
+pub(super) fn missing_upload() -> StoreError {
     "no such upload".into()
 }
 
@@ -476,7 +476,7 @@ impl Server {
     }
 
     fn saves_failed(&self, request: &Request, error: &StoreError) -> Problem {
-        self.failed(request, &error.to_string())
+        self.store_error(request, error)
     }
 
     /// Erases an account's backups and uploads (SPEC.md § 5.7, L-5.7-7).

@@ -988,7 +988,7 @@ impl Server {
     }
 
     fn mail_failed(&self, request: &Request) -> impl Fn(StoreError) -> Problem {
-        move |error| self.failed(request, &error.to_string())
+        move |error| self.store_error(request, &error)
     }
 
     /// Erases an account's messages (SPEC.md § 5.7).
@@ -1321,7 +1321,9 @@ impl Server {
             message.user = Some(user.to_owned());
             let written = records
                 .choosing(user, &asked, |chosen| {
-                    if chosen.is_empty() || gate.auth.accounts.account(user).is_none() {
+                    let account = gate.auth.accounts.account(user);
+                    let account = account.map_err(|e| self.store_error(&request, &e))?;
+                    if chosen.is_empty() || account.is_none() {
                         return Ok(None);
                     }
                     let targets: Vec<Target> = chosen
@@ -1392,7 +1394,12 @@ impl Server {
             ));
         }
         if let Some(user) = user
-            && gate.auth.accounts.account(user).is_none()
+            && gate
+                .auth
+                .accounts
+                .account(user)
+                .map_err(|e| self.store_error(request, &e))?
+                .is_none()
         {
             return Err(Problem::bad_request(&format!(
                 "No account named {}.",
@@ -1493,7 +1500,7 @@ impl Server {
             let level = (m.sender == "server").then(|| level_of(m, &parts));
             (m.id.as_str(), m.sender.as_str(), level)
         });
-        self.emit(message_data(written, unread).about(
+        self.emit(message_data(written, &unread).about(
             message.and_then(|m| m.user.as_deref()),
             None,
             None,
@@ -1573,7 +1580,14 @@ impl Server {
             }
             mail.store.recipients(id).map_err(&fail)?
         };
-        found.retain(|r| gate.auth.accounts.account(&r.user).is_some());
+        let mut gone = HashSet::new();
+        for r in &found {
+            let account = gate.auth.accounts.account(&r.user);
+            if account.map_err(self.mail_failed(request))?.is_none() {
+                gone.insert(r.user.clone());
+            }
+        }
+        found.retain(|r| !gone.contains(&r.user));
         Ok(found)
     }
 

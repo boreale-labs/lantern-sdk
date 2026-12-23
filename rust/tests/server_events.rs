@@ -728,7 +728,7 @@ fn a_stream_ends_at_its_heartbeat_once_its_token_or_its_account_is_gone() {
     let (lea, kid) = (r.token("lea", None), r.token("kid", None));
     let revoked = r.stream(Some(&lea), "", &[]);
     let frozen = r.stream(Some(&kid), "", &[]);
-    assert!(r.tokens.revoke(&token_hash(&lea)));
+    assert!(r.tokens.revoke(&token_hash(&lea)).unwrap());
     r.accounts.set_frozen("kid", true);
     let started = Instant::now();
     assert_eq!(kinds(&revoked.rest()), ["ready"]);
