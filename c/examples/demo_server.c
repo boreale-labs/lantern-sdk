@@ -3,6 +3,7 @@
  *
  *     lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves]
  *                           [--app-backups open|closed|off]
+ *                           [--telemetry USES] [--rankings-accounts N]
  *     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
  *
  * The same library written as a static library (SPEC.md § 21), as plain
@@ -23,7 +24,11 @@
  * keeps none encrypted: a 400, § 9.4), the sync data (§ 20), what the devices
  * did (§ 5.8) and the messages with the administrators (§ 5.9), in memory, and
  * the apps' own backups (§ 9.5), in memory (`--app-backups closed` takes no new
- * one, `off` offers none).
+ * one, `off` offers none). It keeps the telemetry an account agreed to send, with
+ * its history (§ 5.10), in memory, and ranks the games of the accounts that
+ * agreed to it, among the sections (§ 6.5): `--telemetry USES` says what it is
+ * asked for, as `view,history`, and `off` that none is; `--rankings-accounts N`
+ * how many accounts a game needs to be in a list (5).
  * Its handshake says who runs it (`about`, § 4.2), with an icon.
  * `--private` asks for a token on the library. The library is this
  * file's callbacks, and the HTTP server a few lines of POSIX sockets, one
@@ -1440,6 +1445,9 @@ static void send_response(int fd, lantern_server_response* response, bool head_o
     free(head.data);
 }
 
+/* More than any document may hold (1 MiB of telemetry): the server says which one is too large, and why */
+#define BODY_MAX (3UL << 20)
+
 static void send_plain(int fd, unsigned status, const char* reason)
 {
     char message[256];
@@ -1550,10 +1558,9 @@ static void* serve_connection(void* argument)
         {
             char* end             = NULL;
             const unsigned long n = strtoul(headers[i].value.data, &end, 10);
-            if (end == headers[i].value.data || *end != '\0' || n > (1UL << 20))
+            if (end == headers[i].value.data || *end != '\0' || n > BODY_MAX)
             {
-                send_plain(
-                    fd, n > (1UL << 20) ? 413 : 400, n > (1UL << 20) ? "Content Too Large" : "Bad Request");
+                send_plain(fd, n > BODY_MAX ? 413 : 400, n > BODY_MAX ? "Content Too Large" : "Bad Request");
                 goto done;
             }
             body_size = (size_t)n;
@@ -1785,6 +1792,30 @@ static int export_static(lantern_library* library, const char* out, unsigned pag
     return 0;
 }
 
+/* `off`, or the uses, as `view,history` */
+static bool read_uses(const char* given, uint32_t* uses)
+{
+    *uses = 0;
+    if (strcmp(given, "off") == 0)
+        return true;
+    for (const char* at = given;;)
+    {
+        char word[16];
+        const size_t size = strcspn(at, ",");
+        if (size >= sizeof(word))
+            return false;
+        memcpy(word, at, size);
+        word[size]         = '\0';
+        const uint32_t use = lantern_find_telemetry_use(word);
+        if (use == 0)
+            return false;
+        *uses |= use;
+        if (at[size] == '\0')
+            return true;
+        at += size + 1;
+    }
+}
+
 int main(int argc, char** argv)
 {
     unsigned port                      = 0;
@@ -1794,7 +1825,12 @@ int main(int argc, char** argv)
     bool is_private                    = false;
     bool no_encrypted                  = false;
     lantern_app_backups_mode apps_mode = LANTERN_APP_BACKUPS_OPEN;
-    int first                          = 1;
+    /* What the owner of a server asks telemetry for: here, every use */
+    lantern_telemetry_settings telemetry_settings = LANTERN_INIT(lantern_telemetry_settings);
+    telemetry_settings.uses = LANTERN_TELEMETRY_USE_VIEW | LANTERN_TELEMETRY_USE_STATISTICS
+        | LANTERN_TELEMETRY_USE_MESSAGES | LANTERN_TELEMETRY_USE_RANKINGS | LANTERN_TELEMETRY_USE_DOWNLOADS
+        | LANTERN_TELEMETRY_USE_HISTORY;
+    int first = 1;
     if (argc >= 3 && strcmp(argv[1], "--export") == 0)
     {
         export_to = argv[2];
@@ -1851,13 +1887,36 @@ int main(int argc, char** argv)
             }
             continue;
         }
+        if (strcmp(argv[i], "--telemetry") == 0 && i + 1 < argc)
+        {
+            with_accounts = true;
+            if (!read_uses(argv[++i], &telemetry_settings.uses))
+            {
+                fprintf(stderr, "demo server: --telemetry is off, or uses as view,history\n");
+                return 2;
+            }
+            continue;
+        }
+        if (strcmp(argv[i], "--rankings-accounts") == 0 && i + 1 < argc)
+        {
+            char* last   = NULL;
+            const long n = strtol(argv[++i], &last, 10);
+            if (last == argv[i] || *last != '\0' || n < 1 || n > 1000000)
+            {
+                fprintf(stderr, "demo server: --rankings-accounts is 1 or more\n");
+                return 2;
+            }
+            with_accounts                        = true;
+            telemetry_settings.rankings_accounts = (uint32_t)n;
+            continue;
+        }
         char* end        = NULL;
         const long given = strtol(argv[i], &end, 10);
         if (end == argv[i] || *end != '\0' || given < 0 || given > 65535)
         {
             fprintf(stderr,
                 "usage: lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves] "
-                "[--app-backups open|closed|off]\n");
+                "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N]\n");
             return 2;
         }
         port = (unsigned)given;
@@ -1949,6 +2008,11 @@ int main(int argc, char** argv)
     lantern_app_backup_store* app_backups = NULL;
     if (with_accounts && lantern_app_backup_store_create_memory(NULL, &app_backups, &error) != LANTERN_OK)
         return fail_with("app backups", &error);
+
+    /* The telemetry of the consoles whose user agreed (§ 5.10), and the lists of games counted from it */
+    lantern_telemetry_store* telemetry = NULL;
+    if (with_accounts && lantern_telemetry_store_create_memory(NULL, &telemetry, &error) != LANTERN_OK)
+        return fail_with("telemetry", &error);
     const lantern_server_about about = make_about();
 
     const char* const origins[] = { DEMO_ORIGIN };
@@ -1973,6 +2037,8 @@ int main(int argc, char** argv)
     options.message_parts          = with_accounts ? &parts : NULL;
     options.app_backups            = app_backups;
     options.app_backups_mode       = with_accounts ? apps_mode : LANTERN_APP_BACKUPS_OFF;
+    options.telemetry              = telemetry;
+    options.telemetry_settings     = with_accounts ? &telemetry_settings : NULL;
     options.about                  = &about;
     options.no_encrypted_saves     = no_encrypted;
     options.require_auth           = is_private;
@@ -2031,6 +2097,7 @@ int main(int argc, char** argv)
     lantern_server_free(other.served);
     lantern_library_free(mirror_library);
     lantern_server_free(server);
+    lantern_telemetry_store_free(telemetry);
     lantern_app_backup_store_free(app_backups);
     lantern_message_store_free(messages);
     lantern_activity_store_free(activity);

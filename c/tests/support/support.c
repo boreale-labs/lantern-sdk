@@ -325,3 +325,67 @@ bool hex_to_bytes(const char* hex, uint8_t* out, size_t size)
     }
     return true;
 }
+
+lantern_status telemetry_agree_and_send(lantern_client* client, lantern_random* random,
+    const telemetry_sample* sample, uint32_t uses, lantern_telemetry_agreement** agreed, lantern_error* error)
+{
+    enum
+    {
+        TITLES_MAX = 8
+    };
+    lantern_telemetry_app_input apps[TITLES_MAX];
+    lantern_telemetry_minutes played[TITLES_MAX];
+    if (sample->title_count > TITLES_MAX)
+        return LANTERN_ERROR_USAGE;
+    for (size_t i = 0; i < sample->title_count; ++i)
+    {
+        const char* const id                    = sample->titles[i];
+        const lantern_telemetry_app_input one   = { id, id, "base", 0, NULL };
+        const lantern_telemetry_minutes minutes = { id, "2026-W51", 60 };
+        apps[i]                                 = one;
+        played[i]                               = minutes;
+    }
+    lantern_telemetry_plan* plan          = NULL;
+    lantern_telemetry_draft* draft        = NULL;
+    lantern_telemetry_entry* entry        = NULL;
+    lantern_client_app_input app          = LANTERN_INIT(lantern_client_app_input);
+    app.name                              = "Paper Shelf";
+    app.version                           = "2.7.0";
+    lantern_telemetry_system_input system = LANTERN_INIT(lantern_telemetry_system_input);
+    system.model                          = "switch-oled";
+    system.version                        = sample->system_version;
+    bool may_send                         = false;
+    lantern_status status                 = lantern_client_plan_telemetry(client, *agreed, &plan, error);
+    lantern_telemetry_choice asked        = LANTERN_INIT(lantern_telemetry_choice);
+    if (status == LANTERN_OK && *agreed == NULL)
+    {
+        status = !lantern_telemetry_plan_ask(plan, &asked)
+            ? LANTERN_ABSENT
+            : lantern_telemetry_plan_answer(plan, asked.sections, uses, random, NULL, agreed, error);
+        lantern_telemetry_plan_free(plan);
+        plan = NULL;
+        if (status == LANTERN_OK)
+            status = lantern_client_plan_telemetry(client, *agreed, &plan, error);
+    }
+    if (status == LANTERN_OK)
+        status = lantern_telemetry_draft_create(&app, NULL, &draft, error);
+    if (status == LANTERN_OK)
+        status = lantern_telemetry_draft_set_system(draft, &system, error);
+    if (status == LANTERN_OK)
+        status = lantern_telemetry_draft_set_apps(draft, apps, sample->title_count, error);
+    if (status == LANTERN_OK)
+        status = lantern_telemetry_draft_set_play(
+            draft, "2026-W51", "2026-W51", NULL, 0, played, sample->title_count, error);
+    if (status == LANTERN_OK)
+        status = lantern_telemetry_plan_prepare(plan, draft, &may_send, error);
+    if (status == LANTERN_OK)
+        status = !may_send ? LANTERN_ABSENT
+                           : lantern_client_send_telemetry(client, sample->console, sample->homebrew,
+                                 lantern_telemetry_draft_document(draft), *agreed, NULL, &entry, error);
+    if (status == LANTERN_OK)
+        lantern_telemetry_agreement_take(*agreed, entry);
+    lantern_telemetry_entry_free(entry);
+    lantern_telemetry_draft_free(draft);
+    lantern_telemetry_plan_free(plan);
+    return status;
+}

@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 34
+#define LANTERN_C_API_VERSION 35
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -4256,6 +4256,15 @@ LANTERN_API void lantern_activity_store_free(lantern_activity_store* store);
 
 /* ------------------ Messages with the administrators (§ 5.9; API 27) */
 
+/* Since API 35. A console a message was chosen for by the telemetry its account
+ * shares (L-5.9-48): its entry's console and app, and the name of the device
+ * that sent it. Frozen. */
+typedef struct lantern_kept_target
+{
+    const char* console;
+    const char* homebrew;
+    const char* device;
+} lantern_kept_target;
 /* A message, as kept. A text it has not is "" (NULL is taken as ""). */
 typedef struct lantern_message_info
 {
@@ -4286,6 +4295,11 @@ typedef struct lantern_message_info
     const char* actions;
     bool has_image;
     uint8_t image[32]; /* the SHA-256 of its image, one the store keeps */
+    /* Since API 35. Whether telemetry chose its account, and for which consoles:
+     * none once all of them stopped (L-5.9-51). */
+    bool targeted;
+    const lantern_kept_target* targets;
+    size_t target_count;
 } lantern_message_info;
 typedef struct lantern_message_sink lantern_message_sink;
 /* USAGE for a message without its id, its body or its `seq`, for a `rich` or an
@@ -4416,6 +4430,13 @@ typedef struct lantern_message_callbacks
     /* Erases the images whose last message is gone, and those that came before
      * `before` and that no message ever named. */
     lantern_status (*sweep_images)(void* user, int64_t before, lantern_error* error);
+    /* Since API 35. Takes a console, by its entry, out of the `targets` of its
+     * account's messages, which stay (L-5.9-51); with an empty `account`, every
+     * console of everyone's. NULL: the store does not keep `targeted` and
+     * `targets`, and no message is chosen by telemetry
+     * (lantern_server_write_to_consoles()). */
+    lantern_status (*untarget)(
+        void* user, lantern_str account, lantern_str console, lantern_str homebrew, lantern_error* error);
 } lantern_message_callbacks;
 typedef struct lantern_message_store lantern_message_store;
 LANTERN_API lantern_status lantern_message_store_create(const lantern_message_callbacks* callbacks,
@@ -4754,6 +4775,155 @@ typedef struct lantern_server_about
     const char* account_url; /* … and where a person signs in to their account */
 } lantern_server_about;
 
+/* ------------------- Telemetry, on a server (§ 5.10; API 35) */
+
+/* What names an entry: one for each account, console and app. Frozen. */
+typedef struct lantern_telemetry_key
+{
+    const char* user; /* the account */
+    const char* console;
+    const char* homebrew; /* the app's id */
+} lantern_telemetry_key;
+/* An entry as a store keeps it, without its document. A text it has not is ""
+ * (NULL is taken as ""); the sections and the uses are bits
+ * (LANTERN_TELEMETRY_SECTION_*, LANTERN_TELEMETRY_USE_*). */
+typedef struct lantern_telemetry_info
+{
+    size_t struct_size;
+    const char* user;
+    const char* console;
+    const char* homebrew;
+    const char* platform;
+    const char* consent; /* names the agreement it was sent under */
+    int64_t received; /* Unix seconds, on a minute */
+    const char* device; /* the name of the device that sent it, as it was then, and its id */
+    const char* device_id;
+    uint32_t uses; /* those in effect */
+    uint32_t sections; /* those kept */
+    uint32_t refused; /* the sections its user refused */
+    uint32_t stopped_uses; /* what they stopped at the server under this agreement */
+    uint32_t stopped_sections;
+    uint64_t rankings_accounts; /* how many accounts they were told, with that use; 0: none */
+    uint64_t size; /* the document's, in bytes */
+    const char* since; /* the first day of its history ("2026-12-23"); "": it has none */
+    bool history_without_limit;
+    uint64_t history_days; /* those its user agreed to */
+    uint64_t history_size;
+    uint64_t seq; /* the order it was received in, 1 or more, which the store gives (0 in `save`) */
+} lantern_telemetry_info;
+/* What the callback `entries` puts into, each copied at once. USAGE for an entry
+ * without its account, its console, its app or its `seq`, or with a bit that is
+ * none. */
+typedef struct lantern_telemetry_sink lantern_telemetry_sink;
+LANTERN_API lantern_status lantern_telemetry_sink_add(
+    lantern_telemetry_sink* sink, const lantern_telemetry_info* entry);
+
+/* Where a server keeps the telemetry: the library's own, in memory or over
+ * blobs, or the app's callbacks over its database. The server does the
+ * protocol's work (the uses in effect, what was stopped, the history, and what
+ * goes by itself: too old, sent by a device that is gone, no longer offered); a
+ * store keeps entries, texts it never reads, and the agreements that ended. The
+ * server calls it one call at a time. A callback that fails makes the request a
+ * 500. What it is told to erase must be gone for good. */
+typedef struct lantern_telemetry_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* The account's entries, or everyone's (`account` empty), the first received
+     * first. */
+    lantern_status (*entries)(
+        void* user, lantern_str account, lantern_telemetry_sink* sink, lantern_error* error);
+    /* An entry's document, and its history, as saved: put with
+     * lantern_blob_sink_set(). Nothing put: there is none. */
+    lantern_status (*document)(
+        void* user, const lantern_telemetry_key* key, lantern_blob_sink* sink, lantern_error* error);
+    lantern_status (*history)(
+        void* user, const lantern_telemetry_key* key, lantern_blob_sink* sink, lantern_error* error);
+    /* Keeps an entry whole or not at all, in place of the one of the same key,
+     * and forgets that an agreement had ended for it. `history` is empty when it
+     * has none: the one before goes. An `entry->seq` of 0 asks for the next one,
+     * never given twice; another is kept. Gives the entry's in `*seq`. */
+    lantern_status (*save)(void* user, const lantern_telemetry_info* entry, lantern_str document,
+        lantern_str history, uint64_t* seq, lantern_error* error);
+    /* Erases an entry, its document and its history. With `ended`, a consent, that
+     * alone is remembered (L-5.10-29). */
+    lantern_status (*drop)(
+        void* user, const lantern_telemetry_key* key, lantern_str ended, lantern_error* error);
+    /* The consent of the agreement that ended for this key; nothing put: none
+     * did. */
+    lantern_status (*ended)(
+        void* user, const lantern_telemetry_key* key, lantern_blob_sink* sink, lantern_error* error);
+    /* Erases all of an account, what it stopped included (§ 5.7). The rankings
+     * stay: they name nobody. */
+    lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
+    /* Called once, when the store is freed; may be NULL. */
+    void (*release)(void* user);
+    /* The lists of games of the week, which the server counts once and reads back,
+     * after a restart too: give both, or none, and the server then takes no use
+     * `rankings`. What was kept last, nothing put when there is nothing; and
+     * keeping a text in place of it, an empty one erasing it. */
+    lantern_status (*rankings)(void* user, lantern_blob_sink* sink, lantern_error* error);
+    lantern_status (*keep_rankings)(void* user, lantern_str rankings, lantern_error* error);
+} lantern_telemetry_callbacks;
+typedef struct lantern_telemetry_store lantern_telemetry_store;
+LANTERN_API lantern_status lantern_telemetry_store_create(const lantern_telemetry_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_telemetry_store** out, lantern_error* error);
+/* In memory, behind a mutex: lost with the store. */
+LANTERN_API lantern_status lantern_telemetry_store_create_memory(
+    const lantern_allocator* allocator, lantern_telemetry_store** out, lantern_error* error);
+/* The list, with the rankings, in the blob `name` (NULL: "telemetry"), read back
+ * here, and each document and each history in a blob of its own. `blobs` is
+ * borrowed: it outlives the store. USAGE when it has no `remove`, which erasing
+ * needs; STORAGE when the list cannot be read, or is not one of the
+ * library's. */
+LANTERN_API lantern_status lantern_telemetry_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_telemetry_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_telemetry_store_state(const lantern_telemetry_store* store);
+LANTERN_API void lantern_telemetry_store_free(lantern_telemetry_store* store);
+
+/* A game, as the lists name it. Frozen. */
+typedef struct lantern_ranked_game
+{
+    const char* platform;
+    const char* title_id;
+} lantern_ranked_game;
+/* What the server's owner decides of telemetry (L-5.10-3). */
+typedef struct lantern_telemetry_settings
+{
+    size_t struct_size;
+    /* The sections the server wants (0: all of them), and what it does with
+     * them: name each use it makes and none that it does not (L-5.10-2). Without
+     * a use, telemetry is off. DOWNLOADS and HISTORY only add to the others.
+     * RANKINGS makes the lists of games that every account sees (§ 6.5): it needs
+     * APPS or PLAY, and a store that keeps them. */
+    uint32_t sections;
+    uint32_t uses;
+    uint64_t size; /* the largest document, 64 KiB to 4 MiB (0: 1 MiB): the HTTP server must take it */
+    uint32_t days; /* an entry lives after it was last received, 30 to 366 (0: 180) */
+    bool history_without_limit;
+    uint64_t history_days; /* 0: 365 */
+    uint32_t entries; /* an account may have; a 413 beyond, and none is dropped (0: 64) */
+    /* How many accounts a game needs to be in a list (0: 5). At 1 or 2 others may
+     * guess who plays, and the apps say so to whoever they ask (L-5.10-48).
+     * Lowered, those who were told more are not counted until they are asked
+     * again (L-5.10-49). */
+    uint32_t rankings_accounts;
+    uint32_t rankings; /* the lists given, bits of LANTERN_RANKING_* (0: all of them) */
+    const lantern_ranked_game* unranked; /* the games left out of them */
+    size_t unranked_count;
+} lantern_telemetry_settings;
+/* Why a server takes no such settings; "" when it does. */
+LANTERN_API const char* lantern_telemetry_settings_problem(const lantern_telemetry_settings* settings);
+/* What a list is called, one line of 512 bytes at most: `title` in the options'
+ * `language`, or, when `texts` holds some, one per language. Frozen. */
+typedef struct lantern_ranking_title
+{
+    lantern_ranking ranking;
+    const char* title;
+    const lantern_localized_text* texts;
+    size_t text_count;
+} lantern_ranking_title;
+
 /* Since API 33. What the administrators' messages may hold beyond a text
  * (§ 5.9), each part of which the server's owner turns on or off (L-5.9-24). */
 typedef struct lantern_message_parts
@@ -4967,6 +5137,18 @@ typedef struct lantern_server_options
      * lantern_server_set_message_parts() changes it while the server runs.
      * Without `views`, those the store has are erased (L-5.9-58). */
     const lantern_message_parts* message_parts;
+    /* Since API 35. The telemetry of the accounts' consoles, once their user
+     * agreed to it (§ 5.10), for the scope `account`: where it is kept (NULL:
+     * the server offers none), and what its owner decides (NULL: off, and what is
+     * kept is still listed, given and erased by its user, L-5.10-5), copied;
+     * lantern_server_set_telemetry_settings() changes it while the server runs.
+     * It needs `accounts`. Borrowed: it outlives the server. */
+    lantern_telemetry_store* telemetry;
+    const lantern_telemetry_settings* telemetry_settings;
+    /* What the lists of games are called: "Most played", "Rising", "Most
+     * installed" and "Most downloaded" otherwise. Copied. */
+    const lantern_ranking_title* ranking_titles;
+    size_t ranking_title_count;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -5194,6 +5376,105 @@ LANTERN_API size_t lantern_kept_recipients_count(const lantern_kept_recipients* 
 LANTERN_API bool lantern_kept_recipients_at(
     const lantern_kept_recipients* recipients, size_t index, lantern_recipient_info* out);
 LANTERN_API void lantern_kept_recipients_free(lantern_kept_recipients* recipients);
+
+/* Since API 35. What the server's owner says of telemetry (§ 5.10), from the next
+ * request on: what is no longer offered is erased at once (L-5.10-42). USAGE for
+ * settings that have a problem, or without `telemetry`. The first gives a copy
+ * of them as they are now, every default written out. */
+typedef struct lantern_kept_telemetry_settings lantern_kept_telemetry_settings;
+LANTERN_API lantern_status lantern_server_telemetry_settings(const lantern_server* server,
+    const lantern_allocator* allocator, lantern_kept_telemetry_settings** out, lantern_error* error);
+LANTERN_API const lantern_telemetry_settings* lantern_kept_telemetry_settings_get(
+    const lantern_kept_telemetry_settings* settings);
+LANTERN_API void lantern_kept_telemetry_settings_free(lantern_kept_telemetry_settings* settings);
+LANTERN_API lantern_status lantern_server_set_telemetry_settings(
+    const lantern_server* server, const lantern_telemetry_settings* settings, lantern_error* error);
+/* Erases what is too old, and what a device that is gone sent. Reading and
+ * sending do too: call it once a day, for a server that nobody asks. */
+LANTERN_API lantern_status lantern_server_sweep_telemetry(const lantern_server* server, lantern_error* error);
+/* For the app's own pages, which read telemetry for a use, one of
+ * LANTERN_TELEMETRY_USE_*, and get only what that use is in effect for
+ * (L-5.10-27): VIEW for what is shown console by console, STATISTICS for what is
+ * counted with the others', MESSAGES to choose whom to write to, RANKINGS for
+ * what they are counted from. USAGE for another. The entries of an account, or
+ * of everyone (`user` NULL or ""), the last received first. */
+typedef struct lantern_kept_telemetry lantern_kept_telemetry;
+LANTERN_API lantern_status lantern_server_telemetry(const lantern_server* server, uint32_t use,
+    const char* user, const lantern_allocator* allocator, lantern_kept_telemetry** out, lantern_error* error);
+LANTERN_API size_t lantern_kept_telemetry_count(const lantern_kept_telemetry* entries);
+/* Fills `*out` (its struct_size set) with the entry at `index`, its texts
+ * borrowed from `entries`; false beyond the end. */
+LANTERN_API bool lantern_kept_telemetry_at(
+    const lantern_kept_telemetry* entries, size_t index, lantern_telemetry_info* out);
+LANTERN_API void lantern_kept_telemetry_free(lantern_kept_telemetry* entries);
+/* An entry's document, its uses those in effect. LANTERN_ABSENT when there is
+ * none for that use. */
+LANTERN_API lantern_status lantern_server_telemetry_document(const lantern_server* server, uint32_t use,
+    const lantern_telemetry_key* key, const lantern_allocator* allocator, lantern_telemetry** out,
+    lantern_error* error);
+/* What changed on a console, by the day the server learned of it (L-5.10-38). */
+typedef struct lantern_telemetry_change
+{
+    size_t struct_size;
+    const char* day; /* "2026-12-23" */
+    const char* part; /* "app", "system", "apps" or "homebrew" */
+    bool known; /* false from when the part is not known any more: no `before` nor `after` then */
+    /* The app, the system, the game or the homebrew, as the document has it, in
+     * JSON; "" when there was none, or is none any more. */
+    const char* before;
+    const char* after;
+} lantern_telemetry_change;
+/* An entry's history: its changes, the oldest first; and the minutes played in
+ * the weeks that were over, in their order, a game that was not played being
+ * left out. LANTERN_ABSENT when it has none for that use. */
+typedef struct lantern_telemetry_history lantern_telemetry_history;
+LANTERN_API lantern_status lantern_server_telemetry_history(const lantern_server* server, uint32_t use,
+    const lantern_telemetry_key* key, const lantern_allocator* allocator, lantern_telemetry_history** out,
+    lantern_error* error);
+LANTERN_API size_t lantern_telemetry_history_change_count(const lantern_telemetry_history* history);
+LANTERN_API bool lantern_telemetry_history_change_at(
+    const lantern_telemetry_history* history, size_t index, lantern_telemetry_change* out);
+LANTERN_API size_t lantern_telemetry_history_played_count(const lantern_telemetry_history* history);
+LANTERN_API bool lantern_telemetry_history_played_at(
+    const lantern_telemetry_history* history, size_t index, lantern_telemetry_minutes* out);
+LANTERN_API void lantern_telemetry_history_free(lantern_telemetry_history* history);
+/* Since API 35. The lists of games of the week (§ 6.5), whole, for the server's
+ * own pages: a caller gets of each the 20 first apps it may see, and none of
+ * fewer than 3. LANTERN_ABSENT without the use RANKINGS. The first call of a week
+ * counts them, here or for a caller: make one each Monday (UTC), or the
+ * activity may no longer hold the four weeks that MOST_DOWNLOADED needs. The
+ * editions of a game are games of their own: nothing here groups them. */
+typedef struct lantern_kept_rankings lantern_kept_rankings;
+LANTERN_API lantern_status lantern_server_rankings(const lantern_server* server,
+    const lantern_allocator* allocator, lantern_kept_rankings** out, lantern_error* error);
+/* The day they were counted, the weeks they are of ("2026-W48"), and how many
+ * accounts each game had at least. */
+LANTERN_API lantern_str lantern_kept_rankings_get_calculated(const lantern_kept_rankings* rankings);
+LANTERN_API lantern_str lantern_kept_rankings_get_first_week(const lantern_kept_rankings* rankings);
+LANTERN_API lantern_str lantern_kept_rankings_get_last_week(const lantern_kept_rankings* rankings);
+LANTERN_API uint32_t lantern_kept_rankings_get_accounts(const lantern_kept_rankings* rankings);
+/* The games of one list, the first of it first; none for a list that is not
+ * given. */
+LANTERN_API size_t lantern_kept_rankings_count(
+    const lantern_kept_rankings* rankings, lantern_ranking ranking);
+LANTERN_API bool lantern_kept_rankings_at(
+    const lantern_kept_rankings* rankings, lantern_ranking ranking, size_t index, lantern_ranked_game* out);
+LANTERN_API void lantern_kept_rankings_free(lantern_kept_rankings* rankings);
+/* Since API 35. Writes to the accounts of consoles chosen by their telemetry, as
+ * lantern_server_write_message() does: one message for each account, by name,
+ * that says it was chosen and for which consoles (L-5.9-48). `entries` is what
+ * lantern_server_telemetry() gave for MESSAGES, the only agreement to be chosen;
+ * `chosen` the indexes of those to write to (NULL: all of them). One that
+ * stopped it since, or agreed anew, is left out, and an account with none left
+ * gets nothing (L-5.9-51): compare `*out` (which may be NULL) with what was
+ * asked. The same `client_id` again gives the same messages, and writes those
+ * that an error kept from being written. USAGE for a `user`, `everyone` or
+ * `reply_to`, for what lantern_server_write_message() refuses, and without
+ * `telemetry`, or a message store that has `untarget`. */
+LANTERN_API lantern_status lantern_server_write_to_consoles(const lantern_server* server,
+    const lantern_server_message* message, const lantern_kept_telemetry* entries, const size_t* chosen,
+    size_t chosen_count, const lantern_allocator* allocator, lantern_kept_messages** out,
+    lantern_error* error);
 
 /* ------------------------------------------ Writing a static library (§ 21) */
 

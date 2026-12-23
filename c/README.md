@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 34).
+specification's **draft 0.11** (C API version 35).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -30,7 +30,7 @@ nothing in the C API (still version 7): `lantern_transport_create_curl()` and
 (below): so far Lantern Core, the library of apps and their files, and, since
 version 10, the accounts of § 5: tokens, pairing, invitations and signed
 requests, and, since version 11, the titles (§ 7) with their images, and the
-sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups).
+sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups). Since version 34, the client has the telemetry a user agrees to send (§ 5.10), and since version 35 the server takes it, ranks its games and writes to consoles chosen by it: [below](#telemetry-on-a-server).
 
 ## Families
 
@@ -60,7 +60,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `account` | ✓ | ✓ |
 | `messages` | ✓ | ✓ |
 | `app_backups` | ✓ | ✓ |
-| `telemetry` | ✓ | – |
+| `telemetry` | ✓ | ✓ |
 <!-- families:end -->
 
 ## Building
@@ -715,9 +715,14 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 35 of the API only added to version 34: telemetry on a server ([below](#telemetry-on-a-server)), with a store
+for it, its owner's settings, what the app's own pages read, the lists of games of the week, and
+`lantern_server_write_to_consoles()`. A message store of yours adds `untarget`, with `targeted` and `targets`, to have
+its messages sent by it; one written before keeps working.
+
 Version 34 of the API only added to version 33: telemetry for a client ([below](#telemetry)), from what to ask the user
 to what is sent and stopped, with the accessors of its documents; and `lantern_section_ranking()`, which list of games a
-section is. The server of the C API does not take telemetry yet.
+section is.
 
 Version 33 of the API only added to version 32: what an administrator's message holds beyond its text, on both sides
 ([below](#rich-messages)): what to show of it, its image, its answer and whom it reached for a client;
@@ -996,6 +1001,38 @@ icon is a square PNG or JPEG of 64 to 512 pixels, and what no client would read 
 `lantern_static_export_options.about` writes it in a static library, without `account_url`. A package's `consoles` are
 what its file states, from `lantern_package_consoles()`, never a guess.
 
+### Telemetry, on a server
+
+Since version 35. A server asks for telemetry once its owner names what it is for, and never before. `options.telemetry`
+says where it is kept, and `options.telemetry_settings` what the owner decided:
+
+```c
+lantern_telemetry_store* store = NULL;
+lantern_telemetry_store_create_durable(blobs, NULL, NULL, &store, &error); /* or _create_memory(), or your callbacks */
+lantern_telemetry_settings settings = LANTERN_INIT(lantern_telemetry_settings);
+settings.uses     = LANTERN_TELEMETRY_USE_VIEW | LANTERN_TELEMETRY_USE_MESSAGES | LANTERN_TELEMETRY_USE_RANKINGS;
+settings.sections = LANTERN_TELEMETRY_SECTION_SYSTEM | LANTERN_TELEMETRY_SECTION_PLAY; /* 0: all of them */
+options.telemetry          = store; /* borrowed: it outlives the server */
+options.telemetry_settings = &settings;
+```
+
+- **The settings** name each use the server makes and none that it does not. `lantern_server_set_telemetry_settings()`
+  changes them while it runs, and erases at once what is no longer offered. Without a use, telemetry is off, and its
+  users still read and erase what is kept. Your HTTP server must take a body of `size` bytes (1 MiB by default).
+- **Your own pages** read for one use, and get only what each user agreed to it: `lantern_server_telemetry()` the
+  entries, `lantern_server_telemetry_document()` a document, `lantern_server_telemetry_history()` what changed. Call
+  `lantern_server_sweep_telemetry()` once a day: it erases what is too old on a server that nobody asks.
+- **To write to some consoles**, give the entries read for `LANTERN_TELEMETRY_USE_MESSAGES`, and which of them, to
+  `lantern_server_write_to_consoles()`. Each account gets one message, that says it was chosen and for which consoles.
+  One that stopped since gets none.
+- **The lists of games** of the week (§ 6.5) come among the sections with the use `RANKINGS`, from
+  `settings.rankings_accounts` accounts (5), without the games of `settings.unranked`, and named by
+  `options.ranking_titles`. `lantern_server_rankings()` gives them whole: call it each Monday (UTC), or the activity may
+  no longer hold the four weeks that the most downloaded need. Each `title_id` is a game of its own: two editions of one
+  game are counted apart, as in the other languages' servers.
+- **A store of yours** (`lantern_telemetry_callbacks`) keeps entries and texts it never reads, and erases for good what
+  it is told to. Without `rankings` and `keep_rankings`, the use `RANKINGS` is refused in the settings.
+
 ## An app's own encrypted backups
 
 Since version 30, the client. What an app holds of its user and no game's save does (a play history, its settings,
@@ -1056,8 +1093,8 @@ options.app_backups_mode = LANTERN_APP_BACKUPS_OPEN;   /* the owner's own choice
 ## Deleting an account
 
 `lantern_server_delete_account()`, since version 32, deletes an account from the app's own pages with everything the
-server keeps of it, as the administration API does: its devices, requests, saves, sync data, activity, messages, the
-apps' backups and events. The account store's own `delete_account` callback knows nothing of the other stores. An
+server keeps of it, as the administration API does: its devices, requests, saves, sync data, activity, messages,
+telemetry, the apps' backups and events. The account store's own `delete_account` callback knows nothing of the other stores. An
 account that was deleted straight in your database still has all of that: call it then too, before the name is taken
 again; it erases what is left and gives `LANTERN_ABSENT`.
 
@@ -1272,7 +1309,8 @@ the reference server.
   reach Lantern Core (`tests/conformance/run_conformance.py`, ctest's
   `c_conformance`).
 - **Telemetry** (`tests/unit/telemetry_tests.c`): the specification's vectors, an agreement from the first question to
-  the last, what a document may hold, and what never leaves.
+  the last, what a document may hold, and what never leaves; and on a server (`telemetry_server_tests.c`), over each
+  kind of store: sent, read by use, stopped and erased, its owner's settings, the lists of games, a failing store.
 - **The static library's generator** (`tests/unit/static_export_tests.c`): a
   library written into a sink of memory, and again over itself, what is
   never written over (a `v1/` no export wrote, a `lantern.json` of a newer
@@ -1299,7 +1337,7 @@ the reference server.
 ## Not there yet
 
 - What the C++ library leaves for later (DNS-SD, Annex B's retries).
-- The server's other slices: telemetry, whom a message is chosen for by it, and the lists of games; a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity and the messages have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
+- The server's other slices: a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity, the messages and the telemetry have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
   Until they are there, `lantern_server_*` offers the families listed above, not these.
 - The Swift and Kotlin bindings are examples, not packages: an app copies
   the pattern, or a later binding builds on it.
