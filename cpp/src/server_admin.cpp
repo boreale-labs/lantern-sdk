@@ -162,6 +162,36 @@ Answer users_route(const ServerState& state, const ServerRequest& request)
     return user_answer(state, request, account, 201);
 }
 
+// Erases what a deleted account leaves: its save backups, its apps' own (whatever their mode), requests,
+// activity, messages and sync data go with it, at once and whole (L-5.7-7, L-20.5-3). The events last: they
+// may still tell of the rest.
+Result<void> forget_account(const ServerState& state, std::string_view name)
+{
+    if (state.saves != nullptr)
+    {
+        const std::scoped_lock lock(state.saves_mutex);
+        if (auto erased = state.saves->forget(name); !erased)
+            return erased;
+    }
+    if (state.app_backups != nullptr)
+    {
+        const std::scoped_lock lock(state.app_backups_mutex);
+        if (auto erased = state.app_backups->forget(name); !erased)
+            return erased;
+    }
+    if (state.requests != nullptr)
+    {
+        const std::scoped_lock lock(state.requests_mutex);
+        if (auto erased = state.requests->forget(name); !erased)
+            return erased;
+    }
+    if (auto erased = detail::forget_account_data(state, name); !erased)
+        return erased;
+    if (auto erased = detail::forget_sync(state, name); !erased)
+        return erased;
+    return detail::forget_events(state, name);
+}
+
 Answer user_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view name)
 {
@@ -183,29 +213,10 @@ Answer user_route(
             return std::unexpected(detail::internal_error(state));
         if (!*deleted)
             return std::unexpected(detail::not_found(state, "No such account."));
-        // Its save backups, its apps' own (whatever their mode), requests, activity, messages and sync data
-        // go with it, at once and whole (L-5.7-7, L-20.5-3)
-        if (state.saves != nullptr)
-        {
-            const std::scoped_lock lock(state.saves_mutex);
-            if (auto erased = state.saves->forget(name); !erased)
-                return std::unexpected(detail::internal_error(state));
-        }
-        if (state.app_backups != nullptr)
-        {
-            const std::scoped_lock lock(state.app_backups_mutex);
-            if (auto erased = state.app_backups->forget(name); !erased)
-                return std::unexpected(detail::internal_error(state));
-        }
-        if (state.requests != nullptr)
-        {
-            const std::scoped_lock lock(state.requests_mutex);
-            if (auto erased = state.requests->forget(name); !erased)
-                return std::unexpected(detail::internal_error(state));
-        }
-        if (auto erased = detail::forget_account_data(state, name); !erased)
-            return std::unexpected(detail::internal_error(state));
-        if (auto erased = detail::forget_sync(state, name); !erased)
+        const auto erased = forget_account(state, name);
+        // Its streams end and its long polls are answered, whatever could be erased
+        detail::wake_streams(state);
+        if (!erased)
             return std::unexpected(detail::internal_error(state));
         return detail::no_content(state, request);
     }
@@ -238,6 +249,8 @@ Answer user_route(
         return std::unexpected(detail::internal_error(state));
     if (!*changed)
         return std::unexpected(detail::not_found(state, "No such account."));
+    // A frozen account's streams end, its long polls are answered
+    detail::wake_streams(state);
     const auto found = state.accounts->account(name, state.allocator);
     if (!found)
         return std::unexpected(detail::internal_error(state));

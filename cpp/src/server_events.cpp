@@ -732,6 +732,16 @@ Result<void> open_event_log(ServerState& state, RandomSource& random)
 namespace
 {
 
+// Writes the event log over with the events the hub holds. The caller holds the hub's lock.
+Result<void> rewrite_log(const ServerState& state)
+{
+    const EventHub& hub = state.hub;
+    Vector<String> lines(state.allocator);
+    for (const EventRecord& record : hub.events)
+        lines.push_back(event_line(record, state.allocator));
+    return state.event_log->reset(hub.epoch, hub.floor, lines);
+}
+
 void keep_event(const ServerState& state, std::string_view event, std::string_view data,
     std::string_view scope, std::string_view user, std::string_view platform, std::string_view title_id,
     std::span<const LibraryChange> changes, std::span<const UnreadCount> counts)
@@ -786,7 +796,9 @@ void keep_event(const ServerState& state, std::string_view event, std::string_vi
         dropped = true;
     }
     // A log that fails loses this event to a restart, not to the stream
-    if (logged)
+    if (logged && hub.log_behind)
+        hub.log_behind = !rewrite_log(state).has_value();
+    else if (logged)
     {
         journal_failed(state.event_log->append(line));
         if (dropped)
@@ -829,6 +841,41 @@ void record_message_event(
     w.end_object();
     const std::string_view user = message != nullptr ? std::string_view(message->user) : std::string_view {};
     keep_event(state, "message", data, "messages", user, {}, {}, {}, counts);
+}
+
+Result<void> forget_events(const ServerState& state, std::string_view user)
+{
+    if (!state.events)
+        return {};
+    EventHub& hub = state.hub;
+    const std::scoped_lock lock(hub.mutex);
+    for (EventRecord& record : hub.events)
+    {
+        if (record.user == user)
+        {
+            // Its place stays, so that every id does: an event of a scope nobody holds, which says nothing
+            record.event.assign("erased");
+            record.data.assign("{}");
+            record.scope.assign("none");
+            record.user.clear();
+            record.platform.clear();
+            record.title_id.clear();
+            record.counts.clear();
+            hub.log_behind = true;
+        }
+        else if (std::erase_if(record.counts, [&](const UnreadCount& count) { return count.user == user; })
+            > 0)
+            hub.log_behind = true;
+    }
+    if (state.event_log == nullptr)
+        hub.log_behind = false;
+    if (!hub.log_behind)
+        return {};
+    // A log that fails is written over with the next event, or the next account deleted
+    auto written = rewrite_log(state);
+    if (written)
+        hub.log_behind = false;
+    return written;
 }
 
 void wake_streams(const ServerState& state)

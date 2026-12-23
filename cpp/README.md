@@ -716,7 +716,9 @@ the first heartbeat, a comment at least every `heartbeat` seconds, the end of th
 once its token is revoked or its account frozen, at the next heartbeat), and a long poll
 with nothing to say yet is a `ServerResponse` with `hold_ms`: the adapter waits until
 `Server::event_mark()` changes or the time is up, then calls `handle()` again with the same
-request (`resumed`, `waited_ms`). An adapter that does neither must leave `events` off.
+request (`resumed`, `waited_ms`), whose token is looked at again: `401` once it is revoked or its account
+deleted, `403` once the account is frozen. An adapter that does neither must leave `events` off. An account deleted
+takes its events with it, so that one made again with its name reads none of them.
 `unit/server_events_tests.cpp` plays both with a clock of its own, so that no test sleeps.
 
 **Peers** (§ 19.3; `options.grant_seed`, the 32 bytes of an Ed25519 key, and `grant_lifetime`,
@@ -792,7 +794,7 @@ server keeps across a restart, each its own blob:
 - `options.event_log` (`DurableEventLog`): the journal of events, so that a stream or a long
   poll resumes with an id of a previous run (`Last-Event-ID`, `?since=`). The epoch, the
   events and their order come back; a line a crash cut short goes; an id past the last event
-  the log got is a `410`. The library's own journal (`Journal`) is the library's to keep: a
+  the log got is a `410`. An account deleted has its events erased from it too, for good. The library's own journal (`Journal`) is the library's to keep: a
   `MemoryLibrary` starts a new one, so `changes` answers `410` to an id of the run before
   and the client reads the library again.
 

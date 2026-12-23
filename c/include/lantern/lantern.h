@@ -4375,8 +4375,9 @@ LANTERN_API void lantern_server_shutdown(const lantern_server* server);
  * Nothing without `events`. Same rules as lantern_library_observer_changed(). */
 LANTERN_API void lantern_server_library_changed(
     const lantern_server* server, const lantern_library_change* changes, size_t count);
-/* A number that changes whenever an event is recorded or the server shuts
- * down: a held request waits until it is not the response's mark any more. */
+/* A number that changes whenever an event is recorded, a device is revoked, an
+ * account is changed or deleted, or the server shuts down: a held request waits
+ * until it is not the response's mark any more. */
 LANTERN_API uint64_t lantern_server_event_mark(const lantern_server* server);
 /* A long poll with nothing to say yet is not an answer (§ 18.3): hold the
  * request until lantern_server_event_mark() is not `*mark` any more, or `*ms`
