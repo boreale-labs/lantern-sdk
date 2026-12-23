@@ -43,6 +43,14 @@ type TelemetrySettings struct {
 	// HistoryDays is `limits.telemetry_history_days`: 1 or more, default 365, lantern.NoLimit to keep a history
 	// without a limit.
 	HistoryDays int64
+	// RankingsAccounts is `limits.rankings_accounts`, with the use `rankings`: how many accounts a game needs to be in a
+	// list, 1 or more, default 5. 1 suits people who know each other, 10 is advised where they do not. Who agreed to a
+	// higher number is not counted until they agree again (L-5.10-49).
+	RankingsAccounts int
+	// Rankings are the lists given, of lantern.RankingKinds: all of them when nil.
+	Rankings []string
+	// Unranked are the games that no list shows.
+	Unranked []Game
 	// Entries is how many an account may have, one for each console and app (default 64): 413 beyond, and none is
 	// dropped.
 	Entries int
@@ -52,10 +60,13 @@ func (t TelemetrySettings) withDefaults() (TelemetrySettings, error) {
 	if t.Sections == nil {
 		t.Sections = lantern.TelemetrySections
 	}
+	if t.Rankings == nil {
+		t.Rankings = lantern.RankingKinds
+	}
 	for _, f := range []struct {
 		what        string
 		some, every []string
-	}{{"sections", t.Sections, lantern.TelemetrySections}, {"uses", t.Uses, lantern.TelemetryUses}} {
+	}{{"sections", t.Sections, lantern.TelemetrySections}, {"uses", t.Uses, lantern.TelemetryUses}, {"rankings", t.Rankings, lantern.RankingKinds}} {
 		for _, x := range f.some {
 			if !slices.Contains(f.every, x) {
 				return t, fmt.Errorf("lantern: telemetry %s are of %v, not %q", f.what, f.every, x)
@@ -64,13 +75,17 @@ func (t TelemetrySettings) withDefaults() (TelemetrySettings, error) {
 	}
 	t.Sections = common(lantern.TelemetrySections, t.Sections)
 	t.Uses = common(lantern.TelemetryUses, t.Uses)
-	if len(t.Uses) > 0 && len(inEffect(t.Uses, t.Uses)) == 0 {
-		return t, errors.New("lantern: telemetry uses hold view, statistics or messages: the others only add to them")
+	t.Rankings, t.Unranked = common(lantern.RankingKinds, t.Rankings), slices.Clone(t.Unranked)
+	if len(t.Uses) > 0 && len(common(lantern.TelemetryMainUses, t.Uses)) == 0 {
+		return t, errors.New("lantern: telemetry uses hold view, statistics, messages or rankings: the others only add to them")
+	}
+	if t.ranks() && len(common(lantern.TelemetryRankedSections, t.Sections)) == 0 {
+		return t, errors.New("lantern: telemetry sections hold play or apps for the use rankings, which reads no other")
 	}
 	for _, f := range []struct {
 		v   *int
 		def int
-	}{{&t.Size, 1 << 20}, {&t.Days, 180}, {&t.Entries, 64}} {
+	}{{&t.Size, 1 << 20}, {&t.Days, 180}, {&t.Entries, 64}, {&t.RankingsAccounts, 5}} {
 		if *f.v == 0 {
 			*f.v = f.def
 		}
@@ -78,12 +93,15 @@ func (t TelemetrySettings) withDefaults() (TelemetrySettings, error) {
 	if t.HistoryDays == 0 {
 		t.HistoryDays = 365
 	}
-	if t.Size < 1<<16 || t.Size > telemetryMost || t.Days < 30 || t.Days > 366 || t.Entries < 1 ||
+	if t.Size < 1<<16 || t.Size > telemetryMost || t.Days < 30 || t.Days > 366 || t.Entries < 1 || t.RankingsAccounts < 1 ||
 		(t.HistoryDays < 1 && t.HistoryDays != lantern.NoLimit) {
-		return t, errors.New("lantern: telemetry settings: Size is 64 KiB to 4 MiB, Days 30 to 366, HistoryDays 1 or more or lantern.NoLimit, Entries 1 or more (SPEC.md § 5.10)")
+		return t, errors.New("lantern: telemetry settings: Size is 64 KiB to 4 MiB, Days 30 to 366, HistoryDays 1 or more or lantern.NoLimit, Entries and RankingsAccounts 1 or more (SPEC.md § 5.10)")
 	}
 	return t, nil
 }
+
+// ranks is whether the use `rankings` is made of it.
+func (t TelemetrySettings) ranks() bool { return slices.Contains(t.Uses, "rankings") }
 
 // TelemetryKey is what an entry is of: an account, one of its consoles, an app.
 type TelemetryKey struct {
@@ -107,6 +125,8 @@ type StoredTelemetry struct {
 	Since string
 	// HistoryDays is what its user agreed to: lantern.NoLimit without a limit, 0 without a history.
 	HistoryDays int64
+	// RankingsAccounts is the number of accounts its user was told: 0 without the use `rankings`.
+	RankingsAccounts int64
 	// Seq is the order it was received in, which the store gives.
 	Seq int64
 }
@@ -152,6 +172,11 @@ type TelemetryStore interface {
 	Ended(ctx context.Context, key TelemetryKey) (string, error)
 	// Forget erases all of an account, what it stopped included (SPEC.md § 5.7).
 	Forget(ctx context.Context, user string) error
+	// Rankings are the rankings last kept, as JSON; nil when there are none. They are kept with the rest, so that a
+	// server that starts again does not count twice in a week (L-5.10-54).
+	Rankings(ctx context.Context) ([]byte, error)
+	// KeepRankings keeps these rankings in place of the last; nil erases them.
+	KeepRankings(ctx context.Context, rankings []byte) error
 }
 
 type keptTelemetry struct {
@@ -165,6 +190,8 @@ type MemoryTelemetry struct {
 	kept  map[TelemetryKey]keptTelemetry
 	ended map[TelemetryKey]string
 	seq   int64
+
+	rankings []byte
 }
 
 // NewMemoryTelemetry is an empty store.
@@ -240,6 +267,21 @@ func (m *MemoryTelemetry) Forget(_ context.Context, user string) error {
 	return nil
 }
 
+// Rankings implements TelemetryStore.
+func (m *MemoryTelemetry) Rankings(context.Context) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return bytes.Clone(m.rankings), nil
+}
+
+// KeepRankings implements TelemetryStore.
+func (m *MemoryTelemetry) KeepRankings(_ context.Context, rankings []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rankings = bytes.Clone(rankings)
+	return nil
+}
+
 // The rules.
 
 // common is what some holds of every, in its order.
@@ -253,13 +295,23 @@ func common(every, some []string) []string {
 	return out
 }
 
-// inEffect are the uses that hold (L-5.10-22): none without one of view, statistics and messages.
-func inEffect(uses, offered []string) []string {
-	kept := common(common(lantern.TelemetryUses, uses), offered)
+// inEffect are the uses that hold (L-5.10-22): none without one of view, statistics, messages and rankings, and not
+// `rankings` where its user was told more accounts than the server asks for now (L-5.10-49), or no number (0).
+func inEffect(uses []string, settings TelemetrySettings, told int64) []string {
+	kept := common(common(lantern.TelemetryUses, uses), settings.Uses)
+	if told < 1 || told > int64(settings.RankingsAccounts) {
+		kept = slices.DeleteFunc(kept, func(u string) bool { return u == "rankings" })
+	}
 	if len(common(lantern.TelemetryMainUses, kept)) == 0 {
 		return []string{}
 	}
 	return kept
+}
+
+// unread are the sections that these uses do not read (L-5.10-44).
+func unread(uses []string) []string {
+	read := lantern.TelemetryRead(uses)
+	return slices.DeleteFunc(slices.Clone(lantern.TelemetrySections), func(s string) bool { return slices.Contains(read, s) })
 }
 
 // shorter is the fewer of two durations in days.
@@ -414,6 +466,15 @@ func (t *TelemetryRecords) sweepLocked(ctx context.Context) error {
 	if _, err := t.settledLocked(ctx, ""); err != nil {
 		return err
 	}
+	if !t.settings.ranks() { // the lists go at once with the use (L-5.10-56)
+		kept, err := t.store.Rankings(ctx)
+		if err == nil && kept != nil {
+			err = t.store.KeepRankings(ctx, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	t.swept, t.changed = t.now(), false
 	return nil
 }
@@ -497,7 +558,7 @@ func (t *TelemetryRecords) settleLocked(ctx context.Context, e StoredTelemetry, 
 		}
 		return nil, t.dropLocked(ctx, e, e.Consent)
 	}
-	uses, days := inEffect(e.Uses, s.Uses), shorter(e.HistoryDays, s.HistoryDays)
+	uses, days := inEffect(e.Uses, s, e.RankingsAccounts), shorter(e.HistoryDays, s.HistoryDays)
 	endless := slices.Contains(uses, "history") && e.Since != "" && days == lantern.NoLimit
 	if e.Received.Before(t.now().AddDate(0, 0, -s.Days).Truncate(time.Minute)) && !endless { // L-5.10-34
 		return nil, t.dropLocked(ctx, e, "")
@@ -508,7 +569,8 @@ func (t *TelemetryRecords) settleLocked(ctx context.Context, e StoredTelemetry, 
 	if len(uses) == 0 && len(s.Uses) > 0 {
 		wanted = nil
 	}
-	unwanted := slices.DeleteFunc(slices.Clone(lantern.TelemetrySections), func(x string) bool { return slices.Contains(wanted, x) })
+	read := lantern.TelemetryRead(uses)
+	unwanted := slices.DeleteFunc(slices.Clone(lantern.TelemetrySections), func(x string) bool { return slices.Contains(wanted, x) && slices.Contains(read, x) })
 	first := t.firstDay(days)
 	aged := e.Since != "" && (t.changed || e.Since < first)
 	if slices.Equal(uses, e.Uses) && len(common(unwanted, e.Sections)) == 0 && !aged {
@@ -611,6 +673,9 @@ func (t *TelemetryRecords) saveLocked(ctx context.Context, was *StoredTelemetry,
 	}
 	e.Sections = slices.DeleteFunc(slices.Clone(lantern.TelemetrySections), func(s string) bool { _, kept := document[s]; return !kept })
 	e.Size, e.HistorySize = int64(len(text)), int64(len(held))
+	if !slices.Contains(e.Uses, "rankings") {
+		e.RankingsAccounts = 0
+	}
 	return t.store.Save(ctx, e, text, held)
 }
 
@@ -641,10 +706,28 @@ func (t *TelemetryRecords) Entries(ctx context.Context, user, use string) ([]Sto
 }
 
 // Document is the document kept, as it would be sent, its uses those in effect; nil without such an entry, or, with
-// use, when it is not in effect. Without use, it is for the account itself alone.
+// use, when it is not in effect, and for `rankings` what that use reads (L-5.10-44). Without use, it is for the account
+// itself alone.
 func (t *TelemetryRecords) Document(ctx context.Context, key TelemetryKey, use string) (*lantern.Telemetry, error) {
 	_, document, err := t.entry(ctx, key, use)
 	return document, err
+}
+
+// keptSections is a document as a store keeps it. An app is always kept: only the sections may be missing.
+type keptSections struct {
+	App      lantern.ClientApp           `json:"app"`
+	System   *lantern.TelemetrySystem    `json:"system"`
+	Apps     []lantern.TelemetryApp      `json:"apps"`
+	Homebrew []lantern.TelemetryHomebrew `json:"homebrew"`
+	Play     *lantern.TelemetryPlay      `json:"play"`
+}
+
+func (t *TelemetryRecords) sectionsLocked(ctx context.Context, key TelemetryKey) (kept keptSections, err error) {
+	raw, err := t.store.Document(ctx, key)
+	if err != nil {
+		return kept, err
+	}
+	return kept, json.Unmarshal(raw, &kept)
 }
 
 // entry is an entry and its document, as Document gives it.
@@ -655,19 +738,12 @@ func (t *TelemetryRecords) entry(ctx context.Context, key TelemetryKey, use stri
 	if err != nil || e == nil || (use != "" && !slices.Contains(e.Uses, use)) {
 		return nil, nil, err
 	}
-	raw, err := t.store.Document(ctx, key)
+	kept, err := t.sectionsLocked(ctx, key)
 	if err != nil {
 		return nil, nil, err
 	}
-	var kept struct { // an app is always kept: only the sections may be missing
-		App      lantern.ClientApp           `json:"app"`
-		System   *lantern.TelemetrySystem    `json:"system"`
-		Apps     []lantern.TelemetryApp      `json:"apps"`
-		Homebrew []lantern.TelemetryHomebrew `json:"homebrew"`
-		Play     *lantern.TelemetryPlay      `json:"play"`
-	}
-	if err := json.Unmarshal(raw, &kept); err != nil {
-		return nil, nil, err
+	if use == "rankings" {
+		kept.System, kept.Homebrew = nil, nil
 	}
 	document := &lantern.Telemetry{Schema: ptr(int64(lantern.Schema)), Consent: e.Consent, Uses: orEmpty(e.Uses), Refused: orEmpty(e.Refused),
 		App: kept.App, System: kept.System, Apps: kept.Apps, Homebrew: kept.Homebrew, Play: kept.Play}
@@ -678,16 +754,20 @@ func (t *TelemetryRecords) entry(ctx context.Context, key TelemetryKey, use stri
 			document.HistoryDays = ptr(e.HistoryDays)
 		}
 	}
+	if e.RankingsAccounts > 0 {
+		document.RankingsAccounts = ptr(e.RankingsAccounts)
+	}
 	return e, document, nil
 }
 
 // History is the history of a console for an app; nil when there is none, or, with use (`view`, `statistics` or
-// `messages`), when that is not in effect. Without use, it is for the account itself alone (L-5.10-39).
+// `messages`), when that is not in effect; the rankings read none. Without use, it is for the account itself alone
+// (L-5.10-39).
 func (t *TelemetryRecords) History(ctx context.Context, key TelemetryKey, use string) (*TelemetryHistory, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, err := t.findLocked(ctx, key)
-	if err != nil || e == nil || e.Since == "" || (use != "" && !slices.Contains(e.Uses, use)) {
+	if err != nil || e == nil || e.Since == "" || use == "rankings" || (use != "" && !slices.Contains(e.Uses, use)) {
 		return nil, err
 	}
 	return t.historyLocked(ctx, key)
@@ -760,7 +840,12 @@ func (t *TelemetryRecords) put(ctx context.Context, e StoredTelemetry, doc map[s
 		e.Stopped = old.Stopped
 	}
 	stopped := func(x string) bool { return slices.Contains(e.Stopped, x) }
-	e.Uses = inEffect(slices.DeleteFunc(stringsOf(doc["uses"]), stopped), s.Uses)
+	if told, ok := doc["rankings_accounts"].(json.Number); ok {
+		if e.RankingsAccounts, err = told.Int64(); err != nil {
+			return fail(err)
+		}
+	}
+	e.Uses = inEffect(slices.DeleteFunc(stringsOf(doc["uses"]), stopped), s, e.RankingsAccounts)
 	if len(e.Uses) == 0 { // L-5.10-23
 		return refuse(NewProblem(403, "forbidden", "This server makes none of these uses of telemetry."))
 	}
@@ -768,7 +853,7 @@ func (t *TelemetryRecords) put(ctx context.Context, e StoredTelemetry, doc map[s
 		return refuse(NewProblem(413, "too_large", fmt.Sprintf("This account has %d entries of telemetry here: stop one first.", s.Entries)))
 	}
 	document := map[string]any{"app": doc["app"]}
-	for _, section := range s.Sections {
+	for _, section := range common(s.Sections, lantern.TelemetryRead(e.Uses)) {
 		if value, sent := doc[section]; sent && !stopped(section) {
 			document[section] = value
 		}
@@ -811,13 +896,14 @@ func (t *TelemetryRecords) nextHistoryLocked(ctx context.Context, old *StoredTel
 	if had == nil {
 		had = &TelemetryHistory{}
 	}
-	next := had.without(e.Refused) // refused, a section goes from the history too
+	left := slices.Concat(e.Refused, unread(e.Uses)) // refused or read no more, a section goes from the history too
+	next := had.without(left)
 	next.Play = maps.Clone(next.Play)
 	if next.Play == nil {
 		next.Play = map[string]map[string]int64{}
 	}
 	for _, part := range telemetryParts {
-		if slices.Contains(e.Refused, part) {
+		if slices.Contains(left, part) {
 			continue
 		}
 		if _, sent := document[part]; !sent { // not known is no change (L-5.10-16)
@@ -886,7 +972,7 @@ func (t *TelemetryRecords) StopChoice(ctx context.Context, key TelemetryKey, cho
 	if err != nil || e == nil {
 		return false, err
 	}
-	uses := inEffect(slices.DeleteFunc(slices.Clone(e.Uses), func(u string) bool { return u == choice }), t.settings.Uses)
+	uses := inEffect(slices.DeleteFunc(slices.Clone(e.Uses), func(u string) bool { return u == choice }), t.settings, e.RankingsAccounts)
 	if slices.Contains(e.Uses, choice) && len(uses) == 0 {
 		return true, t.dropLocked(ctx, *e, e.Consent)
 	}
@@ -900,13 +986,13 @@ func (t *TelemetryRecords) StopChoice(ctx context.Context, key TelemetryKey, cho
 			return false, err
 		}
 	}
-	if slices.Contains(lantern.TelemetrySections, choice) {
-		delete(document, choice)
-		if history != nil {
-			history = history.without([]string{choice})
-		}
+	over := append(unread(uses), choice) // what the uses that stay do not read goes too
+	for _, section := range common(lantern.TelemetrySections, over) {
+		delete(document, section)
 	}
-	if history == nil {
+	if history != nil {
+		history = history.without(over)
+	} else {
 		e.Since = ""
 	}
 	was := *e

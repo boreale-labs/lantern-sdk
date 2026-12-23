@@ -40,6 +40,7 @@ type telemetryChoiceVector struct {
 	Sections []string        `json:"sections"`
 	Uses     []string        `json:"uses"`
 	Days     json.RawMessage `json:"history_days"`
+	Accounts int64           `json:"rankings_accounts"`
 }
 
 // is whether c says what the vector does.
@@ -53,7 +54,7 @@ func (v *telemetryChoiceVector) is(c *lantern.TelemetryChoice) bool {
 	} else if len(v.Days) > 0 {
 		_ = json.Unmarshal(v.Days, &days)
 	}
-	return reflect.DeepEqual(v.Sections, c.Sections) && reflect.DeepEqual(v.Uses, c.Uses) && days == c.HistoryDays
+	return reflect.DeepEqual(v.Sections, c.Sections) && reflect.DeepEqual(v.Uses, c.Uses) && days == c.HistoryDays && v.Accounts == c.RankingsAccounts
 }
 
 // The vectors of telemetry: L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-15, L-5.10-17, L-5.10-20, L-5.10-21, L-5.10-43
@@ -72,6 +73,7 @@ func TestTelemetryVectors(t *testing.T) {
 			Name        string
 			Telemetry   *lantern.HandshakeTelemetry
 			HistoryDays *int64 `json:"history_days"`
+			Accounts    *int64 `json:"rankings_accounts"`
 			Agreed      map[string]any
 			Ask, Send   *telemetryChoiceVector
 		} `json:"plans"`
@@ -101,9 +103,6 @@ func TestTelemetryVectors(t *testing.T) {
 		}
 	}
 	for _, c := range vectors.Plans {
-		if slices.Contains(c.Telemetry.Uses, "rankings") {
-			continue // a use this library does not know yet: it asks nothing of it (L-5.10-4)
-		}
 		var agreed lantern.TelemetryAgreement
 		if c.Agreed != nil {
 			c.Agreed["consent"] = firstConsent
@@ -116,7 +115,11 @@ func TestTelemetryVectors(t *testing.T) {
 		if c.HistoryDays != nil {
 			days = *c.HistoryDays
 		}
-		if p := lantern.PlanTelemetry(c.Telemetry, days, agreed); !c.Ask.is(p.Ask) || !c.Send.is(p.Send) {
+		accounts := int64(0)
+		if c.Accounts != nil {
+			accounts = *c.Accounts
+		}
+		if p := lantern.PlanTelemetry(c.Telemetry, days, accounts, agreed); !c.Ask.is(p.Ask) || !c.Send.is(p.Send) {
 			t.Errorf("%s: ask %+v, send %+v", c.Name, p.Ask, p.Send)
 		}
 	}
@@ -216,7 +219,7 @@ func answered(t *testing.T, p lantern.TelemetryPlan, sections, uses []string) la
 // What was refused is not asked again, and a new consent is drawn only for a yes: L-5.10-9, L-5.10-10, L-5.10-14
 func TestTelemetryAgreementFromTheFirstQuestionToTheLast(t *testing.T) {
 	plan := func(days int64, a lantern.TelemetryAgreement) lantern.TelemetryPlan {
-		return lantern.PlanTelemetry(telemetryOffer, days, a)
+		return lantern.PlanTelemetry(telemetryOffer, days, 0, a)
 	}
 	is := func(what string, got *lantern.TelemetryChoice, sections, uses []string, days int64) {
 		t.Helper()
@@ -263,8 +266,8 @@ func TestTelemetryAgreementFromTheFirstQuestionToTheLast(t *testing.T) {
 }
 
 func TestTelemetryAgreementIsKeptAsJSON(t *testing.T) {
-	first := lantern.PlanTelemetry(telemetryOffer, lantern.NoLimit, lantern.TelemetryAgreement{})
-	short := lantern.PlanTelemetry(telemetryOffer, 30, lantern.TelemetryAgreement{})
+	first := lantern.PlanTelemetry(telemetryOffer, lantern.NoLimit, 0, lantern.TelemetryAgreement{})
+	short := lantern.PlanTelemetry(telemetryOffer, 30, 0, lantern.TelemetryAgreement{})
 	for i, a := range []lantern.TelemetryAgreement{
 		{Told: lantern.TelemetryChoice{Sections: []string{}, Uses: []string{}}, Accepted: lantern.TelemetryChoice{Sections: []string{}, Uses: []string{}}},
 		answered(t, first, nil, nil), answered(t, first, []string{"system"}, []string{"view"}),
@@ -286,7 +289,7 @@ func TestTelemetryAgreementIsKeptAsJSON(t *testing.T) {
 		t.Errorf("a newer one: %v", err)
 	}
 	for _, bad := range []string{`{}`, `[]`, `{` + told + `}`, `{` + told + `,"uses":["view","view"]}`, `{` + told + `,"uses":[],"consent":"short"}`,
-		`{` + told + `,"uses":[],"history_days":-1}`, `{"told":{"sections":[]},"sections":[],"uses":[]}`} {
+		`{` + told + `,"uses":[],"history_days":-1}`, `{` + told + `,"uses":[],"rankings_accounts":0}`, `{"told":{"sections":[]},"sections":[],"uses":[]}`} {
 		if err := json.Unmarshal([]byte(bad), &back); err == nil {
 			t.Errorf("%s taken", bad)
 		}
@@ -295,7 +298,7 @@ func TestTelemetryAgreementIsKeptAsJSON(t *testing.T) {
 
 // L-5.10-11, L-5.10-32
 func TestTelemetryStoppedIsTheUsersOwnChoice(t *testing.T) {
-	first := lantern.PlanTelemetry(telemetryOffer, 30, lantern.TelemetryAgreement{})
+	first := lantern.PlanTelemetry(telemetryOffer, 30, 0, lantern.TelemetryAgreement{})
 	agreed := answered(t, first, []string{"system", "play"}, []string{"view", "history"})
 	after := agreed.Taking(&lantern.TelemetryEntry{Stopped: []string{"play", "history"}})
 	want := lantern.TelemetryChoice{Sections: []string{"system"}, Uses: []string{"view"}}
@@ -305,19 +308,19 @@ func TestTelemetryStoppedIsTheUsersOwnChoice(t *testing.T) {
 	if len(agreed.Accepted.Sections) != 2 || len(agreed.Accepted.Uses) != 2 {
 		t.Error("the agreement it was made from changed")
 	}
-	if p := lantern.PlanTelemetry(telemetryOffer, 30, after); p.Ask != nil {
+	if p := lantern.PlanTelemetry(telemetryOffer, 30, 0, after); p.Ask != nil {
 		t.Error("asked again")
 	}
-	if p := lantern.PlanTelemetry(telemetryOffer, 30, agreed.Ended()); p.Ask != nil || p.Send != nil {
+	if p := lantern.PlanTelemetry(telemetryOffer, 30, 0, agreed.Ended()); p.Ask != nil || p.Send != nil {
 		t.Errorf("ended: %+v", p)
 	}
 }
 
 // L-5.10-4, L-5.10-16, L-5.10-18
 func TestTelemetryDocumentHoldsWhatWasAgreedToAlone(t *testing.T) {
-	first := lantern.PlanTelemetry(telemetryOffer, lantern.NoLimit, lantern.TelemetryAgreement{})
+	first := lantern.PlanTelemetry(telemetryOffer, lantern.NoLimit, 0, lantern.TelemetryAgreement{})
 	agreed := answered(t, first, []string{"system", "apps"}, []string{"view", "history"})
-	plan := lantern.PlanTelemetry(telemetryOffer, lantern.NoLimit, agreed)
+	plan := lantern.PlanTelemetry(telemetryOffer, lantern.NoLimit, 0, agreed)
 	radio, system := "Radio", telemetrySystem()
 	system.Extra = map[string]json.RawMessage{"serial": json.RawMessage(`"fictional"`)}
 	made, err := plan.Document(telemetryApp, lantern.TelemetryContent{System: system, Apps: []lantern.TelemetryApp{},
@@ -365,5 +368,121 @@ func TestWeeksAndConsoleIDs(t *testing.T) {
 	a, b := lantern.NewConsoleID(), lantern.NewConsoleID()
 	if a == b || !lantern.ConsoleIDPattern.MatchString(a) || lantern.ConsoleIDPattern.MatchString(a+"\n") {
 		t.Errorf("%q, %q", a, b)
+	}
+}
+
+var rankingsOffer = &lantern.HandshakeTelemetry{Sections: []string{"system", "apps", "play"}, Uses: []string{"view", "rankings"}}
+
+// Asked again once; what they refused is not, and the number they agreed to holds again when the server comes back to it.
+// L-5.10-10, L-5.10-47, L-5.10-50
+func TestTelemetryALowerNumberOfAccountsIsAnotherAgreement(t *testing.T) {
+	plan := func(accounts int64, a lantern.TelemetryAgreement) lantern.TelemetryPlan {
+		return lantern.PlanTelemetry(rankingsOffer, lantern.NoLimit, accounts, a)
+	}
+	is := func(what string, got *lantern.TelemetryChoice, sections, uses []string, accounts int64) {
+		t.Helper()
+		if got == nil || !reflect.DeepEqual(*got, lantern.TelemetryChoice{Sections: sections, Uses: uses, RankingsAccounts: accounts}) {
+			t.Errorf("%s: %+v", what, got)
+		}
+	}
+	again := func(a lantern.TelemetryAgreement) {
+		t.Helper()
+		raw, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back lantern.TelemetryAgreement
+		if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, a) {
+			t.Errorf("%s read again: %+v %v", raw, back, err)
+		}
+	}
+	first := plan(5, lantern.TelemetryAgreement{})
+	is("asked", first.Ask, []string{"system", "apps", "play"}, []string{"view", "rankings"}, 5)
+	agreed := answered(t, first, []string{"system", "apps"}, []string{"view", "rankings"})
+	again(agreed)
+	lower := plan(3, agreed)
+	is("asked again", lower.Ask, []string{}, []string{"rankings"}, 3)
+	is("until they answer", lower.Send, []string{"system", "apps"}, []string{"view"}, 0)
+	refused := answered(t, lower, nil, nil)
+	again(refused)
+	if refused.Consent != agreed.Consent || refused.Accepted.RankingsAccounts != 5 || plan(3, refused).Ask != nil || plan(4, refused).Ask != nil {
+		t.Errorf("refused: %+v", refused)
+	}
+	is("back to 5", plan(5, refused).Send, []string{"system", "apps"}, []string{"view", "rankings"}, 5)
+	is("absent, it is 1", plan(0, refused).Ask, []string{}, []string{"rankings"}, 1)
+	accepted := answered(t, lower, nil, []string{"rankings"})
+	if accepted.Consent == "" || accepted.Consent == agreed.Consent || plan(3, accepted).Ask != nil {
+		t.Errorf("accepted: %+v", accepted)
+	}
+	is("accepted", plan(3, accepted).Send, []string{"system", "apps"}, []string{"view", "rankings"}, 3)
+	if stopped := accepted.Without("rankings"); stopped.Accepted.RankingsAccounts != 0 || plan(1, stopped).Ask != nil {
+		t.Errorf("stopped: %+v", stopped)
+	}
+	unknown := agreed
+	unknown.Accepted.RankingsAccounts, unknown.Told.RankingsAccounts = 0, 0
+	is("a number that was not kept", plan(50, unknown).Ask, []string{}, []string{"rankings"}, 50)
+}
+
+// L-5.10-45, L-5.10-48
+func TestTelemetryForTheRankingsAloneIsWhatTheyRead(t *testing.T) {
+	first := lantern.PlanTelemetry(rankingsOffer, lantern.NoLimit, 5, lantern.TelemetryAgreement{})
+	plan := func(uses ...string) (lantern.TelemetryPlan, string) {
+		a := answered(t, first, []string{"system", "apps"}, uses)
+		return lantern.PlanTelemetry(rankingsOffer, lantern.NoLimit, 5, a), a.Consent
+	}
+	alone, _ := plan("rankings")
+	both, consent := plan("view", "rankings")
+	content := lantern.TelemetryContent{System: telemetrySystem(), Apps: []lantern.TelemetryApp{}}
+	made, err := alone.Document(telemetryApp, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.System != nil || made.Apps == nil || !slices.Equal(made.Uses, []string{"rankings"}) || made.RankingsAccounts == nil || *made.RankingsAccounts != 5 {
+		t.Errorf("%+v", made)
+	}
+	if _, err := alone.Check(made); err != nil {
+		t.Error(err)
+	}
+	one := int64(1)
+	more, fewer, wide := *made, *made, *made
+	more.System, fewer.RankingsAccounts = content.System, &one
+	wide.System, wide.Consent = content.System, consent
+	for what, c := range map[string]struct {
+		plan     lantern.TelemetryPlan
+		document *lantern.Telemetry
+	}{"a section refused": {alone, &more}, "another number": {alone, &fewer}, "a section for another use": {both, &wide}} {
+		if _, err := c.plan.Check(c.document); err == nil || !strings.Contains(err.Error(), "not what its user agreed to") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// On the specification's example, whose order is kept. L-6.5-1, L-6.5-2
+func TestRankingOfASection(t *testing.T) {
+	raw := testutil.Read(t, "examples", "v1", "sections.json")
+	var found lantern.Sections
+	if err := json.Unmarshal(raw, &found); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, s := range found.Sections {
+		want := ""
+		if s.Kind != nil && slices.Contains(lantern.RankingKinds, *s.Kind) {
+			want = *s.Kind
+		}
+		if got := lantern.RankingOf(&s); got != want {
+			t.Errorf("%s: %q, not %q", s.Title, got, want)
+		}
+		seen[want] = true
+	}
+	if !seen[""] || !seen["most-played"] || !seen["most-installed"] || lantern.RankingOf(nil) != "" {
+		t.Errorf("seen: %v", seen)
+	}
+	later := "a-kind-to-come"
+	if lantern.RankingOf(&lantern.Section{Kind: &later}) != "" {
+		t.Error("a kind of a later version is one of these")
+	}
+	if !sameJSON(t, &found, json.RawMessage(raw)) {
+		t.Error("the example changed")
 	}
 }

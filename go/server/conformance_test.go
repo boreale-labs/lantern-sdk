@@ -4,6 +4,9 @@ package server_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -90,7 +93,7 @@ var accountChecks = []string{
 // telemetryChecks are the checks of the telemetry of a server that makes every use of it.
 var telemetryChecks = []string{
 	"telemetry.limits", "telemetry.list", "telemetry.refused", "telemetry.cycle", "telemetry.uses", "telemetry.stop",
-	"telemetry.end", "telemetry.history", "telemetry.erase",
+	"telemetry.end", "telemetry.history", "telemetry.erase", "telemetry.rankings",
 }
 
 // appBackupChecks are the checks of the apps' own backups, on a server that takes new ones.
@@ -123,7 +126,7 @@ func TestConformancePublicPairing(t *testing.T) {
 // L-5.10-5, L-5.10-23, L-5.10-36
 func TestConformanceOfOtherTelemetry(t *testing.T) {
 	for name, c := range map[string]struct{ uses, expected []string }{
-		"view and history": {[]string{"view", "history"}, telemetryChecks},
+		"view and history": {[]string{"view", "history"}, slices.DeleteFunc(slices.Clone(telemetryChecks), func(c string) bool { return c == "telemetry.rankings" })},
 		"statistics":       {[]string{"statistics"}, []string{"telemetry.limits", "telemetry.cycle", "telemetry.uses", "telemetry.stop", "telemetry.end"}},
 		"off":              {nil, nil},
 	} {
@@ -139,6 +142,50 @@ func TestConformanceOfOtherTelemetry(t *testing.T) {
 			}
 			runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true, Telemetry: store,
 				TelemetrySettings: server.TelemetrySettings{Uses: c.uses, HistoryDays: lantern.NoLimit, Size: 1 << 16}}, true, levels, c.expected, nil)
+		})
+	}
+}
+
+// A server that has rankings to give, of as many accounts as it asks for: L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49,
+// L-5.10-55, L-6.5-3
+func TestConformanceOfRankings(t *testing.T) {
+	for _, accounts := range []int{1, 2} {
+		t.Run(strconv.Itoa(accounts), func(t *testing.T) {
+			store := server.NewMemoryTelemetry()
+			now := time.Now().UTC()
+			week := lantern.WeekOf(now.AddDate(0, 0, -7))
+			var apps []lantern.TelemetryApp
+			play := lantern.TelemetryPlay{FirstWeek: week, LastWeek: week}
+			for _, id := range []string{lumen, copper, tide} {
+				apps = append(apps, lantern.TelemetryApp{TitleID: id, AppID: id, Type: "base"})
+				play.Titles = append(play.Titles, lantern.TelemetryPlayTitles{TitleID: id, Weeks: map[string]int64{week: 60}})
+			}
+			document, err := json.Marshal(map[string]any{"app": map[string]any{"name": "ExampleShelf", "version": "2.7.0"}, "apps": apps, "play": play})
+			if err != nil {
+				t.Fatal(err)
+			}
+			readers := func(owners *server.MemoryAccounts) {
+				for n := range accounts {
+					name, scopes := fmt.Sprintf("reader%d", n), []string{"library", "account"}
+					if err := owners.CreateUser(context.Background(), server.User{Name: name, Scopes: scopes}); err != nil {
+						t.Fatal(err)
+					}
+					device, err := owners.AddToken("et_"+name, name, "Switch", scopes, server.IssueOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.Save(context.Background(), server.StoredTelemetry{
+						TelemetryKey: server.TelemetryKey{User: name, Console: theConsole, Homebrew: theShelf},
+						Platform:     "switch", Consent: firstAgreement, Received: now, Device: "Switch", DeviceID: device.ID,
+						Uses: []string{"rankings"}, Sections: []string{"apps", "play"}, Size: int64(len(document)), RankingsAccounts: int64(accounts),
+					}, document, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			runSuiteAfter(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true, Telemetry: store,
+				TelemetrySettings: server.TelemetrySettings{Uses: []string{"view", "rankings"}, RankingsAccounts: accounts}}, true, LEVELS,
+				[]string{"sections.rankings", "telemetry.rankings", "telemetry.limits", "telemetry.refused"}, nil, readers)
 		})
 	}
 }
@@ -169,6 +216,12 @@ func TestConformanceOfOtherAppBackups(t *testing.T) {
 // runSuite serves the demo library with opts, with accounts when withAccounts (a token bound to its key is given
 // to the suite), and runs the suite against it.
 func runSuite(t *testing.T, opts server.Options, withAccounts bool, levels string, expected []string, extra []string) {
+	t.Helper()
+	runSuiteAfter(t, opts, withAccounts, levels, expected, extra, func(*server.MemoryAccounts) {})
+}
+
+// runSuiteAfter is runSuite once ready has run, with the accounts.
+func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels string, expected []string, extra []string, ready func(*server.MemoryAccounts)) {
 	t.Helper()
 	python := testutil.Python(t, "conformance suite")
 	suite := filepath.Join(testutil.SpecDir(t), "conformance", "run.py")
@@ -204,6 +257,7 @@ func runSuite(t *testing.T, opts server.Options, withAccounts bool, levels strin
 			t.Fatal(err)
 		}
 		opts.Accounts = accounts
+		ready(accounts)
 		opts.Saves, opts.EncryptedSaves, opts.Requests = server.NewMemorySaves(), true, server.NewMemoryRequests()
 		keyFile := filepath.Join(t.TempDir(), "device.key")
 		if err := os.WriteFile(keyFile, []byte(creds.Key.SeedBase64()), 0o600); err != nil {

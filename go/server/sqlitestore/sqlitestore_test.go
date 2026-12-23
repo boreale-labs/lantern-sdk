@@ -63,6 +63,12 @@ var (
 		e.Homebrew, e.Since, e.HistoryDays, e.HistorySize, e.Seq = "org.example.frostline-notes", "", 30, 0, 2
 		return e
 	}()
+	// Another account's, which agreed to the rankings of 3 accounts or more.
+	ranked = func() server.StoredTelemetry {
+		e := notes
+		e.User, e.Uses, e.HistoryDays, e.RankingsAccounts = "ada", []string{"rankings"}, 0, 3
+		return e
+	}()
 	// A console whose user stopped it all.
 	stopped = server.TelemetryKey{User: "lea", Console: "Hq3mUe5YpB0dWt6KoGx9Cr", Homebrew: "org.example.exampleshelf"}
 )
@@ -71,6 +77,7 @@ const (
 	consoleDocument = `{"app":{"name":"Étagère","version":"2.7.0"},"system":{"version":"23.0.1"}}`
 	consoleHistory  = `{"changes":[{"day":"2026-12-01","part":"system","after":{"version":"23.0.1"}}],"play":{"2026-W51":{"0100ABCD00010000":340}}}`
 	notesDocument   = `{"app":{}}`
+	weekRankings    = `{"calculated":"2026-12-21","period":["2026-W48","2026-W51"],"accounts":3,"kinds":{"most-played":[["switch","0100ABCD00010000"]]}}`
 )
 
 func openActivity(t *testing.T, path string) *sqlitestore.Activity {
@@ -468,6 +475,70 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 			store.check(t, theirs)
 		})
 	}
+	t.Run("rankings", func(t *testing.T) { crossRankings(t, python) })
+}
+
+// The rankings of a Python store, and the number of accounts that its users were told, are read here, and the other way
+// round.
+func crossRankings(t *testing.T, python string) {
+	t.Helper()
+	folder := t.TempDir()
+	theirs, ours := filepath.Join(folder, "python.sqlite3"), filepath.Join(folder, "go.sqlite3")
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(python, append([]string{filepath.Join("testdata", "rankings.py")}, args...)...)
+		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONDONTWRITEBYTECODE=1")
+		var said bytes.Buffer
+		cmd.Stderr = &said
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, said.String())
+		}
+		return string(out)
+	}
+	run("write", theirs, weekRankings)
+	fillRankings(t, ours)
+	for _, path := range []string{theirs, ours} {
+		if got := run("read", path); !sameJSON(t, got, `{"accounts":[3],"uses":[["rankings"]],"rankings":`+weekRankings+`}`) {
+			t.Errorf("Python reads %s of %s", got, path)
+		}
+		store := openTelemetry(t, path)
+		entries, err1 := store.Entries(ctx, "")
+		kept, err2 := store.Rankings(ctx)
+		if err := errors.Join(err1, err2); err != nil || len(entries) != 1 || entries[0].RankingsAccounts != 3 || !sameJSON(t, string(kept), weekRankings) {
+			t.Errorf("%s: %+v %s %v", path, entries, kept, err)
+		}
+	}
+}
+
+func fillRankings(t *testing.T, path string) {
+	t.Helper()
+	store := openTelemetry(t, path)
+	entry := ranked
+	entry.Seq = 0
+	_, err := store.Save(ctx, entry, []byte(notesDocument), nil)
+	if err := errors.Join(err, store.KeepRankings(ctx, []byte(weekRankings)), store.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file made before the rankings gains their column and their table, once, and keeps the rest.
+func TestAFileMadeBeforeTheRankingsGainsThem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telemetry")
+	fillTelemetry(t, path)
+	if _, err := raw(t, path).Exec("ALTER TABLE telemetry DROP COLUMN rankings_accounts; DROP TABLE telemetry_rankings"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		checkTelemetry(t, path)
+		store := openTelemetry(t, path)
+		if got, err := store.Rankings(ctx); err != nil || got != nil {
+			t.Errorf("rankings from nowhere: %s %v", got, err)
+		}
+		if err := errors.Join(store.KeepRankings(ctx, []byte(weekRankings)), store.KeepRankings(ctx, nil), store.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // sameJSON is whether both are the same JSON, whatever the order of their fields.
@@ -513,6 +584,12 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 		tables, _, found := strings.Cut(after, `"""`)
 		if !found || !strings.Contains(text, "\nSCHEMA = 1\n") {
 			t.Fatalf("%s: the Python store is not as expected", what)
+		}
+		if _, after, more := strings.Cut(text, "\n_RANKINGS = (\n"); more {
+			statements, _, _ := strings.Cut(after, "\n)\n")
+			for _, line := range strings.Split(statements, "\n") {
+				tables += ";" + strings.Trim(strings.TrimSpace(line), `",`)
+			}
 		}
 		for _, later := range []string{`_ADDED = """`, `_TARGETS = """`} {
 			if _, after, more := strings.Cut(text, later); more {
