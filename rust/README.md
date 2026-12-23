@@ -2,8 +2,13 @@
 
 The Rust library of the [Lantern protocol](https://lantern.boreale.dev/), the
 open protocol between console homebrews and the library servers people run at
-home. Draft 0.11, nothing released yet. The plan is in the workbench; this
-README says what is there.
+home. Draft 0.11: the API changes until 1.0. The versions are on
+[the releases page](https://github.com/boreale-labs/lantern-sdk/releases), since
+0.5.0, and not on crates.io yet: name the tag of one in `Cargo.toml`.
+
+```toml
+lantern-protocol = { git = "https://github.com/boreale-labs/lantern-sdk", tag = "v<version>" }
+```
 
 ## Families
 
