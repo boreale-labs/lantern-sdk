@@ -59,7 +59,7 @@ private final class AccountServer: Transport {
 }
 
 /// spec/vectors/server-icon.json, "A PNG of 64 pixels a side, the smallest"
-private let vectorIcon = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAQAAAACCEkxzAAAAR0lEQVR4AWMYBaOAgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgQEAAkAAAcvH3g0AAAAASUVORK5CYII=")!
+let vectorIcon = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAQAAAACCEkxzAAAAR0lEQVR4AWMYBaOAgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgQEAAkAAAcvH3g0AAAAASUVORK5CYII=")!
 private let iconSHA256 = Lantern.sha256([UInt8](vectorIcon)).map { String(format: "%02x", $0) }.joined()
 
 final class AccountTests: XCTestCase {

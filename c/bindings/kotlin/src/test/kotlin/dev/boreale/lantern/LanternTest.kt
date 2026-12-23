@@ -13,9 +13,9 @@ import kotlin.test.assertTrue
 
 private val examples = File(System.getProperty("lantern.examples"))
 
-private fun example(name: String): ByteArray = File(examples, name).readBytes()
+internal fun example(name: String): ByteArray = File(examples, name).readBytes()
 
-private val json = listOf("Content-Type", "application/json")
+internal val json = listOf("Content-Type", "application/json")
 
 /** A server that answers from the examples and keeps what it was asked. */
 private class ExampleServer(private val apps: ByteArray = example("apps.json")) : Transport {
@@ -35,9 +35,9 @@ private class ExampleServer(private val apps: ByteArray = example("apps.json")) 
     }
 }
 
-private val problem = listOf("Content-Type", "application/problem+json")
+internal val problem = listOf("Content-Type", "application/problem+json")
 
-private const val TOKEN = "lt_example-token-of-the-tests"
+internal const val TOKEN = "lt_example-token-of-the-tests"
 
 /** A server with an account and its messages, from the examples; `posted` is the last body it was sent. */
 private class AccountServer(private val icon: ByteArray? = null) : Transport {
@@ -85,7 +85,7 @@ private class AccountServer(private val icon: ByteArray? = null) : Transport {
 }
 
 /** A grey PNG of 64 pixels a side. */
-private fun icon(): ByteArray {
+internal fun icon(): ByteArray {
     val out = java.io.ByteArrayOutputStream()
     val image = java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_BYTE_GRAY)
     javax.imageio.ImageIO.write(image, "png", out)

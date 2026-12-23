@@ -1,9 +1,11 @@
 // A sketch of a Swift binding over the C API: the app's HTTP stack as the
 // transport (URLSession, called synchronously from the client's thread),
 // errors as Swift errors, a client freed with its object. The rest of the
-// API follows the same pattern: the handshake with the server's icon, a page
-// of apps with the console each is for, the account and the messages are
-// written, and the CI builds the package and runs its tests.
+// API follows the same pattern. This file has the handshake with the server's
+// icon, a page of apps with the console each is for, the account and the
+// messages; Messages.swift what a message holds beyond its text, Saves.swift the
+// encrypted saves, Sections.swift the lists of games, and Telemetry.swift the
+// telemetry. The CI builds the package and runs its tests.
 import CLantern
 import Foundation
 
@@ -182,36 +184,6 @@ public struct Account {
     public let scopes: [String]
 }
 
-/// A message with the administrators (SPEC.md 5.9): `from` is "account" or "server", and `read` is nil for
-/// the account's own. Show `body` and `author` as plain text, and open no address they hold unless the user asks.
-public struct Message {
-    public let id: String
-    public let from: String
-    public let author: String
-    public let body: String
-    public let created: String
-    public let announcement: Bool
-    public let read: Bool?
-
-    init(_ message: OpaquePointer?) {
-        var flag = false
-        id = string(lantern_message_get_id(message))
-        from = string(lantern_message_get_from(message))
-        author = string(lantern_message_get_author(message))
-        body = string(lantern_message_get_body(message))
-        created = string(lantern_message_get_created(message))
-        announcement = lantern_message_get_announcement(message, &flag) && flag
-        read = lantern_message_get_read(message, &flag) ? flag : nil
-    }
-}
-
-/// A page of messages, the newest first; pass `next` as the next call's cursor, nil on the last page.
-public struct MessagesPage {
-    public let items: [Message]
-    public let unread: UInt64
-    public let next: String?
-}
-
 /// `body` with each string as a C string (nil stays NULL), all alive during the call.
 func withCStrings<R>(_ strings: [String?], _ body: ([UnsafePointer<CChar>?]) -> R) -> R {
     func go(_ rest: ArraySlice<String?>, _ done: [UnsafePointer<CChar>?]) -> R {
@@ -228,8 +200,9 @@ func withCStrings<R>(_ strings: [String?], _ body: ([UnsafePointer<CChar>?]) -> 
 public final class Client {
     private let box: TransportBox
     private var transport: OpaquePointer?
-    private var random: OpaquePointer?
-    private var client: OpaquePointer?
+    /// The native client and its random, for the extensions of the other files.
+    private(set) var random: OpaquePointer?
+    private(set) var client: OpaquePointer?
 
     public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport) throws {
         box = TransportBox(transport)
@@ -338,9 +311,7 @@ public final class Client {
             return nil
         }
         try check(status, error)
-        defer { lantern_string_free(icon) }
-        let bytes = lantern_string_view(icon)
-        return Data(bytes: bytes.data, count: bytes.size)
+        return take(icon)
     }
 
     /// The token of this device, sent to the server's origin alone.
@@ -394,12 +365,13 @@ public final class Client {
             return nil
         }
         try check(status, error)
-        defer { lantern_messages_free(page) }
+        let list = page
+        let owner = Owned { lantern_messages_free(list) }
         var unread: UInt64 = 0
         _ = lantern_messages_get_unread(page, &unread)
         let next = string(lantern_messages_get_next(page))
         return MessagesPage(items: (0..<lantern_messages_get_items_count(page)).map {
-            Message(lantern_messages_get_items_at(page, $0))
+            Message(lantern_messages_get_items_at(page, $0), owner: owner)
         }, unread: unread, next: next.isEmpty ? nil : next)
     }
 
@@ -429,8 +401,8 @@ public final class Client {
             return nil
         }
         try check(status, error)
-        defer { lantern_message_free(sent) }
-        return Message(sent)
+        let message = sent
+        return Message(message, owner: Owned { lantern_message_free(message) })
     }
 
     /// Marks as read the message `upTo` and all before it, on every device of the account.

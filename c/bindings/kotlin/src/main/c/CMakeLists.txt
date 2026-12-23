@@ -9,11 +9,13 @@ if (NOT TARGET Lantern::c_static)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../.. ${CMAKE_CURRENT_BINARY_DIR}/lantern-c)
 endif ()
 
-add_library(lantern_jni SHARED lantern_jni.c)
+add_library(lantern_jni SHARED lantern_jni.c lantern_jni_account.c lantern_jni_telemetry.c)
 set_target_properties(lantern_jni PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
+    # What the files share stays inside: JNIEXPORT alone is seen
+    C_VISIBILITY_PRESET hidden
     # The C++ library inside needs the C++ runtime
     LINKER_LANGUAGE CXX)
 # The NDK's sysroot has jni.h; a desktop takes its JDK's

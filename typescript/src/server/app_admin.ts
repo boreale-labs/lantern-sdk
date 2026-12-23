@@ -193,31 +193,25 @@ export abstract class AppAdmin extends AppTelemetry {
   }
 
   /**
-   * Deletes an account (SPEC.md § 5.7): `confirm` repeats its name (400
-   * otherwise), never the caller's own (409); at once and whole, its devices,
-   * invitations and sync data with it.
+   * Deletes an account and what is kept for it (SPEC.md § 5.7): its devices, invitations, pairings not yet collected,
+   * save backups, uploads, requests, activity, telemetry, messages, sync data, events and its apps' own backups
+   * (whatever their mode). Its tokens end at once; the rest goes when the requests under way have ended, which this
+   * waits for, and its streams end. For a server's own pages; the administration API's DELETE does the same after its
+   * checks. AccountError 404 for an unknown account, 409 for one the store will not delete, or when it deletes none.
    */
-  protected async deleteUser(request: ServerRequest, account: Account, name: string): Promise<ServerResponse> {
-    const accounts = this.accounts as Accounts;
-    if (request.query.get("confirm") !== name)
-      throw badRequest("confirm repeats the account's name: ?confirm=<name> (SPEC.md § 5.7).");
-    if (account.name === name) throw new HttpProblem(409, "conflict", "An account cannot delete itself.");
-    if ((await accounts.user(name)) === undefined) throw notFound("No such account.");
+  async deleteAccount(name: string): Promise<void> {
+    const accounts = this.accounts;
+    if (accounts === undefined) throw new TypeError("this server keeps no accounts");
     if (accounts.deleteUser === undefined)
-      throw new HttpProblem(
+      throw new AccountError(
         409,
         "conflict",
         "This server's accounts are not deleted here: remove it where it is defined.",
       );
-    try {
-      if (!(await accounts.deleteUser(name))) throw notFound("No such account.");
-    } catch (e) {
-      if (e instanceof AccountError) throw new HttpProblem(e.status, e.code, e.detail);
-      throw e;
-    }
+    if (!(await accounts.deleteUser(name))) throw new AccountError(404, "not_found", "No such account.");
     await this.underway.settle(); // a request that had read its token may still write for it
-    // Its save backups, uploads, requests, sync data, activity, telemetry, messages, events and its apps' own backups (whatever
-    // their mode) with it (SPEC.md § 5.7, L-5.7-6, L-5.7-7).
+    // All that is kept of it (L-5.7-6, L-5.7-7).
+    this.desk?.forgetUser(name);
     await this.syncStore?.forget(name);
     await this.saveStore?.forget(name);
     await this.requestStore?.forget(name);
@@ -232,6 +226,23 @@ export abstract class AppAdmin extends AppTelemetry {
     this.hub?.wake(); // its streams end (SPEC.md § 18.1)
     // Last: a store in a folder says 503 when its index is of a newer schema.
     await this.changingAppBackups(async () => this.appBackupStore?.forget(name));
+  }
+
+  /**
+   * DELETE an account (SPEC.md § 5.7): `confirm` repeats its name (400
+   * otherwise), never the caller's own (409); the rest is deleteAccount().
+   */
+  protected async deleteUser(request: ServerRequest, account: Account, name: string): Promise<ServerResponse> {
+    if (request.query.get("confirm") !== name)
+      throw badRequest("confirm repeats the account's name: ?confirm=<name> (SPEC.md § 5.7).");
+    if (account.name === name) throw new HttpProblem(409, "conflict", "An account cannot delete itself.");
+    if ((await (this.accounts as Accounts).user(name)) === undefined) throw notFound("No such account.");
+    try {
+      await this.deleteAccount(name);
+    } catch (e) {
+      if (e instanceof AccountError) throw new HttpProblem(e.status, e.code, e.detail);
+      throw e;
+    }
     return emptyResponse(request);
   }
 
