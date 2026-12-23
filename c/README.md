@@ -490,9 +490,11 @@ the app's HTTP server does two things for events, as the C++ POSIX adapter does:
 `lantern_server_response_is_stream()` is stepped (`lantern_server_response_step()`, every few tens of
 milliseconds, writing what it says until it gives false or the client leaves), and one that
 `lantern_server_response_hold()` is a long poll to hold until `lantern_server_event_mark()` changes or its time is
-up, then handed to `lantern_server_handle()` again with `resumed` and `waited_ms` set.
+up, then handed to `lantern_server_handle()` again with `resumed` and `waited_ms` set; its token is looked at
+again, and is a 401 or a 403 once revoked, or its account deleted or frozen.
 `lantern_server_shutdown()` ends the streams (`shutdown`) and frees the held requests before the server stops. The
-events are kept in memory: an id of a previous run is a 410. The demo does all of this (a cheat set written
+events are kept in memory: an id of a previous run is a 410, and those of an account that is deleted are erased
+with it. The demo does all of this (a cheat set written
 or deleted is a `library` event).
 Since version 19, `lantern_server_options.sync` offers the sync data of § 20 for the scopes `sync.read` and `sync.write`:
 the overview with the device's id, the collections `wishes` and `installed` read whole or after a revision, written with

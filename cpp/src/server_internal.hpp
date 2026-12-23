@@ -293,6 +293,7 @@ struct EventHub
     std::uint64_t floor = 0; // the ids at or below it are gone
     std::size_t keep    = 0;
     bool stopping       = false;
+    bool log_behind     = false; // the event log still has what forget_events() erased here
     std::pmr::deque<EventRecord> events;
     std::pmr::unordered_map<String, std::uint32_t> streams;
     // Changes with each event and when the server stops: what an adapter waits on.
@@ -1048,7 +1049,10 @@ void record_request_event(const ServerState& state, const StoredRequest& request
 // each account's own count, given to it alone.
 void record_message_event(
     const ServerState& state, const StoredMessage* message, std::span<const UnreadCount> counts);
-// Makes the streams look at their token again.
+// Erases what the events say of an account that is deleted (L-5.7-7), in the event log too; the other
+// accounts' events and every id stay good.
+[[nodiscard]] Result<void> forget_events(const ServerState& state, std::string_view user);
+// Makes the streams and the held long polls look at their token again.
 void wake_streams(const ServerState& state);
 // An event as a line of the event log (persist.hpp).
 [[nodiscard]] String event_line(const EventRecord& record, const Allocator& allocator);

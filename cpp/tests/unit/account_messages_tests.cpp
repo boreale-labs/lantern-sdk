@@ -815,6 +815,196 @@ TEST_CASE("messages: the event comes back from the log with each account's count
     shelf.server.reset(); // before its log
 }
 
+namespace
+{
+
+// The `events` a caller reads after `since`, as the answer has them: each with its id.
+std::string told(const Shelf& shelf, std::string_view who, const std::string& since)
+{
+    const Reply reply = shelf.get(who, "/changes?since=" + since + "&wait=0");
+    REQUIRE(reply.status() == 200);
+    const std::string body(reply.response.body);
+    return body.substr(body.find(R"("events":)"));
+}
+
+// The id of the last event of `events`.
+std::string last_id(const std::string& events)
+{
+    constexpr std::string_view mark = R"({"id":")";
+    const std::size_t at            = events.rfind(mark);
+    REQUIRE(at != std::string::npos);
+    return events.substr(at + mark.size(), events.find('"', at + mark.size()) - at - mark.size());
+}
+
+bool holds_account(MemoryBlobStore& blobs, std::string_view name)
+{
+    const auto kept = blobs.read("events", 1 << 20, {});
+    REQUIRE(kept);
+    REQUIRE(*kept);
+    return (*kept)->contains("\"" + std::string(name) + "\"");
+}
+
+// lea's account is deleted, then made again, with a device of its own.
+void delete_and_remake_lea(Shelf& shelf, std::uint16_t status = 204)
+{
+    CHECK(shelf.go("ada", "DELETE", "/admin/users/lea?confirm=lea").status() == status);
+    REQUIRE(shelf.accounts.add_account("lea", all, false, start));
+    shelf.pair("lea2", "lea", all);
+}
+
+const std::string ask_absent
+    = R"({"schema":1,"platform":"switch","title_id":")" + std::string(absent) + "\"}";
+
+} // namespace
+
+// L-5.7-7
+TEST_CASE("events: an account made again reads nothing of the former one's")
+{
+    for (const bool logged : { false, true })
+    {
+        CAPTURE(logged);
+        MemoryBlobStore blobs;
+        Shelf shelf;
+        DurableEventLog log(blobs);
+        if (logged)
+            shelf.options.event_log = &log;
+        shelf.remake();
+        const std::string since = shelf.since("lea");
+        CHECK(shelf.answer(R"("everyone":true)").status() == 201);
+        CHECK(shelf.write("noa", R"("body":"Hello")").status() == 201);
+        const std::string middle = last_id(told(shelf, "noa", since));
+        CHECK(shelf.write("lea", R"("body":"Hello")").status() == 201);
+        CHECK(shelf.answer(R"("user":"lea")").status() == 201);
+        CHECK(shelf.go("lea", "POST", "/requests", ask_absent).status() == 201);
+        const std::string end = last_id(told(shelf, "lea", since));
+        CHECK(shelf.events("lea", since).size() == 3);
+        CHECK(told(shelf, "ada", since).contains(R"("user":"lea")"));
+        const std::string noa = told(shelf, "noa", since);
+        if (logged)
+            CHECK(holds_account(blobs, "lea"));
+
+        delete_and_remake_lea(shelf);
+        const auto check = [&]
+        {
+            CHECK(told(shelf, "lea2", since).starts_with(R"("events":[])"));
+            CHECK_FALSE(told(shelf, "ada", since).contains("lea"));
+            CHECK(told(shelf, "ada", since).contains(R"("user":"noa")"));
+            // The others' are as they were, and every id still resumes, that of an erased event too
+            CHECK(told(shelf, "noa", since) == noa);
+            CHECK(told(shelf, "noa", middle).starts_with(R"("events":[])"));
+            CHECK(told(shelf, "noa", end).starts_with(R"("events":[])"));
+        };
+        check();
+        if (logged)
+        {
+            CHECK_FALSE(holds_account(blobs, "lea"));
+            shelf.server.reset();
+            DurableEventLog again(blobs);
+            shelf.options.event_log = &again;
+            shelf.remake();
+            check();
+            CHECK(shelf.write("lea2", R"("body":"Hello again")").status() == 201);
+            CHECK(shelf.events("lea2", end).size() == 1);
+            shelf.server.reset(); // before its log
+        }
+        else
+        {
+            CHECK(shelf.write("lea2", R"("body":"Hello again")").status() == 201);
+            CHECK(shelf.events("lea2", end).size() == 1);
+        }
+    }
+}
+
+namespace
+{
+
+// A log over memory whose writes fail while `down`.
+class FailingLog final : public EventLog
+{
+  public:
+    explicit FailingLog(BlobStore& blobs)
+        : log_(blobs)
+    {
+    }
+    bool down = false;
+
+    Result<std::optional<EventLogContents>> load(const Allocator& allocator) override
+    {
+        return log_.load(allocator);
+    }
+    Result<void> reset(std::string_view epoch, std::uint64_t floor, std::span<const String> lines) override
+    {
+        return down ? fail(Category::storage, "the disk is full") : log_.reset(epoch, floor, lines);
+    }
+    Result<void> append(std::string_view line) override
+    {
+        return down ? fail(Category::storage, "the disk is full") : log_.append(line);
+    }
+    Result<void> trim(std::uint64_t floor) override { return log_.trim(floor); }
+
+  private:
+    DurableEventLog log_;
+};
+
+} // namespace
+
+TEST_CASE("events: a log that cannot erase an account's says so, and does with the next event")
+{
+    MemoryBlobStore blobs;
+    FailingLog log(blobs);
+    Shelf shelf;
+    shelf.options.event_log = &log;
+    shelf.remake();
+    const std::string since = shelf.since("lea");
+    CHECK(shelf.write("lea", R"("body":"Hello")").status() == 201);
+    log.down = true;
+    delete_and_remake_lea(shelf, 500);
+    CHECK(told(shelf, "lea2", since).starts_with(R"("events":[])"));
+    CHECK(holds_account(blobs, "lea"));
+    log.down = false;
+    CHECK(shelf.write("noa", R"("body":"Hello")").status() == 201);
+    CHECK_FALSE(holds_account(blobs, "lea"));
+    CHECK(holds_account(blobs, "noa"));
+    shelf.server.reset(); // before its log
+}
+
+// A held long poll is asked again when the mark moves, and its token is then looked at again.
+TEST_CASE("events: a long poll that waits ends with its token or its account")
+{
+    Shelf shelf;
+    const auto wait = [&](std::string_view who, const std::string& since)
+    {
+        const Reply held = shelf.get(who, "/changes?since=" + since + "&wait=30");
+        CHECK(held.response.hold_ms == 30'000);
+        CHECK(held.response.hold_mark == shelf.server->event_mark());
+        return held.response.hold_mark;
+    };
+    const auto again = [&](std::string_view who, const std::string& since)
+    { return shelf.go(who, "GET", "/changes?since=" + since + "&wait=30"); };
+
+    // Revoked
+    std::string since  = shelf.since("lea");
+    std::uint64_t mark = wait("lea", since);
+    CHECK(shelf.go("ada", "DELETE", "/admin/devices/" + shelf.device_id("lea")).status() == 204);
+    CHECK(shelf.server->event_mark() != mark);
+    refused(again("lea", since), 401, "unauthorized");
+
+    // Deleted, and made again: the former device is not the new account's
+    shelf.pair("tablet", "lea", all);
+    since = shelf.since("tablet");
+    mark  = wait("tablet", since);
+    delete_and_remake_lea(shelf);
+    CHECK(shelf.server->event_mark() != mark);
+    refused(again("tablet", since), 401, "unauthorized");
+
+    // Frozen
+    since = shelf.since("noa");
+    mark  = wait("noa", since);
+    CHECK(shelf.go("ada", "PATCH", "/admin/users/noa", R"({"schema":1,"state":"frozen"})").status() == 200);
+    CHECK(shelf.server->event_mark() != mark);
+    refused(again("noa", since), 403, "account_frozen");
+}
+
 TEST_CASE("messages: the app's own pages write")
 {
     Shelf shelf;

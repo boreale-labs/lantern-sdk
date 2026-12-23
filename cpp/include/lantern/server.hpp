@@ -1294,8 +1294,9 @@ class Server
     // and ends, and the held long polls answer at once. Later streams begin
     // with `shutdown`.
     void shutdown() const;
-    // A number that changes whenever an event is recorded or the server shuts
-    // down: the adapter compares it with ServerResponse::hold_mark.
+    // A number that changes whenever an event is recorded, a device is
+    // revoked, an account is changed or deleted, or the server shuts down: the
+    // adapter compares it with ServerResponse::hold_mark.
     [[nodiscard]] std::uint64_t event_mark() const noexcept;
 
   private:
