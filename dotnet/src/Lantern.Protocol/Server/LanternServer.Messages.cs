@@ -470,7 +470,7 @@ public sealed partial class LanternServer
     /// The event <c>message</c> for this caller (SPEC.md § 18.2): to an account it is about, with its own counts; to an
     /// admin, with whose conversation it is, when a message was written. <c>null</c> for anyone else.
     /// </summary>
-    private static JsonObject? MessageEventFor(Caller caller, HubEvent e)
+    private static JsonObject? MessageEventFor(Caller caller, StoredEvent e)
     {
         var unread = caller.Name is { } name && caller.Scopes.Contains("messages") ? (e.Data["unread"] as JsonObject)?[name] : null;
         var admin = e.Data.ContainsKey("id") && caller.Scopes.Contains("admin");

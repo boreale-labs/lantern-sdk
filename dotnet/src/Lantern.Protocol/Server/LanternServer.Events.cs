@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -42,7 +43,7 @@ public sealed partial class LanternServer
             return;
         }
 
-        _hub?.Emit("library", [], changes: changes, position: JournalPosition());
+        Record("library", [], changes: changes);
         if (_requests is { } store)
         {
             await _requestsLock.RunAsync(async () =>
@@ -53,19 +54,35 @@ public sealed partial class LanternServer
         }
     }
 
-    /// <summary>A token of <c>changes</c> and of events: the journal's position and the event's place.</summary>
+    /// <summary>Records an event, for its type's scope unless the <paramref name="audience"/> says another.</summary>
+    private void Record(string type, JsonObject data, EventAudience? audience = null, IReadOnlyList<LibraryChange>? changes = null)
+    {
+        if (_hub is null)
+        {
+            return;
+        }
+
+        audience ??= new EventAudience();
+        var position = JournalPosition(); // read before the store is held: a library may tell of a change while it holds itself
+        _hub.Emit(type, data, seq => EventToken(seq, position), audience with { Scope = audience.Scope ?? EventScopes.GetValueOrDefault(type) }, changes);
+    }
+
+    /// <summary>
+    /// A token of <c>changes</c> and of events: the journal's position and the event's place, in the form of the Python library,
+    /// which may have written the events of a store, or read them next.
+    /// </summary>
     private string EventToken(int seq, int position) => _forms.Seal("s", new JsonObject
     {
         ["e"] = _library.Journal?.Epoch ?? string.Empty,
         ["n"] = position,
-        ["h"] = _hub!.Epoch,
-        ["v"] = seq,
+        ["v"] = new JsonArray(_hub!.Epoch, seq),
     });
 
     /// <summary>The event a stream or a long poll starts after: <paramref name="since"/>'s, or now's; 400 for one never given, 410 for one too old.</summary>
     private int EventStart(string? since)
     {
         var hub = _hub!;
+        long seq = 0;
         if (since is null)
         {
             return hub.Seq;
@@ -76,12 +93,9 @@ public sealed partial class LanternServer
             throw ServerProblemException.BadRequest("Unknown event id: one this server never gave.");
         }
 
-        if (raw["v"] is not JsonValue number || !number.TryGetValue<long>(out var seq) || seq < 0 || seq > int.MaxValue)
-        {
-            throw ServerProblemException.BadRequest("Unknown event id.");
-        }
-
-        var same = raw["h"] is JsonValue h && h.TryGetValue<string>(out var epoch) && epoch == hub.Epoch;
+        // One this server gave that names no event of this journal: given without events, or by a version before this form
+        var same = raw["v"] is JsonArray and [JsonValue h, JsonValue v] && h.TryGetValue<string>(out var epoch) && epoch == hub.Epoch
+            && v.TryGetValue(out seq);
         if (!same || seq < hub.Floor)
         {
             throw ServerProblemException.Gone("This id is too old: read again, then connect without it.");
@@ -91,9 +105,9 @@ public sealed partial class LanternServer
     }
 
     /// <summary>The events after <paramref name="after"/> that <paramref name="caller"/> may see (SPEC.md § 18.2), each with its data for them.</summary>
-    private async Task<List<(HubEvent Event, JsonObject Data)>> VisibleAsync(Caller caller, string? platform, int after, CancellationToken ct)
+    private async Task<List<(StoredEvent Event, JsonObject Data)>> VisibleAsync(Caller caller, string? platform, int after, CancellationToken ct)
     {
-        var found = new List<(HubEvent, JsonObject)>();
+        var found = new List<(StoredEvent, JsonObject)>();
         Hider? hider = null;
         foreach (var e in _hub!.After(after))
         {
@@ -102,7 +116,7 @@ public sealed partial class LanternServer
                 continue;
             }
 
-            if (e.Event == "message" && e.Audience.Scope is null)
+            if (e.Event == "message" && e.Audience.Scope is null or "messages")
             {
                 if (caller.State != CallerState.Frozen && MessageEventFor(caller, e) is { } told)
                 {
@@ -218,22 +232,23 @@ public sealed partial class LanternServer
     /// <summary><c>GET &lt;base&gt;/v1/events</c> (SPEC.md § 18.1): the stream.</summary>
     private Task<ServerReply> EventsAsync(ServerRequest request, Caller caller, CancellationToken ct)
     {
-        var hub = _hub!;
         var options = _eventOptions!;
         var q = Query(request);
         var platform = PlatformOf(request, q, required: false);
         var lastId = request.Headers["Last-Event-ID"]?.Trim();
-        var last = EventStart(q.GetValueOrDefault("since") ?? (string.IsNullOrEmpty(lastId) ? null : lastId));
+        var since = q.GetValueOrDefault("since") ?? (string.IsNullOrEmpty(lastId) ? null : lastId);
+        var position = JournalPosition();
+        var last = EventStart(since);
+        var ready = since ?? EventToken(last, position);
         var release = TakeSlot(SlotKey(request), options);
 
-        var startPosition = JournalPosition();
         var headers = new Headers();
         headers.Set("Content-Type", "text/event-stream; charset=utf-8");
         headers.Set("Cache-Control", "no-store");
         headers.Set("X-Accel-Buffering", "no");
         headers.Set("Vary", "Authorization, Lantern-Platform");
         var body = new LiveBody(
-            token => Guarded(StreamAsync(request, caller, platform, last, startPosition, token), request, token),
+            token => Guarded(StreamAsync(request, caller, platform, last, ready, token), request, token),
             release);
         return Task.FromResult(new ServerReply(200, headers, body));
     }
@@ -331,20 +346,22 @@ public sealed partial class LanternServer
     }
 
     private async IAsyncEnumerable<ReadOnlyMemory<byte>> StreamAsync(
-        ServerRequest request, Caller first, string? platform, int from, int startPosition, [EnumeratorCancellation] CancellationToken ct)
+        ServerRequest request, Caller first, string? platform, int from, string ready, [EnumeratorCancellation] CancellationToken ct)
     {
         var hub = _hub!;
         var options = _eventOptions!;
         var current = first;
         var last = from;
         yield return Encoding.UTF8.GetBytes(Text.Format($"retry: {options.Retry * 1000}\n\n"));
-        var at = hub.After(last - 1).Where(e => e.Seq == last).ToList();
-        yield return Sse(EventToken(last, at.Count == 0 ? startPosition : at[0].Position), "ready", new JsonObject { ["schema"] = Documents.Schema });
-        var ends = DateTime.UtcNow.AddSeconds(options.Lifetime);
-        var beat = DateTime.UtcNow;
+        yield return Sse(ready, "ready", new JsonObject { ["schema"] = Documents.Schema });
+        // Not the time of day, which a machine that sets its clock moves
+        var opened = Stopwatch.GetTimestamp();
+        var lifetime = TimeSpan.FromSeconds(options.Lifetime);
+        var beat = opened;
         var beating = TimeSpan.FromSeconds(options.Heartbeat);
         while (!ct.IsCancellationRequested)
         {
+            var position = JournalPosition();
             var top = hub.Seq;
             foreach (var (e, data) in await VisibleAsync(current, platform, last, ct).ConfigureAwait(false))
             {
@@ -353,21 +370,32 @@ public sealed partial class LanternServer
                     break;
                 }
 
-                yield return Sse(EventToken(e.Seq, e.Position), e.Event, data);
-                beat = DateTime.UtcNow;
+                yield return Sse(e.Id, e.Event, data);
+                beat = Stopwatch.GetTimestamp();
             }
 
             last = top;
-            if (hub.Stopping)
+            if (hub.Stopping is { } retry)
             {
-                var end = hub.After(0).LastOrDefault(e => e.Event == "shutdown");
-                yield return Sse(
-                    EventToken(end?.Seq ?? hub.Seq, end?.Position ?? 0),
-                    "shutdown",
-                    end is null ? new JsonObject { ["schema"] = Documents.Schema, ["retry"] = 30 } : end.Data);
+                yield return Sse(EventToken(last, position), "shutdown", new JsonObject { ["schema"] = Documents.Schema, ["retry"] = retry });
                 yield break;
             }
 
+            if (Stopwatch.GetElapsedTime(beat) >= beating)
+            {
+                yield return Encoding.UTF8.GetBytes(": heartbeat\n\n");
+                beat = Stopwatch.GetTimestamp();
+            }
+
+            if (Stopwatch.GetElapsedTime(opened) >= lifetime)
+            {
+                yield break;
+            }
+
+            var left = beating - Stopwatch.GetElapsedTime(beat);
+            await hub.WaitAsync(last, left < TimeSpan.FromMilliseconds(50) ? TimeSpan.FromMilliseconds(50) : left, ct).ConfigureAwait(false);
+
+            // Before anything more is read for it: its account may have been deleted, and another made with the same name
             var still = await StillAllowedAsync(request, ct).ConfigureAwait(false);
             if (still is null)
             {
@@ -375,19 +403,6 @@ public sealed partial class LanternServer
             }
 
             current = still;
-            if (DateTime.UtcNow - beat >= beating)
-            {
-                yield return Encoding.UTF8.GetBytes(": heartbeat\n\n");
-                beat = DateTime.UtcNow;
-            }
-
-            if (DateTime.UtcNow >= ends)
-            {
-                yield break;
-            }
-
-            var left = beating - (DateTime.UtcNow - beat);
-            await hub.WaitAsync(left < TimeSpan.FromMilliseconds(50) ? TimeSpan.FromMilliseconds(50) : left, ct).ConfigureAwait(false);
         }
     }
 
@@ -408,9 +423,19 @@ public sealed partial class LanternServer
 
         var platform = PlatformOf(request, q, required: false);
         var start = EventStart(since);
+
+        // Of a journal that is gone, the changes since the token cannot be told: 410
+        var journal = Allows(caller, ScopeOfFamily("changes")) ? _library.Journal : null;
+        int ChangesAfter() => SincePosition("s", since, journal.Epoch, journal.Oldest, journal.Position);
+        if (journal is not null)
+        {
+            ChangesAfter();
+        }
+
         var seconds = int.Parse(wait, System.Globalization.CultureInfo.InvariantCulture);
-        var deadline = DateTime.UtcNow.AddSeconds(Math.Min(seconds, options.Wait));
-        List<(HubEvent Event, JsonObject Data)> found;
+        var limit = TimeSpan.FromSeconds(Math.Min(seconds, options.Wait));
+        var asked = Stopwatch.GetTimestamp();
+        List<(StoredEvent Event, JsonObject Data)> found;
         int top;
         // A waiting poll holds a slot like a stream does, as many as a stream's (SPEC.md § 18.4), counted apart.
         var release = TakeSlot("p:" + SlotKey(request), options);
@@ -421,14 +446,18 @@ public sealed partial class LanternServer
                 top = hub.Seq;
                 var seen = top;
                 found = [.. (await VisibleAsync(caller, platform, start, ct).ConfigureAwait(false)).Where(f => f.Event.Seq <= seen)];
-                var left = deadline - DateTime.UtcNow;
-                if (found.Count > 0 || left <= TimeSpan.Zero || hub.Stopping)
+                var left = limit - Stopwatch.GetElapsedTime(asked);
+                if (found.Count > 0 || left <= TimeSpan.Zero || hub.Stopping is not null)
                 {
                     break;
                 }
 
-                await hub.WaitAsync(left, ct).ConfigureAwait(false);
+                await hub.WaitAsync(top, left, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
+
+                // Its account may have been deleted meanwhile, and another made with the same name: 401, or 403 when it is frozen
+                caller = await CallerOfAsync(request, ct, signed: false).ConfigureAwait(false);
+                Allow(caller, "events");
             }
         }
         finally
@@ -438,24 +467,13 @@ public sealed partial class LanternServer
 
         IReadOnlyList<App> added = [];
         IReadOnlyList<string> removed = [];
-        var journal = _library.Journal;
         var position = JournalPosition();
         if (journal is not null && Allows(caller, ScopeOfFamily("changes")))
         {
-            if (_forms.Open("s", since) is JsonObject opened &&
-                opened["e"] is JsonValue e && e.TryGetValue<string>(out var epoch) && epoch == journal.Epoch &&
-                opened["n"] is JsonValue n && n.TryGetValue<long>(out var after) && after >= journal.Oldest && after <= position)
-            {
-                var changes = await journal.AppChangesAsync((int)after, platform, ct).ConfigureAwait(false);
-                var hider = await HiderAsync(caller, ct).ConfigureAwait(false);
-                added = [.. changes.Added.Where(a => a.Platform != "web" && !hider.Hides(a.Platform, a.TitleId)).Select(Complete)];
-                removed = changes.Removed;
-            }
-        }
-
-        if (found.Count > 0)
-        {
-            position = found[^1].Event.Position;
+            var changes = await journal.AppChangesAsync(ChangesAfter(), platform, ct).ConfigureAwait(false);
+            var hider = await HiderAsync(caller, ct).ConfigureAwait(false);
+            added = [.. changes.Added.Where(a => a.Platform != "web" && !hider.Hides(a.Platform, a.TitleId)).Select(Complete)];
+            removed = changes.Removed;
         }
 
         var document = new Changes
@@ -463,11 +481,11 @@ public sealed partial class LanternServer
             Schema = Documents.Schema,
             Added = added,
             Removed = removed,
-            Since = EventToken(found.Count == 0 ? top : found[^1].Event.Seq, position),
+            Since = found.Count == 0 ? EventToken(top, position) : found[^1].Event.Id,
         }.ToJson();
         document["events"] = new JsonArray([.. found.Select(f => (JsonNode?)new JsonObject
         {
-            ["id"] = EventToken(f.Event.Seq, f.Event.Position),
+            ["id"] = f.Event.Id,
             ["event"] = f.Event.Event,
             ["data"] = f.Data.DeepClone(),
         })]);

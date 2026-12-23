@@ -222,12 +222,13 @@ public sealed partial class LanternServer
         };
         var account = await admin.UpdateUserAsync(name, frozen, body.Scopes is { } given ? ScopesOf(given, "scopes") : null, ct).ConfigureAwait(false)
             ?? throw ServerProblemException.NotFound("No such account.");
+        _hub?.Wake(); // its streams and long polls look again at what it may read
         return JsonReply(request, 200, (await UserDocAsync(gate, account, Documents.Schema, ct).ConfigureAwait(false)).ToJson());
     }
 
     /// <summary>
     /// <c>DELETE &lt;base&gt;/v1/admin/users/{name}?confirm=&lt;name&gt;</c> (SPEC.md § 5.7): the account, its devices,
-    /// invitations, pairings waiting, save backups, requests, activity, messages and sync data go at once (L-5.7-7).
+    /// invitations, pairings waiting, save backups, requests, activity, messages, sync data and events go at once (L-5.7-7).
     /// </summary>
     private async Task<ServerReply> DeleteUserRouteAsync(ServerRequest request, Caller caller, Gate gate, string name, CancellationToken ct)
     {
@@ -254,7 +255,7 @@ public sealed partial class LanternServer
     /// <summary>
     /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations, pairings approved
     /// and not yet collected, save backups, its apps' own backups (whatever their mode), requests, activity, messages,
-    /// telemetry and sync data. For an application's own pages; the administration API's <c>DELETE</c> does the same after its checks.
+    /// telemetry, sync data and events. For an application's own pages; the administration API's <c>DELETE</c> does the same after its checks.
     /// </summary>
     /// <exception cref="ServerProblemException">404 for an unknown account, 409 for one the store will not delete or when this server has no administration of accounts.</exception>
     public async Task DeleteAccountAsync(string name, CancellationToken cancellationToken = default)
@@ -301,7 +302,7 @@ public sealed partial class LanternServer
             await telemetry.ForgetAsync(name, cancellationToken).ConfigureAwait(false);
         }
 
-        _hub?.Wake(); // its streams end now
+        _hub?.Forget(name); // its streams end now
     }
 
     /// <summary>

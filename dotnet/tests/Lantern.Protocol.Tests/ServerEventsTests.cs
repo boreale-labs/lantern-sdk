@@ -14,7 +14,7 @@ public sealed class ServerEventsTests
 {
     private const string Api = DemoLibrary.Base + "/v1";
 
-    private static readonly string[] AllScopes = ["library", "saves", "requests", "admin", "sync.read", "sync.write"];
+    private static readonly string[] AllScopes = ["library", "saves", "requests", "admin", "sync.read", "sync.write", "messages"];
 
     /// <summary>A private server of the demo library with events, and a bearer token (no device key) for each caller it is asked for.</summary>
     internal sealed class Rig
@@ -23,7 +23,7 @@ public sealed class ServerEventsTests
         private readonly MemoryAccounts _accounts = new();
         private int _devices;
 
-        public Rig(EventOptions? events = null, Func<long>? clock = null, MemoryLibrary? library = null, ISyncStore? sync = null)
+        public Rig(EventOptions? events = null, Func<long>? clock = null, MemoryLibrary? library = null, ISyncStore? sync = null, byte[]? secret = null, IMessageStore? messages = null)
         {
             Library = library ?? DemoLibrary.Create();
             Server = new LanternServer(
@@ -40,6 +40,8 @@ public sealed class ServerEventsTests
                     Events = events ?? new EventOptions(),
                     Peers = new PeersOptions(),
                     Clock = clock,
+                    Secret = secret,
+                    Messages = messages,
                 });
         }
 
@@ -335,6 +337,148 @@ public sealed class ServerEventsTests
         Assert.Equal(400, (await rig.AskAsync(token, "GET", Api + "/events", "since=" + Uri.EscapeDataString(foreign))).Reply.Status);
     }
 
+    private static string Since(string token, int wait = 0) => FormattableString.Invariant($"since={Uri.EscapeDataString(token)}&wait={wait}");
+
+    private static string EventsToken(JsonObject? json) => json!["since"]!.GetValue<string>();
+
+    private static List<string> Ids(JsonObject? json) => [.. json!["events"]!.AsArray().Select(e => e!["id"]!.GetValue<string>())];
+
+    /// <summary>With the same secret, over stores that were kept. L-6.4-1, L-6.4-2, L-18.1-1, L-18.1-4</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnIdHoldsForAServerStartedAgainOverItsEvents(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var secret = Enumerable.Repeat((byte)5, 32).ToArray();
+        async Task<(Rig Rig, string Token)> Start(IEventStore? events, IChangeLog? journal, byte[]? sealedWith)
+        {
+            var rig = new Rig(new EventOptions { Store = events }, library: DemoLibrary.Create(journal: journal), secret: sealedWith);
+            return (rig, (await rig.TokenAsync("mila", ["library", "saves"])).Token);
+        }
+
+        var (first, before) = await Start(stores.Events, stores.Journal, secret);
+        var since = (await first.AskAsync(before, "GET", Api + "/changes")).Json!["since"]!.GetValue<string>();
+        var app = (await first.Library.AppsAsync())[0];
+        first.Library.RemoveApp(app.Id);
+        first.Server.Emit("save", new JsonObject { ["title_id"] = "0100AB1200010000" });
+        first.Server.Shutdown();
+
+        var (again, token) = await Start(stores.Events, stores.Journal, secret);
+        var (open, _) = await again.AskAsync(token, "GET", Api + "/events", tune: h => h.Set("Last-Event-ID", since));
+        var lines = await ReadAsync(open, l => l.Contains("event: save") && l[^1].Length == 0);
+        Assert.Contains("id: " + since, lines); // `ready` is where it starts
+        Assert.DoesNotContain("event: shutdown", lines);
+        var missed = (await again.AskAsync(token, "GET", Api + "/changes", Since(since))).Json;
+        Assert.All(Ids(missed), id => Assert.Contains("id: " + id, lines));
+        Assert.Contains("save", missed!["events"]!.AsArray().Select(e => e!["event"]!.GetValue<string>()));
+        Assert.Contains(app.Id, missed["removed"]!.AsArray().Select(r => r!.GetValue<string>()));
+        Assert.Equal(Ids(missed)[^1], missed["since"]!.GetValue<string>());
+        Assert.Empty(Ids((await again.AskAsync(token, "GET", Api + "/changes", Since(missed["since"]!.GetValue<string>()))).Json));
+
+        // What the library's own journal no longer knows cannot be told; the stream, which does not tell it, goes on
+        var (forgot, third) = await Start(stores.Events, null, secret);
+        Assert.Equal(410, (await forgot.AskAsync(third, "GET", Api + "/changes", Since(since))).Reply.Status);
+        var (stream, _) = await forgot.AskAsync(third, "GET", Api + "/events", "since=" + Uri.EscapeDataString(since));
+        Assert.Equal(200, stream.Status);
+        await ((LiveBody)stream.Body).DisposeAsync();
+
+        // By default, a restart makes every id too old, and one sealed with another secret is none
+        var (bare, fourth) = await Start(null, stores.Journal, secret);
+        Assert.Equal(410, (await bare.AskAsync(fourth, "GET", Api + "/events", "since=" + Uri.EscapeDataString(since))).Reply.Status);
+        var (other, fifth) = await Start(stores.Events, stores.Journal, null);
+        Assert.Equal(400, (await other.AskAsync(fifth, "GET", Api + "/events", "since=" + Uri.EscapeDataString(since))).Reply.Status);
+    }
+
+    [Fact]
+    public async Task AnEventOfAnotherProcessReachesThoseThatWait()
+    {
+        using var folder = new TempFolder();
+        using var ours = new SqliteEvents(folder.File("events"));
+        using var theirs = new SqliteEvents(folder.File("events"));
+        using var journal = new SqliteJournal(folder.File("journal"));
+        var secret = new byte[32];
+        var rig = new Rig(new EventOptions { Store = ours }, library: DemoLibrary.Create(journal: journal), secret: secret);
+        var other = new Rig(new EventOptions { Store = theirs }, library: DemoLibrary.Create(journal: journal), secret: secret);
+        var (token, _) = await rig.TokenAsync("mila", ["library", "saves"]);
+        var since = EventsToken((await rig.AskAsync(token, "GET", Api + "/changes")).Json);
+        for (var round = 1; round <= 2; round++)
+        {
+            // Twice: it looks again after nobody waited for a while
+            var (open, _) = await rig.AskAsync(token, "GET", Api + "/events");
+            var stream = ReadAsync(open, l => l.Contains("event: save"));
+            var poll = rig.AskAsync(token, "GET", Api + "/changes", Since(since, 30));
+            await Task.Delay(500);
+            Assert.False(stream.IsCompleted);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            other.Server.Emit("save", new JsonObject { ["n"] = round });
+            var id = theirs.After(round - 1).Single().Id;
+            Assert.Contains("id: " + id, await stream);
+            var answer = (await poll).Json;
+            Assert.Equal([id], Ids(answer));
+            since = EventsToken(answer);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5));
+            await Task.Delay(500);
+        }
+    }
+
+    /// <summary>An event that came just before one waits for it is not waited for.</summary>
+    [Fact]
+    public async Task AnEventThatIsThereIsNotWaitedFor()
+    {
+        var hub = new EventHub(new MemoryEvents(), 10);
+        hub.Emit("save", [], _ => "s_1", new EventAudience());
+        await hub.WaitAsync(0, TimeSpan.FromMinutes(5)).WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<TimeoutException>(() => hub.WaitAsync(1, TimeSpan.FromMinutes(5)).WaitAsync(TimeSpan.FromMilliseconds(200)));
+    }
+
+    /// <summary>An account made with the name of a deleted one reads nothing of it, and no one else does. L-5.7-7</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheEventsOfADeletedAccountGoWithIt(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var rig = new Rig(new EventOptions { Store = stores.Events }, messages: stores.Messages);
+        string[] scopes = ["library", "saves", "requests", "messages"];
+        var (lea, _) = await rig.TokenAsync("lea", scopes);
+        var (noa, _) = await rig.TokenAsync("noa", scopes);
+        var (admin, _) = await rig.TokenAsync("boss", ["library", "admin"]);
+        var since = EventsToken((await rig.AskAsync(lea, "GET", Api + "/changes")).Json);
+        async Task<List<JsonObject>> Read(string token)
+        {
+            var (reply, json) = await rig.AskAsync(token, "GET", Api + "/changes", Since(since));
+            Assert.Equal(200, reply.Status);
+            return [.. json!["events"]!.AsArray().Select(e => e!.AsObject())];
+        }
+
+        rig.Server.Emit("save", new JsonObject { ["title_id"] = "0100AB1200010000" }, new EventAudience { User = "lea" });
+        Assert.Equal(201, (await rig.AskAsync(lea, "POST", Api + "/requests", body: new JsonObject { ["schema"] = 1, ["platform"] = "switch", ["title_id"] = "0100EE5600030000" })).Reply.Status);
+        Assert.Equal(201, (await rig.AskAsync(lea, "POST", Api + "/messages", body: new JsonObject { ["schema"] = 1, ["client_id"] = "client-0000000001", ["body"] = "Is it coming?" })).Reply.Status);
+        await rig.Server.WriteMessageAsync(new AdminMessageCreate { Schema = 1, ClientId = "client-0000000002", Body = "Tonight.", Everyone = true, Author = "Ada" });
+        Assert.Equal(["save", "request", "message", "message"], (await Read(lea)).Select(e => (string?)e["event"]));
+        Assert.Contains(await Read(admin), e => (string?)e["data"]!["user"] == "lea");
+        var before = await Read(noa);
+
+        // Those that wait when the account goes get nothing of the one that comes after it
+        var now = EventsToken((await rig.AskAsync(lea, "GET", Api + "/changes")).Json);
+        var (open, _) = await rig.AskAsync(lea, "GET", Api + "/events");
+        var stream = ReadAsync(open, _ => false);
+        var poll = rig.AskAsync(lea, "GET", Api + "/changes", Since(now, 30));
+        await Task.Delay(300);
+        await rig.Server.DeleteAccountAsync("lea");
+        var (again, _) = await rig.TokenAsync("lea", scopes);
+        rig.Server.Emit("save", new JsonObject { ["n"] = 9 }, new EventAudience { User = "lea" });
+        Assert.Equal(401, (await poll).Reply.Status);
+        Assert.DoesNotContain("event: save", await stream);
+
+        var fresh = Assert.Single(await Read(again));
+        Assert.Equal(9, fresh["data"]!["n"]!.GetValue<int>());
+        Assert.DoesNotContain(await Read(admin), e => (string?)e["data"]!["user"] == "lea");
+        Assert.Equal(before.Select(e => e.ToJsonString()), (await Read(noa)).Select(e => e.ToJsonString()));
+        Assert.Contains(before, e => (string?)e["event"] == "message" && e["data"]!["unread"]!.GetValue<int>() == 1);
+    }
+
     // L-18.1-3
     [Fact]
     public async Task TheStreamResumesAfterTheLastIdItGave()
@@ -353,6 +497,7 @@ public sealed class ServerEventsTests
         Assert.Contains(lines, l => l.Contains("\"n\":2", StringComparison.Ordinal));
     }
 
+    // L-18.2-2
     [Fact]
     public async Task TheStreamEndsWithShutdownWhenTheServerStops()
     {
@@ -385,6 +530,37 @@ public sealed class ServerEventsTests
         var lines = await pending;
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(10));
         Assert.Contains("event: ready", lines);
+    }
+
+    /// <summary>What holds a request open hears at once that its caller may no longer read. L-18.1-8</summary>
+    [Theory]
+    [InlineData("revoked", 401, "unauthorized")]
+    [InlineData("frozen", 403, "account_frozen")]
+    [InlineData("narrowed", 403, "forbidden")]
+    public async Task WhatWaitsEndsAtOnceWhenItsCallerMayNoLongerRead(string change, int status, string code)
+    {
+        var rig = new Rig();
+        var (token, _) = await rig.TokenAsync("mila", ["library"]);
+        var (admin, _) = await rig.TokenAsync("boss", ["library", "admin"]);
+        var since = EventsToken((await rig.AskAsync(token, "GET", Api + "/changes")).Json);
+        var (open, _) = await rig.AskAsync(token, "GET", Api + "/events");
+        var stream = ReadAsync(open, _ => false, seconds: 30);
+        var poll = rig.AskAsync(token, "GET", Api + "/changes", Since(since, 30));
+        await Task.Delay(300);
+        Assert.False(poll.IsCompleted);
+
+        var device = (await rig.Tokens.ListAsync()).Single(e => e.Record.Account == "mila").Record.Id;
+        var (done, _) = change switch
+        {
+            "revoked" => await rig.AskAsync(admin, "DELETE", Api + "/admin/devices/" + device),
+            "frozen" => await rig.AskAsync(admin, "PATCH", Api + "/admin/users/mila", body: new JsonObject { ["schema"] = 1, ["state"] = "frozen" }),
+            _ => await rig.AskAsync(admin, "PATCH", Api + "/admin/users/mila", body: new JsonObject { ["schema"] = 1, ["scopes"] = new JsonArray() }),
+        };
+        Assert.InRange(done.Status, 200, 204);
+        var (reply, json) = await poll.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(status, reply.Status);
+        Assert.Equal(code, (string?)json!["code"]);
+        Assert.Contains("event: ready", await stream.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     [Fact]

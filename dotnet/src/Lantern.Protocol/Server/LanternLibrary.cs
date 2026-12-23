@@ -306,7 +306,7 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
     private readonly List<App> _apps = [];
     private readonly Dictionary<string, LibraryFile> _files = new(StringComparer.Ordinal);
     private readonly List<string> _families;
-    private readonly string _epoch;
+    private readonly IChangeLog _journal;
     private readonly List<ChangeListener> _listeners = [];
     private readonly Dictionary<string, byte[]> _chunks = new(StringComparer.Ordinal);
 
@@ -314,15 +314,18 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
     /// An empty library for a server whose routes live under <paramref name="baseUrl"/>. <paramref name="entropy"/> draws
     /// the ids, <paramref name="clock"/> (Unix seconds) dates what is added. It offers the families
     /// <see cref="MemoryFamilies"/> unless <paramref name="families"/> names fewer; the journal, which <c>changes</c>
-    /// reads, is always kept.
+    /// reads, is always kept: in <paramref name="journal"/>, or in a <see cref="MemoryJournal"/>. In one that survives a restart, an
+    /// app added again at each start is told again: give it the same <see cref="App.Id"/> each time, and record there as
+    /// <c>removed</c> what left meanwhile.
     /// </summary>
-    public MemoryLibrary(string baseUrl, Action<Span<byte>>? entropy = null, Func<long>? clock = null, IReadOnlyList<string>? families = null)
+    public MemoryLibrary(
+        string baseUrl, Action<Span<byte>>? entropy = null, Func<long>? clock = null, IReadOnlyList<string>? families = null, IChangeLog? journal = null)
     {
         Base = baseUrl ?? throw new ArgumentNullException(nameof(baseUrl));
         _entropy = entropy ?? RandomNumberGenerator.Fill;
         _clock = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         _families = [.. MemoryFamilies.Where(f => families is null || families.Contains(f))];
-        _epoch = RandomId(string.Empty, 4);
+        _journal = journal ?? new MemoryJournal(entropy: _entropy);
     }
 
     /// <summary>The families a <see cref="MemoryLibrary"/> offers unless told otherwise.</summary>
@@ -375,7 +378,7 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
             }
 
             added = AppCopy.With(app, id, file.Size, file.Sha256, FilePath(Base, fileId), app.Added ?? ServerTime.FormatRfc3339(_clock()));
-            Record(Change.Added, id, added.Platform);
+            _journal.Record(Added, id, added.Platform);
             _apps.Add(added);
             _files[fileId] = file;
         }
@@ -404,9 +407,9 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
             }
 
             app = _apps[at];
+            _journal.Record(Removed, app.Id, app.Platform);
             _apps.RemoveAt(at);
             _files.Remove(app.File[(app.File.LastIndexOf('/') + 1)..]);
-            Record(Change.Removed, app.Id, app.Platform);
         }
 
         Announce(new LibraryChange("apps", app.Platform, app.TitleId));

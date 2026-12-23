@@ -92,7 +92,7 @@ public sealed class SqliteStoreTests
         Seq = 1,
     };
 
-    public static TheoryData<string> Kinds => ["accounts", "activity", "messages", "requests", "sync", "telemetry"];
+    public static TheoryData<string> Kinds => ["accounts", "activity", "events", "journal", "messages", "requests", "sync", "telemetry"];
 
     /// <summary>The schema of a kind of file.</summary>
     private static long SchemaOf(string kind) => kind == "accounts" ? 2 : 1;
@@ -100,7 +100,7 @@ public sealed class SqliteStoreTests
     /// <summary>The same, and what came to a file later.</summary>
     public static TheoryData<string> Contents =>
     [
-        "accounts", "activity", "messages", "rich-messages", "message-targets", "requests", "sync", "telemetry",
+        "accounts", "activity", "events", "journal", "messages", "rich-messages", "message-targets", "requests", "sync", "telemetry",
     ];
 
     private static void Open(string kind, string path)
@@ -109,6 +109,8 @@ public sealed class SqliteStoreTests
         {
             "accounts" => new SqliteAccounts(path),
             "activity" => new SqliteActivity(path),
+            "events" => new SqliteEvents(path),
+            "journal" => new SqliteJournal(path),
             "messages" => new SqliteMessages(path),
             "requests" => new SqliteRequests(path),
             "sync" => new SqliteSync(path),
@@ -120,6 +122,8 @@ public sealed class SqliteStoreTests
     {
         "accounts" => FillAccountsAsync(path),
         "activity" => FillActivityAsync(path),
+        "events" => FillEventsAsync(path),
+        "journal" => FillJournalAsync(path),
         "messages" => FillMessagesAsync(path),
         "rich-messages" => FillRichMessagesAsync(path),
         "message-targets" => FillMessageTargetsAsync(path),
@@ -132,6 +136,8 @@ public sealed class SqliteStoreTests
     {
         "accounts" => CheckAccountsAsync(path),
         "activity" => CheckActivityAsync(path),
+        "events" => CheckEventsAsync(path),
+        "journal" => CheckJournalAsync(path),
         "messages" => CheckMessagesAsync(path),
         "rich-messages" => CheckRichMessagesAsync(path),
         "message-targets" => CheckMessageTargetsAsync(path),
@@ -233,6 +239,127 @@ public sealed class SqliteStoreTests
         Assert.Equal(
             [("a", 1, Wished, (At + 3600) * 1000, """{"x":[1,2]}"""), ("b", 2, Wished, (At + 3600) * 1000, "1")],
             read.Items.Select(i => (i.Key, i.Rev, i.Updated, i.Kept, i.Value!.ToJsonString())));
+    }
+
+    private const string Named = "0100000000000001";
+
+    private static readonly StoredEvent[] Told =
+    [
+        new(1, "s_1", "sync", new JsonObject { ["schema"] = 1 }) { Audience = new EventAudience { Scope = "sync.read", User = "lea" } },
+        new(2, "s_2", "save", new JsonObject { ["schema"] = 1, ["title_id"] = Named, ["device"] = "Console d'été" })
+        {
+            Audience = new EventAudience { Scope = "saves", User = "lea", Platform = "switch", TitleId = Named },
+        },
+        new(3, "s_3", "library", new JsonObject { ["schema"] = 1 })
+        {
+            Audience = new EventAudience { Scope = "library" },
+            Changes =
+            [
+                new("apps", "switch", Named),
+                new("homebrew", "switch", Ratings: [new Rating { System = "pegi", RatingValue = "12", Extra = new Dictionary<string, JsonNode?> { ["since"] = 2026 } }]),
+            ],
+        },
+    ];
+
+    private static Task FillEventsAsync(string path)
+    {
+        using var store = new SqliteEvents(path);
+        foreach (var told in Told)
+        {
+            store.Add(seq => told with { Seq = seq }, keep: 2);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task CheckEventsAsync(string path)
+    {
+        using var store = new SqliteEvents(path);
+        Assert.Equal((3, 1), (store.Seq, store.Floor));
+        var kept = store.After(0);
+        Assert.Equal(["s_2", "s_3"], kept.Select(e => e.Id));
+        foreach (var (expected, got) in Told.Skip(1).Zip(kept))
+        {
+            Assert.Equal((expected.Seq, expected.Event, expected.Audience), (got.Seq, got.Event, got.Audience));
+            Assert.True(JsonNode.DeepEquals(expected.Data, got.Data), got.Data.ToJsonString());
+            Assert.Equal(expected.Changes.Select(c => (c.Family, c.Platform, c.TitleId)), got.Changes.Select(c => (c.Family, c.Platform, c.TitleId)));
+        }
+
+        Assert.Null(kept[1].Changes[0].Ratings);
+        var rating = Assert.Single(kept[1].Changes[1].Ratings!);
+        Assert.Equal(("pegi", "12", 2026), (rating.System, rating.RatingValue, rating.Extra["since"]!.GetValue<int>()));
+
+        // The places go on, and what was dropped stays so when more is kept
+        Assert.Equal(4, store.Add(seq => Told[0] with { Seq = seq }, keep: 100).Seq);
+        Assert.Equal((4, 1), (store.Seq, store.Floor));
+        return Task.CompletedTask;
+    }
+
+    private static Task FillJournalAsync(string path)
+    {
+        using var journal = new SqliteJournal(path, keep: 10);
+        journal.Record("added", "a1", "switch");
+        journal.Record("title", "switch/0100", "switch");
+        journal.Record("added", "a2", "ps5");
+        return Task.CompletedTask;
+    }
+
+    private static Task CheckJournalAsync(string path)
+    {
+        using var journal = new SqliteJournal(path, keep: 2);
+        Assert.Equal((3, 0), (journal.Position, journal.Oldest));
+        Assert.Equal([new("added", "a1", "switch"), new("title", "switch/0100", "switch"), new("added", "a2", "ps5")], journal.Since(0, null));
+        journal.Record("removed", "a2", "ps5");
+        Assert.Equal((4, 2), (journal.Position, journal.Oldest));
+        Assert.Equal([new("added", "a2", "ps5"), new("removed", "a2", "ps5")], journal.Since(2, "ps5"));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The epoch of a file is that of its whole life, and a server of either library takes up the ids that one of the other gave,
+    /// over the same files and with the same secret.
+    /// </summary>
+    [Fact]
+    public async Task AnEventsIdIsGoodForAServerOfEitherLibrary()
+    {
+        if (Environment.GetEnvironmentVariable("LANTERN_PYTHON") is not { } python)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        // Reads the token given, then says one of its own for the event before
+        const string Script = """
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            from lantern.server.paging import Sealer, SinceTokens
+            from lantern.server.sqlite_events import SqliteEventHub
+            from lantern.server.sqlite_journal import SqliteJournal
+            tokens = SinceTokens(Sealer(bytes([3]) * 32))
+            with SqliteEventHub(sys.argv[2]) as hub, SqliteJournal(sys.argv[3]) as log:
+                assert tokens.events("s", sys.argv[4]) == (hub.epoch, 2) and hub.after(1)[0].id == sys.argv[4]
+                assert tokens.position("s", sys.argv[4], log.epoch, log.floor, log.seq) == log.seq
+                print(tokens.give("s", log.epoch, log.seq, (hub.epoch, 1)))
+            """;
+        using var folder = new TempFolder();
+        string events = folder.File("events"), journal = folder.File("journal");
+        using var store = new SqliteEvents(events);
+        using var log = new SqliteJournal(journal);
+        var rig = new ServerEventsTests.Rig(new EventOptions { Store = store }, library: Lantern.Demo.DemoLibrary.Create(journal: log), secret: Enumerable.Repeat((byte)3, 32).ToArray());
+        var (token, _) = await rig.TokenAsync("lea", ["library", "saves"]);
+        rig.Server.Emit("save", new JsonObject { ["n"] = 1 });
+        rig.Server.Emit("save", new JsonObject { ["n"] = 2 });
+
+        var info = new ProcessStartInfo(python);
+        info.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        foreach (var argument in new[] { "-c", Script.ReplaceLineEndings("\n"), Path.Combine(Repository(), "python", "src"), events, journal, store.After(1).Single().Id })
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        var theirs = (await RunAsync(info)).Trim();
+        var (reply, json) = await rig.AskAsync(token, "GET", Lantern.Demo.DemoLibrary.Base + "/v1/changes", "wait=0&since=" + Uri.EscapeDataString(theirs));
+        Assert.Equal(200, reply.Status);
+        Assert.Equal(2, Assert.Single(json!["events"]!.AsArray())!["data"]!["n"]!.GetValue<int>());
     }
 
     private static async Task FillActivityAsync(string path)
@@ -382,13 +509,7 @@ public sealed class SqliteStoreTests
     {
         using var folder = new TempFolder();
         using var store = new SqliteTelemetry(folder.File("telemetry"));
-        bool Held(string marker) => Directory.GetFiles(folder.Path).Any(path =>
-        {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var bytes = new MemoryStream();
-            file.CopyTo(bytes);
-            return bytes.ToArray().AsSpan().IndexOf(Encoding.UTF8.GetBytes(marker)) >= 0;
-        });
+        bool Held(string marker) => SqliteStoreTests.Held(folder, marker);
         var many = string.Concat(Enumerable.Repeat("marker-of-this-console ", 1000)); // over several pages of the file
         await store.SaveAsync(Living, "{\"system\":\"" + many + "\"}", LivingHistory);
         Assert.True(Held("marker-of-this-console"));
@@ -401,6 +522,34 @@ public sealed class SqliteStoreTests
         await store.ForgetAsync("lea");
         Assert.False(Held(Living.Consent));
     }
+
+    /// <summary>The events of an account that is deleted leave the file: its pages and its log. L-5.7-7</summary>
+    [Fact]
+    public void TheEventsOfADeletedAccountLeaveTheFile()
+    {
+        using var folder = new TempFolder();
+        using var store = new SqliteEvents(folder.File("events"));
+        void Add(string name, string? user, JsonObject data) =>
+            store.Add(seq => new StoredEvent(seq, "s", name, data) { Audience = new EventAudience { User = user } }, 3);
+        for (var i = 0; i < 6; i++)
+        {
+            Add("save", "marker-of-lea", new JsonObject { ["device"] = string.Concat(Enumerable.Repeat("marker-of-lea ", 500)) }); // three are dropped
+        }
+
+        Add("message", null, new JsonObject { ["unread"] = new JsonObject { ["marker-of-lea"] = 1, ["marker-of-noa"] = 1 } });
+        Assert.True(Held(folder, "marker-of-lea"));
+        store.Forget("marker-of-lea");
+        Assert.False(Held(folder, "marker-of-lea"));
+        Assert.True(Held(folder, "marker-of-noa"));
+    }
+
+    private static bool Held(TempFolder folder, string marker) => Directory.GetFiles(folder.Path).Any(path =>
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var bytes = new MemoryStream();
+        file.CopyTo(bytes);
+        return bytes.ToArray().AsSpan().IndexOf(Encoding.UTF8.GetBytes(marker)) >= 0;
+    });
 
     [Theory]
     [MemberData(nameof(Contents))]
@@ -475,6 +624,8 @@ public sealed class SqliteStoreTests
             kind switch
             {
                 "accounts" => "for Noor",
+                "events" => "Console d'",
+                "journal" => "switch/0100",
                 "requests" => "not this year",
                 "rich-messages" => "choices",
                 "sync" => Wished,
@@ -734,6 +885,30 @@ public sealed class SqliteStoreTests
         Assert.Equal(Openings * Each, (await all.ActivityAsync("lea", 0)).Count);
     }
 
+    /// <summary>No two events get the same place, whoever writes them.</summary>
+    [Fact]
+    public async Task SeveralOpeningsOfTheEventsShareTheirPlaces()
+    {
+        const int Openings = 6, Each = 20;
+        using var folder = new TempFolder();
+        var path = folder.File("events");
+        await Task.WhenAll(Enumerable.Range(0, Openings).Select(_ => Task.Factory.StartNew(
+            () =>
+            {
+                using var store = new SqliteEvents(path);
+                for (var i = 0; i < Each; i++)
+                {
+                    store.Add(seq => Told[0] with { Seq = seq, Id = FormattableString.Invariant($"s_{seq}") }, 100);
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default)));
+        using var all = new SqliteEvents(path);
+        Assert.Equal((120, 20), (all.Seq, all.Floor));
+        Assert.Equal(Enumerable.Range(21, 100).Select(n => FormattableString.Invariant($"s_{n}")), all.After(0).Select(e => e.Id));
+    }
+
     /// <summary>For the processes that <see cref="SeveralProcessesMakeOneFile"/> starts, the folder they open files in.</summary>
     private const string TogetherIn = "LANTERN_TEST_STORES";
 
@@ -839,6 +1014,7 @@ public sealed class SqliteStoreTests
             Again(deed);
         }
 
+        Again(Told[2]);
         Again(Letter);
         Again(Notice);
         Again(Rich);

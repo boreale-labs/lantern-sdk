@@ -343,7 +343,7 @@ public sealed partial class LanternServer
         if (options.Events is { } events)
         {
             _eventOptions = events;
-            _hub = new EventHub(events.Keep, options.Entropy);
+            _hub = new EventHub(events.Store ?? new MemoryEvents(options.Entropy), events.Keep);
         }
 
         if (_hub is not null || _requests is not null)
@@ -373,9 +373,6 @@ public sealed partial class LanternServer
 
     /// <summary>The server stops: every stream gets <c>shutdown</c>, then ends (SPEC.md § 18.2, L-18.2-2). A client connects again after <paramref name="retry"/> seconds at least.</summary>
     public void Shutdown(int retry = 30) => _hub?.Shutdown(retry);
-
-    private void Record(string type, JsonObject data, EventAudience? audience = null) =>
-        _hub?.Emit(type, data, audience, position: _library.Journal?.Position ?? 0);
 
     /// <summary>The server's <c>uid</c>.</summary>
     public string Uid { get; }

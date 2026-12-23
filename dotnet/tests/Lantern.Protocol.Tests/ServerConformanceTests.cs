@@ -172,9 +172,9 @@ public sealed partial class ServerConformanceTests
             TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses },
             Sync = stores.Sync,
             About = DemoAbout.About,
-            Events = new EventOptions(),
+            Events = new EventOptions { Store = stores.Events },
             Peers = new PeersOptions(),
-        });
+        }, DemoLibrary.Create(journal: stores.Journal));
         var key = SigningKey.FromSeed([.. Enumerable.Range(0, 32).Select(i => (byte)(7 * i + 1))]);
         using var transport = new HttpTransport();
         var device = new LanternClient(served.Url, transport, new ClientOptions { Platform = "switch" });
