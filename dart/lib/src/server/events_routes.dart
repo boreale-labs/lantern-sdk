@@ -12,26 +12,24 @@ final Set<String> _eventScopeSet = <String>{...eventScopes.values};
 /// Events (SPEC.md § 18): the journal the server writes, the stream
 /// (`GET <base>/v1/events`) and the long poll (`GET <base>/v1/changes?wait=`).
 extension _EventRoutes on LanternServer {
-  int _position() => _lib.journal?.position ?? 0;
-
   /// What changed in the library (the event `library`); an open request whose
   /// title now has apps is done (SPEC.md § 11).
   Future<void> _libraryChanged(List<LibraryChange> changes) async {
     if (changes.isEmpty) {
       return;
     }
-    _hub?.emit('library', const {}, changes: changes, position: _position());
+    _hub?.emit('library', const {}, _token, changes: changes);
     final store = _requests;
     if (store != null) {
       await _requestsLock.run(() => _settleRequests(store));
     }
   }
 
-  /// A token of `changes` and of events: the journal's position and the
+  /// A token of `changes` and of events: the journal's position now and the
   /// event's place.
-  String _token(int seq, int position) => _forms.seal('s', {
+  String _token(int seq) => _forms.seal('s', {
     'e': _lib.journal?.epoch ?? '',
-    'n': position,
+    'n': _lib.journal?.position ?? 0,
     'h': _hub?.epoch ?? '',
     'v': seq,
   });
@@ -212,11 +210,11 @@ extension _EventRoutes on LanternServer {
     final q = _query(request);
     final platform = _platformOf(request, q, false);
     final lastId = request.headers['Last-Event-ID']?.trim();
-    var last = _eventStart(
-      q['since'] ?? (lastId == null || lastId.isEmpty ? null : lastId),
-    );
+    final since =
+        q['since'] ?? (lastId == null || lastId.isEmpty ? null : lastId);
+    var last = _eventStart(since);
     final release = _takeSlot(_slotKey(request), options);
-    final startPosition = _position();
+    final ready = since ?? _token(last);
     final stop = Completer<void>();
     final controller = StreamController<List<int>>(
       onCancel: () {
@@ -250,42 +248,26 @@ extension _EventRoutes on LanternServer {
       var current = caller;
       try {
         write('retry: ${options.retry * 1000}\n\n');
-        final at = hub.after(last - 1).where((e) => e.seq == last).toList();
-        write(
-          sseEvent(
-            _token(last, at.isEmpty ? startPosition : at.first.position),
-            'ready',
-            {'schema': docs.schema},
-          ),
-        );
+        write(sseEvent(ready, 'ready', {'schema': docs.schema}));
         final ends = DateTime.now().add(Duration(seconds: options.lifetime));
         var beat = DateTime.now();
         while (!stop.isCompleted) {
           final top = hub.seq;
+          final now = _token(top);
           for (final (e, data) in await _visible(current, platform, last)) {
             if (e.seq > top) {
               break;
             }
-            write(sseEvent(_token(e.seq, e.position), e.event, data));
+            write(sseEvent(e.id, e.event, data));
             beat = DateTime.now();
           }
           last = top;
           if (hub.stopping) {
-            final end = hub
-                .after(0)
-                .where((e) => e.event == 'shutdown')
-                .toList();
             write(
-              sseEvent(
-                _token(
-                  end.isEmpty ? hub.seq : end.last.seq,
-                  end.isEmpty ? 0 : end.last.position,
-                ),
-                'shutdown',
-                end.isEmpty
-                    ? {'schema': docs.schema, 'retry': 30}
-                    : end.last.data,
-              ),
+              sseEvent(now, 'shutdown', {
+                'schema': docs.schema,
+                'retry': hub.retry,
+              }),
             );
             return;
           }
@@ -304,6 +286,7 @@ extension _EventRoutes on LanternServer {
           }
           final left = beating - DateTime.now().difference(beat);
           await hub.wait(
+            last,
             left < const Duration(milliseconds: 50)
                 ? const Duration(milliseconds: 50)
                 : left,
@@ -360,18 +343,32 @@ extension _EventRoutes on LanternServer {
     }
     final platform = _platformOf(request, q, false);
     final start = _eventStart(since);
+    final journal = _lib.journal;
+    // Of a journal that is gone, the changes since it cannot be told: 410
+    int? changesAfter() =>
+        journal == null || !_allows(caller, _scopeOfFamily('changes'))
+        ? null
+        : _sincePosition(
+            's',
+            since,
+            journal.epoch,
+            journal.oldest,
+            journal.position,
+          );
+    changesAfter();
     final seconds = int.parse(wait);
     final deadline = DateTime.now().add(
       Duration(seconds: seconds < options.wait ? seconds : options.wait),
     );
     var found = <(HubEvent, Map<String, Object?>)>[];
-    var top = hub.seq;
+    var now = '';
     // A waiting poll holds a slot like a stream does, as many as a stream's
     // (SPEC.md § 18.4), counted apart.
     final release = _takeSlot('p:${_slotKey(request)}', options);
     try {
       while (true) {
-        top = hub.seq;
+        final top = hub.seq;
+        now = _token(top);
         found = [
           for (final f in await _visible(caller, platform, start))
             if (f.$1.seq <= top) f,
@@ -380,45 +377,32 @@ extension _EventRoutes on LanternServer {
         if (found.isNotEmpty || left <= Duration.zero || hub.stopping) {
           break;
         }
-        await hub.wait(left);
+        await hub.wait(top, left);
       }
     } finally {
       release();
     }
     var added = <App>[];
     var removed = <String>[];
-    final journal = _lib.journal;
-    var position = _position();
-    if (journal != null && _allows(caller, _scopeOfFamily('changes'))) {
-      final opened = _forms.open('s', since);
-      final n = opened is Map<String, Object?> ? opened['n'] : null;
-      if (opened is Map<String, Object?> &&
-          opened['e'] == journal.epoch &&
-          n is int &&
-          n >= journal.oldest &&
-          n <= position) {
-        final changes = await journal.appChanges(n, platform);
-        final hider = await _hider(caller);
-        added = [
-          for (final a in changes.added)
-            if (a.platform != 'web' && !hider.hides(a.platform, a.titleId))
-              _complete(a),
-        ];
-        removed = changes.removed;
-      }
-    }
-    if (found.isNotEmpty) {
-      position = found.last.$1.position;
+    if (changesAfter() case final after?) {
+      final changes = await journal!.appChanges(after, platform);
+      final hider = await _hider(caller);
+      added = [
+        for (final a in changes.added)
+          if (a.platform != 'web' && !hider.hides(a.platform, a.titleId))
+            _complete(a),
+      ];
+      removed = changes.removed;
     }
     final doc = Changes(
       schema: docs.schema,
       added: added,
       removed: removed,
-      since: _token(found.isEmpty ? top : found.last.$1.seq, position),
+      since: found.isEmpty ? now : found.last.$1.id,
     ).toJson();
     doc['events'] = [
       for (final (e, data) in found)
-        {'id': _token(e.seq, e.position), 'event': e.event, 'data': data},
+        {'id': e.id, 'event': e.event, 'data': data},
     ];
     final reply = await _jsonReply(request, 200, doc);
     reply.headers.set('Cache-Control', 'no-store');

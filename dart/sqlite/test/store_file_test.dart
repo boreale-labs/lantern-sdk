@@ -569,15 +569,144 @@ Future<void> _checkAppBackups(String path) async {
   expect(File('$path/data/b_2').existsSync(), isFalse);
 }
 
+Save _archived(String id) => Save(
+  platform: 'switch',
+  titleId: '0100ABCD00010000',
+  saveId: id,
+  created: '2026-11-07T11:00:00Z',
+  size: 9,
+  sha256: _picture,
+  slot: 'main',
+  kind: 'account',
+  gameVersionCode: 65536,
+  note: "Avant l'été",
+  device: "Console du salon d'été",
+  encryption: const Encryption(
+    scheme: 'lantern-save-e2e-1',
+    keyId: '0a1b2c3d4e5f6071',
+  ),
+);
+
+UploadSession _sending(String id) => UploadSession(
+  id: id,
+  user: 'lea',
+  save: _archived('s_0'),
+  expires: _at + 3600,
+);
+
+Future<void> _fillSaves(String path) async {
+  final data = utf8.encode('a picture');
+  final store = await FileSaves.open(path);
+  await store.keep('lea', _archived('s_1'), data);
+  await store.keep('ada', _archived('s_2'), data);
+  await store.openUpload(_sending('u_1'));
+  await store.append('u_1', data);
+  await store.keepUpload('u_1', _archived('s_3'));
+  await store.dropSave('ada', 's_2');
+  await store.openUpload(_sending('u_2'));
+  await store.append('u_2', data.sublist(0, 4));
+}
+
+Future<void> _checkSaves(String path) async {
+  final store = await FileSaves.open(path);
+  expect(store.saves('ada'), isEmpty);
+  expect(
+    [for (final s in store.saves('lea')) s.toJson()],
+    [_archived('s_1').toJson(), _archived('s_3').toJson()],
+  );
+  for (final id in ['s_1', 's_3']) {
+    final file = (await store.archive('lea', id))!;
+    expect(
+      await file.open(0, file.size).transform(utf8.decoder).join(),
+      'a picture',
+    );
+  }
+  expect(File('$path/archives/s_2').existsSync(), isFalse);
+  final under = (await store.uploads()).single;
+  expect(
+    [under.id, under.user, under.expires, under.offset],
+    ['u_2', 'lea', _at + 3600, 4],
+  );
+  expect(under.save.toJson(), _archived('s_0').toJson());
+}
+
+HubEvent _happened(int seq) => [
+  HubEvent(
+    seq: seq,
+    id: 's_first',
+    event: 'save',
+    data: const {'schema': 1, 'title_id': '0100ABCD00010000', 'device': 'été'},
+    audience: const EventAudience(
+      scope: 'saves',
+      user: 'lea',
+      platform: 'switch',
+      titleId: '0100ABCD00010000',
+    ),
+  ),
+  HubEvent(
+    seq: seq,
+    id: 's_second',
+    event: 'library',
+    data: const {'schema': 1},
+    audience: const EventAudience(scope: 'library'),
+    changes: const [
+      LibraryChange('apps', 'switch', titleId: '0100ABCD00010000'),
+      LibraryChange(
+        'homebrew',
+        'switch',
+        ratings: [
+          Rating(system: 'pegi', rating: '12', extra: {'since': 2026}),
+        ],
+      ),
+    ],
+  ),
+][seq.isEven ? 1 : 0];
+
+/// Every field of an event, to compare.
+List<Object?> _event(HubEvent e) => [
+  e.seq, e.id, e.event, e.data, //
+  e.audience.scope, e.audience.user, e.audience.platform, e.audience.titleId,
+  for (final c in e.changes) ...[
+    c.family, c.platform, c.titleId, //
+    c.ratings?.map((r) => r.toJson()).toList(),
+  ],
+];
+
+void _fillEvents(String path) {
+  final store = SqliteEvents.open(path);
+  for (var n = 0; n < 3; n++) {
+    store.add(_happened, keep: 2);
+  }
+  store.close();
+}
+
+void _checkEvents(String path) {
+  final store = SqliteEvents.open(path);
+  final epoch = store.epoch;
+  expect(epoch, matches(RegExp(r'^[0-9a-f]{8}$')));
+  expect([store.seq, store.floor], [3, 1]);
+  expect(store.after(0).map(_event), [
+    for (final seq in [2, 3]) _event(_happened(seq)),
+  ]);
+  store.close();
+  final again = SqliteEvents.open(path);
+  expect(again.epoch, epoch, reason: 'an id outlives a restart');
+  again.close();
+}
+
 /// Each store, opened and closed at once.
 final Map<String, void Function(String)> _stores = {
   'accounts': (path) => SqliteAccounts.open(path).close(),
   'activity': (path) => SqliteActivity.open(path).close(),
+  'events': (path) => SqliteEvents.open(path).close(),
   'messages': (path) => SqliteMessages.open(path).close(),
   'requests': (path) => SqliteRequests.open(path).close(),
   'sync': (path) => SqliteSync.open(path).close(),
   'telemetry': (path) => SqliteTelemetry.open(path).close(),
 };
+
+/// When an upload of [_sending] is gone, as an index says it.
+const String _ends = '2026-11-07T12:00:00Z';
 
 /// The schema of those that are not of the first.
 const Map<String, int> _schemas = {'accounts': 2};
@@ -613,6 +742,7 @@ void main() {
       ('accounts', _fillAccounts, _checkAccounts),
       ('requests', _fillRequests, _checkRequests),
       ('sync', _fillSync, _checkSync),
+      ('events', _fillEvents, _checkEvents),
     ]) {
       final path = '${folder.path}/$kind $name';
       fill(path);
@@ -621,6 +751,9 @@ void main() {
     final backups = '${folder.path}/backups $name';
     await _fillAppBackups(backups);
     await _checkAppBackups(backups);
+    final saves = '${folder.path}/saves $name';
+    await _fillSaves(saves);
+    await _checkSaves(saves);
     expect(File(activity).existsSync(), isTrue);
     expect(File(messages).existsSync(), isTrue);
   });
@@ -663,6 +796,8 @@ void main() {
       >[
         ('accounts', _fillAccounts, _checkAccounts, 'for Noor'),
         ('app-backups', _fillAppBackups, _checkAppBackups, 'b_3'),
+        ('events', _fillEvents, _checkEvents, 's_second'),
+        ('saves', _fillSaves, _checkSaves, 'u_2'),
         ('requests', _fillRequests, _checkRequests, 'not this year'),
         ('sync', _fillSync, _checkSync, '2026-11-07'),
         ('activity', _fillActivity, _checkActivity, '_2'),
@@ -676,13 +811,15 @@ void main() {
         final done = await Process.run(
           python!,
           [
-            if (kind == 'app-backups')
-              'test/support/app_backups.py'
-            else ...[
-              '../../typescript/test/fixtures/sqlite_cross.py',
-            ],
-            action,
-            if (kind != 'app-backups') kind,
+            ...switch (kind) {
+              'app-backups' => ['test/support/app_backups.py', action],
+              'events' || 'saves' => ['test/support/$kind.py', action],
+              _ => [
+                '../../typescript/test/fixtures/sqlite_cross.py',
+                action,
+                kind,
+              ],
+            },
             path,
           ],
           environment: {'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1'},
@@ -690,7 +827,7 @@ void main() {
         expect(done.exitCode, 0, reason: '${done.stderr}');
         // What each side draws for itself
         return '${done.stdout}'.replaceAll(
-          RegExp(r'"(token_hash|generation)": "[^"]*"|"id": "d_[^"]*"'),
+          RegExp(r'"(token_hash|generation|epoch)": "[^"]*"|"id": "d_[^"]*"'),
           '"drawn"',
         );
       }
@@ -917,6 +1054,206 @@ void main() {
       Link(data).createSync(target.path);
       expect(await store.archive('lea', 'b_1'), isNull, reason: 'a link');
     }, skip: Platform.isWindows ? 'modes and links are not Windows\'s' : null);
+  });
+
+  group('the folder of the save backups', () {
+    late File index;
+    setUp(() => index = File('${folder.path}/index.json'));
+    final data = utf8.encode('a picture');
+
+    test(
+      'one of a newer schema reads as empty, and is left as it is',
+      () async {
+        const newer =
+            '{"schema": 2, "saves": [{"user": "lea"}], "uploads": {"u_1": {}}}';
+        index.writeAsStringSync(newer);
+        final store = await FileSaves.open(folder.path);
+        expect(store.writable, isFalse);
+        expect(store.saves('lea'), isEmpty);
+        expect(await store.uploads(), isEmpty);
+        expect(await store.upload('u_1'), isNull);
+        for (final write in [
+          () => store.keep('lea', _archived('s_1'), data),
+          () => store.dropSave('lea', 's_1'),
+          () => store.openUpload(_sending('u_1')),
+          () => store.append('u_1', data),
+          () => store.keepUpload('u_1', _archived('s_1')),
+          () => store.abandon('u_1'),
+          () => store.forget('lea'),
+        ]) {
+          await expectLater(
+            write,
+            throwsA(
+              isA<ServerProblem>().having((e) => e.status, 'status', 503),
+            ),
+          );
+        }
+        expect(index.readAsStringSync(), newer);
+        expect(folder.listSync(), hasLength(1));
+      },
+    );
+
+    test('what it does not know is kept', () async {
+      final entry = {
+        'user': 'lea',
+        ..._archived('s_1').toJson(),
+        'colour': 'blue',
+      };
+      final strange = [
+        3,
+        {...entry, 'user': 'ada', 'save_id': 's_../../index.json'},
+        {...entry, 'user': 'ada', 'size': 'big'},
+      ];
+      final odd = {
+        'u_../../index.json': {'user': 'ada', 'save': entry, 'expires': _ends},
+        'u_7': {'user': 'ada', 'save': entry, 'expires': 'soon'},
+        'u_8': 'nothing',
+      };
+      index.writeAsStringSync(
+        jsonEncode({
+          'schema': 1,
+          'note': 'mine',
+          'saves': [entry, ...strange],
+          'uploads': odd,
+        }),
+      );
+      final store = await FileSaves.open(folder.path);
+      expect(store.saves('lea').single.extra, isEmpty);
+      expect(store.saves('ada'), isEmpty);
+      expect(await store.uploads(), isEmpty);
+      expect(await store.archive('lea', 's_1'), isNull, reason: 'no bytes');
+      await store.keep('lea', _archived('s_2'), data);
+      await store.openUpload(_sending('u_1'));
+      Object? held() => jsonDecode(index.readAsStringSync());
+      expect(held(), {
+        'schema': 1,
+        'note': 'mine',
+        'saves': [
+          entry,
+          ...strange,
+          {'user': 'lea', ..._archived('s_2').toJson()},
+        ],
+        'uploads': {
+          ...odd,
+          'u_1': {
+            'user': 'lea',
+            'save': _archived('s_0').toJson(),
+            'expires': _ends,
+          },
+        },
+      });
+      await store.forget('lea');
+      expect(held(), {
+        'schema': 1,
+        'note': 'mine',
+        'saves': strange,
+        'uploads': odd,
+      });
+      // An account's are erased even where they cannot be read
+      await store.forget('ada');
+      expect(held(), {
+        'schema': 1,
+        'note': 'mine',
+        'saves': [3],
+        'uploads': {'u_8': 'nothing'},
+      });
+    });
+
+    test('an index that is not one is refused', () async {
+      for (final text in ['', '[]', '{}', '{"schema": "1"}']) {
+        index.writeAsStringSync(text);
+        await expectLater(
+          FileSaves.open(folder.path),
+          throwsA(isA<DocumentException>()),
+          reason: text,
+        );
+      }
+    });
+
+    test('a write that fails changes nothing', () async {
+      final store = await FileSaves.open(folder.path);
+      await store.openUpload(_sending('u_1'));
+      await store.append('u_1', data);
+      index.deleteSync();
+      Directory(index.path).createSync(); // the index cannot be written
+      for (final write in [
+        () => store.keep('lea', _archived('s_1'), data),
+        () => store.openUpload(_sending('u_2')),
+        () => store.keepUpload('u_1', _archived('s_1')),
+      ]) {
+        await expectLater(write, throwsA(isA<FileSystemException>()));
+      }
+      expect(store.saves('lea'), isEmpty);
+      expect((await store.uploads()).single.offset, 9, reason: 'still there');
+      expect(
+        folder.listSync(recursive: true).whereType<File>().map((f) => f.path),
+        [endsWith('u_1')],
+        reason: 'no bytes that nothing names',
+      );
+      for (final write in [
+        () => store.keep('lea', _archived('../s_1'), data),
+        () => store.openUpload(_sending('../u_1')),
+        () => store.keepUpload('u_1', _archived('../s_1')),
+      ]) {
+        await expectLater(write, throwsArgumentError);
+      }
+    });
+
+    test('an upload whose bytes are lost begins again', () async {
+      final store = await FileSaves.open(folder.path);
+      await store.openUpload(_sending('u_1'));
+      await store.append('u_1', data);
+      Directory('${folder.path}/uploads').deleteSync(recursive: true);
+      expect((await store.upload('u_1'))!.offset, 0);
+      expect(await store.append('u_1', data), 9);
+      await store.keepUpload('u_1', _archived('s_1'));
+      expect(await store.archive('lea', 's_1'), isNotNull);
+    });
+
+    test('its files are their owner\'s alone', () async {
+      final target = File('${folder.path}/target')..writeAsStringSync('mine');
+      final part = '${folder.path}/uploads/u_1';
+      final archive = '${folder.path}/archives/s_1';
+      for (final path in [part, archive]) {
+        Link(path).createSync(target.path, recursive: true);
+      }
+      final store = await FileSaves.open(folder.path);
+      await store.openUpload(_sending('u_1'));
+      await store.append('u_1', data);
+      expect(FileStat.statSync(part).mode & 0x1ff, 384, reason: '0600');
+      await store.keepUpload('u_1', _archived('s_1'));
+      for (final path in [index.path, archive]) {
+        expect(FileStat.statSync(path).mode & 0x1ff, 384, reason: '0600');
+      }
+      File(archive).deleteSync();
+      Link(archive).createSync(target.path);
+      expect(await store.archive('lea', 's_1'), isNull, reason: 'a link');
+      await store.openUpload(_sending('u_2'));
+      File('${folder.path}/uploads/u_2').deleteSync();
+      Link('${folder.path}/uploads/u_2').createSync(target.path);
+      await expectLater(
+        store.append('u_2', data),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(target.readAsStringSync(), 'mine', reason: 'not written through');
+    }, skip: Platform.isWindows ? 'modes and links are not Windows\'s' : null);
+  });
+
+  test('two servers over one file of events', () async {
+    final path = '${folder.path}/events';
+    expect(
+      () => SqliteEvents.open(path, poll: Duration.zero),
+      throwsArgumentError,
+    );
+    expect(File(path).existsSync(), isFalse);
+    final one = SqliteEvents.open(path);
+    final two = SqliteEvents.open(path);
+    expect(two.epoch, one.epoch);
+    expect(one.add(_happened, keep: 10).seq, 1);
+    expect(two.add(_happened, keep: 10).seq, 2);
+    expect(one.after(0).map(_event), two.after(0).map(_event));
+    one.close();
+    two.close();
   });
 
   test('a file of a newer version is refused, and left as it is', () {

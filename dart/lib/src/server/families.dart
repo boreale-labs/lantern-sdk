@@ -392,7 +392,7 @@ extension _Families on LanternServer {
     final hub = _hub;
     final token = hub == null
         ? _sinceToken('s', journal.epoch, current)
-        : _token(hub.seq, current);
+        : _token(hub.seq);
     var added = <App>[];
     var removed = <String>[];
     final since = q['since'];
