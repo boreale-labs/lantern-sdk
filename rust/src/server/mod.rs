@@ -120,7 +120,7 @@ pub use library::{
 pub use message_parts::MessageParts;
 pub use messages::{
     MemoryMessages, MessageLimits, MessageStore, NoSuchImage, Recipient, StoredImage,
-    StoredMessage, Subject,
+    StoredMessage, Subject, Target,
 };
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
@@ -631,7 +631,12 @@ impl Server {
             messages: options
                 .messages
                 .map(|store| {
-                    messages::Mailbox::new(store, options.message_limits, options.message_parts)
+                    messages::Mailbox::new(
+                        store,
+                        options.message_limits,
+                        options.message_parts,
+                        options.telemetry.is_some(),
+                    )
                 })
                 .transpose()
                 .map_err(|error| Error::Io(error.to_string()))?,

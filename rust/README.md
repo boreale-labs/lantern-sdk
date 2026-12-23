@@ -471,7 +471,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     `views` off erases what was seen. `Server::keep_message_image` and
     `Server::message_recipients` are for the application's own pages. A
     `MessageStore` of your own has these methods to add (`answer`, `saw`,
-    `recipients`, `keep_image`…).
+    `recipients`, `keep_image`, `targets`, `untarget`…).
   - **Telemetry of the consoles** (`Options::telemetry`, `TelemetryStore`,
     `MemoryTelemetry`, `Options::telemetry_settings`; SPEC.md § 5.10), for the
     accounts that agreed. It is off until the owner names a use:
@@ -489,6 +489,28 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     is too old. Nothing of a document is said in an error. An expired token, or
     one your `Tokens` no longer lists, is a device gone: what it sent is erased,
     so `Tokens::list` must not answer an empty list when it only failed.
+
+    With the use `messages`, the application's own pages may choose by it whom
+    to write to (§ 5.9), and by nothing else:
+
+    ```rust
+    let records = server.telemetry().ok_or("no telemetry")?;
+    let mut old = records.entries(None, Some("messages"))?;
+    old.retain(|e| {
+        let document = records.document(&e.key, Some("messages"));
+        matches!(document, Ok(Some(d)) if runs_an_old_system(&d)) // your own condition
+    });
+    let message = AdminMessageCreate::to_consoles("System 23.0.1 is out.", kept_with_the_draft);
+    let sent = server.write_to_consoles(&message, &old, "ada")?; // one an account
+    ```
+
+    Each message says that it was chosen, and for which consoles of its account.
+    A console that stopped since it was chosen, or agreed anew, is left out:
+    compare what was sent with what was asked. After an error, the same
+    `client_id` finishes the send without a second message. Whenever the use
+    stops, by its user, by a sign-out, by its age or by the owner, the messages
+    kept name the console no more (L-5.9-51). A message posted to the route with
+    `targeted` or `targets` is refused (L-5.9-49).
   - **What survives a restart** (feature `sqlite`): `SqliteActivity::open`,
     `SqliteMessages::open` and `SqliteTelemetry::open` keep the activity, the
     messages and the telemetry in a file each, readable by its owner alone, the

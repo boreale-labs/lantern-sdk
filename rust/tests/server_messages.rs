@@ -33,8 +33,8 @@ use lantern_protocol::server::{
     ACTIVITY_LIMIT, AccountInfo, ActivityStore, Auth, Body, EventOptions, Invitation,
     MemoryAccounts, MemoryActivity, MemoryMessages, MemoryRequests, MemorySaves, MemoryTokens,
     MessageLimits, MessageParts, MessageStore, NoSuchImage, Options, Recipient, Request,
-    SaveOptions, Server, StoredActivity, StoredImage, StoredMessage, StoredRequest, Subject, Text,
-    TokenRecord, Tokens, UploadSession,
+    SaveOptions, Server, StoredActivity, StoredImage, StoredMessage, StoredRequest, Subject,
+    Target, TelemetryKey, Text, TokenRecord, Tokens, UploadSession,
 };
 use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
 use serde_json::{Value, json};
@@ -1638,21 +1638,23 @@ fn a_message_store_keeps_whole_and_once(make: &dyn Fn() -> Arc<dyn MessageStore>
     full.expires = Some(NOW + DAY);
     full.author = Some("Ada".to_owned());
     full.device = Some("console".to_owned());
-    let kept = store.add(full.clone(), &[]).unwrap();
+    let kept = store.add(full.clone(), &[], None).unwrap();
     assert!(kept.seq > 0);
     full.seq = kept.seq;
     assert_eq!(kept, full);
     let mut again = full.clone();
     again.id = "m_other".to_owned();
     again.body = "else".to_owned();
-    assert_eq!(store.add(again, &[]).unwrap(), kept);
+    assert_eq!(store.add(again, &[], None).unwrap(), kept);
     let find = |sender, by| store.find(sender, by, &full.client_id).unwrap();
     assert_eq!(find("server", "ada"), Some(kept.clone()));
     assert_eq!(
         (find("account", "ada"), find("server", "lea")),
         (None, None)
     );
-    let next = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
+    let next = store
+        .add(letter(2, Some("lea"), "account"), &[], None)
+        .unwrap();
     assert!(next.seq > kept.seq);
     assert_eq!(ids(store.view("lea")), ["1", "2"]);
     assert!(ids(store.view("ada")).is_empty());
@@ -1662,8 +1664,10 @@ fn a_message_store_keeps_each_accounts_own_view(make: &dyn Fn() -> Arc<dyn Messa
     // L-5.9-14, L-5.9-15, L-5.9-17
     let store = make();
     let to = ["lea".to_owned(), "ada".to_owned()];
-    let everyone = store.add(letter(1, None, "server"), &to).unwrap();
-    let mine = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
+    let everyone = store.add(letter(1, None, "server"), &to, None).unwrap();
+    let mine = store
+        .add(letter(2, Some("lea"), "account"), &[], None)
+        .unwrap();
     assert_eq!(ids(store.view("lea")), ["1", "2"]);
     assert_eq!(ids(store.view("ada")), ["1"]);
     assert!(ids(store.view("bob")).is_empty());
@@ -1691,8 +1695,12 @@ fn a_message_store_erases_in_number_and_in_time(make: &dyn Fn() -> Arc<dyn Messa
     let store = make();
     let to = ["lea".to_owned()];
     for n in 1..5 {
-        store.add(letter(n, Some("lea"), "account"), &[]).unwrap();
-        store.add(letter(10 + n, None, "server"), &to).unwrap();
+        store
+            .add(letter(n, Some("lea"), "account"), &[], None)
+            .unwrap();
+        store
+            .add(letter(10 + n, None, "server"), &to, None)
+            .unwrap();
     }
     store.trim(Some("lea"), 2).unwrap();
     assert_eq!(ids(store.every(None)), ["11", "12", "3", "13", "4", "14"]);
@@ -1702,7 +1710,7 @@ fn a_message_store_erases_in_number_and_in_time(make: &dyn Fn() -> Arc<dyn Messa
     late.created = NOW + DAY;
     late.expires = Some(NOW + 2 * DAY);
     let client = late.client_id.clone();
-    store.add(late, &[]).unwrap();
+    store.add(late, &[], None).unwrap();
     store.purge(NOW, NOW + 2 * DAY - 1).unwrap();
     assert_eq!(ids(store.every(None)), ["5"]);
     store.purge(NOW, NOW + 2 * DAY).unwrap();
@@ -1726,11 +1734,11 @@ fn a_message_store_keeps_what_is_beyond_a_text(make: &dyn Fn() -> Arc<dyn Messag
     full.rich = Some(vec![MessageBlock::paragraph(&[("Hé", true)])]);
     full.actions = Some(vec![MessageAction::open_screen("updates")]);
     full.image = Some(image.sha256.clone());
-    let refused = store.add(full.clone(), &to).unwrap_err();
+    let refused = store.add(full.clone(), &to, None).unwrap_err();
     assert!(refused.is::<NoSuchImage>());
     assert!(ids(store.every(None)).is_empty());
     store.keep_image(&image, b"png", NOW).unwrap();
-    full.seq = store.add(full.clone(), &to).unwrap().seq;
+    full.seq = store.add(full.clone(), &to, None).unwrap().seq;
     assert_eq!(store.view("lea").unwrap(), [full.clone()]);
     let mut other = full.clone();
     assert!(full.same_content(&other));
@@ -1743,7 +1751,9 @@ fn a_message_store_keeps_what_is_beyond_a_text(make: &dyn Fn() -> Arc<dyn Messag
         (Some(b"png".to_vec()), None)
     );
 
-    let mine = store.add(letter(2, Some("lea"), "server"), &[]).unwrap();
+    let mine = store
+        .add(letter(2, Some("lea"), "server"), &[], None)
+        .unwrap();
     let choose = |choice: &str, time: i64| store.answer("lea", "1", choice, time).unwrap();
     assert!(choose("yes", NOW));
     assert!(!choose("yes", NOW + 60));
@@ -1814,6 +1824,40 @@ fn a_message_store_keeps_what_is_beyond_a_text(make: &dyn Fn() -> Arc<dyn Messag
     assert!(data(&image.sha256).is_none());
 }
 
+fn a_message_store_keeps_whom_it_was_chosen_for(make: &dyn Fn() -> Arc<dyn MessageStore>) {
+    // L-5.9-48, L-5.9-51
+    let store = make();
+    let target = |console: &str, homebrew: &str, device: &str| Target {
+        console: console.to_owned(),
+        homebrew: homebrew.to_owned(),
+        device: device.to_owned(),
+    };
+    let console = target("console-1", "org.example.shelf", "Switch");
+    let notes = target("console-1", "org.example.notes", "Switch");
+    let other = target("console-2", "org.example.shelf", "Deck");
+    let all = [console.clone(), notes.clone(), other.clone()];
+    let put = |n, user, targets| store.add(letter(n, Some(user), "server"), &[], targets);
+    put(1, "lea", Some(&all[..])).unwrap();
+    put(2, "ada", Some(&all[..1])).unwrap();
+    put(3, "lea", None).unwrap();
+    put(4, "lea", Some(&[])).unwrap(); // chosen, though it names none
+    let named = |user| {
+        let mut found: Vec<_> = store.targets(user).unwrap().into_iter().collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    };
+    let is = |n: usize, targets: &[Target]| (n.to_string(), targets.to_vec());
+    assert_eq!(named(Some("lea")), [is(1, &all), is(4, &[])]);
+    let key = TelemetryKey::new("lea", &console.console, &console.homebrew);
+    store.untarget(Some(&key)).unwrap();
+    let left = [is(1, &[notes, other]), is(2, &all[..1]), is(4, &[])];
+    assert_eq!(named(None), left);
+    store.untarget(None).unwrap();
+    assert_eq!(named(None), [is(1, &[]), is(2, &[]), is(4, &[])]);
+    store.forget("ada").unwrap();
+    assert_eq!(named(None), [is(1, &[]), is(4, &[])]);
+}
+
 #[test]
 fn the_stores_in_memory_keep_the_contracts() {
     an_activity_store(&|| Arc::new(MemoryActivity::new()));
@@ -1822,6 +1866,7 @@ fn the_stores_in_memory_keep_the_contracts() {
     a_message_store_keeps_each_accounts_own_view(&make);
     a_message_store_erases_in_number_and_in_time(&make);
     a_message_store_keeps_what_is_beyond_a_text(&make);
+    a_message_store_keeps_whom_it_was_chosen_for(&make);
 }
 
 #[cfg(feature = "sqlite")]
@@ -1882,6 +1927,7 @@ mod sqlite {
         a_message_store_keeps_each_accounts_own_view(&make);
         a_message_store_erases_in_number_and_in_time(&make);
         a_message_store_keeps_what_is_beyond_a_text(&make);
+        a_message_store_keeps_whom_it_was_chosen_for(&make);
     }
 
     #[test]
@@ -1907,9 +1953,13 @@ mod sqlite {
         let to = ["lea".to_owned(), "lea".to_owned(), "noa".to_owned()];
         let last = {
             let store = SqliteMessages::open(&path).unwrap();
-            store.add(letter(1, None, "server"), &to).unwrap();
-            let mine = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
-            let last = store.add(letter(3, Some("lea"), "server"), &[]).unwrap();
+            store.add(letter(1, None, "server"), &to, None).unwrap();
+            let mine = store
+                .add(letter(2, Some("lea"), "account"), &[], None)
+                .unwrap();
+            let last = store
+                .add(letter(3, Some("lea"), "server"), &[], None)
+                .unwrap();
             store.mark_read("lea", mine.seq).unwrap();
             store.hide("lea", "2").unwrap();
             last
@@ -1920,7 +1970,9 @@ mod sqlite {
         assert_eq!(store.read_up_to("lea").unwrap(), last.seq - 1);
         // An order given once is never given again, even to the only message left.
         store.purge(NOW, NOW).unwrap();
-        let next = store.add(letter(4, Some("lea"), "server"), &[]).unwrap();
+        let next = store
+            .add(letter(4, Some("lea"), "server"), &[], None)
+            .unwrap();
         assert!(next.seq > last.seq);
     }
 
@@ -1971,7 +2023,9 @@ mod sqlite {
         }
         let path = folder.file();
         let store = SqliteMessages::open(&path).unwrap();
-        store.add(letter(1, Some("lea"), "server"), &[]).unwrap();
+        store
+            .add(letter(1, Some("lea"), "server"), &[], None)
+            .unwrap();
         let db = Connection::open(&path).unwrap();
         db.execute("UPDATE messages SET created = 'yesterday'", [])
             .unwrap();
@@ -2019,10 +2073,11 @@ mod sqlite {
             "message_seen",
             "message_views",
             "message_images",
+            "message_targets",
         ];
         SqliteMessages::open(&path)
             .unwrap()
-            .add(letter(1, Some("lea"), "server"), &[])
+            .add(letter(1, Some("lea"), "server"), &[], None)
             .unwrap();
         let db = Connection::open(&path).unwrap();
         for table in added {
@@ -2032,7 +2087,7 @@ mod sqlite {
             let store = SqliteMessages::open(&path).unwrap();
             let mut new = letter(n, Some("lea"), "server");
             new.actions = Some(vec![MessageAction::open_screen("updates")]);
-            store.add(new, &[]).unwrap();
+            store.add(new, &[], None).unwrap();
         }
         let kept = SqliteMessages::open(&path).unwrap().view("lea").unwrap();
         let actions: Vec<bool> = kept.iter().map(|m| m.actions.is_some()).collect();
@@ -2064,11 +2119,13 @@ mod sqlite {
                 .execute_batch(tables.split("\"\"\"").next().unwrap())
                 .unwrap();
             // What came since, which a file of before gains.
-            if let Some(added) = source.split("_ADDED = \"\"\"").nth(1) {
-                let added = added.split("\"\"\"").next().unwrap();
-                theirs.execute_batch(added).unwrap();
-            } else {
-                assert_ne!(what, "messages");
+            for later in ["_ADDED = \"\"\"", "_TARGETS = \"\"\""] {
+                if let Some(added) = source.split(later).nth(1) {
+                    let added = added.split("\"\"\"").next().unwrap();
+                    theirs.execute_batch(added).unwrap();
+                } else {
+                    assert_ne!(what, "messages");
+                }
             }
             let ours = Connection::open(&path).unwrap();
             assert_eq!(layout(&ours), layout(&theirs));

@@ -25,7 +25,9 @@ use serde_json::{Map, Value};
 
 use super::activity::{ACTIVITY_LIMIT, ActivityStore, StoredActivity};
 use super::auth::StoreError;
-use super::messages::{MessageStore, NoSuchImage, Recipient, StoredImage, StoredMessage, Subject};
+use super::messages::{
+    MessageStore, NoSuchImage, Recipient, StoredImage, StoredMessage, Subject, Target,
+};
 use super::telemetry::{StoredTelemetry, TelemetryHistory, TelemetryKey, TelemetryStore};
 use super::time::{format_rfc3339, parse_rfc3339};
 
@@ -371,7 +373,7 @@ CREATE TABLE message_read (user TEXT PRIMARY KEY, seq INTEGER NOT NULL)
 ";
 
 /// What came after the tables above, with the messages that hold more than a
-/// text. They are made when they are not there, and the schema stays: a version
+/// text, the last with those chosen by telemetry. They are made when they are not there, and the schema stays: a version
 /// that does not know them opens the file as before, reads the texts, and what
 /// hangs on a message goes with it.
 const MESSAGES_ADDED: &str = "
@@ -410,6 +412,10 @@ CREATE TABLE IF NOT EXISTS message_images (
     added TEXT NOT NULL,
     used INTEGER NOT NULL DEFAULT 0,
     data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_targets (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    targets TEXT NOT NULL
 )
 ";
 
@@ -523,8 +529,28 @@ fn shares(db: &Connection, user: &str) -> Result<bool, StoreError> {
     Ok(found.is_some())
 }
 
+/// The targets of the messages of an account, or of everyone's, by their id.
+fn targets_of(
+    db: &Connection,
+    user: Option<&str>,
+) -> Result<HashMap<String, Vec<Target>>, StoreError> {
+    let mut found = db.prepare(
+        "SELECT t.message, t.targets FROM message_targets t JOIN messages m ON m.id = t.message \
+         WHERE ?1 IS NULL OR m.user = ?1",
+    )?;
+    let targets = found.query_map([user], |row| {
+        Ok((row.get(0)?, from_json(row, 1)?.unwrap_or_default()))
+    })?;
+    Ok(targets.collect::<rusqlite::Result<_>>()?)
+}
+
 impl MessageStore for SqliteMessages {
-    fn add(&self, mut message: StoredMessage, to: &[String]) -> Result<StoredMessage, StoreError> {
+    fn add(
+        &self,
+        mut message: StoredMessage,
+        to: &[String],
+        targets: Option<&[Target]>,
+    ) -> Result<StoredMessage, StoreError> {
         self.file.write(|db| {
             if let Some(old) = sent(db, &message.sender, &message.by, &message.client_id)? {
                 return Ok(old);
@@ -574,6 +600,12 @@ impl MessageStore for SqliteMessages {
                 db.execute(
                     "INSERT INTO message_parts VALUES (?, ?, ?, ?, ?)",
                     params![message.id, display, rich, image, actions],
+                )?;
+            }
+            if let Some(targets) = to_json(targets.as_ref())? {
+                db.execute(
+                    "INSERT INTO message_targets VALUES (?, ?)",
+                    [&message.id, &targets],
                 )?;
             }
             Ok(message)
@@ -759,6 +791,26 @@ impl MessageStore for SqliteMessages {
             })
         })?;
         Ok(recipients.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn targets(&self, user: Option<&str>) -> Result<HashMap<String, Vec<Target>>, StoreError> {
+        targets_of(&self.file.lock(), user)
+    }
+
+    fn untarget(&self, key: Option<&TelemetryKey>) -> Result<(), StoreError> {
+        self.file.write(|db| {
+            for (id, mut targets) in targets_of(db, key.map(|k| k.user.as_str()))? {
+                let before = targets.len();
+                targets.retain(|t| key.is_some_and(|k| !t.is_of(k)));
+                if targets.len() != before {
+                    db.execute(
+                        "UPDATE message_targets SET targets = ? WHERE message = ?",
+                        [serde_json::to_string(&targets)?, id],
+                    )?;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn keep_image(&self, image: &StoredImage, data: &[u8], time: i64) -> Result<(), StoreError> {

@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use super::activity::due;
 use super::admin::no_content;
 use super::auth::{Auth, Caller, StoreError};
+use super::messages::Mailbox;
 use super::paging::{Key, scope};
 use super::respond::{json_reply, platform_of, query};
 use super::time::format_rfc3339;
@@ -580,6 +581,7 @@ impl TelemetryRecords<'_> {
             store: self.records.store.as_ref(),
             state: state.lock().unwrap_or_else(PoisonError::into_inner),
             auth: self.auth,
+            mail: self.server.messages.as_ref(),
             now: self.server.now(),
         }
     }
@@ -679,7 +681,7 @@ impl TelemetryRecords<'_> {
     pub fn stop_all(&self, user: &str) -> Result<(), StoreError> {
         let mut work = self.work();
         for entry in work.of(user)? {
-            work.store.drop(&entry.key, Some(&entry.consent))?;
+            work.erase(&entry, Some(&entry.consent))?;
         }
         Ok(())
     }
@@ -688,7 +690,7 @@ impl TelemetryRecords<'_> {
     pub fn stop(&self, key: &TelemetryKey) -> Result<(), StoreError> {
         let mut work = self.work();
         if let Some(entry) = work.find(key)? {
-            work.store.drop(key, Some(&entry.consent))?;
+            work.erase(&entry, Some(&entry.consent))?;
         }
         Ok(())
     }
@@ -701,6 +703,27 @@ impl TelemetryRecords<'_> {
 
     fn put(&self, key: TelemetryKey, sent: Sent<'_>) -> Result<(StoredTelemetry, bool), Refused> {
         self.work().put(key, sent)
+    }
+
+    /// Gives to `write` those of an account's entries that a message may still be
+    /// chosen by, as they stand now: the use `messages` is in effect, under the
+    /// agreement they were read with. None stops until `write` returns, so that a
+    /// message is written whole before, or not for it (L-5.9-51).
+    pub(super) fn choosing<T>(
+        &self,
+        user: &str,
+        asked: &[&StoredTelemetry],
+        write: impl FnOnce(Vec<StoredTelemetry>) -> T,
+    ) -> Result<T, StoreError> {
+        let mut work = self.work();
+        let mut chosen = work.of(user)?;
+        chosen.retain(|e| {
+            let same = |a: &&StoredTelemetry| a.key == e.key && a.consent == e.consent;
+            has(&e.uses, "messages") && asked.iter().any(same)
+        });
+        let written = write(chosen);
+        drop(work);
+        Ok(written)
     }
 
     /// Whether the family is above 0: turned off, it stays there while
@@ -720,6 +743,8 @@ struct Work<'a> {
     store: &'a dyn TelemetryStore,
     state: MutexGuard<'a, RecordsState>,
     auth: &'a Auth,
+    /// The messages, whose lock is always taken after this one.
+    mail: Option<&'a Mailbox>,
     now: i64,
 }
 
@@ -800,7 +825,7 @@ impl Work<'_> {
         if !known.contains(&entry.device_id) {
             // Signed out or revoked: as if all was stopped (L-5.10-33).
             if self.exists(&entry.key.user) {
-                self.store.drop(&entry.key, Some(&entry.consent))?;
+                self.erase(&entry, Some(&entry.consent))?;
             } else {
                 self.store.forget(&entry.key.user)?;
             }
@@ -812,7 +837,7 @@ impl Work<'_> {
         let endless = keeps && entry.since.is_some() && days.is_none();
         let oldest = (self.now - i64::from(settings.days) * DAY).div_euclid(60) * 60;
         if entry.received < oldest && !endless {
-            self.store.drop(&entry.key, None)?; // L-5.10-34
+            self.erase(&entry, None)?; // L-5.10-34
             return Ok(None);
         }
         // A server that makes other uses of telemetry, none of which is this entry's, keeps nothing
@@ -837,12 +862,13 @@ impl Work<'_> {
             history = Some(cut);
             since = Some(day);
         }
-        let entry = StoredTelemetry {
+        let now = StoredTelemetry {
             uses,
             since,
-            ..entry
+            ..entry.clone()
         };
-        self.save(entry, &document, history.as_ref()).map(Some)
+        self.save(Some(&entry), now, &document, history.as_ref())
+            .map(Some)
     }
 
     /// The day it is, since 1970-01-01.
@@ -874,12 +900,32 @@ impl Work<'_> {
         (history, since.max(first))
     }
 
+    /// The use `messages` of an entry stops: the messages chosen by it name its
+    /// console no more (L-5.9-51), before anything of it is erased.
+    fn unchosen(&self, entry: &StoredTelemetry) -> Result<(), StoreError> {
+        match self.mail {
+            Some(mail) if has(&entry.uses, "messages") => mail.unchosen(&entry.key),
+            _ => Ok(()),
+        }
+    }
+
+    /// Erases an entry; `ended`: as [`TelemetryStore::drop`].
+    fn erase(&self, entry: &StoredTelemetry, ended: Option<&str>) -> Result<(), StoreError> {
+        self.unchosen(entry)?;
+        self.store.drop(&entry.key, ended)
+    }
+
+    /// Keeps an entry in place of `was`, `None` for a first one.
     fn save(
         &self,
+        was: Option<&StoredTelemetry>,
         mut entry: StoredTelemetry,
         document: &Map<String, Value>,
         history: Option<&TelemetryHistory>,
     ) -> Result<StoredTelemetry, StoreError> {
+        if let Some(was) = was.filter(|_| !has(&entry.uses, "messages")) {
+            self.unchosen(was)?;
+        }
         entry.sections = kept_of(&SECTIONS, |s| document.contains_key(s));
         entry.size = measured(document)?;
         entry.history_size = history.map_or(Ok(0), measured)?;
@@ -965,7 +1011,7 @@ impl Work<'_> {
             history = Some(held);
             entry.since = Some(since);
         }
-        let entry = self.save(entry, &document, history.as_ref())?;
+        let entry = self.save(old, entry, &document, history.as_ref())?;
         Ok((entry, old.is_none()))
     }
 
@@ -1031,13 +1077,14 @@ impl Work<'_> {
     }
 
     fn stop_choice(&mut self, key: &TelemetryKey, choice: &str) -> Result<bool, StoreError> {
-        let Some(mut entry) = self.find(key)? else {
+        let Some(was) = self.find(key)? else {
             return Ok(false);
         };
+        let mut entry = was.clone();
         let offered = &self.state.settings.uses;
         let uses = in_effect(offered, |u| u != choice && has(&entry.uses, u));
         if has(&entry.uses, choice) && uses.is_empty() {
-            self.store.drop(key, Some(&entry.consent))?;
+            self.erase(&entry, Some(&entry.consent))?;
             return Ok(true);
         }
         let mut document = self.store.document(key)?.unwrap_or_default();
@@ -1056,7 +1103,7 @@ impl Work<'_> {
             entry.since = None;
         }
         entry.uses = uses;
-        self.save(entry, &document, history.as_ref())?;
+        self.save(Some(&was), entry, &document, history.as_ref())?;
         Ok(true)
     }
 }
@@ -1125,7 +1172,7 @@ impl Server {
         let work = records.work();
         let gone = work.store.entries(Some(user)).and_then(|entries| {
             let mut sent = entries.iter().filter(|e| e.device_id == device_id);
-            sent.try_for_each(|e| work.store.drop(&e.key, Some(&e.consent)))
+            sent.try_for_each(|e| work.erase(e, Some(&e.consent)))
         });
         drop(work);
         if let Err(error) = gone {
@@ -1141,7 +1188,25 @@ impl Server {
         })
     }
 
-    fn records(&self) -> Result<TelemetryRecords<'_>, Problem> {
+    /// Erases what is to go of an account's telemetry, or, once a minute at most,
+    /// of everyone's: for the messages chosen by it, before their lock is taken.
+    pub(super) fn settle_telemetry(
+        &self,
+        request: &Request,
+        user: Option<&str>,
+    ) -> Result<(), Problem> {
+        self.telemetry().map_or(Ok(()), |records| {
+            let mut work = records.work();
+            let settled = match user {
+                Some(user) => work.of(user).map(|_| ()),
+                None => work.sweep_when_due(),
+            };
+            drop(work);
+            settled.map_err(|e| self.failed(request, &e.to_string()))
+        })
+    }
+
+    pub(super) fn records(&self) -> Result<TelemetryRecords<'_>, Problem> {
         self.telemetry()
             .ok_or_else(|| Problem::not_found("This server does not offer it."))
     }

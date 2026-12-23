@@ -4,13 +4,18 @@
 //! The server does the protocol's work: the text's form, the limits, a
 //! `client_id` sent again, the events (§ 18.2), what is read, and erasing what
 //! is old. A [`MessageStore`] keeps them. A server's own pages answer with
-//! [`Server::write_message`]. What a message may hold beyond its text is in
+//! [`Server::write_message`], and choose by telemetry whom to write to with
+//! [`Server::write_to_consoles`]. What a message may hold beyond its text is in
 //! `message_parts.rs`.
+//!
+//! The lock of telemetry is always taken before the one of messages, never while
+//! that one is held.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::activity::due;
@@ -21,6 +26,7 @@ use super::message_parts::{MessageParts, read_image, read_parts};
 use super::paging::{Key, scope};
 use super::pairing::{Limiter, random, slow_down};
 use super::respond::{etag_matches, json_reply, query};
+use super::telemetry::{StoredTelemetry, TelemetryKey};
 use super::time::{format_rfc3339, parse_rfc3339};
 use super::{Body, DOCUMENT_LIMIT, File, Problem, Reply, Request, Server, document_but};
 use crate::digest::sha256_hex;
@@ -29,7 +35,7 @@ use crate::error::Error;
 use crate::generated::models::{
     AdminMessageCreate, AdminMessageRecipients, AdminMessages, Homebrew, Message, MessageAction,
     MessageAnswer, MessageBlock, MessageCreate, MessageImage, MessageRead, MessageRecipient,
-    MessageRecipientAnswer, MessageSubject, Messages,
+    MessageRecipientAnswer, MessageSubject, MessageTarget, Messages,
 };
 use crate::limits::{NAME, printable};
 use crate::messages::SEEN_AT_ONCE;
@@ -39,6 +45,8 @@ use crate::transport::Headers;
 use crate::vocabulary::{WORD, is_homebrew_id, is_platform, is_sha256_hex, pattern};
 
 const DAY: i64 = 86_400;
+/// The most consoles a message names, the most its document may.
+const TARGETS: usize = 64;
 /// A language tag, as § 2.2 has them.
 static LANGUAGE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$"));
@@ -175,9 +183,27 @@ pub struct Recipient {
     pub answered: Option<i64>,
 }
 
+/// A console a message was chosen for by its telemetry (L-5.9-48).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// The console's id, of its entry (SPEC.md § 5.10).
+    pub console: String,
+    /// The app's id, of its entry.
+    pub homebrew: String,
+    /// The name of the device that sent it.
+    pub device: String,
+}
+
 /// What [`MessageStore::add`] fails with for an image the store does not have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoSuchImage;
+
+impl Target {
+    /// Whether the entry of this key chose it, in a message of its account.
+    pub(super) fn is_of(&self, key: &TelemetryKey) -> bool {
+        self.console == key.console && self.homebrew == key.homebrew
+    }
+}
 
 impl std::fmt::Display for NoSuchImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -249,11 +275,17 @@ impl StoredMessage {
 #[allow(clippy::missing_errors_doc)]
 pub trait MessageStore: Send + Sync {
     /// Keeps a message as the newest, and gives it with its `seq`. `to`: the
-    /// accounts an announcement reaches, those that exist now (L-5.9-17). When
-    /// the same `sender` and `by` already have one with this `client_id`, gives
-    /// that one and keeps nothing. Fails with [`NoSuchImage`], and keeps nothing,
-    /// for an `image` the store does not have.
-    fn add(&self, message: StoredMessage, to: &[String]) -> Result<StoredMessage, StoreError>;
+    /// accounts an announcement reaches, those that exist now (L-5.9-17);
+    /// `targets`: the consoles it was chosen for by their telemetry, `None` for a
+    /// message that was not. When the same `sender` and `by` already have one with
+    /// this `client_id`, gives that one and keeps nothing. Fails with
+    /// [`NoSuchImage`], and keeps nothing, for an `image` the store does not have.
+    fn add(
+        &self,
+        message: StoredMessage,
+        to: &[String],
+        targets: Option<&[Target]>,
+    ) -> Result<StoredMessage, StoreError>;
     /// The message a sender wrote with this `client_id`.
     fn find(
         &self,
@@ -304,6 +336,13 @@ pub trait MessageStore: Send + Sync {
     fn saw(&self, user: &str, ids: &[String], time: i64) -> Result<(), StoreError>;
     /// The accounts a message was written to, by name, those that removed it included.
     fn recipients(&self, id: &str) -> Result<Vec<Recipient>, StoreError>;
+    /// The consoles for which the messages chosen by telemetry were, by the id of
+    /// the message: those of an account's conversation, or every one. A message
+    /// whose consoles all stopped is there, with none.
+    fn targets(&self, user: Option<&str>) -> Result<HashMap<String, Vec<Target>>, StoreError>;
+    /// Takes a console, by its entry, out of the targets of its account's
+    /// messages, which stay (L-5.9-51); `None`: every console out of everyone's.
+    fn untarget(&self, key: Option<&TelemetryKey>) -> Result<(), StoreError>;
     /// Keeps an image a message may name; one already kept has just come again (L-5.9-36).
     fn keep_image(&self, image: &StoredImage, data: &[u8], time: i64) -> Result<(), StoreError>;
     /// What is kept of an image.
@@ -335,6 +374,8 @@ struct MessageTable {
     answers: HashMap<String, HashMap<String, (String, i64)>>,
     seen: HashMap<String, HashMap<String, i64>>,
     views: HashSet<String>,
+    /// The consoles of the messages chosen by telemetry, by the message's id.
+    targets: HashMap<String, Vec<Target>>,
     images: HashMap<String, KeptImage>,
     seq: i64,
 }
@@ -358,6 +399,7 @@ impl MessageTable {
             removed,
             answers,
             seen,
+            targets,
             ..
         } = self;
         messages.retain(|m| {
@@ -368,6 +410,7 @@ impl MessageTable {
                 removed.remove(&m.id);
                 answers.remove(&m.id);
                 seen.remove(&m.id);
+                targets.remove(&m.id);
             }
             !gone
         });
@@ -387,7 +430,12 @@ impl MemoryMessages {
 }
 
 impl MessageStore for MemoryMessages {
-    fn add(&self, mut message: StoredMessage, to: &[String]) -> Result<StoredMessage, StoreError> {
+    fn add(
+        &self,
+        mut message: StoredMessage,
+        to: &[String],
+        targets: Option<&[Target]>,
+    ) -> Result<StoredMessage, StoreError> {
         let mut table = self.lock();
         if let Some(old) = table.messages.iter().find(|m| {
             m.sender == message.sender && m.by == message.by && m.client_id == message.client_id
@@ -404,6 +452,9 @@ impl MessageStore for MemoryMessages {
             table
                 .to
                 .insert(message.id.clone(), to.iter().cloned().collect());
+        }
+        if let Some(targets) = targets {
+            table.targets.insert(message.id.clone(), targets.to_vec());
         }
         Ok(message)
     }
@@ -610,6 +661,37 @@ impl MessageStore for MemoryMessages {
             .collect())
     }
 
+    fn targets(&self, user: Option<&str>) -> Result<HashMap<String, Vec<Target>>, StoreError> {
+        let table = self.lock();
+        let of = table
+            .messages
+            .iter()
+            .filter(|m| user.is_none() || m.user.as_deref() == user);
+        Ok(of
+            .filter_map(|m| Some((m.id.clone(), table.targets.get(&m.id)?.clone())))
+            .collect())
+    }
+
+    fn untarget(&self, key: Option<&TelemetryKey>) -> Result<(), StoreError> {
+        let mut table = self.lock();
+        let MessageTable {
+            messages, targets, ..
+        } = &mut *table;
+        let Some(key) = key else {
+            targets.values_mut().for_each(Vec::clear);
+            return Ok(());
+        };
+        for m in messages
+            .iter()
+            .filter(|m| m.user.as_deref() == Some(&key.user))
+        {
+            if let Some(targets) = targets.get_mut(&m.id) {
+                targets.retain(|t| !t.is_of(key));
+            }
+        }
+        Ok(())
+    }
+
     fn keep_image(&self, image: &StoredImage, data: &[u8], time: i64) -> Result<(), StoreError> {
         self.lock()
             .images
@@ -674,9 +756,13 @@ impl Mailbox {
         store: Arc<dyn MessageStore>,
         limits: MessageLimits,
         parts: MessageParts,
+        telemetry: bool,
     ) -> Result<Self, StoreError> {
         if !parts.views {
             store.stop_views()?;
+        }
+        if !telemetry {
+            store.untarget(None)?; // nothing is shared any more (L-5.9-51)
         }
         Ok(Self {
             store,
@@ -708,6 +794,13 @@ impl Mailbox {
 
     fn lock(&self) -> MutexGuard<'_, MailState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A console may be chosen no more: the messages that were for it say so no
+    /// longer (L-5.9-51). Called under the lock of telemetry.
+    pub(super) fn unchosen(&self, key: &TelemetryKey) -> Result<(), StoreError> {
+        let _only_one = self.lock();
+        self.store.untarget(Some(key))
     }
 
     fn until(&self, now: i64) -> i64 {
@@ -827,6 +920,30 @@ struct Written {
     subject: Option<Subject>,
 }
 
+const CLIENT_ID: &str = "client_id is 16 to 64 letters, digits, _ and -, drawn for this message.";
+
+/// A message of the server once kept: whether it is new, and the accounts to tell.
+struct Kept {
+    message: StoredMessage,
+    new: bool,
+    to: Vec<String>,
+}
+
+/// The consoles a message names: each once, whichever of its apps it was chosen by.
+fn targets_doc(targets: &[Target]) -> Option<Vec<MessageTarget>> {
+    let mut out: Vec<MessageTarget> = Vec::new();
+    for target in targets {
+        if out.len() < TARGETS && out.iter().all(|t| t.console != target.console) {
+            out.push(MessageTarget {
+                console: target.console.clone(),
+                device: target.device.clone(),
+                extra: Map::new(),
+            });
+        }
+    }
+    Some(out).filter(|out| !out.is_empty())
+}
+
 /// Whom a message is for, and what shows it: the library's names and what a cap hides.
 struct Reader<'a> {
     request: &'a Request,
@@ -836,6 +953,8 @@ struct Reader<'a> {
     read: i64,
     /// The account's own answers, by message.
     chosen: HashMap<String, String>,
+    /// The consoles of the messages chosen by telemetry, by message.
+    targets: HashMap<String, Vec<Target>>,
     parts: Arc<MessageParts>,
 }
 
@@ -982,9 +1101,7 @@ impl Server {
         let size = self.mailbox()?.limits.size;
         let Written { message, subject } = written;
         if !client_id_ok(&message.client_id) {
-            return Err(Problem::bad_request(
-                "client_id is 16 to 64 letters, digits, _ and -, drawn for this message.",
-            ));
+            return Err(Problem::bad_request(CLIENT_ID));
         }
         if message.body.trim().is_empty()
             || message.body.chars().any(|c| c.is_control() && c != '\n')
@@ -1027,12 +1144,13 @@ impl Server {
 
     /// The message kept, and whether it is new. The same `client_id` again
     /// gives the one already kept, and counts for nothing (L-5.9-9); with
-    /// another content, 409 (L-5.9-10).
+    /// another content, 409 (L-5.9-10). `to` and `targets`: as [`MessageStore::add`].
     fn keep_message(
         &self,
         request: &Request,
         draft: &StoredMessage,
         to: &[String],
+        targets: Option<&[Target]>,
     ) -> Result<(StoredMessage, bool), Problem> {
         let mail = self.mailbox()?;
         let fail = self.mail_failed(request);
@@ -1090,14 +1208,17 @@ impl Server {
             state.minute.record(draft.by.clone(), now);
             state.day.record(draft.by.clone(), now);
         }
-        let kept = mail.store.add(draft.clone(), to).map_err(|error| {
-            if error.is::<NoSuchImage>() {
-                return Problem::bad_request(
-                    "image names an image sent before: send its bytes first (SPEC.md § 5.9).",
-                );
-            }
-            fail(error)
-        })?;
+        let kept = mail
+            .store
+            .add(draft.clone(), to, targets)
+            .map_err(|error| {
+                if error.is::<NoSuchImage>() {
+                    return Problem::bad_request(
+                        "image names an image sent before: send its bytes first (SPEC.md § 5.9).",
+                    );
+                }
+                fail(error)
+            })?;
         if kept.id != draft.id {
             // Another process kept it meanwhile.
             return replayed(kept, draft);
@@ -1127,6 +1248,16 @@ impl Server {
         message: &AdminMessageCreate,
         by: &str,
     ) -> Result<StoredMessage, Problem> {
+        let (message, subject) = self.own_draft(message)?;
+        self.write_as_server(&Request::internal(), &message, subject, by)
+            .map(|(kept, _)| kept)
+    }
+
+    /// A message of the server's own pages, with a `client_id`, and its subject.
+    fn own_draft(
+        &self,
+        message: &AdminMessageCreate,
+    ) -> Result<(AdminMessageCreate, Option<Subject>), Problem> {
         let mut message = message.clone();
         if message.client_id.is_empty() {
             let entropy = self.pairing_gate()?.auth.entropy.as_ref();
@@ -1139,8 +1270,78 @@ impl Server {
                 subject_of(Some(&value))?
             }
         };
-        self.write_as_server(&Request::internal(), &message, subject, by)
-            .map(|(kept, _)| kept)
+        Ok((message, subject))
+    }
+
+    /// Writes to the accounts of the `consoles` chosen by their telemetry, as
+    /// [`write_message`](Self::write_message) does, for a server's own pages: one
+    /// message for each account, by name, that says it was chosen and for which
+    /// consoles (L-5.9-48). The message
+    /// ([`AdminMessageCreate::to_consoles`]) names no account and answers none.
+    ///
+    /// `consoles` are entries that
+    /// [`TelemetryRecords::entries`](super::TelemetryRecords::entries) gave for
+    /// the use `messages`: that use is the only agreement to be chosen. One that
+    /// stopped it since, or agreed anew, is left out, and an account with none
+    /// left gets nothing (L-5.9-51): count what is given back. The same
+    /// `client_id` again gives the same messages, and writes those that an error
+    /// or a cut kept from being written.
+    ///
+    /// # Errors
+    ///
+    /// [`Problem`] as the route `POST <base>/v1/admin/messages` answers, and 404
+    /// without [`Options::telemetry`](super::Options::telemetry).
+    pub fn write_to_consoles(
+        &self,
+        message: &AdminMessageCreate,
+        consoles: &[StoredTelemetry],
+        by: &str,
+    ) -> Result<Vec<StoredMessage>, Problem> {
+        let gate = self.pairing_gate()?;
+        let records = self.records()?;
+        self.mailbox()?;
+        if message.user.is_some() || message.everyone.is_some() || message.reply_to.is_some() {
+            return Err(Problem::bad_request(
+                "A message to consoles is for their accounts: no user, everyone nor reply_to.",
+            ));
+        }
+        let request = Request::internal();
+        let (mut message, subject) = self.own_draft(message)?;
+        if !client_id_ok(&message.client_id) {
+            return Err(Problem::bad_request(CLIENT_ID));
+        }
+        let send = std::mem::take(&mut message.client_id);
+        let mut by_user: BTreeMap<&str, Vec<&StoredTelemetry>> = BTreeMap::new();
+        for entry in consoles {
+            by_user.entry(&entry.key.user).or_default().push(entry);
+        }
+        let mut out = Vec::new();
+        for (user, asked) in by_user {
+            message.client_id = sha256_hex(format!("{send}\n{user}").as_bytes());
+            message.user = Some(user.to_owned());
+            let written = records
+                .choosing(user, &asked, |chosen| {
+                    if chosen.is_empty() || gate.auth.accounts.account(user).is_none() {
+                        return Ok(None);
+                    }
+                    let targets: Vec<Target> = chosen
+                        .into_iter()
+                        .map(|e| Target {
+                            console: e.key.console,
+                            homebrew: e.key.homebrew,
+                            device: e.device,
+                        })
+                        .collect();
+                    self.keep_as_server(&request, &message, subject.clone(), by, Some(&targets))
+                        .map(Some)
+                })
+                .map_err(|e| self.failed(&request, &e.to_string()))??;
+            // The event goes once the lock of telemetry is released.
+            if let Some(written) = written {
+                out.push(self.told(&request, written)?.0);
+            }
+        }
+        Ok(out)
     }
 
     fn write_as_server(
@@ -1150,6 +1351,29 @@ impl Server {
         subject: Option<Subject>,
         by: &str,
     ) -> Result<(StoredMessage, bool), Problem> {
+        let written = self.keep_as_server(request, message, subject, by, None)?;
+        self.told(request, written)
+    }
+
+    /// The event of a message of the server, when it is new.
+    fn told(&self, request: &Request, written: Kept) -> Result<(StoredMessage, bool), Problem> {
+        let Kept { message, new, to } = written;
+        if new {
+            self.message_event(request, &to, Some(&message))?;
+        }
+        Ok((message, new))
+    }
+
+    /// Keeps a message of the server, and says nothing of it yet. `targets`: as
+    /// [`MessageStore::add`].
+    fn keep_as_server(
+        &self,
+        request: &Request,
+        message: &AdminMessageCreate,
+        subject: Option<Subject>,
+        by: &str,
+        targets: Option<&[Target]>,
+    ) -> Result<Kept, Problem> {
         let gate = self.pairing_gate()?;
         if ["targeted", "targets"]
             .iter()
@@ -1236,11 +1460,12 @@ impl Server {
                 .collect(),
         };
         let to = if user.is_none() { &reached[..] } else { &[] };
-        let (kept, new) = self.keep_message(request, &draft, to)?;
-        if new {
-            self.message_event(request, &reached, Some(&kept))?;
-        }
-        Ok((kept, new))
+        let (message, new) = self.keep_message(request, &draft, to, targets)?;
+        Ok(Kept {
+            message,
+            new,
+            to: reached,
+        })
     }
 
     /// The event `message` (SPEC.md § 18.2): of a new one, or of what is read or
@@ -1514,6 +1739,10 @@ impl Server {
         };
         if server {
             self.parts_doc(reader, m, &mut doc)?;
+            if let Some(targets) = reader.targets.get(&m.id) {
+                doc.targeted = Some(true);
+                doc.targets = targets_doc(targets);
+            }
         }
         Ok(doc)
     }
@@ -1532,6 +1761,7 @@ impl Server {
             admin,
             read,
             chosen: HashMap::new(),
+            targets: HashMap::new(),
             parts: self.parts_now(),
         })
     }
@@ -1571,24 +1801,27 @@ impl Server {
             let mut draft =
                 self.draft(Written { message, subject }, "account", user, Some(user))?;
             draft.device.clone_from(&caller.device);
-            let (kept, new) = self.keep_message(request, &draft, &[])?;
+            let (kept, new) = self.keep_message(request, &draft, &[], None)?;
             if new {
                 self.message_event(request, &[user.to_owned()], Some(&kept))?;
             }
             return self.sent(request, caller, false, (kept, new));
         }
+        self.settle_telemetry(request, Some(user))?;
         let fail = self.mail_failed(request);
-        let (found, read, totals, chosen) = {
+        let (found, read, totals, chosen, targets) = {
             let mut state = mail.lock();
             let now = self.now();
             let found = mail.view(&mut state, user, now).map_err(&fail)?;
             let read = mail.store.read_up_to(user).map_err(&fail)?;
             let totals = mail.totals(&mut state, user, now).map_err(&fail)?;
             let chosen = mail.store.answers(user).map_err(&fail)?;
-            (found, read, totals, chosen)
+            let targets = mail.store.targets(Some(user)).map_err(&fail)?;
+            (found, read, totals, chosen, targets)
         };
         let reader = Reader {
             chosen,
+            targets,
             ..self.reader(request, caller, false, read)?
         };
         let (items, total, next) = self.admin_page(
@@ -1868,12 +2101,17 @@ impl Server {
             return self.sent(request, caller, true, sent);
         }
         let user = q.get("user").map(String::as_str);
-        let found = {
+        self.settle_telemetry(request, None)?;
+        let (found, targets) = {
+            let fail = self.mail_failed(request);
             let mut state = mail.lock();
-            mail.every(&mut state, user, self.now())
-                .map_err(self.mail_failed(request))?
+            let found = mail.every(&mut state, user, self.now()).map_err(&fail)?;
+            (found, mail.store.targets(user).map_err(&fail)?)
         };
-        let reader = self.reader(request, caller, true, 0)?;
+        let reader = Reader {
+            targets,
+            ..self.reader(request, caller, true, 0)?
+        };
         let (items, total, next) = self.admin_page(
             request,
             &found,

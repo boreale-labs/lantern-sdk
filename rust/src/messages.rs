@@ -421,6 +421,18 @@ impl AdminMessageCreate {
             ..Self::default()
         }
     }
+
+    /// A message to the accounts of consoles chosen by their telemetry, which a
+    /// server's own pages alone write (`Server::write_to_consoles`).
+    #[must_use]
+    pub fn to_consoles(body: &str, client_id: &str) -> Self {
+        Self {
+            schema: SCHEMA,
+            client_id: client_id.to_owned(),
+            body: body.to_owned(),
+            ..Self::default()
+        }
+    }
 }
 
 impl MessageSubject {
