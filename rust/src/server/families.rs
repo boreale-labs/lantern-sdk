@@ -22,6 +22,7 @@ use crate::generated::models::{
 use crate::homebrew::{caseless_key, packages_of_mut};
 use crate::limits::{CHEAT_SET, NOTE, TITLES_AT_ONCE, printable};
 use crate::profiles::{profile, title_id_ok};
+use crate::telemetry::ranking_of;
 use crate::transport::Headers;
 use crate::vocabulary::{BUILD_ID, CORE_ID, KINDS, PLATFORM, WORD, is_homebrew_id};
 
@@ -118,6 +119,7 @@ impl Server {
             "messages.image" => self.offers("messages") && self.parts_now().image > 0,
             "admin.messages.image" => self.offers("admin.messages") && self.parts_now().image > 0,
             "telemetry" => self.offers_telemetry(),
+            "sections" => self.curates() || self.ranks(),
             "events" => self.events.is_some(),
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
@@ -520,12 +522,19 @@ impl Server {
         let q = query(request)?;
         let platform = platform_of(request, &q, false)?;
         let apps = self.visible_apps(request, caller)?;
-        let sections = self
-            .lib
-            .sections(&Self::languages(request))
-            .map_err(|e| self.fail(request, e))?;
+        let sections = if self.curates() {
+            self.lib
+                .sections(&Self::languages(request))
+                .map_err(|e| self.fail(request, e))?
+        } else {
+            Vec::new()
+        };
         let mut shelves: Vec<Section> = Vec::new();
         for section in sections {
+            if ranking_of(&section).is_some() {
+                // Not the library's to make: who agreed to it is known here (L-5.10-57).
+                continue;
+            }
             let mut ids: Vec<String> = Vec::new();
             for id in &section.apps {
                 if !ids.contains(id)
@@ -544,6 +553,7 @@ impl Server {
                 });
             }
         }
+        shelves.extend(self.ranking_sections(request, caller, platform.as_deref())?);
         json_reply(
             request,
             200,

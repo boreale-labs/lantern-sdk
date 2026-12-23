@@ -247,6 +247,8 @@ pub trait Library: Send + Sync {
     }
 
     /// The shelves it curates (SPEC.md § 6.5), each with the ids of its apps in order.
+    /// A ranking ([`RANKINGS`](crate::telemetry::RANKINGS)) is not a shelf to give here: the
+    /// server makes them, of what its telemetry's users agreed to, and leaves one out.
     ///
     /// # Errors
     ///

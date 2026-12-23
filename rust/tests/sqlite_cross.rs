@@ -14,9 +14,9 @@ use std::process::Command;
 use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::generated::models::{MessageAction, MessageBlock};
 use lantern_protocol::server::{
-    ActivityStore, MessageStore, SqliteActivity, SqliteMessages, SqliteTelemetry, StoredActivity,
-    StoredImage, StoredMessage, StoredTelemetry, Subject, Target, TelemetryHistory, TelemetryKey,
-    TelemetryStore,
+    ActivityStore, MessageStore, Rankings, SqliteActivity, SqliteMessages, SqliteTelemetry,
+    StoredActivity, StoredImage, StoredMessage, StoredTelemetry, Subject, Target, TelemetryHistory,
+    TelemetryKey, TelemetryStore,
 };
 use serde_json::{Map, Value, json};
 
@@ -297,6 +297,44 @@ fn the_consoles_of_messages() {
 
 fn object(value: Value) -> Map<String, Value> {
     serde_json::from_value(value).unwrap()
+}
+
+/// What the rankings add to that file: the number of accounts a user was told, and the last count
+/// (SPEC.md § 5.10).
+#[test]
+fn the_rankings() {
+    let key = TelemetryKey::new("lea", "k7Xc2Rj9TqLw4VbZs81NfA", "org.example.exampleshelf");
+    let kept = object(json!({
+        "calculated": "2026-12-21",
+        "period": ["2026-W48", "2026-W51"],
+        "accounts": 3,
+        "kinds": {"most-played": [["switch", "0100ABCD00010000"]]},
+    }));
+    both_ways(
+        "rankings",
+        |path| {
+            let store = SqliteTelemetry::open(path).unwrap();
+            // 2026-12-22T19:30:00Z
+            let consent = "Zk3vQ0s1T9bXhR7mWc2LpA";
+            let mut entry = StoredTelemetry::new(key.clone(), "switch", consent, 1_797_967_800);
+            entry.uses = vec!["rankings".to_owned()];
+            entry.rankings_accounts = Some(3);
+            store
+                .save(entry, &object(json!({"app": {}})), None)
+                .unwrap();
+            store.keep_rankings(Some(&kept)).unwrap();
+        },
+        |path| {
+            let store = SqliteTelemetry::open(path).unwrap();
+            let told: Vec<_> = store.entries(None).unwrap();
+            let told: Vec<_> = told.iter().map(|e| e.rankings_accounts).collect();
+            assert_eq!(told, [Some(3)]);
+            assert_eq!(store.rankings().unwrap().as_ref(), Some(&kept));
+            let read = Rankings::from_json(&kept).unwrap();
+            assert_eq!(read.to_json(), kept);
+            assert_eq!(read.kinds["most-played"].len(), 1);
+        },
+    );
 }
 
 /// An entry with its history, one without, and an agreement that ended (SPEC.md § 5.10).

@@ -19,6 +19,7 @@ use super::admin::no_content;
 use super::auth::{Auth, Caller, StoreError};
 use super::messages::Mailbox;
 use super::paging::{Key, scope};
+use super::rankings::{Download, Game, PERIOD_WEEKS, Rankings, Shared, count};
 use super::respond::{json_reply, platform_of, query};
 use super::time::format_rfc3339;
 use super::{Problem, Reply, Request, Server, document_within};
@@ -28,7 +29,8 @@ use crate::generated::models::{
 };
 use crate::sync::civil_from_days;
 use crate::telemetry::{
-    MAIN_USES, SECTIONS, USES, is_choice, is_console_id, read, week_day, week_of_day,
+    MAIN_USES, RANKED_SECTIONS, RANKINGS, SECTIONS, USES, is_choice, is_console_id, monday_of,
+    needed, read, week_day, week_of_day,
 };
 use crate::vocabulary::is_homebrew_id;
 
@@ -57,6 +59,15 @@ pub struct TelemetrySettings {
     /// How many entries an account may have (64 by default): `413` beyond, and
     /// none is dropped.
     pub entries: usize,
+    /// With the use `rankings`, how many accounts a game needs to be in a list,
+    /// 1 or more (5 by default): 1 suits people who know each other, 10 those who
+    /// do not. Who agreed to a higher number is not counted until they agree
+    /// again (L-5.10-49).
+    pub rankings_accounts: u32,
+    /// The lists given, of [`RANKINGS`], all of them by default.
+    pub rankings: Vec<String>,
+    /// The games that no list shows.
+    pub unranked: Vec<Game>,
 }
 
 impl Default for TelemetrySettings {
@@ -69,6 +80,9 @@ impl Default for TelemetrySettings {
             days: 180,
             history_days: Some(365),
             entries: 64,
+            rankings_accounts: 5,
+            rankings: RANKINGS.map(str::to_owned).to_vec(),
+            unranked: Vec::new(),
         }
     }
 }
@@ -95,15 +109,22 @@ impl TelemetrySettings {
         if !self.uses.iter().all(|u| USES.contains(&u.as_str())) {
             return Err((
                 "telemetry_settings.uses",
-                "of view, statistics, messages, downloads and history",
+                "of view, statistics, messages, rankings, downloads and history",
+            ));
+        }
+        if !self.rankings.iter().all(|r| RANKINGS.contains(&r.as_str())) {
+            return Err((
+                "telemetry_settings.rankings",
+                "of most-played, rising, most-installed and most-downloaded",
             ));
         }
         self.sections = kept_of(&SECTIONS, |s| has(&self.sections, s));
         self.uses = kept_of(&USES, |u| has(&self.uses, u));
+        self.rankings = kept_of(&RANKINGS, |r| has(&self.rankings, r));
         if !self.uses.is_empty() && !one_main(&self.uses) {
             return Err((
                 "telemetry_settings.uses",
-                "one of view, statistics and messages: the others only add to them",
+                "one of view, statistics, messages and rankings: the others only add to them",
             ));
         }
         if !((1 << 16)..=TELEMETRY_MOST).contains(&self.size) {
@@ -124,7 +145,24 @@ impl TelemetrySettings {
         if self.entries == 0 {
             return Err(("telemetry_settings.entries", "1 or more"));
         }
+        if self.rankings_accounts == 0 {
+            return Err((
+                "telemetry_settings.rankings_accounts",
+                "1 or more (SPEC.md § 5.10)",
+            ));
+        }
+        if self.ranks() && !RANKED_SECTIONS.iter().any(|s| has(&self.sections, s)) {
+            return Err((
+                "telemetry_settings.sections",
+                "play or apps for the use rankings, which reads no other",
+            ));
+        }
         Ok(self)
+    }
+
+    /// Whether the server ranks its games.
+    pub(super) fn ranks(&self) -> bool {
+        has(&self.uses, "rankings")
     }
 }
 
@@ -183,6 +221,8 @@ pub struct StoredTelemetry {
     pub history_days: Option<i64>,
     /// The history's size, in bytes.
     pub history_size: i64,
+    /// The number of accounts its user was told; `None` without the use `rankings`.
+    pub rankings_accounts: Option<i64>,
     /// The order it was received in, which the store gives: a later one is larger.
     pub seq: i64,
 }
@@ -206,6 +246,7 @@ impl StoredTelemetry {
             since: None,
             history_days: None,
             history_size: 0,
+            rankings_accounts: None,
             seq: 0,
         }
     }
@@ -310,6 +351,12 @@ pub trait TelemetryStore: Send + Sync {
     fn ended(&self, key: &TelemetryKey) -> Result<Option<String>, StoreError>;
     /// Erases all of an account, what it stopped included (SPEC.md § 5.7).
     fn forget(&self, user: &str) -> Result<(), StoreError>;
+    /// The rankings last kept, `None` when there are none: kept with the rest, so
+    /// that a server that starts again does not count twice in a week
+    /// (L-5.10-54). They name nobody: [`forget`](Self::forget) leaves them.
+    fn rankings(&self) -> Result<Option<Map<String, Value>>, StoreError>;
+    /// Keeps these rankings in place of the last; `None` erases them.
+    fn keep_rankings(&self, rankings: Option<&Map<String, Value>>) -> Result<(), StoreError>;
 }
 
 /// A [`TelemetryStore`] in memory, for tests, demos and small servers.
@@ -329,6 +376,7 @@ struct Kept {
 struct TelemetryTable {
     kept: HashMap<TelemetryKey, Kept>,
     ended: HashMap<TelemetryKey, String>,
+    rankings: Option<Map<String, Value>>,
     seq: i64,
 }
 
@@ -406,6 +454,15 @@ impl TelemetryStore for MemoryTelemetry {
         table.ended.retain(|k, _| k.user != user);
         Ok(())
     }
+
+    fn rankings(&self) -> Result<Option<Map<String, Value>>, StoreError> {
+        Ok(self.lock().rankings.clone())
+    }
+
+    fn keep_rankings(&self, rankings: Option<&Map<String, Value>>) -> Result<(), StoreError> {
+        self.lock().rankings = rankings.cloned();
+        Ok(())
+    }
 }
 
 // The rules.
@@ -432,10 +489,24 @@ fn shorter(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     }
 }
 
-/// The uses that hold (L-5.10-22): none without one of view, statistics and messages.
-fn in_effect(offered: &[String], wants: impl Fn(&str) -> bool) -> Vec<String> {
-    let kept = kept_of(&USES, |u| has(offered, u) && wants(u));
+/// The uses that hold (L-5.10-22): none without one of view, statistics, messages
+/// and rankings, and not `rankings` where its user was `told` more accounts than
+/// the server asks for now (L-5.10-49).
+fn in_effect(
+    settings: &TelemetrySettings,
+    told: Option<i64>,
+    wants: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let ranked = told.is_some_and(|told| told <= i64::from(settings.rankings_accounts));
+    let kept = kept_of(&USES, |u| {
+        has(&settings.uses, u) && wants(u) && (u != "rankings" || ranked)
+    });
     if one_main(&kept) { kept } else { Vec::new() }
+}
+
+/// The sections that these uses do not read (L-5.10-44).
+fn unread(uses: &[String]) -> Vec<String> {
+    kept_of(&SECTIONS, |s| !needed(uses).contains(&s))
 }
 
 fn words(value: Option<&Value>) -> Vec<String> {
@@ -645,7 +716,8 @@ impl TelemetryRecords<'_> {
 
     /// The document kept, as it would be sent, its uses those in effect; `None`
     /// without such an entry or, with `purpose`, a use, when it is not in
-    /// effect. Without one, it is for the account itself alone.
+    /// effect, and for `rankings` only what that use reads (L-5.10-44). Without
+    /// one, it is for the account itself alone.
     pub fn document(
         &self,
         key: &TelemetryKey,
@@ -654,21 +726,29 @@ impl TelemetryRecords<'_> {
         let mut work = self.work();
         let found = work.find(key)?;
         match found.filter(|e| purpose.is_none_or(|p| has(&e.uses, p))) {
-            Some(entry) => work.document(&entry).map(Some),
+            Some(entry) => {
+                let mut document = work.document(&entry)?;
+                let unread = purpose.map_or_else(Vec::new, |p| unread(&[p.to_owned()]));
+                document.retain(|part, _| !has(&unread, part));
+                Ok(Some(document))
+            }
             None => Ok(None),
         }
     }
 
     /// The history of a console for an app; `None` when there is none or, with
     /// `purpose` (`view`, `statistics` or `messages`), when that is not in
-    /// effect. Without one, it is for the account itself alone (L-5.10-39).
+    /// effect; the rankings read none. Without one, it is for the account itself
+    /// alone (L-5.10-39).
     pub fn history(
         &self,
         key: &TelemetryKey,
         purpose: Option<&str>,
     ) -> Result<Option<TelemetryHistory>, StoreError> {
         let mut work = self.work();
-        let found = work.find(key)?.filter(|e| e.since.is_some());
+        let found = work
+            .find(key)?
+            .filter(|e| e.since.is_some() && purpose != Some("rankings"));
         match found.filter(|e| purpose.is_none_or(|p| has(&e.uses, p))) {
             Some(entry) => work.store.history(&entry.key),
             None => Ok(None),
@@ -726,6 +806,23 @@ impl TelemetryRecords<'_> {
         Ok(written)
     }
 
+    /// The rankings of the week, as the settings show them; `None` without the use
+    /// `rankings`. They are counted the first time they are asked for in a week and
+    /// kept until the next (L-5.10-54), but counted again when the owner raised the
+    /// number of accounts; a lower one waits for the next week, and people agree to
+    /// it first.
+    ///
+    /// `names` are the library's games. `downloads` gives what these accounts
+    /// downloaded since a time in Unix seconds, and is asked only of those who
+    /// agreed to it (L-5.10-41); `None` when the activity does not go back that far.
+    pub(super) fn rankings(
+        &self,
+        names: &HashMap<Game, String>,
+        downloads: impl FnOnce(i64, &BTreeSet<String>) -> Result<Option<Vec<Download>>, StoreError>,
+    ) -> Result<Option<Rankings>, StoreError> {
+        self.work().rankings(names, downloads)
+    }
+
     /// Whether the family is above 0: turned off, it stays there while
     /// something is kept (L-5.10-5).
     fn offered(&self) -> Result<bool, StoreError> {
@@ -781,6 +878,9 @@ impl Work<'_> {
         for entry in self.store.entries(None)? {
             self.settle(entry, &known)?;
         }
+        if !self.state.settings.ranks() && self.store.rankings()?.is_some() {
+            self.store.keep_rankings(None)?; // at once (L-5.10-56)
+        }
         self.state.changed = false;
         Ok(())
     }
@@ -831,7 +931,7 @@ impl Work<'_> {
             }
             return Ok(None);
         }
-        let uses = in_effect(&settings.uses, |u| has(&entry.uses, u));
+        let uses = in_effect(settings, entry.rankings_accounts, |u| has(&entry.uses, u));
         let days = shorter(entry.history_days, self.own_days());
         let keeps = has(&uses, "history");
         let endless = keeps && entry.since.is_some() && days.is_none();
@@ -844,7 +944,10 @@ impl Work<'_> {
         // of the document; the entry stays, for what was stopped is left out as long as the
         // agreement is the same (L-5.10-30).
         let nothing = uses.is_empty() && !settings.uses.is_empty();
-        let unwanted = kept_of(&SECTIONS, |s| nothing || !has(&settings.sections, s));
+        let read = needed(&uses);
+        let unwanted = kept_of(&SECTIONS, |s| {
+            nothing || !has(&settings.sections, s) || !read.contains(&s)
+        });
         let first = self.first(days);
         let aged = entry.since.as_ref().is_some_and(|since| {
             self.state.changed || first.as_ref().is_some_and(|first| since < first)
@@ -929,6 +1032,9 @@ impl Work<'_> {
         entry.sections = kept_of(&SECTIONS, |s| document.contains_key(s));
         entry.size = measured(document)?;
         entry.history_size = history.map_or(Ok(0), measured)?;
+        if !has(&entry.uses, "rankings") {
+            entry.rankings_accounts = None;
+        }
         self.store.save(entry, document, history)
     }
 
@@ -940,6 +1046,9 @@ impl Work<'_> {
         out.insert("refused".to_owned(), entry.refused.clone().into());
         if entry.since.is_some() {
             out.insert("history_days".to_owned(), entry.history_days.into());
+        }
+        if let Some(accounts) = entry.rankings_accounts {
+            out.insert("rankings_accounts".to_owned(), accounts.into());
         }
         Ok(out)
     }
@@ -975,7 +1084,10 @@ impl Work<'_> {
             .unwrap_or_default();
         let settings = &self.state.settings;
         let accepted = words(doc.get("uses"));
-        let uses = in_effect(&settings.uses, |u| has(&accepted, u) && !has(&stopped, u));
+        let accounts = doc.get("rankings_accounts").and_then(Value::as_i64);
+        let uses = in_effect(settings, accounts, |u| {
+            has(&accepted, u) && !has(&stopped, u)
+        });
         if uses.is_empty() {
             // L-5.10-23
             let none = "This server makes none of these uses of telemetry.";
@@ -996,12 +1108,17 @@ impl Work<'_> {
             device_id: sent.device_id.to_owned(),
             uses,
             refused,
+            rankings_accounts: accounts,
             ..StoredTelemetry::new(key, sent.platform, consent, received)
         };
         let told = doc.get("history_days").and_then(Value::as_i64);
         let mut document = doc;
+        let read = needed(&entry.uses);
         document.retain(|part, _| {
-            part == "app" || (has(&settings.sections, part) && !has(&stopped, part))
+            part == "app"
+                || (has(&settings.sections, part)
+                    && !has(&stopped, part)
+                    && read.contains(&part.as_str()))
         });
         entry.stopped = stopped;
         let mut history = None;
@@ -1028,13 +1145,15 @@ impl Work<'_> {
         let mut since = today.clone();
         let mut before = Map::new();
         let mut history = TelemetryHistory::default();
+        // Refused, or read no more, a section goes from the history too.
+        let mut gone = unread(&entry.uses);
+        gone.extend(entry.refused.iter().cloned());
         if let Some(from) = old.and_then(|o| o.since.as_ref())
             && let Some(held) = self.store.history(&entry.key)?
         {
             since.clone_from(from);
             before = self.store.document(&entry.key)?.unwrap_or_default();
-            // Refused, a section goes from the history too.
-            history = held.without(&entry.refused);
+            history = held.without(&gone);
         }
         let change = |part: &str| TelemetryChange {
             day: today.clone(),
@@ -1044,7 +1163,7 @@ impl Work<'_> {
             known: None,
         };
         for part in PARTS {
-            if has(&entry.refused, part) {
+            if has(&gone, part) {
                 continue;
             }
             if !document.contains_key(part) {
@@ -1081,8 +1200,10 @@ impl Work<'_> {
             return Ok(false);
         };
         let mut entry = was.clone();
-        let offered = &self.state.settings.uses;
-        let uses = in_effect(offered, |u| u != choice && has(&entry.uses, u));
+        let settings = &self.state.settings;
+        let uses = in_effect(settings, entry.rankings_accounts, |u| {
+            u != choice && has(&entry.uses, u)
+        });
         if has(&entry.uses, choice) && uses.is_empty() {
             self.erase(&entry, Some(&entry.consent))?;
             return Ok(true);
@@ -1092,10 +1213,12 @@ impl Work<'_> {
         if has(&uses, "history") {
             history = self.store.history(key)?;
         }
+        let mut over = unread(&uses);
         if SECTIONS.contains(&choice) {
-            document.remove(choice);
-            history = history.map(|h| h.without(&[choice.to_owned()]));
+            over.push(choice.to_owned());
         }
+        document.retain(|section, _| !has(&over, section));
+        history = history.map(|h| h.without(&over));
         if !has(&entry.stopped, choice) {
             entry.stopped.push(choice.to_owned());
         }
@@ -1105,6 +1228,80 @@ impl Work<'_> {
         entry.uses = uses;
         self.save(Some(&was), entry, &document, history.as_ref())?;
         Ok(true)
+    }
+
+    // The rankings.
+
+    /// As [`TelemetryRecords::rankings`].
+    fn rankings(
+        &mut self,
+        names: &HashMap<Game, String>,
+        downloads: impl FnOnce(i64, &BTreeSet<String>) -> Result<Option<Vec<Download>>, StoreError>,
+    ) -> Result<Option<Rankings>, StoreError> {
+        if !self.state.settings.ranks() {
+            self.sweep_when_due()?;
+            return Ok(None);
+        }
+        let accounts = self.state.settings.rankings_accounts;
+        let monday = monday_of(self.today());
+        let first = monday - 7 * PERIOD_WEEKS;
+        let of_the_week = |r: &Rankings| {
+            r.first_week == week_of_day(first)
+                && r.last_week == week_of_day(monday - 7)
+                && r.accounts >= accounts
+        };
+        let kept = self.store.rankings()?;
+        let kept = kept.as_ref().and_then(Rankings::from_json);
+        let mut found = if let Some(kept) = kept.filter(of_the_week) {
+            kept
+        } else {
+            self.sweep()?;
+            let shared = self.shared()?;
+            let users: BTreeSet<String> = shared
+                .iter()
+                .filter(|s| has(&s.uses, "downloads"))
+                .map(|s| s.account.clone())
+                .collect();
+            let downloads = downloads(first * DAY, &users)?;
+            let counted = count(&shared, accounts, self.now, names, downloads.as_deref());
+            self.store.keep_rankings(Some(&counted.to_json()))?;
+            counted
+        };
+        let settings = &self.state.settings;
+        found.kinds.retain(|kind, _| {
+            has(&settings.rankings, kind)
+                && match kind.as_str() {
+                    "most-played" | "rising" => has(&settings.sections, "play"),
+                    "most-installed" => has(&settings.sections, "apps"),
+                    _ => has(&settings.uses, "downloads"),
+                }
+        });
+        for games in found.kinds.values_mut() {
+            games.retain(|game| !settings.unranked.contains(game));
+        }
+        Ok(Some(found))
+    }
+
+    /// What the consoles sent for the rankings.
+    fn shared(&self) -> Result<Vec<Shared>, StoreError> {
+        let mut out = Vec::new();
+        for entry in self.store.entries(None)? {
+            if !has(&entry.uses, "rankings") {
+                continue;
+            }
+            let mut document = self.store.document(&entry.key)?.unwrap_or_default();
+            out.push(Shared {
+                account: entry.key.user,
+                platform: entry.platform,
+                console: entry.key.console,
+                device_id: entry.device_id,
+                uses: entry.uses,
+                rankings_accounts: entry.rankings_accounts,
+                play: document.remove("play"),
+                apps: document.remove("apps"),
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -1133,9 +1330,9 @@ impl Server {
     }
 
     /// The handshake's `telemetry` (L-5.10-1), and what goes in its limits:
-    /// `telemetry_size`, `telemetry_days` and `telemetry_history_days`, whose
-    /// absence says that there is no limit (L-5.10-35).
-    pub(super) fn telemetry_said(&self) -> Option<(HandshakeTelemetry, [Option<i64>; 3])> {
+    /// `telemetry_size`, `telemetry_days`, `telemetry_history_days`, whose absence
+    /// says that there is no limit (L-5.10-35), and `rankings_accounts` (L-5.10-46).
+    pub(super) fn telemetry_said(&self) -> Option<(HandshakeTelemetry, [Option<i64>; 4])> {
         let settings = self.telemetry()?.settings();
         let history = settings
             .history_days
@@ -1144,6 +1341,9 @@ impl Server {
             i64::try_from(settings.size).ok(),
             Some(i64::from(settings.days)),
             history.map(i64::from),
+            settings
+                .ranks()
+                .then(|| i64::from(settings.rankings_accounts)),
         ];
         Some((
             HandshakeTelemetry {

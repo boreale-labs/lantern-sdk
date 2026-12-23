@@ -410,7 +410,7 @@ fn settings_that_say_what_they_may_not() {
     assert!(started(&|_| ()).is_ok());
     let running = desk(memory());
     let good = running.records().settings();
-    let bad: [(&str, Tune); 10] = [
+    let bad: [(&str, Tune); 13] = [
         ("uses", |s| s.uses = words(&["history"])),
         ("uses", |s| s.uses = words(&["view", "sale"])),
         ("sections", |s| s.sections = words(&["serial"])),
@@ -421,6 +421,12 @@ fn settings_that_say_what_they_may_not() {
         ("history_days", |s| s.history_days = Some(0)),
         ("entries", |s| s.entries = 0),
         ("uses", |s| s.uses = words(&["downloads"])),
+        ("rankings_accounts", |s| s.rankings_accounts = 0),
+        ("rankings", |s| s.rankings = words(&["most-hated"])),
+        ("sections", |s| {
+            s.uses = words(&["rankings"]);
+            s.sections = words(&["system", "homebrew"]);
+        }),
     ];
     for (field, tune) in bad {
         let field = format!("telemetry_settings.{field}");
@@ -432,6 +438,12 @@ fn settings_that_say_what_they_may_not() {
         assert!(refused.to_string().starts_with(&field), "{refused}");
     }
     assert_eq!(running.records().settings(), good);
+    for (kind, title) in [("most-hated", "Most hated"), ("rising", "")] {
+        let refused = started(&|o| {
+            o.ranking_titles.insert(kind.to_owned(), title.into());
+        });
+        assert!(matches!(refused, Err(Error::Document { field, .. }) if field == "ranking_titles"));
+    }
     // It belongs to accounts, and needs its store.
     assert!(started(&|o| o.auth = None).is_err());
     let no_store = started(&|o| {
@@ -970,6 +982,8 @@ impl TelemetryStore for Broken {
     fn drop(&self, _: &TelemetryKey, _: Option<&str>) -> std::result::Result<(), StoreError> { Err("no disk".into()) }
     fn ended(&self, _: &TelemetryKey) -> std::result::Result<Option<String>, StoreError> { Err("no disk".into()) }
     fn forget(&self, _: &str) -> std::result::Result<(), StoreError> { Err("no disk".into()) }
+    fn rankings(&self) -> std::result::Result<Option<Map<String, Value>>, StoreError> { Err("no disk".into()) }
+    fn keep_rankings(&self, _: Option<&Map<String, Value>>) -> std::result::Result<(), StoreError> { Err("no disk".into()) }
 }
 
 #[test]
@@ -1168,7 +1182,7 @@ fn the_client_and_the_server_agree() {
     let (mut c, _) = client_of(&desk, Some("switch"));
     let first = c.plan_telemetry(None).unwrap();
     let ask = first.ask.as_ref().unwrap();
-    assert_eq!((ask.sections.len(), ask.uses.len()), (4, 5));
+    assert_eq!((ask.sections.len(), ask.uses.len()), (4, 6));
     assert_eq!(ask.history_days, Some(365));
     let agreed = first.answered(&SECTIONS, &USES, &Counter).unwrap();
     let plan = c.plan_telemetry(Some(&agreed)).unwrap();
