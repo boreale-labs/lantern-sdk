@@ -347,7 +347,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   turning `views` off erases what was seen. `keepMessageImage` and
   `messageRecipients` are for the server's own pages. A `MessageStore` of the
   application's own has these methods to add (`answer`, `saw`, `recipients`,
-  `keepImage`…).
+  `keepImage`, `targets`, `untarget`…, and what `add` is given).
 
   Given a `TelemetryStore` (`ServerOptions.telemetry`, `MemoryTelemetry`), it
   keeps the consoles' `telemetry` (§ 5.10) for the accounts that agreed. It is
@@ -363,6 +363,27 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `entries(use: 'statistics')` and `document(key, use: 'statistics')` give
   nothing to a use that is not in effect; `setSettings` changes the settings
   while the server runs, and `sweep`, called once a day, erases what is too old.
+  With the use `messages`, those pages may choose by it whom to write to
+  (§ 5.9), and by nothing else:
+
+  ```dart
+  final records = server.telemetry!;
+  final old = <StoredTelemetry>[];
+  for (final e in await records.entries(use: 'messages')) {
+    final said = await records.document(e.key, use: 'messages');
+    if (said != null && runsAnOldSystem(said)) old.add(e); // your own condition
+  }
+  final sent = await server.writeToConsoles('System 23.0.1 is out.', old,
+      clientId: keptWithTheDraft); // one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A
+  console that stopped since it was chosen, or agreed anew, is left out: compare
+  what was sent with what was asked. Whenever the use stops, by its user, by a
+  sign-out, by its age or by the owner, the messages kept name the console no
+  more (L-5.9-51). A message posted to the route with `targeted` or `targets` is
+  refused (L-5.9-49).
+
   Nothing of a document is said in an error. An expired token, or one your
   `Tokens` no longer lists, is a device gone: what it sent is erased, so its list
   must not come back empty when it only failed.

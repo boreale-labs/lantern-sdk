@@ -42,16 +42,16 @@ final class StoreFile {
 
   StoreFile._(this._db);
 
-  /// Opens [path], and makes [tables] in a file that has none, then [added] in
-  /// one without the last of them, [lastAdded]: tables that came after, which an
-  /// older version does not know and does not read, so that the schema stays.
+  /// Opens [path], and makes [tables] in a file that has none, then each of
+  /// [added], by the last table it makes, in one without that table: those came
+  /// after, and an older version does not know and does not read them, so that
+  /// the schema stays.
   factory StoreFile.open(
     String path, {
     required String what,
     required int schema,
     required String tables,
-    String? added,
-    String? lastAdded,
+    Map<String, String> added = const {},
   }) {
     if (path.contains('\u0000')) {
       throw ArgumentError.value(path, 'path', 'a name with a null character');
@@ -61,7 +61,7 @@ final class StoreFile {
     _createPrivate(name);
     final file = StoreFile._(sqlite3.open(name, mode: OpenMode.readWrite));
     try {
-      file._prepare(what, schema, tables, added, lastAdded);
+      file._prepare(what, schema, tables, added);
     } on Object {
       file.close();
       rethrow;
@@ -73,8 +73,7 @@ final class StoreFile {
     String what,
     int schema,
     String tables,
-    String? added,
-    String? lastAdded,
+    Map<String, String> added,
   ) {
     int version() {
       final found = _db.userVersion;
@@ -100,11 +99,12 @@ final class StoreFile {
           ..execute(tables)
           ..userVersion = schema;
       }
-      if (added != null &&
-          select('SELECT 1 FROM sqlite_master WHERE name = ?', [
-            lastAdded,
-          ]).isEmpty) {
-        _db.execute(added);
+      for (final MapEntry(key: last, value: sql) in added.entries) {
+        if (select('SELECT 1 FROM sqlite_master WHERE name = ?', [
+          last,
+        ]).isEmpty) {
+          _db.execute(sql);
+        }
       }
     });
   }

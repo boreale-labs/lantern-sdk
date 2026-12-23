@@ -16,6 +16,43 @@ const Map<String, int> _bodyCaps = {'body': bodyLimit};
 /// (L-5.9-49).
 const List<String> _notWritten = ['targeted', 'targets'];
 
+const String _clientIdShape =
+    'client_id is 16 to 64 letters, digits, _ and -, drawn for this message.';
+
+/// The most consoles a message names, the most its document may.
+const int _targetsMost = 64;
+
+/// What an administrator's message says, as their request would give it,
+/// without whom it is for.
+Map<String, Object?> _administeredDoc(
+  String body, {
+  required String? language,
+  required Subject? subject,
+  required String level,
+  required int? expires,
+  required String? author,
+  required String? display,
+  required List<MessageBlock>? rich,
+  required String? image,
+  required List<MessageAction>? actions,
+}) => {
+  'body': body,
+  'level': level,
+  'language': language,
+  'expires': expires == null ? null : formatRfc3339(expires),
+  'author': author,
+  'display': display,
+  'rich': rich == null ? null : [for (final b in rich) b.toJson()],
+  'image': image == null ? null : <String, Object?>{'sha256': image},
+  'actions': actions == null ? null : [for (final a in actions) a.toJson()],
+  if (subject != null)
+    'subject': <String, Object?>{
+      'kind': subject.kind,
+      'platform': subject.platform,
+      subject.kind == 'title' ? 'title_id' : 'homebrew': subject.ident,
+    },
+};
+
 /// How many messages an account sees, and how many of the server's it has not
 /// read.
 typedef MessageCounts = ({int seen, int unread});
@@ -122,10 +159,7 @@ extension _Messages on LanternServer {
     final body = _textOf(doc, 'body');
     final language = _textOf(doc, 'language');
     if (clientId == null || !clientIdForm.hasMatch(clientId)) {
-      throw ServerProblem.badRequest(
-        'client_id is 16 to 64 letters, digits, _ and -, drawn for this '
-        'message.',
-      );
+      throw ServerProblem.badRequest(_clientIdShape);
     }
     if (body == null || !limits.messageTextOk(body)) {
       throw ServerProblem.badRequest(
@@ -165,10 +199,12 @@ extension _Messages on LanternServer {
 
   /// The message kept, and whether it is new. The same `client_id` again gives
   /// the one already kept, and counts for nothing (L-5.9-9); with another
-  /// content, 409 (L-5.9-10). [to]: the accounts an announcement reaches.
+  /// content, 409 (L-5.9-10). [to]: the accounts an announcement reaches;
+  /// [targets]: the consoles it was chosen for, `null` when it was not.
   Future<(StoredMessage, bool)> _keepMessage(
     StoredMessage draft, [
     List<String> to = const <String>[],
+    List<Target>? targets,
   ]) {
     final store = _messagesOf();
     (StoredMessage, bool) replayed(StoredMessage old) {
@@ -212,7 +248,7 @@ extension _Messages on LanternServer {
       }
       final StoredMessage kept;
       try {
-        kept = await store.add(draft, to);
+        kept = await store.add(draft, to, targets);
       } on UnknownImageException {
         throw ServerProblem.badRequest(
           'image names an image sent before: send its bytes first '
@@ -230,8 +266,9 @@ extension _Messages on LanternServer {
 
   Future<(StoredMessage, bool)> _writeAsServer(
     Map<String, Object?> doc,
-    String by,
-  ) async {
+    String by, [
+    List<Target>? targets,
+  ]) async {
     final auth = _pairingGate().auth;
     if (_notWritten.any(doc.containsKey)) {
       throw ServerProblem.badRequest(
@@ -318,6 +355,7 @@ extension _Messages on LanternServer {
     final (kept, isNew) = await _keepMessage(
       draft,
       user == null ? to : const <String>[],
+      targets,
     );
     if (isNew) {
       await _messageEvent(to, kept);
@@ -332,7 +370,7 @@ extension _Messages on LanternServer {
   /// messages' lock.
   Future<void> _purgeMessages(MessageStore store, {bool always = false}) async {
     final now = _now();
-    await _eraseViews();
+    await _eraseUnshared();
     if (always || _due(_messagesPurged, now)) {
       _messagesPurged = now;
       await store.purge(now - _messageLimits.days * 86400, now);
@@ -341,11 +379,26 @@ extension _Messages on LanternServer {
   }
 
   /// Erases the views and the agreements to give them, once this server takes
-  /// none (L-5.9-58). Called under the messages' lock.
-  Future<void> _eraseViews() async {
+  /// none (L-5.9-58), and the consoles that messages were chosen for, once it
+  /// has no telemetry (L-5.9-51). Called under the messages' lock.
+  Future<void> _eraseUnshared() async {
     if (_viewsToErase) {
       await _messages?.stopViews();
       _viewsToErase = false;
+    }
+    if (_targetsToErase) {
+      await _messages?.untarget();
+      _targetsToErase = false;
+    }
+  }
+
+  /// A console may be chosen no more: the messages that were for it say so no
+  /// longer (L-5.9-51). Called in the telemetry's turn, which is therefore
+  /// always taken before the messages' lock, never after.
+  Future<void> _unchosen(StoredTelemetry entry) async {
+    final store = _messages;
+    if (store != null) {
+      await _messagesLock.run(() async => store.untarget(entry.key));
     }
   }
 
@@ -521,6 +574,8 @@ extension _Messages on LanternServer {
 
   /// A message as its account sees it, or, [admin], as the administrators do:
   /// with whose conversation it is, and without what the account read.
+  /// [targets]: the consoles it was chosen for by telemetry, `null` when it was
+  /// not.
   Future<Message> _messageDoc(
     Caller caller,
     StoredMessage m, {
@@ -529,6 +584,7 @@ extension _Messages on LanternServer {
     required Map<String, StoredImage> images,
     int read = 0,
     String? chosen,
+    List<Target>? targets,
     int? schema,
   }) async {
     final subject = m.subject;
@@ -544,6 +600,11 @@ extension _Messages on LanternServer {
         if (_parts.actions.contains(action['kind']))
           ?await _actionDoc(caller, action, hider, chosen),
     ];
+    // Each console once, whichever of its apps it was chosen by
+    final devices = <String, String>{};
+    for (final t in targets ?? const <Target>[]) {
+      devices.putIfAbsent(t.console, () => t.device);
+    }
     return Message(
       schema: schema,
       id: m.id,
@@ -579,6 +640,14 @@ extension _Messages on LanternServer {
               size: image.size,
             ),
       actions: actions.isEmpty ? null : actions,
+      targeted: targets == null ? null : true,
+      targets: devices.isEmpty
+          ? null
+          : [
+              for (final MapEntry(key: console, value: device)
+                  in devices.entries.take(_targetsMost))
+                MessageTarget(console: console, device: device),
+            ],
     );
   }
 
@@ -592,6 +661,7 @@ extension _Messages on LanternServer {
     required bool admin,
     int read = 0,
     Map<String, String> chosen = const <String, String>{},
+    required Map<String, List<Target>> targets,
   }) async {
     final page = await _adminPage(
       request,
@@ -613,6 +683,7 @@ extension _Messages on LanternServer {
             images: images,
             read: read,
             chosen: chosen[m.id],
+            targets: targets[m.id],
           ),
       ],
       page.next,
@@ -645,12 +716,14 @@ extension _Messages on LanternServer {
       }
       return _messageReply(request, caller, kept, isNew, admin: false);
     }
-    final (seen, read, chosen) = await _messagesLock.run(() async {
+    await telemetry?.settle(user); // before the lock: see _unchosen
+    final (seen, read, chosen, targets) = await _messagesLock.run(() async {
       await _purgeMessages(store);
       return (
         _live(await store.view(user)),
         await store.readUpTo(user),
         await store.answers(user),
+        await store.targets(user),
       );
     });
     final page = await _messagePage(
@@ -662,6 +735,7 @@ extension _Messages on LanternServer {
       admin: false,
       read: read,
       chosen: chosen,
+      targets: targets,
     );
     final totals = _totalsOf(seen, read);
     return _jsonReply(
@@ -950,14 +1024,21 @@ extension _Messages on LanternServer {
       );
       return _messageReply(request, caller, kept, isNew, admin: true);
     }
+    final store = _messagesOf();
     final user = q['user'];
+    await telemetry?.settle();
+    final (found, targets) = await _messagesLock.run(() async {
+      await _purgeMessages(store);
+      return (_live(await store.every(user)), await store.targets(user));
+    });
     final page = await _messagePage(
       request,
       q,
       caller,
-      await everyMessage(user),
+      found,
       scopeOf(['admin-messages', user]),
       admin: true,
+      targets: targets,
     );
     return _jsonReply(
       request,
@@ -989,7 +1070,7 @@ extension AccountMessages on LanternServer {
     return _messagesLock.run(() async {
       _parts = parts;
       _viewsToErase = _viewsToErase || (_messages != null && !parts.views);
-      await _eraseViews();
+      await _eraseUnshared();
     });
   }
 
@@ -1022,28 +1103,110 @@ extension AccountMessages on LanternServer {
     List<MessageAction>? actions,
   }) async {
     final (kept, _) = await _writeAsServer({
-      'client_id':
-          clientId ?? toBase64Url(_random(_pairingGate().auth.entropy, 18)),
-      'body': body,
+      ..._administeredDoc(
+        body,
+        language: language,
+        subject: subject,
+        level: level,
+        expires: expires,
+        author: author,
+        display: display,
+        rich: rich,
+        image: image,
+        actions: actions,
+      ),
+      'client_id': clientId ?? _drawnClientId(),
       'user': user,
       if (everyone) 'everyone': true,
-      'level': level,
-      'language': language,
       'reply_to': replyTo,
-      'expires': expires == null ? null : formatRfc3339(expires),
-      'author': author,
-      'display': display,
-      'rich': rich == null ? null : [for (final b in rich) b.toJson()],
-      'image': image == null ? null : <String, Object?>{'sha256': image},
-      'actions': actions == null ? null : [for (final a in actions) a.toJson()],
-      if (subject != null)
-        'subject': <String, Object?>{
-          'kind': subject.kind,
-          'platform': subject.platform,
-          subject.kind == 'title' ? 'title_id' : 'homebrew': subject.ident,
-        },
     }, by);
     return kept;
+  }
+
+  String _drawnClientId() =>
+      toBase64Url(_random(_pairingGate().auth.entropy, 18));
+
+  /// Writes to the accounts of the [consoles] chosen by their telemetry, as
+  /// [writeMessage] does, for a server's own pages: one message for each
+  /// account, by name, that says it was chosen and for which consoles
+  /// (L-5.9-48).
+  ///
+  /// [consoles] are entries that `telemetry.entries(use: 'messages')` gave: that
+  /// use is the only agreement to be chosen. One that stopped it since, or
+  /// agreed anew, is left out, and an account with none left gets nothing
+  /// (L-5.9-51): count what is given back. The same [clientId] again gives the
+  /// same messages, and writes those that a cut kept from being written.
+  ///
+  /// Throws a [StateError] without [ServerOptions.messages] and
+  /// [ServerOptions.telemetry], and a [ServerProblem] as [writeMessage] does.
+  Future<List<StoredMessage>> writeToConsoles(
+    String body,
+    Iterable<StoredTelemetry> consoles, {
+    String by = '',
+    String? clientId,
+    String? language,
+    Subject? subject,
+    String level = 'info',
+    int? expires,
+    String? author,
+    String? display,
+    List<MessageBlock>? rich,
+    String? image,
+    List<MessageAction>? actions,
+  }) async {
+    final records = telemetry;
+    if (records == null || _messages == null) {
+      throw StateError(
+        'writeToConsoles needs messages and telemetry, a store of each',
+      );
+    }
+    final send = clientId ?? _drawnClientId();
+    if (!clientIdForm.hasMatch(send)) {
+      throw ServerProblem.badRequest(_clientIdShape);
+    }
+    final byUser = <String, List<StoredTelemetry>>{};
+    for (final e in consoles) {
+      (byUser[e.key.user] ??= []).add(e);
+    }
+    final doc = _administeredDoc(
+      body,
+      language: language,
+      subject: subject,
+      level: level,
+      expires: expires,
+      author: author,
+      display: display,
+      rich: rich,
+      image: image,
+      actions: actions,
+    );
+    final accounts = _pairingGate().auth.accounts;
+    final out = <StoredMessage>[];
+    for (final user in byUser.keys.toList()..sort()) {
+      await records.chosen(user, byUser[user]!, (chosen) async {
+        if (chosen.isEmpty || await accounts.account(user) == null) {
+          return;
+        }
+        final (kept, _) = await _writeAsServer(
+          {
+            ...doc,
+            'client_id': sha256Hex(utf8.encode('$send\n$user')),
+            'user': user,
+          },
+          by,
+          [
+            for (final e in chosen)
+              Target(
+                console: e.key.console,
+                homebrew: e.key.homebrew,
+                device: e.device,
+              ),
+          ],
+        );
+        out.add(kept);
+      });
+    }
+    return out;
   }
 
   /// Keeps an image for the messages to come, for a day at least, and gives its
