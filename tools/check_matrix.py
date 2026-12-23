@@ -93,6 +93,14 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
             "admin_messages",
             "send_admin_message",
         ],
+        "telemetry": [
+            "plan_telemetry",
+            "send_telemetry",
+            "telemetry",
+            "telemetry_entry",
+            "stop_telemetry",
+            "stop_all_telemetry",
+        ],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],

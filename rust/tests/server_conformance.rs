@@ -36,20 +36,21 @@ use lantern_protocol::server::static_export::{
 use lantern_protocol::server::{
     AccountInfo, ActivityStore, Auth, Discovery, EventOptions, MemoryAccounts, MemoryRequests,
     MemorySaves, MemorySync, MemoryTokens, MessageParts, MessageStore, Options, PeersOptions,
-    SaveOptions, Server,
+    SaveOptions, Server, TelemetrySettings, TelemetryStore,
 };
 #[cfg(not(feature = "sqlite"))]
-use lantern_protocol::server::{MemoryActivity, MemoryMessages};
+use lantern_protocol::server::{MemoryActivity, MemoryMessages, MemoryTelemetry};
 #[cfg(feature = "sqlite")]
-use lantern_protocol::server::{SqliteActivity, SqliteMessages};
+use lantern_protocol::server::{SqliteActivity, SqliteMessages, SqliteTelemetry};
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
+use lantern_protocol::telemetry::USES;
 use regex::Regex;
 
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller with a
 /// token that may use saves, requests and the administration: `tools/site_data.py` reads
 /// them from here for the site. Anonymously, it reaches [`ANONYMOUS_LEVELS`].
 #[rustfmt::skip]
-const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas";
+const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas";
 
 /// The levels reached without a token.
 const ANONYMOUS_LEVELS: &str = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -212,6 +213,14 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "messages.views",
     "messages.event",
     "messages.rate-limit",
+    "telemetry.limits",
+    "telemetry.list",
+    "telemetry.refused",
+    "telemetry.cycle",
+    "telemetry.stop",
+    "telemetry.uses",
+    "telemetry.history",
+    "telemetry.end",
     "pairing.unknown-scope",
     "sync.overview",
     "sync.write",
@@ -343,7 +352,7 @@ fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
     assert_eq!(&reached[1], levels, "{}", tail(&report, 14));
 }
 
-/// Where this server keeps the activity and the messages: in files with the
+/// Where this server keeps the activity, the messages and the telemetry: in files with the
 /// feature `sqlite`, so that the suite runs over them too.
 #[cfg(feature = "sqlite")]
 struct Kept(std::path::PathBuf);
@@ -363,6 +372,10 @@ impl Kept {
 
     fn messages(&self) -> Arc<dyn MessageStore> {
         Arc::new(SqliteMessages::open(self.0.join("messages.sqlite3")).unwrap())
+    }
+
+    fn telemetry(&self) -> Arc<dyn TelemetryStore> {
+        Arc::new(SqliteTelemetry::open(self.0.join("telemetry.sqlite3")).unwrap())
     }
 }
 
@@ -389,6 +402,10 @@ impl Kept {
 
     fn messages(&self) -> Arc<dyn MessageStore> {
         Arc::new(MemoryMessages::new())
+    }
+
+    fn telemetry(&self) -> Arc<dyn TelemetryStore> {
+        Arc::new(MemoryTelemetry::new())
     }
 }
 
@@ -480,6 +497,8 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     options.activity = Some(kept.activity());
     options.messages = Some(kept.messages());
     options.message_parts = MessageParts::default();
+    options.telemetry = Some(kept.telemetry());
+    options.telemetry_settings = TelemetrySettings::new(&USES);
     let server = demo_server(options);
     let port = serve(&server);
     let udp = discover(&server, port);

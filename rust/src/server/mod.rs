@@ -38,7 +38,7 @@
 //! This version serves the family `library` (the handshake, the platforms, the
 //! apps, what a device is missing, and the files with ranges and their
 //! digest), the other families that read it, saves, requests, the
-//! administration, events, the grants of `peers` and `sync`, and the way to a token. Given no [`Auth`], it serves the library
+//! administration, events, the grants of `peers`, `sync` and telemetry, and the way to a token. Given no [`Auth`], it serves the library
 //! anonymously, the scope `library` for everyone, and refuses a request that
 //! carries a token with 401, as SPEC.md § 4.2 says of a token the server does
 //! not know. Given an [`Auth`] (accounts and tokens the application keeps), it
@@ -100,6 +100,7 @@ mod saves;
 mod sqlite;
 pub mod static_export;
 mod sync;
+mod telemetry;
 mod time;
 
 pub use about::{ServerAbout, Text};
@@ -127,10 +128,14 @@ pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
 pub use saves::{MemorySaves, SAVE_SCHEME, SaveLimits, SaveOptions, SaveStore, UploadSession};
 #[cfg(feature = "sqlite")]
-pub use sqlite::{SqliteActivity, SqliteMessages, StoreSchemaError};
+pub use sqlite::{SqliteActivity, SqliteMessages, SqliteTelemetry, StoreSchemaError};
 pub use sync::{
     MemorySync, SYNC_ITEMS, SYNC_ITEMS_LIMIT, SyncError, SyncOverview, SyncRead, SyncStore,
     SyncWriteRequest,
+};
+pub use telemetry::{
+    MemoryTelemetry, StoredTelemetry, TELEMETRY_MOST, TelemetryChange, TelemetryHistory,
+    TelemetryKey, TelemetryRecords, TelemetrySettings, TelemetryStore,
 };
 
 use auth::{Caller, Gate};
@@ -356,6 +361,16 @@ pub struct Options {
     /// [`MessageParts::default`] is everything. [`Server::set_message_parts`]
     /// changes it while the server runs.
     pub message_parts: MessageParts,
+    /// Where what the accounts' consoles say of themselves is kept, once their user
+    /// agreed (SPEC.md § 5.10), which this server reads: the scope `account`; `None`, the
+    /// default, serves none. It needs [`Options::auth`]; [`MemoryTelemetry`] keeps it in
+    /// memory. What a device that has no token left sent is erased: a [`Tokens::list`] that
+    /// answers nothing when its store fails erases everyone's.
+    pub telemetry: Option<Arc<dyn TelemetryStore>>,
+    /// The sections of telemetry the server wants, every use it makes of them, none by
+    /// default (telemetry is then off), its size and how long it is kept.
+    /// [`TelemetryRecords::set_settings`] changes them while the server runs.
+    pub telemetry_settings: TelemetrySettings,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -397,6 +412,8 @@ impl Options {
             messages: None,
             message_limits: MessageLimits::default(),
             message_parts: MessageParts::none(),
+            telemetry: None,
+            telemetry_settings: TelemetrySettings::default(),
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -427,6 +444,7 @@ pub struct Server {
     about: Option<about::Presented>,
     activity: activity::Activity,
     messages: Option<messages::Mailbox>,
+    telemetry: Option<telemetry::Records>,
     limit: usize,
     size: usize,
     fixed: Option<Vec<String>>,
@@ -497,10 +515,11 @@ impl Server {
                 || options.requests.is_some()
                 || options.sync.is_some()
                 || options.activity.is_some()
-                || options.messages.is_some())
+                || options.messages.is_some()
+                || options.telemetry.is_some())
         {
             return Err(Error::field(
-                "backups, requests, sync data, activity and messages belong to accounts: give auth",
+                "backups, requests, sync data, activity, messages and telemetry belong to accounts: give auth",
                 "auth",
             ));
         }
@@ -516,6 +535,16 @@ impl Server {
             .and_then(|()| options.message_parts.valid())
         {
             return Err(Error::field(expected, field));
+        }
+        let telemetry_settings = options
+            .telemetry_settings
+            .valid()
+            .map_err(|(field, expected)| Error::field(expected, field))?;
+        if options.telemetry.is_none() && !telemetry_settings.uses.is_empty() {
+            return Err(Error::field(
+                "they need telemetry, a store",
+                "telemetry_settings",
+            ));
         }
         let about = options
             .about
@@ -606,6 +635,9 @@ impl Server {
                 })
                 .transpose()
                 .map_err(|error| Error::Io(error.to_string()))?,
+            telemetry: options
+                .telemetry
+                .map(|store| telemetry::Records::new(store, telemetry_settings)),
             limit: options.page_limit,
             size: options.default_page_size,
             fixed,
@@ -653,14 +685,15 @@ impl Server {
     }
 
     /// The most a request's body may be (SPEC.md § 13): [`BODY_LIMIT`], or the
-    /// largest backup sent in one request when it is larger. A listener reads
+    /// largest backup sent in one request, or telemetry's 4 MiB, when it is larger. A listener reads
     /// no more than this, and hands the server one byte over for a body
     /// that is larger, so that it answers 413 without reading it.
     #[must_use]
     pub fn body_limit(&self) -> usize {
-        self.saves
-            .as_ref()
-            .map_or(BODY_LIMIT, |saves| BODY_LIMIT.max(saves.limits.body))
+        let saves = self.saves.as_ref().map_or(0, |saves| saves.limits.body);
+        // Its own limit may change while the server runs.
+        let telemetry = self.telemetry.as_ref().map_or(0, |_| TELEMETRY_MOST);
+        BODY_LIMIT.max(saves).max(telemetry)
     }
 
     /// Whether `path` is one of the server's: the handshake, or below its base.
@@ -892,6 +925,7 @@ impl Server {
             "admin",
             "peers",
             "sync",
+            "telemetry",
         ] {
             // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
             if self.offers(family) && Self::permit(caller, family).is_ok() {
@@ -924,6 +958,12 @@ impl Server {
         // A part that is off is absent (SPEC.md § 5.9).
         let parts = mail.map(|_| self.parts_now());
         let parts = parts.as_deref();
+        let offered = features.get("telemetry").is_some_and(|level| *level > 0);
+        let (telemetry, [telemetry_size, telemetry_days, telemetry_history_days]) =
+            match self.telemetry_said().filter(|_| offered) {
+                Some((said, limits)) => (Some(said), limits),
+                None => (None, [None; 3]),
+            };
         let hello = Handshake {
             schema: SCHEMA,
             uid: self.uid.clone(),
@@ -999,9 +1039,13 @@ impl Server {
                 message_rich: parts.map(|p| count(p.rich)).filter(|n| *n > 0),
                 message_image: parts.map(|p| count(p.image)).filter(|n| *n > 0),
                 message_views: parts.filter(|p| p.views).map(|_| true),
+                telemetry_size,
+                telemetry_days,
+                telemetry_history_days,
                 ..Limits::default()
             }),
             peers: self.peers_document(),
+            telemetry,
             language: language.clone(),
             ..Handshake::default()
         };
