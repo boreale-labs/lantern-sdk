@@ -373,21 +373,24 @@ struct lantern_static_library
     lantern::StaticLibrary library;
 };
 
-// An account store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
+// An account store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,
+// freed with it; `state` what a durable one found when it was opened.
 struct lantern_account_store
 {
     lantern::AccountStore* impl;
-    lantern::MemoryAccountStore* memory; // set for the library's own
+    lantern::MemoryAccountStore* memory; // set for the library's own, the durable one included
     void* object;
     void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
 };
 
-// A request store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
+// A request store, as the account store above.
 struct lantern_request_store
 {
     lantern::RequestStore* impl;
     void* object;
     void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
 };
 
 // A save store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
@@ -398,10 +401,12 @@ struct lantern_save_store
     void (*destroy)(void* object) noexcept;
 };
 
-// A sync store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
+// A sync store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,
+// freed with it.
 struct lantern_sync_store
 {
     lantern::SyncStore* impl;
+    lantern::DurableSyncStore* durable; // set for the one over blobs
     void* object;
     void (*destroy)(void* object) noexcept;
 };
@@ -427,6 +432,23 @@ struct lantern_blob_store final : lantern::BlobStore, CallbackHolder<lantern_blo
     [[nodiscard]] lantern::Result<void> remove(std::string_view name) override;
     // A store that keeps one blob per thing needs it.
     [[nodiscard]] bool removes() const noexcept { return callbacks().remove != nullptr; }
+    // The event log needs it.
+    [[nodiscard]] bool appends() const noexcept { return callbacks().append != nullptr; }
+};
+
+// The journal of a server's events, over the app's blobs.
+struct lantern_event_log
+{
+    lantern::DurableEventLog log;
+
+    lantern_event_log(lantern::BlobStore& blobs, std::string_view name, const lantern::Allocator& allocator)
+        : log(blobs, name, kept_beyond, allocator)
+    {
+    }
+
+  private:
+    // How many events that were dropped may pile up before the blob is written again without them
+    static constexpr std::size_t kept_beyond = 1000;
 };
 
 // An activity store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,

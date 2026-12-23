@@ -3,7 +3,7 @@
  *
  *     lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves]
  *                           [--app-backups open|closed|off]
- *                           [--telemetry USES] [--rankings-accounts N]
+ *                           [--telemetry USES] [--rankings-accounts N] [--state DIR]
  *     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
  *
  * The same library written as a static library (SPEC.md § 21), as plain
@@ -29,6 +29,9 @@
  * agreed to it, among the sections (§ 6.5): `--telemetry USES` says what it is
  * asked for, as `view,history`, and `off` that none is; `--rankings-accounts N`
  * how many accounts a game needs to be in a list (5).
+ * `--state DIR` keeps all of this but the save backups in files of DIR
+ * (folder_blobs.h), with the journal of the events and the server's secret, so
+ * that a restart finds them.
  * Its handshake says who runs it (`about`, § 4.2), with an icon.
  * `--private` asks for a token on the library. The library is this
  * file's callbacks, and the HTTP server a few lines of POSIX sockets, one
@@ -64,6 +67,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "folder_blobs.h"
 #include "folder_sink.h"
 
 #define DEMO_UID "3d5c7e1a-0b2f-4c6d-9e8a-1f2b3c4d5e6f"
@@ -1252,19 +1256,17 @@ static uint8_t grant_seed[32];
 static const char* const all_scopes[] = { "library", "saves", "cheats", "cheats.write", "requests", "account",
     "messages", "admin", "sync.read", "sync.write", "app_backups" };
 
-/* mira, noor and the console's token, in the library's memory store */
-static lantern_status make_accounts(lantern_account_store** out, lantern_error* error)
+/* mira, noor and the console's token, in a store of the library's own */
+static lantern_status fill_accounts(lantern_account_store* store, lantern_error* error)
 {
-    lantern_status status = lantern_account_store_create_memory(NULL, out, error);
-    if (status != LANTERN_OK)
-        return status;
+    lantern_status status     = LANTERN_OK;
     const int64_t now         = clock_now(NULL);
     lantern_account_info mira = LANTERN_INIT(lantern_account_info);
     mira.name                 = "mira";
     mira.scopes               = all_scopes;
     mira.scope_count          = sizeof(all_scopes) / sizeof(all_scopes[0]);
     mira.created              = now;
-    if ((status = lantern_account_store_add_account(*out, &mira, error)) != LANTERN_OK)
+    if ((status = lantern_account_store_add_account(store, &mira, error)) != LANTERN_OK)
         return status;
     const char* const library_only[] = { "library" };
     lantern_account_info noor        = LANTERN_INIT(lantern_account_info);
@@ -1272,7 +1274,7 @@ static lantern_status make_accounts(lantern_account_store** out, lantern_error* 
     noor.scopes                      = library_only;
     noor.scope_count                 = 1;
     noor.created                     = now;
-    if ((status = lantern_account_store_add_account(*out, &noor, error)) != LANTERN_OK)
+    if ((status = lantern_account_store_add_account(store, &noor, error)) != LANTERN_OK)
         return status;
     uint8_t seed[32];
     lantern_sha256((const uint8_t*)DEMO_KEY_PHRASE, strlen(DEMO_KEY_PHRASE), seed);
@@ -1285,8 +1287,92 @@ static lantern_status make_accounts(lantern_account_store** out, lantern_error* 
     const lantern_str token = { DEMO_TOKEN, strlen(DEMO_TOKEN) };
     const lantern_str owner = { "mira", 4 };
     const lantern_str name  = { "Mira's console", 14 };
-    return lantern_account_store_add_token(*out, token, owner, name, all_scopes,
+    return lantern_account_store_add_token(store, token, owner, name, all_scopes,
         sizeof(all_scopes) / sizeof(all_scopes[0]), public_key, now, NULL, error);
+}
+
+/* What the server keeps for its accounts: the library's own stores, in memory, or over blobs (--state) */
+typedef struct demo_stores
+{
+    lantern_blob_store* blobs; /* NULL: in memory */
+    lantern_account_store* accounts;
+    lantern_request_store* requests;
+    lantern_save_store* saves;
+    lantern_sync_store* sync;
+    lantern_activity_store* activity;
+    lantern_message_store* messages;
+    lantern_app_backup_store* app_backups;
+    lantern_telemetry_store* telemetry;
+    lantern_event_log* event_log;
+    uint8_t secret[32];
+} demo_stores;
+
+/* The sync data (§ 20) draws its generations from `random` */
+static lantern_status open_in_memory(demo_stores* s, lantern_random* random, lantern_error* error)
+{
+    lantern_status status = lantern_account_store_create_memory(NULL, &s->accounts, error);
+    if (status == LANTERN_OK)
+        status = lantern_request_store_create_memory(NULL, &s->requests, error);
+    if (status == LANTERN_OK)
+        status = lantern_sync_store_create_memory(random, 0, NULL, &s->sync, error);
+    if (status == LANTERN_OK)
+        status = lantern_activity_store_create_memory(NULL, &s->activity, error);
+    if (status == LANTERN_OK)
+        status = lantern_message_store_create_memory(NULL, &s->messages, error);
+    if (status == LANTERN_OK)
+        status = lantern_app_backup_store_create_memory(NULL, &s->app_backups, error);
+    if (status == LANTERN_OK)
+        status = lantern_telemetry_store_create_memory(NULL, &s->telemetry, error);
+    return status;
+}
+
+static lantern_status open_over_blobs(demo_stores* s, lantern_random* random, lantern_error* error)
+{
+    lantern_status status = lantern_account_store_create_durable(s->blobs, NULL, NULL, &s->accounts, error);
+    if (status == LANTERN_OK)
+        status = lantern_request_store_create_durable(s->blobs, NULL, NULL, &s->requests, error);
+    if (status == LANTERN_OK)
+        status = lantern_sync_store_create_durable(s->blobs, NULL, random, 0, NULL, &s->sync, error);
+    if (status == LANTERN_OK)
+        status = lantern_activity_store_create_durable(s->blobs, NULL, NULL, &s->activity, error);
+    if (status == LANTERN_OK)
+        status = lantern_message_store_create_durable(s->blobs, NULL, NULL, &s->messages, error);
+    if (status == LANTERN_OK)
+        status = lantern_app_backup_store_create_durable(s->blobs, NULL, NULL, &s->app_backups, error);
+    if (status == LANTERN_OK)
+        status = lantern_telemetry_store_create_durable(s->blobs, NULL, NULL, &s->telemetry, error);
+    if (status == LANTERN_OK)
+        status = lantern_event_log_create_durable(s->blobs, NULL, NULL, &s->event_log, error);
+    if (status == LANTERN_OK)
+        status = lantern_durable_secret(s->blobs, NULL, random, s->secret, NULL, error);
+    return status;
+}
+
+static lantern_status open_stores(demo_stores* s, lantern_random* random, lantern_error* error)
+{
+    lantern_status status
+        = s->blobs == NULL ? open_in_memory(s, random, error) : open_over_blobs(s, random, error);
+    /* The save backups (§ 9) are in memory, whatever the rest is */
+    if (status == LANTERN_OK)
+        status = lantern_save_store_create_memory(NULL, &s->saves, error);
+    /* The demo's accounts, made once: a store that kept them has them */
+    if (status == LANTERN_OK && lantern_account_store_state(s->accounts) == LANTERN_DURABLE_NOTHING)
+        status = fill_accounts(s->accounts, error);
+    return status;
+}
+
+static void close_stores(demo_stores* s)
+{
+    lantern_event_log_free(s->event_log);
+    lantern_telemetry_store_free(s->telemetry);
+    lantern_app_backup_store_free(s->app_backups);
+    lantern_message_store_free(s->messages);
+    lantern_activity_store_free(s->activity);
+    lantern_sync_store_free(s->sync);
+    lantern_save_store_free(s->saves);
+    lantern_request_store_free(s->requests);
+    lantern_account_store_free(s->accounts);
+    lantern_blob_store_free(s->blobs);
 }
 
 /* ------------------------------------------------------------------ HTTP */
@@ -1820,6 +1906,7 @@ int main(int argc, char** argv)
 {
     unsigned port                      = 0;
     const char* export_to              = NULL;
+    const char* state_folder           = NULL;
     unsigned page_size                 = 0;
     bool with_accounts                 = false;
     bool is_private                    = false;
@@ -1870,6 +1957,12 @@ int main(int argc, char** argv)
             no_encrypted  = true;
             continue;
         }
+        if (strcmp(argv[i], "--state") == 0 && i + 1 < argc)
+        {
+            with_accounts = true;
+            state_folder  = argv[++i];
+            continue;
+        }
         if (strcmp(argv[i], "--app-backups") == 0 && i + 1 < argc)
         {
             const char* mode = argv[++i];
@@ -1916,7 +2009,8 @@ int main(int argc, char** argv)
         {
             fprintf(stderr,
                 "usage: lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves] "
-                "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N]\n");
+                "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] "
+                "[--state DIR]\n");
             return 2;
         }
         port = (unsigned)given;
@@ -1976,43 +2070,29 @@ int main(int argc, char** argv)
         return exported;
     }
 
-    lantern_account_store* accounts = NULL;
-    if (with_accounts && make_accounts(&accounts, &error) != LANTERN_OK)
-        return fail_with("accounts", &error);
-
-    /* The requests for games (§ 11) need accounts: the library's own store, in memory */
-    lantern_request_store* requests = NULL;
-    if (with_accounts && lantern_request_store_create_memory(NULL, &requests, &error) != LANTERN_OK)
-        return fail_with("requests", &error);
-
-    /* The save backups (§ 9) need accounts too: the library's own store, in memory */
-    lantern_save_store* saves = NULL;
-    if (with_accounts && lantern_save_store_create_memory(NULL, &saves, &error) != LANTERN_OK)
-        return fail_with("saves", &error);
-
-    /* The sync data (§ 20) too: the library's own store, in memory; it draws its generations from `random` */
-    lantern_sync_store* sync = NULL;
-    if (with_accounts && lantern_sync_store_create_memory(random, 0, NULL, &sync, &error) != LANTERN_OK)
-        return fail_with("sync", &error);
-
-    /* What the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own stores, in memory.
-     * lantern_*_store_create_durable() keeps them across a restart */
-    lantern_activity_store* activity = NULL;
-    lantern_message_store* messages  = NULL;
-    if (with_accounts && lantern_activity_store_create_memory(NULL, &activity, &error) != LANTERN_OK)
-        return fail_with("activity", &error);
-    if (with_accounts && lantern_message_store_create_memory(NULL, &messages, &error) != LANTERN_OK)
-        return fail_with("messages", &error);
-
-    /* The apps' own backups (§ 9.5), which nobody but the user's devices can open: in memory too */
-    lantern_app_backup_store* app_backups = NULL;
-    if (with_accounts && lantern_app_backup_store_create_memory(NULL, &app_backups, &error) != LANTERN_OK)
-        return fail_with("app backups", &error);
-
-    /* The telemetry of the consoles whose user agreed (§ 5.10), and the lists of games counted from it */
-    lantern_telemetry_store* telemetry = NULL;
-    if (with_accounts && lantern_telemetry_store_create_memory(NULL, &telemetry, &error) != LANTERN_OK)
-        return fail_with("telemetry", &error);
+    /* What a server keeps for its accounts, in memory or in the files of --state */
+    demo_stores stores;
+    memset(&stores, 0, sizeof(stores));
+    folder_blobs folder = { -1 };
+    if (state_folder != NULL)
+    {
+        if (!blobs_open(&folder, state_folder))
+        {
+            fprintf(stderr, "demo server: cannot open %s: %s\n", state_folder, strerror(errno));
+            return 1;
+        }
+        lantern_blob_callbacks files = LANTERN_INIT(lantern_blob_callbacks);
+        files.user                   = &folder;
+        files.read                   = blobs_read;
+        files.write                  = blobs_write;
+        files.append                 = blobs_append;
+        files.remove                 = blobs_remove;
+        files.release                = blobs_release;
+        if (lantern_blob_store_create(&files, NULL, &stores.blobs, &error) != LANTERN_OK)
+            return fail_with("state", &error);
+    }
+    if (with_accounts && open_stores(&stores, random, &error) != LANTERN_OK)
+        return fail_with("stores", &error);
     const lantern_server_about about = make_about();
 
     const char* const origins[] = { DEMO_ORIGIN };
@@ -2028,16 +2108,16 @@ int main(int argc, char** argv)
     options.cors_origin_count      = 1;
     options.software_name          = "lantern-sdk C demo";
     options.software_version       = "0.1";
-    options.accounts               = accounts;
-    options.requests               = requests;
-    options.saves                  = saves;
-    options.sync                   = sync;
-    options.activity               = activity;
-    options.messages               = messages;
+    options.accounts               = stores.accounts;
+    options.requests               = stores.requests;
+    options.saves                  = stores.saves;
+    options.sync                   = stores.sync;
+    options.activity               = stores.activity;
+    options.messages               = stores.messages;
     options.message_parts          = with_accounts ? &parts : NULL;
-    options.app_backups            = app_backups;
+    options.app_backups            = stores.app_backups;
     options.app_backups_mode       = with_accounts ? apps_mode : LANTERN_APP_BACKUPS_OFF;
-    options.telemetry              = telemetry;
+    options.telemetry              = stores.telemetry;
     options.telemetry_settings     = with_accounts ? &telemetry_settings : NULL;
     options.about                  = &about;
     options.no_encrypted_saves     = no_encrypted;
@@ -2045,11 +2125,14 @@ int main(int argc, char** argv)
     options.deltas                 = true;
     options.grant_seed             = grant_seed;
     options.events                 = true;
+    options.event_log              = stores.event_log;
+    options.secret                 = stores.blobs != NULL ? stores.secret : NULL;
     options.heartbeat              = 5;
     options.wait_limit             = 30;
     lantern_server* server         = NULL;
     if (lantern_server_create(&options, library, random, clock, NULL, &server, &error) != LANTERN_OK)
         return fail_with("server", &error);
+    memset(stores.secret, 0, sizeof(stores.secret)); /* the server has its copy */
 
     /* The mirror: the same files through a library of its own */
     lantern_library* mirror_library = NULL;
@@ -2097,14 +2180,7 @@ int main(int argc, char** argv)
     lantern_server_free(other.served);
     lantern_library_free(mirror_library);
     lantern_server_free(server);
-    lantern_telemetry_store_free(telemetry);
-    lantern_app_backup_store_free(app_backups);
-    lantern_message_store_free(messages);
-    lantern_activity_store_free(activity);
-    lantern_sync_store_free(sync);
-    lantern_save_store_free(saves);
-    lantern_request_store_free(requests);
-    lantern_account_store_free(accounts);
+    close_stores(&stores);
     lantern_library_free(library);
     lantern_clock_free(clock);
     lantern_random_free(random);

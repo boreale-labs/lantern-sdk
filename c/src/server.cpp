@@ -1436,9 +1436,24 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     if (given.stream_lifetime != 0)
         made.stream_lifetime = given.stream_lifetime;
 
+    // What outlives a restart beside the stores: what the cursors are sealed with, and the events' journal
+    if (given.event_log != nullptr && !given.events)
+        return usage(error, "event_log needs events");
+    if (given.event_log != nullptr)
+        made.event_log = &given.event_log->log;
+    if (given.secret != nullptr)
+    {
+        std::array<std::uint8_t, 32> secret {};
+        std::memcpy(secret.data(), given.secret, secret.size());
+        made.secret = secret;
+        lantern::secure_wipe(secret);
+    }
+
     const lantern::Allocator memory(resource.get());
     library->base.assign(base);
     auto server = lantern::Server::create(*library, made, *random, *clock, memory);
+    if (made.secret)
+        lantern::secure_wipe(*made.secret);
     if (!server)
         return fail(error, server.error());
     library->attached = true;

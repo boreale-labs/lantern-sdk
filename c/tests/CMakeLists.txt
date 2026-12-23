@@ -53,6 +53,7 @@ set(LANTERN_C_UNIT_SOURCES
     unit/account_messages_tests.c
     unit/rich_messages_tests.c
     unit/telemetry_server_tests.c
+    unit/durable_server_tests.c
     unit/telemetry_tests.c
     unit/consoles_icon_tests.c
     unit/app_backups_tests.c
