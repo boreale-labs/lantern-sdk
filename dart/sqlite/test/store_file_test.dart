@@ -7,11 +7,13 @@
 // The tests against the Python library need LANTERN_PYTHON, and are skipped
 // without it.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol_sqlite/lantern_protocol_sqlite.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -355,12 +357,230 @@ void _checkTelemetry(String path) {
   store.close();
 }
 
+void _fillAccounts(String path) {
+  SqliteAccounts.open(path)
+    ..createUser(const AccountInfo('lea', ['library', 'saves']))
+    ..setRatingCap('lea', const RatingCap(age: 7, unrated: 'hide'))
+    ..createUser(const AccountInfo('ada', ['library'], frozen: true))
+    ..insert(
+      'aa' * 32,
+      TokenRecord(
+        id: 'd_1',
+        account: 'lea',
+        device: 'console',
+        scopes: const ['library', 'saves'],
+        created: _at,
+        key: Uint8List.fromList(List.filled(32, 107)),
+        ratingCap: const RatingCap(age: 12),
+        app: const ClientApp(name: 'Paper Shelf', version: '2.1.0'),
+      ),
+    )
+    ..insert(
+      'bb' * 32,
+      const TokenRecord(
+        id: 'd_2',
+        account: 'ada',
+        device: 'tablet',
+        scopes: ['library'],
+        created: _at,
+      ),
+    )
+    ..setSuspended('d_2', suspended: true)
+    ..update('bb' * 32, device: 'tablet 2', lastUsed: _at + 3540)
+    ..createInvitation(
+      const AccountInvitation(
+        id: 'i_1',
+        code: 'BCDF-GHJK-LMNP-QRST',
+        user: 'lea',
+        scopes: ['library'],
+        expires: 4070908800,
+        devices: 2,
+        ratingCap: RatingCap(age: 10),
+        note: 'for Noor',
+        created: _at,
+      ),
+    )
+    ..close();
+}
+
+void _checkAccounts(String path) {
+  final store = SqliteAccounts.open(path);
+  expect(
+    [for (final u in store.users()) (u.name, u.frozen, u.ratingCap?.age)],
+    [('ada', true, null), ('lea', false, 7)],
+  );
+  expect(store.account('lea')?.scopes, ['library', 'saves']);
+  final (hash, console) = store.list().first;
+  expect(
+    (console.account, console.device, console.ratingCap?.age),
+    ('lea', 'console', 12),
+  );
+  expect(console.key, List.filled(32, 107));
+  expect(console.app?.version, '2.1.0');
+  expect(
+    [console.suspended, console.lastUsed, console.expires],
+    [false, null, null],
+  );
+  expect(store.find(hash)?.id, console.id);
+  final (_, tablet) = store.list().last;
+  expect(
+    [tablet.device, tablet.suspended, tablet.lastUsed, tablet.key],
+    ['tablet 2', true, _at + 3540, null],
+  );
+  final invitation = store.invitations().single;
+  expect(
+    [invitation.user, invitation.devices, invitation.note],
+    ['lea', 2, 'for Noor'],
+  );
+  final typed = invitation.code.replaceAll('-', '');
+  expect(store.redeem(typed, _at)?.id, invitation.id);
+  store.close();
+}
+
+void _fillRequests(String path) {
+  SqliteRequests.open(path)
+    ..add(
+      const StoredRequest(
+        id: 'r1',
+        user: 'lea',
+        platform: 'switch',
+        titleId: '0100000000000001',
+        status: 'open',
+        created: _at,
+        name: 'Frostline',
+      ),
+    )
+    ..add(
+      const StoredRequest(
+        id: 'r2',
+        user: 'ada',
+        platform: 'ps5',
+        titleId: 'CUSA00001',
+        status: 'open',
+        created: _at + 1800,
+      ),
+    )
+    ..setStatus('r2', 'declined', 'not this year', _at + 2700)
+    ..close();
+}
+
+void _checkRequests(String path) {
+  final store = SqliteRequests.open(path);
+  final [first, second] = store.requests(null);
+  expect(
+    [first.id, first.titleId, first.name, first.created, first.updated],
+    ['r1', '0100000000000001', 'Frostline', _at, null],
+  );
+  expect(
+    [second.user, second.status, second.reason, second.updated],
+    ['ada', 'declined', 'not this year', _at + 2700],
+  );
+  store.close();
+}
+
+const String _wished = '2026-11-07T11:00:00.000Z';
+
+void _fillSync(String path) {
+  final store = SqliteSync.open(path);
+  store
+    ..merge(
+      'mira',
+      'wishes',
+      store.overview('mira', []).generation,
+      const [
+        SyncItem(
+          key: 'a',
+          updated: _wished,
+          value: {
+            'x': [1, 2],
+          },
+        ),
+        SyncItem(key: 'b', updated: _wished, value: 1),
+      ],
+      now: (_at + 3600) * 1000,
+      skew: 300,
+      limit: 10,
+    )
+    ..close();
+}
+
+void _checkSync(String path) {
+  final store = SqliteSync.open(path);
+  final read = store.read('mira', 'wishes', null);
+  expect(read.generation, startsWith('g_'));
+  expect(
+    [for (final i in read.items) (i.key, i.rev, i.updated, i.kept)],
+    [
+      ('a', 1, _wished, (_at + 3600) * 1000),
+      ('b', 2, _wished, (_at + 3600) * 1000),
+    ],
+  );
+  expect(
+    [for (final i in read.items) i.value],
+    [
+      {
+        'x': [1, 2],
+      },
+      1,
+    ],
+  );
+  store.close();
+}
+
+AppBackup _sealed(String id, String homebrew) => AppBackup(
+  platform: 'switch',
+  homebrew: homebrew,
+  backupId: id,
+  created: '2026-11-07T11:00:00Z',
+  size: 9,
+  sha256: _picture,
+  device: 'Console du salon d\'été',
+  deviceId: 'd_1',
+  encryption: const AppEncryption(
+    scheme: 'lantern-app-e2e-1',
+    keyId: '0a1b2c3d4e5f6071',
+  ),
+);
+
+Future<void> _fillAppBackups(String path) async {
+  final data = utf8.encode('a picture');
+  final store = await FileAppBackups.open(path);
+  await store.keep('lea', _sealed('b_1', _shelf), data);
+  await store.keep('ada', _sealed('b_2', _shelf), data);
+  await store.keep('lea', _sealed('b_3', _deck.homebrew), data);
+  await store.drop('ada', {'b_2'});
+}
+
+Future<void> _checkAppBackups(String path) async {
+  final store = await FileAppBackups.open(path);
+  expect(store.backups('ada'), isEmpty);
+  expect(
+    {for (final b in store.backups('lea')) b.seq: b.entry.toJson()},
+    {
+      1: _sealed('b_1', _shelf).toJson(),
+      3: _sealed('b_3', _deck.homebrew).toJson(),
+    },
+  );
+  final file = (await store.archive('lea', 'b_3'))!;
+  expect(
+    await file.open(0, file.size).transform(utf8.decoder).join(),
+    'a picture',
+  );
+  expect(File('$path/data/b_2').existsSync(), isFalse);
+}
+
 /// Each store, opened and closed at once.
 final Map<String, void Function(String)> _stores = {
+  'accounts': (path) => SqliteAccounts.open(path).close(),
   'activity': (path) => SqliteActivity.open(path).close(),
   'messages': (path) => SqliteMessages.open(path).close(),
+  'requests': (path) => SqliteRequests.open(path).close(),
+  'sync': (path) => SqliteSync.open(path).close(),
   'telemetry': (path) => SqliteTelemetry.open(path).close(),
 };
+
+/// The schema of those that are not of the first.
+const Map<String, int> _schemas = {'accounts': 2};
 
 /// The SQL that a Python store ([source]) names [name].
 String _pythonTables(String source, String name) =>
@@ -371,7 +591,7 @@ void main() {
   setUp(() => folder = Directory.systemTemp.createTempSync('lantern-store'));
   tearDown(() => folder.deleteSync(recursive: true));
 
-  test('what a file keeps survives a restart', () {
+  test('what a file keeps survives a restart', () async {
     // A name that a URI would read otherwise
     final name = Platform.isWindows ? 'kept #1 100%41 é' : 'kept? #1 100%41 é';
     final activity = '${folder.path}/activity $name';
@@ -389,6 +609,18 @@ void main() {
     final telemetry = '${folder.path}/telemetry $name';
     _fillTelemetry(telemetry);
     _checkTelemetry(telemetry);
+    for (final (kind, fill, check) in [
+      ('accounts', _fillAccounts, _checkAccounts),
+      ('requests', _fillRequests, _checkRequests),
+      ('sync', _fillSync, _checkSync),
+    ]) {
+      final path = '${folder.path}/$kind $name';
+      fill(path);
+      check(path);
+    }
+    final backups = '${folder.path}/backups $name';
+    await _fillAppBackups(backups);
+    await _checkAppBackups(backups);
     expect(File(activity).existsSync(), isTrue);
     expect(File(messages).existsSync(), isTrue);
   });
@@ -420,37 +652,57 @@ void main() {
   });
 
   final python = Platform.environment['LANTERN_PYTHON'];
-  for (final (kind, fill, check, holds) in [
-    ('activity', _fillActivity, _checkActivity, '_2'),
-    ('messages', _fillMessages, _checkMessages, '_2'),
-    ('rich-messages', _fillRichMessages, _checkRichMessages, _picture),
-    ('message-targets', _fillTargets, _checkTargets, _console),
-    ('telemetry', _fillTelemetry, _checkTelemetry, _console),
-  ]) {
+  for (final (kind, fill, check, holds)
+      in <
+        (
+          String,
+          FutureOr<void> Function(String),
+          FutureOr<void> Function(String),
+          String,
+        )
+      >[
+        ('accounts', _fillAccounts, _checkAccounts, 'for Noor'),
+        ('app-backups', _fillAppBackups, _checkAppBackups, 'b_3'),
+        ('requests', _fillRequests, _checkRequests, 'not this year'),
+        ('sync', _fillSync, _checkSync, '2026-11-07'),
+        ('activity', _fillActivity, _checkActivity, '_2'),
+        ('messages', _fillMessages, _checkMessages, '_2'),
+        ('rich-messages', _fillRichMessages, _checkRichMessages, _picture),
+        ('message-targets', _fillTargets, _checkTargets, _console),
+        ('telemetry', _fillTelemetry, _checkTelemetry, _console),
+      ]) {
     test('the Python store and this one read each other\'s $kind', () async {
       Future<String> run(String action, String path) async {
         final done = await Process.run(
           python!,
           [
-            '../../typescript/test/fixtures/sqlite_cross.py',
+            if (kind == 'app-backups')
+              'test/support/app_backups.py'
+            else ...[
+              '../../typescript/test/fixtures/sqlite_cross.py',
+            ],
             action,
-            kind,
+            if (kind != 'app-backups') kind,
             path,
           ],
           environment: {'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1'},
         );
         expect(done.exitCode, 0, reason: '${done.stderr}');
-        return '${done.stdout}';
+        // What each side draws for itself
+        return '${done.stdout}'.replaceAll(
+          RegExp(r'"(token_hash|generation)": "[^"]*"|"id": "d_[^"]*"'),
+          '"drawn"',
+        );
       }
 
       final theirs = '${folder.path}/python';
       final ours = '${folder.path}/dart';
       await run('write', theirs);
-      fill(ours);
+      await fill(ours);
       final read = await run('read', ours);
       expect(read, contains(holds));
       expect(read, await run('read', theirs));
-      check(theirs);
+      await check(theirs);
     }, skip: python == null ? 'LANTERN_PYTHON is not set' : null);
   }
 
@@ -472,7 +724,7 @@ void main() {
       final source = File(
         '../../python/src/lantern/server/sqlite_$what.py',
       ).readAsStringSync().replaceAll('\r\n', '\n');
-      expect(source, contains('\nSCHEMA = 1\n'));
+      expect(source, contains('\nSCHEMA = ${_schemas[what] ?? 1}\n'));
       final tables = [
         _pythonTables(source, 'TABLES'),
         // Those that hold what a message has beyond its text, and the consoles
@@ -514,6 +766,152 @@ void main() {
     db.close();
   });
 
+  test('a file of accounts of schema 1 is taken up', () {
+    final path = '${folder.path}/accounts';
+    sqlite3.open(path)
+      ..execute(
+        'CREATE TABLE users (name TEXT PRIMARY KEY, scopes TEXT NOT NULL, '
+        'state TEXT NOT NULL, created TEXT NOT NULL);'
+        'CREATE TABLE devices (id TEXT PRIMARY KEY, '
+        'token_hash TEXT NOT NULL UNIQUE, user TEXT NOT NULL '
+        'REFERENCES users(name) ON DELETE CASCADE, device TEXT NOT NULL, '
+        'scopes TEXT NOT NULL, created TEXT NOT NULL, key BLOB, '
+        'rating_cap TEXT, invitation TEXT, expires TEXT, last_used TEXT);'
+        "INSERT INTO users VALUES ('lea', '[\"library\"]', 'active', "
+        "'2026-11-07T11:00:00Z');"
+        'INSERT INTO devices (id, token_hash, user, device, scopes, created) '
+        "VALUES ('d_1', 'hash', 'lea', 'console', '[\"library\"]', "
+        "'2026-11-07T11:00:00Z')",
+      )
+      ..userVersion = 1
+      ..close();
+    for (var opened = 0; opened < 2; opened++) {
+      final store = SqliteAccounts.open(path);
+      expect(store.account('lea')?.ratingCap, isNull);
+      final console = store.find('hash')!;
+      expect([console.suspended, console.app], [false, null]);
+      expect(store.setSuspended('d_1', suspended: true), isTrue);
+      store
+        ..setSuspended('d_1', suspended: false)
+        ..close();
+    }
+    final db = sqlite3.open(path);
+    expect(db.userVersion, 2);
+    db.close();
+  });
+
+  group('the folder of the apps\' own backups', () {
+    late File index;
+    setUp(() => index = File('${folder.path}/index.json'));
+
+    test(
+      'one of a newer schema reads as empty, and is left as it is',
+      () async {
+        const newer = '{"schema": 2, "backups": [{"user": "lea"}]}';
+        index.writeAsStringSync(newer);
+        final store = await FileAppBackups.open(folder.path);
+        expect(store.writable, isFalse);
+        expect(store.backups('lea'), isEmpty);
+        for (final write in [
+          () => store.keep('lea', _sealed('b_1', _shelf), Uint8List(9)),
+          () => store.drop('lea', {'b_1'}),
+          () => store.forget('lea'),
+        ]) {
+          await expectLater(
+            write,
+            throwsA(
+              isA<ServerProblem>().having((e) => e.status, 'status', 503),
+            ),
+          );
+        }
+        expect(index.readAsStringSync(), newer);
+        expect(folder.listSync(), hasLength(1));
+      },
+    );
+
+    test('what it does not know is kept', () async {
+      final entry = {
+        ..._sealed('b_1', _shelf).toJson(),
+        'user': 'lea',
+        'seq': 4,
+        'colour': 'blue',
+      };
+      final strange = [
+        3,
+        {...entry, 'backup_id': 'b_../../index.json'},
+        {...entry, 'size': 'big'},
+        {...entry, 'seq': 'first'},
+      ];
+      index.writeAsStringSync(
+        jsonEncode({
+          'schema': 1,
+          'count': 4,
+          'note': 'mine',
+          'backups': [entry, ...strange],
+        }),
+      );
+      final store = await FileAppBackups.open(folder.path);
+      expect(store.backups('lea').single.entry.extra, isEmpty);
+      expect(await store.archive('lea', 'b_1'), isNull, reason: 'no bytes');
+      await store.keep('lea', _sealed('b_2', _shelf), Uint8List(9));
+      await store.drop('lea', {'b_1'});
+      await store.keep('lea', _sealed('b_3', _shelf), Uint8List(9));
+      await store.forget('ada');
+      final after =
+          jsonDecode(index.readAsStringSync()) as Map<String, Object?>;
+      expect((after['note'], after['count']), ('mine', 6));
+      expect(after['backups'], [
+        ...strange,
+        for (final (id, seq) in [('b_2', 5), ('b_3', 6)])
+          {'user': 'lea', 'seq': seq, ..._sealed(id, _shelf).toJson()},
+      ]);
+    });
+
+    test('an index that is not one is refused', () async {
+      for (final text in ['', '[]', '{}', '{"schema": "1"}']) {
+        index.writeAsStringSync(text);
+        await expectLater(
+          FileAppBackups.open(folder.path),
+          throwsA(isA<DocumentException>()),
+          reason: text,
+        );
+      }
+    });
+
+    test('a write that fails keeps nothing', () async {
+      final store = await FileAppBackups.open(folder.path);
+      Directory(index.path).createSync(); // the index cannot be written
+      await expectLater(
+        store.keep('lea', _sealed('b_1', _shelf), Uint8List(9)),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(store.backups('lea'), isEmpty);
+      index.parent.listSync(recursive: true).whereType<File>().forEach((f) {
+        fail('${f.path} is left');
+      });
+      await expectLater(
+        store.keep('lea', _sealed('../b_1', _shelf), Uint8List(9)),
+        throwsArgumentError,
+      );
+    });
+
+    test('its files are their owner\'s alone', () async {
+      final target = File('${folder.path}/target')..writeAsStringSync('mine');
+      Directory('${folder.path}/data').createSync();
+      final data = '${folder.path}/data/b_1';
+      Link(data).createSync(target.path);
+      final store = await FileAppBackups.open(folder.path);
+      await store.keep('lea', _sealed('b_1', _shelf), Uint8List(9));
+      expect(target.readAsStringSync(), 'mine', reason: 'not written through');
+      for (final path in [index.path, data]) {
+        expect(FileStat.statSync(path).mode & 0x1ff, 384, reason: '0600');
+      }
+      File(data).deleteSync();
+      Link(data).createSync(target.path);
+      expect(await store.archive('lea', 'b_1'), isNull, reason: 'a link');
+    }, skip: Platform.isWindows ? 'modes and links are not Windows\'s' : null);
+  });
+
   test('a file of a newer version is refused, and left as it is', () {
     for (final MapEntry(key: what, value: open) in _stores.entries) {
       final path = '${folder.path}/$what';
@@ -528,7 +926,7 @@ void main() {
           isA<StoreSchemaException>()
               .having((e) => e.what, 'what', what)
               .having((e) => e.found, 'found', 99)
-              .having((e) => e.known, 'known', 1)
+              .having((e) => e.known, 'known', _schemas[what] ?? 1)
               .having((e) => '$e', 'said', contains('schema 99')),
         ),
       );
