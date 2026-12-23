@@ -350,6 +350,7 @@ const Set<String> _accountsOnly = {
   _ownToken,
   'account',
   'messages',
+  'app_backups',
   _messagesOrAdmin,
 };
 

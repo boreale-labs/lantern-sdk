@@ -68,6 +68,7 @@ Future<void> main() async {
         'events',
         'sync.read',
         'sync.write',
+        'app_backups',
       ]),
     );
   final server = LanternServer(
@@ -83,6 +84,10 @@ Future<void> main() async {
         admin: accounts,
       ),
       saves: SaveOptions(MemorySaves()),
+      appBackups: AppBackupOptions(
+        MemoryAppBackups(),
+        mode: AppBackupsMode.open,
+      ),
       requests: MemoryRequests(),
       activity: MemoryActivity(),
       messages: MemoryMessages(),
@@ -112,6 +117,7 @@ Future<void> main() async {
         'events',
         'sync.read',
         'sync.write',
+        'app_backups',
       ],
       'key': key.document,
     },

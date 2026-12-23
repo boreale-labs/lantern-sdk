@@ -681,9 +681,9 @@ Future<_Redeemed?> _redeem(
 extension AccountAdministration on LanternServer {
   /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
   /// devices, invitations, pairings approved and not yet collected, save
-  /// backups, requests, activity, messages and telemetry. For an application's
-  /// own pages; the administration API's `DELETE` does the same after its
-  /// checks.
+  /// backups, its apps' own backups (whatever their mode), requests, activity,
+  /// messages and telemetry. For an application's own pages; the administration
+  /// API's `DELETE` does the same after its checks.
   ///
   /// Throws a [ServerProblem] of 404 for an unknown account, of 409 for one
   /// the store will not delete or when this server has no administration of
@@ -720,6 +720,7 @@ extension AccountAdministration on LanternServer {
     }
     await _revokePairingTokensOf(name);
     await _forgetSaves(name);
+    await _forgetAppBackups(name);
     await _forgetRequests(name);
     await _forgetSync(name);
     await _activity?.forget(name);
