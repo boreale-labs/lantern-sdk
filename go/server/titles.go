@@ -64,7 +64,9 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) *Problem 
 	// The position is read first, so that a change made while the answer is built is in the next one.
 	token := s.sinceToken("s", j.Epoch(), j.Position())
 	if s.events != nil { // a long poll waits from it too (§ 18.3): it says which event is the last
-		_, token, _ = s.eventStart("")
+		if _, token, p = s.eventStart(r, ""); p != nil {
+			return p
+		}
 	}
 	doc := lantern.Changes{Schema: lantern.Schema, Added: []lantern.App{}, Removed: []string{}, Since: token}
 	if since, asked := q["since"]; asked {

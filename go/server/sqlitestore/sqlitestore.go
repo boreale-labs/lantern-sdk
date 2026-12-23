@@ -2,9 +2,11 @@
 
 // Package sqlitestore keeps what a server holds in SQLite files that survive a restart: Accounts is the server.Accounts
 // (its devices and its invitations with it), Requests the server.RequestStore, Sync the server.SyncStore, Activity the
-// server.ActivityStore, Messages the server.MessageStore and Telemetry the server.TelemetryStore. The files are those of
-// the Python library, and of the others that have such a store: a server may be written again in another language and
-// keep its own. Save backups are files of their own: server.FileSaves keeps them in a folder.
+// server.ActivityStore, Messages the server.MessageStore, Telemetry the server.TelemetryStore, Events the
+// server.EventStore, and Journal the server.ChangeLog of a server.MemoryLibrary. The files are those of the Python
+// library, and of the others that have such a store (but the TypeScript library's events, which have a layout of their
+// own): a server may be written again in another language and keep its own. Save backups are files of their own:
+// server.FileSaves keeps them in a folder.
 //
 // A file is made readable by its owner alone (on Unix), and carries the schema it was written with (`user_version`):
 // one of a newer version is refused (SchemaError) and left as it is.
@@ -34,7 +36,7 @@ import (
 
 // SchemaError is a file written by a newer version, whose schema this one does not know: it is left as it is.
 type SchemaError struct {
-	// What is what the file keeps: `accounts`, `activity`, `messages`, `requests`, `sync` or `telemetry`.
+	// What is what the file keeps: `accounts`, `activity`, `events`, `journal`, `messages`, `requests`, `sync` or `telemetry`.
 	What string
 	// Found is the file's schema, Known the newest this version knows.
 	Found, Known int
@@ -79,6 +81,9 @@ func open(path, what string, schema int, tables string, pragmas ...string) (*fil
 
 // synced is the pragma of a store whose commits each reach the disk.
 const synced = "synchronous(FULL)"
+
+// overwritten is the pragma of a store whose file keeps nothing of what is erased.
+const overwritten = "secure_delete(ON)"
 
 // address is the file as the driver opens it, with what each of its connections is set to. None of it writes: a file
 // of a newer version is still as it was when it is refused.
@@ -182,6 +187,16 @@ func (f *file) write(change func(tx *sql.Tx) error) error {
 		return errors.Join(err, tx.Rollback())
 	}
 	return tx.Commit()
+}
+
+// erase is write, once what it erased has left the write-ahead log too: another connection that reads puts that off, no
+// more. The file is opened with overwritten.
+func (f *file) erase(change func(tx *sql.Tx) error) error {
+	if err := f.write(change); err != nil {
+		return err
+	}
+	var busy, logged, moved int
+	return f.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logged, &moved)
 }
 
 // exec is one change, in a transaction of its own.

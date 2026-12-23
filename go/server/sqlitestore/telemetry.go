@@ -67,7 +67,7 @@ var _ server.TelemetryStore = (*Telemetry)(nil)
 // OpenTelemetry opens the file at path, made when it is not there. It fails for a link, and for a file of a newer
 // version (a *SchemaError).
 func OpenTelemetry(path string) (*Telemetry, error) {
-	f, err := open(path, "telemetry", telemetrySchema, telemetryTables, "secure_delete(ON)")
+	f, err := open(path, "telemetry", telemetrySchema, telemetryTables, overwritten)
 	if err != nil {
 		return nil, err
 	}
@@ -98,16 +98,6 @@ func addRankings(f *file) error {
 
 // Close closes the file, once the server no longer uses it.
 func (t *Telemetry) Close() error { return t.file.db.Close() }
-
-// write is change, once what it erased has left the write-ahead log too: another connection that reads puts that off,
-// no more.
-func (t *Telemetry) write(change func(tx *sql.Tx) error) error {
-	if err := t.file.write(change); err != nil {
-		return err
-	}
-	var busy, logged, moved int
-	return t.file.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logged, &moved)
-}
 
 // one is the only column of the only row of a query; nil when there is none, or when it is NULL.
 func (t *Telemetry) one(query string, key server.TelemetryKey) ([]byte, error) {
@@ -156,7 +146,7 @@ func (t *Telemetry) Save(_ context.Context, e server.StoredTelemetry, document, 
 	days := sql.NullInt64{Int64: e.HistoryDays, Valid: e.HistoryDays > 0}
 	accounts := sql.NullInt64{Int64: e.RankingsAccounts, Valid: e.RankingsAccounts > 0}
 	seq := sql.NullInt64{Int64: e.Seq, Valid: e.Seq != 0}
-	err := t.write(func(tx *sql.Tx) error {
+	err := t.file.erase(func(tx *sql.Tx) error {
 		for _, table := range []string{"telemetry", "telemetry_ended"} {
 			if _, err := tx.Exec("DELETE FROM "+table+ofKey, e.User, e.Console, e.Homebrew); err != nil {
 				return err
@@ -178,7 +168,7 @@ func (t *Telemetry) Save(_ context.Context, e server.StoredTelemetry, document, 
 
 // Drop implements server.TelemetryStore.
 func (t *Telemetry) Drop(_ context.Context, key server.TelemetryKey, ended string) error {
-	return t.write(func(tx *sql.Tx) error {
+	return t.file.erase(func(tx *sql.Tx) error {
 		_, err := tx.Exec("DELETE FROM telemetry"+ofKey, key.User, key.Console, key.Homebrew)
 		if err != nil || ended == "" {
 			return err
@@ -196,7 +186,7 @@ func (t *Telemetry) Ended(_ context.Context, key server.TelemetryKey) (string, e
 
 // Forget implements server.TelemetryStore.
 func (t *Telemetry) Forget(_ context.Context, user string) error {
-	return t.write(func(tx *sql.Tx) error {
+	return t.file.erase(func(tx *sql.Tx) error {
 		for _, table := range []string{"telemetry", "telemetry_ended"} {
 			if _, err := tx.Exec("DELETE FROM "+table+" WHERE user = ?", user); err != nil {
 				return err
@@ -218,7 +208,7 @@ func (t *Telemetry) Rankings(context.Context) ([]byte, error) {
 
 // KeepRankings implements server.TelemetryStore.
 func (t *Telemetry) KeepRankings(_ context.Context, rankings []byte) error {
-	return t.write(func(tx *sql.Tx) error {
+	return t.file.erase(func(tx *sql.Tx) error {
 		_, err := tx.Exec("DELETE FROM telemetry_rankings")
 		if err != nil || rankings == nil {
 			return err
