@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 35).
+specification's **draft 0.11** (C API version 36).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -30,7 +30,7 @@ nothing in the C API (still version 7): `lantern_transport_create_curl()` and
 (below): so far Lantern Core, the library of apps and their files, and, since
 version 10, the accounts of § 5: tokens, pairing, invitations and signed
 requests, and, since version 11, the titles (§ 7) with their images, and the
-sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups). Since version 34, the client has the telemetry a user agrees to send (§ 5.10), and since version 35 the server takes it, ranks its games and writes to consoles chosen by it: [below](#telemetry-on-a-server).
+sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups). Since version 34, the client has the telemetry a user agrees to send (§ 5.10), and since version 35 the server takes it, ranks its games and writes to consoles chosen by it: [below](#telemetry-on-a-server). Since version 36, a server's accounts, requests, sync data and events may be kept across a restart: [below](#what-survives-a-restart).
 
 ## Families
 
@@ -376,10 +376,10 @@ where it is given a `lantern_error`.
 | `lantern_event_callbacks` | Each event of a stream (§ 18), for the call of `lantern_client_events()` only |
 | `lantern_held_files_callbacks` | What a console that shares holds whole, for its `lantern_peer_gate` (§ 19.4) |
 | `lantern_library` | What a server serves (§ 17): its platforms, apps and files; `apps()` and `platforms()` put what they answer in the sink they are given (`lantern_app_sink_add()`), `file()` a file and its reader (`lantern_file_sink_set()`) |
-| `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own in memory (`lantern_account_store_create_memory()`), or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
+| `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own, in memory (`lantern_account_store_create_memory()`) or kept over a `lantern_blob_store`, or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
 | `lantern_activity_store`, `lantern_message_store` | Where a server keeps what the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own, in memory or kept over a `lantern_blob_store`, or your database |
 | `lantern_app_backup_store` | Where a server keeps the apps' own encrypted backups (§ 9.5): the library's own, in memory or kept over a `lantern_blob_store`, or your disk |
-| `lantern_blob_store` | Named blobs, read, replaced whole and removed, where the library's own stores keep what must outlive a restart |
+| `lantern_blob_store` | Named blobs, read, replaced whole, added to and removed, where the library's own stores, the event log and the server's secret are kept across a restart ([below](#what-survives-a-restart)) |
 | `lantern_static_files` | A static library's files (§ 21): the app's own (a USB key, an SD card), pushed into the sink it is lent with `lantern_download_sink_write()`; or `lantern_static_files_create_http()` |
 | `lantern_static_sink` | Where a static library is written (§ 21): a folder, a card, memory; `begin()`, `append()`, `end()` for each file, so that a reader never sees half of one |
 
@@ -445,7 +445,7 @@ puts the set it kept (its id, size, SHA-256 and time) in its sink; `delete_cheat
 whether there was a set. The server calls the four one at a time, but a text it has begun
 to send is read after the call that gave it: keep it, or a copy, until the library is freed.
 Since version 15, `lantern_server_options.requests` is a request store, which also needs
-`accounts`: the library's own in memory (`lantern_request_store_create_memory()`) or the
+`accounts`: the library's own, in memory (`lantern_request_store_create_memory()`) or over blobs, or the
 app's callbacks over its database (`lantern_request_store_create()`: `requests`, `request`,
 `add`, `set_status`, `remove` and `forget`, each putting what it finds with
 `lantern_request_sink_add()` as a `lantern_request_info`). The server does the protocol's
@@ -494,19 +494,19 @@ milliseconds, writing what it says until it gives false or the client leaves), a
 up, then handed to `lantern_server_handle()` again with `resumed` and `waited_ms` set; its token is looked at
 again, and is a 401 or a 403 once revoked, or its account deleted or frozen.
 `lantern_server_shutdown()` ends the streams (`shutdown`) and frees the held requests before the server stops. The
-events are kept in memory: an id of a previous run is a 410, and those of an account that is deleted are erased
+events are kept in memory, where an id of a previous run is a 410, or since version 36 in `event_log` too, and those of an account that is deleted are erased
 with it. The demo does all of this (a cheat set written
 or deleted is a `library` event).
 Since version 19, `lantern_server_options.sync` offers the sync data of § 20 for the scopes `sync.read` and `sync.write`:
 the overview with the device's id, the collections `wishes` and `installed` read whole or after a revision, written with
 the merge rule of § 20.4 (`If-Match`, the generation, the limit of items), erased by collection or whole, with `features.sync`
 and `limits.sync_items` in the handshake and the event `sync` for the account's devices. It needs `accounts`. Where it is
-kept is the app's `lantern_sync_store`: the library's own in memory (`lantern_sync_store_create_memory()`: it draws its
-generations from the server's `lantern_random`, which outlives it), or `lantern_sync_callbacks` (an overview, a
+kept is the app's `lantern_sync_store`: the library's own, in memory (`lantern_sync_store_create_memory()`: it draws its
+generations from the server's `lantern_random`, which outlives it) or over blobs, or `lantern_sync_callbacks` (an overview, a
 collection read, items written with the collection's new revision, an erasure that gives the new generation, an account
 forgotten) over the app's disk or database, each answering through a `lantern_sync_sink`. The server does the
 protocol's work; the store keeps each account's items, deletions included. Deleting an account erases its sync data.
-The demo serves it in memory with `--accounts`.
+The demo serves it in memory with `--accounts`, and in files with `--state DIR`.
 Since version 27, `lantern_server_options.activity` and `.messages` offer what an account's devices did and its messages
 with the administrators, `.about` and `.motds` what the server says of itself, and an app or a homebrew's package says the
 consoles it is made for: [below](#on-the-server).
@@ -563,7 +563,7 @@ lantern_server_response_free(response);
 An account store (`lantern_account_store`, passed as `options.accounts`) is
 where the server keeps its accounts, the devices paired to them, the pairings
 waiting for their user and the invitations. Without one the server is anonymous.
-Two kinds:
+Three kinds:
 
 - **The library's own, in memory**, behind a mutex:
   `lantern_account_store_create_memory()`; you set the accounts up with
@@ -572,6 +572,9 @@ Two kinds:
   § 5.4); the server adds the devices and the pairings. All is lost with the
   store, which is for a demo, a test, or a server whose accounts are few and
   set up at start.
+- **The same, kept over blobs**, since version 36: `lantern_account_store_create_durable()`
+  ([What survives a restart](#what-survives-a-restart)). Set the accounts up when
+  `lantern_account_store_state()` is `LANTERN_DURABLE_NOTHING`: a store that is `LOADED` has them.
 - **Your own database**, through `lantern_account_callbacks`: the accounts, the
   devices (by the SHA-256 of their token: the server never keeps a token), the
   pairings and, when you also give the administration callbacks (all of them or
@@ -606,10 +609,10 @@ or `lantern_server_refuse_pairing()`. The token waits for the device's next poll
 The two functions answer `LANTERN_ABSENT` when nothing waits under that code.
 
 `examples/demo_server.c` serves ten fictional apps, and with `--accounts` the
-accounts of the C++ demo (mira, noor and a console's token);  ctest's `c_conformance`
+accounts of the C++ demo (mira, noor and a console's token), kept in files with `--state DIR`;  ctest's `c_conformance`
 starts it and runs the specification's conformance suite against it
 (`tests/conformance/run_conformance.py`): the checks of Lantern Core must
-pass, anonymously, with accounts and with a token on a private server. Every check
+pass, anonymously, with accounts, with a token on a private server, and after a restart. Every check
 of what it serves passes, the journal's included.
 
 ## Draft 0.5
@@ -984,9 +987,7 @@ if (may_send && lantern_client_send_telemetry(client, console, "org.example.shel
 - the library's own in memory (`lantern_activity_store_create_memory()`, `lantern_message_store_create_memory()`),
   lost with it;
 - the same with a snapshot in a `lantern_blob_store` (`_create_durable()`), written before the change returns and read
-  back at the next start. The app gives two callbacks, `read` and `write`: `write` replaces a blob whole, all or
-  nothing (another file, then a rename), readable by the server alone. A snapshot of a later format is never written
-  over: `_state()` says `LANTERN_DURABLE_NEWER`, and every change fails;
+  back at the next start: [What survives a restart](#what-survives-a-restart);
 - or the app's callbacks over its database (`lantern_activity_store_create()`, `lantern_message_store_create()`).
 
 The server does the protocol's work: the text's form, the limits (`message_size`, `messages_per_minute`,
@@ -1089,6 +1090,53 @@ options.app_backups_mode = LANTERN_APP_BACKUPS_OPEN;   /* the owner's own choice
   (a blob per backup, so it needs the blobs' `remove`), or your callbacks (`backups`, `archive`, `keep`, `drop` and
   `forget`).
 - **An account deleted takes them along**, whatever the mode.
+
+## What survives a restart
+
+The library's own stores are in memory, or kept in a `lantern_blob_store`: named blobs your app reads and writes, in a
+folder, on an SD card or in a database. The C++ library's `BlobStore` is the same thing, and the blobs have the same
+form: a server may be written again in the other language and keep its own.
+
+```c
+lantern_blob_callbacks files = LANTERN_INIT(lantern_blob_callbacks);
+files.read = my_read; files.write = my_write; files.append = my_append; files.remove = my_remove;
+lantern_blob_store* blobs = NULL;
+lantern_blob_store_create(&files, NULL, &blobs, &error);
+
+lantern_account_store_create_durable(blobs, NULL, NULL, &accounts, &error);
+lantern_request_store_create_durable(blobs, NULL, NULL, &requests, &error);
+lantern_sync_store_create_durable(blobs, NULL, random, 0, NULL, &sync, &error);
+lantern_event_log_create_durable(blobs, NULL, NULL, &event_log, &error);
+uint8_t secret[32];
+lantern_durable_secret(blobs, NULL, random, secret, NULL, &error);
+
+options.accounts = accounts; options.requests = requests; options.sync = sync;
+options.events = true; options.event_log = event_log; options.secret = secret;   /* copied */
+```
+
+| What | Made by | Since | Needs |
+|---|---|---|---|
+| The accounts, their devices (a token's SHA-256, never the token) and the invitations | `lantern_account_store_create_durable()` | 36 | |
+| The requests for games | `lantern_request_store_create_durable()` | 36 | |
+| The sync data, a blob per account | `lantern_sync_store_create_durable()` | 36 | `remove` |
+| The journal of the events | `lantern_event_log_create_durable()` | 36 | `append` |
+| What the cursors, the `since` tokens and the event ids are sealed with | `lantern_durable_secret()` | 36 | |
+| What the devices did, the messages | `lantern_activity_store_create_durable()`, `lantern_message_store_create_durable()` | 27 | `remove` for the messages' images |
+| The apps' own backups, the telemetry | `lantern_app_backup_store_create_durable()`, `lantern_telemetry_store_create_durable()` | 32, 35 | `remove` |
+
+- **A change is written before the call that made it returns**; a write that fails makes the request a 500. An event
+  that could not be written fails nothing: only a restart loses it.
+- **`write` replaces a blob whole, all or nothing** (another file, then a rename). The blobs hold people's data, the
+  invitations' codes and the secret: keep them readable by the server alone. `examples/folder_blobs.h` is a folder of
+  files, in plain POSIX.
+- **A blob that a later version wrote is never written over**: `_state()` says `LANTERN_DURABLE_NEWER` and every
+  change fails (for the sync data, `lantern_sync_store_state()` says it account by account). The event log then goes
+  on in memory, and the secret is good for that run alone (`*kept` is false). A blob that is not the library's is an
+  error, and is left as it is.
+- **An event id goes on after a restart** with `event_log` and the same `secret`: a stream or a long poll gives what was
+  missed. `changes` itself answers from your library's journal, which is yours to keep.
+- **Not kept**: the pairings under way (ten minutes at most: the device starts again), the nonces of the signed requests,
+  and the save backups (§ 9), which are in memory or your callbacks'.
 
 ## Deleting an account
 
@@ -1337,7 +1385,7 @@ the reference server.
 ## Not there yet
 
 - What the C++ library leaves for later (DNS-SD, Annex B's retries).
-- The server's other slices: a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity, the messages and the telemetry have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
+- The server's other slices: the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
   Until they are there, `lantern_server_*` offers the families listed above, not these.
 - The Swift and Kotlin bindings are examples, not packages: an app copies
   the pattern, or a later binding builds on it.
@@ -1349,7 +1397,7 @@ the reference server.
 | `include/lantern/lantern.h` | The API; it includes `lantern_documents.h`, generated |
 | `src/` | The library, C++ over `cpp/`; `src/generated/` from `tools/gen_c.py` |
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
-| `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) |
+| `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) and keeps its state in a folder (`--state`, `folder_blobs.h`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
 | `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

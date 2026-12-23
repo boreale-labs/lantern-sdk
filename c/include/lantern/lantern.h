@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 35
+#define LANTERN_C_API_VERSION 36
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -4059,12 +4059,12 @@ LANTERN_API lantern_status lantern_account_store_create(const lantern_account_ca
 LANTERN_API lantern_status lantern_account_store_create_memory(
     const lantern_allocator* allocator, lantern_account_store** out, lantern_error* error);
 LANTERN_API void lantern_account_store_free(lantern_account_store* store);
-/* A new account of a memory store (USAGE for a name that is not § 5.7's, a scope that is not
- * § 4.2's, a name already taken, or a store of callbacks). `created`: Unix seconds. */
+/* A new account of a store of the library's own, in memory or durable (USAGE for a name that is not § 5.7's,
+ * a scope that is not § 4.2's, a name already taken, or a store of callbacks). `created`: Unix seconds. */
 LANTERN_API lantern_status lantern_account_store_add_account(
     lantern_account_store* store, const lantern_account_info* account, lantern_error* error);
 /* A token this store did not issue (a demo's, one moved from another store) to an account of a
- * memory store, kept as its hash; `key` (32 bytes) binds it to a device key (§ 5.4), NULL: not
+ * store of the library's own, kept as its hash; `key` (32 bytes) binds it to a device key (§ 5.4), NULL: not
  * bound. `expires`: NULL for a token until it is revoked. The device's id comes from the hash. */
 LANTERN_API lantern_status lantern_account_store_add_token(lantern_account_store* store, lantern_str token,
     lantern_str account, lantern_str device_name, const char* const* scopes, size_t scope_count,
@@ -4144,8 +4144,10 @@ LANTERN_API void lantern_request_store_free(lantern_request_store* store);
 
 /* ------------------------------ Stores kept across a restart (API 27) */
 
-/* Named blobs: where the library's own activity and message stores keep a
- * snapshot, written after every change. A name is 1 to 96 letters, digits,
+/* Named blobs: where the library's own stores (the accounts, the requests, the
+ * sync data, the activity, the messages, the telemetry, the apps' backups), the
+ * event log and the server's secret are kept. A store writes its snapshot after
+ * every change. A name is 1 to 96 letters, digits,
  * '.', '_' and '-', not starting with '.': it may be a file's. A store makes
  * its calls one at a time, but two stores over one lantern_blob_store call
  * from two threads. */
@@ -4162,16 +4164,24 @@ typedef struct lantern_blob_callbacks
         void* user, lantern_str name, size_t max_bytes, lantern_blob_sink* sink, lantern_error* error);
     /* Replaces the blob whole, all or nothing: a reader (after a crash too)
      * sees the old bytes or the new ones, never a mix (write another file, then
-     * rename it). It holds people's messages: keep it readable by the server
-     * alone. */
+     * rename it). It holds people's messages, their accounts and the server's
+     * secret: keep it readable by the server alone. */
     lantern_status (*write)(
         void* user, lantern_str name, const uint8_t* bytes, size_t size, lantern_error* error);
     /* Called once, when the store is freed; may be NULL. */
     void (*release)(void* user);
     /* Since API 32. Removes the blob; one that is not there is LANTERN_OK.
      * Only the stores that keep one blob per thing need it, and refuse blobs
-     * without it: lantern_app_backup_store_create_durable(). */
+     * without it: lantern_app_backup_store_create_durable(),
+     * lantern_telemetry_store_create_durable() and
+     * lantern_sync_store_create_durable(). */
     lantern_status (*remove)(void* user, lantern_str name, lantern_error* error);
+    /* Since API 36. Adds the bytes to the end of the blob, creating it. After a
+     * crash a blob may end in part of what was appended: its reader copes. Only
+     * lantern_event_log_create_durable() needs it, and refuses blobs without
+     * it. */
+    lantern_status (*append)(
+        void* user, lantern_str name, const uint8_t* bytes, size_t size, lantern_error* error);
 } lantern_blob_callbacks;
 typedef struct lantern_blob_store lantern_blob_store;
 LANTERN_API lantern_status lantern_blob_store_create(const lantern_blob_callbacks* callbacks,
@@ -4187,6 +4197,43 @@ enum
      * written over; every change fails (STORAGE). */
     LANTERN_DURABLE_NEWER = 2
 };
+
+/* Since API 36. The accounts, the devices (with the SHA-256 of their token,
+ * never the token) and the invitations, whose code is a secret while it can be
+ * redeemed, in the blob `name` (NULL: "accounts"). They answer as
+ * lantern_account_store_create_memory()'s do, and take accounts and tokens with
+ * the same functions: a store that is LOADED has its accounts already. The
+ * pairings are not kept: a restart cuts them, and the device starts again.
+ * STORAGE for a blob that is not the library's or cannot be read. `blobs` is
+ * borrowed: it outlives the store. */
+LANTERN_API lantern_status lantern_account_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_account_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_account_store_state(const lantern_account_store* store);
+/* Since API 36. The requests for games, in the blob `name` (NULL: "requests"),
+ * as above. */
+LANTERN_API lantern_status lantern_request_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_request_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_request_store_state(const lantern_request_store* store);
+
+/* Since API 36. The journal of a server's events (§ 18), so that an event id
+ * outlives a restart (lantern_server_options.event_log, with `secret`): a
+ * header, then a line per event, appended to the blob `name` (NULL: "events").
+ * A last line that a crash cut short is dropped. An event that could not be kept
+ * fails nothing: only a restart loses it. `blobs` needs `append`, and is
+ * borrowed: it outlives the log. A log serves one server at a time. */
+typedef struct lantern_event_log lantern_event_log;
+LANTERN_API lantern_status lantern_event_log_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_event_log** out, lantern_error* error);
+/* What the server found there: NOTHING until lantern_server_create() read it. */
+LANTERN_API lantern_durable_state lantern_event_log_state(const lantern_event_log* log);
+LANTERN_API void lantern_event_log_free(lantern_event_log* log);
+/* Since API 36. The secret for lantern_server_options.secret: read from the
+ * blob `name` (NULL: "secret"), or drawn from `random` and written there.
+ * `*kept` (may be NULL) is false when a later version's is there, which is
+ * never written over: the secret is then good for this run alone. Wipe `secret`
+ * once the server is made. */
+LANTERN_API lantern_status lantern_durable_secret(lantern_blob_store* blobs, const char* name,
+    lantern_random* random, uint8_t secret[32], bool* kept, lantern_error* error);
 
 /* --------------------- What an account's devices did (§ 5.8; API 27) */
 
@@ -4746,6 +4793,17 @@ LANTERN_API lantern_status lantern_sync_store_create(const lantern_sync_callback
 LANTERN_API lantern_status lantern_sync_store_create_memory(lantern_random* random, uint32_t item_limit,
     const lantern_allocator* allocator, lantern_sync_store** out, lantern_error* error);
 LANTERN_API void lantern_sync_store_free(lantern_sync_store* store);
+/* Since API 36. The same, kept across a restart: each account's data in the blob
+ * `<name>.<account>` (NULL: "sync"; 31 bytes at most), read the first time it is
+ * asked for. `blobs` needs `remove`; like `random`, it outlives the store. */
+LANTERN_API lantern_status lantern_sync_store_create_durable(lantern_blob_store* blobs, const char* name,
+    lantern_random* random, uint32_t item_limit, const lantern_allocator* allocator, lantern_sync_store** out,
+    lantern_error* error);
+/* What the store found where it keeps the account's data, when it last read it:
+ * NEWER for data a later version wrote, whose changes fail (STORAGE) while the
+ * other accounts' go on; NOTHING otherwise. */
+LANTERN_API lantern_durable_state lantern_sync_store_state(
+    const lantern_sync_store* store, lantern_str account);
 
 /* Since API 27. A text in one of the languages it is written in ("fr",
  * "pt-BR"). Frozen. */
@@ -5070,7 +5128,7 @@ typedef struct lantern_server_options
      * lantern_server_response_hold() and lantern_server_response_step()).
      * Streams and held requests use the library and the account store while
      * they last: drop them before either. The journal is kept in memory (an
-     * event id of a previous run is a 410). */
+     * event id of a previous run is a 410), and in `event_log` when given. */
     bool events;
     /* The most seconds between two lines of a stream, 5 to 60 (0: 15). */
     uint32_t heartbeat;
@@ -5149,10 +5207,19 @@ typedef struct lantern_server_options
      * installed" and "Most downloaded" otherwise. Copied. */
     const lantern_ranking_title* ranking_titles;
     size_t ranking_title_count;
+    /* Since API 36. What the cursors, the `since` tokens and the event ids are
+     * sealed with, 32 bytes, copied (NULL: drawn from `random`, and all of them
+     * die with the server). A secret: lantern_durable_secret() keeps one. */
+    const uint8_t* secret;
+    /* Since API 36. Where the journal of the events is kept, for a client to
+     * resume after a restart with an id of the run before; it needs `events`,
+     * and the same `secret` at each start. NULL: in memory alone. Borrowed: it
+     * outlives the server. */
+    lantern_event_log* event_log;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
-/* `library`, `random` (which draws the cursors' secret) and `clock` are
+/* `library`, `random` (which draws the cursors' secret when none is given) and `clock` are
  * borrowed: they outlive the server. A library serves one server. */
 LANTERN_API lantern_status lantern_server_create(const lantern_server_options* options,
     lantern_library* library, lantern_random* random, lantern_clock* clock,

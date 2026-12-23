@@ -11,7 +11,7 @@ the pairing, the invitations, the signed requests and the administration API of 
 (the library's store in memory), which the administration API decides, the account's own page (§ 5.8),
 the messages with the administrators (§ 5.9), the telemetry with its lists of games (§ 5.10, § 6.5), the apps' own backups (§ 9.5) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
 indexes of the two updates of a game, cut at start) and the peers' grants (§ 19.3), and a second server of the same files, with no
-token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs five times,
+token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs seven times,
 each against a demo of its own (the pairing and invitation checks leave their address rate limited for a while):
 
 - anonymously, with no account store: the library alone;
@@ -24,7 +24,9 @@ each against a demo of its own (the pairing and invitation checks leave their ad
   (`--telemetry off`), families it must then not offer;
 - with the same token against a demo closed to new backups of an app (`--app-backups closed`), which must refuse one
   and still list those it has (L-9.5-22), and which asks for telemetry for the statistics and the lists of games alone,
-  ranked from one account: the console's token sends what it played first.
+  ranked from one account: the console's token sends what it played first;
+- twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores, an event
+  log and a kept secret), the second started over what the first left.
 
 This script fails when a check fails, when a check of what the server serves is not a pass, when an unexpected
 warning is raised, or when Lantern Core (and, with accounts, +admin) is not among the levels reached. The families
@@ -102,10 +104,16 @@ RUNS = [
      LEVELS + ("+encrypted_saves", "+telemetry"),
      ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.CLOSED_APP_BACKUPS
      + [check for check in cpp.TELEMETRY if check != "telemetry.history"] + cpp.RANKINGS + ["sections.rankings"]),
+    # The first run writes, the second finds what it wrote over the same files
+    ("durable state, first start", ["--state", "{state}"], True, LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY),
+    ("durable state, restarted", ["--state", "{state}"], True, LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY),
 ]
 
 
 def run_once(args, key_file, name, flags, token, levels_needed, required):
+    flags = [flag.replace("{state}", args.state) for flag in flags]
     demo = subprocess.Popen([args.demo, "0"] + flags, stdout=subprocess.PIPE, text=True)
     try:
         url = demo.stdout.readline().strip()
@@ -182,6 +190,8 @@ def main():
         key_file = os.path.join(folder, "demo.key")
         with open(key_file, "w", encoding="ascii") as handle:
             handle.write(seed)
+        # What the runs with `--state` keep, from one start to the next
+        args.state = os.path.join(folder, "state")
         ok = True
         for name, flags, token, levels_needed, required in RUNS:
             ok = run_once(args, key_file, name, flags, token, levels_needed, required) and ok

@@ -1,9 +1,10 @@
 // The server's requests for games (§ 11): the C++ RequestStore (cpp/include/lantern/requests.hpp) over the
-// app's callbacks, or the library's own in memory.
+// app's callbacks, or the library's own, in memory or over the app's blobs.
 #include "callbacks.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -167,12 +168,14 @@ bool complete(const lantern_request_callbacks& c) noexcept
         && c.remove != nullptr && c.forget != nullptr;
 }
 
-// A store from `impl`, a box of its own
-template <class Impl> lantern_request_store* give_store(Resource* resource, Impl* impl)
+// A store from `impl`, in `object`, a box of its own
+template <class Object>
+lantern_request_store* give_store(
+    Resource* resource, lantern::RequestStore* impl, Object* object, lantern_durable_state state)
 {
     return box_new<lantern_request_store>(resource,
         lantern_request_store {
-            impl, impl, [](void* object) noexcept { unbox(static_cast<Impl*>(object)); } });
+            impl, object, [](void* held) noexcept { unbox(static_cast<Object*>(held)); }, state });
 }
 
 } // namespace
@@ -216,7 +219,7 @@ LANTERN_API lantern_status lantern_request_store_create(const lantern_request_ca
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto* impl = box_new<CallbackRequestStore>(resource.get(), resource.get(), copy);
-    *out       = give_store(resource.get(), impl);
+    *out       = give_store(resource.get(), impl, impl, LANTERN_DURABLE_NOTHING);
     return ok(error);
 }
 
@@ -230,8 +233,34 @@ LANTERN_API lantern_status lantern_request_store_create_memory(
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto* impl = box_new<lantern::MemoryRequestStore>(resource.get(), Allocator(resource.get()));
-    *out       = give_store(resource.get(), impl);
+    *out       = give_store(resource.get(), impl, impl, LANTERN_DURABLE_NOTHING);
     return ok(error);
+}
+
+LANTERN_API lantern_status lantern_request_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_request_store** out, lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    if (blobs == nullptr)
+        return usage(error, "blobs is NULL");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    auto opened = lantern::DurableRequestStore::open(
+        *blobs, name == nullptr ? "requests" : std::string_view(name), Allocator(resource.get()));
+    if (!opened)
+        return fail(error, opened.error());
+    const lantern_durable_state state = durable_state_of((*opened)->state());
+    auto* held = box_new<std::unique_ptr<lantern::DurableRequestStore>>(resource.get(), std::move(*opened));
+    *out       = give_store(resource.get(), held->get(), held, state);
+    return ok(error);
+}
+
+LANTERN_API lantern_durable_state lantern_request_store_state(const lantern_request_store* store)
+{
+    return store == nullptr ? LANTERN_DURABLE_NOTHING : store->state;
 }
 
 LANTERN_API void lantern_request_store_free(lantern_request_store* store)

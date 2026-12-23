@@ -649,13 +649,14 @@ bool complete(const lantern_account_callbacks& c) noexcept
     return core && (given == 0 || given == admin.size());
 }
 
-// A store from `impl`, a box of its own
-template <class Impl>
-lantern_account_store* give_store(Resource* resource, Impl* impl, lantern::MemoryAccountStore* memory)
+// A store from `impl`, in `object`, a box of its own
+template <class Object>
+lantern_account_store* give_store(Resource* resource, lantern::AccountStore* impl,
+    lantern::MemoryAccountStore* memory, Object* object, lantern_durable_state state)
 {
     return box_new<lantern_account_store>(resource,
         lantern_account_store {
-            impl, memory, impl, [](void* object) noexcept { unbox(static_cast<Impl*>(object)); } });
+            impl, memory, object, [](void* held) noexcept { unbox(static_cast<Object*>(held)); }, state });
 }
 
 } // namespace
@@ -841,7 +842,7 @@ LANTERN_API lantern_status lantern_account_store_create(const lantern_account_ca
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto* impl = box_new<CallbackAccountStore>(resource.get(), resource.get(), copy);
-    *out       = give_store(resource.get(), impl, nullptr);
+    *out       = give_store(resource.get(), impl, nullptr, impl, LANTERN_DURABLE_NOTHING);
     return ok(error);
 }
 
@@ -855,8 +856,34 @@ LANTERN_API lantern_status lantern_account_store_create_memory(
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto* impl = box_new<lantern::MemoryAccountStore>(resource.get(), Allocator(resource.get()));
-    *out       = give_store(resource.get(), impl, impl);
+    *out       = give_store(resource.get(), impl, impl, impl, LANTERN_DURABLE_NOTHING);
     return ok(error);
+}
+
+LANTERN_API lantern_status lantern_account_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_account_store** out, lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    if (blobs == nullptr)
+        return usage(error, "blobs is NULL");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    auto opened = lantern::DurableAccountStore::open(
+        *blobs, name == nullptr ? "accounts" : std::string_view(name), Allocator(resource.get()));
+    if (!opened)
+        return fail(error, opened.error());
+    const lantern_durable_state state = durable_state_of((*opened)->state());
+    auto* held = box_new<std::unique_ptr<lantern::DurableAccountStore>>(resource.get(), std::move(*opened));
+    *out       = give_store(resource.get(), held->get(), held->get(), held, state);
+    return ok(error);
+}
+
+LANTERN_API lantern_durable_state lantern_account_store_state(const lantern_account_store* store)
+{
+    return store == nullptr ? LANTERN_DURABLE_NOTHING : store->state;
 }
 
 LANTERN_API void lantern_account_store_free(lantern_account_store* store)
@@ -874,7 +901,7 @@ LANTERN_API lantern_status lantern_account_store_add_account(
         return usage(error, "store and account are required");
     if (store->memory == nullptr)
         return usage(
-            error, "only a store made by lantern_account_store_create_memory() takes accounts this way");
+            error, "only a store of the library's own, in memory or durable, takes accounts this way");
     const lantern_account_info given = copy_struct(account);
     if (given.name == nullptr || !scopes_ok(given.scopes, given.scope_count))
         return usage(error, "the account has no name, or a scope is NULL");
@@ -897,8 +924,7 @@ LANTERN_API lantern_status lantern_account_store_add_token(lantern_account_store
     if (store == nullptr)
         return usage(error, "store is NULL");
     if (store->memory == nullptr)
-        return usage(
-            error, "only a store made by lantern_account_store_create_memory() takes tokens this way");
+        return usage(error, "only a store of the library's own, in memory or durable, takes tokens this way");
     std::array<std::string_view, lantern::known_scopes.size()> named {};
     if (!scopes_ok(scopes, scope_count) || scope_count > named.size()
         || (token.size > 0 && token.data == nullptr) || (account.size > 0 && account.data == nullptr)

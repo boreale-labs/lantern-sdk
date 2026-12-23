@@ -61,6 +61,8 @@ extern const test_case events_server_tests[];
 extern const size_t events_server_test_count;
 extern const test_case sync_server_tests[];
 extern const size_t sync_server_test_count;
+extern const test_case durable_server_tests[];
+extern const size_t durable_server_test_count;
 extern const test_case homebrew_server_tests[];
 extern const size_t homebrew_server_test_count;
 
