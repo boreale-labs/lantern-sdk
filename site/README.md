@@ -20,7 +20,7 @@ the next, and an address can carry it: `/examples/?lang=rust`.
 | Path | What it is |
 | --- | --- |
 | `site/template.html` | What every page shares. `{{key}}` is the key's text in the language's catalog. |
-| `site/home.html`, `compare.html`, `examples.html`, `lost.html` | The pages, and the one for an address that does not exist. |
+| `site/home.html`, `compare.html`, `examples.html` | The pages. The one for an address that does not exist is written by `page_html()`: only a title, in the sky. |
 | `site/quickstart/` | The first programs, as the home page shows them (next section). |
 | `site/i18n/<language>.json` | The texts, in the fifteen languages. What Boréale's sites share (the menus, the footer) is `library/boreale-site`'s. |
 | `site/assets/` | `site.css`, `sdk.js` (the language picked), `code.js` (the copy buttons), `playground.js`, `lang-key.js`. The fonts, marks, landscape and chrome come from `library/boreale-site`. |

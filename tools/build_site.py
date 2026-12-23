@@ -464,7 +464,11 @@ def page_html(template: str, language: str, page: str, catalog: dict, data: dict
              f'data-failed="{boreale.attribute(catalog["ui_copy_failed"])}"></script>', f'<script src="{root}assets/sdk.js" defer></script>']
             + ([f'<script src="{root}assets/playground.js" defer></script>'] if page == "home" else []))
         values["structured"] = structured_data(language, catalog) if page == "home" else ""
-    body = fill((SITE / f"{page}.html").read_text(encoding="utf-8"), values)
+    if lost:  # Only its title, in the sky
+        values["hero"] = (f'<section class="hero hero-inner lost">\n    <h1>{catalog["lost_title"]}</h1>\n'
+                          f'    <p class="lede">{catalog["lost_text"]}</p>\n    <p class="actions">'
+                          f'<a class="button primary" href="{root}{folder(language)}">{catalog["lost_back"]}</a></p>\n  </section>')
+    body = "" if lost else fill((SITE / f"{page}.html").read_text(encoding="utf-8"), values)
     return SDK.links_out(fill(template, {**values, "body": body})).replace("{folder}", folder(language))
 
 
