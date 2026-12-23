@@ -375,6 +375,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
     const bool cheat_route = chosen.kind == Route::Kind::cheats || chosen.kind == Route::Kind::cheat;
     const std::string_view allowed
         = cheat_route && !state.library->writes_cheats() ? std::string_view { "GET, HEAD" } : chosen.allowed;
+    // Open until the answer, but for the deletion of an account, which waits for the others
+    std::optional<detail::Underway::Work> work;
+    if (chosen.kind != Route::Kind::admin || chosen.name != "users" || request.method != "DELETE")
+        work.emplace(state.underway);
     const auto caller = detail::identify(state, request);
     if (!caller)
         return std::unexpected(caller.error());
@@ -447,6 +451,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
         && (chosen.kind != Route::Kind::telemetry_one || request.method != "PUT"))
         return std::unexpected(
             detail::make_problem(state, 413, Code::too_large, "That body is larger than this route takes."));
+    // A body that comes at the client's pace holds no deletion up: its route looks at the token again after
+    // it
+    if (request.stream != nullptr)
+        work.reset();
     switch (chosen.kind)
     {
         case Route::Kind::apps:

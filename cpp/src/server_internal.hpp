@@ -19,6 +19,7 @@
 
 #include "compression_cache.hpp"
 #include "message_parts_internal.hpp"
+#include "underway.hpp"
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
@@ -349,6 +350,10 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     // Seals the cursors (HMAC-SHA-256); wiped with the server.
     std::array<std::uint8_t, 32> secret {};
     mutable AuthRuntime runtime;
+    // What reads an account then writes for it: a request from before its token is read, the messages of the
+    // server's own pages, the activity. An account's deletion waits for it, and holds none of the mutexes
+    // below.
+    mutable Underway underway;
     // The cheat sets are read and written one request at a time (§ 10: a set
     // that exists answers 409, which two writes at once would miss).
     mutable std::mutex cheats_mutex;
@@ -934,6 +939,12 @@ struct Caller
 [[nodiscard]] std::optional<ProblemError> check_library(const ServerState& state, const Caller& caller);
 // The same for another scope of § 4.2: anonymous callers hold `library` and
 // `cheats` on a server that asks for no token, nothing else.
+// After a body that came at the client's pace, during which no work was open (Underway): opens `work`, then
+// reads the token again. Whoever it was no longer is, their token revoked or their account deleted, writes
+// nothing (§ 5.7). Nothing to do for a body the adapter held whole: the request's own work is still open.
+[[nodiscard]] std::optional<ProblemError> check_again(const ServerState& state, const ServerRequest& request,
+    std::string_view scope, std::optional<Underway::Work>& work);
+
 [[nodiscard]] std::optional<ProblemError> check_scope(
     const ServerState& state, const Caller& caller, std::string_view scope);
 

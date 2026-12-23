@@ -744,8 +744,13 @@ Answer save_post_route(
             tally.add(piece);
             return state.saves->append(*id, piece).has_value();
         });
-    std::optional<ProblemError> refused;
-    if (pumped == Pumped::refused)
+    std::optional<Underway::Work> work;
+    std::optional<ProblemError> refused = check_again(state, request, "saves", work);
+    if (refused)
+    {
+        // Nothing of it is kept, whatever came
+    }
+    else if (pumped == Pumped::refused)
         refused = internal_error(state);
     else if (pumped == Pumped::cut)
         refused = bad_request(state, "The body ended before its Content-Length.");
@@ -891,6 +896,13 @@ Answer write_chunk(
             tally.add(piece);
             return state.saves->append(session.id, piece).has_value();
         });
+    std::optional<Underway::Work> work;
+    if (auto gone = check_again(state, request, "saves", work))
+    {
+        // Gone with its account, if that is why; else as it was before this chunk
+        std::ignore = state.saves->truncate(session.id, session.offset);
+        return std::unexpected(std::move(*gone));
+    }
     // Whole chunks are kept when the sender vouched for them; a cut one without a digest stays as far as it
     // came
     if (pumped == Pumped::refused)

@@ -106,7 +106,9 @@
 // A Server keeps nothing that a request changes but what the AccountStore
 // keeps, the replay window and the limits per address, which it guards
 // itself: handle() may be called from several threads when the Library's and
-// the AccountStore's methods can be.
+// the AccountStore's methods can be. The one that deletes an account (§ 5.7)
+// waits for the requests being handled in the others, which may be writing for
+// it, then erases what the account had; it never waits for a client.
 #pragma once
 
 #include <array>

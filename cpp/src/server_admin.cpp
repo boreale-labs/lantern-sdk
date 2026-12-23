@@ -162,11 +162,38 @@ Answer users_route(const ServerState& state, const ServerRequest& request)
     return user_answer(state, request, account, 201);
 }
 
+// The devices and the invitations a request under way gave the account as it was deleted.
+Result<void> forget_ways_in(const ServerState& state, std::string_view name)
+{
+    const std::int64_t now = state.clock->unix_seconds();
+    const auto devices     = state.accounts->devices(name, now, state.allocator);
+    if (!devices)
+        return std::unexpected(devices.error());
+    for (const PairedDevice& device : *devices)
+    {
+        if (auto revoked = state.accounts->revoke_device(device.id); !revoked)
+            return std::unexpected(revoked.error());
+    }
+    const auto invitations = state.accounts->invitations(now, state.allocator);
+    if (!invitations)
+        return std::unexpected(invitations.error());
+    for (const StoredInvitation& invitation : *invitations)
+    {
+        if (invitation.user != name)
+            continue;
+        if (auto revoked = state.accounts->revoke_invitation(invitation.id); !revoked)
+            return std::unexpected(revoked.error());
+    }
+    return {};
+}
+
 // Erases what a deleted account leaves: its save backups, its apps' own (whatever their mode), requests,
 // activity, messages and sync data go with it, at once and whole (L-5.7-7, L-20.5-3). The events last: they
 // may still tell of the rest.
 Result<void> forget_account(const ServerState& state, std::string_view name)
 {
+    if (auto erased = forget_ways_in(state, name); !erased)
+        return erased;
     if (state.saves != nullptr)
     {
         const std::scoped_lock lock(state.saves_mutex);
@@ -213,10 +240,11 @@ Answer user_route(
             return std::unexpected(detail::internal_error(state));
         if (!*deleted)
             return std::unexpected(detail::not_found(state, "No such account."));
-        const auto erased = forget_account(state, name);
-        // Its streams end and its long polls are answered, whatever could be erased
+        // Its streams end and its long polls are answered, whatever can be erased
         detail::wake_streams(state);
-        if (!erased)
+        // The requests that had read its token end first: what they write is erased with the rest
+        state.underway.settle();
+        if (!forget_account(state, name))
             return std::unexpected(detail::internal_error(state));
         return detail::no_content(state, request);
     }

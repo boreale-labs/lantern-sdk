@@ -594,6 +594,18 @@ std::optional<ProblemError> check_scope(
     return std::nullopt;
 }
 
+std::optional<ProblemError> check_again(const ServerState& state, const ServerRequest& request,
+    std::string_view scope, std::optional<Underway::Work>& work)
+{
+    if (request.stream == nullptr)
+        return std::nullopt;
+    work.emplace(state.underway);
+    const auto still = identify(state, request);
+    if (!still)
+        return still.error();
+    return check_scope(state, *still, scope);
+}
+
 std::optional<ProblemError> check_library(const ServerState& state, const Caller& caller)
 {
     return check_scope(state, caller, "library");
@@ -983,6 +995,7 @@ Result<std::optional<Vector<String>>> Server::approve_pairing(std::string_view c
     const ServerState& state = *state_;
     if (state.accounts == nullptr)
         return fail(Category::usage, "the server has no accounts");
+    const detail::Underway::Work work(state.underway);
     const std::int64_t now = state.clock->unix_seconds();
     const auto account     = state.accounts->account(user, allocator);
     if (!account)

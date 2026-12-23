@@ -813,6 +813,12 @@ void record_event(const ServerState& state, std::string_view event, std::string_
     std::string_view scope, std::string_view user, std::string_view platform, std::string_view title_id,
     std::span<const LibraryChange> changes)
 {
+    // Nobody is told of an account that is gone, nor is the next of its name (L-5.7-7)
+    if (state.events && !user.empty() && state.accounts != nullptr)
+    {
+        if (const auto account = state.accounts->account(user, state.allocator); !account || !*account)
+            return;
+    }
     keep_event(state, event, data, scope, user, platform, title_id, changes, {});
 }
 
