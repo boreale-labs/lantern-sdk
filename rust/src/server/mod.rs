@@ -37,7 +37,7 @@
 //!
 //! This version serves the family `library` (the handshake, the platforms, the
 //! apps, what a device is missing, and the files with ranges and their
-//! digest), the other families that read it, saves, requests, the
+//! digest), the other families that read it, saves, the apps' own backups, requests, the
 //! administration, events, the grants of `peers`, `sync` and telemetry, and the way to a token. Given no [`Auth`], it serves the library
 //! anonymously, the scope `library` for everyone, and refuses a request that
 //! carries a token with 401, as SPEC.md § 4.2 says of a token the server does
@@ -74,6 +74,7 @@ mod about;
 mod account;
 mod activity;
 mod admin;
+mod app_backups;
 mod auth;
 #[cfg(feature = "axum")]
 pub mod axum_adapter;
@@ -108,6 +109,9 @@ pub use activity::{
     ACTIVITY_DAYS_LIMIT, ACTIVITY_LIMIT, ActivityStore, MemoryActivity, StoredActivity,
 };
 pub use admin::{AccountAdmin, AdminError, Invitation};
+pub use app_backups::{
+    AppBackupLimits, AppBackupStore, AppBackupsMode, MemoryAppBackups, StoredAppBackup,
+};
 pub use auth::{
     AccountInfo, Accounts, Approver, Auth, MemoryAccounts, MemoryTokens, StoreError, TokenRecord,
     Tokens, token_hash,
@@ -326,6 +330,16 @@ pub struct Options {
     /// Save backups served (SPEC.md § 9): where they are kept and the limits;
     /// `None`, the default, serves none. They need [`Options::auth`].
     pub saves: Option<SaveOptions>,
+    /// Where the apps' own backups are kept (SPEC.md § 9.5), encrypted on the device under a
+    /// key the server never has, with the scope `app_backups`; `None`, the default, keeps
+    /// none. They need [`Options::auth`]; [`MemoryAppBackups`] keeps them in memory.
+    pub app_backups: Option<Arc<dyn AppBackupStore>>,
+    /// What the owner says of the apps' own backups: [`AppBackupsMode::Off`], the default,
+    /// until they turn them on (L-9.5-1). [`Server::set_app_backups_mode`] changes it while
+    /// the server runs.
+    pub app_backups_mode: AppBackupsMode,
+    /// The limits of the apps' own backups.
+    pub app_backup_limits: AppBackupLimits,
     /// Where the requests for games are kept (SPEC.md § 11); `None`, the
     /// default, serves none. They need [`Options::auth`].
     pub requests: Option<Arc<dyn RequestStore>>,
@@ -403,6 +417,9 @@ impl Options {
             on_error: None,
             auth: None,
             saves: None,
+            app_backups: None,
+            app_backups_mode: AppBackupsMode::Off,
+            app_backup_limits: AppBackupLimits::default(),
             requests: None,
             events: None,
             peers: None,
@@ -458,6 +475,7 @@ pub struct Server {
     pub(crate) gate: Option<Gate>,
     saves: Option<SaveOptions>,
     saves_lock: std::sync::Mutex<()>,
+    app_backups: Option<app_backups::Kept>,
     requests: Option<requests::Requests>,
     events: Option<Arc<Hub>>,
     peers: Option<PeersOptions>,
@@ -512,6 +530,7 @@ impl Server {
         }
         if options.auth.is_none()
             && (options.saves.is_some()
+                || options.app_backups.is_some()
                 || options.requests.is_some()
                 || options.sync.is_some()
                 || options.activity.is_some()
@@ -573,6 +592,12 @@ impl Server {
                 ));
             }
         }
+        let app_backups = app_backups::Kept::new(
+            options.app_backups,
+            options.app_backups_mode,
+            options.app_backup_limits,
+        )
+        .map_err(|(field, expected)| Error::field(expected, field))?;
         if let Some(events) = &options.events
             && let Err((field, expected)) = events.valid()
         {
@@ -660,6 +685,7 @@ impl Server {
             gate: options.auth.map(Gate::new),
             saves: options.saves,
             saves_lock: std::sync::Mutex::new(()),
+            app_backups,
             requests: options.requests.map(|store| requests::Requests {
                 store,
                 lock: std::sync::Mutex::new(()),
@@ -690,15 +716,18 @@ impl Server {
     }
 
     /// The most a request's body may be (SPEC.md § 13): [`BODY_LIMIT`], or the
-    /// largest backup sent in one request, or telemetry's 4 MiB, when it is larger. A listener reads
+    /// largest backup sent in one request, a save's or an app's own, or telemetry's 4 MiB, when it is
+    /// larger. A listener reads
     /// no more than this, and hands the server one byte over for a body
     /// that is larger, so that it answers 413 without reading it.
     #[must_use]
     pub fn body_limit(&self) -> usize {
         let saves = self.saves.as_ref().map_or(0, |saves| saves.limits.body);
+        // Whatever their mode, which may change while the server runs.
+        let app_backups = self.app_backups.as_ref().map_or(0, |b| b.limits.size);
         // Its own limit may change while the server runs.
         let telemetry = self.telemetry.as_ref().map_or(0, |_| TELEMETRY_MOST);
-        BODY_LIMIT.max(saves).max(telemetry)
+        BODY_LIMIT.max(saves).max(app_backups).max(telemetry)
     }
 
     /// Whether `path` is one of the server's: the handshake, or below its base.
@@ -924,6 +953,7 @@ impl Server {
             "cheats",
             "saves",
             "encrypted_saves",
+            "app_backups",
             "requests",
             "account",
             "messages",
@@ -969,6 +999,10 @@ impl Server {
                 Some((said, limits)) => (Some(said), limits),
                 None => (None, [None; 3]),
             };
+        let backups = self
+            .app_backups
+            .as_ref()
+            .filter(|_| features.get("app_backups").is_some_and(|level| *level > 0));
         let hello = Handshake {
             schema: SCHEMA,
             uid: self.uid.clone(),
@@ -1047,6 +1081,11 @@ impl Server {
                 telemetry_size,
                 telemetry_days,
                 telemetry_history_days,
+                app_backup_size: backups.map(|b| count(b.limits.size)),
+                app_backups_kept: backups.map(|b| count(b.limits.kept)),
+                app_backups_new: backups
+                    .filter(|b| b.mode() == AppBackupsMode::Closed)
+                    .map(|_| false),
                 ..Limits::default()
             }),
             peers: self.peers_document(),

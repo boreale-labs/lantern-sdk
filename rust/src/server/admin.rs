@@ -597,8 +597,8 @@ impl Server {
     }
 
     /// `DELETE <base>/v1/admin/users/{name}?confirm=<name>` (SPEC.md § 5.7):
-    /// the account, its devices, invitations, pairings waiting, save backups
-    /// and requests go at once (L-5.7-7).
+    /// the account, its devices, invitations, pairings waiting, save and app
+    /// backups and requests go at once (L-5.7-7).
     fn delete_user_route(
         &self,
         request: &Request,
@@ -623,8 +623,8 @@ impl Server {
     }
 
     /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
-    /// devices, invitations, pairings approved and not yet collected, save
-    /// backups and requests. For an application's own pages; the
+    /// devices, invitations, pairings approved and not yet collected, save and
+    /// app backups and requests. For an application's own pages; the
     /// administration API's `DELETE` does the same after its checks.
     ///
     /// # Errors
@@ -668,6 +668,7 @@ impl Server {
         }
         self.revoke_pairing_tokens_of(name);
         self.forget_saves(request, name)?;
+        self.forget_app_backups(request, name)?;
         self.forget_requests(request, name)?;
         self.forget_sync(request, name)?;
         self.forget_activity(request, name)?;

@@ -27,8 +27,9 @@ use std::sync::Arc;
 use lantern_protocol::client::{Entropy, OsEntropy};
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::{
-    AccountInfo, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryMessages, MemoryTelemetry,
-    MemoryTokens, MessageParts, Options, PeersOptions, Server, TelemetrySettings,
+    AccountInfo, AppBackupsMode, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryAppBackups,
+    MemoryMessages, MemoryTelemetry, MemoryTokens, MessageParts, Options, PeersOptions, Server,
+    TelemetrySettings,
 };
 use lantern_protocol::signatures::DeviceKey;
 use lantern_protocol::telemetry::USES;
@@ -81,7 +82,7 @@ async fn run() -> Result<(), String> {
         let accounts = Arc::new(MemoryAccounts::new());
         accounts.insert(AccountInfo::new(
             "demo",
-            &["library", "account", "messages"],
+            &["library", "account", "messages", "app_backups"],
         ));
         let mut auth = Auth::new(accounts, Arc::new(MemoryTokens::new()), entropy.clone());
         auth.public = match mode.as_str() {
@@ -93,6 +94,8 @@ async fn run() -> Result<(), String> {
         options.activity = Some(Arc::new(MemoryActivity::new()));
         options.messages = Some(Arc::new(MemoryMessages::new()));
         options.message_parts = MessageParts::default();
+        options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+        options.app_backups_mode = AppBackupsMode::Open;
         options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
         options.telemetry_settings = TelemetrySettings::new(&USES);
     }

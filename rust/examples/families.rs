@@ -13,9 +13,10 @@ use std::sync::Arc;
 use lantern_protocol::client::Entropy;
 use lantern_protocol::generated::models::Handshake;
 use lantern_protocol::server::{
-    AccountInfo, Auth, EventOptions, MemoryAccounts, MemoryActivity, MemoryMessages,
-    MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, Options,
-    PeersOptions, Request, SaveOptions, Server, TelemetrySettings,
+    AccountInfo, AppBackupsMode, Auth, EventOptions, MemoryAccounts, MemoryActivity,
+    MemoryAppBackups, MemoryMessages, MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry,
+    MemoryTokens, MessageParts, Options, PeersOptions, Request, SaveOptions, Server,
+    TelemetrySettings,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::telemetry::USES;
@@ -83,6 +84,8 @@ fn main() -> Result<(), String> {
     auth.public = false;
     options.auth = Some(auth);
     options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+    options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+    options.app_backups_mode = AppBackupsMode::Open;
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(entropy.as_ref()));
     options.sync = Some(Arc::new(MemorySync::new()));

@@ -104,6 +104,9 @@ impl Server {
         if may("saves") {
             totals.saves = Some(count(self.count_saves(request, &account.name)?));
         }
+        if may("app_backups") {
+            totals.app_backups = Some(count(self.count_app_backups(request, &account.name)?));
+        }
         if may("requests") {
             totals.requests = Some(count(self.count_requests(request, &account.name)?));
         }

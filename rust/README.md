@@ -32,7 +32,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `deltas` | ✓ | ✓ |
 | `account` | ✓ | ✓ |
 | `messages` | ✓ | ✓ |
-| `app_backups` | – | – |
+| `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 <!-- families:end -->
 
@@ -114,6 +114,44 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   sealing and `read_at` fails with `Error::Integrity` when a chunk seals to another
   (L-9.4-11). Checked byte for byte against
   `vectors/encrypted-saves.json`.
+
+- **An app's own backups** (SPEC.md § 9.5, `lantern-app-e2e-1`, scope
+  `app_backups`): what an app holds of its user and no game's save does (a play
+  history, settings, lists), kept on a server and encrypted on the device under
+  the same `SaveKey` and recovery phrase as the saves. There is no form in
+  clear. The scope `saves` does not give it: a device that paired without
+  `app_backups` pairs again.
+
+  ```rust
+  const APP: &str = "org.example.shelf"; // the app's own homebrew id
+  // Offered to this account, and not closed to new ones; asked for this server alone (L-9.5-12).
+  if client.app_backups_open()? && they_agreed(&server_name) {
+      let header = e2e::new_app_header(&key, APP, &entropy)?; // one for each backup
+      let sealed = e2e::encrypt_app(&key, APP, &content, &header)?;
+      client.send_app_backup(APP, &sealed, None)?; // after a cut, the same `sealed` again
+  }
+  let mine = AppBackupsOptions { homebrew: Some(APP.to_owned()), ..Default::default() };
+  for backup in client.all_app_backups(&mine)? { // the newest first, from every device
+      if backup.encryption.key_id != key.key_id() {
+          continue; // ask for that key's recovery phrase before making a new key (L-9.5-15)
+      }
+      let content = client.open_app_backup(APP, &backup, &key)?; // whole, or `Error::RefusedBackup`
+      break;
+  }
+  client.delete_app_backups(APP, None)?; // all of them; `delete_app_backup` erases one
+  ```
+
+  `send_app_backup` takes bytes already encrypted, never the content nor the
+  key, and refuses before anything leaves what is not an app's encrypted
+  backup, what is above `limits.app_backup_size`, and any where the family is
+  absent or closed. Where the server takes no new one, `offers("app_backups")`
+  is still true: offer to restore and to erase those it has. `open_app_backup`
+  compares the homebrew, the scheme and the key's id before it downloads; a
+  backup opens for its own homebrew alone. Showing the phrase before the first
+  backup (L-9.5-16), asking before a restored one replaces anything (L-9.5-18)
+  and putting no token and no key in the content (L-9.5-13) are the app's to do.
+  Checked byte for byte against `vectors/app-backups.json`, and with the Python
+  library both ways (`tests/app_backups_cross.rs`).
 
 - **Administration** (SPEC.md § 5.7, scope `admin`): accounts (list, make,
   freeze or change scopes, delete with `confirm`), devices (list, revoke),
@@ -518,13 +556,28 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     keeps its schema. One written by a newer version is refused (`StoreSchemaError`) and
     left as it is. `SqliteTelemetry` overwrites what it erases, in its file and in
     its journal. SQLite is built with the crate, so a C compiler is needed.
-    Accounts, tokens, requests, saves and sync are kept in memory or by the
+    Accounts, tokens, requests, saves, the apps' own backups and sync are kept in memory or by the
     application: `TokenRecord::new`, `StoredRequest::new`, `UploadSession::new`
     and `Invitation::new` build again what a store of its own reads.
   - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`; SPEC.md § 9): one
     request, or a resumable upload with the offset and the final digest, the
     most recent backups kept per title, and encrypted ones (§ 9.4) kept as
     they come.
+  - **The apps' own backups** (`Options::app_backups`, `AppBackupStore`,
+    `MemoryAppBackups`, `Options::app_backup_limits`; SPEC.md § 9.5), which the
+    server cannot read. They are off until the owner says so:
+    `Options::app_backups_mode`, then `Server::set_app_backups_mode` from the
+    server's own settings. `AppBackupsMode::Off` puts the family at 0 and gives
+    nothing of what is kept, `Closed` refuses new ones (`403`,
+    `limits.app_backups_new: false`) and still lists, gives and erases the
+    others. One that is not encrypted is a `400`, and nothing of it is kept or
+    said back. Beyond `kept` (10) for a homebrew, a platform and a device, the
+    oldest of those goes, and no other's; `total` (256 MiB) bounds an account,
+    `413`, and nothing is dropped. The same bytes sent again by the same device
+    are the backup already kept (`200`). An account sees its own alone, an
+    administrator nobody's, and deleting the account erases them, whatever the
+    mode. `MemoryAppBackups` forgets them at a restart: for backups that last,
+    give a store of your own (`StoredAppBackup::new` builds again what it reads).
   - **Requests** (`Options::requests`, `RequestStore`, `MemoryRequests`;
     SPEC.md § 11): the table of states, and a request done when its title
     arrives in the library.

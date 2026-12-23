@@ -14,8 +14,14 @@
 //!   symbols with a 24-bit check, `7KQ2-MZ4P-…`) or a **QR code**'s text
 //!   (`LANTERN-SAVE-KEY-1:` and the 56 symbols).
 //!
+//! An app's own backup (SPEC.md § 9.5), scheme `lantern-app-e2e-1`, is the
+//! same construction under the same save key, but for its first 8 bytes
+//! (`LTNAPP01`) and its wrapping key, which is of one homebrew: a backup of
+//! one app never opens as another's, nor as a save. Its functions are those
+//! with `app` in their name, which take the homebrew's id.
+//!
 //! Every function is checked byte for byte against the specification's
-//! vectors (`vectors/encrypted-saves.json`).
+//! vectors (`vectors/encrypted-saves.json`, `vectors/app-backups.json`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -36,6 +42,11 @@ use crate::error::{Error, Result};
 pub const SCHEME: &str = crate::documents::E2E_SCHEME;
 /// A backup's first 8 bytes.
 pub const MAGIC: &[u8; 8] = b"LTNE2E01";
+/// The scheme of the apps' own backups (SPEC.md § 9.5), in
+/// `Lantern-Save-Encryption` and in a backup's `encryption`.
+pub const APP_SCHEME: &str = crate::documents::APP_E2E_SCHEME;
+/// The first 8 bytes of an app's own backup.
+pub const APP_MAGIC: &[u8; 8] = crate::documents::APP_MAGIC;
 /// The header: magic 8, key id 8, wrap nonce 24, the wrapped file key 32 and its tag 16.
 pub const HEADER: usize = 88;
 /// The archive's bytes in a chunk.
@@ -55,10 +66,49 @@ pub const SYMBOLS: usize = 56;
 
 const INFO_ID: &[u8] = b"lantern-save-e2e-1 key id";
 const INFO_WRAP: &[u8] = b"lantern-save-e2e-1 wrap";
+const APP_INFO_WRAP: &[u8] = b"lantern-app-e2e-1 wrap ";
 const CHECK: &[u8] = b"lantern-save-key";
 
 fn refused(message: impl Into<String>) -> Error {
     Error::RefusedBackup(message.into())
+}
+
+/// What is sealed: a game's save (§ 9.4), or a homebrew's own backup (§ 9.5).
+#[derive(Clone, Copy)]
+enum Form<'a> {
+    Save,
+    App(&'a str),
+}
+
+impl<'a> Form<'a> {
+    fn app(homebrew: &'a str) -> Result<Self> {
+        if crate::vocabulary::is_homebrew_id(homebrew) {
+            Ok(Self::App(homebrew))
+        } else {
+            Err(Error::field("a homebrew's id (SPEC.md § 8.1)", "homebrew"))
+        }
+    }
+
+    fn magic(self) -> &'static [u8; 8] {
+        match self {
+            Self::Save => MAGIC,
+            Self::App(_) => APP_MAGIC,
+        }
+    }
+
+    /// The wrapping key of what is sealed, from the save key.
+    fn wrapping_key(self, key: &SaveKey) -> [u8; KEY] {
+        let mut out = [0u8; KEY];
+        let hkdf = Hkdf::<Sha256>::new(None, &key.raw);
+        // 32 bytes is within HKDF's range: the expansion cannot fail.
+        let _ = match self {
+            Self::Save => hkdf.expand(INFO_WRAP, &mut out),
+            Self::App(homebrew) => {
+                hkdf.expand_multi_info(&[APP_INFO_WRAP, homebrew.as_bytes()], &mut out)
+            }
+        };
+        out
+    }
 }
 
 /// HKDF-SHA-256 (RFC 5869), an empty salt being `HashLen` zero bytes.
@@ -205,9 +255,17 @@ impl SaveKey {
     /// The wrapping key, from which the file key of each backup is sealed.
     #[must_use]
     pub fn wrapping_key(&self) -> [u8; KEY] {
-        let mut out = [0u8; KEY];
-        let _ = Hkdf::<Sha256>::new(None, &self.raw).expand(INFO_WRAP, &mut out);
-        out
+        Form::Save.wrapping_key(self)
+    }
+
+    /// The wrapping key of one homebrew's own backups (SPEC.md § 9.5): HKDF
+    /// (info `lantern-app-e2e-1 wrap `, then the homebrew's id).
+    ///
+    /// # Errors
+    ///
+    /// When `homebrew` is not a homebrew's id (SPEC.md § 8.1).
+    pub fn app_wrapping_key(&self, homebrew: &str) -> Result<[u8; KEY]> {
+        Ok(Form::app(homebrew)?.wrapping_key(self))
     }
 
     /// The recovery phrase: the key and 3 bytes of check, 56 symbols in 14
@@ -337,16 +395,40 @@ pub fn chunk_nonce(index: u64, last: bool) -> [u8; NONCE] {
 ///
 /// When the file key is not 32 bytes or the nonce 24.
 pub fn make_header(key: &SaveKey, file_key: &[u8], wrap_nonce: &[u8]) -> Result<Vec<u8>> {
+    seal_header(Form::Save, key, file_key, wrap_nonce)
+}
+
+/// As [`make_header`], of an app's own backup (SPEC.md § 9.5): for the
+/// vectors; a backup has its header from [`new_app_header`].
+///
+/// # Errors
+///
+/// As [`make_header`], or when `homebrew` is not a homebrew's id.
+pub fn make_app_header(
+    key: &SaveKey,
+    homebrew: &str,
+    file_key: &[u8],
+    wrap_nonce: &[u8],
+) -> Result<Vec<u8>> {
+    seal_header(Form::app(homebrew)?, key, file_key, wrap_nonce)
+}
+
+fn seal_header(
+    form: Form<'_>,
+    key: &SaveKey,
+    file_key: &[u8],
+    wrap_nonce: &[u8],
+) -> Result<Vec<u8>> {
     if file_key.len() != KEY || wrap_nonce.len() != NONCE {
         return Err(Error::document("a file key is 32 bytes, a wrap nonce 24"));
     }
     let mut header = Vec::with_capacity(HEADER);
-    header.extend_from_slice(MAGIC);
+    header.extend_from_slice(form.magic());
     header.extend_from_slice(&hex_id(&key.key_id())?);
     let start = header.clone();
     header.extend_from_slice(wrap_nonce);
     header.extend(xchacha20poly1305_seal(
-        &key.wrapping_key(),
+        &*Zeroizing::new(form.wrapping_key(key)),
         wrap_nonce,
         file_key,
         &start,
@@ -364,11 +446,26 @@ fn hex_id(id: &str) -> Result<Vec<u8>> {
 ///
 /// Never in practice (the lengths are fixed).
 pub fn new_header(key: &SaveKey, entropy: &dyn Entropy) -> Result<Vec<u8>> {
-    let mut file_key = [0u8; KEY];
+    draw_header(Form::Save, key, entropy)
+}
+
+/// The header of a new backup of `homebrew`'s own (SPEC.md § 9.5): a new file
+/// key and wrap nonce from `entropy`. One header seals one content, once: a
+/// backup whose answer was lost is sent again as it is, not sealed again.
+///
+/// # Errors
+///
+/// When `homebrew` is not a homebrew's id.
+pub fn new_app_header(key: &SaveKey, homebrew: &str, entropy: &dyn Entropy) -> Result<Vec<u8>> {
+    draw_header(Form::app(homebrew)?, key, entropy)
+}
+
+fn draw_header(form: Form<'_>, key: &SaveKey, entropy: &dyn Entropy) -> Result<Vec<u8>> {
+    let mut file_key = Zeroizing::new([0u8; KEY]);
     let mut wrap_nonce = [0u8; NONCE];
-    entropy.fill(&mut file_key);
+    entropy.fill(&mut *file_key);
     entropy.fill(&mut wrap_nonce);
-    make_header(key, &file_key, &wrap_nonce)
+    seal_header(form, key, &*file_key, &wrap_nonce)
 }
 
 /// The key id a backup names.
@@ -377,11 +474,25 @@ pub fn new_header(key: &SaveKey, entropy: &dyn Entropy) -> Result<Vec<u8>> {
 ///
 /// [`Error::RefusedBackup`] when its bytes do not begin as a backup's.
 pub fn key_id_of(header: &[u8]) -> Result<String> {
+    named_key(Form::Save, header)
+}
+
+/// The key id an app's own backup names (SPEC.md § 9.5).
+///
+/// # Errors
+///
+/// [`Error::RefusedBackup`] when its bytes do not begin as such a backup's.
+pub fn app_key_id_of(header: &[u8]) -> Result<String> {
+    named_key(Form::App(""), header)
+}
+
+fn named_key(form: Form<'_>, header: &[u8]) -> Result<String> {
     match (header.get(..8), header.get(8..16)) {
-        (Some(magic), Some(id)) if magic == MAGIC => Ok(to_hex(id)),
-        _ => Err(refused(
-            "not a lantern-save-e2e-1 backup: no LTNE2E01 header",
-        )),
+        (Some(magic), Some(id)) if magic == form.magic() => Ok(to_hex(id)),
+        _ => Err(refused(match form {
+            Form::Save => "not a lantern-save-e2e-1 backup: no LTNE2E01 header",
+            Form::App(_) => "not a lantern-app-e2e-1 backup: no LTNAPP01 header",
+        })),
     }
 }
 
@@ -391,7 +502,21 @@ pub fn key_id_of(header: &[u8]) -> Result<String> {
 ///
 /// [`Error::RefusedBackup`] for another key's backup or a header changed.
 pub fn open_header(key: &SaveKey, header: &[u8]) -> Result<Vec<u8>> {
-    let found = key_id_of(header)?;
+    unwrap_header(Form::Save, key, header)
+}
+
+/// The file key the header of `homebrew`'s own backup wraps (SPEC.md § 9.5).
+///
+/// # Errors
+///
+/// [`Error::RefusedBackup`] for another key's backup, another homebrew's or a
+/// header changed; or when `homebrew` is not a homebrew's id.
+pub fn open_app_header(key: &SaveKey, homebrew: &str, header: &[u8]) -> Result<Vec<u8>> {
+    unwrap_header(Form::app(homebrew)?, key, header)
+}
+
+fn unwrap_header(form: Form<'_>, key: &SaveKey, header: &[u8]) -> Result<Vec<u8>> {
+    let found = named_key(form, header)?;
     if header.len() < HEADER {
         return Err(refused("the header is cut"));
     }
@@ -406,8 +531,15 @@ pub fn open_header(key: &SaveKey, header: &[u8]) -> Result<Vec<u8>> {
     else {
         return Err(refused("the header is cut"));
     };
-    xchacha20poly1305_open(&key.wrapping_key(), wrap_nonce, wrapped, aad)?
-        .ok_or_else(|| refused("the file key does not open: another key, or a header changed"))
+    let wrapping_key = Zeroizing::new(form.wrapping_key(key));
+    xchacha20poly1305_open(&*wrapping_key, wrap_nonce, wrapped, aad)?.ok_or_else(|| {
+        refused(match form {
+            Form::Save => "the file key does not open: another key, or a header changed",
+            Form::App(_) => {
+                "the file key does not open: another key, another homebrew's backup, or a header changed"
+            }
+        })
+    })
 }
 
 /// Reads into `buffer` until it is full or the source ends; how many bytes.
@@ -447,10 +579,37 @@ pub fn encrypt_stream(
     reader: &mut dyn Read,
     writer: &mut dyn Write,
 ) -> Result<u64> {
+    seal_stream(Form::Save, key, header, reader, writer)
+}
+
+/// As [`encrypt_stream`], for what `homebrew` keeps of its own (SPEC.md
+/// § 9.5), under a header from [`new_app_header`].
+///
+/// # Errors
+///
+/// As [`encrypt_stream`], and [`Error::RefusedBackup`] when the header is not
+/// `homebrew`'s.
+pub fn encrypt_app_stream(
+    key: &SaveKey,
+    homebrew: &str,
+    header: &[u8],
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+) -> Result<u64> {
+    seal_stream(Form::app(homebrew)?, key, header, reader, writer)
+}
+
+fn seal_stream(
+    form: Form<'_>,
+    key: &SaveKey,
+    header: &[u8],
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+) -> Result<u64> {
     let head = header
         .get(..HEADER)
         .ok_or_else(|| refused("the header is cut"))?;
-    let file_key = Zeroizing::new(open_header(key, head)?);
+    let file_key = Zeroizing::new(unwrap_header(form, key, head)?);
     write_all(writer, head)?;
     let mut written = HEADER as u64;
     let mut current = vec![0_u8; CHUNK];
@@ -615,6 +774,27 @@ pub fn encrypt(key: &SaveKey, archive: &[u8], header: &[u8]) -> Result<Vec<u8>> 
     Ok(out)
 }
 
+/// `homebrew`'s own backup of `content`, whatever the app writes (SPEC.md
+/// § 9.5), under `header` (from [`new_app_header`]). Put no token, no device
+/// key and no save key in it (L-9.5-13).
+///
+/// # Errors
+///
+/// [`Error::RefusedBackup`] when the header is not `key`'s and `homebrew`'s;
+/// or when `homebrew` is not a homebrew's id.
+pub fn encrypt_app(
+    key: &SaveKey,
+    homebrew: &str,
+    content: &[u8],
+    header: &[u8],
+) -> Result<Vec<u8>> {
+    let mut out =
+        Vec::with_capacity(usize::try_from(encrypted_size(content.len() as u64)).unwrap_or(0));
+    let mut source = content;
+    encrypt_app_stream(key, homebrew, header, &mut source, &mut out)?;
+    Ok(out)
+}
+
 /// Opens one chunk, or says why it does not (§ 9.4).
 fn open_chunk(
     file_key: &[u8],
@@ -655,6 +835,29 @@ fn open_chunk(
 /// [`Error::RefusedBackup`] for anything § 9.4 refuses; [`Error::Io`] when
 /// reading or writing fails.
 pub fn decrypt_stream(key: &SaveKey, reader: &mut dyn Read, writer: &mut dyn Write) -> Result<u64> {
+    open_stream(Form::Save, key, reader, writer)
+}
+
+/// As [`decrypt_stream`], for `homebrew`'s own backup (SPEC.md § 9.5).
+///
+/// # Errors
+///
+/// As [`decrypt_stream`], and [`Error::RefusedBackup`] for another homebrew's.
+pub fn decrypt_app_stream(
+    key: &SaveKey,
+    homebrew: &str,
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+) -> Result<u64> {
+    open_stream(Form::app(homebrew)?, key, reader, writer)
+}
+
+fn open_stream(
+    form: Form<'_>,
+    key: &SaveKey,
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+) -> Result<u64> {
     let mut head = Vec::with_capacity(HEADER);
     (&mut *reader)
         .take(HEADER as u64)
@@ -663,10 +866,10 @@ pub fn decrypt_stream(key: &SaveKey, reader: &mut dyn Read, writer: &mut dyn Wri
     let got = head.len();
     let head = head.as_slice();
     if got < HEADER {
-        key_id_of(head)?;
+        named_key(form, head)?;
         return Err(refused("the header is cut"));
     }
-    let file_key = Zeroizing::new(open_header(key, head)?);
+    let file_key = Zeroizing::new(unwrap_header(form, key, head)?);
     let size = CHUNK + TAG;
     let mut current = vec![0_u8; size];
     let mut next = vec![0_u8; size];
@@ -706,8 +909,28 @@ pub fn decrypt(key: &SaveKey, data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// What `homebrew`'s own backup holds (SPEC.md § 9.5).
+///
+/// # Errors
+///
+/// [`Error::RefusedBackup`] for anything § 9.5 refuses: another key, another
+/// homebrew's, a header or a chunk that does not open, a last chunk not marked
+/// last, bytes after it. Restore nothing of it (L-9.4-1).
+pub fn decrypt_app(key: &SaveKey, homebrew: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut source = data;
+    decrypt_app_stream(key, homebrew, &mut source, &mut out)?;
+    Ok(out)
+}
+
 /// `Lantern-Save-Encryption` of a backup sent in one request (SPEC.md § 9.4).
 #[must_use]
 pub fn encryption_header(key_id: &str) -> String {
     format!("{SCHEME}; key_id={key_id}")
+}
+
+/// `Lantern-Save-Encryption` of an app's own backup (SPEC.md § 9.5).
+#[must_use]
+pub fn app_encryption_header(key_id: &str) -> String {
+    format!("{APP_SCHEME}; key_id={key_id}")
 }
