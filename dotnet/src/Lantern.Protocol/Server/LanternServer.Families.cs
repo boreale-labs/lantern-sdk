@@ -21,7 +21,7 @@ public sealed partial class LanternServer
     private static readonly string[] OfferedFamilies =
     [
         "library", "titles", "changes", "sections", "homebrew", "cheats", "saves", "encrypted_saves", "requests", "admin",
-        "events", "sync", "peers", "deltas", "account", "messages", "telemetry",
+        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry",
     ];
 
     // One run of blanks is read by one \s* only: two that share it cost O(N^2) on a line of N blanks then a stray character.
@@ -42,6 +42,7 @@ public sealed partial class LanternServer
         "account.read" or "telemetry" => "account",
         "sign_out" => EvenFrozen,
         "messages" => "messages",
+        "app_backups" => "app_backups",
         "messages.image" => MessagesOrAdmin,
         "events" => "events",
         "sync" => "sync.read",
@@ -63,6 +64,7 @@ public sealed partial class LanternServer
         "account" or "account.read" or "sign_out" => _gate is not null,
         "messages" or "admin.messages" => _gate is not null && _messages is not null,
         "messages.image" or "admin.messages.image" => _gate is not null && _messages is not null && MessageParts.Image > 0,
+        "app_backups" => _gate is not null && _appBackups is not null && AppBackupsMode != AppBackupsMode.Off, // L-9.5-1
         "telemetry" => _telemetry is not null, // and OfferedAsync
         "events" => _hub is not null,
         "sync" => _gate is not null && _sync is not null,
@@ -225,6 +227,9 @@ public sealed partial class LanternServer
                 case "saves":
                     Add("saves", Read, (r, c, _, t) => SaveListAsync(r, c, t));
                     break;
+                case "app-backups":
+                    Add("app_backups", Read, (r, c, _, t) => AppBackupListAsync(r, c, t));
+                    break;
                 case "account":
                     Add("account", Read, (r, c, _, t) => AccountRouteAsync(r, c, t));
                     Add("messages", ["PATCH"], (r, c, _, t) => AccountUpdateAsync(r, c, t));
@@ -282,6 +287,10 @@ public sealed partial class LanternServer
                 case "uploads":
                     Add("saves", ["HEAD", "PATCH", "DELETE"], (r, c, _, t) => UploadRouteAsync(r, c, second, t));
                     break;
+                case "app-backups":
+                    Add("app_backups", ["POST"], (r, c, _, t) => AppBackupPostAsync(r, c, second, t));
+                    Add("app_backups", ["DELETE"], (r, c, _, t) => AppBackupsEraseAsync(r, c, second, t));
+                    break;
                 case "account" when second == "devices":
                     Add("account.read", Read, (r, c, _, t) => AccountDevicesAsync(r, c, t));
                     break;
@@ -323,6 +332,13 @@ public sealed partial class LanternServer
                 Add("messages", ["PUT"], (r, c, _, t) => MessageAnswerAsync(r, c, id, t));
             }
 
+            return routes;
+        }
+
+        if (n == 3 && first == "app-backups" && segments[1].Length > 0 && segments[2].Length > 0)
+        {
+            string homebrew = segments[1], backup = segments[2];
+            Add("app_backups", ["GET", "HEAD", "DELETE"], (r, c, _, t) => AppBackupOneAsync(r, c, homebrew, backup, t));
             return routes;
         }
 

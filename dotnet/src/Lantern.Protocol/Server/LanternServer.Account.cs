@@ -368,6 +368,7 @@ public sealed partial class LanternServer
                 Messages = counts?.Seen,
                 Unread = counts?.Unread,
                 UnreadQuiet = counts?.UnreadQuiet,
+                AppBackups = May(caller, "app_backups") ? (await AppBackupsKeptAsync(account.Name, null, null, ct).ConfigureAwait(false)).Count : null,
                 Telemetry = await MayAsync(caller, "telemetry", ct).ConfigureAwait(false)
                     ? (await TelemetryOf().EntriesAsync(account.Name, cancellationToken: ct).ConfigureAwait(false)).Count
                     : null,

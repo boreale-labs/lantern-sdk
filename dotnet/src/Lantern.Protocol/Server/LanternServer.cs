@@ -91,6 +91,7 @@ public sealed partial class LanternServer
     private readonly Sealer _forms;
     private readonly Gate? _gate;
     private readonly SaveOptions? _saves;
+    private readonly AppBackupOptions? _appBackups;
     private readonly IRequestStore? _requests;
     private readonly ISyncStore? _sync;
     private readonly int _syncItems;
@@ -101,6 +102,7 @@ public sealed partial class LanternServer
     private readonly EventOptions? _eventOptions;
     private readonly Dictionary<string, int> _openStreams = new(StringComparer.Ordinal);
     private readonly Serial _savesLock = new();
+    private readonly Serial _appBackupsLock = new();
     private readonly Serial _requestsLock = new();
     private readonly Serial _cheatsLock = new();
     private readonly int _bodyMax;
@@ -171,9 +173,9 @@ public sealed partial class LanternServer
         }
 
         if (options.Auth is null
-            && (options.Saves is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null || options.Telemetry is not null))
+            && (options.Saves is not null || options.AppBackups is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null || options.Telemetry is not null))
         {
-            throw new DocumentException("auth", "backups, requests, sync, activity, messages and telemetry belong to accounts: give auth");
+            throw new DocumentException("auth", "backups, the apps' own ones, requests, sync, activity, messages and telemetry belong to accounts: give auth");
         }
 
         if (options.ActivityDays is < 0 or > ActivityDaysLimit)
@@ -217,6 +219,16 @@ public sealed partial class LanternServer
             {
                 throw new DocumentException("saves.limits.chunk", Text.Format($"at most {_bodyMax} bytes: a chunk is a request body"));
             }
+        }
+
+        if (options.AppBackups is { } apps)
+        {
+            if (apps.Limits.Problem is { } problem)
+            {
+                throw new DocumentException(problem.Name, problem.Detail);
+            }
+
+            _bodyMax = Math.Max(_bodyMax, apps.Limits.Size);
         }
 
         if (options.Telemetry is not null)
@@ -304,6 +316,8 @@ public sealed partial class LanternServer
             ? new TelemetryRecords(telemetry, options.TelemetrySettings ?? new TelemetrySettings(), known, _clock, UnchosenAsync)
             : null;
         _saves = options.Saves;
+        _appBackups = options.AppBackups;
+        _appBackupsMode = options.AppBackups?.Mode ?? AppBackupsMode.Off;
         _requests = options.Requests;
         _sync = options.Sync;
         _syncItems = options.SyncItems;
@@ -369,7 +383,7 @@ public sealed partial class LanternServer
     /// <summary>The path of the pairing page (<see cref="ServerAuth.PairPath"/>), or <c>null</c> when the server does not pair: whatever listens hands it requests to this path too.</summary>
     public string? PairPath => _gate?.Auth.PairPath;
 
-    /// <summary>The most a request body may be: a longer one is a 413. Save backups sent in one request may make it longer than <see cref="BodyLimit"/>.</summary>
+    /// <summary>The most a request body may be: a longer one is a 413. Save backups sent in one request, the apps' own ones and telemetry may make it longer than <see cref="BodyLimit"/>.</summary>
     public int RequestBodyLimit => _bodyMax;
 
     /// <summary>The most an unidentified request body may be: a pairing form is the only body a request without credentials can use.</summary>
@@ -543,8 +557,8 @@ public sealed partial class LanternServer
 
     private static void Allow(Caller caller, string family)
     {
-        // An account's own families are never anonymous, a public library's callers included (SPEC.md § 5.8, § 5.9)
-        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages" or MessagesOrAdmin))
+        // An account's own families are never anonymous, a public library's callers included (SPEC.md § 5.8, § 5.9, § 9.5)
+        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages" or "app_backups" or MessagesOrAdmin))
         {
             throw ServerProblemException.Unauthorized("This server asks for a token: pair this device first.");
         }
@@ -662,6 +676,7 @@ public sealed partial class LanternServer
         var messaging = May(caller, "messages") || May(caller, "admin.messages") ? _messageLimits : null;
         var parts = messaging is null ? MessageParts.None : MessageParts;
         var telemetry = features["telemetry"] == Documents.Schema ? _telemetry?.Settings : null;
+        var appBackups = features["app_backups"] == Documents.Schema ? _appBackups?.Limits : null;
         var hello = new Handshake
         {
             Schema = Documents.Schema,
@@ -705,6 +720,9 @@ public sealed partial class LanternServer
                 MessageRich = parts.Rich > 0 ? parts.Rich : null,
                 MessageImage = parts.Image > 0 ? parts.Image : null,
                 MessageViews = parts.Views ? true : null,
+                AppBackupSize = appBackups?.Size,
+                AppBackupsKept = appBackups?.Kept,
+                AppBackupsNew = appBackups is not null && AppBackupsMode == AppBackupsMode.Closed ? false : null, // absent, true (L-9.5-22)
                 TelemetrySize = telemetry?.Size,
                 TelemetryDays = telemetry?.Days,
                 TelemetryHistoryDays = telemetry?.Uses.Contains("history") == true ? telemetry.HistoryDays : null, // absent, no limit (L-5.10-35)

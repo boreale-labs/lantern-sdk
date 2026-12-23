@@ -64,6 +64,7 @@ var server = new LanternServer(
         About = DemoAbout.About,
         CorsOrigins = [DemoLibrary.Origin],
         Saves = auth is null ? null : new SaveOptions(new MemorySaves()),
+        AppBackups = auth is null ? null : new AppBackupOptions(new MemoryAppBackups()) { Mode = AppBackupsMode.Open },
         Requests = auth is null ? null : new MemoryRequests(),
         Activity = auth is null ? null : new MemoryActivity(),
         Messages = auth is null ? null : new MemoryMessages(),

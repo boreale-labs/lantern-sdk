@@ -73,6 +73,33 @@ public sealed partial class LanternServer
         }
     }
 
+    /// <summary>The SHA-256 that the body's <c>Content-Digest</c> announces (SPEC.md § 9.2); 400 without one.</summary>
+    private static string AnnouncedDigest(ServerRequest request)
+    {
+        var header = request.Headers["Content-Digest"]
+            ?? throw ServerProblemException.BadRequest("Content-Digest: sha-256=:<base64>: is required (SPEC.md § 9.2).");
+        var announced = Digests.DigestSha256(header);
+        return announced.Length == 0
+            ? throw ServerProblemException.BadRequest("Content-Digest gives no sha-256 this server reads.")
+            : announced;
+    }
+
+    /// <summary>What <c>Lantern-Save-Encryption</c> says: a scheme, and its <c>key_id</c> or an empty text.</summary>
+    private static (string Scheme, string KeyId) EncryptionField(string raw)
+    {
+        var parts = raw.Split(';');
+        foreach (var part in parts.Skip(1))
+        {
+            var eq = part.IndexOf('=', StringComparison.Ordinal);
+            if (eq >= 0 && part[..eq].Trim() == "key_id")
+            {
+                return (parts[0].Trim(), part[(eq + 1)..].Trim());
+            }
+        }
+
+        return (parts[0].Trim(), string.Empty);
+    }
+
     private static ServerProblemException DigestMismatch(string detail) =>
         new(422, "digest_mismatch", detail, "Digest mismatch");
 
@@ -254,14 +281,7 @@ public sealed partial class LanternServer
         var q = Query(request);
         var saves = SavesOf();
         var platform = SaveTarget(request, q, titleId);
-        var header = request.Headers["Content-Digest"]
-            ?? throw ServerProblemException.BadRequest("Content-Digest: sha-256=:<base64>: is required (SPEC.md § 9.2).");
-        var announced = Digests.DigestSha256(header);
-        if (announced.Length == 0)
-        {
-            throw ServerProblemException.BadRequest("Content-Digest gives no sha-256 this server reads.");
-        }
-
+        var announced = AnnouncedDigest(request);
         long? version = null;
         var rawVersion = request.Headers["Lantern-Game-Version"]?.Trim();
         if (rawVersion is not null)
@@ -275,23 +295,8 @@ public sealed partial class LanternServer
         var rawEncryption = request.Headers["Lantern-Save-Encryption"];
         if (rawEncryption is not null)
         {
-            var cut = rawEncryption.IndexOf(';', StringComparison.Ordinal);
-            var scheme = cut < 0 ? rawEncryption : rawEncryption[..cut];
-            var keyId = string.Empty;
-            if (cut >= 0)
-            {
-                foreach (var part in rawEncryption[(cut + 1)..].Split(';'))
-                {
-                    var eq = part.IndexOf('=', StringComparison.Ordinal);
-                    if (eq >= 0 && part[..eq].Trim() == "key_id")
-                    {
-                        keyId = part[(eq + 1)..].Trim();
-                        break;
-                    }
-                }
-            }
-
-            encryption = EncryptionOf(new Encryption { Scheme = scheme.Trim(), KeyId = keyId });
+            var (scheme, keyId) = EncryptionField(rawEncryption);
+            encryption = EncryptionOf(new Encryption { Scheme = scheme, KeyId = keyId });
         }
 
         var kind = request.Headers["Lantern-Save-Kind"];
