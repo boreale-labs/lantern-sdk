@@ -137,6 +137,22 @@ void main() {
     test('the events, in $where', () => _events(open()));
     test('an account forgotten, in $where', () => _forgotten(open()));
   }
+  for (final (where, open) in <(String, ChangeLog Function(int))>[
+    ('memory', (keep) => MemoryJournal(keep: keep)),
+    (
+      'a file',
+      (keep) {
+        final log = SqliteJournal.open('${folder.path}/journal', keep: keep);
+        addTearDown(log.close);
+        return log;
+      },
+    ),
+  ]) {
+    test('the changes of a library, in $where', () => _changes(open(3)));
+    test('a log keeps one change or more, in $where', () {
+      expect(() => open(0), throwsArgumentError);
+    });
+  }
 
   for (final (where, open) in <(String, TelemetryStore Function())>[
     ('memory', MemoryTelemetry.new),
@@ -1311,4 +1327,36 @@ void _events(EventStore store) {
   );
   expect(add('library', keep: 1).seq, 7);
   expect([store.floor, ...places(0)], [6, 7]);
+}
+
+void _changes(ChangeLog log) {
+  const every = ChangeKind.values;
+  expect(log.epoch, isNotEmpty);
+  expect([log.seq, log.floor, ...log.since(0, every, null)], [0, 0]);
+  log
+    ..record(ChangeKind.added, 'a1', 'switch')
+    ..record(ChangeKind.title, 'switch/0100', 'switch')
+    ..record(ChangeKind.added, 'a2', 'ps5');
+  expect([log.seq, log.floor], [3, 0]);
+  expect(log.since(0, [ChangeKind.added], null), [
+    (ChangeKind.added, 'a1'),
+    (ChangeKind.added, 'a2'),
+  ]);
+  expect(log.since(0, every, 'switch'), [
+    (ChangeKind.added, 'a1'),
+    (ChangeKind.title, 'switch/0100'),
+  ]);
+  expect(log.since(1, [ChangeKind.added], null), [(ChangeKind.added, 'a2')]);
+  expect(log.since(3, every, null), isEmpty);
+
+  // The oldest go
+  log
+    ..record(ChangeKind.removed, 'a1', 'switch')
+    ..record(ChangeKind.added, 'a3', 'switch');
+  expect([log.seq, log.floor], [5, 2]);
+  expect(log.since(0, every, null), [
+    (ChangeKind.added, 'a2'),
+    (ChangeKind.removed, 'a1'),
+    (ChangeKind.added, 'a3'),
+  ]);
 }

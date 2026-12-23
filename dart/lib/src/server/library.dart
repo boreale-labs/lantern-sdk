@@ -250,6 +250,96 @@ abstract interface class Journal {
   );
 }
 
+/// What a [ChangeLog] records of a library: an app [added] or [removed], by its
+/// id; a [title] changed or removed, by `platform/title_id`.
+enum ChangeKind {
+  /// An app added.
+  added,
+
+  /// An app removed.
+  removed,
+
+  /// A title's sheet added, changed or removed.
+  title,
+}
+
+/// Where a [MemoryLibrary] records its changes: a [MemoryJournal], unless it is
+/// given one that outlives the server (`SqliteJournal` of
+/// `lantern_protocol_sqlite`). Its calls answer at once.
+abstract interface class ChangeLog {
+  /// Names this log: a token of another one is too old (410).
+  String get epoch;
+
+  /// The position of the last change, 0 before the first.
+  int get seq;
+
+  /// The position of the last change dropped, 0 before one is: it never goes
+  /// back.
+  int get floor;
+
+  /// Records a change of [key] on [platform], after the last one.
+  void record(ChangeKind kind, String key, String platform);
+
+  /// The changes after [after] of these [kinds], on [platform] or on every one,
+  /// in order.
+  List<(ChangeKind, String)> since(
+    int after,
+    List<ChangeKind> kinds,
+    String? platform,
+  );
+}
+
+/// A [ChangeLog] in memory: what a restart loses.
+final class MemoryJournal implements ChangeLog {
+  /// How many changes are kept.
+  final int keep;
+
+  @override
+  final String epoch;
+
+  int _seq = 0;
+  int _floor = 0;
+  final List<(int, ChangeKind, String, String)> _changes = [];
+
+  /// An empty log, of the last [keep] changes. [entropy] draws its epoch.
+  MemoryJournal({this.keep = 10000, Entropy entropy = secureEntropy})
+    : epoch = _randomId(entropy, '', 4) {
+    if (keep < 1) {
+      throw ArgumentError.value(keep, 'keep', '1 or more');
+    }
+  }
+
+  @override
+  int get seq => _seq;
+
+  @override
+  int get floor => _floor;
+
+  @override
+  void record(ChangeKind kind, String key, String platform) {
+    _seq++;
+    _changes.add((_seq, kind, key, platform));
+    if (_changes.length > keep) {
+      final dropped = _changes.length - keep;
+      _floor = _changes[dropped - 1].$1;
+      _changes.removeRange(0, dropped);
+    }
+  }
+
+  @override
+  List<(ChangeKind, String)> since(
+    int after,
+    List<ChangeKind> kinds,
+    String? platform,
+  ) => [
+    for (final (position, kind, key, on) in _changes)
+      if (position > after &&
+          kinds.contains(kind) &&
+          (platform == null || on == platform))
+        (kind, key),
+  ];
+}
+
 /// The path of a file's bytes under [base].
 String filePath(String base, String id) => '$base/v1/files/$id';
 
@@ -338,28 +428,32 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
   final Map<String, LibraryFile> _cheatFiles = <String, LibraryFile>{};
   final List<Section> _sections = <Section>[];
   final Map<String, LibraryFile> _media = <String, LibraryFile>{};
-  final List<_Entry> _journal = <_Entry>[];
+  final ChangeLog _log;
   final List<ChangeListener> _listeners = <ChangeListener>[];
   final Map<String, Uint8List> _chunks = <String, Uint8List>{};
-  final String _epoch;
-  int _position = 0;
-  int _floor = 0;
 
   /// An empty library for a server whose routes live under [base]. [entropy]
   /// draws the ids, [clock] (Unix seconds) dates what is added. It offers the
   /// families `titles`, `homebrew`, `cheats` and `sections` unless [families]
-  /// names fewer; the journal, which `changes` reads, is always kept.
+  /// names fewer.
+  ///
+  /// [log] is where the changes that `changes` reads are recorded: a
+  /// [MemoryJournal] by default. With one that outlives the server, a client's
+  /// token stays good after a restart: give each app the same id at each start,
+  /// record as `removed` in the log those that went while it was stopped, and
+  /// keep more changes than a few times the apps: each start records them again.
   MemoryLibrary(
     this.base, {
     Entropy entropy = secureEntropy,
     int Function()? clock,
     List<String> families = memoryFamilies,
+    ChangeLog? log,
   }) : _entropy = entropy,
        _families = [
          for (final f in memoryFamilies)
            if (families.contains(f)) f,
        ],
-       _epoch = _randomId(entropy, '', 4),
+       _log = log ?? MemoryJournal(entropy: entropy),
        _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000);
 
   /// The families a [MemoryLibrary] offers unless told otherwise.
@@ -425,24 +519,6 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     return indexed;
   }
 
-  void _record(_Change kind, String key, String platform) {
-    _position++;
-    _journal.add(_Entry(_position, kind, key, platform));
-    if (_journal.length > _journalKept) {
-      final dropped = _journal.length - _journalKept;
-      _floor = _journal[dropped - 1].position;
-      _journal.removeRange(0, dropped);
-    }
-  }
-
-  Iterable<_Entry> _since(int after, List<_Change> kinds, String? platform) =>
-      _journal.where(
-        (e) =>
-            e.position > after &&
-            kinds.contains(e.kind) &&
-            (platform == null || e.platform == platform),
-      );
-
   /// Adds [app] with its [file]: the size, the digest and the path of the file
   /// are the file's; an id is made when [app] has none; `added` is now unless
   /// it is set. Throws an [ArgumentError] for an app SPEC.md does not allow.
@@ -481,7 +557,7 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
       file: filePath(base, fileId),
       added: app.added ?? formatRfc3339(_clock()),
     );
-    _record(_Change.added, id, added.platform);
+    _log.record(ChangeKind.added, id, added.platform);
     _apps.add(added);
     _files[fileId] = file;
     _announce(LibraryChange('apps', added.platform, titleId: added.titleId));
@@ -502,9 +578,11 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     if (at < 0) {
       return;
     }
-    final app = _apps.removeAt(at);
+    // Recorded first, as an addition is: a log that fails leaves the app there
+    final app = _apps[at];
+    _log.record(ChangeKind.removed, app.id, app.platform);
+    _apps.removeAt(at);
     _files.remove(app.file.split('/').last);
-    _record(_Change.removed, app.id, app.platform);
     _announce(LibraryChange('apps', app.platform, titleId: app.titleId));
   }
 
@@ -535,8 +613,8 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
       throw ArgumentError('a title has 16 screenshots at most');
     }
     final stored = Title.fromJson(title.toJson()..remove('schema'));
-    _record(
-      _Change.title,
+    _log.record(
+      ChangeKind.title,
       '${stored.platform}/${stored.titleId}',
       stored.platform,
     );
@@ -549,8 +627,10 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
 
   /// Removes a title's sheet; nothing for one it does not hold.
   void removeTitle(String platform, String titleId) {
-    if (_titles.remove('$platform/$titleId') != null) {
-      _record(_Change.title, '$platform/$titleId', platform);
+    final key = '$platform/$titleId';
+    if (_titles.containsKey(key)) {
+      _log.record(ChangeKind.title, key, platform);
+      _titles.remove(key);
       _announce(LibraryChange('titles', platform, titleId: titleId));
     }
   }
@@ -799,36 +879,35 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
   }
 
   @override
-  String get epoch => _epoch;
+  String get epoch => _log.epoch;
 
   @override
-  int get position => _position;
+  int get position => _log.seq;
 
   @override
-  int get oldest => _floor;
+  int get oldest => _log.floor;
 
   @override
   Future<({List<App> added, List<String> removed})> appChanges(
     int after,
     String? platform,
   ) async {
-    final events = _since(after, [
-      _Change.added,
-      _Change.removed,
+    final events = _log.since(after, [
+      ChangeKind.added,
+      ChangeKind.removed,
     ], platform).toList();
     final added = <App>[];
-    for (final e in events.where((e) => e.kind == _Change.added)) {
-      if (added.every((a) => a.id != e.key)) {
-        final app = _apps.where((a) => a.id == e.key);
+    for (final (_, id) in events.where((e) => e.$1 == ChangeKind.added)) {
+      if (added.every((a) => a.id != id)) {
+        final app = _apps.where((a) => a.id == id);
         if (app.isNotEmpty) {
           added.add(app.first);
         }
       }
     }
     final removed = <String>{
-      for (final e in events)
-        if (e.kind == _Change.removed && _apps.every((a) => a.id != e.key))
-          e.key,
+      for (final (kind, id) in events)
+        if (kind == ChangeKind.removed && _apps.every((a) => a.id != id)) id,
     }.toList()..sort();
     return (added: added, removed: removed);
   }
@@ -840,7 +919,8 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     List<String> languages,
   ) async {
     final keys = <String>{
-      for (final e in _since(after, [_Change.title], platform)) e.key,
+      for (final (_, key) in _log.since(after, [ChangeKind.title], platform))
+        key,
     }.toList()..sort();
     final changed = <Title>[];
     final removed = <RemovedTitle>[];
@@ -861,23 +941,6 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     return (titles: changed, removed: removed);
   }
 }
-
-/// What the journal records: an app added or removed, a title changed or
-/// removed.
-enum _Change { added, removed, title }
-
-/// A change: its position, what it is, its key (an app's id, or
-/// `platform/title_id`) and its platform.
-final class _Entry {
-  final int position;
-  final _Change kind;
-  final String key;
-  final String platform;
-  const _Entry(this.position, this.kind, this.key, this.platform);
-}
-
-/// How many changes the journal keeps.
-const int _journalKept = 10000;
 
 const Map<String, String> _imageTypes = <String, String>{
   'png': 'image/png',

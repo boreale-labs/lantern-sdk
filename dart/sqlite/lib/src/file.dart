@@ -16,8 +16,8 @@ import 'package:sqlite3/sqlite3.dart';
 /// Thrown for a file written by a newer version, whose schema this one does
 /// not know: it is left as it is.
 final class StoreSchemaException implements Exception {
-  /// What the file keeps: `accounts`, `activity`, `events`, `messages`,
-  /// `requests`, `sync` or `telemetry`.
+  /// What the file keeps: `accounts`, `activity`, `events`, `journal`,
+  /// `messages`, `requests`, `sync` or `telemetry`.
   final String what;
 
   /// The file's schema.
