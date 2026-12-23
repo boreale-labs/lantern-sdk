@@ -42,6 +42,8 @@ internal static class Families
                 Requests = new MemoryRequests(),
                 Activity = new MemoryActivity(),
                 Messages = new MemoryMessages(),
+                Telemetry = new MemoryTelemetry(),
+                TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses },
                 Sync = new MemorySyncStore(),
                 Events = new EventOptions(),
                 Peers = new PeersOptions(),

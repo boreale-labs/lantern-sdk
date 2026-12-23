@@ -866,8 +866,8 @@
           "server": "no"
         },
         "dotnet": {
-          "client": "no",
-          "server": "no"
+          "client": "yes",
+          "server": "yes"
         }
       }
     }
@@ -883,7 +883,7 @@
 
     "dart": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas",
 
-    "dotnet": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas"
+    "dotnet": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas"
   },
   "calls": [
     {

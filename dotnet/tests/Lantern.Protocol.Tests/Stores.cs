@@ -16,7 +16,7 @@ internal sealed class TempFolder : IDisposable
     public void Dispose() => _folder.Delete(recursive: true);
 }
 
-/// <summary>Empty stores of activity and messages, in memory or in files: a test of what a store does runs over both.</summary>
+/// <summary>Empty stores of activity, messages and telemetry, in memory or in files: a test of what a store does runs over both.</summary>
 internal sealed class Stores : IDisposable
 {
     private readonly TempFolder _folder = new();
@@ -25,16 +25,20 @@ internal sealed class Stores : IDisposable
     {
         Activity = inFile ? new SqliteActivity(_folder.File("activity.sqlite3")) : new MemoryActivity();
         Messages = inFile ? new SqliteMessages(_folder.File("messages.sqlite3")) : new MemoryMessages();
+        Telemetry = inFile ? new SqliteTelemetry(_folder.File("telemetry.sqlite3")) : new MemoryTelemetry();
     }
 
     public IActivityStore Activity { get; }
 
     public IMessageStore Messages { get; }
 
+    public ITelemetryStore Telemetry { get; }
+
     public void Dispose()
     {
         (Activity as IDisposable)?.Dispose();
         (Messages as IDisposable)?.Dispose();
+        (Telemetry as IDisposable)?.Dispose();
         _folder.Dispose();
     }
 }

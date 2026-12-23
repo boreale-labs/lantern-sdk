@@ -171,9 +171,9 @@ public sealed partial class LanternServer
         }
 
         if (options.Auth is null
-            && (options.Saves is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null))
+            && (options.Saves is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null || options.Telemetry is not null))
         {
-            throw new DocumentException("auth", "backups, requests, sync, activity and messages belong to accounts: give auth");
+            throw new DocumentException("auth", "backups, requests, sync, activity, messages and telemetry belong to accounts: give auth");
         }
 
         if (options.ActivityDays is < 0 or > ActivityDaysLimit)
@@ -204,6 +204,15 @@ public sealed partial class LanternServer
             {
                 throw new DocumentException("saves.limits.chunk", Text.Format($"at most {_bodyMax} bytes: a chunk is a request body"));
             }
+        }
+
+        if (options.Telemetry is not null)
+        {
+            _bodyMax = Math.Max(_bodyMax, TelemetrySettings.Most); // a document has its own limit, which its owner may change
+        }
+        else if (options.TelemetrySettings is not null)
+        {
+            throw new DocumentException("telemetry", "the settings of telemetry need a store: give telemetry");
         }
 
         if (options.Secret is { Length: 0 })
@@ -277,6 +286,9 @@ public sealed partial class LanternServer
         _onError = options.OnError;
         _forms = new Sealer(secret);
         _gate = options.Auth is null ? null : new Gate(options.Auth);
+        _telemetry = options is { Telemetry: { } telemetry, Auth: { } known }
+            ? new TelemetryRecords(telemetry, options.TelemetrySettings ?? new TelemetrySettings(), known, _clock)
+            : null;
         _saves = options.Saves;
         _requests = options.Requests;
         _sync = options.Sync;
@@ -495,6 +507,11 @@ public sealed partial class LanternServer
         // sets) is one the route does not take.
         var routes = Routes(segments);
         routes.RemoveAll(r => !Offered(r.Family));
+        if (routes.Exists(r => r.Family == "telemetry") && !await OfferedAsync("telemetry", ct).ConfigureAwait(false))
+        {
+            throw notFound;
+        }
+
         if (routes.Count == 0)
         {
             throw notFound;
@@ -607,7 +624,7 @@ public sealed partial class LanternServer
         // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
         foreach (var family in OfferedFamilies)
         {
-            if (Offered(family) && Allows(caller, ScopeOfFamily(family)))
+            if (await MayAsync(caller, family, ct).ConfigureAwait(false))
             {
                 features[family] = Documents.Schema;
             }
@@ -624,6 +641,7 @@ public sealed partial class LanternServer
         var text = _motd ?? _about?.Text;
         var language = text?.LanguageFor(Languages(request), _language) ?? _language;
         var messaging = May(caller, "messages") || May(caller, "admin.messages") ? _messageLimits : null;
+        var telemetry = features["telemetry"] == Documents.Schema ? _telemetry?.Settings : null;
         var hello = new Handshake
         {
             Schema = Documents.Schema,
@@ -661,7 +679,11 @@ public sealed partial class LanternServer
                 MessagesPerDay = messaging?.PerDay,
                 MessagesKept = messaging?.Kept,
                 MessageDays = messaging?.Days,
+                TelemetrySize = telemetry?.Size,
+                TelemetryDays = telemetry?.Days,
+                TelemetryHistoryDays = telemetry?.Uses.Contains("history") == true ? telemetry.HistoryDays : null, // absent, no limit (L-5.10-35)
             },
+            Telemetry = telemetry is null ? null : new HandshakeTelemetry { Sections = telemetry.Sections, Uses = telemetry.Uses },
             Peers = features["peers"] == Documents.Schema && _grantKey is not null
                 ? new HandshakePeers { Key = _grantKey.PublicKeyBase64, GrantLifetime = _grantLifetime }
                 : null,

@@ -3,7 +3,7 @@
 [Lantern](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme) on .NET: the documents of the protocol as typed values, and (being built, a family at a time) a client and a server that mounts on ASP.NET Core.
 
 > [!NOTE]
-> **The core and most of the client, not all of it.** There: the documents of the protocol as typed classes generated from the specification's JSON Schemas (each keeps the fields it does not know, and writes them back), a validator of those schemas, the limits of SPEC.md § 13 and a JSON reader that keeps to them, canonical JSON (RFC 8785), the digests (`Repr-Digest`), error answers, rating caps and platform profiles; the device keys and signed requests (Ed25519, RFC 9421, with the strict equation of SPEC.md § 8.4); and a client that finds a server on the LAN, reads its handshake, pairs with it, keeps its token and signs what it sends, over a transport that pins the server's key; and the library's reads (apps page by page as `IAsyncEnumerable`, what is missing, titles, what changed, the shelves) with downloads that resume with a `Range` and are kept only once their size and SHA-256 are right; homebrew (device paths, manifests, the author's signature and its pinned key, where a package writes, what a device can run), cheats, requests, saves (in one request or in resumable chunks, and end-to-end encrypted backups), one's own account (its devices, what they did, signing out), messages with the administrators and the administration; and the rest of the client: events (`Events`, a Server-Sent Events stream that reconnects from the last id, and `PollEventsAsync`), mirrors and peers with the grants that open them (`GrantAsync`, `DownloadViaAsync`), sync of wishes and installed titles (`Syncer`: merge, consent, generations, `If-Match`) differential downloads (`DownloadWithSeedsAsync`, § 22) and static libraries (§ 21: read from a folder or a web host, and written from a library), all of it run in CI against the specification's vectors and against the malicious test server. And the server: the `library` family (apps, what is missing, files with `Range` and `Repr-Digest`) with its titles, changes (a journal of what was added and removed, with a token to resume from), sections, homebrew (entries, packages, manifests, updates) and cheats (read, and written with the `cheats.write` scope), saves (in one request or in resumable chunks, with their limits; end-to-end encrypted ones too), requests, each account's devices and activity, messages, and the administration (users, devices, pairings, invitations, requests, with the rating cap), events (the stream, with its heartbeat, resume and `shutdown`, and the long poll of `changes?wait=`), grants for peers, sync (`ISyncStore`, `MemorySyncStore`) and chunk indexes, with br, zstd and gzip, written without a web framework (`LanternServer`) and mounted on ASP.NET Core by `Lantern.Server.AspNetCore` (`MapLantern`), with accounts and tokens kept as hashes, pairing (the code, the poll that gives the token once, an approval the application makes or its page makes, with the limits on an address), invitations, tokens bound to a device key and the signed requests that check them (§ 5.4), the datagram and DNS-SD announcement of SPEC.md § 4.1 and a demo that reaches Lantern Core +titles +homebrew +cheats without a token and, with a device's token and key, also +saves +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas in the conformance suite.
+> **The core and most of the client, not all of it.** There: the documents of the protocol as typed classes generated from the specification's JSON Schemas (each keeps the fields it does not know, and writes them back), a validator of those schemas, the limits of SPEC.md § 13 and a JSON reader that keeps to them, canonical JSON (RFC 8785), the digests (`Repr-Digest`), error answers, rating caps and platform profiles; the device keys and signed requests (Ed25519, RFC 9421, with the strict equation of SPEC.md § 8.4); and a client that finds a server on the LAN, reads its handshake, pairs with it, keeps its token and signs what it sends, over a transport that pins the server's key; and the library's reads (apps page by page as `IAsyncEnumerable`, what is missing, titles, what changed, the shelves) with downloads that resume with a `Range` and are kept only once their size and SHA-256 are right; homebrew (device paths, manifests, the author's signature and its pinned key, where a package writes, what a device can run), cheats, requests, saves (in one request or in resumable chunks, and end-to-end encrypted backups), one's own account (its devices, what they did, signing out), telemetry (once its user agreed), messages with the administrators and the administration; and the rest of the client: events (`Events`, a Server-Sent Events stream that reconnects from the last id, and `PollEventsAsync`), mirrors and peers with the grants that open them (`GrantAsync`, `DownloadViaAsync`), sync of wishes and installed titles (`Syncer`: merge, consent, generations, `If-Match`) differential downloads (`DownloadWithSeedsAsync`, § 22) and static libraries (§ 21: read from a folder or a web host, and written from a library), all of it run in CI against the specification's vectors and against the malicious test server. And the server: the `library` family (apps, what is missing, files with `Range` and `Repr-Digest`) with its titles, changes (a journal of what was added and removed, with a token to resume from), sections, homebrew (entries, packages, manifests, updates) and cheats (read, and written with the `cheats.write` scope), saves (in one request or in resumable chunks, with their limits; end-to-end encrypted ones too), requests, each account's devices and activity, messages, telemetry, and the administration (users, devices, pairings, invitations, requests, with the rating cap), events (the stream, with its heartbeat, resume and `shutdown`, and the long poll of `changes?wait=`), grants for peers, sync (`ISyncStore`, `MemorySyncStore`) and chunk indexes, with br, zstd and gzip, written without a web framework (`LanternServer`) and mounted on ASP.NET Core by `Lantern.Server.AspNetCore` (`MapLantern`), with accounts and tokens kept as hashes, pairing (the code, the poll that gives the token once, an approval the application makes or its page makes, with the limits on an address), invitations, tokens bound to a device key and the signed requests that check them (§ 5.4), the datagram and DNS-SD announcement of SPEC.md § 4.1 and a demo that reaches Lantern Core +titles +homebrew +cheats without a token and, with a device's token and key, also +saves +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas in the conformance suite.
 
 ```sh
 dotnet add package Lantern.Protocol
@@ -41,7 +41,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `account` | ✓ | ✓ |
 | `messages` | ✓ | ✓ |
 | `app_backups` | – | – |
-| `telemetry` | – | – |
+| `telemetry` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What is there
@@ -64,6 +64,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.LanternClient` | A client of one server: `HandshakeAsync`, `OffersAsync`, `SetToken(token, key)`, `PairAsync`, `PollPairingAsync` and `WaitForPairingAsync`, then `AppsPageAsync`, `AppsAsync`, `MissingPageAsync`, `MissingAsync`, `TitleAsync`, `TitlesAsync`, `ChangesAsync`, `TitleChangesAsync`, `SectionsAsync`, `DownloadAsync` and `DownloadAppAsync` (into an `IDownloadSink`: `MemorySink`, or `FileSink`, which keeps a `.part` for the next try). It does no input or output of its own (bytes go through the `ITransport` it is given; the clock and the random bytes are `ClientOptions`), refuses plain HTTP to anything but a loopback address, sends the token and the signature to the server's own origin alone, signs again once with the server's `Date` after `signature_expired` (SPEC.md § 5.4), and notes the deprecations a server announces (`Deprecations`) |
 | `Lantern.LanternClient` (contents) | `HomebrewPageAsync`, `HomebrewAsync`, `HomebrewEntryAsync`, `HomebrewUpdatesPageAsync`, `HomebrewUpdatesAsync` and `DownloadPackageAsync` (it checks the manifest and the author's signature before a byte is fetched); `CheatSetsAsync`, `CheatTextAsync`, `CheatAddAsync`, `CheatReplaceAsync`, `CheatDeleteAsync`; `RequestsAsync`, `RequestTitleAsync`, `RequestWithdrawAsync`; `SavesAsync`, `SaveDownloadAsync`, `SaveUploadAsync`, `SaveDeleteAsync` and the resumable upload (`SaveUploadResumableAsync`, or `UploadStartAsync`, `UploadStateAsync`, `UploadChunkAsync`, `UploadAbandonAsync`); `SaveUploadEncryptedAsync`, `SaveUploadEncryptedResumableAsync` (also from a seekable `Stream`, sealed one chunk at a time; the stream is read for the digest, then to send, and must give the same bytes each time, SPEC.md § 9.4 L-9.4-10, as a chunk's nonce is its index alone: `E2e.SealedSource` keeps each chunk's 16-byte tag and throws a `RefusedBackupException` when a chunk seals to another, L-9.4-11), `SaveDownloadEncryptedAsync` (also into a sink and an output `Stream`, a chunk at a time, for large backups); the administration (`AdminUsersAsync`, `AdminDevicesAsync`, `AdminPairingsAsync`, `AdminInvitationsAsync`, `AdminRequestsAsync`, each with its `AllAdmin…Async` and the calls that create, change, approve, decline or revoke) |
 | `Lantern.LanternClient` (account and messages) | `AccountAsync`, `AccountDevicesAsync`, `UpdateCurrentDeviceAsync`, `SignOutAsync`, `AccountActivityAsync` and `EraseActivityAsync` (SPEC.md § 5.8); `NewClientId`, `SendMessageAsync`, `MessagesAsync`, `MarkMessagesReadAsync`, `RemoveMessageAsync`, and for an administrator `AdminMessagesAsync` and `SendAdminMessageAsync` (§ 5.9); `All…Async` reads every page. `ServerIconAsync` gives the server's icon once checked, or `null` |
+| `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules` |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
 | `Lantern.SaveKey`, `E2e` | End-to-end encrypted backups (SPEC.md § 9.4): a save key (its id, recovery phrase and QR text), and `E2e.Encrypt`, `E2e.Decrypt` (every chunk must open and the last must be marked last; a `RefusedBackupException` otherwise), over HKDF-SHA-256 and XChaCha20-Poly1305 |
@@ -82,10 +83,11 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.Server.ServerAuth` | How the server knows who calls (`ServerOptions.Auth`, none by default: the library is then served to everyone and a token is a `401`): `IAccounts` and `ITokens` (`MemoryAccounts`, `MemoryTokens`; a token is kept by its SHA-256, `TokenStore.Hash`), `Public`, `BearerOnly` (`false` asks every token to be bound to a device key), `Skew`, `TokenLifetime`, the limits on pairing (`PairRate`, `PairAttempts`, `PairInterval`, `PairExpires`), `Admin` (`IAccountAdmin`: the invitations a device pairs with, SPEC.md § 5.5) and `Approver` (`IApprover`: who is signed in on the pairing page, `PairPath`) |
 | `LanternServer` (pairing) | `PendingPairings`, `PairingByCode` (a wrong code counts against the address), `ApprovePairingAsync` (narrowed by what the device asked, what the approver gives and what the account holds) and `RefusePairing`: no password goes through the server's routes, the application approves, or its `IApprover` lets the page do it |
 | `LanternServer` (account and messages) | With `ServerOptions.Auth`, any device reads its own account; `Activity` (`IActivityStore`, `MemoryActivity`) and `ActivityDays` keep what its devices did, `Messages` (`IMessageStore`, `MemoryMessages`) and `MessageLimits` carry messages with the administrators. `WriteMessageAsync`, `EveryMessageAsync`, `MessageCountsAsync`, `NoteActivityAsync`, `ActivityOfAsync` and `RevokeDeviceAsync` are for the application's own pages |
+| `LanternServer` (telemetry) | `ServerOptions.Telemetry` (`ITelemetryStore`, `MemoryTelemetry`) and `TelemetrySettings` keep what the accounts' consoles say, for the uses the server's owner names; `LanternServer.Telemetry` (`TelemetryRecords`) reads it by use, changes the settings and erases (below) |
 | `Lantern.Server.ServerAbout`, `ServerText` | What the server says of itself (SPEC.md § 4.2, `ServerOptions.About`): who provides it, a text in one or several languages, a square icon, a website, the page of the accounts; checked when the server is made |
 | `Lantern.Server.DiscoveryResponder`, `DnssdAdvertiser` | The server's announcement (SPEC.md § 4.1): the UDP datagram on port 47115 (it answers local addresses only, and not more than five a second), and the DNS-SD records of `_lantern._tcp` (probe, announce, conflict, goodbye) written to the wire by hand |
 | `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent |
-| `Lantern.Server.Sqlite` | What an account's devices did and its messages, kept in SQLite files that survive a restart: `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages` (below) |
+| `Lantern.Server.Sqlite` | What an account's devices did, its messages and its telemetry, kept in SQLite files that survive a restart: `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages`, `SqliteTelemetry` for `ServerOptions.Telemetry` (below) |
 
 ```csharp
 using Lantern;
@@ -140,9 +142,93 @@ var server = new LanternServer(library, new ServerOptions
 await server.WriteMessageAsync(new AdminMessageCreate { Schema = 1, ClientId = client.NewClientId(), Body = "It arrives on Friday.", User = "lea", Author = "Ada" });
 ```
 
-**What survives a restart.** `SqliteActivity` and `SqliteMessages` keep the activity and the messages in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript, Rust and Go stores: a server written again in another language keeps its own. A link in the file's place is refused, and so is a file written by a newer version (`StoreSchemaException`), which is left as it is. Several processes may open a new file at the same moment: each waits for the others, about 5 seconds at most. Dispose the stores once the server no longer uses them. Everything named `Memory…` forgets at a restart.
+**What survives a restart.** `SqliteActivity`, `SqliteMessages` and `SqliteTelemetry` keep the activity, the messages and the telemetry in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript, Rust and Go stores: a server written again in another language keeps its own. A link in the file's place is refused, and so is a file written by a newer version (`StoreSchemaException`), which is left as it is. Several processes may open a new file at the same moment: each waits for the others, about 5 seconds at most. Dispose the stores once the server no longer uses them. Everything named `Memory…` forgets at a restart.
 
 Accounts, tokens, requests, saves and sync have no such store here: a server that must keep them implements the interfaces over its own. Every record they hold (`TokenRecord`, `StoredRequest`, `UploadSession`, `AccountInvitation`…) can be made again from what it reads there. An `ITokens` of your own also has `UpdateAsync` (the device's name and app) and `UsedAsync` (when it last came, once a minute at most).
+
+### Telemetry
+
+What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for it and once its user agreed, each section and each use on its own (SPEC.md § 5.10). `TelemetryRules`, `TelemetryAgreement` and `TelemetryPlan` hold the rules, with no input or output; the client sends nothing outside of them.
+
+```csharp
+const string App = "org.example.shelf";   // the app's own homebrew id
+kept.Console ??= TelemetryRules.NewConsoleId();   // drawn at random, never from the hardware: keep it
+TelemetryAgreement? agreed = kept.Agreement;   // kept as JSON (ToJson, FromJson); null when never asked
+var plan = await client.PlanTelemetryAsync(agreed);
+if (plan.Ask is { } ask)   // name the server, each section, each use, how long a history is kept; nothing is ticked beforehand
+{
+    var (sections, uses) = MyScreen(ask);   // what they accepted; both empty: refused, for good
+    agreed = plan.Answered(sections, uses);
+    Keep(agreed);
+    plan = await client.PlanTelemetryAsync(agreed);
+}
+
+if (plan.Send is not null)   // once a day at most
+{
+    string week = TelemetryRules.WeekOf(new DateOnly(2026, 12, 14));
+    var document = plan.Document(new ClientApp { Name = "Paper Shelf", Version = "2.7.0" }, new TelemetryContent
+    {
+        System = new TelemetrySystem { Model = "switch-oled", Version = "23.0.1" },   // leaves only if its user agreed to it
+        Play = new TelemetryPlay
+        {
+            FirstWeek = week,
+            LastWeek = week,
+            Titles = [new TelemetryPlayTitles { TitleId = "0100ABCD00010000", Weeks = new Dictionary<string, long> { [week] = 95 } }],
+        },
+    });
+    try
+    {
+        agreed = agreed!.Taking(await client.SendTelemetryAsync(kept.Console, App, document!, agreed, "switch"));
+    }
+    catch (ProblemException gone) when (gone.Status == 410)   // stopped from elsewhere: their choice here too, and nothing asks again
+    {
+        agreed = agreed!.Ended();
+    }
+
+    Keep(agreed);
+}
+
+await client.StopTelemetryAsync(kept.Console, App, "play");   // one section or use; without it, all of the app's; StopAllTelemetryAsync: everything
+agreed = agreed?.Without("play");
+```
+
+- `PlanTelemetryAsync` asks for what is new only: a refused section is not asked again, and a longer history than the one agreed to is asked once (`HistoryDays` is `null` for one without a limit). A server that does not announce telemetry gets nothing: `Ask` and `Send` are `null`.
+- `Document` leaves out what was not agreed to, says what was refused, and throws a `DocumentException` for what a server would not take. A section left `null` is not known, which is not the same as an empty one; `TelemetryRules.MinutesPlayed` keeps the two apart when reading.
+- All of it asks for the scope `account`, sending included: ask for it when pairing. `TelemetryAsync`, `AllTelemetryAsync` and `TelemetryEntryAsync` give back what the server keeps.
+- What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and keeping telemetry out of its own backups.
+
+On the server:
+
+```csharp
+using var telemetry = new SqliteTelemetry("telemetry.sqlite3");   // or new MemoryTelemetry(), or your own ITelemetryStore
+var server = new LanternServer(library, new ServerOptions
+{
+    Uid = uid,
+    Name = "Lea's shelf",
+    Auth = new ServerAuth(accounts, tokens),
+    Telemetry = telemetry,
+    TelemetrySettings = new TelemetrySettings
+    {
+        Uses = ["view", "statistics", "history"],   // none by default: off until the owner says what it is for
+        Days = 180,
+        HistoryDays = null,                         // no limit; 365 by default
+    },
+});
+foreach (var entry in await server.Telemetry!.EntriesAsync(use: "statistics"))   // of the accounts that agreed to that use, and no other
+{
+    Telemetry? document = await server.Telemetry.DocumentAsync(entry.Key, "statistics");
+}
+
+await server.Telemetry.SetSettingsAsync(new TelemetrySettings { Uses = ["view"] });   // later, from the server's own settings
+await server.Telemetry.SweepAsync();   // once a day
+```
+
+- A document is kept only for the uses and the sections both announced and agreed to; one entry by account, console and app, the last document in place of the one before. The server's own pages read it with a use, which gives nothing to one that is not in effect; without a use is for the account itself.
+- `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the shorter of the owner's days and the days its user agreed to; `StoredTelemetry.HistorySize` says what it weighs.
+- Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent last, an account's deletion, and the owner's withdrawing of a use or a section. `SqliteTelemetry` overwrites what it erases, in its file and in its journal.
+- What is older than `Days` goes when something is read or sent, and at `SweepAsync`. An entry past `Entries` for one account gets `413`, and none is dropped. Nothing of a document is logged, or said in an error.
+- Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
+- Choosing the readers of a message by telemetry (§ 5.9) is not there yet: such a message is refused.
 
 ## Examples
 
@@ -188,7 +274,7 @@ app.MapLantern(server);
 await app.RunAsync();
 ```
 
-`src/Lantern.Demo` serves a fictional library this way (`dotnet run --project src/Lantern.Demo -- --addr 127.0.0.1:8090`), and CI runs the specification's conformance suite against it: it reaches Lantern Core +titles +homebrew +cheats without a token, and Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +encrypted_saves with a paired device's token and key (`--pairing`).
+`src/Lantern.Demo` serves a fictional library this way (`dotnet run --project src/Lantern.Demo -- --addr 127.0.0.1:8090`), and CI runs the specification's conformance suite against it: it reaches Lantern Core +titles +homebrew +cheats without a token, and Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas with a paired device's token and key (`--pairing`).
 
 The models are generated: `python3 tools/generate.py` writes them from the specification (the submodule), `--check` fails when what is committed is stale (CI runs it).
 
