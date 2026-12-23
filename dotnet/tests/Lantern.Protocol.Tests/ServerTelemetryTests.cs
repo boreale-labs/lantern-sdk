@@ -13,10 +13,10 @@ namespace Lantern.Tests;
 /// <summary>Telemetry (SPEC.md § 5.10): what a store does and the server's rules, in memory and in a file, and the client against the server.</summary>
 public sealed class ServerTelemetryTests
 {
-    private const string Shelf = "org.example.exampleshelf", Notes = "org.example.frostline-notes";
-    private const string Console = "k7Xc2Rj9TqLw4VbZs81NfA", Other = "Hq3mUe5YpB0dWt6KoGx9Cr";
-    private const string First = "Zk3vQ0s1T9bXhR7mWc2LpA", Second = "b8NwYf6JrD1uEo5SaHi7Mg";
-    private const string One = "/telemetry/" + Console + "/" + Shelf, OtherOne = "/telemetry/" + Other + "/" + Shelf, NotesOne = "/telemetry/" + Console + "/" + Notes;
+    internal const string Shelf = "org.example.exampleshelf", Notes = "org.example.frostline-notes";
+    internal const string Console = "k7Xc2Rj9TqLw4VbZs81NfA", Other = "Hq3mUe5YpB0dWt6KoGx9Cr";
+    internal const string First = "Zk3vQ0s1T9bXhR7mWc2LpA", Second = "b8NwYf6JrD1uEo5SaHi7Mg";
+    internal const string One = "/telemetry/" + Console + "/" + Shelf, OtherOne = "/telemetry/" + Other + "/" + Shelf, NotesOne = "/telemetry/" + Console + "/" + Notes;
     private const string Game = "0100ABCD00010000";
     private const long Day = 86400;
 
@@ -63,7 +63,7 @@ public sealed class ServerTelemetryTests
     private static JsonObject Radios(int count, int length) => Doc(o => o["homebrew"] = new JsonArray(
         [.. Enumerable.Range(0, count).Select(_ => (JsonNode?)new JsonObject { ["name"] = new string('x', length) })]));
 
-    private sealed record Answer(int Status, string Text)
+    internal sealed record Answer(int Status, string Text)
     {
         public JsonObject Json => JsonNode.Parse(Text)!.AsObject();
 
@@ -76,14 +76,14 @@ public sealed class ServerTelemetryTests
     /// A server with telemetry, on Monday 21 December 2026 (of 2026-W52): <c>lea</c> has two devices, and one without the
     /// scope <c>account</c>, <c>deck</c>; <c>noa</c> has one, and <c>ada</c> is an administrator.
     /// </summary>
-    private sealed class Household
+    internal sealed class Household
     {
-        private Household(ITelemetryStore store, TelemetrySettings? settings)
+        private Household(ITelemetryStore store, TelemetrySettings? settings, LanternLibrary library, bool isPublic, Func<ServerOptions, ServerOptions> change)
         {
             Store = store;
-            Server = new LanternServer(DemoLibrary.Create(), Served.Options() with
+            Server = new LanternServer(library, change(Served.Options()) with
             {
-                Auth = new ServerAuth(Accounts, Tokens) { BearerOnly = true, Admin = Accounts },
+                Auth = new ServerAuth(Accounts, Tokens) { BearerOnly = true, Admin = Accounts, Public = isPublic },
                 Telemetry = store,
                 TelemetrySettings = settings,
                 Clock = () => Now,
@@ -102,9 +102,10 @@ public sealed class ServerTelemetryTests
 
         public TelemetryRecords Records => Server.Telemetry!;
 
-        public static async Task<Household> CreateAsync(ITelemetryStore store, TelemetrySettings? settings)
+        public static async Task<Household> CreateAsync(
+            ITelemetryStore store, TelemetrySettings? settings, LanternLibrary? library = null, bool isPublic = false, Func<ServerOptions, ServerOptions>? change = null)
         {
-            var home = new Household(store, settings);
+            var home = new Household(store, settings, library ?? DemoLibrary.Create(), isPublic, change ?? (o => o));
             foreach (var (name, scopes) in new[] { ("lea", Everyday), ("noa", Everyday), ("ada", ["library", "admin"]) })
             {
                 home.Accounts.Insert(new AccountInfo(name, scopes));
@@ -284,6 +285,21 @@ public sealed class ServerTelemetryTests
         await store.ForgetAsync("lea");
         await Holds(null, hers);
         await Has(shelf, null, null, null);
+
+        var ranked = await store.SaveAsync(entry with { Uses = ["rankings"], Since = null, RankingsAccounts = 3 }, "{}", null);
+        await Holds("lea", ranked);
+        Assert.Equal(3, (await store.EntriesAsync("lea")).Single().RankingsAccounts);
+        Assert.Null(await store.RankingsAsync());
+        foreach (var week in new[] { "2026-W51", "2026-W52" })
+        {
+            await store.KeepRankingsAsync(week);
+            Assert.Equal(week, await store.RankingsAsync());
+        }
+
+        await store.ForgetAsync("lea");
+        Assert.Equal("2026-W52", await store.RankingsAsync()); // they name nobody
+        await store.KeepRankingsAsync(null);
+        Assert.Null(await store.RankingsAsync());
     }
 
     // What the server says of it.
@@ -335,6 +351,7 @@ public sealed class ServerTelemetryTests
         {
             new() { Uses = ["history"] }, new() { Uses = ["view", "sale"] }, new() { Sections = ["serial"] }, new() { Size = 1 << 15 }, new() { Size = (4 << 20) + 1 },
             new() { Days = 29 }, new() { Days = 367 }, new() { HistoryDays = 0 }, new() { Entries = 0 },
+            new() { RankingsAccounts = 0 }, new() { Rankings = ["most-hated"] }, new() { Uses = ["rankings"], Sections = ["system", "homebrew"] },
         })
         {
             await Assert.ThrowsAsync<DocumentException>(() => home.Records.SetSettingsAsync(bad));

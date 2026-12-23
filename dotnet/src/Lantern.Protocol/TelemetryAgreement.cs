@@ -18,6 +18,12 @@ public sealed record TelemetryChoice
     /// <summary>With the use <c>history</c>, the days it is kept: <c>null</c> without a limit, which the screen says. 0 without that use.</summary>
     public long? HistoryDays { get; init; } = 0;
 
+    /// <summary>
+    /// With the use <c>rankings</c>, how many accounts a game needs to be in a list, which the screen says: at 1 or 2, that
+    /// others may guess who plays (L-5.10-58). <c>null</c> without that use.
+    /// </summary>
+    public long? RankingsAccounts { get; init; }
+
     internal bool Has(string use) => Uses.Contains(use);
 
     internal JsonObject ToJson()
@@ -26,6 +32,11 @@ public sealed record TelemetryChoice
         if (HistoryDays != 0)
         {
             o["history_days"] = HistoryDays;
+        }
+
+        if (RankingsAccounts is { } accounts)
+        {
+            o["rankings_accounts"] = accounts;
         }
 
         return o;
@@ -58,12 +69,17 @@ public sealed record TelemetryAgreement
     public TelemetryAgreement Without(params IEnumerable<string> choices)
     {
         var stopped = choices.ToHashSet(StringComparer.Ordinal);
-        var left = new TelemetryChoice
+        var uses = Accepted.Uses.Where(u => !stopped.Contains(u)).ToList();
+        return this with
         {
-            Sections = [.. Accepted.Sections.Where(s => !stopped.Contains(s))],
-            Uses = [.. Accepted.Uses.Where(u => !stopped.Contains(u))],
+            Accepted = new TelemetryChoice
+            {
+                Sections = [.. Accepted.Sections.Where(s => !stopped.Contains(s))],
+                Uses = uses,
+                HistoryDays = uses.Contains("history") ? Accepted.HistoryDays : 0,
+                RankingsAccounts = uses.Contains("rankings") ? Accepted.RankingsAccounts : null,
+            },
         };
-        return this with { Accepted = left.Has("history") ? left with { HistoryDays = Accepted.HistoryDays } : left };
     }
 
     /// <summary>The agreement once its user stopped it all, here or elsewhere: the server's <c>410</c> says so (<see cref="ProblemKind.Gone"/>, L-5.10-32).</summary>
@@ -102,28 +118,31 @@ public sealed record TelemetryAgreement
 
         var doc = TelemetryRules.Members(
             data, where, new("told", TelemetryRules.IsObject), new("schema", TelemetryRules.IsCount, false), new("consent", TelemetryRules.ConsentPattern(), false));
-        var accepted = ChoiceOf(data, where, 0);
+        var accepted = ChoiceOf(data, where, new TelemetryChoice());
         return new TelemetryAgreement
         {
             Consent = doc.TryGetValue("consent", out var consent) ? consent.GetString() : null,
-            Told = ChoiceOf(doc["told"], where + ".told", accepted.HistoryDays),
+            Told = ChoiceOf(doc["told"], where + ".told", accepted),
             Accepted = accepted,
         };
     }
 
-    private static TelemetryChoice ChoiceOf(JsonElement data, string where, long? otherwise)
+    /// <summary>A choice; what it does not say of <c>history</c> and <c>rankings</c> is as in <paramref name="otherwise"/>.</summary>
+    private static TelemetryChoice ChoiceOf(JsonElement data, string where, TelemetryChoice otherwise)
     {
         var doc = TelemetryRules.Members(
             data,
             where,
             new("sections", TelemetryRules.IsList),
             new("uses", TelemetryRules.IsList),
-            new("history_days", v => v.ValueKind == JsonValueKind.Null || TelemetryRules.IsCount(v), false));
+            new("history_days", v => v.ValueKind == JsonValueKind.Null || TelemetryRules.IsCount(v), false),
+            new("rankings_accounts", TelemetryRules.IsPositive, false));
         return new TelemetryChoice
         {
             Sections = TelemetryRules.Words(doc["sections"], where + ".sections"),
             Uses = TelemetryRules.Words(doc["uses"], where + ".uses"),
-            HistoryDays = doc.TryGetValue("history_days", out var days) ? TelemetryRules.Count(days) : otherwise,
+            HistoryDays = doc.TryGetValue("history_days", out var days) ? TelemetryRules.Count(days) : otherwise.HistoryDays,
+            RankingsAccounts = doc.TryGetValue("rankings_accounts", out var accounts) ? TelemetryRules.Count(accounts) : otherwise.RankingsAccounts,
         };
     }
 }
@@ -170,8 +189,9 @@ public sealed class TelemetryPlan
     /// What they agreed to before stands.
     /// </summary>
     /// <remarks>
-    /// The screen names the server, each section, each use, how long a history is kept and who reads it; no choice is shown
-    /// as already made; and refusing is on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
+    /// The screen names the server, each section, each use, how long a history is kept, who reads it, and for the rankings that
+    /// every user sees them and how many accounts a game needs (L-5.10-58); no choice is shown as already made; and refusing is
+    /// on it too, in one act, with the same weight (L-5.10-6 to L-5.10-8).
     /// </remarks>
     /// <param name="sections">The sections they accepted.</param>
     /// <param name="uses">The uses they accepted.</param>
@@ -196,6 +216,7 @@ public sealed class TelemetryPlan
             Sections = TelemetryRules.Common(TelemetryRules.Sections, old.Sections.Concat(newSections)),
             Uses = TelemetryRules.Common(TelemetryRules.Uses, old.Uses.Concat(newUses)),
             HistoryDays = newUses.Contains("history") ? ask.HistoryDays : old.HistoryDays,
+            RankingsAccounts = newUses.Contains("rankings") ? ask.RankingsAccounts : old.RankingsAccounts,
         };
 
         return new TelemetryAgreement
@@ -235,6 +256,7 @@ public sealed class TelemetryPlan
             Consent = this.Agreed.Consent!,
             Uses = send.Uses,
             HistoryDays = history ? send.HistoryDays : null,
+            RankingsAccounts = send.RankingsAccounts,
             Nulls = history && send.HistoryDays is null ? new HashSet<string> { "history_days" } : new HashSet<string>(),
             Refused = Refused,
             App = app,
@@ -264,7 +286,8 @@ public sealed class TelemetryPlan
         return made.Consent != Agreed.Consent
             || made.Uses.Except(send.Uses).Any()
             || (made.Uses.Contains("history") && TelemetryRules.Longer(made.HistoryDays, send.HistoryDays))
-            || TelemetryRules.Sections.Any(s => doc.ContainsKey(s) && !send.Sections.Contains(s))
+            || (made.Uses.Contains("rankings") && made.RankingsAccounts != send.RankingsAccounts)
+            || TelemetryRules.Sections.Any(s => doc.ContainsKey(s) && !(send.Sections.Contains(s) && TelemetryRules.Needed(made.Uses).Contains(s)))
                 ? throw new DocumentException("telemetry", "not what its user agreed to: make it with TelemetryPlan.Document")
                 : made;
     }

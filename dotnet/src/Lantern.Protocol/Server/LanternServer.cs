@@ -240,6 +240,11 @@ public sealed partial class LanternServer
             throw new DocumentException("telemetry", "the settings of telemetry need a store: give telemetry");
         }
 
+        if (options.RankingTitles.Keys.FirstOrDefault(k => !TelemetryRules.Rankings.Contains(k)) is { } unknown)
+        {
+            throw new DocumentException("ranking_titles", Text.Format($"\"{unknown}\" is not one of {string.Join(", ", TelemetryRules.Rankings)}"));
+        }
+
         if (options.Secret is { Length: 0 })
         {
             throw new DocumentException("secret", "no secret for the cursors");
@@ -315,6 +320,7 @@ public sealed partial class LanternServer
         _telemetry = options is { Telemetry: { } telemetry, Auth: { } known }
             ? new TelemetryRecords(telemetry, options.TelemetrySettings ?? new TelemetrySettings(), known, _clock, UnchosenAsync)
             : null;
+        _rankingTitles = options.RankingTitles;
         _saves = options.Saves;
         _appBackups = options.AppBackups;
         _appBackupsMode = options.AppBackups?.Mode ?? AppBackupsMode.Off;
@@ -550,6 +556,11 @@ public sealed partial class LanternServer
         var route = routes.Find(r => r.Methods.Contains(request.Method))
             ?? throw ServerProblemException.MethodNotAllowed(routes.SelectMany(r => r.Methods).Distinct());
         Allow(who, ScopeOfFamily(route.Family));
+        if (route.Family == "sections" && !SectionsFor(who))
+        {
+            throw ServerProblemException.Unauthorized("The rankings are for the accounts."); // even of a public library (L-5.10-55)
+        }
+
         return await route.Handler(request, who, segments, ct).ConfigureAwait(false);
     }
 
@@ -726,6 +737,7 @@ public sealed partial class LanternServer
                 TelemetrySize = telemetry?.Size,
                 TelemetryDays = telemetry?.Days,
                 TelemetryHistoryDays = telemetry?.Uses.Contains("history") == true ? telemetry.HistoryDays : null, // absent, no limit (L-5.10-35)
+                RankingsAccounts = telemetry?.Uses.Contains("rankings") == true ? telemetry.RankingsAccounts : null, // L-5.10-46
             },
             Telemetry = telemetry is null ? null : new HandshakeTelemetry { Sections = telemetry.Sections, Uses = telemetry.Uses },
             Peers = features["peers"] == Documents.Schema && _grantKey is not null

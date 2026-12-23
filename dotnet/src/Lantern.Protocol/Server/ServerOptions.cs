@@ -123,6 +123,12 @@ public sealed record ServerOptions
     public TelemetrySettings? TelemetrySettings { get; init; }
 
     /// <summary>
+    /// What the sections of the rankings are called (SPEC.md § 6.5), by their kind (<see cref="TelemetryRules.Rankings"/>), in place
+    /// of the English of this library: neither who nor how many (L-5.10-53).
+    /// </summary>
+    public IReadOnlyDictionary<string, ServerText> RankingTitles { get; init; } = new Dictionary<string, ServerText>();
+
+    /// <summary>
     /// Events (SPEC.md § 18): the stream and the long poll, with these limits; <c>null</c>, the default, offers none.
     /// </summary>
     public EventOptions? Events { get; init; }

@@ -36,6 +36,11 @@ public sealed class TelemetryTests
             made!["history_days"] = got.HistoryDays;
         }
 
+        if (got?.Uses.Contains("rankings") == true)
+        {
+            made!["rankings_accounts"] = got.RankingsAccounts;
+        }
+
         Assert.True(JsonNode.DeepEquals(expected, made), $"{what}: {made?.ToJsonString()}, not {expected?.ToJsonString()}");
     }
 
@@ -66,7 +71,7 @@ public sealed class TelemetryTests
         Assert.Null(TelemetryRules.MinutesPlayed(null, "0100ABCD00010000", "2026-W52"));
     }
 
-    // L-5.10-4, L-5.10-6, L-5.10-10
+    // L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-45, L-5.10-47, L-5.10-50
     [Fact]
     public void PlansAreThoseOfTheVectors()
     {
@@ -85,18 +90,14 @@ public sealed class TelemetryTests
 
             var offer = c.TryGetProperty("telemetry", out var t) && t.ValueKind == JsonValueKind.Object ? HandshakeTelemetry.FromJson(t) : null;
             long? days = c.TryGetProperty("history_days", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt64() : null;
-            if (offer?.Uses?.Contains("rankings") == true)
-            {
-                continue; // a use this library does not know yet: it asks nothing of it (L-5.10-4)
-            }
-
-            var plan = TelemetryRules.Plan(offer, days, agreed);
+            long? accounts = c.TryGetProperty("rankings_accounts", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt64() : null;
+            var plan = TelemetryRules.Plan(offer, days, agreed, accounts);
             Is(c.TryGetProperty("ask", out var ask) ? Node(ask) : null, plan.Ask, name + ", ask");
             Is(c.TryGetProperty("send", out var send) ? Node(send) : null, plan.Send, name + ", send");
         }
     }
 
-    // L-5.10-15, L-5.10-20, L-5.10-21
+    // L-5.10-15, L-5.10-20, L-5.10-21, L-5.10-48
     [Fact]
     public void DocumentsAreReadAsTheVectorsSay()
     {

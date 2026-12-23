@@ -66,6 +66,7 @@ public sealed partial class LanternServer
         "messages.image" or "admin.messages.image" => _gate is not null && _messages is not null && MessageParts.Image > 0,
         "app_backups" => _gate is not null && _appBackups is not null && AppBackupsMode != AppBackupsMode.Off, // L-9.5-1
         "telemetry" => _telemetry is not null, // and OfferedAsync
+        "sections" => _library.Offers(family) || Ranks,
         "events" => _hub is not null,
         "sync" => _gate is not null && _sync is not null,
         "peers" => _grantKey is not null,
@@ -577,7 +578,10 @@ public sealed partial class LanternServer
         var platform = PlatformOf(request, q, required: false);
         var apps = await VisibleAppsAsync(caller, ct).ConfigureAwait(false);
         var shelves = new List<Section>();
-        foreach (var section in await _library.SectionsAsync(Languages(request), ct).ConfigureAwait(false))
+        var curated = _library.Offers("sections") ? await _library.SectionsAsync(Languages(request), ct).ConfigureAwait(false) : [];
+
+        // A ranking is not the library's to make: who agreed to it is known here (L-5.10-57)
+        foreach (var section in curated.Where(s => TelemetryRules.RankingOf(s) is null))
         {
             var ids = new List<string>();
             foreach (var id in section.Apps)
@@ -591,9 +595,20 @@ public sealed partial class LanternServer
             // A shelf of nothing this caller sees is left out.
             if (ids.Count > 0)
             {
-                shelves.Add(new Section { Id = section.Id, Title = section.Title, Apps = ids, Extra = section.Extra });
+                shelves.Add(new Section
+                {
+                    Id = section.Id,
+                    Title = section.Title,
+                    Apps = ids,
+                    Kind = section.Kind,
+                    Period = section.Period,
+                    Calculated = section.Calculated,
+                    Extra = section.Extra,
+                });
             }
         }
+
+        shelves.AddRange(await RankingSectionsAsync(caller, apps, platform, Languages(request), ct).ConfigureAwait(false));
 
         return JsonReply(request, 200, new Sections { Schema = Documents.Schema, SectionsValue = shelves }.ToJson());
     }

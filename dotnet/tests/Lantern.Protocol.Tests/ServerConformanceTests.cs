@@ -251,6 +251,59 @@ public sealed partial class ServerConformanceTests
         Assert.Equal(!made.Contains("view"), output.Contains("1 entries, 1 without a use in effect", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A server that has rankings to give, of one account or of two. L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49, L-5.10-55,
+    /// L-6.5-3
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheSuitePassesWithRankings(int needed)
+    {
+        if (Python is null)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        string[] scopes = ["library", "account"], names = ["mila", "noa"];
+        var accounts = new MemoryAccounts();
+        var tokens = new MemoryTokens();
+        await using var served = await Served.StartAsync(Served.Options() with
+        {
+            Auth = new ServerAuth(accounts, tokens) { BearerOnly = true },
+            Telemetry = new MemoryTelemetry(),
+            TelemetrySettings = new TelemetrySettings { Uses = ["view", "rankings"], RankingsAccounts = needed },
+        });
+        var weeks = Rankings.PeriodOf(DateOnly.FromDateTime(DateTime.UtcNow));
+        var play = new TelemetryPlay
+        {
+            FirstWeek = weeks[0],
+            LastWeek = weeks[^1],
+            Titles = [.. (await served.Library.AppsAsync()).Where(a => a is { Platform: "switch", Type: "base" }).Select(a => a.TitleId).Distinct()
+                .Select(id => new TelemetryPlayTitles { TitleId = id, Weeks = new Dictionary<string, long> { [weeks[^1]] = 60 } })],
+        };
+        using var transport = new HttpTransport();
+        foreach (var name in names.Take(needed))
+        {
+            accounts.Insert(new AccountInfo(name, scopes));
+            await tokens.InsertAsync(
+                TokenStore.Hash("fictional-token-of-" + name),
+                new TokenRecord { Id = "d_" + name, Account = name, Device = "console", Scopes = scopes, Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+            var client = new LanternClient(served.Url, transport, new ClientOptions { Platform = "switch" });
+            client.SetToken("fictional-token-of-" + name);
+            var agreed = (await client.PlanTelemetryAsync()).Answered(["play"], ["rankings"]);
+            var document = (await client.PlanTelemetryAsync(agreed)).Document(new ClientApp { Name = "ExampleShelf", Version = "2.7.0" }, new TelemetryContent { Play = play });
+            await client.SendTelemetryAsync("k7Xc2Rj9TqLw4VbZs81NfA", "org.example.exampleshelf", document!, agreed);
+        }
+
+        var output = await RunAsync([served.Url, "--token", "fictional-token-of-mila"]);
+        Assert.Matches(Passed(), output);
+        foreach (var id in new[] { "sections.rankings", "telemetry.rankings", "telemetry.limits", "telemetry.refused" })
+        {
+            Assert.True(Regex.IsMatch(output, @"(?m)^PASS\s+§ \S+\s+" + Regex.Escape(id) + @"\s"), id + " did not pass:\n" + output);
+        }
+    }
+
     // L-9.5-1, L-9.5-22
     [Theory]
     [InlineData(AppBackupsMode.Closed)]

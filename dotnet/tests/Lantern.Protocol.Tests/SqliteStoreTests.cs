@@ -362,6 +362,77 @@ public sealed class SqliteStoreTests
         await CheckAsync(kind, theirs);
     }
 
+    /// <summary>A file of before the rankings is read, and holds them from then on.</summary>
+    [Fact]
+    public async Task ATelemetryFileOfBeforeTheRankingsIsRead()
+    {
+        using var folder = new TempFolder();
+        var path = folder.File("telemetry");
+        await FillTelemetryAsync(path);
+        Raw(path, "ALTER TABLE telemetry DROP COLUMN rankings_accounts");
+        Raw(path, "DROP TABLE telemetry_rankings");
+        for (var opening = 0; opening < 2; opening++)
+        {
+            await CheckTelemetryAsync(path);
+            using var store = new SqliteTelemetry(path);
+            Assert.Null(await store.RankingsAsync());
+            await store.KeepRankingsAsync("{}");
+            Assert.Equal("{}", await store.RankingsAsync());
+            await store.KeepRankingsAsync(null);
+        }
+    }
+
+    /// <summary>The rankings a server of either library counted, and the number of accounts of an entry, are read by the other.</summary>
+    [Fact]
+    public async Task TheRankingsAreThoseOfThePythonStore()
+    {
+        if (Environment.GetEnvironmentVariable("LANTERN_PYTHON") is not { } python)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        // Reads what is there, then keeps it as Python writes it, for one account more
+        const string Script = """
+            import dataclasses, sys
+            sys.path.insert(0, sys.argv[1])
+            from lantern.server.rankings import Rankings
+            from lantern.server.sqlite_telemetry import SqliteTelemetry
+            with SqliteTelemetry(sys.argv[2]) as store:
+                entry, found = store.entries()[0], Rankings.from_json(store.rankings())
+                print(entry.rankings_accounts, found.calculated, *found.period, found.accounts, *found.kinds["rising"][0])
+                store.save(dataclasses.replace(entry, rankings_accounts=4), store.document(entry.key), None)
+                store.keep_rankings(dataclasses.replace(found, accounts=4).to_json())
+            """;
+        using var folder = new TempFolder();
+        var path = folder.File("telemetry");
+        var ranked = Living with { Uses = ["rankings"], Since = null, RankingsAccounts = 3 };
+        var counted = new Rankings
+        {
+            Calculated = "2026-12-21",
+            FirstWeek = "2026-W48",
+            LastWeek = "2026-W51",
+            Accounts = 3,
+            Kinds = new Dictionary<string, IReadOnlyList<RankedGame>> { ["rising"] = [new("switch", "0100ABCD00010000")] },
+        };
+        using (var store = new SqliteTelemetry(path))
+        {
+            await store.SaveAsync(ranked, LivingDocument, null);
+            await store.KeepRankingsAsync(counted.ToJson().ToJsonString());
+        }
+
+        var info = new ProcessStartInfo(python);
+        info.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        foreach (var argument in new[] { "-c", Script.ReplaceLineEndings("\n"), Path.Combine(Repository(), "python", "src"), path })
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        Assert.Equal("3 2026-12-21 2026-W48 2026-W51 3 switch 0100ABCD00010000", (await RunAsync(info)).Trim());
+        using var again = new SqliteTelemetry(path);
+        Assert.Equal(4, (await again.EntriesAsync("lea")).Single().RankingsAccounts);
+        Assert.Equivalent(counted with { Accounts = 4 }, Rankings.Parse(await again.RankingsAsync()), strict: true);
+    }
+
     private static List<string> Raw(string path, string sql)
     {
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ConnectionString);
@@ -402,6 +473,14 @@ public sealed class SqliteStoreTests
         {
             Raw(theirs, Tables("_ADDED"));
             Raw(theirs, Tables("_TARGETS"));
+        }
+
+        if (kind == "telemetry")
+        {
+            var added = source[source.IndexOf("\n_RANKINGS = (", StringComparison.Ordinal)..];
+            var statements = added[..added.IndexOf("\n)", StringComparison.Ordinal)].Split('\n').Where(l => l.StartsWith("    \"", StringComparison.Ordinal)).ToList();
+            Assert.Equal(2, statements.Count);
+            statements.ForEach(s => Raw(theirs, s.Trim(' ', ',', '"')));
         }
 
         var expected = Raw(theirs, Layout);
