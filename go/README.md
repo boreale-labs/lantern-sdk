@@ -11,6 +11,37 @@ go get github.com/boreale-labs/lantern-sdk/go
 
 Go 1.26 or later. The standard library and three modules: `golang.org/x/crypto` for the XChaCha20-Poly1305 of encrypted saves, `github.com/klauspost/compress` and `github.com/andybalholm/brotli` for the `zstd` and `br` codings of JSON responses (the client asks for `br, zstd, gzip` and reads any; the server answers with the one the client weighs most, `br` then `zstd` then `gzip` on a tie). A program that imports `lantern/server/sqlitestore`, and only that one, also gets `modernc.org/sqlite`: SQLite in Go, with no C compiler. Their licences: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | – | – |
+| `telemetry` | ✓ | ✓ |
+<!-- families:end -->
+
 ## What is there
 
 | Package | What it does |

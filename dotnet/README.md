@@ -13,6 +13,37 @@ Published with each release of the SDK, one version for every language ([RELEASI
 
 .NET 10 or later (the LTS). Two dependencies, for what the base class library does not have: `BouncyCastle.Cryptography` (MIT), for Ed25519 and XChaCha20-Poly1305, and `ZstdSharp.Port` (MIT), for zstd. A program that adds `Lantern.Server.Sqlite`, and only that one, also gets `Microsoft.Data.Sqlite` (MIT) and the SQLite it carries ([notices](THIRD_PARTY_NOTICES.md)).
 
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | – | – |
+| `telemetry` | – | – |
+<!-- families:end -->
+
 ## What is there
 
 | Type | What it does |
