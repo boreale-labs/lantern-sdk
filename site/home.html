@@ -2,6 +2,7 @@
     <div class="section-head">
       <h2>{{start_title}}</h2>
       <p>{{start_text}}</p>
+      <p class="yet">{{start_note}}</p>
     </div>
     {{start}}
   </section>
@@ -12,6 +13,7 @@
       <p>{{serve_text}}</p>
     </div>
     {{serve}}
+    <p class="links"><a href="{{root}}{{home}}compare/">{{same_link}}</a></p>
   </section>
 
   <section id="try" class="section" data-requests="{{sdk_try_requests}}" data-result="{{sdk_try_result}}"
@@ -27,15 +29,6 @@
   <section class="section split">
     <h2>{{hard_title}}</h2>
     {{hard}}
-  </section>
-
-  <section id="languages" class="section">
-    <div class="section-head">
-      <h2>{{same_title}}</h2>
-      <p>{{same_text}}</p>
-    </div>
-    {{same}}
-    <p class="links"><a href="{{root}}{{home}}compare/">{{same_link}}</a></p>
   </section>
 
   <section class="section">

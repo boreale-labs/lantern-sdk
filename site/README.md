@@ -8,7 +8,7 @@ Pages (Settings › Pages › Source: GitHub Actions, custom domain
 | Page | What it is for |
 | --- | --- |
 | `/` | Pick a language, then a first program that reads a public library, and one that serves a library. |
-| `/compare/` | What each language covers of the protocol, as a client and as a server, and the level each server reaches. |
+| `/compare/` | How far each language goes (one table), what it covers of the protocol, as a client and as a server, and the level each server reaches. |
 | `/examples/` | The calls used most, and the whole programs CI runs, in one language at a time. |
 
 They say what `sdk.json` says (written by `tools/site_data.py`, checked by CI)
