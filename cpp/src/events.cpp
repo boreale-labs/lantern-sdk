@@ -375,9 +375,11 @@ Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions
     const json::Value* unread = root.find("unread");
     if (unread != nullptr && unread->is_number())
         out.unread = unread->to_u64();
+    if (const json::Value* quiet = root.find("unread_quiet"); quiet != nullptr && quiet->is_number())
+        out.unread_quiet = quiet->to_u64();
     if (!take_string(root, "id", out.id, false) || !take_string(root, "from", out.from, false)
-        || !take_string(root, "user", out.user, false) || (unread != nullptr && !out.unread)
-        || (out.id.empty() && !out.unread))
+        || !take_string(root, "level", out.level, false) || !take_string(root, "user", out.user, false)
+        || (unread != nullptr && !out.unread) || (out.id.empty() && !out.unread))
         return std::unexpected(bad_event("a message event without its id nor its count (SPEC.md 18.2)"));
     return std::optional<MessageEvent>(std::move(out));
 }

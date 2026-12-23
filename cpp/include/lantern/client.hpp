@@ -458,6 +458,11 @@ class Client
     // § 5.8: the account this device is of, and the device itself, for any active token, with the counts and
     // the scopes its scopes let it read.
     [[nodiscard]] Read<AccountDetails> account();
+    // Agrees, for the whole account, that the administrators know which of their messages were seen, or takes
+    // it back, which erases what was kept of it (L-5.9-55, scope messages). `account().views` says it, and
+    // has no value where the server does not keep it: ask nothing then. Ask the user first, `false` by
+    // default.
+    [[nodiscard]] Read<AccountDetails> share_views(bool share);
     // The account's devices, the last paired first; `current` is true on this one alone (scope account).
     [[nodiscard]] Read<AccountDevices> account_devices(const PageQuery& page = {});
     // Renames this device, says which app it runs now, or both; its token stays.
@@ -486,10 +491,32 @@ class Client
     [[nodiscard]] Result<void> mark_messages_read(std::string_view up_to);
     // Removes a message from the account's view, on every device; the administrators keep theirs.
     [[nodiscard]] Result<void> remove_message(std::string_view id);
+    // Answers a message whose button is `answer`: the id of one of its choices. The last answer is the
+    // account's, on every device, and the administrators see it (L-5.9-46, L-5.9-47).
+    [[nodiscard]] Result<void> answer_message(std::string_view id, std::string_view choice);
+    // A message's image, checked before anything decodes it: from this server's origin alone, no redirect
+    // followed, its size, its SHA-256, its type and its dimensions as said (L-5.9-38). Nothing when anything
+    // differs: show the message without it, and no error. 512 KiB at most, held in memory once.
+    [[nodiscard]] std::optional<Vector<std::byte>> message_image(const MessageImage& image);
+    // Says that these messages were seen: their whole text was on the screen, opened and read to its end, or
+    // in a poster; never one that was a notice, a banner or a line of the list, or that was seen before its
+    // user agreed (L-5.9-52, L-5.9-56). The account's `views` is read again first: false when it does not
+    // share them, and nothing was sent: erase those you kept.
+    [[nodiscard]] Result<bool> say_seen(std::span<const std::string_view> ids);
     // Scope admin: every conversation and the announcements, the newest first, or that of `user` alone; and
-    // writing as the administrators, to the account `user` or to `everyone`.
+    // writing as the administrators, to the account `user` or to `everyone`. rich_messages.hpp makes what a
+    // message holds beyond its text; what the server does not announce is refused here, because an older one
+    // would drop it in silence (L-5.9-27).
     [[nodiscard]] Read<AdminMessages> admin_messages(std::string_view user = {}, const PageQuery& page = {});
     [[nodiscard]] Read<Message> send_admin_message(const AdminMessageCreate& message);
+    // Sends an image for the messages to come and gives its SHA-256, by which AdminMessageCreate::image names
+    // it: a PNG or a JPEG, not animated, of 64x64 to 1280x720 pixels, `limits.message_image` bytes at most.
+    // The server keeps it for a day at least.
+    [[nodiscard]] Result<Digest> keep_message_image(std::span<const std::byte> data);
+    // Whom a message of the server went to, by name, with their answers. `views` false says that the account
+    // does not share what it saw, never that it did not see the message (L-5.9-59).
+    [[nodiscard]] Read<AdminMessageRecipients> admin_message_recipients(
+        std::string_view id, const PageQuery& page = {});
 
     // § 5.10: what this console tells the server of itself, once its user agreed (telemetry.hpp says what to
     // ask them and prepares the document). Scope account.

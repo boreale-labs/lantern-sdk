@@ -633,10 +633,15 @@ namespace
 constexpr std::array<std::string_view, 3> activity_root { "schema", "seq", "items" };
 constexpr std::array<std::string_view, 11> activity_keys { "id", "user", "kind", "time", "device",
     "device_id", "platform", "title_id", "homebrew", "name", "seq" };
-constexpr std::array<std::string_view, 4> messages_root { "schema", "seq", "messages", "read" };
-constexpr std::array<std::string_view, 17> message_keys { "id", "from", "by", "user", "client_id", "created",
-    "body", "language", "reply_to", "subject", "level", "expires", "author", "device", "seq", "to",
-    "hidden" };
+constexpr std::array<std::string_view, 6> messages_root { "schema", "seq", "messages", "read", "views",
+    "images" };
+constexpr std::array<std::string_view, 23> message_keys { "id", "from", "by", "user", "client_id", "created",
+    "body", "language", "reply_to", "subject", "level", "expires", "author", "device", "seq", "to", "hidden",
+    "display", "rich", "image", "actions", "removed", "known" };
+constexpr std::array<std::string_view, 4> known_keys { "user", "seen", "choice", "answered" };
+constexpr std::array<std::string_view, 7> image_keys { "sha256", "type", "width", "height", "size", "came",
+    "used" };
+constexpr std::size_t messages_name_limit = 31;
 constexpr std::array<std::string_view, 3> subject_keys { "kind", "platform", "ident" };
 constexpr std::array<std::string_view, 2> read_keys { "user", "seq" };
 
@@ -678,6 +683,60 @@ Result<void> read_texts(const json::Value& object, std::span<const TextMember> m
         *members[i].into = std::move(*text);
     }
     return {};
+}
+
+// A message's blocks or buttons, as their document has them: written again as they were read when they hold
+// what this version does not know.
+template <class T>
+Result<void> read_part(const json::Value& message, std::string_view key, Vector<T>& out,
+    std::string_view path, ExtrasMap& extras, const Allocator& allocator)
+{
+    const json::Value* list = field(message, key);
+    if (list == nullptr)
+        return {};
+    String raw(allocator);
+    json::Writer given(raw);
+    given.value(*list);
+    const DecodeOptions options { detail::file_limits(), allocator.resource() };
+    // No text of a part is longer than what the part is written in
+    Vector<char> scratch(raw.size() + 1, allocator);
+    BindContext c(raw, options, scratch);
+    if (!c.array(out, SIZE_MAX, key, [&](T& item) { return bind(c, item); }))
+        return std::unexpected(malformed(key));
+    String known(allocator);
+    json::Writer w(known);
+    w.begin_array();
+    for (const T& item : out)
+        write(w, item);
+    w.end_array();
+    if (known != raw)
+        extras.keep_raw(path, key, raw);
+    return {};
+}
+
+template <class T>
+void write_part(json::Writer& w, std::string_view key, const Vector<T>& items, std::string_view path,
+    const ExtrasMap& extras)
+{
+    if (extras.has(path))
+    {
+        extras.write(w, path);
+        return;
+    }
+    if (items.empty())
+        return;
+    w.key(key);
+    w.begin_array();
+    for (const T& item : items)
+        write(w, item);
+    w.end_array();
+}
+
+String hex_of(const Digest& sha256, const Allocator& allocator)
+{
+    String out(allocator);
+    detail::hex_encode(sha256, out);
+    return out;
 }
 
 } // namespace
@@ -837,42 +896,8 @@ Result<void> DurableMessageStore::load()
             return std::unexpected(malformed("messages"));
         for (const json::Value& item : list->items())
         {
-            Kept kept(allocator_);
-            StoredMessage& message = kept.message;
-            String from(allocator_);
-            const std::array<TextMember, 11> texts { { { "id", &message.id }, { "from", &from },
-                { "client_id", &message.client_id }, { "body", &message.body }, { "by", &message.by },
-                { "user", &message.user }, { "language", &message.language },
-                { "reply_to", &message.reply_to }, { "level", &message.level }, { "author", &message.author },
-                { "device", &message.device } } };
-            auto read    = read_texts(item, texts, 4, allocator_);
-            auto created = integer_of(item, "created", 0);
-            auto expires = optional_integer_of(item, "expires");
-            auto seq     = seq_of(item);
-            auto to      = strings_of(item, "to", allocator_);
-            auto hidden  = flag_of(item, "hidden", false);
-            if (!read || !created || !expires || !seq || !to || !hidden
-                || (from != "server" && from != "account"))
-                return std::unexpected(malformed("a message"));
-            message.from_server = from == "server";
-            message.created     = *created;
-            message.expires     = *expires;
-            message.seq         = *seq;
-            kept.to             = std::move(*to);
-            kept.hidden         = *hidden;
-            state_.seq          = std::max(state_.seq, message.seq);
-            const String path   = path_of("message", message.id, allocator_);
-            if (const json::Value* about = item.find("subject"); about != nullptr)
-            {
-                StoredSubject& subject = message.subject.emplace(allocator_);
-                const std::array<TextMember, 3> parts { { { "kind", &subject.kind },
-                    { "platform", &subject.platform }, { "ident", &subject.ident } } };
-                if (!read_texts(*about, parts, 3, allocator_))
-                    return std::unexpected(malformed("a message's subject"));
-                extras_->keep(path + "/subject", *about, subject_keys);
-            }
-            extras_->keep(path, item, message_keys);
-            state_.messages.push_back(std::move(kept));
+            if (auto loaded = load_message(item); !loaded)
+                return loaded;
         }
     }
     if (const json::Value* list = root.find("read"); list != nullptr)
@@ -890,7 +915,238 @@ Result<void> DurableMessageStore::load()
             state_.read.push_back(ReadMark { std::move(*user), *seq });
         }
     }
+    auto views = strings_of(root, "views", allocator_);
+    if (!views)
+        return std::unexpected(views.error());
+    state_.views = std::move(*views);
+    return load_images(root);
+}
+
+Result<void> DurableMessageStore::load_message(const json::Value& item)
+{
+    Kept kept(allocator_);
+    StoredMessage& message = kept.message;
+    String from(allocator_);
+    String image(allocator_);
+    const std::array<TextMember, 13> texts { { { "id", &message.id }, { "from", &from },
+        { "client_id", &message.client_id }, { "body", &message.body }, { "by", &message.by },
+        { "user", &message.user }, { "language", &message.language }, { "reply_to", &message.reply_to },
+        { "level", &message.level }, { "author", &message.author }, { "device", &message.device },
+        { "display", &message.display }, { "image", &image } } };
+    auto read    = read_texts(item, texts, 4, allocator_);
+    auto created = integer_of(item, "created", 0);
+    auto expires = optional_integer_of(item, "expires");
+    auto seq     = seq_of(item);
+    auto to      = strings_of(item, "to", allocator_);
+    auto hidden  = flag_of(item, "hidden", false);
+    auto removed = strings_of(item, "removed", allocator_);
+    if (!read || !created || !expires || !seq || !to || !hidden || !removed
+        || (from != "server" && from != "account")
+        || (!image.empty() && !detail::hex_decode(image, message.image.emplace())))
+        return std::unexpected(malformed("a message"));
+    message.from_server = from == "server";
+    message.created     = *created;
+    message.expires     = *expires;
+    message.seq         = *seq;
+    kept.to             = std::move(*to);
+    kept.hidden         = *hidden;
+    kept.removed        = std::move(*removed);
+    state_.seq          = std::max(state_.seq, message.seq);
+    const String path   = path_of("message", message.id, allocator_);
+    if (const json::Value* about = item.find("subject"); about != nullptr)
+    {
+        StoredSubject& subject = message.subject.emplace(allocator_);
+        const std::array<TextMember, 3> parts { { { "kind", &subject.kind },
+            { "platform", &subject.platform }, { "ident", &subject.ident } } };
+        if (!read_texts(*about, parts, 3, allocator_))
+            return std::unexpected(malformed("a message's subject"));
+        extras_->keep(path + "/subject", *about, subject_keys);
+    }
+    if (auto rich = read_part(item, "rich", message.rich, path + "/rich", *extras_, allocator_); !rich)
+        return rich;
+    if (auto actions = read_part(item, "actions", message.actions, path + "/actions", *extras_, allocator_);
+        !actions)
+        return actions;
+    if (const json::Value* list = item.find("known"); list != nullptr)
+    {
+        if (!list->is_array())
+            return std::unexpected(malformed("a message's accounts"));
+        for (const json::Value& entry : list->items())
+        {
+            StoredRecipient& account = kept.known.emplace_back();
+            const std::array<TextMember, 2> names { { { "user", &account.user },
+                { "choice", &account.choice } } };
+            auto named    = read_texts(entry, names, 1, allocator_);
+            auto seen     = optional_integer_of(entry, "seen");
+            auto answered = integer_of(entry, "answered", 0);
+            if (!named || !seen || !answered)
+                return std::unexpected(malformed("a message's accounts"));
+            account.seen     = *seen;
+            account.answered = *answered;
+            extras_->keep(path + "/known:" + account.user, entry, known_keys);
+        }
+    }
+    extras_->keep(path, item, message_keys);
+    state_.messages.push_back(std::move(kept));
     return {};
+}
+
+Result<void> DurableMessageStore::load_images(const json::Value& root)
+{
+    const json::Value* list = root.find("images");
+    if (list == nullptr)
+        return {};
+    if (!list->is_array())
+        return std::unexpected(malformed("images"));
+    for (const json::Value& item : list->items())
+    {
+        KeptImage& kept = state_.images.emplace_back();
+        String sha256(allocator_);
+        const std::array<TextMember, 2> texts { { { "sha256", &sha256 }, { "type", &kept.image.type } } };
+        auto read   = read_texts(item, texts, 2, allocator_);
+        auto width  = integer_of(item, "width", 0);
+        auto height = integer_of(item, "height", 0);
+        auto size   = integer_of(item, "size", 0);
+        auto came   = integer_of(item, "came", 0);
+        auto used   = flag_of(item, "used", false);
+        if (!read || !width || !height || !size || !came || !used || *width < 1 || *height < 1 || *size < 1
+            || !detail::hex_decode(sha256, kept.image.sha256))
+            return std::unexpected(malformed("a message's image"));
+        kept.image.width  = static_cast<std::uint64_t>(*width);
+        kept.image.height = static_cast<std::uint64_t>(*height);
+        kept.image.size   = static_cast<std::uint64_t>(*size);
+        kept.came         = *came;
+        kept.used         = *used;
+        extras_->keep(path_of("image", sha256, allocator_), item, image_keys);
+    }
+    return {};
+}
+
+bool DurableMessageStore::keeps_parts() const noexcept
+{
+    return name_.size() <= messages_name_limit;
+}
+
+String DurableMessageStore::blob_of(const Digest& sha256) const
+{
+    String out(name_, allocator_);
+    out.push_back('.');
+    detail::hex_encode(sha256, out);
+    return out;
+}
+
+// The bytes first: an image the messages' blob names has its own.
+Result<void> DurableMessageStore::keep_bytes(const Digest& sha256, std::span<const std::byte> data)
+{
+    if (auto newer = refuse_newer(blob_state_); !newer)
+        return newer;
+    return blobs_->write(
+        blob_of(sha256), std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
+}
+
+Result<std::optional<Vector<std::byte>>> DurableMessageStore::bytes_of(
+    const Digest& sha256, const Allocator& allocator)
+{
+    const auto held = blobs_->read(blob_of(sha256), message_image_limit, allocator);
+    if (!held)
+        return std::unexpected(held.error());
+    if (!*held)
+        return std::optional<Vector<std::byte>> {};
+    const auto bytes = std::as_bytes(std::span(**held));
+    return std::optional<Vector<std::byte>>(std::in_place, bytes.begin(), bytes.end(), allocator);
+}
+
+void DurableMessageStore::drop_bytes(const Digest& sha256) noexcept
+{
+    // Bytes that could not be erased are named by nothing: the same image sent again takes their place
+    if (!blobs_->remove(blob_of(sha256)))
+        return;
+}
+
+void DurableMessageStore::write_kept(json::Writer& w, const Kept& kept) const
+{
+    const StoredMessage& message = kept.message;
+    const String path            = path_of("message", message.id, allocator_);
+    w.begin_object();
+    w.key("id");
+    w.string(message.id);
+    w.key("from");
+    w.string(message.from_server ? "server" : "account");
+    write_text(w, "by", message.by);
+    write_text(w, "user", message.user);
+    w.key("client_id");
+    w.string(message.client_id);
+    w.key("created");
+    w.number(message.created);
+    w.key("body");
+    w.string(message.body);
+    write_text(w, "language", message.language);
+    write_text(w, "reply_to", message.reply_to);
+    if (message.subject)
+    {
+        w.key("subject");
+        w.begin_object();
+        w.key("kind");
+        w.string(message.subject->kind);
+        w.key("platform");
+        w.string(message.subject->platform);
+        w.key("ident");
+        w.string(message.subject->ident);
+        extras_->write(w, path + "/subject");
+        w.end_object();
+    }
+    write_text(w, "level", message.level);
+    if (message.expires)
+    {
+        w.key("expires");
+        w.number(*message.expires);
+    }
+    write_text(w, "author", message.author);
+    write_text(w, "device", message.device);
+    w.key("seq");
+    w.number(message.seq);
+    if (message.user.empty())
+        write_strings(w, "to", kept.to);
+    if (kept.hidden)
+    {
+        w.key("hidden");
+        w.boolean(true);
+    }
+    write_text(w, "display", message.display);
+    write_part(w, "rich", message.rich, path + "/rich", *extras_);
+    if (message.image)
+        write_text(w, "image", hex_of(*message.image, allocator_));
+    write_part(w, "actions", message.actions, path + "/actions", *extras_);
+    if (!kept.removed.empty())
+        write_strings(w, "removed", kept.removed);
+    if (!kept.known.empty())
+    {
+        w.key("known");
+        w.begin_array();
+        for (const StoredRecipient& account : kept.known)
+        {
+            w.begin_object();
+            w.key("user");
+            w.string(account.user);
+            if (account.seen)
+            {
+                w.key("seen");
+                w.number(*account.seen);
+            }
+            if (!account.choice.empty())
+            {
+                w.key("choice");
+                w.string(account.choice);
+                w.key("answered");
+                w.number(account.answered);
+            }
+            extras_->write(w, path + "/known:" + account.user);
+            w.end_object();
+        }
+        w.end_array();
+    }
+    extras_->write(w, path);
+    w.end_object();
 }
 
 Result<void> DurableMessageStore::changed()
@@ -908,57 +1164,7 @@ Result<void> DurableMessageStore::changed()
     w.key("messages");
     w.begin_array();
     for (const Kept& kept : state_.messages)
-    {
-        const StoredMessage& message = kept.message;
-        const String path            = path_of("message", message.id, allocator_);
-        w.begin_object();
-        w.key("id");
-        w.string(message.id);
-        w.key("from");
-        w.string(message.from_server ? "server" : "account");
-        write_text(w, "by", message.by);
-        write_text(w, "user", message.user);
-        w.key("client_id");
-        w.string(message.client_id);
-        w.key("created");
-        w.number(message.created);
-        w.key("body");
-        w.string(message.body);
-        write_text(w, "language", message.language);
-        write_text(w, "reply_to", message.reply_to);
-        if (message.subject)
-        {
-            w.key("subject");
-            w.begin_object();
-            w.key("kind");
-            w.string(message.subject->kind);
-            w.key("platform");
-            w.string(message.subject->platform);
-            w.key("ident");
-            w.string(message.subject->ident);
-            extras_->write(w, path + "/subject");
-            w.end_object();
-        }
-        write_text(w, "level", message.level);
-        if (message.expires)
-        {
-            w.key("expires");
-            w.number(*message.expires);
-        }
-        write_text(w, "author", message.author);
-        write_text(w, "device", message.device);
-        w.key("seq");
-        w.number(message.seq);
-        if (message.user.empty())
-            write_strings(w, "to", kept.to);
-        if (kept.hidden)
-        {
-            w.key("hidden");
-            w.boolean(true);
-        }
-        extras_->write(w, path);
-        w.end_object();
-    }
+        write_kept(w, kept);
     w.end_array();
     w.key("read");
     w.begin_array();
@@ -973,6 +1179,35 @@ Result<void> DurableMessageStore::changed()
         w.end_object();
     }
     w.end_array();
+    if (!state_.views.empty())
+        write_strings(w, "views", state_.views);
+    if (!state_.images.empty())
+    {
+        w.key("images");
+        w.begin_array();
+        for (const KeptImage& kept : state_.images)
+        {
+            const String sha256 = hex_of(kept.image.sha256, allocator_);
+            w.begin_object();
+            w.key("sha256");
+            w.string(sha256);
+            w.key("type");
+            w.string(kept.image.type);
+            w.key("width");
+            w.number(kept.image.width);
+            w.key("height");
+            w.number(kept.image.height);
+            w.key("size");
+            w.number(kept.image.size);
+            w.key("came");
+            w.number(kept.came);
+            w.key("used");
+            w.boolean(kept.used);
+            extras_->write(w, path_of("image", sha256, allocator_));
+            w.end_object();
+        }
+        w.end_array();
+    }
     w.end_object();
     auto saved = detail::write_blob(*blobs_, name_, text);
     if (saved && blob_state_ == DurableState::nothing)

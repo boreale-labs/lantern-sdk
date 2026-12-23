@@ -275,6 +275,7 @@ int main(int argc, char** argv)
     options.sync             = sync_store;
     options.activity         = activity_store;
     options.messages         = message_store;
+    options.message_parts    = lantern::MessageParts::all();
     options.about            = lantern::demo::about();
     options.secret           = secret;
     options.event_log        = event_log.get();
