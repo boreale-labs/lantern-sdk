@@ -40,6 +40,11 @@
   .pick a { min-height: 46px; padding: 6px 1px; border-radius: 14px; font-size: 14px; letter-spacing: -0.01em; }
 }
 @media (max-width: 350px) { .pick { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* What moves: the lanterns sway on their ropes, each in its own time. */
+.scene.live .sway { animation: sway 6.2s ease-in-out infinite alternate; }
+.scene.live .lantern:nth-of-type(3n) .sway { animation-duration: 7.4s; animation-delay: -3s; }
+.scene.live .lantern:nth-of-type(3n + 1) .sway { animation-duration: 5.6s; animation-delay: -1.7s; }
+@keyframes sway { from { transform: rotate(-3.6deg); } 50% { transform: rotate(0.6deg); } to { transform: rotate(3.2deg); } }
 /* The lantern of the language picked, or pointed at, shines more. */
 .halo { opacity: 0; transition: opacity 0.35s; }
 .lantern.lit .halo { opacity: 1; }
