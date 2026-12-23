@@ -51,28 +51,28 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 ([`tools/check_matrix.py`](../tools/check_matrix.py)).
 
 <!-- families:start -->
-| Family | Client | Server |
-|---|---|---|
-| `library` | ✓ | ✓ |
-| `titles` | ✓ | ✓ |
-| `changes` | ✓ | ✓ |
-| `sections` | ✓ | ✓ |
-| `homebrew` | ✓ | ✓ |
-| `saves` | ✓ | ✓ |
-| `cheats` | ✓ | ✓ |
-| `requests` | ✓ | ✓ |
-| `pairing` | ✓ | ✓ |
-| `signatures` | ✓ | ✓ |
-| `admin` | ✓ | ✓ |
-| `events` | ✓ | ✓ |
-| `peers` | ✓ | ✓ |
-| `sync` | ✓ | ✓ |
-| `encrypted_saves` | ✓ | ✓ |
-| `deltas` | ✓ | ✓ |
-| `account` | ✓ | ✓ |
-| `messages` | ✓ | ✓ |
-| `app_backups` | – | – |
-| `telemetry` | ✓ | ✓ |
+| Family            | Client | Server |
+| ----------------- | ------ | ------ |
+| `library`         | ✓      | ✓      |
+| `titles`          | ✓      | ✓      |
+| `changes`         | ✓      | ✓      |
+| `sections`        | ✓      | ✓      |
+| `homebrew`        | ✓      | ✓      |
+| `saves`           | ✓      | ✓      |
+| `cheats`          | ✓      | ✓      |
+| `requests`        | ✓      | ✓      |
+| `pairing`         | ✓      | ✓      |
+| `signatures`      | ✓      | ✓      |
+| `admin`           | ✓      | ✓      |
+| `events`          | ✓      | ✓      |
+| `peers`           | ✓      | ✓      |
+| `sync`            | ✓      | ✓      |
+| `encrypted_saves` | ✓      | ✓      |
+| `deltas`          | ✓      | ✓      |
+| `account`         | ✓      | ✓      |
+| `messages`        | ✓      | ✓      |
+| `app_backups`     | –      | –      |
+| `telemetry`       | ✓      | ✓      |
 <!-- families:end -->
 
 ## Installing
