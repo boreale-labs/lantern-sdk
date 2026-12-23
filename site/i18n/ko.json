@@ -170,5 +170,6 @@
   "lost_title": "밤 속에서 길을 잃었습니다",
   "lost_text": "이 페이지는 없거나 더 이상 없습니다.",
   "lost_back": "홈페이지로 돌아가기",
-  "lost_page_title": "페이지를 찾을 수 없습니다 · Lantern SDK"
+  "lost_page_title": "페이지를 찾을 수 없습니다 · Lantern SDK",
+  "foot_about": "MIT 라이선스의 무료 오픈 소스입니다."
 }

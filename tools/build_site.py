@@ -427,7 +427,7 @@ def page_footer(language: str, catalog: dict, root: str) -> str:
                                   (catalog["foot_demo"], f"{LANTERN_URL}demo/")]),
         (catalog["foot_help"], [(catalog["footer_issues"], f"{REPO}/issues"), (catalog["changelog"], f"{BLOB}/CHANGELOG.md"),
                                 (catalog["foot_security"], f"{REPO}/security/policy")]),
-    ], fine=catalog["footer_trademarks"])
+    ], about=[catalog["foot_about"]], fine=catalog["footer_trademarks"])
 
 
 def page_html(template: str, language: str, page: str, catalog: dict, data: dict, sections: dict) -> str:
