@@ -177,18 +177,19 @@ final class UnexpectedResponseException extends LanternException {
   const UnexpectedResponseException(this.message, [this.status]);
 }
 
-/// Sync without its user's consent (SPEC.md § 20.1): nothing of it is read or
-/// written, and the application asks first. Agreeing to one collection does
-/// not cover another (L-20.1-2).
+/// Sync (SPEC.md § 20.1) or telemetry (§ 5.10) without its user's consent:
+/// nothing of it is read, written or sent, and the application asks first.
+/// Agreeing to one collection, section or use does not cover another
+/// (L-20.1-2).
 final class ConsentRequiredException extends LanternException {
   @override
   final String message;
 
-  /// Sync without consent.
+  /// Sync or telemetry without consent.
   const ConsentRequiredException(this.message);
 
   @override
-  String toString() => "sync without the user's consent: $message";
+  String toString() => "without the user's consent: $message";
 }
 
 /// The generation a client kept is no longer the server's (SPEC.md § 20.3,

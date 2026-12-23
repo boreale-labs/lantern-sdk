@@ -26,6 +26,13 @@ const Set<String> _reviewed = {
   'src/server/respond.dart: return (value as Map<Object?, Object?>).cast<String, Object?>();',
   // guarded by the `is String` of the same expression
   'src/server/pairing.dart: final device = (raw[\'device\'] is String ? raw[\'device\'] as String : \'\')',
+  // the document the store itself wrote
+  'src/server/telemetry.dart: return found == null ? null : jsonDecode(found.\$2) as JsonObject;',
+  // what `_fields` has just checked: two weeks, a map, a day
+  'src/telemetry.dart: final first = weekStart(out[\'first_week\']! as String)!;',
+  'src/telemetry.dart: final last = weekStart(out[\'last_week\']! as String)!;',
+  'src/telemetry.dart: final weeks = title[\'weeks\']! as Map<Object?, Object?>;',
+  'src/telemetry.dart: consent: doc[\'consent\'] as String?,',
   // a read that is not `done`
   'src/web_transport.dart: yield (next.value! as JSUint8Array).toDart;',
 };

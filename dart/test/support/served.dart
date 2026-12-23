@@ -68,6 +68,10 @@ Future<Running> start({
   MessageStore? messages,
   MessageLimits messageLimits = const MessageLimits(),
   MessageParts messageParts = const MessageParts(),
+  TelemetryStore? telemetry,
+  TelemetrySettings telemetrySettings = const TelemetrySettings(
+    uses: telemetryUses,
+  ),
 }) async {
   final accounts = MemoryAccounts()
     ..insert(
@@ -118,6 +122,10 @@ Future<Running> start({
       messages: messages ?? (backups && pairs ? MemoryMessages() : null),
       messageLimits: messageLimits,
       messageParts: messageParts,
+      telemetry: telemetry ?? (backups && pairs ? MemoryTelemetry() : null),
+      telemetrySettings: backups && pairs
+          ? telemetrySettings
+          : const TelemetrySettings(),
       requests: backups && pairs ? MemoryRequests() : null,
       sync: sync && backups && pairs
           ? MemorySyncStore(clock: clock == null ? null : () => clock() * 1000)

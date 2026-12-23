@@ -681,8 +681,9 @@ Future<_Redeemed?> _redeem(
 extension AccountAdministration on LanternServer {
   /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
   /// devices, invitations, pairings approved and not yet collected, save
-  /// backups, requests, activity and messages. For an application's own pages; the administration
-  /// API's `DELETE` does the same after its checks.
+  /// backups, requests, activity, messages and telemetry. For an application's
+  /// own pages; the administration API's `DELETE` does the same after its
+  /// checks.
   ///
   /// Throws a [ServerProblem] of 404 for an unknown account, of 409 for one
   /// the store will not delete or when this server has no administration of
@@ -729,11 +730,13 @@ extension AccountAdministration on LanternServer {
         await _sweepImages(messages);
       });
     }
+    await telemetry?.forget(name);
     _hub?.wake(); // its streams end
   }
 
   /// Revokes a device's token, at once: its next request gets 401 and its
-  /// streams end (SPEC.md § 5.8, L-5.8-6). Notes it in its account's activity.
+  /// streams end (SPEC.md § 5.8, L-5.8-6), and the telemetry it sent last is
+  /// erased (L-5.10-33). Notes it in its account's activity.
   /// `false` when there is no such device.
   Future<bool> revokeDevice(String id) async {
     final gate = _pairingGate();
@@ -747,6 +750,7 @@ extension AccountAdministration on LanternServer {
       return false;
     }
     _hub?.wake();
+    await telemetry?.deviceGone(gone.account, gone.id);
     await _noteActivity(gone.account, gone.id, gone.device, 'signed_out');
     return true;
   }

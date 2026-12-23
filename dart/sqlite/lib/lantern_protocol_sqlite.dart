@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /// What a Lantern server keeps in SQLite files: [SqliteActivity] is the
-/// `ActivityStore` and [SqliteMessages] the `MessageStore` that survive a
-/// restart. The files are those of the Python, TypeScript, Rust and Go
+/// `ActivityStore`, [SqliteMessages] the `MessageStore` and [SqliteTelemetry]
+/// the `TelemetryStore` that survive a restart. The files are those of the Python, TypeScript, Rust and Go
 /// libraries: a server may be written again in another language and keep its
 /// own.
 ///
@@ -19,3 +19,4 @@ library;
 export 'src/activity.dart';
 export 'src/file.dart' show StoreSchemaException;
 export 'src/messages.dart';
+export 'src/telemetry.dart';

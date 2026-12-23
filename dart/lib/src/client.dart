@@ -33,8 +33,9 @@ import 'release.dart';
 import 'signatures.dart';
 import 'sync.dart';
 import 'system.dart';
+import 'telemetry.dart';
 import 'transport.dart';
-import 'vocabulary.dart' show families;
+import 'vocabulary.dart' show families, isHomebrewId;
 
 part 'client_account.dart';
 part 'client_admin.dart';
@@ -46,6 +47,7 @@ part 'client_saves.dart';
 part 'client_shelf.dart';
 part 'client_sources.dart';
 part 'client_sync.dart';
+part 'client_telemetry.dart';
 
 const int _errorBody = 1 << 16;
 const List<String> _missingWants = <String>['base', 'update', 'dlc'];
