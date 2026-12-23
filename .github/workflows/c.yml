@@ -3,10 +3,10 @@
 # C++ library built without exceptions too), MSVC and Xcode, its tests (unit,
 # against the specification's reference server, the header as C11, C17 and
 # C++, the ABI and the shared library's exports), the sanitizers,
-# the fuzz target, clang-tidy, the install, and its bindings: the Kotlin file
-# compiled and tested on the JVM against the JNI library, the Swift package on macOS, the
-# JNI glue with the NDK, the XCFramework built for the Apple platforms, and
-# the binary interface compared with the base's by abidiff.
+# the fuzz target, clang-tidy, the install, and its bindings: the Kotlin files
+# compiled and tested on the JVM against the JNI library, the Swift package on
+# Linux and on macOS, the JNI glue with the NDK, the XCFramework built for the
+# Apple platforms, and the binary interface compared with the base's by abidiff.
 name: c
 
 # Called by ci.yml when the C API's files change: its folder, the C++
@@ -394,7 +394,37 @@ jobs:
           cmake --build build
           test -f build/liblantern_jni.so
 
-  # Lantern.kt compiled (warnings are errors) and its tests run on the JVM,
+  # The Swift package of c/bindings/swift compiled (warnings are errors) and
+  # its tests run over the C library installed, as on macOS, whose runners are
+  # suspended at times. The Swift is the runner's.
+  swift:
+    name: swift (linux)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/cmake
+        with:
+          ccache: c-swift
+      - name: C library
+        run: |
+          cmake -S c -B build/swift -G Ninja -DCMAKE_BUILD_TYPE=Release -DLANTERN_C_BUILD_TESTS=OFF \
+            -DLANTERN_C_BUILD_EXAMPLES=OFF -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF
+          cmake --build build/swift
+          ccache --show-stats
+          cmake --install build/swift --prefix "$RUNNER_TEMP/prefix"
+      - name: Swift
+        run: |
+          swift --version
+          swift test --package-path c/bindings/swift -Xswiftc -warnings-as-errors \
+            -Xcc -I"$RUNNER_TEMP/prefix/include" -Xlinker -L"$RUNNER_TEMP/prefix/lib" \
+            -Xlinker -rpath -Xlinker "$RUNNER_TEMP/prefix/lib"
+
+  # The Kotlin files compiled (warnings are errors) and their tests run on the JVM,
   # through the JNI library of c/bindings/kotlin/src/main/c, over the real
   # C library: the specification's examples answered by a Transport of Kotlin.
   # The Gradle and the JDK are the runner's.

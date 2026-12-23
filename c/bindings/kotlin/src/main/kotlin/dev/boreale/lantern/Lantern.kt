@@ -2,10 +2,12 @@
 // (../c/lantern_jni.c): an example, not a package. It shows the shape a
 // binding takes: the app's HTTP stack (OkHttp, HttpURLConnection) as the
 // transport, a client that is closed, errors as exceptions. The rest of the
-// API follows the same pattern, one native function per C call: the
-// handshake with the server's icon, a page of apps with the console each is
-// for, the account and the messages are written, and the CI compiles the file
-// and runs its tests (c/bindings/kotlin/src/test) against the library.
+// API follows the same pattern, one native function per C call. This file has
+// the handshake with the server's icon, a page of apps with the console each is
+// for, the account and the messages; Messages.kt what a message holds beyond its
+// text, Saves.kt the encrypted saves, Sections.kt the lists of games, and
+// Telemetry.kt the telemetry. The CI compiles them and runs their tests
+// (c/bindings/kotlin/src/test) against the library.
 package dev.boreale.lantern
 
 /** What the server answered: its status, its header lines as name, value, name, value…, its body. */
@@ -71,27 +73,15 @@ data class AppsQuery(
 /** The account this device is of (SPEC.md 5.8); `unread` is null when the server does not count them. */
 data class Account(val name: String, val state: String, val device: String, val unread: Long?, val scopes: List<String>)
 
-/**
- * A message with the administrators (SPEC.md 5.9): `from` is "account" or
- * "server", and `read` is null for the account's own. Show `body` and `author`
- * as plain text, and open no address they hold unless the user asks.
- */
-data class Message(
-    val id: String,
-    val from: String,
-    val author: String,
-    val body: String,
-    val created: String,
-    val announcement: Boolean,
-    val read: Boolean?,
-)
-
-/** A page of messages, the newest first; `next` is the next call's cursor, "" on the last page. */
-data class MessagesPage(val items: List<Message>, val unread: Long, val next: String)
-
 /** A lantern_client: one thread at a time; close it when done. */
 class Client(origin: String, userAgent: String, platform: String?, transport: Transport) : AutoCloseable {
     private var handle: Long = Native.clientCreate(origin, userAgent, platform, transport)
+
+    /** The native client, for the functions of the other files. */
+    internal fun open(): Long {
+        check(handle != 0L) { "closed" }
+        return handle
+    }
 
     /** GET /.well-known/lantern; null for a handshake of a newer schema (SPEC.md 3.2). */
     fun handshake(): Server? {
@@ -135,8 +125,8 @@ class Client(origin: String, userAgent: String, platform: String?, transport: Tr
     /** The account of the token (SPEC.md 5.8); null for a document of a newer schema. */
     fun account(): Account? {
         check(handle != 0L) { "closed" }
-        val fields = Native.clientAccount(handle)?.map { it.decodeToString() } ?: return null
-        return Account(fields[0], fields[1], fields[2], fields[3].toLongOrNull(), fields.drop(4))
+        val fields = Fields(Native.clientAccount(handle) ?: return null)
+        return Account(fields.text(), fields.text(), fields.text(), fields.longOrNull(), fields.rest { text() })
     }
 
     /**
@@ -153,9 +143,8 @@ class Client(origin: String, userAgent: String, platform: String?, transport: Tr
     /** A page of the conversation with the administrators; null for a document of a newer schema. */
     fun messages(cursor: String? = null): MessagesPage? {
         check(handle != 0L) { "closed" }
-        val fields = Native.clientMessages(handle, cursor)?.map { it.decodeToString() } ?: return null
-        val items = fields.drop(2).chunked(MESSAGE_FIELDS).map(::message)
-        return MessagesPage(items, fields[1].toLong(), fields[0])
+        val fields = Fields(Native.clientMessages(handle, cursor) ?: return null)
+        return MessagesPage(next = fields.text(), unread = fields.long(), items = fields.list { message() })
     }
 
     /** What `sendMessage()` sends with a message: draw it once per message, and keep it with the draft. */
@@ -172,8 +161,7 @@ class Client(origin: String, userAgent: String, platform: String?, transport: Tr
     fun sendMessage(clientId: String, body: String, replyTo: String? = null): Message? {
         check(handle != 0L) { "closed" }
         require('\u0000' !in body) { "a message holds no NUL" }
-        val fields = Native.clientSendMessage(handle, clientId, body.encodeToByteArray(), replyTo) ?: return null
-        return message(fields.map { it.decodeToString() })
+        return Native.clientSendMessage(handle, clientId, body.encodeToByteArray(), replyTo)?.let { Fields(it).message() }
     }
 
     /** Marks as read the message `upTo` and all before it, on every device of the account. */
@@ -182,21 +170,11 @@ class Client(origin: String, userAgent: String, platform: String?, transport: Tr
         Native.clientMarkMessagesRead(handle, upTo)
     }
 
-    private fun message(fields: List<String>) = Message(
-        id = fields[0], from = fields[1], author = fields[2], body = fields[3], created = fields[4],
-        announcement = fields[5] == "true", read = fields[6].toBooleanStrictOrNull(),
-    )
-
     override fun close() {
         if (handle != 0L) {
             Native.clientFree(handle)
             handle = 0L
         }
-    }
-
-    private companion object {
-        /** The strings of a message, as lantern_jni.c flattens it (MESSAGE_FIELDS there). */
-        const val MESSAGE_FIELDS = 7
     }
 }
 
@@ -209,6 +187,12 @@ object Lantern {
         require(sha256.size == 32) { "a SHA-256 is 32 bytes" }
         return Native.shortForm(sha256)
     }
+
+    /** An id for this console (SPEC.md 5.10): draw one for each server and each account of it, and keep it. */
+    fun newConsoleId(): String = Native.newConsoleId()
+
+    /** The ISO 8601 week of a day of the console's own time zone ("2026-W52"), null for a day that is not. */
+    fun isoWeek(year: Int, month: Int, day: Int): String? = Native.isoWeek(year, month, day)
 }
 
 internal object Native {
@@ -228,12 +212,41 @@ internal object Native {
     external fun clientSetToken(handle: Long, token: String)
 
     // UTF-8 as bytes: a JNI string is modified UTF-8, which has no emoji
-    external fun clientAccount(handle: Long): Array<ByteArray>?
+    external fun clientAccount(handle: Long): ArrayList<ByteArray>?
     external fun clientSignOut(handle: Long): Boolean
-    external fun clientMessages(handle: Long, cursor: String?): Array<ByteArray>?
+    external fun clientMessages(handle: Long, cursor: String?): ArrayList<ByteArray>?
     external fun clientNewClientId(handle: Long): String
-    external fun clientSendMessage(handle: Long, clientId: String, body: ByteArray, replyTo: String?): Array<ByteArray>?
+    external fun clientSendMessage(
+        handle: Long, clientId: String, body: ByteArray, replyTo: String?,
+    ): ArrayList<ByteArray>?
     external fun clientMarkMessagesRead(handle: Long, upTo: String)
+    external fun clientShowMessage(
+        handle: Long, id: String, actions: Int, screens: Int, most: Int, opening: Boolean, playing: Boolean,
+    ): ArrayList<ByteArray>
+    external fun clientMessageImage(handle: Long, id: String): ByteArray?
+    external fun clientAnswerMessage(handle: Long, id: String, choice: String)
+    external fun clientShareViews(handle: Long, share: Boolean)
+    external fun clientSaySeen(handle: Long, ids: Array<ByteArray?>): Boolean
+    external fun saveKeyGenerate(): ByteArray
+    external fun saveKeyFromPhrase(phrase: String): ByteArray
+    external fun saveKeyPhrase(key: ByteArray): String
+    external fun saveKeyId(key: ByteArray): String
+    external fun saveKeySeal(key: ByteArray, archive: ByteArray): ByteArray
+    external fun clientSaves(handle: Long, titleId: String?): ArrayList<ByteArray>?
+    external fun clientUploadSave(handle: Long, titleId: String, sealed: ByteArray): ArrayList<ByteArray>?
+    external fun clientOpenSave(handle: Long, id: String, key: ByteArray): ByteArray
+    external fun clientSections(handle: Long): ArrayList<ByteArray>?
+    external fun newConsoleId(): String
+    external fun isoWeek(year: Int, month: Int, day: Int): String?
+    external fun clientPlanTelemetry(handle: Long, agreement: ByteArray?): ArrayList<ByteArray>?
+    external fun clientAnswerTelemetry(handle: Long, agreement: ByteArray?, sections: Int, uses: Int): ByteArray
+    external fun clientSendTelemetry(
+        handle: Long, agreement: ByteArray, console: String, homebrew: String, app: Array<ByteArray?>,
+        system: Array<ByteArray?>?, apps: Array<ByteArray?>?, homebrews: Array<ByteArray?>?, play: Array<ByteArray?>?,
+    ): ArrayList<ByteArray>
+    external fun clientStopTelemetry(
+        handle: Long, agreement: ByteArray, console: String, homebrew: String, section: Int, use: Int,
+    ): ArrayList<ByteArray>
     external fun clientFree(handle: Long)
     external fun serverCreate(
         uid: String, name: String, base: String, scheme: String, fields: Array<String>, versionCodes: LongArray,

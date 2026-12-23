@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { contentDigest } from "../../src/index.ts";
+import { AccountError } from "../../src/server/index.ts";
 import { ALL, type Answer, cid, GAME, NEW, Shelf } from "../shelf.ts";
 
 const EVERY = [...ALL, "sync.read", "sync.write", "app_backups"];
@@ -163,4 +164,59 @@ test("two accounts are deleted at once", async () => {
   assert.equal(await erase(shelf, "noa"), 204); // it does not wait for the other
   letGo();
   assert.equal(await first, 204);
+});
+
+test("the server's own pages delete an account and all it has (L-5.7-6, L-5.7-7)", async () => {
+  const shelf = await open();
+  for (const [what, [, , ready]] of Object.entries(WRITES)) {
+    const { status, json } = await (await ready(shelf))();
+    assert.ok(status === 200 || status === 201, `${what}: ${JSON.stringify(json)}`);
+  }
+  await shelf.write("noa");
+  await shelf.app.deleteAccount("lea");
+  assert.equal((await shelf.call("lea", "GET", "/account")).status, 401);
+  await shelf.accounts.createUser("lea", EVERY);
+  await shelf.pair("lea", "lea-console", EVERY);
+  for (const [what, [path, list]] of Object.entries(WRITES))
+    assert.deepEqual((await shelf.call("lea", "GET", path)).json[list], [], what);
+  assert.deepEqual((await shelf.call("lea", "GET", "/account/activity")).items, []);
+  assert.equal((await shelf.call("noa", "GET", "/messages")).items.length, 1); // the others keep theirs
+});
+
+test("deleteAccount() waits for the writes under way (L-5.7-7)", async () => {
+  const shelf = await open();
+  const { reached, letGo } = hold(shelf, "lea");
+  const written = shelf.write();
+  await reached;
+  const erased = shelf.app.deleteAccount("lea");
+  await Promise.race([erased, sleep(100)]);
+  letGo();
+  assert.equal((await written).status, 201);
+  await erased;
+  await shelf.accounts.createUser("lea", EVERY);
+  await shelf.pair("lea", "lea-console", EVERY);
+  assert.deepEqual((await shelf.call("lea", "GET", "/messages")).items, []);
+});
+
+test("a token approved and not yet collected goes with its account, for whoever takes its name", async () => {
+  const shelf = await open();
+  const { desk } = shelf.app;
+  assert.ok(desk !== undefined);
+  const [hers, his] = [desk.start("tablet", ["library"], undefined), desk.start("phone", ["library"], undefined)];
+  await desk.approve(hers, "lea");
+  await desk.approve(his, "noa");
+  await shelf.app.deleteAccount("lea");
+  assert.equal(desk.peek(hers.poll), undefined);
+  assert.equal(typeof desk.poll(his.poll)?.["token"], "string");
+});
+
+test("an account that is not there, and one the store does not delete", async () => {
+  const shelf = await open();
+  const refused = (status: number, code: string) => (e: unknown) =>
+    e instanceof AccountError && e.status === status && e.code === code;
+  await assert.rejects(shelf.app.deleteAccount("nobody"), refused(404, "not_found"));
+  Object.defineProperty(shelf.accounts, "deleteUser", { value: undefined });
+  await assert.rejects(shelf.app.deleteAccount("lea"), refused(409, "conflict"));
+  assert.equal((await shelf.call("ada", "DELETE", "/admin/users/lea?confirm=lea")).status, 409);
+  assert.equal((await shelf.call("lea", "GET", "/account")).status, 200); // it is still there
 });

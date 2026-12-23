@@ -983,7 +983,9 @@ What `LanternApp` serves, with `accounts`:
 - deleting an account (§ 5.7): `?confirm=` repeating its name, never the
   caller's own, its devices, invitations, save backups, uploads, its apps' own backups, requests,
   activity, telemetry, messages, sync data and events with it, at once (`Accounts.deleteUser`; a store without it
-  answers 409). A `SqliteEventHub` overwrites what it erases, in its file and in its log;
+  answers 409). `await app.deleteAccount(name)` does it from the server's own pages, for an account your page
+  confirmed: `AccountError` 404 when there is none, 409 when the store does not delete it. Calling the store's
+  `deleteUser` alone would leave the rest to whoever takes the name next. A `SqliteEventHub` overwrites what it erases, in its file and in its log;
 - the account (§ 5.8): `GET /account` for any active token, its devices and its activity for the scope `account`,
   the device's new name, and signing out, a frozen account's device too. When each device last came is kept to
   the minute; its key and its address are never shown. Activity is kept only with `activity` (`true`, or an

@@ -151,11 +151,30 @@ c/tools/xcframework.sh [build/xcframework]
 
 `bindings/swift` is a Swift package over the library, with a module map
 (`module CLantern`): an example of a binding, built and tested by the CI on
-macOS against the library installed (see its `Package.swift`). An app on
+Linux and macOS against the library installed (see its `Package.swift`). An app on
 iOS brings its own transport (URLSession) and keeps credentials in the
 keychain through the callbacks below. Its `Client` reads the handshake and the
 server's icon, a page of apps with whether each is for the console the app
-runs on, the account and its messages, writes one, and signs out.
+runs on, the account and its messages, writes one, and signs out. Beside it:
+
+- `Messages.swift`: what a message holds beyond its text (blocks, an image,
+  buttons), what this app may show of it (`message.shown()`), an answer, and the
+  views its user agreed to share. A message sent to chosen consoles says so
+  (`targeted`), and `shown().stop` leads to stopping that.
+- `Saves.swift`: a save key and its phrase, an archive sealed on the device,
+  sent, listed and opened again.
+- `Sections.swift`: the shelves, and which of them are lists of games
+  (`ranking`), with their weeks.
+- `Telemetry.swift`: what to ask, the agreement as the JSON the app keeps, a
+  document with only what was agreed to, and the stop of a use, of a section or
+  of all of it.
+
+```swift
+let plan = try client.planTelemetry(kept)              // kept: nil when never asked
+if let ask = plan.ask {                                // show the screen, nothing ticked beforehand
+    kept = try client.answerTelemetry(kept, sections: ticked.sections, uses: ticked.uses)
+}
+```
 
 `LibraryServer.swift` is the server side of it: a `LibraryServer` over a few
 apps held in memory, whose `handle(method:target:headers:body:)` is
@@ -169,11 +188,13 @@ that calls `handle()` in the process. Like the C server, it must not call
 ### Android: JNI
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
-stack, errors as exceptions; the same calls as the Swift one's) and
-`lantern_jni.c`, its JNI side, one native method per C call. Names and messages
+stack, errors as exceptions), with `Messages.kt`, `Saves.kt`, `Sections.kt` and
+`Telemetry.kt` for the same calls as the Swift files of these names, and its JNI
+side (`lantern_jni.c`, `lantern_jni_account.c`, `lantern_jni_telemetry.c`), one
+native method per call. Names and messages
 cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
 another way. It is a Gradle
-build too: the CI (`kotlin` in `c.yml`) compiles the file with warnings as
+build too: the CI (`kotlin` in `c.yml`) compiles the files with warnings as
 errors and runs `src/test` on the JVM against the real library (the
 specification's examples answered by a Kotlin `Transport`), and builds the JNI
 library with the NDK for `arm64-v8a` and `x86_64`. Nothing of it is published.
@@ -1322,8 +1343,9 @@ the reference server.
 - **The header** compiled alone as C11, C17 and C++23 with every warning,
   and **the ABI** (`tools/abi_dump.py --check`, with the library's exports;
   `tools/abi_compare.py` against the base's build).
-- **The bindings**: the Kotlin file compiled and its JVM tests run through
-  the JNI library, the Swift package's tests on macOS, the XCFramework built.
+- **The bindings**: the Kotlin files compiled and their JVM tests run through
+  the JNI library, the Swift package's tests on Linux and macOS, the
+  XCFramework built.
 - **Fuzzing** (`tests/fuzz/`, libFuzzer, the `fuzz` preset): one target,
   `lantern_c_fuzz_readers`, gives the C functions that read bytes they did
   not write (a digest field, an invitation link, a date, discovery and peer
@@ -1340,7 +1362,10 @@ the reference server.
 - The server's other slices: a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity, the messages and the telemetry have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
   Until they are there, `lantern_server_*` offers the families listed above, not these.
 - The Swift and Kotlin bindings are examples, not packages: an app copies
-  the pattern, or a later binding builds on it.
+  the pattern, or a later binding builds on it. Their `LibraryServer` is
+  anonymous, over apps in memory: the server's side of the accounts (messages
+  written to chosen consoles, the telemetry kept, the rankings made) is in the C
+  API alone.
 
 ## Layout
 
@@ -1351,5 +1376,5 @@ the reference server.
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
 | `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, telemetry, a small server), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |
