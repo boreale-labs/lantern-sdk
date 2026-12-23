@@ -567,6 +567,36 @@ public sealed class MessagePartsTests
         Assert.Equal(["m_2"], await IdsAsync(store));
     }
 
+    // L-5.9-48, L-5.9-51
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheConsolesAMessageWasChosenFor(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var store = stores.Messages;
+        var console = new StoredTarget("console-1", "org.example.shelf", "Switch");
+        var notes = console with { Homebrew = "org.example.notes" };
+        var other = console with { Console = "console-2", Device = "Deck" };
+        async Task Holds(string? user, params (string Id, StoredTarget[] Targets)[] expected)
+        {
+            var kept = await store.TargetsAsync(user);
+            Assert.Equal(expected.Select(e => e.Id), kept.Keys.Order(StringComparer.Ordinal));
+            Assert.All(expected, e => Assert.Equal(e.Targets, kept[e.Id]));
+        }
+
+        await store.AddAsync(Letter(1), [], [console, notes, other]);
+        await store.AddAsync(Letter(2, "ada"), [], [console]);
+        await store.AddAsync(Letter(3), []);
+        await Holds("lea", ("m_1", [console, notes, other]));
+        await store.UntargetAsync(new TelemetryKey("lea", console.Console, console.Homebrew));
+        await Holds(null, ("m_1", [notes, other]), ("m_2", [console])); // one console by one app, of one account
+        await store.UntargetAsync(null);
+        await Holds(null, ("m_1", []), ("m_2", []));
+        await store.ForgetAsync("ada");
+        await Holds(null, ("m_1", []));
+    }
+
     // L-5.9-46
     [Theory]
     [InlineData(false)]

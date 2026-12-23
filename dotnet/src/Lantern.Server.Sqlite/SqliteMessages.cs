@@ -92,6 +92,14 @@ public sealed class SqliteMessages : IMessageStore, IDisposable
         )
         """;
 
+    /// <summary>What came after those, in the same way: the messages chosen by telemetry, with their consoles as a JSON list.</summary>
+    private const string Targets = """
+        CREATE TABLE IF NOT EXISTS message_targets (
+            message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            targets TEXT NOT NULL
+        )
+        """;
+
     private static readonly JsonSerializerOptions Plain = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly SqliteFile _file;
@@ -104,13 +112,16 @@ public sealed class SqliteMessages : IMessageStore, IDisposable
         _file = new SqliteFile(path, "messages", Schema, Tables);
         try
         {
-            if (!Has("SELECT 1 FROM sqlite_master WHERE name = 'message_images'"))
+            foreach (var (last, tables) in new[] { ("message_images", Added), ("message_targets", Targets) })
             {
-                _file.Write(() =>
+                if (!Has("SELECT 1 FROM sqlite_master WHERE name = $name", ("$name", last)))
                 {
-                    _file.Execute(Added.ReplaceLineEndings("\n"));
-                    return 0;
-                });
+                    _file.Write(() =>
+                    {
+                        _file.Execute(tables.ReplaceLineEndings("\n"));
+                        return 0;
+                    });
+                }
             }
         }
         catch
@@ -138,6 +149,12 @@ public sealed class SqliteMessages : IMessageStore, IDisposable
         using var document = JsonDocument.Parse(text);
         return [.. document.RootElement.EnumerateArray().Select(item)];
     }
+
+    private static JsonObject Json(StoredTarget target) =>
+        new() { ["console"] = target.Console, ["homebrew"] = target.Homebrew, ["device"] = target.Device };
+
+    private static StoredTarget Target(JsonElement kept) =>
+        new(kept.GetProperty("console").GetString()!, kept.GetProperty("homebrew").GetString()!, kept.GetProperty("device").GetString()!);
 
     private static StoredMessage Read(SqliteDataReader row) => new(
         row.GetString(0), row.GetString(1), row.GetString(2), SqliteFile.Text(row, 3), row.GetString(4), SqliteFile.Time(row, 5), row.GetString(6))
@@ -172,7 +189,8 @@ public sealed class SqliteMessages : IMessageStore, IDisposable
     private long ReadUpTo(string user) => _file.Scalar<long>("SELECT seq FROM message_read WHERE user = $user", ("$user", user));
 
     /// <inheritdoc />
-    public ValueTask<StoredMessage> AddAsync(StoredMessage message, IReadOnlyCollection<string> accounts, CancellationToken cancellationToken = default)
+    public ValueTask<StoredMessage> AddAsync(
+        StoredMessage message, IReadOnlyCollection<string> accounts, IReadOnlyList<StoredTarget>? targets = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
         return ValueTask.FromResult(_file.Write(() =>
@@ -214,6 +232,11 @@ public sealed class SqliteMessages : IMessageStore, IDisposable
                 _file.Execute(
                     "INSERT INTO message_parts VALUES ($message, $display, $rich, $image, $actions)",
                     ("$message", message.Id), ("$display", message.Display), ("$rich", rich), ("$image", message.Image), ("$actions", actions));
+            }
+
+            if (Written(targets, Json) is { } chosen)
+            {
+                _file.Execute("INSERT INTO message_targets VALUES ($message, $targets)", ("$message", message.Id), ("$targets", chosen));
             }
 
             return message with { Seq = seq };
@@ -392,6 +415,36 @@ public sealed class SqliteMessages : IMessageStore, IDisposable
             LEFT JOIN message_answers a ON a.message = $id AND a.user = u.user ORDER BY u.user
             """,
             ("$id", id)));
+
+    private List<(string Message, List<StoredTarget> Targets)> TargetsOf(string? user) => _file.All(
+        r => (r.GetString(0), Listed(r.GetString(1), Target)!),
+        "SELECT t.message, t.targets FROM message_targets t JOIN messages m ON m.id = t.message WHERE $user IS NULL OR m.user = $user",
+        ("$user", user));
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyDictionary<string, IReadOnlyList<StoredTarget>>> TargetsAsync(string? user, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<IReadOnlyDictionary<string, IReadOnlyList<StoredTarget>>>(
+            TargetsOf(user).ToDictionary(t => t.Message, t => (IReadOnlyList<StoredTarget>)t.Targets, StringComparer.Ordinal));
+
+    /// <inheritdoc />
+    public ValueTask UntargetAsync(TelemetryKey? key, CancellationToken cancellationToken = default)
+    {
+        _file.Write(() =>
+        {
+            foreach (var (message, targets) in TargetsOf(key?.User))
+            {
+                if (targets.RemoveAll(t => key is null || (t.Console == key.Console && t.Homebrew == key.Homebrew)) > 0)
+                {
+                    _file.Execute(
+                        "UPDATE message_targets SET targets = $targets WHERE message = $message",
+                        ("$targets", Written(targets, Json)), ("$message", message));
+                }
+            }
+
+            return 0;
+        });
+        return ValueTask.CompletedTask;
+    }
 
     /// <inheritdoc />
     public ValueTask KeepImageAsync(StoredImage image, ReadOnlyMemory<byte> data, long time, CancellationToken cancellationToken = default)

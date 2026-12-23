@@ -301,7 +301,7 @@ public sealed partial class LanternServer
         _forms = new Sealer(secret);
         _gate = options.Auth is null ? null : new Gate(options.Auth);
         _telemetry = options is { Telemetry: { } telemetry, Auth: { } known }
-            ? new TelemetryRecords(telemetry, options.TelemetrySettings ?? new TelemetrySettings(), known, _clock)
+            ? new TelemetryRecords(telemetry, options.TelemetrySettings ?? new TelemetrySettings(), known, _clock, UnchosenAsync)
             : null;
         _saves = options.Saves;
         _requests = options.Requests;

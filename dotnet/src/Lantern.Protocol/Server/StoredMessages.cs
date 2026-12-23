@@ -122,6 +122,12 @@ public sealed record StoredRecipient(string User, bool Views)
     public long? Answered { get; init; }
 }
 
+/// <summary>A console that a message was chosen for by its telemetry (L-5.9-48).</summary>
+/// <param name="Console">The console of its entry (SPEC.md § 5.10).</param>
+/// <param name="Homebrew">The app of its entry.</param>
+/// <param name="Device">The name of the device that sent it.</param>
+public sealed record StoredTarget(string Console, string Homebrew, string Device);
+
 /// <summary>A message names an image that its store does not have (<see cref="IMessageStore.AddAsync"/>).</summary>
 public sealed class NoSuchImageException : Exception
 {
@@ -154,9 +160,11 @@ public interface IMessageStore
     /// Keeps a message as the newest, and gives it with its <see cref="StoredMessage.Seq"/>; <paramref name="accounts"/>: the
     /// accounts an announcement reaches, those that exist now (L-5.9-17). When the same <see cref="StoredMessage.From"/>
     /// and <see cref="StoredMessage.By"/> already have one with this <c>client_id</c>, gives that one and keeps nothing.
+    /// <paramref name="targets"/>: the consoles it was chosen for by their telemetry, <c>null</c> for a message that was not.
     /// </summary>
     /// <exception cref="NoSuchImageException">Its <see cref="StoredMessage.Image"/> is not one the store has: nothing is kept.</exception>
-    ValueTask<StoredMessage> AddAsync(StoredMessage message, IReadOnlyCollection<string> accounts, CancellationToken cancellationToken = default);
+    ValueTask<StoredMessage> AddAsync(
+        StoredMessage message, IReadOnlyCollection<string> accounts, IReadOnlyList<StoredTarget>? targets = null, CancellationToken cancellationToken = default);
 
     /// <summary>The message a sender wrote with this <c>client_id</c>, or <c>null</c>.</summary>
     ValueTask<StoredMessage?> FindAsync(string from, string by, string clientId, CancellationToken cancellationToken = default);
@@ -220,6 +228,18 @@ public interface IMessageStore
     /// <summary>The accounts a message was written to, by name, those that removed it included.</summary>
     ValueTask<IReadOnlyList<StoredRecipient>> RecipientsAsync(string id, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// The consoles that the messages chosen by telemetry were chosen for, by the id of the message: those of an account's
+    /// conversation, or every one (<c>null</c>). A message whose consoles all stopped is there, with none.
+    /// </summary>
+    ValueTask<IReadOnlyDictionary<string, IReadOnlyList<StoredTarget>>> TargetsAsync(string? user, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Takes a console, by its entry, out of the targets of its account's messages, which stay (L-5.9-51); <c>null</c> takes
+    /// every console out of everyone's.
+    /// </summary>
+    ValueTask UntargetAsync(TelemetryKey? key, CancellationToken cancellationToken = default);
+
     /// <summary>Keeps an image that a message may name; one already kept has just come again (L-5.9-36).</summary>
     ValueTask KeepImageAsync(StoredImage image, ReadOnlyMemory<byte> data, long time, CancellationToken cancellationToken = default);
 
@@ -245,6 +265,7 @@ public sealed class MemoryMessages : IMessageStore
     private readonly Dictionary<(string Id, string User), (string Choice, long Time)> _answers = [];
     private readonly Dictionary<(string Id, string User), long> _seen = [];
     private readonly HashSet<string> _views = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<StoredTarget>> _targets = new(StringComparer.Ordinal); // of the messages chosen by telemetry, by their id
     private readonly Dictionary<string, Kept> _images = new(StringComparer.Ordinal);
     private long _seq;
 
@@ -252,7 +273,8 @@ public sealed class MemoryMessages : IMessageStore
     private sealed record Kept(StoredImage Image, byte[] Data, long Came, bool Used);
 
     /// <inheritdoc />
-    public ValueTask<StoredMessage> AddAsync(StoredMessage message, IReadOnlyCollection<string> accounts, CancellationToken cancellationToken = default)
+    public ValueTask<StoredMessage> AddAsync(
+        StoredMessage message, IReadOnlyCollection<string> accounts, IReadOnlyList<StoredTarget>? targets = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
         lock (_lock)
@@ -272,6 +294,11 @@ public sealed class MemoryMessages : IMessageStore
             if (kept.User is null)
             {
                 _to[kept.Id] = new HashSet<string>(accounts, StringComparer.Ordinal);
+            }
+
+            if (targets is not null)
+            {
+                _targets[kept.Id] = [.. targets];
             }
 
             return ValueTask.FromResult(kept);
@@ -513,6 +540,31 @@ public sealed class MemoryMessages : IMessageStore
     }
 
     /// <inheritdoc />
+    public ValueTask<IReadOnlyDictionary<string, IReadOnlyList<StoredTarget>>> TargetsAsync(string? user, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult<IReadOnlyDictionary<string, IReadOnlyList<StoredTarget>>>(_messages
+                .Where(m => _targets.ContainsKey(m.Id) && (user is null || m.User == user))
+                .ToDictionary(m => m.Id, m => (IReadOnlyList<StoredTarget>)[.. _targets[m.Id]], StringComparer.Ordinal));
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask UntargetAsync(TelemetryKey? key, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            foreach (var m in _messages.Where(m => key is null || m.User == key.User))
+            {
+                _targets.GetValueOrDefault(m.Id)?.RemoveAll(t => key is null || (t.Console == key.Console && t.Homebrew == key.Homebrew));
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
     public ValueTask KeepImageAsync(StoredImage image, ReadOnlyMemory<byte> data, long time, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(image);
@@ -573,6 +625,7 @@ public sealed class MemoryMessages : IMessageStore
         {
             _to.Remove(id);
             _removed.Remove(id);
+            _targets.Remove(id);
         }
 
         Without(_answers, k => gone.Contains(k.Id));

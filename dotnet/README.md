@@ -83,7 +83,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.Server.LanternServer` | A server of one library, with no web framework: `HandleAsync(ServerRequest)` gives a `ServerReply` (handshake, `apps`, `apps/missing`, `files/{id}` with `Range`), with ETag and `304`, gzip, CORS, HSTS, cursors sealed by HMAC and errors as `application/problem+json`. `ServerOptions` carries its identity, limits, clock and random bytes; `LanternLibrary` is what it serves (`MemoryLibrary` keeps apps in memory) |
 | `Lantern.Server.ServerAuth` | How the server knows who calls (`ServerOptions.Auth`, none by default: the library is then served to everyone and a token is a `401`): `IAccounts` and `ITokens` (`MemoryAccounts`, `MemoryTokens`; a token is kept by its SHA-256, `TokenStore.Hash`), `Public`, `BearerOnly` (`false` asks every token to be bound to a device key), `Skew`, `TokenLifetime`, the limits on pairing (`PairRate`, `PairAttempts`, `PairInterval`, `PairExpires`), `Admin` (`IAccountAdmin`: the invitations a device pairs with, SPEC.md § 5.5) and `Approver` (`IApprover`: who is signed in on the pairing page, `PairPath`) |
 | `LanternServer` (pairing) | `PendingPairings`, `PairingByCode` (a wrong code counts against the address), `ApprovePairingAsync` (narrowed by what the device asked, what the approver gives and what the account holds) and `RefusePairing`: no password goes through the server's routes, the application approves, or its `IApprover` lets the page do it |
-| `LanternServer` (account and messages) | With `ServerOptions.Auth`, any device reads its own account; `Activity` (`IActivityStore`, `MemoryActivity`) and `ActivityDays` keep what its devices did, `Messages` (`IMessageStore`, `MemoryMessages`) and `MessageLimits` carry messages with the administrators, and `MessageParts` what these may put beyond a text. `WriteMessageAsync`, `EveryMessageAsync`, `MessageCountsAsync`, `SetMessagePartsAsync`, `KeepMessageImageAsync`, `MessageRecipientsAsync`, `NoteActivityAsync`, `ActivityOfAsync` and `RevokeDeviceAsync` are for the application's own pages |
+| `LanternServer` (account and messages) | With `ServerOptions.Auth`, any device reads its own account; `Activity` (`IActivityStore`, `MemoryActivity`) and `ActivityDays` keep what its devices did, `Messages` (`IMessageStore`, `MemoryMessages`) and `MessageLimits` carry messages with the administrators, and `MessageParts` what these may put beyond a text. `WriteMessageAsync`, `EveryMessageAsync`, `MessageCountsAsync`, `SetMessagePartsAsync`, `KeepMessageImageAsync`, `MessageRecipientsAsync`, `WriteToConsolesAsync` (to those chosen by telemetry, below), `NoteActivityAsync`, `ActivityOfAsync` and `RevokeDeviceAsync` are for the application's own pages |
 | `LanternServer` (telemetry) | `ServerOptions.Telemetry` (`ITelemetryStore`, `MemoryTelemetry`) and `TelemetrySettings` keep what the accounts' consoles say, for the uses the server's owner names; `LanternServer.Telemetry` (`TelemetryRecords`) reads it by use, changes the settings and erases (below) |
 | `Lantern.Server.ServerAbout`, `ServerText` | What the server says of itself (SPEC.md § 4.2, `ServerOptions.About`): who provides it, a text in one or several languages, a square icon, a website, the page of the accounts; checked when the server is made |
 | `Lantern.Server.DiscoveryResponder`, `DnssdAdvertiser` | The server's announcement (SPEC.md § 4.1): the UDP datagram on port 47115 (it answers local addresses only, and not more than five a second), and the DNS-SD records of `_lantern._tcp` (probe, announce, conflict, goodbye) written to the wire by hand |
@@ -163,7 +163,7 @@ var server = new LanternServer(library, new ServerOptions
 await server.WriteMessageAsync(new AdminMessageCreate { Schema = 1, ClientId = client.NewClientId(), Body = "It arrives on Friday.", User = "lea", Author = "Ada" });
 ```
 
-`ServerOptions.MessageParts` says what the administrators may put in a message beyond a text: `new MessageParts()` is everything (the level `quiet`, displays, text in blocks, an image, buttons, who saw it), `MessageParts.None`, or nothing given, a text alone. `SetMessagePartsAsync` changes it while the server runs: a part turned off leaves every message, those written before included, and turning `Views` off erases what was seen. An `IMessageStore` of your own has these methods to add (`AnswerAsync`, `SawAsync`, `RecipientsAsync`, `KeepImageAsync`…).
+`ServerOptions.MessageParts` says what the administrators may put in a message beyond a text: `new MessageParts()` is everything (the level `quiet`, displays, text in blocks, an image, buttons, who saw it), `MessageParts.None`, or nothing given, a text alone. `SetMessagePartsAsync` changes it while the server runs: a part turned off leaves every message, those written before included, and turning `Views` off erases what was seen. An `IMessageStore` of your own has these methods to add (`AnswerAsync`, `SawAsync`, `RecipientsAsync`, `KeepImageAsync`, `TargetsAsync`, `UntargetAsync`…, and what `AddAsync` is given).
 
 **What survives a restart.** `SqliteActivity`, `SqliteMessages` and `SqliteTelemetry` keep the activity, the messages and the telemetry in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript, Rust and Go stores: a server written again in another language keeps its own. A link in the file's place is refused, and so is a file written by a newer version (`StoreSchemaException`), which is left as it is. A file of messages from a version before their parts gains the tables for them and keeps its schema. Several processes may open a new file at the same moment: each waits for the others, about 5 seconds at most. Dispose the stores once the server no longer uses them. Everything named `Memory…` forgets at a restart.
 
@@ -251,7 +251,23 @@ await server.Telemetry.SweepAsync();   // once a day
 - Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent last, an account's deletion, and the owner's withdrawing of a use or a section. `SqliteTelemetry` overwrites what it erases, in its file and in its journal.
 - What is older than `Days` goes when something is read or sent, and at `SweepAsync`. An entry past `Entries` for one account gets `413`, and none is dropped. Nothing of a document is logged, or said in an error.
 - Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
-- Choosing the readers of a message by telemetry (§ 5.9) is not there yet: such a message is refused.
+- With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```csharp
+  var old = new List<StoredTelemetry>();
+  foreach (var entry in await server.Telemetry.EntriesAsync(use: "messages"))
+  {
+      if (await server.Telemetry.DocumentAsync(entry.Key, "messages") is { System.Version: "22.5.0" })   // your own condition
+      {
+          old.Add(entry);
+      }
+  }
+
+  var draft = new AdminMessageCreate { Schema = 1, ClientId = keptWithTheDraft, Body = "System 23.0.1 is out." };
+  var sent = await server.WriteToConsolesAsync(draft, old);   // one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was chosen, or agreed anew, is left out: compare what was sent with what was asked. The same `ClientId` again finishes a send that failed midway, and writes nothing twice. Whenever the use stops, by its user, by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted to the route with `targeted` or `targets` is refused (L-5.9-49).
 
 ## Examples
 

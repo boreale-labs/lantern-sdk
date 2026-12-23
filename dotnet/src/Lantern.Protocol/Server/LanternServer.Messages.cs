@@ -26,6 +26,9 @@ public sealed partial class LanternServer
     /// <summary>Whether the store may hold views although none are taken: those of before, to erase at the first use (L-5.9-58).</summary>
     private bool _viewsLeft = true;
 
+    /// <summary>Whether the store may hold consoles although no telemetry is taken: those of before, to take out at the first use (L-5.9-51).</summary>
+    private bool _targetsLeft = true;
+
     [GeneratedRegex("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\\z", RegexOptions.CultureInvariant)]
     private static partial Regex LanguageTagPattern();
 
@@ -86,6 +89,12 @@ public sealed partial class LanternServer
         {
             await store.StopViewsAsync(ct).ConfigureAwait(false);
             _viewsLeft = false;
+        }
+
+        if (_targetsLeft && _telemetry is null)
+        {
+            await store.UntargetAsync(null, ct).ConfigureAwait(false);
+            _targetsLeft = false;
         }
 
         if (now || PurgeDue("messages"))
@@ -252,9 +261,10 @@ public sealed partial class LanternServer
 
     /// <summary>
     /// The message kept, and whether it is new. The same <c>client_id</c> again gives the one already kept, and counts for
-    /// nothing (L-5.9-9); with another content, 409 (L-5.9-10).
+    /// nothing (L-5.9-9); with another content, 409 (L-5.9-10). <paramref name="targets"/>: as <see cref="IMessageStore.AddAsync"/>.
     /// </summary>
-    private Task<(StoredMessage Kept, bool Made)> KeepMessageAsync(StoredMessage draft, IReadOnlyCollection<string> to, CancellationToken ct)
+    private Task<(StoredMessage Kept, bool Made)> KeepMessageAsync(
+        StoredMessage draft, IReadOnlyCollection<string> to, IReadOnlyList<StoredTarget>? targets, CancellationToken ct)
     {
         var store = MessagesOf();
         (StoredMessage, bool) Replayed(StoredMessage old) => old.SameContent(draft)
@@ -298,7 +308,7 @@ public sealed partial class LanternServer
             StoredMessage kept;
             try
             {
-                kept = await store.AddAsync(draft, to, ct).ConfigureAwait(false);
+                kept = await store.AddAsync(draft, to, targets, ct).ConfigureAwait(false);
             }
             catch (NoSuchImageException)
             {
@@ -335,6 +345,22 @@ public sealed partial class LanternServer
     }
 
     private async Task<(StoredMessage Kept, bool Made)> WriteAsServerAsync(JsonElement document, string by, CancellationToken ct)
+    {
+        var (kept, made, to) = await KeepAsServerAsync(document, by, null, ct).ConfigureAwait(false);
+        if (made)
+        {
+            await MessageEventAsync(to, kept, ct).ConfigureAwait(false);
+        }
+
+        return (kept, made);
+    }
+
+    /// <summary>
+    /// <see cref="WriteAsServerAsync"/> without the event, with the accounts to tell; <paramref name="targets"/>: as
+    /// <see cref="IMessageStore.AddAsync"/>.
+    /// </summary>
+    private async Task<(StoredMessage Kept, bool Made, IReadOnlyList<string> To)> KeepAsServerAsync(
+        JsonElement document, string by, IReadOnlyList<StoredTarget>? targets, CancellationToken ct)
     {
         var gate = PairingGate();
         if (document.TryGetProperty("targeted", out _) || document.TryGetProperty("targets", out _))
@@ -397,13 +423,8 @@ public sealed partial class LanternServer
         IReadOnlyList<string> to = user is not null
             ? [user]
             : [.. (gate.Auth.Admin is { } admin ? await admin.UsersAsync(ct).ConfigureAwait(false) : throw Conflict("This server cannot list its accounts: write to one.")).Select(u => u.Name)];
-        var (kept, made) = await KeepMessageAsync(draft, user is null ? to : [], ct).ConfigureAwait(false);
-        if (made)
-        {
-            await MessageEventAsync(to, kept, ct).ConfigureAwait(false);
-        }
-
-        return (kept, made);
+        var (kept, made) = await KeepMessageAsync(draft, user is null ? to : [], targets, ct).ConfigureAwait(false);
+        return (kept, made, to);
     }
 
     /// <summary>
@@ -574,9 +595,10 @@ public sealed partial class LanternServer
     /// <summary>
     /// A message as its account sees it, or, without <paramref name="read"/>, as the administrators do: with whose
     /// conversation it is, and without what the account read. Of what it holds beyond its text, what this server announces
-    /// now (L-5.9-25). <paramref name="chosen"/>: the account's own answer.
+    /// now (L-5.9-25). <paramref name="chosen"/>: the account's own answer; <paramref name="targets"/>: the consoles of a message
+    /// chosen by telemetry.
     /// </summary>
-    private async Task<Message> MessageForAsync(Caller caller, StoredMessage m, long? read, CancellationToken ct, long? schema = null, string? chosen = null) => new()
+    private async Task<Message> MessageForAsync(Caller caller, StoredMessage m, long? read, CancellationToken ct, long? schema = null, string? chosen = null, IReadOnlyList<StoredTarget>? targets = null) => new()
     {
         Schema = schema,
         Id = m.Id,
@@ -597,17 +619,20 @@ public sealed partial class LanternServer
         Rich = m.Rich is { } rich && rich.Count <= MessageParts.Rich ? rich : null,
         Image = await ImageForAsync(m, ct).ConfigureAwait(false),
         Actions = await ActionsForAsync(caller, m, chosen, ct).ConfigureAwait(false),
+        Targeted = targets is null ? null : true,
+        Targets = TargetsFor(targets),
     };
 
     private async Task<(List<Message> Items, Page<StoredMessage> Page)> MessagePageAsync(
-        Dictionary<string, string> q, Caller caller, List<StoredMessage> found, long? read, string scope, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? chosen = null)
+        Dictionary<string, string> q, Caller caller, List<StoredMessage> found, long? read, string scope,
+        IReadOnlyDictionary<string, IReadOnlyList<StoredTarget>> targets, CancellationToken ct, IReadOnlyDictionary<string, string>? chosen = null)
     {
         var page = AdminPage(q, found, m => [-m.Seq], scope); // the newest first
         var items = new List<Message>();
         foreach (var m in page.Items)
         {
-            items.Add(await MessageForAsync(caller, m, read, ct, chosen: chosen?.GetValueOrDefault(m.Id)).ConfigureAwait(false));
+            items.Add(await MessageForAsync(
+                caller, m, read, ct, chosen: chosen?.GetValueOrDefault(m.Id), targets: targets.GetValueOrDefault(m.Id)).ConfigureAwait(false));
         }
 
         return (items, page);
@@ -621,11 +646,13 @@ public sealed partial class LanternServer
         var q = Query(request);
         if (request.Method != "POST")
         {
-            var (found, read, answers) = await _messagesLock.RunAsync(async () => (
+            await SettleTargetsAsync(user, ct).ConfigureAwait(false);
+            var (found, read, answers, targets) = await _messagesLock.RunAsync(async () => (
                 await ViewHeldAsync(store, user, ct).ConfigureAwait(false),
                 await store.ReadUpToAsync(user, ct).ConfigureAwait(false),
-                await store.AnswersAsync(user, ct).ConfigureAwait(false))).ConfigureAwait(false);
-            var (items, page) = await MessagePageAsync(q, caller, found, read, Listings.ScopeOf(new JsonArray("messages", user)), ct, answers).ConfigureAwait(false);
+                await store.AnswersAsync(user, ct).ConfigureAwait(false),
+                await store.TargetsAsync(user, ct).ConfigureAwait(false))).ConfigureAwait(false);
+            var (items, page) = await MessagePageAsync(q, caller, found, read, Listings.ScopeOf(new JsonArray("messages", user)), targets, ct, answers).ConfigureAwait(false);
             var (unread, quiet) = UnreadOf(found, read);
             return JsonReply(request, 200, new Messages
             {
@@ -640,7 +667,7 @@ public sealed partial class LanternServer
 
         // level, expires, author, announcement, device and the parts beyond a text are not the account's to give (L-5.9-4, L-5.9-11)
         var draft = Draft(DocumentOf(request, caps: MessageCaps), "account", user, user) with { Device = caller.Device };
-        var (kept, made) = await KeepMessageAsync(draft, [], ct).ConfigureAwait(false);
+        var (kept, made) = await KeepMessageAsync(draft, [], null, ct).ConfigureAwait(false);
         if (made)
         {
             await MessageEventAsync([user], kept, ct).ConfigureAwait(false);
@@ -802,8 +829,13 @@ public sealed partial class LanternServer
         if (request.Method != "POST")
         {
             var user = q.GetValueOrDefault("user");
-            var found = (await EveryMessageAsync(user, ct).ConfigureAwait(false)).ToList();
-            var (items, page) = await MessagePageAsync(q, caller, found, null, Listings.ScopeOf(new JsonArray("admin-messages", user)), ct).ConfigureAwait(false);
+            var store = MessagesOf();
+            await SettleTargetsAsync(null, ct).ConfigureAwait(false);
+            var (found, targets) = await _messagesLock.RunAsync(async () => (
+                await EveryHeldAsync(store, user, ct).ConfigureAwait(false),
+                await store.TargetsAsync(user, ct).ConfigureAwait(false))).ConfigureAwait(false);
+            var (items, page) = await MessagePageAsync(
+                q, caller, found, null, Listings.ScopeOf(new JsonArray("admin-messages", user)), targets, ct).ConfigureAwait(false);
             return JsonReply(request, 200, new AdminMessages { Schema = Documents.Schema, Items = items, Total = page.Total, Next = page.Next }.ToJson());
         }
 
