@@ -29,11 +29,11 @@ def rope(x0: float, y0: float, x1: float, y1: float) -> tuple[str, list[tuple[fl
 
 def lantern(x: float, y: float, language: str) -> str:
     """A lit lantern hung at (x, y); its `halo` shows once the visitor picked its language (site/assets/sdk.js)."""
-    return (f'<g class="lantern" data-lantern="{language}" transform="translate({x:.1f} {y:.1f}) scale(1.25)">'
+    return (f'<g class="lantern" data-lantern="{language}" transform="translate({x:.1f} {y:.1f}) scale(1.25)"><g class="sway">'
             f'<circle class="halo" cy="17" r="44" fill="url(#s-glow)"/><circle cy="17" r="26" fill="url(#s-glow)"/>'
             '<path class="s-line" stroke-width="1.6" d="M0 0V6"/>'
             '<path class="s-build" d="M-5.5 5.5H5.5L9.5 10.5H-9.5Z"/><rect class="s-window" x="-7.5" y="10.5" width="15" height="17" rx="2.5"/>'
-            '<rect class="s-build" x="-9" y="26.5" width="18" height="3.6" rx="1.5"/></g>')
+            '<rect class="s-build" x="-9" y="26.5" width="18" height="3.6" rx="1.5"/></g></g>')
 
 
 def place(languages: tuple[str, ...]) -> str:
@@ -43,7 +43,7 @@ def place(languages: tuple[str, ...]) -> str:
     points = [point for _, four in ropes for point in four]
     trees = "".join(landscape.pine(x, h) for x, h in ((330, 118), (372, 164), (408, 96), (1040, 132), (1078, 178), (1120, 104)))
     posts = "".join(f'<path class="s-build" d="M{x - 3} {POST_TOP - 8}h6l1.5 {GROUND - POST_TOP + 8}h-9Z"/>' for x in POSTS)
-    workshop = landscape.glow(MIDDLE, 430, 190) + (
+    workshop = landscape.glow(MIDDLE, 430, 190) + landscape.smoke(786, RIDGE) + (
         # the chimney, the walls, then the roof with its wide eaves
         f'<path class="s-build" d="M776 {RIDGE + 2}h20v44h-20Z"/>'
         f'<path class="s-build" d="M626 {GROUND}V{EAVE - 10}L{MIDDLE} {RIDGE + 8}L814 {EAVE - 10}V{GROUND}Z"/>'
