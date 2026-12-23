@@ -192,6 +192,7 @@ var originForm = regexpOrigin()
 
 // Server is the http.Handler of a Lantern library.
 type Server struct {
+	underway underway
 	lib      Library
 	uid      string
 	name     string
@@ -663,6 +664,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 	if len(offered) == 0 {
 		return NotFound("This server does not offer it.")
 	}
+	r, end := s.begin(w, r)
+	defer end()
 	acct, p := s.account(r)
 	if p != nil {
 		return p

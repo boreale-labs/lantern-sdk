@@ -301,6 +301,11 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 	case err != nil:
 		return s.fail(r, err)
 	}
+	// What had read its token may still write for the account; this request is one, and does not wait for itself.
+	endWork(r)
+	if err := s.underway.settle(ctx); err != nil {
+		return s.fail(r, err)
+	}
 	s.desk.ForgetUser(name)
 	s.wakeStreams() // its streams end (L-18.1-8)
 	if s.sync != nil {

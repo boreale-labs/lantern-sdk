@@ -168,7 +168,7 @@ func readBodyUpTo(r *http.Request, limit int64) ([]byte, *Problem) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		return nil, badRequest("The body could not be read.")
+		return nil, bodyFailed(err)
 	}
 	if int64(len(body)) > limit {
 		return nil, NewProblem(413, "too_large", "At most "+strconv.FormatInt(limit, 10)+" bytes here.")

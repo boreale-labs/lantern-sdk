@@ -394,7 +394,7 @@ func readBytes(r *http.Request, limit int64, what string) ([]byte, *Problem) {
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		return nil, badRequest("The body could not be read.")
+		return nil, bodyFailed(err)
 	}
 	if int64(len(data)) > limit {
 		return nil, NewProblem(413, "too_large", what)
