@@ -24,7 +24,7 @@
 Client and server libraries for the [Lantern protocol](https://github.com/boreale-labs/lantern), the open, versioned REST/JSON protocol between console homebrews and the library servers people run at home for their own games. The specification lives at [lantern.boreale.dev](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme) and is pinned here as a submodule; the libraries share the same types, generated from its schemas.
 
 > [!WARNING]
-> **A draft.** The protocol is a draft (0.11) and these APIs change until 1.0. The libraries are complete for the draft and pass its conformance suite in CI. The versions are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases); no package is on a registry (PyPI, npm, pub.dev, NuGet) yet.
+> **A draft.** The protocol is a draft (0.11) and these APIs change until 1.0. The libraries are complete for the draft and pass its conformance suite in CI. The versions are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases); no package is on a registry (PyPI, npm, pub.dev, NuGet, crates.io) yet.
 
 ## ✨ Features
 
@@ -152,6 +152,8 @@ The versions are on [the releases page](https://github.com/boreale-labs/lantern-
 pip install ./lantern_protocol-<version>-py3-none-any.whl
 npm install ./lantern-protocol-<version>.tgz
 ```
+
+Rust and Dart can name the release's tag, `v<version>`, in a Git dependency instead ([Rust](rust/README.md), [Dart](dart/README.md)), and C# adds the downloaded folder as a NuGet source ([C#](dotnet/README.md)). The Go module has no version tag yet ([Go](go/README.md)).
 
 One version for the whole SDK, the same in every language, with notes by language: the C++ library and the C API as source and as CMake packages built for Linux x86_64, the Python, npm and Dart packages, and the NuGet packages of C#. PyPI, npm, pub.dev and NuGet will come later, under the names `lantern-protocol`, `lantern_protocol` (Dart) and `Lantern.Protocol`. Every file is built by this repository's CI from the tag, reproducibly, with its SBOM, and attested (SLSA build provenance, through Sigstore); the registries will get the packages by trusted publishing, without any token. [SECURITY.md](SECURITY.md#verifying-a-release) says how to check a file, [RELEASING.md](RELEASING.md) how a release is made.
 

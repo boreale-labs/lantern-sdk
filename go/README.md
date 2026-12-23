@@ -9,6 +9,8 @@
 go get github.com/boreale-labs/lantern-sdk/go
 ```
 
+The module has no version tag yet (`go/vX.Y.Z`), although the SDK has releases: this command takes the latest commit of `main`. To stay on a release, name the commit of its `v<version>` tag instead: `go get github.com/boreale-labs/lantern-sdk/go@<commit>`.
+
 Go 1.26 or later. The standard library and three modules: `golang.org/x/crypto` for the XChaCha20-Poly1305 of encrypted backups, `github.com/klauspost/compress` and `github.com/andybalholm/brotli` for the `zstd` and `br` codings of JSON responses (the client asks for `br, zstd, gzip` and reads any; the server answers with the one the client weighs most, `br` then `zstd` then `gzip` on a tie). A program that imports `lantern/server/sqlitestore`, and only that one, also gets `modernc.org/sqlite`: SQLite in Go, with no C compiler. Their licences: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Families
