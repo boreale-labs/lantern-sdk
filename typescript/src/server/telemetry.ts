@@ -11,8 +11,31 @@
 import { isObject } from "../base.ts";
 import { utf8Length } from "../bytes.ts";
 import { canonicalJson } from "../canonical.ts";
-import { hasMainUse, MAIN_USES, type read, SECTIONS, USES, weekStart, weeksBetween } from "../telemetry.ts";
+import {
+  hasMainUse,
+  MAIN_USES,
+  needed,
+  RANKED_SECTIONS,
+  RANKINGS,
+  type read,
+  SECTIONS,
+  USES,
+  weekStart,
+  weeksBetween,
+} from "../telemetry.ts";
 import { HttpProblem, unauthorized } from "./http.ts";
+import {
+  countRankings,
+  type Game,
+  type GameDownload,
+  gameKey,
+  type NamedGame,
+  periodOf,
+  type Rankings,
+  rankingsDoc,
+  rankingsOf,
+  type Shared,
+} from "./rankings.ts";
 
 type Maybe<T> = T | Promise<T>;
 type Doc = Record<string, unknown>;
@@ -42,11 +65,22 @@ export interface TelemetrySettings {
   readonly historyDays: number | null;
   /** How many entries an account may have: 413 beyond, and none is dropped (64). */
   readonly entries: number;
+  /**
+   * `limits.rankings_accounts`, with the use `rankings`: how many accounts a game needs to be in a list, any number
+   * from 1, which suits people who know each other; 10 is a fair one where they do not (5). Who agreed to a higher
+   * number is not counted until they agree again (L-5.10-49).
+   */
+  readonly rankingsAccounts: number;
+  /** The lists given: all of `telemetry.RANKINGS` by default. */
+  readonly rankings: readonly string[];
+  /** The games that no list shows. */
+  readonly unranked: readonly Game[];
 }
 
 /** `settings` checked, with what they leave out: a RangeError outside § 5.10. */
 export function telemetrySettings(settings: Partial<TelemetrySettings> = {}): TelemetrySettings {
   const { sections = SECTIONS, uses = [], size = 1 << 20, days = 180, historyDays = 365, entries = 64 } = settings;
+  const { rankingsAccounts = 5, rankings = RANKINGS, unranked = [] } = settings;
   const some = (what: string, every: readonly string[], given: readonly string[]): string[] => {
     if (!Array.isArray(given) || given.some((x) => !every.includes(x)))
       throw new RangeError(`telemetry ${what} are of ${every.join(", ")}`);
@@ -59,9 +93,14 @@ export function telemetrySettings(settings: Partial<TelemetrySettings> = {}): Te
     days,
     historyDays,
     entries,
+    rankingsAccounts,
+    rankings: some("rankings", RANKINGS, rankings),
+    unranked: unranked.map(({ platform, titleId }) => ({ platform, titleId })),
   };
   if (out.uses.length > 0 && !hasMainUse(out.uses))
     throw new RangeError(`telemetry uses hold one of ${MAIN_USES.join(", ")}: the others only add to them`);
+  if (out.uses.includes("rankings") && !RANKED_SECTIONS.some((s) => out.sections.includes(s)))
+    throw new RangeError("telemetry sections hold play or apps for the use rankings, which reads no other");
   const within = (n: number, least: number, most = Number.MAX_SAFE_INTEGER): boolean =>
     Number.isSafeInteger(n) && n >= least && n <= most;
   if (
@@ -69,11 +108,12 @@ export function telemetrySettings(settings: Partial<TelemetrySettings> = {}): Te
       within(size, 1 << 16, TELEMETRY_MOST) &&
       within(days, 30, 366) &&
       (historyDays === null || within(historyDays, 1)) &&
-      within(entries, 1)
+      within(entries, 1) &&
+      within(rankingsAccounts, 1)
     )
   )
     throw new RangeError(
-      "telemetry limits: size 64 KiB to 4 MiB, days 30 to 366, historyDays 1 or more, or null, entries 1 or more (SPEC.md § 5.10)",
+      "telemetry limits: size 64 KiB to 4 MiB, days 30 to 366, historyDays 1 or more, or null, entries and rankingsAccounts 1 or more (SPEC.md § 5.10)",
     );
   return Object.freeze(out);
 }
@@ -109,6 +149,8 @@ export interface StoredTelemetry extends TelemetryKey {
   readonly historyDays: number | null;
   /** The history's size, in bytes. */
   readonly historySize: number;
+  /** The number of accounts its user was told; absent without the use `rankings`. */
+  readonly rankingsAccounts?: number;
   /** The order it was received in, which the store gives. */
   readonly seq: number;
 }
@@ -157,6 +199,13 @@ export interface TelemetryStore {
   ended(key: TelemetryKey): Maybe<string | undefined>;
   /** Erases all of an account, what it stopped included (SPEC.md § 5.7). */
   forget(user: string): Maybe<void>;
+  /**
+   * The rankings last kept, undefined when there are none: kept with the rest, so that a server that starts again does
+   * not count twice in a week (L-5.10-54).
+   */
+  rankings(): Maybe<Doc | undefined>;
+  /** Keeps these rankings in place of the last; undefined erases them. */
+  keepRankings(rankings: Doc | undefined): Maybe<void>;
 }
 
 /** What a store kept of a history as JSON; what is not of its form is left out. */
@@ -194,6 +243,7 @@ export class MemoryTelemetryStore implements TelemetryStore {
   readonly #kept = new Map<string, { entry: StoredTelemetry; document: string; history: string | undefined }>();
   readonly #ended = new Map<string, { user: string; consent: string }>();
   #seq = 0;
+  #rankings: string | undefined;
 
   entries(user?: string): StoredTelemetry[] {
     return [...this.#kept.values()]
@@ -236,6 +286,14 @@ export class MemoryTelemetryStore implements TelemetryStore {
     for (const [key, { entry }] of this.#kept) if (entry.user === user) this.#kept.delete(key);
     for (const [key, ended] of this.#ended) if (ended.user === user) this.#ended.delete(key);
   }
+
+  rankings(): Doc | undefined {
+    return this.#rankings !== undefined ? (JSON.parse(this.#rankings) as Doc) : undefined;
+  }
+
+  keepRankings(rankings: Doc | undefined): void {
+    this.#rankings = rankings !== undefined ? JSON.stringify(rankings) : undefined;
+  }
 }
 
 // The rules.
@@ -245,10 +303,20 @@ function shorter(a: number | null, b: number | null): number | null {
   return a === null ? b : b === null ? a : Math.min(a, b);
 }
 
-/** The uses that hold (L-5.10-22): none without one of view, statistics and messages. */
-function inEffect(uses: readonly string[], offered: readonly string[]): string[] {
-  const kept = USES.filter((u) => uses.includes(u) && offered.includes(u));
+/**
+ * The uses that hold (L-5.10-22): none without one of MAIN_USES, and not `rankings` where its user was `told` more
+ * accounts than the server asks for now (L-5.10-49).
+ */
+function inEffect(uses: readonly string[], settings: TelemetrySettings, told: number | undefined): string[] {
+  const ranked = told !== undefined && told <= settings.rankingsAccounts;
+  const kept = USES.filter((u) => uses.includes(u) && settings.uses.includes(u) && (u !== "rankings" || ranked));
   return hasMainUse(kept) ? kept : [];
+}
+
+/** The sections that these uses do not read (L-5.10-44). */
+function unread(uses: readonly string[]): string[] {
+  const read = needed(uses);
+  return SECTIONS.filter((s) => !read.includes(s));
 }
 
 /** A part of a document by what tells its items apart. */
@@ -390,6 +458,7 @@ export class TelemetryRecords {
       telemetry_size: size,
       telemetry_days: days,
       ...(history ? { telemetry_history_days: historyDays } : {}),
+      ...(uses.includes("rankings") ? { rankings_accounts: this.#settings.rankingsAccounts } : {}), // L-5.10-46
     };
   }
 
@@ -404,6 +473,9 @@ export class TelemetryRecords {
     this.#swept = this.now().getTime();
     const known = await this.#accounts.devices();
     for (const e of await this.store.entries()) await this.#settle(e, known);
+    // At once (L-5.10-56).
+    if (!this.#settings.uses.includes("rankings") && (await this.store.rankings()) !== undefined)
+      await this.store.keepRankings(undefined);
     this.#changed = false;
   }
 
@@ -448,7 +520,7 @@ export class TelemetryRecords {
       else await this.store.forget(e.user);
       return undefined;
     }
-    const uses = inEffect(e.uses, s.uses);
+    const uses = inEffect(e.uses, s, e.rankingsAccounts);
     const days = shorter(e.historyDays, s.historyDays);
     const endless = uses.includes("history") && e.since !== undefined && days === null;
     if (e.received < this.#minute(s.days) && !endless) {
@@ -458,10 +530,10 @@ export class TelemetryRecords {
     // A server that makes other uses of telemetry, none of which is this entry's, keeps nothing of the document; the
     // entry stays, for what was stopped is left out as long as the agreement is the same (L-5.10-30).
     const wanted = uses.length > 0 || s.uses.length === 0 ? s.sections : [];
-    const unwanted = SECTIONS.filter((x) => !wanted.includes(x));
+    const unwanted = SECTIONS.filter((x) => !wanted.includes(x) || !needed(uses).includes(x));
     const first = this.#firstDay(days);
     const aged = e.since !== undefined && (this.#changed || (first !== undefined && e.since < first));
-    if (uses.join() === e.uses.join() && !e.sections.some((x) => !wanted.includes(x)) && !aged) return e;
+    if (uses.join() === e.uses.join() && !unwanted.some((x) => e.sections.includes(x)) && !aged) return e;
     const document = (await this.store.document(e)) ?? {};
     for (const section of unwanted) delete document[section];
     const { since, ...rest } = e;
@@ -505,8 +577,10 @@ export class TelemetryRecords {
     was: StoredTelemetry | undefined,
   ): Promise<StoredTelemetry> {
     if (was?.uses.includes("messages") && !entry.uses.includes("messages")) await this.#accounts.unchosen?.(was);
+    const { rankingsAccounts: told, ...rest } = entry;
     const measured = {
-      ...entry,
+      ...rest,
+      ...(told !== undefined && entry.uses.includes("rankings") ? { rankingsAccounts: told } : {}),
       sections: SECTIONS.filter((s) => Object.hasOwn(document, s)),
       size: utf8Length(JSON.stringify(document)),
       historySize: history !== undefined ? utf8Length(JSON.stringify(history)) : 0,
@@ -533,30 +607,36 @@ export class TelemetryRecords {
 
   /**
    * The document kept, as it would be sent, its uses those in effect; undefined without such an entry, or, with `use`,
-   * when it is not in effect. Without `use`, it is for the account itself alone.
+   * when it is not in effect, and for `rankings` what that use reads (L-5.10-44). Without `use`, it is for the account
+   * itself alone.
    */
   async document(key: TelemetryKey, of: { use?: string } = {}): Promise<Doc | undefined> {
     return this.#alone(async () => {
       const e = await this.#find(key);
       if (e === undefined || (of.use !== undefined && !e.uses.includes(of.use))) return undefined;
+      const kept = (await this.store.document(e)) ?? {};
+      if (of.use !== undefined) for (const section of unread([of.use])) delete kept[section];
       return {
         consent: e.consent,
         uses: [...e.uses],
         refused: [...e.refused],
         ...(e.since !== undefined ? { history_days: e.historyDays } : {}),
-        ...(await this.store.document(e)),
+        ...(e.rankingsAccounts !== undefined ? { rankings_accounts: e.rankingsAccounts } : {}),
+        ...kept,
       };
     });
   }
 
   /**
    * The history of a console for an app; undefined when there is none, or, with `use` (`view`, `statistics` or
-   * `messages`), when that is not in effect. Without `use`, it is for the account itself alone (L-5.10-39).
+   * `messages`), when that is not in effect; the rankings read none. Without `use`, it is for the account itself alone
+   * (L-5.10-39).
    */
   async history(key: TelemetryKey, of: { use?: string } = {}): Promise<TelemetryHistory | undefined> {
     return this.#alone(async () => {
       const e = await this.#find(key);
-      if (e?.since === undefined || (of.use !== undefined && !e.uses.includes(of.use))) return undefined;
+      if (e?.since === undefined || of.use === "rankings" || (of.use !== undefined && !e.uses.includes(of.use)))
+        return undefined;
       return this.store.history(e);
     });
   }
@@ -600,6 +680,66 @@ export class TelemetryRecords {
     };
   }
 
+  // The rankings.
+
+  /**
+   * The rankings of the week, as the settings show them; undefined without the use `rankings`. They are counted the
+   * first time they are asked for in a week and kept until the next (L-5.10-54), but counted again when the owner
+   * raised the number of accounts; a lower one waits for the next week, and people agree to it first.
+   *
+   * `library` holds the only games ranked. `downloads(first, users)` gives what these accounts downloaded since that day
+   * (YYYY-MM-DD), and is asked only of those who agreed to it (L-5.10-41); undefined when the activity does not go back
+   * that far. It must not wait for another method of this class, which would wait for it. LanternApp.rankings() gives
+   * both.
+   */
+  async rankings(
+    library: Iterable<NamedGame>,
+    downloads: (first: string, users: readonly string[]) => Maybe<Iterable<GameDownload> | undefined> = () => undefined,
+  ): Promise<Rankings | undefined> {
+    return this.#alone(async () => {
+      const s = this.#settings;
+      if (!s.uses.includes("rankings")) {
+        await this.#sweepWhenDue();
+        return undefined;
+      }
+      const today = this.#minute().slice(0, 10);
+      const weeks = periodOf(today);
+      let kept = rankingsOf(await this.store.rankings());
+      if (kept?.period.join() !== [weeks[0], weeks.at(-1)].join() || kept.accounts < s.rankingsAccounts) {
+        await this.#sweep();
+        const shared = await this.#shared();
+        const users = new Set(shared.filter((x) => x.uses.includes("downloads")).map((x) => x.account));
+        const found = await downloads(weekStart(weeks[0]) as string, [...users]);
+        kept = countRankings(shared, s.rankingsAccounts, today, library, found);
+        await this.store.keepRankings(rankingsDoc(kept));
+      }
+      const readable: Record<string, boolean> = {
+        "most-played": s.sections.includes("play"),
+        rising: s.sections.includes("play"),
+        "most-installed": s.sections.includes("apps"),
+        "most-downloaded": s.uses.includes("downloads"),
+      };
+      const hidden = new Set(s.unranked.map(gameKey));
+      const shown = s.rankings.flatMap((kind): [string, Game[]][] => {
+        const games = readable[kind] ? kept.kinds[kind] : undefined;
+        return games !== undefined ? [[kind, games.filter((g) => !hidden.has(gameKey(g)))]] : [];
+      });
+      return { ...kept, kinds: Object.fromEntries(shown) };
+    });
+  }
+
+  /** What the consoles sent for the rankings. */
+  async #shared(): Promise<Shared[]> {
+    const out: Shared[] = [];
+    for (const e of await this.store.entries()) {
+      if (!e.uses.includes("rankings")) continue;
+      const { play, apps } = (await this.store.document(e)) ?? {};
+      const { user: account, platform, console: id, deviceId, uses, rankingsAccounts } = e;
+      out.push({ account, platform, console: id, deviceId, uses, rankingsAccounts, play, apps });
+    }
+    return out;
+  }
+
   // Writing.
 
   /**
@@ -629,7 +769,8 @@ export class TelemetryRecords {
       const stopped = old?.consent === doc.consent ? old.stopped : [];
       const uses = inEffect(
         doc.uses.filter((u) => !stopped.includes(u)),
-        s.uses,
+        s,
+        doc.rankings_accounts,
       );
       // L-5.10-23
       if (uses.length === 0)
@@ -643,7 +784,8 @@ export class TelemetryRecords {
       const given = doc as unknown as Doc;
       const document: Doc = { app: doc.app };
       for (const section of s.sections)
-        if (given[section] !== undefined && !stopped.includes(section)) document[section] = given[section];
+        if (given[section] !== undefined && !stopped.includes(section) && needed(uses).includes(section))
+          document[section] = given[section];
       const entry: StoredTelemetry = {
         user,
         console: id,
@@ -660,6 +802,7 @@ export class TelemetryRecords {
         size: 0,
         historyDays: uses.includes("history") ? (doc.history_days ?? null) : null,
         historySize: 0,
+        ...(doc.rankings_accounts !== undefined ? { rankingsAccounts: doc.rankings_accounts } : {}),
         seq: 0,
       };
       if (!uses.includes("history")) return [await this.#save(entry, document, undefined, old), old === undefined];
@@ -680,11 +823,12 @@ export class TelemetryRecords {
     const day = this.#minute().slice(0, 10);
     const kept = old?.since !== undefined ? await this.store.history(old) : undefined;
     const before = kept !== undefined ? ((await this.store.document(entry)) ?? {}) : {};
-    // Refused, a section goes from the history too.
-    const had = historyWithout(kept ?? historyOf(undefined), entry.refused);
+    // Refused or read no more, a section goes from the history too.
+    const out = [...entry.refused, ...unread(entry.uses)];
+    const had = historyWithout(kept ?? historyOf(undefined), out);
     const changes = [...had.changes];
     for (const part of PARTS) {
-      if (entry.refused.includes(part)) continue;
+      if (out.includes(part)) continue;
       if (document[part] === undefined) {
         if (before[part] !== undefined) changes.push({ day, part, known: false }); // not known is no change (L-5.10-16)
         continue;
@@ -727,7 +871,8 @@ export class TelemetryRecords {
       if (e === undefined) return false;
       const uses = inEffect(
         e.uses.filter((u) => u !== choice),
-        this.#settings.uses,
+        this.#settings,
+        e.rankingsAccounts,
       );
       if (e.uses.includes(choice) && uses.length === 0) {
         await this.#drop(e, e.consent);
@@ -735,10 +880,9 @@ export class TelemetryRecords {
       }
       const document = (await this.store.document(e)) ?? {};
       let history = uses.includes("history") ? await this.store.history(e) : undefined;
-      if ((SECTIONS as readonly string[]).includes(choice)) {
-        delete document[choice];
-        if (history !== undefined) history = historyWithout(history, [choice]);
-      }
+      const over = SECTIONS.filter((s) => s === choice || !needed(uses).includes(s));
+      for (const section of over) delete document[section];
+      if (history !== undefined) history = historyWithout(history, over);
       const { since, ...rest } = e;
       const stopped = e.stopped.includes(choice) ? e.stopped : [...e.stopped, choice];
       await this.#save(

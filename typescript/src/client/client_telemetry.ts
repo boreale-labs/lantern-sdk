@@ -97,6 +97,8 @@ export abstract class ClientTelemetry extends ClientMessages {
       body.consent !== agreed.consent ||
       !within(body.uses, send.uses) ||
       !within(sections, send.sections) ||
+      !within(sections, telemetering.needed(body.uses)) ||
+      (body.uses.includes("rankings") && body.rankings_accounts !== send.rankingsAccounts) ||
       (body.uses.includes("history") && telemetering.longer(body.history_days ?? null, send.historyDays))
     )
       throw new LanternError("this telemetry is not what its user agreed to: make it with telemetry.document()");

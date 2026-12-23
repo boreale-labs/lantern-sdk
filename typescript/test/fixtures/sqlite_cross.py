@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPOSITORY / "python" / "src"))
 from lantern._generated.models import ClientApp, RatingCap  # noqa: E402
 from lantern.server.activity import StoredActivity  # noqa: E402
 from lantern.server.messages import StoredImage, StoredMessage, Subject, Target  # noqa: E402
+from lantern.server.rankings import Rankings  # noqa: E402
 from lantern.server.sqlite_accounts import SqliteAccounts  # noqa: E402
 from lantern.server.sqlite_activity import SqliteActivity  # noqa: E402
 from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
@@ -315,6 +316,33 @@ def write_telemetry(path: str) -> None:
         store.drop(gone.key, gone.consent)
 
 
+def read_rankings(path: str) -> object:
+    """What the rankings add to that file: the number of accounts a user was told, and the last count."""
+    with SqliteTelemetry(path) as store:
+        return {"told": [e.rankings_accounts for e in store.entries()], "rankings": store.rankings()}
+
+
+def write_rankings(path: str) -> None:
+    with SqliteTelemetry(path) as store:
+        entry = StoredTelemetry(
+            user="lea",
+            console="k7Xc2Rj9TqLw4VbZs81NfA",
+            homebrew="org.example.exampleshelf",
+            platform="switch",
+            consent="Zk3vQ0s1T9bXhR7mWc2LpA",
+            received="2026-12-22T19:30:00Z",
+            device="Console du salon",
+            device_id="d_1",
+            uses=("rankings",),
+            sections=("play",),
+            size=75,
+            rankings_accounts=3,
+        )
+        store.save(entry, {"app": {}}, None)
+        found = {"most-played": (("switch", "0100ABCD00010000"),)}
+        store.keep_rankings(Rankings("2026-12-21", ("2026-W48", "2026-W51"), 3, found).to_json())
+
+
 READ = {
     "activity": read_activity,
     "messages": read_messages,
@@ -325,6 +353,7 @@ READ = {
     "requests": read_requests,
     "sync": read_sync,
     "telemetry": read_telemetry,
+    "rankings": read_rankings,
 }
 WRITE = {
     "activity": write_activity,
@@ -336,6 +365,7 @@ WRITE = {
     "requests": write_requests,
     "sync": write_sync,
     "telemetry": write_telemetry,
+    "rankings": write_rankings,
 }
 
 if __name__ == "__main__":

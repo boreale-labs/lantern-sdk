@@ -1,8 +1,9 @@
 import { SCHEMA } from "../base.ts";
-import type { CheatSet } from "../generated/models.ts";
+import type { CheatSet, Section } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import { CHEAT_SET, NOTE } from "../limits.ts";
 import { profile, titleIdOk } from "../profiles.ts";
+import { rankingOf } from "../telemetry.ts";
 import { BUILD_ID, CORE_ID, isPlatform } from "../vocabulary.ts";
 import { utc } from "./accounts.ts";
 import { CHEAT_BODY, CHEAT_HEX, CHEAT_LINE, CHEAT_SOURCE, fold, parse, plain } from "./app_common.ts";
@@ -170,16 +171,26 @@ export abstract class AppCheats extends AppTitles {
     const platform = platformOf(request);
     const hide = await this.hides(account);
     const apps = new Map((await this.library.apps()).map((a) => [a.id, a]));
-    const sections: Record<string, unknown>[] = [];
-    for (const section of (await this.library.sections?.(request.languages)) ?? []) {
+    const sections: Section[] = [];
+    for (const section of this.curates() ? ((await this.library.sections?.(request.languages)) ?? []) : []) {
+      if (rankingOf(section) !== undefined) continue; // not the library's to make: who agreed is known here (L-5.10-57)
       // Only the apps the caller sees, of its platform: a shelf left empty by that is left out.
       const ids = section.apps.filter((id) => {
         const a = apps.get(id);
         return a !== undefined && (platform === undefined || a.platform === platform) && !hide(a.platform, a.title_id);
       });
       if (ids.length === 0 && section.apps.length > 0) continue;
-      sections.push({ id: section.id, title: section.title, apps: ids });
+      const { id, title, kind, period, calculated } = section;
+      sections.push({
+        id,
+        title,
+        apps: ids,
+        ...(kind !== undefined ? { kind } : {}),
+        ...(period !== undefined ? { period } : {}),
+        ...(calculated !== undefined ? { calculated } : {}),
+      });
     }
+    sections.push(...(await this.rankingSections(account, platform, request.languages, hide)));
     return jsonResponse(request, { schema: SCHEMA, sections });
   }
 }
