@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -563,14 +564,21 @@ public sealed class ServerEventsTests
         Assert.Contains("event: ready", await stream.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
+    /// <summary>
+    /// Heartbeat is the longest silence a client may see, so the line leaves before it, not at it. 20 seconds and not
+    /// the least of 5, so that a slow machine keeps some seconds of margin. L-18.1-6
+    /// </summary>
     [Fact]
-    public async Task TheStreamSaysHeartbeatsWhenNothingHappens()
+    public async Task TheStreamSaysAHeartbeatBeforeItsLimitWhenNothingHappens()
     {
-        var rig = new Rig(new EventOptions { Heartbeat = 5 });
+        var rig = new Rig(new EventOptions { Heartbeat = 20 });
         var (token, _) = await rig.TokenAsync("mila", ["library"]);
         var (open, _) = await rig.AskAsync(token, "GET", Api + "/events");
-        var lines = await ReadAsync(open, l => l.Contains(": heartbeat"));
+        var started = Stopwatch.GetTimestamp();
+        var lines = await ReadAsync(open, l => l.Contains(": heartbeat"), seconds: 40);
+        var silence = Stopwatch.GetElapsedTime(started);
         Assert.Contains(": heartbeat", lines);
+        Assert.True(silence < TimeSpan.FromSeconds(20), $"the heartbeat came after {silence.TotalSeconds:0.00} s");
     }
 
     [Fact]

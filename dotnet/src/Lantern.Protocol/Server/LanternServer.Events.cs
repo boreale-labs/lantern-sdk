@@ -358,7 +358,9 @@ public sealed partial class LanternServer
         var opened = Stopwatch.GetTimestamp();
         var lifetime = TimeSpan.FromSeconds(options.Lifetime);
         var beat = opened;
-        var beating = TimeSpan.FromSeconds(options.Heartbeat);
+        // Heartbeat is the longest silence promised (L-18.1-6): the line leaves a fifth sooner, which leaves a slow
+        // machine and the network the time to carry it
+        var beating = TimeSpan.FromSeconds(options.Heartbeat) * 0.8;
         while (!ct.IsCancellationRequested)
         {
             var position = JournalPosition();
