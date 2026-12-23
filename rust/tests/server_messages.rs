@@ -2127,6 +2127,15 @@ mod sqlite {
                     assert_ne!(what, "messages");
                 }
             }
+            // The rankings', a tuple of statements, each on its line.
+            if let Some(added) = source.split("\n_RANKINGS = (\n").nth(1) {
+                for line in added.split("\n)\n").next().unwrap().lines() {
+                    let sql = line.trim().trim_end_matches(',').trim_matches('"');
+                    theirs.execute_batch(sql).unwrap();
+                }
+            } else {
+                assert_ne!(what, "telemetry");
+            }
             let ours = Connection::open(&path).unwrap();
             assert_eq!(layout(&ours), layout(&theirs));
         }

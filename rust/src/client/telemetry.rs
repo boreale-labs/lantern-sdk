@@ -5,7 +5,7 @@
 use super::{AdminList, Call, Client, Error, Result, Transport, document, quote};
 use crate::generated::models::{Telemetry, TelemetryEntries, TelemetryEntry};
 use crate::telemetry::{
-    Agreement, Plan, SECTIONS, is_choice, is_console_id, longer, plan_of, to_send,
+    Agreement, Plan, SECTIONS, is_choice, is_console_id, longer, needed, plan_of, to_send,
 };
 use crate::vocabulary::is_homebrew_id;
 
@@ -111,14 +111,16 @@ impl<T: Transport> Client<T> {
             ));
         };
         let made = to_send(telemetry)?;
+        let read = needed(&telemetry.uses);
+        let uses = |word: &str| telemetry.uses.iter().any(|u| u == word);
         let within = agreed.consent.as_deref() == Some(telemetry.consent.as_str())
             && telemetry.uses.iter().all(|u| may.uses.contains(u))
             && SECTIONS
                 .iter()
                 .filter(|s| made.get(**s).is_some())
-                .all(|s| may.sections.iter().any(|m| m == s))
-            && !(telemetry.uses.iter().any(|u| u == "history")
-                && longer(telemetry.history_days.flatten(), may.history_days));
+                .all(|s| may.sections.iter().any(|m| m == s) && read.contains(s))
+            && !(uses("history") && longer(telemetry.history_days.flatten(), may.history_days))
+            && !(uses("rankings") && telemetry.rankings_accounts != may.rankings_accounts);
         if !within {
             return Err(Error::document(
                 "this telemetry is not what its user agreed to: make it with telemetry::document",

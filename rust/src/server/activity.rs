@@ -219,7 +219,7 @@ struct What {
 /// The activity as the server keeps it.
 pub(super) struct Activity {
     /// `None` without a store, or with 0 days: nothing is kept.
-    store: Option<Arc<dyn ActivityStore>>,
+    pub(super) store: Option<Arc<dyn ActivityStore>>,
     pub(super) days: u32,
     purged: Mutex<Option<i64>>,
     files: Mutex<HashMap<String, What>>,

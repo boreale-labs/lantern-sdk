@@ -48,7 +48,7 @@
 //! (SPEC.md § 2): the server does not check that a plain request comes from a
 //! loopback address, whatever listens does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -66,6 +66,7 @@ use crate::generated::models::{
 use crate::homebrew::caseless_key;
 use crate::limits::{NAME, PAGE_ITEMS, clip, load_json_but};
 use crate::missing::missing;
+use crate::telemetry::RANKINGS;
 use crate::transport::Headers;
 use crate::variants::{FORMAT_WORD, REQUIRES_TOKEN, WORDS_MAX};
 use crate::vocabulary::{CORE_ID, FAMILIES, WORD, is_platform};
@@ -94,6 +95,7 @@ mod paging;
 mod pairing;
 mod peers;
 mod problem;
+pub mod rankings;
 mod requests;
 mod respond;
 mod saves;
@@ -129,6 +131,7 @@ pub use messages::{
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
 pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
+pub use rankings::Rankings;
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
 pub use saves::{MemorySaves, SAVE_SCHEME, SaveLimits, SaveOptions, SaveStore, UploadSession};
 #[cfg(feature = "sqlite")]
@@ -385,6 +388,10 @@ pub struct Options {
     /// default (telemetry is then off), its size and how long it is kept.
     /// [`TelemetryRecords::set_settings`] changes them while the server runs.
     pub telemetry_settings: TelemetrySettings,
+    /// What the rankings are called (SPEC.md § 6.5), by kind, one of
+    /// [`RANKINGS`]: each a text or one by language, which says
+    /// neither who nor how many. In English for those it does not name.
+    pub ranking_titles: BTreeMap<String, Text>,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -431,6 +438,7 @@ impl Options {
             message_parts: MessageParts::none(),
             telemetry: None,
             telemetry_settings: TelemetrySettings::default(),
+            ranking_titles: BTreeMap::new(),
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -462,6 +470,7 @@ pub struct Server {
     activity: activity::Activity,
     messages: Option<messages::Mailbox>,
     telemetry: Option<telemetry::Records>,
+    ranking_titles: BTreeMap<String, Text>,
     limit: usize,
     size: usize,
     fixed: Option<Vec<String>>,
@@ -563,6 +572,15 @@ impl Server {
             return Err(Error::field(
                 "they need telemetry, a store",
                 "telemetry_settings",
+            ));
+        }
+        let bad_title = |(kind, title): (&String, &Text)| {
+            !RANKINGS.contains(&kind.as_str()) || title.is_empty()
+        };
+        if options.ranking_titles.iter().any(bad_title) {
+            return Err(Error::field(
+                "a text for most-played, rising, most-installed or most-downloaded",
+                "ranking_titles",
             ));
         }
         let about = options
@@ -668,6 +686,7 @@ impl Server {
             telemetry: options
                 .telemetry
                 .map(|store| telemetry::Records::new(store, telemetry_settings)),
+            ranking_titles: options.ranking_titles,
             limit: options.page_limit,
             size: options.default_page_size,
             fixed,
@@ -865,7 +884,7 @@ impl Server {
             allowed.dedup();
             return Err(Problem::method_not_allowed(&allowed));
         };
-        Self::permit(&caller, family)?;
+        self.admit(&caller, family)?;
         handler(self, request, &caller, &segments)
     }
 
@@ -942,7 +961,7 @@ impl Server {
         caller: &Caller,
     ) -> std::result::Result<Reply, Problem> {
         let apps = self.apps(request)?;
-        let mut features: std::collections::BTreeMap<String, i64> =
+        let mut features: BTreeMap<String, i64> =
             FAMILIES.iter().map(|f| ((*f).to_owned(), 0)).collect();
         for family in [
             "library",
@@ -963,7 +982,7 @@ impl Server {
             "telemetry",
         ] {
             // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
-            if self.offers(family) && Self::permit(caller, family).is_ok() {
+            if self.offers(family) && self.admit(caller, family).is_ok() {
                 features.insert(family.to_owned(), SCHEMA);
             }
         }
@@ -994,11 +1013,16 @@ impl Server {
         let parts = mail.map(|_| self.parts_now());
         let parts = parts.as_deref();
         let offered = features.get("telemetry").is_some_and(|level| *level > 0);
-        let (telemetry, [telemetry_size, telemetry_days, telemetry_history_days]) =
-            match self.telemetry_said().filter(|_| offered) {
-                Some((said, limits)) => (Some(said), limits),
-                None => (None, [None; 3]),
-            };
+        let (telemetry, telemetry_limits) = self
+            .telemetry_said()
+            .filter(|_| offered)
+            .map_or((None, [None; 4]), |(said, limits)| (Some(said), limits));
+        let [
+            telemetry_size,
+            telemetry_days,
+            telemetry_history_days,
+            rankings_accounts,
+        ] = telemetry_limits;
         let backups = self
             .app_backups
             .as_ref()
@@ -1081,6 +1105,7 @@ impl Server {
                 telemetry_size,
                 telemetry_days,
                 telemetry_history_days,
+                rankings_accounts,
                 app_backup_size: backups.map(|b| count(b.limits.size)),
                 app_backups_kept: backups.map(|b| count(b.limits.kept)),
                 app_backups_new: backups

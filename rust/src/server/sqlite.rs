@@ -913,6 +913,13 @@ CREATE TABLE telemetry_ended (
 )
 ";
 
+/// What the rankings add, to a new file as to one made before them. The schema
+/// stays: who does not know them reads the file all the same.
+const TELEMETRY_RANKINGS: &str = "
+ALTER TABLE telemetry ADD COLUMN rankings_accounts INTEGER;
+CREATE TABLE telemetry_rankings (one INTEGER PRIMARY KEY CHECK (one = 1), rankings TEXT NOT NULL)
+";
+
 const TELEMETRY_KEY: &str = "user = ? AND console = ? AND homebrew = ?";
 
 /// A [`TelemetryStore`] in a `SQLite` file, safe from several threads of one
@@ -943,6 +950,21 @@ impl SqliteTelemetry {
         )?;
         file.lock()
             .query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
+        let ranked = |db: &Connection| {
+            let sql =
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'telemetry_rankings')";
+            db.query_row(sql, [], |row| row.get::<_, bool>(0))
+        };
+        let known = ranked(&file.lock())?;
+        if !known {
+            file.write(|db| {
+                // Another process may have done it meanwhile.
+                if !ranked(db)? {
+                    db.execute_batch(TELEMETRY_RANKINGS)?;
+                }
+                Ok(())
+            })?;
+        }
         Ok(Self { file })
     }
 
@@ -1007,7 +1029,8 @@ fn telemetry_of(row: &Row<'_>) -> rusqlite::Result<StoredTelemetry> {
         since: row.get(13)?,
         history_days: row.get(14)?,
         history_size: row.get(15)?,
-        seq: row.get(16)?,
+        rankings_accounts: row.get(16)?,
+        seq: row.get(17)?,
     })
 }
 
@@ -1016,7 +1039,8 @@ impl TelemetryStore for SqliteTelemetry {
         let db = self.file.lock();
         let mut found = db.prepare(
             "SELECT user, console, homebrew, platform, consent, received, device, device_id, uses, \
-             sections, refused, stopped, size, since, history_days, history_size, seq \
+             sections, refused, stopped, size, since, history_days, history_size, \
+             rankings_accounts, seq \
              FROM telemetry WHERE ?1 IS NULL OR user = ?1 ORDER BY seq",
         )?;
         let entries = found.query_map([user], telemetry_of)?;
@@ -1053,8 +1077,8 @@ impl TelemetryStore for SqliteTelemetry {
             db.execute(
                 "INSERT INTO telemetry (user, console, homebrew, platform, consent, received, \
                  device, device_id, uses, sections, refused, stopped, size, since, history_days, \
-                 history_size, document, history, seq) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 history_size, rankings_accounts, document, history, seq) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     key.user,
                     key.console,
@@ -1072,6 +1096,7 @@ impl TelemetryStore for SqliteTelemetry {
                     entry.since,
                     entry.history_days,
                     entry.history_size,
+                    entry.rankings_accounts,
                     document,
                     history,
                     (entry.seq != 0).then_some(entry.seq),
@@ -1106,6 +1131,24 @@ impl TelemetryStore for SqliteTelemetry {
         self.erasing(|db| {
             db.execute("DELETE FROM telemetry WHERE user = ?", [user])?;
             db.execute("DELETE FROM telemetry_ended WHERE user = ?", [user])?;
+            Ok(())
+        })
+    }
+
+    fn rankings(&self) -> Result<Option<Map<String, Value>>, StoreError> {
+        let db = self.file.lock();
+        let sql = "SELECT rankings FROM telemetry_rankings";
+        let text: Option<String> = db.query_row(sql, [], |row| row.get(0)).optional()?;
+        Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
+    }
+
+    fn keep_rankings(&self, rankings: Option<&Map<String, Value>>) -> Result<(), StoreError> {
+        let text = to_json(rankings)?;
+        self.erasing(|db| {
+            db.execute("DELETE FROM telemetry_rankings", [])?;
+            if let Some(text) = text {
+                db.execute("INSERT INTO telemetry_rankings VALUES (1, ?)", [text])?;
+            }
             Ok(())
         })
     }
