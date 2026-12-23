@@ -397,6 +397,30 @@ func readBytes(r *http.Request, limit int64, what string) ([]byte, *Problem) {
 	return data, nil
 }
 
+// announcedDigest is the SHA-256 a backup's Content-Digest gives, in lower-case hex: 400 without one this server reads.
+func announcedDigest(r *http.Request, section string) (string, *Problem) {
+	header := r.Header.Get("Content-Digest")
+	if header == "" {
+		return "", badRequest("Content-Digest: sha-256=:<base64>: is required (SPEC.md " + section + ").")
+	}
+	announced := lantern.DigestSHA256(header)
+	if announced == "" {
+		return "", badRequest("Content-Digest gives no sha-256 this server reads.")
+	}
+	return announced, nil
+}
+
+// encryptionField is the scheme and the key id a Lantern-Save-Encryption header gives (SPEC.md § 9.4), not checked yet.
+func encryptionField(text string) (scheme, keyID string) {
+	scheme, params, _ := strings.Cut(text, ";")
+	for _, part := range strings.Split(params, ";") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && strings.TrimSpace(k) == "key_id" {
+			keyID = strings.TrimSpace(v)
+		}
+	}
+	return strings.TrimSpace(scheme), keyID
+}
+
 // checkDigest checks a body against its Content-Digest (RFC 9530) when it has one: 400 when it is not one this
 // server reads, 422 `digest_mismatch` when the body does not match it.
 func checkDigest(r *http.Request, body []byte) *Problem {
@@ -494,13 +518,9 @@ func (s *Server) handleSavePost(w http.ResponseWriter, r *http.Request) *Problem
 	if p != nil {
 		return p
 	}
-	header := r.Header.Get("Content-Digest")
-	if header == "" {
-		return badRequest("Content-Digest: sha-256=:<base64>: is required (SPEC.md § 9.2).")
-	}
-	announced := lantern.DigestSHA256(header)
-	if announced == "" {
-		return badRequest("Content-Digest gives no sha-256 this server reads.")
+	announced, p := announcedDigest(r, "§ 9.2")
+	if p != nil {
+		return p
 	}
 	var version *int64
 	if v := strings.TrimSpace(r.Header.Get("Lantern-Game-Version")); r.Header.Get("Lantern-Game-Version") != "" {
@@ -512,14 +532,8 @@ func (s *Server) handleSavePost(w http.ResponseWriter, r *http.Request) *Problem
 	}
 	var encryption *lantern.Encryption
 	if text := r.Header.Get("Lantern-Save-Encryption"); text != "" {
-		scheme, params, _ := strings.Cut(text, ";")
-		fields := map[string]string{}
-		for _, part := range strings.Split(params, ";") {
-			if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
-				fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
-			}
-		}
-		if encryption, p = s.encryptionOf(&lantern.Encryption{Scheme: strings.TrimSpace(scheme), KeyID: fields["key_id"]}); p != nil {
+		scheme, keyID := encryptionField(text)
+		if encryption, p = s.encryptionOf(&lantern.Encryption{Scheme: scheme, KeyID: keyID}); p != nil {
 			return p
 		}
 	}

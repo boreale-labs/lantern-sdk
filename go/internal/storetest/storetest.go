@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"testing"
@@ -493,4 +494,97 @@ func Telemetry(t *testing.T, store server.TelemetryStore) {
 	}
 	holds("an account deleted", "", hers)
 	has("what it stopped", shelf, "", "", "")
+}
+
+// AppBackups is what an AppBackupStore does, whatever keeps it; store is empty.
+func AppBackups(t *testing.T, store server.AppBackupStore) {
+	t.Helper()
+	ctx := context.Background()
+	keep := func(user, id string, data string) lantern.AppBackup {
+		t.Helper()
+		b := lantern.AppBackup{Schema: new(int64), Platform: "switch", Homebrew: "org.example.frostline", BackupID: id, Created: "2026-12-22T19:30:00Z",
+			Size: int64(len(data)), SHA256: lantern.SHA256Hex([]byte(data)), Device: "Léa's Switch", DeviceID: "d_1",
+			Encryption: lantern.AppEncryption{Scheme: lantern.AppScheme, KeyID: "0a1b2c3d4e5f6071"}}
+		if err := store.Keep(ctx, user, b, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		b.Schema = nil
+		return b
+	}
+	backups := func(user string) (ids []string) {
+		t.Helper()
+		kept, err := store.Backups(ctx, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.IsSortedFunc(kept, func(a, b server.StoredAppBackup) int { return int(a.Seq - b.Seq) }) {
+			t.Errorf("not the oldest first: %+v", kept)
+		}
+		for _, b := range kept {
+			ids = append(ids, b.Backup.BackupID)
+		}
+		return ids
+	}
+	archive := func(user, id string) (string, bool) {
+		t.Helper()
+		file, ok, err := store.Archive(ctx, user, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			return "", false
+		}
+		r, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		data, err := io.ReadAll(r)
+		if err != nil || file.Size != int64(len(data)) || file.SHA256 != lantern.SHA256Hex(data) {
+			t.Errorf("%s: %d bytes, %+v, %v", id, len(data), file, err)
+		}
+		return string(data), true
+	}
+	if ids := backups("lea"); len(ids) != 0 {
+		t.Errorf("not empty: %v", ids)
+	}
+	first := keep("lea", "b_1", "one")
+	keep("noa", "b_2", "two")
+	keep("lea", "b_3", "")
+	keep("lea", "b_4", "four")
+	kept, err := store.Backups(ctx, "lea")
+	if err != nil || len(kept) != 3 || !reflect.DeepEqual(kept[0].Backup, first) {
+		t.Fatalf("kept %+v, not %+v: %v", kept, first, err)
+	}
+	if data, ok := archive("lea", "b_1"); !ok || data != "one" {
+		t.Errorf("read back: %q, %v", data, ok)
+	}
+	if data, ok := archive("lea", "b_3"); !ok || data != "" {
+		t.Errorf("read back an empty one: %q, %v", data, ok)
+	}
+	if _, ok := archive("lea", "b_2"); ok {
+		t.Error("another account's given")
+	}
+	if err := store.Drop(ctx, "lea", []string{"b_1", "b_2", "b_9"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := backups("lea"); !slices.Equal(ids, []string{"b_3", "b_4"}) {
+		t.Errorf("after a drop: %v", ids)
+	}
+	if _, ok := archive("lea", "b_1"); ok {
+		t.Error("the bytes of an erased one")
+	}
+	last := kept[2].Seq
+	keep("lea", "b_5", "five")
+	if kept, err = store.Backups(ctx, "lea"); err != nil || kept[len(kept)-1].Seq <= last {
+		t.Errorf("an order given again: %+v %v", kept, err)
+	}
+	for range 2 {
+		if err := store.Forget(ctx, "lea"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(backups("lea")) != 0 || !slices.Equal(backups("noa"), []string{"b_2"}) {
+		t.Errorf("forgotten: %v of lea's, %v of noa's", backups("lea"), backups("noa"))
+	}
 }

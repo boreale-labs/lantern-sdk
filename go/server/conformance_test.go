@@ -27,7 +27,7 @@ import (
 
 // LEVELS are the conformance levels the demo server reaches (SPEC.md § 17), to a caller with a token that may read
 // cheat sets: tools/site_data.py reads them from here for the site. Anonymously, it reaches ANONYMOUS_LEVELS.
-const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +telemetry +deltas"
+const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas"
 
 const anonymousLevels = "Lantern Core +titles +homebrew +peers +deltas"
 
@@ -93,6 +93,11 @@ var telemetryChecks = []string{
 	"telemetry.end", "telemetry.history", "telemetry.erase",
 }
 
+// appBackupChecks are the checks of the apps' own backups, on a server that takes new ones.
+var appBackupChecks = []string{
+	"app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.kept", "app-backups.erase",
+}
+
 // pairingChecks are the checks that a server which pairs adds: its codes, the page they open, the polls, the
 // keys and the signatures of requests.
 var pairingChecks = []string{
@@ -105,13 +110,13 @@ var pairingChecks = []string{
 // A private server: the library for a device whose token is bound to its key only, and pairing for everyone. The
 // suite calls with the token and signs every request with the key, and asks for codes without either.
 func TestConformancePrivate(t *testing.T) {
-	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks, telemetryChecks), []string{"--admin-writes"})
+	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks), []string{"--admin-writes"})
 }
 
 // A public server that pairs too: the library for everyone, pairing for what lies beyond.
 func TestConformancePublicPairing(t *testing.T) {
 	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, Public: true, CheatWrites: true}, true,
-		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks, telemetryChecks), nil)
+		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks), nil)
 }
 
 // A server that makes other uses of telemetry, or none any more: what the run of every level does not reach.
@@ -134,6 +139,29 @@ func TestConformanceOfOtherTelemetry(t *testing.T) {
 			}
 			runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true, Telemetry: store,
 				TelemetrySettings: server.TelemetrySettings{Uses: c.uses, HistoryDays: lantern.NoLimit, Size: 1 << 16}}, true, levels, c.expected, nil)
+		})
+	}
+}
+
+// The apps' own backups kept in a folder, few of them; closed to new ones; and off: what the run of every level does not
+// reach. L-9.5-1, L-9.5-22
+func TestConformanceOfOtherAppBackups(t *testing.T) {
+	for mode, expected := range map[string][]string{
+		server.AppBackupsOpen:   appBackupChecks,
+		server.AppBackupsClosed: {"app-backups.limits", "app-backups.list", "app-backups.closed"},
+		server.AppBackupsOff:    nil,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			store, err := server.OpenFileAppBackups(filepath.Join(t.TempDir(), "app-backups"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			levels := LEVELS
+			if mode == server.AppBackupsOff {
+				levels = strings.Replace(LEVELS, " +app_backups", "", 1)
+			}
+			runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true, AppBackups: store, AppBackupsMode: mode,
+				AppBackupLimits: server.AppBackupLimits{Size: 1 << 20, Kept: 2}}, true, levels, expected, nil)
 		})
 	}
 }
@@ -161,9 +189,13 @@ func runSuite(t *testing.T, opts server.Options, withAccounts bool, levels strin
 	}
 	opts.UID, opts.Name, opts.Base, opts.Motd = demo.UID, "Demo shelf", demo.Base, "A fictional library, for tests."
 	telemetry, settings := opts.Telemetry, opts.TelemetrySettings
+	backups, mode := opts.AppBackups, opts.AppBackupsMode
 	demo.Serve(&opts, withAccounts)
 	if telemetry != nil {
 		opts.Telemetry, opts.TelemetrySettings = telemetry, settings
+	}
+	if backups != nil {
+		opts.AppBackups, opts.AppBackupsMode = backups, mode
 	}
 	args := []string{suite, "--fetch-mirrors"}
 	if withAccounts {

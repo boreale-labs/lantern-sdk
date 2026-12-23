@@ -12,7 +12,8 @@
 // This version serves the family `library` (the handshake, the platforms, the apps, what a device is
 // missing, and the files with ranges and their digest), the families a Library offers by implementing their
 // interface (`titles`, `changes`, `sections`, `homebrew` and `cheats`: sources.go), the families `saves`, `encrypted_saves`
-// and `requests` (Options.Saves, Options.EncryptedSaves, Options.Requests) and `admin` with invitations (an
+// and `requests` (Options.Saves, Options.EncryptedSaves, Options.Requests), `app_backups` (Options.AppBackups, once
+// Options.AppBackupsMode turns it on) and `admin` with invitations (an
 // Accounts that implements AccountAdmin), `events` (Options.Events: the stream and the long poll), `peers`
 // (Options.GrantKey: grants and the mirrors of an app), `account` (an Accounts that implements DeviceKeeper, with
 // Options.Activity), `messages` (Options.Messages), `telemetry` (Options.Telemetry, once
@@ -130,6 +131,14 @@ type Options struct {
 	Saves          SaveStore
 	SaveLimits     SaveLimits
 	EncryptedSaves bool
+	// AppBackups is where the server keeps the apps' own backups (SPEC.md § 9.5), encrypted on the device under a key the
+	// server never has, offered with the scope `app_backups` when Accounts is set. AppBackupsMode is what the owner says
+	// of the family: off until they turn it on (AppBackupsOff, the default), AppBackupsOpen, or AppBackupsClosed to new
+	// ones; Server.SetAppBackupsMode changes it while the server runs. AppBackupLimits are theirs, announced in the
+	// handshake.
+	AppBackups      AppBackupStore
+	AppBackupsMode  string
+	AppBackupLimits AppBackupLimits
 	// Requests is where the server keeps its accounts' requests for games (SPEC.md § 11), offered with the scope
 	// `requests` when Accounts is set.
 	Requests RequestStore
@@ -221,6 +230,11 @@ type Server struct {
 	savesMu    sync.Mutex // serializes what the saves' store keeps
 	requests   RequestStore
 	requestsMu sync.Mutex
+
+	appBackups      AppBackupStore
+	appBackupLimits AppBackupLimits
+	appBackupsMode  atomic.Value // a string
+	appBackupsMu    sync.Mutex   // serializes what the store of the apps' backups keeps
 
 	activity     ActivityStore
 	activityDays int
@@ -329,6 +343,9 @@ func New(lib Library, opts Options) (*Server, error) {
 		s.saves, s.saveLimits, s.encrypted = opts.Saves, limits, opts.EncryptedSaves
 	}
 	s.requests = opts.Requests
+	if err := s.setupAppBackups(opts); err != nil {
+		return nil, err
+	}
 	if err := s.setupAbout(opts); err != nil {
 		return nil, err
 	}
@@ -467,6 +484,10 @@ var routes = []route{
 	{"saves", []string{"saves", "{}", "uploads"}, []string{"POST"}, (*Server).handleUploadOpen},
 	{"saves", []string{"saves", "{}", "{}"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleSaveOne},
 	{"saves", []string{"uploads", "{}"}, []string{"HEAD", "PATCH", "DELETE"}, (*Server).handleUpload},
+	{"app_backups", []string{"app-backups"}, []string{"GET", "HEAD"}, (*Server).handleAppBackups},
+	{"app_backups", []string{"app-backups", "{}"}, []string{"POST"}, (*Server).handleAppBackupPost},
+	{"app_backups", []string{"app-backups", "{}"}, []string{"DELETE"}, (*Server).handleAppBackupsErase},
+	{"app_backups", []string{"app-backups", "{}", "{}"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleAppBackupOne},
 	{"requests", []string{"requests"}, []string{"GET", "HEAD", "POST"}, (*Server).handleRequests},
 	{"requests", []string{"requests", "{}"}, []string{"DELETE"}, (*Server).handleRequestDelete},
 	{"admin", []string{"admin", "users"}, []string{"GET", "HEAD", "POST"}, (*Server).handleAdminUsers},

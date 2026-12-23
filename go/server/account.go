@@ -96,6 +96,15 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) *Problem 
 		}
 		doc.Totals.Saves = ptr(int64(len(saves)))
 	}
+	if s.allow(c, "app_backups") == nil {
+		s.appBackupsMu.Lock()
+		backups, err := s.appBackups.Backups(r.Context(), c.name)
+		s.appBackupsMu.Unlock()
+		if err != nil {
+			return s.fail(r, err)
+		}
+		doc.Totals.AppBackups = ptr(int64(len(backups)))
+	}
 	if s.allow(c, "requests") == nil {
 		s.requestsMu.Lock()
 		requests, err := s.requests.Requests(r.Context(), c.name)
