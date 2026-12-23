@@ -44,6 +44,7 @@ public sealed partial class ServerConformanceTests
         "sync.future", "sync.if-match", "sync.generation", "sync.installed", "sync.malformed", "sync.limits",
         "account.view", "account.own", "account.devices", "account.activity", "account.download", "account.device", "account.sign-out",
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
+        "messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views",
     ];
 
     /// <summary>The checks of the telemetry of a server that makes every use of it.</summary>
@@ -165,6 +166,7 @@ public sealed partial class ServerConformanceTests
             Requests = new MemoryRequests(),
             Activity = stores.Activity,
             Messages = stores.Messages,
+            MessageParts = new MessageParts(),
             Telemetry = stores.Telemetry,
             TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses },
             Sync = new MemorySyncStore(),

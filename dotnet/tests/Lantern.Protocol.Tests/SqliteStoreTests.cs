@@ -74,7 +74,27 @@ public sealed class SqliteStoreTests
     private const string LivingHistory =
         """{"changes":[{"day":"2026-12-01","part":"system","after":{"version":"23.0.1"}}],"play":{"2026-W51":{"0100ABCD00010000":340}}}""";
 
+    // What messages hold beyond a text, as sqlite_cross.py writes it too
+    private const long Said = At + 1800; // 2026-11-07T11:30:00Z
+
+    private static readonly byte[] Picture = [.. "a picture"u8];
+
+    private static readonly StoredImage Image = new(Digests.Sha256Hex(Picture), "image/png", 128, 72, 9);
+
+    private static readonly StoredMessage Rich = new("m_1", "server", "ada", null, "client-0000000001", Said, "Été")
+    {
+        Level = "quiet",
+        Display = "list",
+        Rich = [new TextBlock("paragraph") { Runs = [new("Été", Bold: true)] }.ToBlock()],
+        Image = Image.Sha256,
+        Actions = [new MessageButton("answer") { Choices = [new("yes", "Oui"), new("no", "Non")] }.ToAction()],
+        Seq = 1,
+    };
+
     public static TheoryData<string> Kinds => ["activity", "messages", "telemetry"];
+
+    /// <summary>The same, and what came to a file later.</summary>
+    public static TheoryData<string> Contents => ["activity", "messages", "rich-messages", "telemetry"];
 
     private static void Open(string kind, string path)
     {
@@ -90,6 +110,7 @@ public sealed class SqliteStoreTests
     {
         "activity" => FillActivityAsync(path),
         "messages" => FillMessagesAsync(path),
+        "rich-messages" => FillRichMessagesAsync(path),
         _ => FillTelemetryAsync(path),
     };
 
@@ -97,6 +118,7 @@ public sealed class SqliteStoreTests
     {
         "activity" => CheckActivityAsync(path),
         "messages" => CheckMessagesAsync(path),
+        "rich-messages" => CheckRichMessagesAsync(path),
         _ => CheckTelemetryAsync(path),
     };
 
@@ -141,6 +163,55 @@ public sealed class SqliteStoreTests
         await store.PurgeAsync(Notice.Created, At);
         Assert.Empty(await store.EveryAsync(null));
         Assert.Equal(3, (await store.AddAsync(Letter, [])).Seq);
+    }
+
+    private static async Task FillRichMessagesAsync(string path)
+    {
+        using var store = new SqliteMessages(path);
+        await store.KeepImageAsync(Image, Picture, Said);
+        await store.AddAsync(Rich with { Seq = 0 }, ["lea", "ada"]);
+        await store.ShareViewsAsync("lea", true);
+        await store.SawAsync("lea", [Rich.Id], Said + 60);
+        await store.AnswerAsync("lea", Rich.Id, "yes", Said + 120);
+        await store.HideAsync("lea", Rich.Id);
+    }
+
+    private static async Task CheckRichMessagesAsync(string path)
+    {
+        using var store = new SqliteMessages(path);
+        var kept = Assert.Single(await store.EveryAsync(null));
+        Assert.True(Rich.SameContent(kept));
+        Assert.Equal((Rich.Id, Rich.Created, Rich.Seq), (kept.Id, kept.Created, kept.Seq));
+        Assert.Empty(await store.ViewAsync("lea"));
+        Assert.Equal(Image, await store.ImageAsync(Image.Sha256));
+        Assert.Equal(Picture, await store.ImageDataAsync(Image.Sha256));
+        Assert.Equal(
+            [new StoredRecipient("ada", false), new StoredRecipient("lea", true) { Seen = Said + 60, Choice = "yes", Answered = Said + 120 }],
+            await store.RecipientsAsync(Rich.Id));
+        Assert.Equal("yes", (await store.AnswersAsync("lea"))[Rich.Id]);
+    }
+
+    /// <summary>A version that does not know what messages hold beyond a text opens the file as before.</summary>
+    [Fact]
+    public async Task AFileOfBeforeGainsThePartsAndKeepsItsSchema()
+    {
+        using var folder = new TempFolder();
+        var path = folder.File("messages");
+        await FillMessagesAsync(path);
+        Raw(path, string.Concat(
+            ((string[])["parts", "removed", "answers", "seen", "views", "images"]).Select(t => "DROP TABLE message_" + t + ";")));
+        for (var opened = 0; opened < 2; opened++)
+        {
+            using var store = new SqliteMessages(path);
+            Assert.True(Letter.SameContent((await store.EveryAsync("lea"))[0]));
+            await store.KeepImageAsync(Image, Picture, Said);
+            await store.AddAsync(Rich with { Id = "m_9", ClientId = "client-0000000009" }, ["lea"]);
+        }
+
+        Assert.Equal(["1"], Raw(path, "PRAGMA user_version"));
+        Assert.Equal(["m_9"], Raw(path, "SELECT message FROM message_parts"));
+        Raw(path, "PRAGMA foreign_keys = ON; DELETE FROM messages"); // as that version erases
+        Assert.Empty(Raw(path, "SELECT message FROM message_parts"));
     }
 
     private static async Task FillTelemetryAsync(string path)
@@ -189,7 +260,7 @@ public sealed class SqliteStoreTests
     }
 
     [Theory]
-    [MemberData(nameof(Kinds))]
+    [MemberData(nameof(Contents))]
     public async Task WhatAFileKeepsSurvivesARestart(string kind)
     {
         using var folder = new TempFolder();
@@ -228,7 +299,7 @@ public sealed class SqliteStoreTests
 
     /// <summary>The Python library's stores read what these write, and these what the Python ones write.</summary>
     [Theory]
-    [MemberData(nameof(Kinds))]
+    [MemberData(nameof(Contents))]
     public async Task TheFilesAreThoseOfThePythonStores(string kind)
     {
         if (Environment.GetEnvironmentVariable("LANTERN_PYTHON") is not { } python)
@@ -254,7 +325,7 @@ public sealed class SqliteStoreTests
         await Python("write", theirs);
         await FillAsync(kind, ours);
         var expected = await Python("read", theirs);
-        Assert.Contains(kind == "telemetry" ? Notes.Key.Homebrew : "_2", expected, StringComparison.Ordinal);
+        Assert.Contains(kind switch { "telemetry" => Notes.Key.Homebrew, "rich-messages" => "choices", _ => "_2" }, expected, StringComparison.Ordinal);
         Assert.Equal(expected, await Python("read", ours));
         await CheckAsync(kind, theirs);
     }
@@ -280,17 +351,26 @@ public sealed class SqliteStoreTests
     [MemberData(nameof(Kinds))]
     public void TheLayoutIsThatOfThePythonStores(string kind)
     {
-        const string Start = "_TABLES = \"\"\"", Layout = "SELECT name || ': ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name";
+        const string Layout = "SELECT name || ': ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name";
         var source = File.ReadAllText(Path.Combine(Repository(), "python", "src", "lantern", "server", "sqlite_" + kind + ".py"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("\nSCHEMA = 1\n", source, StringComparison.Ordinal);
-        var tables = source[(source.IndexOf(Start, StringComparison.Ordinal) + Start.Length)..];
-        tables = tables[..tables.IndexOf("\"\"\"", StringComparison.Ordinal)];
+        string Tables(string name)
+        {
+            var start = "\n" + name + " = \"\"\"";
+            var tables = source[(source.IndexOf(start, StringComparison.Ordinal) + start.Length)..];
+            return tables[..tables.IndexOf("\"\"\"", StringComparison.Ordinal)];
+        }
 
         using var folder = new TempFolder();
         string ours = folder.File("dotnet"), theirs = folder.File("python");
         Open(kind, ours);
-        Raw(theirs, tables);
+        Raw(theirs, Tables("_TABLES"));
+        if (kind == "messages")
+        {
+            Raw(theirs, Tables("_ADDED"));
+        }
+
         var expected = Raw(theirs, Layout);
         Assert.NotEmpty(expected);
         Assert.Equal(expected, Raw(ours, Layout));
@@ -494,6 +574,9 @@ public sealed class SqliteStoreTests
 
         Again(Letter);
         Again(Notice);
+        Again(Rich);
+        Again(Image);
+        Again(new StoredRecipient("lea", true) { Seen = Said, Choice = "yes", Answered = Said + 60 });
         Again(Living);
         Again(new TelemetryHistory { Changes = [new("2026-12-01", "system") { Known = false }] });
     }

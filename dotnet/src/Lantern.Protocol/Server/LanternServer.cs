@@ -186,6 +186,19 @@ public sealed partial class LanternServer
             throw new DocumentException(messagesProblem.Name, messagesProblem.Rule);
         }
 
+        if (options.MessageParts is { } parts)
+        {
+            if (parts.Problem is { } partsProblem)
+            {
+                throw new DocumentException(partsProblem.Name, partsProblem.Rule);
+            }
+
+            if (options.Messages is null)
+            {
+                throw new DocumentException("message_parts", "they are parts of messages: give messages");
+            }
+        }
+
         if (options.About?.Problem is { } aboutProblem)
         {
             throw new DocumentException(aboutProblem.Name, aboutProblem.Rule + " (SPEC.md § 4.2)");
@@ -275,6 +288,7 @@ public sealed partial class LanternServer
         _activityDays = options.Activity is null ? 0 : options.ActivityDays;
         _messages = options.Messages;
         _messageLimits = options.MessageLimits;
+        _messageParts = options.MessageParts ?? MessageParts.None;
         _messageMinute = new Limiter(_messageLimits.PerMinute, 60);
         _messageDay = new Limiter(_messageLimits.PerDay, 86400);
         _limit = options.PageLimit;
@@ -530,7 +544,7 @@ public sealed partial class LanternServer
     private static void Allow(Caller caller, string family)
     {
         // An account's own families are never anonymous, a public library's callers included (SPEC.md § 5.8, § 5.9)
-        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages"))
+        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages" or MessagesOrAdmin))
         {
             throw ServerProblemException.Unauthorized("This server asks for a token: pair this device first.");
         }
@@ -559,6 +573,11 @@ public sealed partial class LanternServer
             }
 
             return;
+        }
+
+        if (family == MessagesOrAdmin)
+        {
+            family = caller.Scopes.Contains("admin") ? "admin" : "messages";
         }
 
         if (!caller.Scopes.Contains(family))
@@ -641,6 +660,7 @@ public sealed partial class LanternServer
         var text = _motd ?? _about?.Text;
         var language = text?.LanguageFor(Languages(request), _language) ?? _language;
         var messaging = May(caller, "messages") || May(caller, "admin.messages") ? _messageLimits : null;
+        var parts = messaging is null ? MessageParts.None : MessageParts;
         var telemetry = features["telemetry"] == Documents.Schema ? _telemetry?.Settings : null;
         var hello = new Handshake
         {
@@ -679,6 +699,12 @@ public sealed partial class LanternServer
                 MessagesPerDay = messaging?.PerDay,
                 MessagesKept = messaging?.Kept,
                 MessageDays = messaging?.Days,
+                MessageLevels = parts.Quiet ? parts.Levels : null, // a part that is off is absent (L-5.9-24)
+                MessageDisplays = parts.Displays.Count > 0 ? parts.Displays : null,
+                MessageActions = parts.Actions.Count > 0 ? parts.Actions : null,
+                MessageRich = parts.Rich > 0 ? parts.Rich : null,
+                MessageImage = parts.Image > 0 ? parts.Image : null,
+                MessageViews = parts.Views ? true : null,
                 TelemetrySize = telemetry?.Size,
                 TelemetryDays = telemetry?.Days,
                 TelemetryHistoryDays = telemetry?.Uses.Contains("history") == true ? telemetry.HistoryDays : null, // absent, no limit (L-5.10-35)

@@ -13,15 +13,18 @@ public sealed partial class LanternServer
     /// <summary>A body above <c>limits.message_size</c> answers 413, not § 13's 400: its size is read here, not by the reader of documents.</summary>
     private static readonly Dictionary<string, int> MessageCaps = new(Limits.StringCaps) { ["body"] = BodyLimit };
 
-    /// <summary>The parts of an administrator's message that this toolkit does not take yet, so does not announce, and what no
-    /// administrator writes (L-5.9-49): refused, never dropped in silence (L-5.9-26).</summary>
-    private static readonly string[] Untaken = ["display", "rich", "image", "actions", "targeted", "targets"];
+    /// <summary>The scope of a message's image: that of an account's messages, or the administrators' (L-5.9-37).</summary>
+    private const string MessagesOrAdmin = "@messages";
 
     private readonly IMessageStore? _messages;
     private readonly MessageLimits _messageLimits;
     private readonly Limiter _messageMinute;
     private readonly Limiter _messageDay;
     private readonly Serial _messagesLock = new();
+    private volatile MessageParts _messageParts;
+
+    /// <summary>Whether the store may hold views although none are taken: those of before, to erase at the first use (L-5.9-58).</summary>
+    private bool _viewsLeft = true;
 
     [GeneratedRegex("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\\z", RegexOptions.CultureInvariant)]
     private static partial Regex LanguageTagPattern();
@@ -79,10 +82,58 @@ public sealed partial class LanternServer
 
     private async Task PurgeMessagesHeldAsync(IMessageStore store, CancellationToken ct, bool now = false)
     {
+        if (_viewsLeft && !MessageParts.Views)
+        {
+            await store.StopViewsAsync(ct).ConfigureAwait(false);
+            _viewsLeft = false;
+        }
+
         if (now || PurgeDue("messages"))
         {
             await store.PurgeAsync(Now() - (_messageLimits.Days * 86400L), Now(), ct).ConfigureAwait(false);
+            await SweepImagesHeldAsync(store, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Erases the images whose last message is gone, and those no message named within a day (L-5.9-36).</summary>
+    private ValueTask SweepImagesHeldAsync(IMessageStore store, CancellationToken ct) => store.SweepImagesAsync(Now() - 86400, ct);
+
+    /// <summary>What the administrators' messages may hold beyond a text (SPEC.md § 5.9), and whether views are taken.</summary>
+    public MessageParts MessageParts => _messageParts;
+
+    /// <summary>
+    /// Changes <see cref="MessageParts"/> while the server runs: a part turned off leaves every message, those written
+    /// before included (L-5.9-25), and turning <see cref="MessageParts.Views"/> off erases every view and every agreement to
+    /// give them (L-5.9-58).
+    /// </summary>
+    /// <exception cref="DocumentException">They are not what SPEC.md allows.</exception>
+    /// <exception cref="ServerProblemException">404 without <see cref="ServerOptions.Messages"/>.</exception>
+    public async Task SetMessagePartsAsync(MessageParts parts, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(parts);
+        var store = MessagesOf();
+        if (parts.Problem is { } problem)
+        {
+            throw new DocumentException(problem.Name, problem.Rule);
+        }
+
+        await _messagesLock.RunAsync(async () =>
+        {
+            var stale = _viewsLeft && !MessageParts.Views;
+            if (!parts.Views)
+            {
+                _messageParts = parts; // none is taken from now on, whatever the store does
+            }
+
+            if (stale || !parts.Views)
+            {
+                await store.StopViewsAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            _viewsLeft = parts.Views;
+            _messageParts = parts;
+            return 0;
+        }).ConfigureAwait(false);
     }
 
     /// <summary>Those not yet to be erased (L-5.9-19): none is shown past its time, whenever it is erased.</summary>
@@ -105,11 +156,27 @@ public sealed partial class LanternServer
         return Live(await store.EveryAsync(user, ct).ConfigureAwait(false));
     }
 
-    private async Task<(int Seen, int Unread)> CountsHeldAsync(IMessageStore store, string user, CancellationToken ct)
+    /// <summary>An account's counts, those of the level <c>quiet</c> when the server has it, and whether it shares its views when it may.</summary>
+    private sealed record MessageTotals(int Seen, int Unread, int? UnreadQuiet, bool? Views);
+
+    /// <summary>The messages of the server not read, and those of them that are <c>quiet</c>: <c>null</c> on a server without that level.</summary>
+    private (int Unread, int? Quiet) UnreadOf(List<StoredMessage> seen, long read)
+    {
+        var unread = seen.FindAll(m => m.From == "server" && m.Seq > read);
+        return (unread.Count, MessageParts.Quiet ? unread.Count(m => m.Level == "quiet") : null);
+    }
+
+    private async Task<MessageTotals> TotalsHeldAsync(IMessageStore store, string user, CancellationToken ct)
     {
         var seen = await ViewHeldAsync(store, user, ct).ConfigureAwait(false);
-        var read = await store.ReadUpToAsync(user, ct).ConfigureAwait(false);
-        return (seen.Count, seen.Count(m => m.From == "server" && m.Seq > read));
+        var (unread, quiet) = UnreadOf(seen, await store.ReadUpToAsync(user, ct).ConfigureAwait(false));
+        return new MessageTotals(seen.Count, unread, quiet, MessageParts.Views ? await store.SharesViewsAsync(user, ct).ConfigureAwait(false) : null);
+    }
+
+    private Task<MessageTotals> MessageTotalsAsync(string user, CancellationToken ct)
+    {
+        var store = MessagesOf();
+        return _messagesLock.RunAsync(() => TotalsHeldAsync(store, user, ct));
     }
 
     /// <summary>Erases an account's messages (SPEC.md § 5.7, L-5.7-7).</summary>
@@ -120,6 +187,7 @@ public sealed partial class LanternServer
             await _messagesLock.RunAsync(async () =>
             {
                 await store.ForgetAsync(name, ct).ConfigureAwait(false);
+                await SweepImagesHeldAsync(store, ct).ConfigureAwait(false);
                 return 0;
             }).ConfigureAwait(false);
         }
@@ -134,12 +202,12 @@ public sealed partial class LanternServer
             ? await _messagesLock.RunAsync(() => EveryHeldAsync(store, user, cancellationToken)).ConfigureAwait(false)
             : [];
 
-    /// <summary>The messages an account sees, and those of the server it has not read.</summary>
+    /// <summary>The messages an account sees, and those of the server it has not read, the <c>quiet</c> ones included.</summary>
     public async Task<(int Seen, int Unread)> MessageCountsAsync(string user, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(user);
-        return _messages is { } store
-            ? await _messagesLock.RunAsync(() => CountsHeldAsync(store, user, cancellationToken)).ConfigureAwait(false)
+        return _messages is not null && await MessageTotalsAsync(user, cancellationToken).ConfigureAwait(false) is { } totals
+            ? (totals.Seen, totals.Unread)
             : (0, 0);
     }
 
@@ -227,13 +295,23 @@ public sealed partial class LanternServer
                 _messageDay.Record(draft.By, now);
             }
 
-            var kept = await store.AddAsync(draft, to, ct).ConfigureAwait(false);
+            StoredMessage kept;
+            try
+            {
+                kept = await store.AddAsync(draft, to, ct).ConfigureAwait(false);
+            }
+            catch (NoSuchImageException)
+            {
+                throw ServerProblemException.BadRequest("image names an image sent before: send its bytes first (SPEC.md § 5.9).");
+            }
+
             if (kept.Id != draft.Id)
             {
                 return Replayed(kept); // another process kept it meanwhile
             }
 
             await store.TrimAsync(draft.User, _messageLimits.Kept, ct).ConfigureAwait(false);
+            await SweepImagesHeldAsync(store, ct).ConfigureAwait(false);
             return (kept, true);
         });
     }
@@ -242,7 +320,10 @@ public sealed partial class LanternServer
     /// Writes as the administrators do, for an application's own pages: to one account, or to everyone
     /// (<see cref="AdminMessageCreate.User"/> or <see cref="AdminMessageCreate.Everyone"/>). <paramref name="by"/> is the
     /// administrator's account when there is one: it is never shown; <see cref="AdminMessageCreate.Author"/> is the name
-    /// they sign with. The account's devices and the administrators' get the event (SPEC.md § 18.2).
+    /// they sign with. <see cref="AdminMessageCreate.Display"/>, <see cref="AdminMessageCreate.Rich"/>,
+    /// <see cref="AdminMessageCreate.Image"/> (what <see cref="KeepMessageImageAsync"/> gave) and
+    /// <see cref="AdminMessageCreate.Actions"/> are of what <see cref="MessageParts"/> offers. The account's devices and the
+    /// administrators' get the event (SPEC.md § 18.2).
     /// </summary>
     /// <exception cref="ServerProblemException">What the route would answer.</exception>
     public async Task<StoredMessage> WriteMessageAsync(AdminMessageCreate message, string by = "", CancellationToken cancellationToken = default)
@@ -256,12 +337,9 @@ public sealed partial class LanternServer
     private async Task<(StoredMessage Kept, bool Made)> WriteAsServerAsync(JsonElement document, string by, CancellationToken ct)
     {
         var gate = PairingGate();
-        foreach (var key in Untaken)
+        if (document.TryGetProperty("targeted", out _) || document.TryGetProperty("targets", out _))
         {
-            if (document.TryGetProperty(key, out var part) && part.ValueKind != JsonValueKind.Null)
-            {
-                throw ServerProblemException.BadRequest(Text.Format($"This server takes no {key} in a message (SPEC.md § 5.9)."));
-            }
+            throw ServerProblemException.BadRequest("A message says that telemetry chose it when this server chose by it (SPEC.md § 5.9)."); // L-5.9-49
         }
 
         var user = TextOf(document, "user");
@@ -278,9 +356,10 @@ public sealed partial class LanternServer
         }
 
         var level = TextOf(document, "level") ?? "info";
-        if (level is not ("info" or "important"))
+        var offered = MessageParts;
+        if (!offered.Levels.Contains(level))
         {
-            throw ServerProblemException.BadRequest("level is info or important.");
+            throw ServerProblemException.BadRequest("level is one of " + string.Join(", ", offered.Levels) + ".");
         }
 
         var author = TextOf(document, "author")?.Trim();
@@ -305,6 +384,16 @@ public sealed partial class LanternServer
             throw ServerProblemException.BadRequest("An announcement answers no one: no reply_to with everyone (SPEC.md § 5.9).");
         }
 
+        try
+        {
+            var parts = PartReader.Read(document, offered, draft.Body, level, expires is not null);
+            draft = draft with { Display = parts.Display, Rich = parts.Rich, Image = parts.Image, Actions = parts.Actions };
+        }
+        catch (FormatException error)
+        {
+            throw ServerProblemException.BadRequest(error.Message + " (SPEC.md § 5.9)"); // L-5.9-26
+        }
+
         IReadOnlyList<string> to = user is not null
             ? [user]
             : [.. (gate.Auth.Admin is { } admin ? await admin.UsersAsync(ct).ConfigureAwait(false) : throw Conflict("This server cannot list its accounts: write to one.")).Select(u => u.Name)];
@@ -318,8 +407,8 @@ public sealed partial class LanternServer
     }
 
     /// <summary>
-    /// The event <c>message</c> (SPEC.md § 18.2): of a new one, or of what is read or removed alone; with each account's
-    /// own count, which <see cref="MessageEventFor"/> gives to it alone. Never the text.
+    /// The event <c>message</c> (SPEC.md § 18.2): of a new one, or of what is read, answered or removed alone; with each account's
+    /// own counts, which <see cref="MessageEventFor"/> gives to it alone. Never the text.
     /// </summary>
     private async Task MessageEventAsync(IReadOnlyList<string> users, StoredMessage? message, CancellationToken ct)
     {
@@ -333,24 +422,31 @@ public sealed partial class LanternServer
         {
             data["id"] = message.Id;
             data["from"] = message.From;
+            if (message.From == "server")
+            {
+                data["level"] = LevelOf(message);
+            }
         }
 
         var store = MessagesOf();
-        data["unread"] = await _messagesLock.RunAsync(async () =>
+        var totals = await _messagesLock.RunAsync(async () =>
         {
-            var counts = new JsonObject();
+            var counts = new List<(string User, MessageTotals Of)>();
             foreach (var user in users)
             {
-                counts[user] = (await CountsHeldAsync(store, user, ct).ConfigureAwait(false)).Unread;
+                counts.Add((user, await TotalsHeldAsync(store, user, ct).ConfigureAwait(false)));
             }
 
             return counts;
         }).ConfigureAwait(false);
+        data["unread"] = new JsonObject(totals.Select(t => KeyValuePair.Create(t.User, (JsonNode?)t.Of.Unread)));
+        data["unread_quiet"] = new JsonObject(
+            totals.Where(t => t.Of.UnreadQuiet is not null).Select(t => KeyValuePair.Create(t.User, (JsonNode?)t.Of.UnreadQuiet)));
         Record("message", data, new EventAudience { User = message?.User });
     }
 
     /// <summary>
-    /// The event <c>message</c> for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an
+    /// The event <c>message</c> for this caller (SPEC.md § 18.2): to an account it is about, with its own counts; to an
     /// admin, with whose conversation it is, when a message was written. <c>null</c> for anyone else.
     /// </summary>
     private static JsonObject? MessageEventFor(Caller caller, HubEvent e)
@@ -363,7 +459,7 @@ public sealed partial class LanternServer
         }
 
         var data = new JsonObject();
-        foreach (var (key, value) in e.Data.Where(d => d.Key != "unread"))
+        foreach (var (key, value) in e.Data.Where(d => d.Key is not ("unread" or "unread_quiet")))
         {
             data[key] = value?.DeepClone();
         }
@@ -376,6 +472,10 @@ public sealed partial class LanternServer
         if (unread is not null)
         {
             data["unread"] = unread.DeepClone();
+            if ((e.Data["unread_quiet"] as JsonObject)?[caller.Name!] is { } quiet)
+            {
+                data["unread_quiet"] = quiet.DeepClone();
+            }
         }
 
         return data;
@@ -419,11 +519,64 @@ public sealed partial class LanternServer
         };
     }
 
+    /// <summary>The level given of a message of the server: <c>info</c> for one that is not announced (L-5.9-25).</summary>
+    private string LevelOf(StoredMessage m) => m.Level is { } level && MessageParts.Levels.Contains(level) ? level : "info";
+
+    /// <summary>
+    /// A button as this caller sees it, with the name of what it opens and, when it asks, what the account
+    /// <paramref name="chosen"/>; <c>null</c> when a rating cap hides what it opens (L-5.9-20).
+    /// </summary>
+    private async Task<MessageAction?> ActionForAsync(Caller caller, MessageAction action, string? chosen, CancellationToken ct)
+    {
+        var button = MessageButton.Read(action);
+        if (button.Platform is { } platform && (button.Homebrew ?? button.TitleId) is { } id)
+        {
+            var kind = button.Homebrew is null ? "title" : "homebrew";
+            if (await SubjectForAsync(caller, new StoredSubject(kind, platform, id), ct).ConfigureAwait(false) is not { } subject)
+            {
+                return null;
+            }
+
+            button = button with { Name = subject.Name };
+        }
+
+        return (button.Kind == "answer" ? button with { Chosen = chosen } : button).ToAction();
+    }
+
+    private async Task<IReadOnlyList<MessageAction>?> ActionsForAsync(Caller caller, StoredMessage m, string? chosen, CancellationToken ct)
+    {
+        var offered = MessageParts.Actions;
+        var actions = new List<MessageAction>();
+        foreach (var action in (m.Actions ?? []).Where(a => offered.Contains(a.Kind)))
+        {
+            if (await ActionForAsync(caller, action, chosen, ct).ConfigureAwait(false) is { } shown)
+            {
+                actions.Add(shown);
+            }
+        }
+
+        return actions.Count > 0 ? actions : null;
+    }
+
+    private async Task<MessageImage?> ImageForAsync(StoredMessage m, CancellationToken ct) =>
+        m.Image is { } sha256 && MessageParts.Image > 0 && await MessagesOf().ImageAsync(sha256, ct).ConfigureAwait(false) is { } image
+            ? new MessageImage
+            {
+                Url = Base + "/v1/messages/images/" + image.Sha256,
+                Sha256 = image.Sha256,
+                Type = image.Type,
+                Width = image.Width,
+                Height = image.Height,
+                Size = image.Size,
+            }
+            : null;
+
     /// <summary>
     /// A message as its account sees it, or, without <paramref name="read"/>, as the administrators do: with whose
-    /// conversation it is, and without what the account read.
+    /// conversation it is, and without what the account read. Of what it holds beyond its text, what this server announces
+    /// now (L-5.9-25). <paramref name="chosen"/>: the account's own answer.
     /// </summary>
-    private async Task<Message> MessageForAsync(Caller caller, StoredMessage m, long? read, CancellationToken ct, long? schema = null) => new()
+    private async Task<Message> MessageForAsync(Caller caller, StoredMessage m, long? read, CancellationToken ct, long? schema = null, string? chosen = null) => new()
     {
         Schema = schema,
         Id = m.Id,
@@ -433,23 +586,28 @@ public sealed partial class LanternServer
         Body = m.Body,
         Language = m.Language,
         Created = ServerTime.FormatRfc3339(m.Created),
-        Level = m.From == "server" ? m.Level ?? "info" : null,
+        Level = m.From == "server" ? LevelOf(m) : null,
         Expires = m.Expires is { } expires ? ServerTime.FormatRfc3339(expires) : null,
         ReplyTo = m.ReplyTo,
         Subject = m.Subject is { } subject ? await SubjectForAsync(caller, subject, ct).ConfigureAwait(false) : null,
         IsRead = m.From == "server" && read is { } upTo ? m.Seq <= upTo : null,
         Device = m.Device,
         User = read is null ? m.User : null,
+        Display = m.Display is { } display && MessageParts.Displays.Contains(display) ? display : null,
+        Rich = m.Rich is { } rich && rich.Count <= MessageParts.Rich ? rich : null,
+        Image = await ImageForAsync(m, ct).ConfigureAwait(false),
+        Actions = await ActionsForAsync(caller, m, chosen, ct).ConfigureAwait(false),
     };
 
     private async Task<(List<Message> Items, Page<StoredMessage> Page)> MessagePageAsync(
-        Dictionary<string, string> q, Caller caller, List<StoredMessage> found, long? read, string scope, CancellationToken ct)
+        Dictionary<string, string> q, Caller caller, List<StoredMessage> found, long? read, string scope, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? chosen = null)
     {
         var page = AdminPage(q, found, m => [-m.Seq], scope); // the newest first
         var items = new List<Message>();
         foreach (var m in page.Items)
         {
-            items.Add(await MessageForAsync(caller, m, read, ct).ConfigureAwait(false));
+            items.Add(await MessageForAsync(caller, m, read, ct, chosen: chosen?.GetValueOrDefault(m.Id)).ConfigureAwait(false));
         }
 
         return (items, page);
@@ -463,20 +621,24 @@ public sealed partial class LanternServer
         var q = Query(request);
         if (request.Method != "POST")
         {
-            var (found, read) = await _messagesLock.RunAsync(async () =>
-                (await ViewHeldAsync(store, user, ct).ConfigureAwait(false), await store.ReadUpToAsync(user, ct).ConfigureAwait(false))).ConfigureAwait(false);
-            var (items, page) = await MessagePageAsync(q, caller, found, read, Listings.ScopeOf(new JsonArray("messages", user)), ct).ConfigureAwait(false);
+            var (found, read, answers) = await _messagesLock.RunAsync(async () => (
+                await ViewHeldAsync(store, user, ct).ConfigureAwait(false),
+                await store.ReadUpToAsync(user, ct).ConfigureAwait(false),
+                await store.AnswersAsync(user, ct).ConfigureAwait(false))).ConfigureAwait(false);
+            var (items, page) = await MessagePageAsync(q, caller, found, read, Listings.ScopeOf(new JsonArray("messages", user)), ct, answers).ConfigureAwait(false);
+            var (unread, quiet) = UnreadOf(found, read);
             return JsonReply(request, 200, new Messages
             {
                 Schema = Documents.Schema,
                 Items = items,
                 Total = page.Total,
                 Next = page.Next,
-                Unread = found.Count(m => m.From == "server" && m.Seq > read),
+                Unread = unread,
+                UnreadQuiet = quiet,
             }.ToJson());
         }
 
-        // level, expires, author, announcement and device are not the account's to give (L-5.9-4, L-5.9-11)
+        // level, expires, author, announcement, device and the parts beyond a text are not the account's to give (L-5.9-4, L-5.9-11)
         var draft = Draft(DocumentOf(request, caps: MessageCaps), "account", user, user) with { Device = caller.Device };
         var (kept, made) = await KeepMessageAsync(draft, [], ct).ConfigureAwait(false);
         if (made)
@@ -490,23 +652,132 @@ public sealed partial class LanternServer
     private async Task<StoredMessage> InViewHeldAsync(IMessageStore store, string user, string id, CancellationToken ct) =>
         (await ViewHeldAsync(store, user, ct).ConfigureAwait(false)).Find(m => m.Id == id) ?? throw ServerProblemException.NotFound("No such message.");
 
-    /// <summary><c>POST &lt;base&gt;/v1/messages/read</c>: read up to a message, never back (L-5.9-14).</summary>
+    /// <summary>The time an answer or a view came, to the minute.</summary>
+    private long ThisMinute() => Now() / 60 * 60;
+
+    /// <summary><c>POST &lt;base&gt;/v1/messages/read</c>: read up to a message, never back (L-5.9-14), and which were seen (L-5.9-57).</summary>
     private async Task<ServerReply> MessagesReadAsync(ServerRequest request, Caller caller, CancellationToken ct)
     {
         var store = MessagesOf();
         var user = Owner(caller);
         Query(request);
         var raw = DocumentOf(request);
-        var upTo = Model("up_to is the id of the last message read.", () => MessageRead.FromJson(raw)).UpTo
-            ?? throw ServerProblemException.BadRequest("up_to is the id of the last message read.");
-        var changed = await _messagesLock.RunAsync(async () => await store.MarkReadAsync(
-            user, (await InViewHeldAsync(store, user, upTo, ct).ConfigureAwait(false)).Seq, ct).ConfigureAwait(false)).ConfigureAwait(false);
+        var body = Model("up_to is the id of the last message read, seen the ids of those seen.", () => MessageRead.FromJson(raw));
+        if (body.UpTo is null && body.Seen is null)
+        {
+            throw ServerProblemException.BadRequest("Give up_to, the id of the last message read, seen, the ids of those seen, or both.");
+        }
+
+        if (body.Seen is { Count: < 1 or > RichMessages.SeenAtOnce })
+        {
+            throw ServerProblemException.BadRequest(Text.Format($"seen lists 1 to {RichMessages.SeenAtOnce} ids of messages."));
+        }
+
+        var changed = await _messagesLock.RunAsync(async () =>
+        {
+            var moved = body.UpTo is { } upTo
+                && await store.MarkReadAsync(user, (await InViewHeldAsync(store, user, upTo, ct).ConfigureAwait(false)).Seq, ct).ConfigureAwait(false);
+
+            // An id that is not of a message of the server in the view is ignored: it may have gone since
+            if (body.Seen is { } seen && MessageParts.Views && await store.SharesViewsAsync(user, ct).ConfigureAwait(false))
+            {
+                var mine = (await ViewHeldAsync(store, user, ct).ConfigureAwait(false)).Where(m => m.From == "server" && seen.Contains(m.Id));
+                await store.SawAsync(user, [.. mine.Select(m => m.Id)], ThisMinute(), ct).ConfigureAwait(false);
+            }
+
+            return moved;
+        }).ConfigureAwait(false);
         if (changed)
         {
             await MessageEventAsync([user], null, ct).ConfigureAwait(false);
         }
 
         return NoContent(request);
+    }
+
+    /// <summary><c>PUT &lt;base&gt;/v1/messages/{id}/answer</c>: the account's answer, the last one for all its devices (L-5.9-46).</summary>
+    private async Task<ServerReply> MessageAnswerAsync(ServerRequest request, Caller caller, string id, CancellationToken ct)
+    {
+        var store = MessagesOf();
+        var user = Owner(caller);
+        Query(request);
+        var raw = DocumentOf(request);
+        var choice = Model("An answer is {schema, choice}, the id of one of the message's choices.", () => MessageAnswer.FromJson(raw)).Choice;
+        var changed = await _messagesLock.RunAsync(async () =>
+        {
+            var m = await InViewHeldAsync(store, user, id, ct).ConfigureAwait(false);
+            if (m.Actions?.FirstOrDefault(a => a.Kind == "answer") is not { } asked || !MessageParts.Actions.Contains("answer"))
+            {
+                throw ServerProblemException.BadRequest("This message asks for no answer.");
+            }
+
+            return MessageButton.Read(asked).Choices.Any(c => c.Id == choice)
+                ? await store.AnswerAsync(user, m.Id, choice, ThisMinute(), ct).ConfigureAwait(false)
+                : throw ServerProblemException.BadRequest("choice is the id of one of the message's choices.");
+        }).ConfigureAwait(false);
+        if (changed)
+        {
+            await MessageEventAsync([user], null, ct).ConfigureAwait(false); // `chosen` changed for its other devices
+        }
+
+        return NoContent(request);
+    }
+
+    /// <summary>
+    /// <c>GET &lt;base&gt;/v1/messages/images/{sha256}</c>: a message's image, for an account whose view holds a message with
+    /// it, and for an admin (L-5.9-37). Reading it is no view, and nothing is kept of it (L-5.9-39).
+    /// </summary>
+    private async Task<ServerReply> MessageImageRouteAsync(ServerRequest request, Caller caller, string sha256, CancellationToken ct)
+    {
+        var store = MessagesOf();
+        Query(request);
+        var found = await _messagesLock.RunAsync(async () =>
+        {
+            var seen = caller.Scopes.Contains("admin")
+                || (await ViewHeldAsync(store, Owner(caller), ct).ConfigureAwait(false)).Exists(m => m.Image == sha256);
+            return seen && await store.ImageAsync(sha256, ct).ConfigureAwait(false) is { } image
+                && await store.ImageDataAsync(sha256, ct).ConfigureAwait(false) is { } data
+                    ? LibraryFile.FromBytes(data, image.Type)
+                    : null;
+        }).ConfigureAwait(false) ?? throw ServerProblemException.NotFound("No such image.");
+        ServerReply reply;
+        if (ETagMatches(request.Headers["If-None-Match"] ?? string.Empty, found.ETag))
+        {
+            var headers = new Headers();
+            SetCaching(headers, request);
+            reply = new ServerReply(304, headers.Set("ETag", found.ETag));
+        }
+        else
+        {
+            reply = ServeFile(request, found);
+        }
+
+        reply.Headers.Set("Cache-Control", "private, max-age=31536000, immutable");
+        return reply;
+    }
+
+    /// <summary>
+    /// <c>PATCH &lt;base&gt;/v1/account</c>: whether the account says which messages it saw (SPEC.md § 5.9), which it alone
+    /// sets (L-5.9-53). It answers as <c>GET</c>.
+    /// </summary>
+    private async Task<ServerReply> AccountUpdateAsync(ServerRequest request, Caller caller, CancellationToken ct)
+    {
+        var store = MessagesOf();
+        var user = Owner(caller);
+        Query(request);
+        var raw = DocumentOf(request);
+        var views = Model("A change is {schema, views}, true or false.", () => AccountUpdate.FromJson(raw)).Views;
+        await _messagesLock.RunAsync(async () =>
+        {
+            if (views && !MessageParts.Views)
+            {
+                throw new ServerProblemException(403, "forbidden", "This server does not keep which messages were seen.");
+            }
+
+            await store.ShareViewsAsync(user, views, ct).ConfigureAwait(false);
+            return 0;
+        }).ConfigureAwait(false);
+        return await AccountRouteAsync(request, caller, ct).ConfigureAwait(false);
     }
 
     /// <summary><c>DELETE &lt;base&gt;/v1/messages/{id}</c>: from the account's own view alone (L-5.9-15).</summary>
@@ -538,5 +809,112 @@ public sealed partial class LanternServer
 
         var (kept, made) = await WriteAsServerAsync(DocumentOf(request, caps: MessageCaps), Owner(caller), ct).ConfigureAwait(false);
         return JsonReply(request, made ? 201 : 200, (await MessageForAsync(caller, kept, null, ct, Documents.Schema).ConfigureAwait(false)).ToJson());
+    }
+
+    /// <summary>
+    /// Keeps an image for the messages to come, for a day at least, and gives its SHA-256, by which a message names it
+    /// (L-5.9-36).
+    /// </summary>
+    /// <exception cref="ServerProblemException">413 above <see cref="MessageParts.Image"/> bytes, 400 for what is not a PNG or a JPEG, whole, not animated, of 64x64 to 1280x720 pixels, 404 when no image is offered.</exception>
+    public async Task<string> KeepMessageImageAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+    {
+        var most = MessageParts.Image;
+        if (_messages is not { } store || most == 0)
+        {
+            throw ServerProblemException.NotFound("This server takes no image in a message.");
+        }
+
+        if (data.Length > most)
+        {
+            throw new ServerProblemException(413, "too_large", Text.Format($"An image is {most} bytes at most here."));
+        }
+
+        StoredImage image;
+        try
+        {
+            image = PartReader.Image(data.Span);
+        }
+        catch (FormatException error)
+        {
+            throw ServerProblemException.BadRequest("Not an image a message may hold: " + error.Message + ".");
+        }
+
+        return await _messagesLock.RunAsync(async () =>
+        {
+            await store.KeepImageAsync(image, data, Now(), cancellationToken).ConfigureAwait(false);
+            return image.Sha256;
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whom a message of the server was written to, of the accounts there still are, by name: their answers, and what those
+    /// that agreed say they saw. For an application's own pages: never show as "not seen" an account that does not share its
+    /// views (L-5.9-59).
+    /// </summary>
+    /// <exception cref="ServerProblemException">404 for another message.</exception>
+    public async Task<IReadOnlyList<StoredRecipient>> MessageRecipientsAsync(string id, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        var store = MessagesOf();
+        var found = await _messagesLock.RunAsync(async () =>
+            (await EveryHeldAsync(store, null, cancellationToken).ConfigureAwait(false)).Exists(m => m.Id == id && m.From == "server")
+                ? await store.RecipientsAsync(id, cancellationToken).ConfigureAwait(false)
+                : throw ServerProblemException.NotFound("No such message of the server.")).ConfigureAwait(false);
+        var accounts = PairingGate().Auth.Accounts;
+        var recipients = new List<StoredRecipient>();
+        foreach (var recipient in found)
+        {
+            if (await accounts.AccountAsync(recipient.User, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                recipients.Add(recipient);
+            }
+        }
+
+        return recipients;
+    }
+
+    /// <summary><c>PUT &lt;base&gt;/v1/admin/messages/images/{sha256}</c>: an image for the messages to come.</summary>
+    private async Task<ServerReply> AdminMessageImageAsync(ServerRequest request, string sha256, CancellationToken ct)
+    {
+        Query(request);
+        if (!Vocabulary.IsLowerSha256(sha256))
+        {
+            throw ServerProblemException.NotFound("Not a SHA-256.");
+        }
+
+        if (request.Body.Length <= MessageParts.Image && Digests.Sha256Hex(request.Body.Span) != sha256)
+        {
+            throw ServerProblemException.BadRequest("These bytes have another SHA-256.");
+        }
+
+        await KeepMessageImageAsync(request.Body, ct).ConfigureAwait(false);
+        return NoContent(request);
+    }
+
+    /// <summary><c>GET &lt;base&gt;/v1/admin/messages/{id}/recipients</c>: whom a message of the server went to.</summary>
+    private async Task<ServerReply> AdminMessageRecipientsAsync(ServerRequest request, string id, CancellationToken ct)
+    {
+        var q = Query(request);
+        var found = await MessageRecipientsAsync(id, ct).ConfigureAwait(false);
+        var page = AdminPage(q, found, r => [r.User], Listings.ScopeOf(new JsonArray("admin-message-recipients", id)));
+        var views = MessageParts.Views;
+        return JsonReply(request, 200, new AdminMessageRecipients
+        {
+            Schema = Documents.Schema,
+            Items =
+            [
+                .. page.Items.Select(r => new MessageRecipient
+                {
+                    User = r.User,
+                    Views = views ? r.Views : null, // and never "not seen" for who does not share them (L-5.9-59)
+                    Seen = views && r is { Views: true, Seen: { } seen } ? ServerTime.FormatRfc3339(seen) : null,
+                    Answer = r is { Choice: { } choice, Answered: { } answered }
+                        ? new MessageRecipientAnswer { Choice = choice, Time = ServerTime.FormatRfc3339(answered) }
+                        : null,
+                }),
+            ],
+            Total = page.Total,
+            Next = page.Next,
+        }.ToJson());
     }
 }
