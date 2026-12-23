@@ -9,15 +9,6 @@
 
 using namespace lantern_c;
 
-// What read() puts its answer into, copied at once.
-struct lantern_blob_sink
-{
-    std::optional<lantern::String>* out = nullptr;
-    lantern::Allocator allocator;
-    std::size_t max_bytes = 0;
-    bool over             = false;
-};
-
 namespace
 {
 

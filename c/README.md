@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 32).
+specification's **draft 0.11** (C API version 33).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -715,12 +715,17 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 33 of the API only added to version 32: what an administrator's message holds beyond its text, on both sides
+([below](#rich-messages)): what to show of it, its image, its answer and whom it reached for a client;
+`lantern_message_content` to write one; and for a server `lantern_message_parts`, off by default. A message store of
+yours written before it keeps working, and its server offers none of the parts.
+
 Version 32 of the API only added to version 31: the server's side of the apps' own encrypted backups
 ([below](#on-a-server)), with `lantern_blob_callbacks.remove`, and `lantern_server_delete_account()`.
 
 Version 31 of the API only added to version 30: the accessors of what a message holds beyond its text (the runs and
 items of its blocks, `lantern_message_rich`, and what each button opens or asks), and whom an administrator's message
-went to (`lantern_read_admin_message_recipients()`). The client and the server of the C API have no functions for them yet.
+went to (`lantern_read_admin_message_recipients()`).
 
 Version 30 of the API only added to version 29: the client's functions for an app's own encrypted backups
 ([below](#an-apps-own-encrypted-backups)), and `LANTERN_FAMILY_APP_BACKUPS`.
@@ -888,6 +893,47 @@ if (lantern_client_send_message(client, &draft, &sent, &error) == LANTERN_ERROR_
     ; /* cut: the same draft again, the server keeps it once */
 lantern_message_free(sent);
 ```
+
+### Rich messages
+
+Since version 33. A message of the administrators may ask to be shown in a way, and hold its text in blocks, an image
+and buttons (§ 5.9). `body` is always the whole text: what is not known, not wanted or not well formed is left out, and
+the text stays. `lantern_show_message()` says what an app shows, from what it can do and what its user allows:
+
+```c
+lantern_message_abilities able = LANTERN_INIT(lantern_message_abilities);
+able.actions = LANTERN_MESSAGE_ANSWER | LANTERN_MESSAGE_LINK; /* the buttons this app has */
+able.playing = game_runs;                                     /* nothing is shown over a game */
+lantern_shown_message shown = LANTERN_INIT(lantern_shown_message);
+lantern_show_message(message, &able, &shown); /* level, badge, display, blocks or body, buttons */
+```
+
+- **The image**: `lantern_client_message_image()` gives its bytes once checked, from this server alone.
+  `LANTERN_ABSENT`: show the message without it, and no error.
+- **The buttons**: nothing happens before the user presses one. `lantern_link_host()` is the host to show beside a link,
+  and `lantern_client_answer_message()` sends the choice, which the administrators see.
+- **Who saw it**: `lantern_client_share_views()` when the user agrees, `false` when they take it back; then
+  `lantern_client_say_seen()` for the messages whose whole text was read. An account that does not share is never one
+  that did not see.
+- **To write one**, fill a `lantern_message_content` and give it to `lantern_client_send_admin_message()` or, on the
+  server, to `lantern_server_write_message()`: with no `body`, the plain text of the blocks is sent as such. A client
+  refuses what the server does not announce, because an older one would drop it in silence.
+
+```c
+const lantern_text_run title[]     = { { "Frostline Tales 1.3.0", false } };
+const lantern_text_choice answers[] = { { "yes", "It works" }, { "no", "Still broken" } };
+lantern_message_content* content = NULL;
+lantern_message_content_create(NULL, &content, &error);
+lantern_message_content_add_heading(content, title, 1, &error);
+lantern_message_content_add_answer(content, answers, 2, &error);
+post.content = content; /* a lantern_admin_message_create, or a lantern_server_message */
+```
+
+A server offers none of it until `options.message_parts` says so: `lantern_message_parts_all()` for every part, or
+those its owner chooses, which `lantern_server_set_message_parts()` changes while it runs. An image is kept first
+(`lantern_server_keep_message_image()`), and named by its SHA-256. `lantern_server_message_recipients()` gives whom a
+message reached, with their answers. The library's own message stores keep all of it; over blobs, images need the
+blobs' `remove`. A store of yours gives the last eleven callbacks of `lantern_message_callbacks`, all or none.
 
 ### On the server
 
@@ -1184,7 +1230,7 @@ the reference server.
   their files over a library of callbacks (whole, a range, HEAD, unknown), errors as
   problems, CORS, a failing library and reader, a misuse, and nothing left
   live or released twice; the account and the messages (`account_messages_tests.c`), the C API's client against its
-  server in one process, over each kind of store; the apps' own backups (`app_backups_server_tests.c`), over each kind too; and **the conformance suite** of the specification
+  server in one process, over each kind of store; the apps' own backups (`app_backups_server_tests.c`) and the rich messages (`rich_messages_tests.c`), over each kind too; and **the conformance suite** of the specification
   (`spec/conformance/run.py`) against `examples/demo_server.c`, which must
   reach Lantern Core (`tests/conformance/run_conformance.py`, ctest's
   `c_conformance`).

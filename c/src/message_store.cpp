@@ -12,6 +12,9 @@
 #include <string_view>
 #include <utility>
 
+#include <lantern/document.hpp>
+#include <lantern/json.hpp>
+
 using namespace lantern_c;
 
 // What the store's callbacks put into: each message is copied at once. A call that expects one answer takes
@@ -22,7 +25,67 @@ struct lantern_message_sink
     bool single                                  = false;
 };
 
-lantern_message_info lantern_c::message_info_of(const lantern::StoredMessage& message) noexcept
+struct lantern_answer_sink
+{
+    lantern::Vector<std::pair<lantern::String, lantern::String>>* out = nullptr;
+};
+
+struct lantern_recipient_sink
+{
+    lantern::Vector<lantern::StoredRecipient>* out = nullptr;
+};
+
+struct lantern_message_image_sink
+{
+    std::optional<lantern::MessageImage>* out = nullptr;
+    lantern::Allocator allocator;
+};
+
+namespace
+{
+
+// The most blocks and buttons a message holds (§ 5.9)
+constexpr std::size_t blocks_limit  = 64;
+constexpr std::size_t actions_limit = LANTERN_MESSAGE_ACTIONS_MAX;
+
+template <class T> void write_array(lantern::String& out, const lantern::Vector<T>& items)
+{
+    if (items.empty())
+        return;
+    lantern::json::Writer w(out);
+    w.begin_array();
+    for (const T& item : items)
+        write(w, item);
+    w.end_array();
+}
+
+// What write_array() wrote, as the app kept it; false for another text.
+template <class T> bool read_array(std::string_view raw, std::size_t most, lantern::Vector<T>& out)
+{
+    if (raw.empty())
+        return true;
+    const lantern::Allocator allocator = out.get_allocator();
+    const lantern::DecodeOptions options { {}, allocator.resource() };
+    // No text of a part is longer than what the part is written in
+    lantern::Vector<char> scratch(raw.size() + 1, allocator);
+    lantern::BindContext c(raw, options, scratch);
+    return c.array(out, most, "a message's part", [&c](T& item) { return bind(c, item); })
+        && c.reader().next() == lantern::json::Event::end;
+}
+
+} // namespace
+
+lantern_c::MessageJson::MessageJson(
+    const lantern::StoredMessage& message, const lantern::Allocator& allocator)
+    : rich(allocator)
+    , actions(allocator)
+{
+    write_array(rich, message.rich);
+    write_array(actions, message.actions);
+}
+
+lantern_message_info lantern_c::message_info_of(
+    const lantern::StoredMessage& message, const MessageJson& json) noexcept
 {
     lantern_message_info info {};
     info.struct_size      = sizeof(info);
@@ -44,6 +107,25 @@ lantern_message_info lantern_c::message_info_of(const lantern::StoredMessage& me
     info.author           = message.author.c_str();
     info.device           = message.device.c_str();
     info.seq              = message.seq;
+    info.display          = message.display.c_str();
+    info.rich             = json.rich.c_str();
+    info.actions          = json.actions.c_str();
+    info.has_image        = message.image.has_value();
+    if (message.image)
+        copy_digest(*message.image, info.image);
+    return info;
+}
+
+lantern_recipient_info lantern_c::recipient_info_of(const lantern::StoredRecipient& account) noexcept
+{
+    lantern_recipient_info info {};
+    info.struct_size = sizeof(info);
+    info.user        = account.user.c_str();
+    info.views       = account.views;
+    info.has_seen    = account.seen.has_value();
+    info.seen        = account.seen.value_or(0);
+    info.choice      = account.choice.c_str();
+    info.answered    = account.answered;
     return info;
 }
 
@@ -73,7 +155,8 @@ class CallbackMessageStore final : public lantern::MessageStore,
     [[nodiscard]] lantern::Result<StoredMessage> add(
         const StoredMessage& message, std::span<const String> to, const Allocator& allocator) override
     {
-        const lantern_message_info given = message_info_of(message);
+        const MessageJson json(message, Allocator(resource()));
+        const lantern_message_info given = message_info_of(message, json);
         Vector<const char*> names { Allocator(resource()) };
         names.reserve(to.size());
         for (const String& name : to)
@@ -176,6 +259,175 @@ class CallbackMessageStore final : public lantern::MessageStore,
             "erasing an account's messages");
     }
 
+    [[nodiscard]] bool keeps_parts() const noexcept override
+    {
+        const lantern_message_callbacks& c = callbacks();
+        return c.answer != nullptr && c.answers != nullptr && c.share_views != nullptr
+            && c.shares_views != nullptr && c.stop_views != nullptr && c.saw != nullptr
+            && c.recipients != nullptr && c.keep_image != nullptr && c.image != nullptr
+            && c.image_data != nullptr && c.sweep_images != nullptr;
+    }
+
+    [[nodiscard]] lantern::Result<bool> answer(
+        std::string_view user, std::string_view id, std::string_view choice, std::int64_t time) override
+    {
+        if (!keeps_parts())
+            return MessageStore::answer(user, id, choice, time);
+        const String given          = terminated(user);
+        const String message        = terminated(id);
+        const String chosen         = terminated(choice);
+        bool changed                = false;
+        lantern_error error         = fresh_error();
+        const lantern_status status = callbacks().answer(callbacks().user, lantern_c::view(given),
+            lantern_c::view(message), lantern_c::view(chosen), time, &changed, &error);
+        if (auto failed = problem(status, error, "keeping an answer"))
+            return std::unexpected(*failed);
+        return changed;
+    }
+
+    [[nodiscard]] lantern::Result<Vector<std::pair<String, String>>> answers(
+        std::string_view user, const Allocator& allocator) override
+    {
+        if (!keeps_parts())
+            return MessageStore::answers(user, allocator);
+        Vector<std::pair<String, String>> found(allocator);
+        lantern_answer_sink sink { &found };
+        const String given  = terminated(user);
+        lantern_error error = fresh_error();
+        const lantern_status status
+            = callbacks().answers(callbacks().user, lantern_c::view(given), &sink, &error);
+        if (auto failed = problem(status, error, "an account's answers"))
+            return std::unexpected(*failed);
+        return found;
+    }
+
+    [[nodiscard]] lantern::Result<void> share_views(std::string_view user, bool share) override
+    {
+        if (!keeps_parts())
+            return MessageStore::share_views(user, share);
+        const String given  = terminated(user);
+        lantern_error error = fresh_error();
+        return done(callbacks().share_views(callbacks().user, lantern_c::view(given), share, &error), error,
+            "whether an account shares what it saw");
+    }
+
+    [[nodiscard]] lantern::Result<bool> shares_views(std::string_view user) override
+    {
+        if (!keeps_parts())
+            return MessageStore::shares_views(user);
+        const String given  = terminated(user);
+        bool shares         = false;
+        lantern_error error = fresh_error();
+        const lantern_status status
+            = callbacks().shares_views(callbacks().user, lantern_c::view(given), &shares, &error);
+        if (auto failed = problem(status, error, "whether an account shares what it saw"))
+            return std::unexpected(*failed);
+        return shares;
+    }
+
+    [[nodiscard]] lantern::Result<void> stop_views() override
+    {
+        if (!keeps_parts())
+            return MessageStore::stop_views();
+        lantern_error error = fresh_error();
+        return done(callbacks().stop_views(callbacks().user, &error), error, "erasing every view");
+    }
+
+    [[nodiscard]] lantern::Result<void> saw(
+        std::string_view user, std::span<const String> ids, std::int64_t time) override
+    {
+        if (!keeps_parts())
+            return MessageStore::saw(user, ids, time);
+        const String given = terminated(user);
+        Vector<const char*> seen { Allocator(resource()) };
+        seen.reserve(ids.size());
+        for (const String& id : ids)
+            seen.push_back(id.c_str());
+        lantern_error error = fresh_error();
+        return done(
+            callbacks().saw(callbacks().user, lantern_c::view(given), seen.data(), seen.size(), time, &error),
+            error, "keeping what an account saw");
+    }
+
+    [[nodiscard]] lantern::Result<Vector<lantern::StoredRecipient>> recipients(
+        std::string_view id, const Allocator& allocator) override
+    {
+        if (!keeps_parts())
+            return MessageStore::recipients(id, allocator);
+        Vector<lantern::StoredRecipient> found(allocator);
+        lantern_recipient_sink sink { &found };
+        const String message = terminated(id);
+        lantern_error error  = fresh_error();
+        const lantern_status status
+            = callbacks().recipients(callbacks().user, lantern_c::view(message), &sink, &error);
+        if (auto failed = problem(status, error, "the accounts of a message"))
+            return std::unexpected(*failed);
+        return found;
+    }
+
+    [[nodiscard]] lantern::Result<void> keep_image(
+        const lantern::MessageImage& image, std::span<const std::byte> data, std::int64_t time) override
+    {
+        if (!keeps_parts())
+            return MessageStore::keep_image(image, data, time);
+        lantern_message_image_info given {};
+        given.struct_size = sizeof(given);
+        copy_digest(image.sha256, given.sha256);
+        given.type          = image.type.c_str();
+        given.width         = image.width;
+        given.height        = image.height;
+        given.size          = image.size;
+        lantern_error error = fresh_error();
+        return done(callbacks().keep_image(callbacks().user, &given,
+                        reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), time, &error),
+            error, "keeping an image");
+    }
+
+    [[nodiscard]] lantern::Result<std::optional<lantern::MessageImage>> image(
+        const lantern::Digest& sha256, const Allocator& allocator) override
+    {
+        if (!keeps_parts())
+            return MessageStore::image(sha256, allocator);
+        std::optional<lantern::MessageImage> found;
+        lantern_message_image_sink sink { &found, allocator };
+        lantern_error error         = fresh_error();
+        const lantern_status status = callbacks().image(callbacks().user, sha256.data(), &sink, &error);
+        if (auto failed = problem(status, error, "reading an image"))
+            return std::unexpected(*failed);
+        if (found && found->sha256 != sha256)
+            return lantern::fail(
+                lantern::Category::storage, "the app's message store gave another image than asked");
+        return found;
+    }
+
+    [[nodiscard]] lantern::Result<std::optional<Vector<std::byte>>> image_data(
+        const lantern::Digest& sha256, const Allocator& allocator) override
+    {
+        if (!keeps_parts())
+            return MessageStore::image_data(sha256, allocator);
+        std::optional<String> found;
+        lantern_blob_sink sink { &found, allocator, lantern::message_image_limit, false };
+        lantern_error error         = fresh_error();
+        const lantern_status status = callbacks().image_data(callbacks().user, sha256.data(), &sink, &error);
+        if (sink.over)
+            return lantern::fail(lantern::Category::storage, "the app's image is larger than any message's");
+        if (auto failed = problem(status, error, "reading an image's bytes"))
+            return std::unexpected(*failed);
+        if (!found)
+            return std::optional<Vector<std::byte>> {};
+        const auto bytes = std::as_bytes(std::span(*found));
+        return std::optional<Vector<std::byte>>(std::in_place, bytes.begin(), bytes.end(), allocator);
+    }
+
+    [[nodiscard]] lantern::Result<void> sweep_images(std::int64_t before) override
+    {
+        if (!keeps_parts())
+            return MessageStore::sweep_images(before);
+        lantern_error error = fresh_error();
+        return done(
+            callbacks().sweep_images(callbacks().user, before, &error), error, "erasing the old images");
+    }
+
   private:
     [[nodiscard]] String terminated(std::string_view value) const
     {
@@ -225,11 +477,11 @@ bool complete(const lantern_message_callbacks& c) noexcept
 // A store from `impl`, in `object`, a box of its own
 template <class Object>
 lantern_message_store* give_store(
-    Resource* resource, lantern::MessageStore* impl, Object* object, lantern_durable_state state)
+    Resource* resource, lantern::MessageStore* impl, Object* object, lantern_durable_state state, bool images)
 {
     return box_new<lantern_message_store>(resource,
         lantern_message_store {
-            impl, object, [](void* held) noexcept { unbox(static_cast<Object*>(held)); }, state });
+            impl, object, [](void* held) noexcept { unbox(static_cast<Object*>(held)); }, state, images });
 }
 
 } // namespace
@@ -268,7 +520,60 @@ LANTERN_API lantern_status lantern_message_sink_add(
     out.author.assign(text(given.author));
     out.device.assign(text(given.device));
     out.seq = given.seq;
+    out.display.assign(text(given.display));
+    if (!read_array(text(given.rich), blocks_limit, out.rich)
+        || !read_array(text(given.actions), actions_limit, out.actions))
+        return LANTERN_ERROR_USAGE;
+    if (given.has_image)
+        out.image = digest_of(given.image);
     sink->out->push_back(std::move(out));
+    return LANTERN_OK;
+}
+
+LANTERN_API lantern_status lantern_answer_sink_add(
+    lantern_answer_sink* sink, const char* message_id, const char* choice)
+{
+    if (sink == nullptr || text(message_id).empty() || text(choice).empty())
+        return LANTERN_ERROR_USAGE;
+    const Allocator allocator = sink->out->get_allocator();
+    sink->out->emplace_back(String(message_id, allocator), String(choice, allocator));
+    return LANTERN_OK;
+}
+
+LANTERN_API lantern_status lantern_recipient_sink_add(
+    lantern_recipient_sink* sink, const lantern_recipient_info* recipient)
+{
+    if (sink == nullptr || recipient == nullptr)
+        return LANTERN_ERROR_USAGE;
+    const lantern_recipient_info given = copy_struct(recipient);
+    if (text(given.user).empty())
+        return LANTERN_ERROR_USAGE;
+    lantern::StoredRecipient out(sink->out->get_allocator());
+    out.user.assign(text(given.user));
+    out.views = given.views;
+    if (given.has_seen)
+        out.seen = given.seen;
+    out.choice.assign(text(given.choice));
+    out.answered = given.answered;
+    sink->out->push_back(std::move(out));
+    return LANTERN_OK;
+}
+
+LANTERN_API lantern_status lantern_message_image_sink_set(
+    lantern_message_image_sink* sink, const lantern_message_image_info* image)
+{
+    if (sink == nullptr || image == nullptr || sink->out->has_value())
+        return LANTERN_ERROR_USAGE;
+    const lantern_message_image_info given = copy_struct(image);
+    if (text(given.type).empty() || given.width == 0 || given.height == 0 || given.size == 0)
+        return LANTERN_ERROR_USAGE;
+    lantern::MessageImage out(sink->allocator);
+    out.sha256 = digest_of(given.sha256);
+    out.type.assign(text(given.type));
+    out.width  = given.width;
+    out.height = given.height;
+    out.size   = given.size;
+    sink->out->emplace(std::move(out), sink->allocator);
     return LANTERN_OK;
 }
 
@@ -282,7 +587,7 @@ LANTERN_API lantern_status lantern_message_store_create(const lantern_message_ca
     const lantern_status status = make_callbacks(callbacks, allocator, complete, &impl, error);
     if (status != LANTERN_OK || impl == nullptr)
         return status;
-    *out = give_store(impl->resource(), impl, impl, LANTERN_DURABLE_NOTHING);
+    *out = give_store(impl->resource(), impl, impl, LANTERN_DURABLE_NOTHING, true);
     return LANTERN_OK;
 }
 
@@ -296,7 +601,7 @@ LANTERN_API lantern_status lantern_message_store_create_memory(
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto* impl = box_new<lantern::MemoryMessageStore>(resource.get(), Allocator(resource.get()));
-    *out       = give_store(resource.get(), impl, impl, LANTERN_DURABLE_NOTHING);
+    *out       = give_store(resource.get(), impl, impl, LANTERN_DURABLE_NOTHING, true);
     return ok(error);
 }
 
@@ -317,7 +622,7 @@ LANTERN_API lantern_status lantern_message_store_create_durable(lantern_blob_sto
         return fail(error, opened.error());
     const lantern_durable_state state = durable_state_of((*opened)->state());
     auto* held = box_new<std::unique_ptr<lantern::DurableMessageStore>>(resource.get(), std::move(*opened));
-    *out       = give_store(resource.get(), held->get(), held, state);
+    *out       = give_store(resource.get(), held->get(), held, state, blobs->removes());
     return ok(error);
 }
 

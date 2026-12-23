@@ -1067,7 +1067,85 @@ LANTERN_API lantern_status lantern_client_send_admin_message(lantern_client* cli
     settings.level   = text(m.level);
     settings.expires = text(m.expires);
     settings.author  = text(m.author);
+    if (m.content != nullptr)
+    {
+        settings.display = m.content->display;
+        settings.rich    = m.content->rich;
+        settings.actions = m.content->actions;
+        if (m.content->image)
+            settings.image.emplace(allocator).sha256 = *m.content->image;
+        if (m.body == nullptr)
+            settings.body = m.content->text;
+    }
     return give(client, client->client.send_admin_message(settings), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_message_image(
+    lantern_client* client, const lantern_message_image* image, lantern_string** out, lantern_error* error)
+{
+    if (client == nullptr || image == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out             = nullptr;
+    const auto bytes = client->client.message_image(*as(image));
+    ok(error);
+    if (!bytes)
+        return LANTERN_ABSENT;
+    *out = give_string(
+        resource_of(client), std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+    return LANTERN_OK;
+}
+
+LANTERN_API lantern_status lantern_client_answer_message(
+    lantern_client* client, const char* id, const char* choice, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.answer_message(text(id), text(choice)), error);
+}
+
+LANTERN_API lantern_status lantern_client_share_views(
+    lantern_client* client, bool share, lantern_account_details** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.share_views(share), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_say_seen(
+    lantern_client* client, const char* const* ids, size_t count, bool* shared, lantern_error* error)
+{
+    if (shared != nullptr)
+        *shared = false;
+    if (client == nullptr || (ids == nullptr && count != 0))
+        return usage(error, "a NULL argument");
+    const auto said = client->client.say_seen(views(ids, count, lantern::Allocator(resource_of(client))));
+    if (!said)
+        return fail(error, said.error());
+    if (shared != nullptr)
+        *shared = *said;
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_client_keep_message_image(
+    lantern_client* client, const uint8_t* bytes, size_t size, uint8_t sha256[32], lantern_error* error)
+{
+    if (client == nullptr || bytes == nullptr || sha256 == nullptr)
+        return usage(error, "a NULL argument");
+    const auto kept = client->client.keep_message_image(std::as_bytes(std::span(bytes, size)));
+    if (!kept)
+        return fail(error, kept.error());
+    copy_digest(*kept, sha256);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_client_admin_message_recipients(lantern_client* client, const char* id,
+    const lantern_page_query* page, lantern_admin_message_recipients** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.admin_message_recipients(text(id), page_query(page)), out, error);
 }
 
 } // extern "C"

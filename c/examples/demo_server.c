@@ -1951,7 +1951,10 @@ int main(int argc, char** argv)
         return fail_with("app backups", &error);
     const lantern_server_about about = make_about();
 
-    const char* const origins[]    = { DEMO_ORIGIN };
+    const char* const origins[] = { DEMO_ORIGIN };
+    /* The administrators' messages may hold blocks, images and buttons (§ 5.9) */
+    lantern_message_parts parts = LANTERN_INIT(lantern_message_parts);
+    lantern_message_parts_all(&parts);
     lantern_server_options options = LANTERN_INIT(lantern_server_options);
     options.uid                    = DEMO_UID;
     options.name                   = "Demo shelf (C)";
@@ -1967,6 +1970,7 @@ int main(int argc, char** argv)
     options.sync                   = sync;
     options.activity               = activity;
     options.messages               = messages;
+    options.message_parts          = with_accounts ? &parts : NULL;
     options.app_backups            = app_backups;
     options.app_backups_mode       = with_accounts ? apps_mode : LANTERN_APP_BACKUPS_OFF;
     options.about                  = &about;
