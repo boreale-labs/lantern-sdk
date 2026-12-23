@@ -829,11 +829,13 @@ class EventStream
     // milliseconds from a steady clock of the adapter's (any origin, never
     // going back). The first step gives `retry`, `ready` and the events
     // after the id the client came with; then events as they are recorded,
-    // and a comment at least every `heartbeat` seconds. False once the
+    // and a comment before `heartbeat` seconds of silence (at four fifths
+    // of them). False once the
     // stream is over (the server stops, the token no longer holds, the
     // stream's hour is up): `out` then holds its last bytes, and the adapter
-    // closes the connection. Call it again within a heartbeat at most; every
-    // few tens of milliseconds gives events in good time.
+    // closes the connection. Call it again within a tenth of a heartbeat at
+    // most, or the comment comes too late (L-18.1-6); every few tens of
+    // milliseconds gives events in good time.
     [[nodiscard]] virtual bool step(std::uint64_t now_ms, String& out) = 0;
 };
 
