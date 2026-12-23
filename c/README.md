@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 31).
+specification's **draft 0.11** (C API version 32).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -30,7 +30,7 @@ nothing in the C API (still version 7): `lantern_transport_create_curl()` and
 (below): so far Lantern Core, the library of apps and their files, and, since
 version 10, the accounts of § 5: tokens, pairing, invitations and signed
 requests, and, since version 11, the titles (§ 7) with their images, and the
-sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5): [below](#an-apps-own-encrypted-backups).
+sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups).
 
 ## Families
 
@@ -59,7 +59,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `deltas` | ✓ | ✓ |
 | `account` | ✓ | ✓ |
 | `messages` | ✓ | ✓ |
-| `app_backups` | ✓ | – |
+| `app_backups` | ✓ | ✓ |
 | `telemetry` | – | – |
 <!-- families:end -->
 
@@ -378,7 +378,8 @@ where it is given a `lantern_error`.
 | `lantern_library` | What a server serves (§ 17): its platforms, apps and files; `apps()` and `platforms()` put what they answer in the sink they are given (`lantern_app_sink_add()`), `file()` a file and its reader (`lantern_file_sink_set()`) |
 | `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own in memory (`lantern_account_store_create_memory()`), or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
 | `lantern_activity_store`, `lantern_message_store` | Where a server keeps what the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own, in memory or kept over a `lantern_blob_store`, or your database |
-| `lantern_blob_store` | Named blobs, read and replaced whole, where those two stores keep their snapshot across a restart |
+| `lantern_app_backup_store` | Where a server keeps the apps' own encrypted backups (§ 9.5): the library's own, in memory or kept over a `lantern_blob_store`, or your disk |
+| `lantern_blob_store` | Named blobs, read, replaced whole and removed, where the library's own stores keep what must outlive a restart |
 | `lantern_static_files` | A static library's files (§ 21): the app's own (a USB key, an SD card), pushed into the sink it is lent with `lantern_download_sink_write()`; or `lantern_static_files_create_http()` |
 | `lantern_static_sink` | Where a static library is written (§ 21): a folder, a card, memory; `begin()`, `append()`, `end()` for each file, so that a reader never sees half of one |
 
@@ -714,6 +715,9 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 32 of the API only added to version 31: the server's side of the apps' own encrypted backups
+([below](#on-a-server)), with `lantern_blob_callbacks.remove`, and `lantern_server_delete_account()`.
+
 Version 31 of the API only added to version 30: the accessors of what a message holds beyond its text (the runs and
 items of its blocks, `lantern_message_rich`, and what each button opens or asks), and whom an administrator's message
 went to (`lantern_read_admin_message_recipients()`). The client and the server of the C API have no functions for them yet.
@@ -943,6 +947,37 @@ if (lantern_client_app_backups_open(client) && user_agreed(server_name)) /* aske
 - **In memory**, `lantern_encrypt_app_backup()` and `lantern_decrypt_app_backup()`, for a backup kept elsewhere than
   on a server.
 
+### On a server
+
+Since version 32. A server keeps them, for the accounts with the scope `app_backups`, once its owner says so: the
+family is off by default.
+
+```c
+lantern_app_backup_store* apps = NULL;
+lantern_app_backup_store_create_durable(blobs, NULL, NULL, &apps, &error);   /* or _create_memory(), or _create() */
+options.accounts         = accounts;
+options.app_backups      = apps;                       /* borrowed: it outlives the server */
+options.app_backups_mode = LANTERN_APP_BACKUPS_OPEN;   /* the owner's own choice */
+```
+
+- **`lantern_server_set_app_backups_mode()`** changes it while the server runs. `CLOSED` takes no new one, while those
+  kept are listed, given and erased; `OFF` offers none, and erases nothing.
+- **The server checks** that a backup begins with its scheme and its key id, and its Content-Digest; it drops the
+  oldest beyond `app_backups_kept` per homebrew, platform and device, and refuses what is above `app_backup_size` or
+  `app_backups_total`. Your HTTP server must take a body of `app_backup_size` (8 MiB by default).
+- **The store** keeps bytes and entries, and has nothing to open them with: in memory, over a `lantern_blob_store`
+  (a blob per backup, so it needs the blobs' `remove`), or your callbacks (`backups`, `archive`, `keep`, `drop` and
+  `forget`).
+- **An account deleted takes them along**, whatever the mode.
+
+## Deleting an account
+
+`lantern_server_delete_account()`, since version 32, deletes an account from the app's own pages with everything the
+server keeps of it, as the administration API does: its devices, requests, saves, sync data, activity, messages, the
+apps' backups and events. The account store's own `delete_account` callback knows nothing of the other stores. An
+account that was deleted straight in your database still has all of that: call it then too, before the name is taken
+again; it erases what is left and gives `LANTERN_ABSENT`.
+
 ## An example
 
 `examples/read_library.c`, built with the tests, in full: the server's
@@ -1149,7 +1184,7 @@ the reference server.
   their files over a library of callbacks (whole, a range, HEAD, unknown), errors as
   problems, CORS, a failing library and reader, a misuse, and nothing left
   live or released twice; the account and the messages (`account_messages_tests.c`), the C API's client against its
-  server in one process, over each kind of store; and **the conformance suite** of the specification
+  server in one process, over each kind of store; the apps' own backups (`app_backups_server_tests.c`), over each kind too; and **the conformance suite** of the specification
   (`spec/conformance/run.py`) against `examples/demo_server.c`, which must
   reach Lantern Core (`tests/conformance/run_conformance.py`, ctest's
   `c_conformance`).
@@ -1179,7 +1214,7 @@ the reference server.
 ## Not there yet
 
 - What the C++ library leaves for later (DNS-SD, Annex B's retries).
-- The server's other slices: a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity and the messages have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups; the apps' own encrypted backups (§ 9.5).
+- The server's other slices: a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity and the messages have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
   Until they are there, `lantern_server_*` offers the families listed above, not these.
 - The Swift and Kotlin bindings are examples, not packages: an app copies
   the pattern, or a later binding builds on it.

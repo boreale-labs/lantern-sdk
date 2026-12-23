@@ -9,9 +9,9 @@ sorts, pages and cursors, what a device is missing, and the files with their ran
 (`--accounts`, the library's store in memory: mira, noor and the demo console's token, as the C++ demo's), the tokens,
 the pairing, the invitations, the signed requests and the administration API of § 5, and the requests for games of § 11
 (the library's store in memory), which the administration API decides, the account's own page (§ 5.8),
-the messages with the administrators (§ 5.9) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
+the messages with the administrators (§ 5.9), the apps' own backups (§ 9.5) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
 indexes of the two updates of a game, cut at start) and the peers' grants (§ 19.3), and a second server of the same files, with no
-token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs four times,
+token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs five times,
 each against a demo of its own (the pairing and invitation checks leave their address rate limited for a while):
 
 - anonymously, with no account store: the library alone;
@@ -20,7 +20,9 @@ each against a demo of its own (the pairing and invitation checks leave their ad
   suite makes an account of its own and deletes it, and decides the requests of every account);
 - with the same token against the private demo (`--private`), which asks for a token on the library;
 - with the same token against a demo that keeps no backup encrypted on the device (`--no-encrypted-saves`), which
-  must refuse one (L-9.4-5).
+  must refuse one (L-9.4-5), nor any app's own backup (`--app-backups off`), a family it must then not offer;
+- with the same token against a demo closed to new backups of an app (`--app-backups closed`), which must refuse one
+  and still list those it has (L-9.5-22).
 
 This script fails when a check fails, when a check of what the server serves is not a pass, when an unexpected
 warning is raised, or when Lantern Core (and, with accounts, +admin) is not among the levels reached. The families
@@ -85,11 +87,14 @@ EXPECTED_FAILURES = {}
 RUNS = [
     ("anonymous", [], False, ("Lantern Core", "+homebrew", "+cheats", "+peers", "+deltas"),
      LIBRARY_ONLY + cpp.PEERS + cpp.ANONYMOUS),
-    ("accounts, with a token", ["--accounts"], True, LEVELS + ("+encrypted_saves",),
-     ACCOUNTS + cpp.ENCRYPTED_SAVES),
-    ("private, with a token", ["--private"], True, LEVELS + ("+encrypted_saves",),
-     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.PRIVATE),
-    ("without encrypted saves", ["--no-encrypted-saves"], True, LEVELS, ACCOUNTS + cpp.NO_ENCRYPTED),
+    ("accounts, with a token", ["--accounts"], True, LEVELS + ("+encrypted_saves", "+app_backups"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS),
+    ("private, with a token", ["--private"], True, LEVELS + ("+encrypted_saves", "+app_backups"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.PRIVATE),
+    ("without encrypted saves nor app backups", ["--no-encrypted-saves", "--app-backups", "off"], True, LEVELS,
+     ACCOUNTS + cpp.NO_ENCRYPTED),
+    ("closed to new app backups", ["--app-backups", "closed"], True, LEVELS + ("+encrypted_saves",),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.CLOSED_APP_BACKUPS),
 ]
 
 
@@ -136,6 +141,8 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
             break
     if token and "+encrypted_saves" not in levels_needed and "+encrypted_saves" in levels.group(1):
         problems.append(f"levels reached: {levels.group(1)}, but this server keeps no encrypted backup")
+    if "off" in flags and "+app_backups" in levels.group(1):
+        problems.append(f"levels reached: {levels.group(1)}, but this server offers no backup of an app")
     problems += [f"{check}: {status.get(check, 'absent')}, expected PASS" for check in required
                  if status.get(check) != "PASS"]
     if args.compressed and status.get("compression.json") != "PASS":

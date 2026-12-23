@@ -15,6 +15,7 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/client.hpp>
 #include <lantern/credentials.hpp>
 #include <lantern/device_key.hpp>
@@ -415,6 +416,8 @@ struct lantern_blob_store final : lantern::BlobStore, CallbackHolder<lantern_blo
     [[nodiscard]] lantern::Result<void> write(std::string_view name, std::string_view bytes) override;
     [[nodiscard]] lantern::Result<void> append(std::string_view name, std::string_view bytes) override;
     [[nodiscard]] lantern::Result<void> remove(std::string_view name) override;
+    // A store that keeps one blob per thing needs it.
+    [[nodiscard]] bool removes() const noexcept { return callbacks().remove != nullptr; }
 };
 
 // An activity store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,
@@ -431,6 +434,15 @@ struct lantern_activity_store
 struct lantern_message_store
 {
     lantern::MessageStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
+};
+
+// A store of the apps' own backups, as the activity store above.
+struct lantern_app_backup_store
+{
+    lantern::AppBackupStore* impl;
     void* object;
     void (*destroy)(void* object) noexcept;
     lantern_durable_state state;

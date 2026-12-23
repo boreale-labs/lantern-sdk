@@ -2,6 +2,7 @@
  * the conformance run:
  *
  *     lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves]
+ *                           [--app-backups open|closed|off]
  *     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
  *
  * The same library written as a static library (SPEC.md § 21), as plain
@@ -20,7 +21,9 @@
  * (§ 11) in memory and the administration API's decisions on them, and the
  * save backups (§ 9), with the encrypted ones, in memory (`--no-encrypted-saves`
  * keeps none encrypted: a 400, § 9.4), the sync data (§ 20), what the devices
- * did (§ 5.8) and the messages with the administrators (§ 5.9), in memory.
+ * did (§ 5.8) and the messages with the administrators (§ 5.9), in memory, and
+ * the apps' own backups (§ 9.5), in memory (`--app-backups closed` takes no new
+ * one, `off` offers none).
  * Its handshake says who runs it (`about`, § 4.2), with an icon.
  * `--private` asks for a token on the library. The library is this
  * file's callbacks, and the HTTP server a few lines of POSIX sockets, one
@@ -1242,7 +1245,7 @@ static lantern_server_about make_about(void)
 static uint8_t grant_seed[32];
 
 static const char* const all_scopes[] = { "library", "saves", "cheats", "cheats.write", "requests", "account",
-    "messages", "admin", "sync.read", "sync.write" };
+    "messages", "admin", "sync.read", "sync.write", "app_backups" };
 
 /* mira, noor and the console's token, in the library's memory store */
 static lantern_status make_accounts(lantern_account_store** out, lantern_error* error)
@@ -1784,13 +1787,14 @@ static int export_static(lantern_library* library, const char* out, unsigned pag
 
 int main(int argc, char** argv)
 {
-    unsigned port         = 0;
-    const char* export_to = NULL;
-    unsigned page_size    = 0;
-    bool with_accounts    = false;
-    bool is_private       = false;
-    bool no_encrypted     = false;
-    int first             = 1;
+    unsigned port                      = 0;
+    const char* export_to              = NULL;
+    unsigned page_size                 = 0;
+    bool with_accounts                 = false;
+    bool is_private                    = false;
+    bool no_encrypted                  = false;
+    lantern_app_backups_mode apps_mode = LANTERN_APP_BACKUPS_OPEN;
+    int first                          = 1;
     if (argc >= 3 && strcmp(argv[1], "--export") == 0)
     {
         export_to = argv[2];
@@ -1830,12 +1834,30 @@ int main(int argc, char** argv)
             no_encrypted  = true;
             continue;
         }
+        if (strcmp(argv[i], "--app-backups") == 0 && i + 1 < argc)
+        {
+            const char* mode = argv[++i];
+            with_accounts    = true;
+            if (strcmp(mode, "open") == 0)
+                apps_mode = LANTERN_APP_BACKUPS_OPEN;
+            else if (strcmp(mode, "closed") == 0)
+                apps_mode = LANTERN_APP_BACKUPS_CLOSED;
+            else if (strcmp(mode, "off") == 0)
+                apps_mode = LANTERN_APP_BACKUPS_OFF;
+            else
+            {
+                fprintf(stderr, "demo server: --app-backups is open, closed or off\n");
+                return 2;
+            }
+            continue;
+        }
         char* end        = NULL;
         const long given = strtol(argv[i], &end, 10);
         if (end == argv[i] || *end != '\0' || given < 0 || given > 65535)
         {
             fprintf(stderr,
-                "usage: lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves]\n");
+                "usage: lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves] "
+                "[--app-backups open|closed|off]\n");
             return 2;
         }
         port = (unsigned)given;
@@ -1922,6 +1944,11 @@ int main(int argc, char** argv)
         return fail_with("activity", &error);
     if (with_accounts && lantern_message_store_create_memory(NULL, &messages, &error) != LANTERN_OK)
         return fail_with("messages", &error);
+
+    /* The apps' own backups (§ 9.5), which nobody but the user's devices can open: in memory too */
+    lantern_app_backup_store* app_backups = NULL;
+    if (with_accounts && lantern_app_backup_store_create_memory(NULL, &app_backups, &error) != LANTERN_OK)
+        return fail_with("app backups", &error);
     const lantern_server_about about = make_about();
 
     const char* const origins[]    = { DEMO_ORIGIN };
@@ -1940,6 +1967,8 @@ int main(int argc, char** argv)
     options.sync                   = sync;
     options.activity               = activity;
     options.messages               = messages;
+    options.app_backups            = app_backups;
+    options.app_backups_mode       = with_accounts ? apps_mode : LANTERN_APP_BACKUPS_OFF;
     options.about                  = &about;
     options.no_encrypted_saves     = no_encrypted;
     options.require_auth           = is_private;
@@ -1998,6 +2027,7 @@ int main(int argc, char** argv)
     lantern_server_free(other.served);
     lantern_library_free(mirror_library);
     lantern_server_free(server);
+    lantern_app_backup_store_free(app_backups);
     lantern_message_store_free(messages);
     lantern_activity_store_free(activity);
     lantern_sync_store_free(sync);

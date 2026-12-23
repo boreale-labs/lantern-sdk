@@ -64,9 +64,17 @@ lantern::Result<void> lantern_blob_store::append(std::string_view /*name*/, std:
     return lantern::fail(lantern::Category::unsupported, "the app's blob store appends nothing");
 }
 
-lantern::Result<void> lantern_blob_store::remove(std::string_view /*name*/)
+lantern::Result<void> lantern_blob_store::remove(std::string_view name)
 {
-    return lantern::fail(lantern::Category::unsupported, "the app's blob store removes nothing");
+    if (!removes())
+        return lantern::fail(lantern::Category::unsupported, "the app's blob store removes nothing");
+    const lantern::String given(name, lantern::Allocator(resource()));
+    lantern_error error         = fresh_error();
+    const lantern_status status = callbacks().remove(callbacks().user, view(given), &error);
+    if (status != LANTERN_OK)
+        return std::unexpected(from_callback(
+            status, &error, lantern::Category::storage, "the app's blob store failed: removing a blob"));
+    return {};
 }
 
 lantern_durable_state lantern_c::durable_state_of(lantern::DurableState state) noexcept
