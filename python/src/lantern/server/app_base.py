@@ -61,6 +61,7 @@ from lantern.server.app_common import (
     SCOPE_OF,
     Handler,
     Route,
+    Underway,
     _epoch,
     _ordinal,
     check_content_digest,
@@ -263,6 +264,7 @@ class AppBase:
         self._used: tuple[str, set[str]] = ("", set())  # the devices whose last_used is this minute already
         self._purged: dict[str, float] = {}
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
+        self._underway = Underway()
         self._messages_lock = threading.RLock()
         self.message_parts = message_parts or MessageParts.none()
         if messages is not None and self.telemetry is None:  # nothing is shared any more (L-5.9-51)
@@ -463,6 +465,17 @@ class AppBase:
                 raise method_not_allowed(list(route.methods))
             icon: Handler = getattr(self, "h_" + route.handler)
             return icon(request, Account(state="anonymous"), args)
+        # A long poll waits, and writes nothing; deleting an account waits for the others
+        if any(
+            self._family(r, request) == "events" or (r.handler == "admin_user" and request.method == "DELETE")
+            for r, _ in matched
+        ):
+            return self._answer(request, matched)
+        with self._underway.work():
+            return self._answer(request, matched)
+
+    def _answer(self, request: ServerRequest, matched: Sequence[tuple[Route, list[str]]]) -> ServerResponse:
+        """The answer of the route of `matched` that takes the request, for the caller its token says."""
         account = self.account(request)
         self.check_signature(request, account)
         self._device_used(account)
@@ -769,20 +782,27 @@ class AppBase:
         is the same one, however many requests it takes (L-5.8-11)."""
         if self.activity is None:
             return
-        self.activity_of(user)
-        item = StoredActivity(
-            id=new_activity_id(),
-            user=user,
-            kind=kind,
-            time=utc(),
-            device=device,
-            device_id=device_id,
-            platform=platform,
-            title_id=title_id,
-            homebrew=homebrew,
-            name=name,
-        )
-        self.activity.add(item, self._ago(86400))
+        with self._underway.work():
+            if not self._remains(user):
+                return
+            self.activity_of(user)
+            item = StoredActivity(
+                id=new_activity_id(),
+                user=user,
+                kind=kind,
+                time=utc(),
+                device=device,
+                device_id=device_id,
+                platform=platform,
+                title_id=title_id,
+                homebrew=homebrew,
+                name=name,
+            )
+            self.activity.add(item, self._ago(86400))
+
+    def _remains(self, user: str) -> bool:
+        """Whether something may still be kept for `user`: not for an account deleted meanwhile (L-5.7-7)."""
+        return self.accounts is None or user.startswith("device:") or self.accounts.user(user) is not None
 
     def _note(self, account: Account, kind: str, platform: str, *, title_id: str) -> None:
         if self.activity is not None and account.device is not None:
@@ -1220,12 +1240,21 @@ class AppBase:
     ) -> Recorded | None:
         """Sends an event of the server's own (a request done, a backup kept: SPEC.md § 18.2) to the streams
         that may see it: of its scope, of `user`'s account, of `platform`, within their rating cap for
-        `title_id`. None when the server offers no events."""
+        `title_id`. None when the server offers no events, or has no account `user` any more."""
         if self.hub is None:
             return None
-        return self.hub.emit(
-            event, data, self._token_at, scope=EVENT_SCOPES.get(event), user=user, platform=platform, title_id=title_id
-        )
+        with self._underway.work():
+            if user is not None and not self._remains(user):
+                return None
+            return self.hub.emit(
+                event,
+                data,
+                self._token_at,
+                scope=EVENT_SCOPES.get(event),
+                user=user,
+                platform=platform,
+                title_id=title_id,
+            )
 
     def library_changed(self, changes: Sequence[LibraryChange]) -> None:
         """The library changed (MemoryLibrary says so by itself): the event `library`, each caller told only

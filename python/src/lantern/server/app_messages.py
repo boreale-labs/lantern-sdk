@@ -280,6 +280,10 @@ class MessageRoutes(AppBase):
     def _write_as_server(
         self, doc: JSONObject, by: str, targets: Sequence[Target] | None = None
     ) -> tuple[StoredMessage, bool]:
+        with self._underway.work():
+            return self._write_message(doc, by, targets)
+
+    def _write_message(self, doc: JSONObject, by: str, targets: Sequence[Target] | None) -> tuple[StoredMessage, bool]:
         assert self.accounts is not None
         if "targeted" in doc or "targets" in doc:  # L-5.9-49
             raise bad_request("A message says that telemetry chose it when this server chose by it (SPEC.md § 5.9).")
