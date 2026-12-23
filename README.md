@@ -1,43 +1,83 @@
 <div align="center">
 
-<img src=".github/readme/banner.png" alt="Lantern SDK" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset=".github/readme/banner-light.webp">
+  <img src=".github/readme/banner-dark.webp" alt="Lantern SDK: speak Lantern from your own code" width="100%">
+</picture>
 
 ### Lantern SDK — Client and server libraries for Lantern.
 
-**Lantern · SDK · client · server**
+Lantern is the open protocol between a game library and the consoles that read it.<br>
+A few lines read a library, a few more serve yours, in eight languages.
 
-[![ci](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/boreale-labs/lantern-sdk?color=orange)](https://github.com/boreale-labs/lantern-sdk/releases)
-[![Lantern draft 0.11](https://img.shields.io/badge/Lantern-draft%200.11-blue.svg)](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
+[![Latest release](https://img.shields.io/github/v/release/boreale-labs/lantern-sdk?label=release&color=blue)](https://github.com/boreale-labs/lantern-sdk/releases)
+[![Lantern draft 0.11](https://img.shields.io/badge/Lantern-draft%200.11-8A5CFF.svg)](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSES/MIT.txt)
 
-[**Try&nbsp;it**](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) ·
-[**Documentation**](#-documentation) ·
-[**Packages**](#-packages) ·
-[**Quick&nbsp;start**](#-quick-start) ·
-[**Specification**](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
+[**Run&nbsp;it&nbsp;in&nbsp;your&nbsp;browser**](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) ·
+[**Packages**](#packages) ·
+[**Compare&nbsp;the&nbsp;languages**](https://sdk.lantern.boreale.dev/compare/?utm_source=github&utm_medium=readme) ·
+[**The&nbsp;protocol**](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme)
 
 </div>
 
----
+## Read your first library
 
-Client and server libraries for the [Lantern protocol](https://github.com/boreale-labs/lantern), the open, versioned REST/JSON protocol between console homebrews and the library servers people run at home for their own games. The specification lives at [lantern.boreale.dev](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme) and is pinned here as a submodule; the libraries share the same types, generated from its schemas.
+The library below is public and its games are made up, so there is no server to set up. Download the Python package from [the releases page](https://github.com/boreale-labs/lantern-sdk/releases/latest), then:
+
+```sh
+pip install ./lantern_protocol-<version>-py3-none-any.whl
+```
+
+```python
+from lantern.static import StaticLibrary
+
+with StaticLibrary("https://lantern.boreale.dev/demo/") as library:
+    print(library.handshake().name)
+    for app in library.iter_apps("switch"):
+        print(app.type, app.name)
+```
+
+```text
+Lantern demo library
+base Frostline Tales
+update Frostline Tales
+dlc Frostline Tales: Harbor Pack
+base Glacier Post
+…
+```
+
+[The same program in C++, C, TypeScript, Go, Rust, Dart and C#](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme), each with its install.
+
+## Serve your own
+
+The same package answers as a server. In a Flask app:
+
+```python
+from flask import Flask
+from lantern.server import Account, LanternApp, MemoryLibrary
+from lantern.server.flask import init_app
+
+library = MemoryLibrary(base="/api/lantern")   # or your own Library: apps, titles, files…
+app = Flask(__name__)
+init_app(app, LanternApp(library, uid=SERVER_UID, name="Living room shelf", authenticate=authenticate, secret=SECRET))
+```
+
+FastAPI is `lantern.server.fastapi.include(app, lantern_app)`; in Node, `LanternApp` runs on `node:http` or on any framework of web Requests. The other languages have theirs, to put in front of the files you have.
+
+## The hard parts are already written
+
+- **Downloads you can trust.** A download resumes where it stopped, and the file takes its final name only once its SHA-256 matches.
+- **Pairing without a password.** The device shows a code and someone approves it. From then on, every request is signed with the device's own key.
+- **Servers that lie are refused.** A changed key, a wrong digest or a malformed document stops with a clear error.
+- **Saves only their owner can read.** A save can be encrypted on the device before it leaves: the server keeps it without being able to open it.
+- **No server needed.** A library can be a folder of JSON files, on GitHub Pages, a NAS or a USB stick, and the SDK writes it.
+- **One test suite for all.** Every server passes the protocol's own conformance suite, and every client runs against a server built to deceive it, at every change.
 
 > [!WARNING]
-> **A draft.** The protocol is a draft (0.11) and these APIs change until 1.0. The libraries are complete for the draft and pass its conformance suite in CI. The versions are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases); no package is on a registry (PyPI, npm, pub.dev, NuGet, crates.io) yet.
+> **The protocol is a draft (0.11), so calls can still change before 1.0.** Each release says what changed. No package is on a registry (PyPI, npm, pub.dev, NuGet, crates.io) yet.
 
-## ✨ Features
-
-- 📱 **A whole client** — pairing with a device key, requests signed by it (RFC 9421), listings, `missing`, verified and resumable downloads, writes, events, mirrors and peers, sync, end-to-end encrypted saves, differential updates, static libraries.
-- 🖥️ **A server toolkit** — add Lantern to an existing server (Flask, FastAPI, Hono or `node:http`) or to your own, up to **Lantern Core +titles +homebrew +saves +cheats +requests +admin +events +peers +sync +encrypted_saves +deltas**.
-- 🧬 **One set of types** — generated from the specification's schemas, the same in every language.
-- 🛡️ **Distrustful by default** — HTTPS with the server's key pinned, a `.part` file renamed only when the SHA-256 matches, a `schema` newer than the library's treated as absent.
-- 🧪 **Tested against the worst** — every server passes the specification's conformance suite, every client a deliberately malicious test server, in CI, for every language.
-- 🔗 **Swift and Kotlin too** — a thin, stable C ABI over the C++ client, checked in CI.
-- 🗂️ **Static libraries** — a read-only library as JSON files (GitHub Pages, a NAS, a USB stick), and the generator that writes it.
-- 🔏 **Signed releases** — built from the tag by CI, reproducibly, with an SBOM and SLSA provenance.
-
-## 📦 Packages
+## Packages
 
 | Folder | Language | What it is |
 |---|---|---|
@@ -52,99 +92,15 @@ Client and server libraries for the [Lantern protocol](https://github.com/boreal
 
 Each folder's README has the details: installing, every call, the families it covers, what is not there yet.
 
-## 🚀 Quick start
+Examples to run: [Python](python/examples/), [TypeScript](typescript/examples/), [C++](cpp/examples/), [C](c/examples/).
 
-Read a library, in each language. Servers and names are made up.
-
-<details open>
-<summary><b>Python</b></summary>
-
-```sh
-pip install ./lantern_protocol-<version>-py3-none-any.whl   # from the releases page
-```
-
-```python
-import lantern
-
-with lantern.LanternClient(
-    "https://shelf.example.org/", platform="switch", user_agent="MyShelf/1.0", token=TOKEN
-) as client:
-    hello = client.handshake()                 # the server, the account, the families offered
-    for app in client.iter_apps(type="base"):  # every page, cursor by cursor
-        print(app.name, app.version_code)
-```
-
-</details>
-
-<details>
-<summary><b>TypeScript</b></summary>
-
-```sh
-npm install ./lantern-protocol-<version>.tgz   # from the releases page
-```
-
-```ts
-import { NodeLanternClient } from "lantern-protocol/node";
-
-const client = new NodeLanternClient("https://shelf.example.org/", {
-  platform: "switch",
-  userAgent: "MyShelf/1.0",
-  token: TOKEN,
-});
-const hello = await client.handshake(); // the server, the account, the families offered
-for await (const app of client.iterApps({ type: "base" })) console.log(app.name, app.version_code);
-```
-
-</details>
-
-<details>
-<summary><b>C++</b></summary>
-
-```sh
-cd cpp && cmake --workflow --preset dev   # configure, build, run the tests
-```
-
-```cpp
-lantern::ClientConfig config;
-config.origin     = "https://shelf.example.org";
-config.user_agent = "MyShelf/1.0";
-config.platform   = "switch";
-auto client = lantern::Client::create(transport, config);
-
-const auto server = client->handshake();   // name, base path, features
-const auto page   = client->apps();
-```
-
-A complete example, with paging and a verified download: [`cpp/examples/read_library.cpp`](cpp/examples/read_library.cpp).
-
-</details>
-
-More: [`python/examples/`](python/examples/), [`typescript/examples/`](typescript/examples/), [`cpp/examples/`](cpp/examples/), [`c/examples/`](c/examples/).
-
-<details>
-<summary><b>Add Lantern to a Flask app</b></summary>
-
-```python
-from flask import Flask
-from lantern.server import Account, LanternApp, MemoryLibrary
-from lantern.server.flask import init_app
-
-library = MemoryLibrary(base="/api/lantern")   # or your own Library: apps, titles, files…
-app = Flask(__name__)
-init_app(app, LanternApp(library, uid=SERVER_UID, name="Living room shelf", authenticate=authenticate, secret=SECRET))
-```
-
-FastAPI is `lantern.server.fastapi.include(app, lantern_app)`; in Node, `LanternApp` runs on `node:http` or on any framework of web Requests.
-
-</details>
-
-## 🧩 Families by language
+### What each language covers
 
 Each language's README says which families of the specification (SPEC.md § 4.2) it reads as a client and which it serves: [C++](cpp/README.md#families), [C](c/README.md#families), [Python](python/README.md#families), [TypeScript](typescript/README.md#families), [Go](go/README.md#families), [Rust](rust/README.md#families), [Dart](dart/README.md#families), [C#](dotnet/README.md#families). [The SDK's page](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) shows them side by side, with the versions, the levels each server reaches and the examples.
 
 CI checks these tables ([`tools/check_matrix.py`](tools/check_matrix.py)): a server marked ✓ is one whose conformance suite runs in CI; a client of Go, Rust, Dart or C# marked ✓ is one whose calls are all tested. The page is built from `sdk.json`, which [`tools/site_data.py`](tools/site_data.py) writes from the sources.
 
-## 📦 Install
+## Install
 
 The versions are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), since 0.5.0, and **on no registry yet**: download the file of your language and install it from there.
 
@@ -157,21 +113,19 @@ Rust and Dart can name the release's tag, `v<version>`, in a Git dependency inst
 
 One version for the whole SDK, the same in every language, with notes by language: the C++ library and the C API as source and as CMake packages built for Linux x86_64, the Python, npm and Dart packages, and the NuGet packages of C#. PyPI, npm, pub.dev and NuGet will come later, under the names `lantern-protocol`, `lantern_protocol` (Dart) and `Lantern.Protocol`. Every file is built by this repository's CI from the tag, reproducibly, with its SBOM, and attested (SLSA build provenance, through Sigstore); the registries will get the packages by trusted publishing, without any token. [SECURITY.md](SECURITY.md#verifying-a-release) says how to check a file, [RELEASING.md](RELEASING.md) how a release is made.
 
-## 🎮 Try it first
+## Documentation
 
-[The SDK's website](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) runs the TypeScript client and server in your browser, over a made-up library: nothing leaves the page.
+The website first: [sdk.lantern.boreale.dev](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) (every library, the families it covers, the same call in each language), then [the protocol's](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme). Each folder's README (see [Packages](#packages)) has the details, and [RELEASING.md](RELEASING.md) says how a release is made.
 
-## 📖 Documentation
+## Contributing
 
-The website first: [sdk.lantern.boreale.dev](https://sdk.lantern.boreale.dev/?utm_source=github&utm_medium=readme) (every library, the families it covers, the same call in each language), then [the protocol's](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme). Each folder's README (see [Packages](#-packages)) has the details, and [RELEASING.md](RELEASING.md) says how a release is made.
-
-## 🤝 Contributing
+[![ci](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/boreale-labs/lantern-sdk/actions/workflows/ci.yml)
 
 [CONTRIBUTING.md](CONTRIBUTING.md) · [Releasing](RELEASING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
 
 Issues and pull requests go on this repository. A change to the protocol itself is proposed in [the specification's repository](https://github.com/boreale-labs/lantern). A security flaw is reported privately, as [SECURITY.md](SECURITY.md) says.
 
-## 🧭 How it's made
+## How it's made
 
 [![Human-led, AI-assisted](https://raw.githubusercontent.com/boreale-labs/boreale/main/branding/badge-ai.svg)](https://boreale.dev/how/?utm_source=github&utm_medium=readme)
 
@@ -186,7 +140,7 @@ assistants as part of the toolbox.
 
 Nothing in these libraries calls an AI service. More on [boreale.dev](https://boreale.dev/how/?utm_source=github&utm_medium=readme).
 
-## 📜 License and credits
+## License and credits
 
 **MIT**, see [`LICENSES/MIT.txt`](LICENSES/MIT.txt); every file says its licence ([REUSE](https://reuse.software/)). Maintained by [JigSawFr](https://github.com/JigSawFr), part of [Boréale](https://boreale.dev/?utm_source=github&utm_medium=readme) with [PlayGuard](https://github.com/boreale-labs/PlayGuard), [Pulka](https://github.com/boreale-labs/Pulka) and [Aurore](https://github.com/boreale-labs/Aurore).
 
