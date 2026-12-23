@@ -9,6 +9,7 @@ the server of [`lantern_protocol`](../README.md):
 | `SqliteRequests` | the requests for games | § 11 |
 | `SqliteSync` | the sync data | § 20 |
 | `SqliteEvents` | the events, for the clients that come back | § 18 |
+| `SqliteJournal` | the changes of a library, for the clients that come back | § 6.4, § 7.3 |
 | `FileSaves` | the save backups and the uploads under way: a folder, not a SQLite file | § 9 |
 | `FileAppBackups` | the apps' own backups, encrypted by the devices: a folder, not a SQLite file | § 9.5 |
 | `SqliteActivity` | what the accounts' devices did | § 5.8 |
@@ -23,9 +24,11 @@ final accounts = SqliteAccounts.open('accounts.sqlite3');
 final requests = SqliteRequests.open('requests.sqlite3');
 final sync = SqliteSync.open('sync.sqlite3');
 final events = SqliteEvents.open('events.sqlite3');
+final journal = SqliteJournal.open('journal.sqlite3');
 final activity = SqliteActivity.open('activity.sqlite3');
 final messages = SqliteMessages.open('messages.sqlite3');
 final telemetry = SqliteTelemetry.open('telemetry.sqlite3');
+final library = MemoryLibrary('/api/lantern', log: journal);
 final server = LanternServer(
   library,
   ServerOptions(
@@ -55,6 +58,7 @@ for (final close in [
   requests.close,
   sync.close,
   events.close,
+  journal.close,
   activity.close,
   messages.close,
   telemetry.close,
@@ -89,8 +93,14 @@ for (final close in [
   read gets what it missed, as long as `EventOptions.keep` events have not come
   since. Give `ServerOptions.secret` the same bytes each time, or its ids are
   refused; servers over one file each send what the others write, within
-  `poll` (200 ms). The journal of a `MemoryLibrary` still begins again: `changes`
-  with an id from before answers 410 once, and the client reads the library again.
+  `poll` (200 ms).
+- **Changes that outlive the server**: with `SqliteJournal` as the `log` of a
+  `MemoryLibrary`, a client's `since` token stays good after a restart (the same
+  `ServerOptions.secret` each time). Give each app the same `id` at each start,
+  and `record` as `removed` those that went while the server was stopped. Each
+  start records its apps again: `keep` (10,000 changes) has to be more than a few
+  times their number, or an older token answers 410 and the client reads the
+  library again. A library of your own answers `Journal` from the same store.
 - **Uploads that outlive the server**: one that was under way goes on from where it
   stood, until it expires.
 - **Shared**: several processes, and several isolates, may open the same SQLite

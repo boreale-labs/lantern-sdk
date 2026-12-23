@@ -694,11 +694,52 @@ void _checkEvents(String path) {
   again.close();
 }
 
+void _fillJournal(String path) {
+  SqliteJournal.open(path, keep: 10)
+    ..record(ChangeKind.added, 'a1', 'switch')
+    ..record(ChangeKind.title, 'switch/0100', 'switch')
+    ..record(ChangeKind.added, 'a2', 'ps5')
+    ..close();
+}
+
+void _checkJournal(String path) {
+  final log = SqliteJournal.open(path, keep: 10);
+  final epoch = log.epoch;
+  expect(epoch, matches(RegExp(r'^[0-9a-f]{8}$')));
+  expect([log.seq, log.floor], [3, 0]);
+  expect(log.since(0, ChangeKind.values, null), [
+    (ChangeKind.added, 'a1'),
+    (ChangeKind.title, 'switch/0100'),
+    (ChangeKind.added, 'a2'),
+  ]);
+  log.close();
+  final again = SqliteJournal.open(path);
+  expect(again.epoch, epoch, reason: 'a token outlives a restart');
+  again.close();
+}
+
+/// A game of a library, with an id of its own.
+App _shelved(String id) => App.fromJson({
+  'id': id,
+  'platform': 'switch',
+  'title_id': '0100ABCD00010000',
+  'app_id': '0100ABCD00010000',
+  'type': 'base',
+  'name': 'Frostline',
+  'version_code': 0,
+  'format': 'nsp',
+  'size': 1,
+  'sha256': '',
+  'file': '',
+  'added': '2026-11-07T11:00:00Z',
+});
+
 /// Each store, opened and closed at once.
 final Map<String, void Function(String)> _stores = {
   'accounts': (path) => SqliteAccounts.open(path).close(),
   'activity': (path) => SqliteActivity.open(path).close(),
   'events': (path) => SqliteEvents.open(path).close(),
+  'journal': (path) => SqliteJournal.open(path).close(),
   'messages': (path) => SqliteMessages.open(path).close(),
   'requests': (path) => SqliteRequests.open(path).close(),
   'sync': (path) => SqliteSync.open(path).close(),
@@ -743,6 +784,7 @@ void main() {
       ('requests', _fillRequests, _checkRequests),
       ('sync', _fillSync, _checkSync),
       ('events', _fillEvents, _checkEvents),
+      ('journal', _fillJournal, _checkJournal),
     ]) {
       final path = '${folder.path}/$kind $name';
       fill(path);
@@ -797,6 +839,7 @@ void main() {
         ('accounts', _fillAccounts, _checkAccounts, 'for Noor'),
         ('app-backups', _fillAppBackups, _checkAppBackups, 'b_3'),
         ('events', _fillEvents, _checkEvents, 's_second'),
+        ('journal', _fillJournal, _checkJournal, 'switch/0100'),
         ('saves', _fillSaves, _checkSaves, 'u_2'),
         ('requests', _fillRequests, _checkRequests, 'not this year'),
         ('sync', _fillSync, _checkSync, '2026-11-07'),
@@ -1254,6 +1297,98 @@ void main() {
     expect(one.after(0).map(_event), two.after(0).map(_event));
     one.close();
     two.close();
+  });
+
+  test('two servers over one journal, and one that keeps more', () {
+    final path = '${folder.path}/journal';
+    final one = SqliteJournal.open(path, keep: 2);
+    final two = SqliteJournal.open(path, keep: 2);
+    for (final log in [one, two, one]) {
+      log.record(ChangeKind.added, 'a', 'switch');
+    }
+    expect([one.epoch, one.seq, one.floor], [two.epoch, 3, 1]);
+    one.close();
+    two.close();
+    // What is gone stays gone: its token is answered 410, not a part
+    final more = SqliteJournal.open(path)
+      ..record(ChangeKind.added, 'b', 'switch');
+    expect([more.seq, more.floor], [4, 1]);
+    more.close();
+  });
+
+  test('a library started again goes on from the tokens it gave', () async {
+    const base = '/api/lantern';
+    Future<(Map<String, Object?>, int)> changes(
+      LanternServer server,
+      String? since,
+    ) async {
+      final reply = await server.handle(
+        ServerRequest(
+          method: 'GET',
+          path: '$base/v1/changes',
+          query: since == null
+              ? ''
+              : 'since=${Uri.encodeQueryComponent(since)}',
+        ),
+      );
+      return (
+        jsonDecode(utf8.decode(await reply.bytes())) as Map<String, Object?>,
+        reply.status,
+      );
+    }
+
+    // One start: the apps there, and those that went while it was stopped
+    Future<(LanternServer, MemoryLibrary, SqliteJournal)> launch(
+      List<String> apps, {
+      List<String> gone = const [],
+    }) async {
+      final log = SqliteJournal.open('${folder.path}/journal');
+      addTearDown(log.close);
+      for (final id in gone) {
+        log.record(ChangeKind.removed, id, 'switch');
+      }
+      final library = MemoryLibrary(base, log: log);
+      for (final id in apps) {
+        library.addAppBytes(_shelved(id), utf8.encode(id));
+      }
+      return (
+        LanternServer(
+          library,
+          ServerOptions(
+            uid: '5b0a1c1e-7c53-4a5e-9d1c-0a1b2c3d4e5f',
+            name: 'Shelf',
+            secret: Uint8List.fromList(List<int>.filled(32, 3)),
+          ),
+        ),
+        library,
+        log,
+      );
+    }
+
+    final (first, _, log) = await launch(['a_one', 'a_two']);
+    final (start, _) = await changes(first, null);
+    log.close();
+
+    final (again, library, _) = await launch(
+      ['a_one', 'a_new'],
+      gone: ['a_two'],
+    );
+    final (after, status) = await changes(again, '${start['since']}');
+    expect(status, 200);
+    expect([
+      for (final app in after['added']! as List<Object?>)
+        (app! as Map<String, Object?>)['id'],
+    ], unorderedEquals(['a_one', 'a_new']));
+    expect(after['removed'], ['a_two']);
+    library.removeApp('a_new');
+    final (last, _) = await changes(again, '${after['since']}');
+    expect(
+      [last['added'], last['removed']],
+      [
+        isEmpty,
+        ['a_new'],
+      ],
+    );
   });
 
   test('a file of a newer version is refused, and left as it is', () {

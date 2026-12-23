@@ -362,7 +362,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   their text and, to a token that holds `cheats.write`, writing, replacing and
   deleting them), each leaving out what the caller's rating cap hides (§ 5.6),
   and a `MemoryLibrary` that holds them all (`addTitle`, `addHomebrew`,
-  `addCheat`, `addSection`, `addMedia`, and the journal that `changes` reads).
+  `addCheat`, `addSection`, `addMedia`, and the journal that `changes` reads, in
+  memory or in a `ChangeLog` that outlives the server).
   Given accounts (`ServerAuth`), it also keeps what belongs to them: `saves`
   (SPEC.md § 9: a backup in one request, or an upload in chunks that survives a
   lost connection, kept ten to a title by default, a zip that is checked or,
@@ -511,7 +512,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   devices and invitations (`SqliteAccounts.open`), the requests
   (`SqliteRequests.open`), the sync data (`SqliteSync.open`), the activity, the
   messages and the telemetry (`SqliteActivity.open`, `SqliteMessages.open`,
-  `SqliteTelemetry.open`), the events (`SqliteEvents.open`), and, each in a
+  `SqliteTelemetry.open`), the events (`SqliteEvents.open`), the
+  changes of a library (`SqliteJournal.open`), and, each in a
   folder, the save backups with their uploads under way (`FileSaves.open`) and
   the apps' own backups (`FileAppBackups.open`), all in the Python stores' own
   format. To keep them elsewhere, a server implements the interfaces over its own
