@@ -294,6 +294,15 @@ func (s *Server) emit(event string, data map[string]any, user, platform, titleID
 	if s.events == nil {
 		return
 	}
+	defer s.underway.begin().end()
+	if user != "" {
+		if there, err := s.remains(context.Background(), user); err != nil || !there {
+			if err != nil {
+				s.failed(nil, err)
+			}
+			return
+		}
+	}
 	epoch, position := s.journalPoint()
 	s.emitAt(epoch, position, StoredEvent{Event: event, Data: data, Scope: eventScopes[event], User: user, Platform: platform, TitleID: titleID})
 }
@@ -476,6 +485,7 @@ func sseEvent(id, event string, data map[string]any) []byte {
 
 // handleEvents is GET <base>/v1/events (SPEC.md § 18.1): a stream of Server-Sent Events.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
+	endWork(r)
 	q, p := query(r)
 	if p != nil {
 		return p
@@ -585,6 +595,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 // handleLongPoll is GET <base>/v1/changes?since=&wait= (SPEC.md § 18.3): the changes, and the events after since that
 // the stream would send this caller, once there is one or `wait` seconds have passed.
 func (s *Server) handleLongPoll(w http.ResponseWriter, r *http.Request) *Problem {
+	endWork(r)
 	q, p := query(r)
 	if p != nil {
 		return p

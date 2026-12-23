@@ -292,6 +292,15 @@ func document(r *http.Request) (map[string]any, *Problem) {
 	return documentOf(r, bodyLimit, nil)
 }
 
+// bodyFailed is the Problem of a body that could not be read: the caller's own when its account went meanwhile.
+func bodyFailed(err error) *Problem {
+	var p *Problem
+	if errors.As(err, &p) {
+		return p
+	}
+	return badRequest("The body could not be read.")
+}
+
 // documentOf is document with its own limit on the body, and its own bounds on strings (nil: SPEC.md § 13's).
 func documentOf(r *http.Request, limit int, caps map[string]int) (map[string]any, *Problem) {
 	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -300,7 +309,7 @@ func documentOf(r *http.Request, limit int, caps map[string]int) (map[string]any
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err != nil {
-		return nil, badRequest("The body could not be read.")
+		return nil, bodyFailed(err)
 	}
 	if len(body) > limit {
 		return nil, NewProblem(413, "too_large", "At most "+strconv.Itoa(limit)+" bytes here.")

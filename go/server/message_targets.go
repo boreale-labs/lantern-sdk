@@ -110,6 +110,7 @@ func (s *Server) WriteToConsoles(ctx context.Context, d MessageDraft, consoles [
 	for _, e := range consoles {
 		byUser[e.User] = append(byUser[e.User], e)
 	}
+	defer s.underway.begin().end()
 	send := d.ClientID
 	var out []StoredMessage
 	for _, user := range slices.Sorted(maps.Keys(byUser)) {

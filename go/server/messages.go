@@ -769,6 +769,7 @@ func (s *Server) WriteMessage(ctx context.Context, d MessageDraft) (StoredMessag
 	if err != nil {
 		return StoredMessage{}, err
 	}
+	defer s.underway.begin().end()
 	kept, _, err := s.writeAsServer(ctx, doc, d.By)
 	return kept, err
 }
