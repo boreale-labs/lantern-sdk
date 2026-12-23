@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 33).
+specification's **draft 0.11** (C API version 34).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -60,7 +60,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `account` | ✓ | ✓ |
 | `messages` | ✓ | ✓ |
 | `app_backups` | ✓ | ✓ |
-| `telemetry` | – | – |
+| `telemetry` | ✓ | – |
 <!-- families:end -->
 
 ## Building
@@ -715,6 +715,10 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 34 of the API only added to version 33: telemetry for a client ([below](#telemetry)), from what to ask the user
+to what is sent and stopped, with the accessors of its documents; and `lantern_section_ranking()`, which list of games a
+section is. The server of the C API does not take telemetry yet.
+
 Version 33 of the API only added to version 32: what an administrator's message holds beyond its text, on both sides
 ([below](#rich-messages)): what to show of it, its image, its answer and whom it reached for a client;
 `lantern_message_content` to write one; and for a server `lantern_message_parts`, off by default. A message store of
@@ -736,7 +740,6 @@ Version 29 of the API only added to version 28: the accessors of the apps' own b
 Version 28 of the API only added to version 27: the accessors of what those documents say of telemetry
 (`features.telemetry`, what the handshake announces of it and its limits, and an account's total)
 and of a message's new parts (its display, rich text, image, actions and targets, with the handshake's limits of them).
-The client and the server of the C API have no functions for telemetry yet.
 
 Version 27 of the API only added to version 26: the client's and the server's functions for the account, the
 messages, the server's icon and the consoles ([below](#the-account-its-messages-and-the-console)), and members
@@ -934,6 +937,40 @@ those its owner chooses, which `lantern_server_set_message_parts()` changes whil
 (`lantern_server_keep_message_image()`), and named by its SHA-256. `lantern_server_message_recipients()` gives whom a
 message reached, with their answers. The library's own message stores keep all of it; over blobs, images need the
 blobs' `remove`. A store of yours gives the last eleven callbacks of `lantern_message_callbacks`, all or none.
+
+### Telemetry
+
+Since version 34. A server may ask what a console is, what it runs and what was played on it (§ 5.10), and none of it
+leaves before its user agreed, section by section and use by use. The app keeps their agreement, for this server, this
+account and this app:
+
+```c
+lantern_telemetry_plan* plan = NULL;
+lantern_client_plan_telemetry(client, agreed, &plan, &error); /* agreed: NULL when they were never asked */
+lantern_telemetry_choice ask = LANTERN_INIT(lantern_telemetry_choice);
+if (lantern_telemetry_plan_ask(plan, &ask)) {
+    /* A screen that names the server, each section, each use, how long the history is kept and from how many
+     * accounts a game is ranked, with nothing ticked; then what they ticked, or 0 and 0 when they refused */
+    lantern_telemetry_plan_answer(plan, sections, uses, random, NULL, &agreed, &error);
+    /* write it (lantern_telemetry_agreement_write()), then plan again */
+}
+bool may_send = false;
+lantern_telemetry_plan_prepare(plan, draft, &may_send, &error);
+if (may_send && lantern_client_send_telemetry(client, console, "org.example.shelf",
+                    lantern_telemetry_draft_document(draft), agreed, NULL, &entry, &error) == LANTERN_OK)
+    lantern_telemetry_agreement_take(agreed, entry); /* what they stopped elsewhere */
+```
+
+- **The document** is a `lantern_telemetry_draft`, filled with what the console could read: a section that is not set is
+  not known, and one set to nothing is empty. `lantern_telemetry_plan_prepare()` removes what the user did not agree to.
+  Send it once a day at most.
+- **To stop** a use, a section or all of it: `lantern_client_stop_telemetry()`, which erases what the server kept, then
+  `lantern_telemetry_agreement_stop()`. `LANTERN_CODE_GONE` to a document that is sent says that they stopped it
+  elsewhere: `lantern_telemetry_agreement_stop_all()`, and nothing asks again.
+- **The console's id** is drawn (`lantern_new_console_id()`) for each server and each account, never made from the
+  hardware. `lantern_iso_week()` gives the week of a day, and `lantern_minutes_played()` what a document says of a game,
+  which may be that it is not known.
+- **The lists of games** come among the sections: `lantern_section_ranking()` says which one a section is.
 
 ### On the server
 
@@ -1234,6 +1271,8 @@ the reference server.
   (`spec/conformance/run.py`) against `examples/demo_server.c`, which must
   reach Lantern Core (`tests/conformance/run_conformance.py`, ctest's
   `c_conformance`).
+- **Telemetry** (`tests/unit/telemetry_tests.c`): the specification's vectors, an agreement from the first question to
+  the last, what a document may hold, and what never leaves.
 - **The static library's generator** (`tests/unit/static_export_tests.c`): a
   library written into a sink of memory, and again over itself, what is
   never written over (a `v1/` no export wrote, a `lantern.json` of a newer
@@ -1260,7 +1299,7 @@ the reference server.
 ## Not there yet
 
 - What the C++ library leaves for later (DNS-SD, Annex B's retries).
-- The server's other slices: a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity and the messages have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
+- The server's other slices: telemetry, whom a message is chosen for by it, and the lists of games; a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity and the messages have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
   Until they are there, `lantern_server_*` offers the families listed above, not these.
 - The Swift and Kotlin bindings are examples, not packages: an app copies
   the pattern, or a later binding builds on it.

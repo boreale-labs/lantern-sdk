@@ -507,6 +507,22 @@ struct lantern_message_content
     }
 };
 
+// What a user agreed to, a plan and a document an app fills (§ 5.10, telemetry.cpp).
+struct lantern_telemetry_agreement
+{
+    lantern::TelemetryAgreement agreed;
+};
+
+struct lantern_telemetry_plan
+{
+    lantern::TelemetryPlan plan;
+};
+
+struct lantern_telemetry_draft
+{
+    lantern::Telemetry document;
+};
+
 namespace lantern_c
 {
 [[nodiscard]] lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept;
@@ -544,6 +560,11 @@ struct MessageJson
     std::uint32_t bits, std::span<const std::string_view> names, const lantern::Allocator& allocator);
 [[nodiscard]] std::uint32_t bits_of(
     std::span<const std::string_view> chosen, std::span<const std::string_view> names) noexcept;
+// The sections and the uses of telemetry, as bits; nothing for a bit that is none of them.
+[[nodiscard]] std::uint32_t bits_of(lantern::TelemetrySections sections) noexcept;
+[[nodiscard]] std::uint32_t bits_of(lantern::TelemetryUses uses) noexcept;
+[[nodiscard]] std::optional<lantern::TelemetrySections> sections_of(std::uint32_t bits) noexcept;
+[[nodiscard]] std::optional<lantern::TelemetryUses> uses_of(std::uint32_t bits) noexcept;
 [[nodiscard]] lantern_icon_problem icon_problem_of(lantern::IconProblem problem) noexcept;
 // Texts in several languages, borrowed; false when the array, or one of its texts, is missing.
 [[nodiscard]] bool localized(

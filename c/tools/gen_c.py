@@ -57,10 +57,6 @@ def load_cpp_generator():
 # The sync values (gen_types.py's VALUES) given accessors here.
 C_VALUES = {"Wish"}
 
-# The documents of the C++ library that the C API does not read yet.
-CPP_ONLY = {"telemetry.json", "telemetry-entries.json", "telemetry-entry.json"}
-
-
 # What the C API already named otherwise: a name it has given never changes.
 C_NAMES = {"MessageBlock": "message_rich"}
 
@@ -98,7 +94,7 @@ class Model:
         self.documents = []  # (file, C++ reader, C++ type)
         for file, function, type_name, direction in gt.DOCUMENTS:
             name = g.document_type(file, type_name)
-            if direction == "read" and file not in CPP_ONLY:
+            if direction == "read":
                 self.documents.append((file, function, name))
         # The values of a sync item the C API reads through accessors (the
         # C++ library's read_wish); `installed` is read by hand (lantern.h),
@@ -186,6 +182,32 @@ def declarations(model, t):
                         f"const auto* v = as(value);\n    if (v == nullptr || index >= {member}.size())\n        return false;\n"
                         f"    if (key != nullptr)\n        *key = view({member}[index].first);\n"
                         f"    if (json != nullptr)\n        *json = view({member}[index].second);\n    return true;"))
+        elif kind == "u64_or_null":
+            absent = "" if f.required else f" || !{member}"
+            given = f"{member}." if f.required else f"{member}->"
+            out.append((f"bool {base}({arg}, bool* is_null, uint64_t* out)",
+                        f"const auto* v = as(value);\n    if (v == nullptr{absent})\n        return false;\n"
+                        f"    if (is_null != nullptr)\n        *is_null = !{given}value;\n"
+                        f"    if (out != nullptr)\n        *out = {given}value.value_or(0);\n    return true;"))
+        elif kind == "counts":
+            out.append((f"size_t {base}_count({arg})",
+                        f"const auto* v = as(value);\n    return v ? {member}.size() : 0;"))
+            out.append((f"bool {base}_at({arg}, size_t index, lantern_str* key, uint64_t* out)",
+                        f"const auto* v = as(value);\n    if (v == nullptr || index >= {member}.size())\n        return false;\n"
+                        f"    if (key != nullptr)\n        *key = view({member}[index].first);\n"
+                        f"    if (out != nullptr)\n        *out = {member}[index].second;\n    return true;"))
+        elif kind == "array" and f"{t.name}.{f.json_name}" in model.gt.PRESENT_ARRAYS:
+            # Absent (not known) is not empty: _has_ tells them apart
+            if f.info["element"].kind != "object":
+                raise ValueError(f"{t.name}.{f.json_name}: an optional array of {f.info['element'].kind}")
+            sub = c_type(f.info["element"].info["type"])
+            out.append((f"bool {tn}_has_{f.json_name}({arg})",
+                        f"const auto* v = as(value);\n    return v != nullptr && {member}.has_value();"))
+            out.append((f"size_t {base}_count({arg})",
+                        f"const auto* v = as(value);\n    return v && {member} ? {member}->size() : 0;"))
+            out.append((f"const {sub}* {base}_at({arg}, size_t index)",
+                        f"const auto* v = as(value);\n    if (v == nullptr || !{member} || index >= {member}->size())\n"
+                        f"        return nullptr;\n    return wrap(&(*{member})[index]);"))
         elif kind == "array":
             element = f.info["element"]
             out.append((f"size_t {base}_count({arg})",

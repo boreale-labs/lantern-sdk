@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 33
+#define LANTERN_C_API_VERSION 34
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -884,7 +884,9 @@ enum
     LANTERN_FAMILY_ACCOUNT  = 16,
     LANTERN_FAMILY_MESSAGES = 17,
     /* Since API 30 */
-    LANTERN_FAMILY_APP_BACKUPS = 18
+    LANTERN_FAMILY_APP_BACKUPS = 18,
+    /* Since API 34 */
+    LANTERN_FAMILY_TELEMETRY = 19
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
@@ -2983,6 +2985,264 @@ LANTERN_API lantern_status lantern_message_content_add_answer(lantern_message_co
  * NULL. */
 LANTERN_API lantern_status lantern_message_content_add_link(
     lantern_message_content* content, const char* url, const char* label, lantern_error* error);
+
+/* ----------------------------------------- Telemetry (§ 5.10; API 34) */
+
+/* What a console tells a server about itself (LANTERN_FAMILY_TELEMETRY), once its
+ * user agreed to it: its system, its games, its homebrew and the minutes played
+ * by week. The server reads all of it. In order:
+ *
+ *   1. lantern_client_plan_telemetry(), with the agreement the app kept, says
+ *      what to ask the user, and what may leave;
+ *   2. the app asks: it names the server, each section, each use, the history
+ *      and from how many accounts a game is ranked, with nothing ticked
+ *      beforehand, and refusing as easy as accepting (L-5.10-6 to L-5.10-8);
+ *   3. lantern_telemetry_plan_answer() makes the agreement, which the app keeps
+ *      for this server, this account and this app alone (L-5.10-13), and
+ *      forgets when the user signs out;
+ *   4. then, once a day at most, the app plans again, fills a
+ *      lantern_telemetry_draft, prepares it and sends it.
+ *
+ * Never put in a document a day or an hour, a user's name or which user played,
+ * a serial number, an address, a region, a language or the space left
+ * (L-5.10-18). */
+
+/* The sections and the uses, each a bit of a set. */
+enum
+{
+    LANTERN_TELEMETRY_SECTION_SYSTEM   = 1,
+    LANTERN_TELEMETRY_SECTION_APPS     = 2,
+    LANTERN_TELEMETRY_SECTION_HOMEBREW = 4,
+    LANTERN_TELEMETRY_SECTION_PLAY     = 8
+};
+enum
+{
+    LANTERN_TELEMETRY_USE_VIEW       = 1, /* shown to the administrators, console by console */
+    LANTERN_TELEMETRY_USE_STATISTICS = 2, /* counted with the other consoles' */
+    LANTERN_TELEMETRY_USE_MESSAGES   = 4, /* chooses whom an administrator's message goes to */
+    /* Counts the account's games in lists that every user of the server sees. */
+    LANTERN_TELEMETRY_USE_RANKINGS  = 8,
+    LANTERN_TELEMETRY_USE_DOWNLOADS = 16, /* for the uses above, looks at its downloads too */
+    LANTERN_TELEMETRY_USE_HISTORY   = 32 /* keeps what changed, not only the last state */
+};
+/* The word a document has for one of them ("" for another value), and back (0
+ * for a word this library does not know). */
+LANTERN_API const char* lantern_telemetry_section_word(uint32_t section);
+LANTERN_API uint32_t lantern_find_telemetry_section(const char* word);
+LANTERN_API const char* lantern_telemetry_use_word(uint32_t use);
+LANTERN_API uint32_t lantern_find_telemetry_use(const char* word);
+
+typedef struct lantern_telemetry_choice
+{
+    size_t struct_size;
+    uint32_t sections;
+    uint32_t uses;
+    /* With the use `history`: how long it is kept. The screen says so when there
+     * is no limit (L-5.10-35). */
+    bool history_without_limit;
+    uint64_t history_days;
+    /* With the use `rankings`: how many accounts a game needs to be in a list; 0
+     * without it. The screen says that every user of the server sees these
+     * lists, and this number; at 1 or 2, that others may guess who plays
+     * (L-5.10-58). */
+    uint64_t rankings_accounts;
+} lantern_telemetry_choice;
+
+/* What a user agreed to, or refused. It only shrinks, but for the answer to a
+ * new question. */
+typedef struct lantern_telemetry_agreement lantern_telemetry_agreement;
+/* To keep it, as JSON with a `schema`, and to read it back. LANTERN_ABSENT for
+ * what a newer version wrote: nothing is agreed then, and it is not to be
+ * written over. */
+LANTERN_API lantern_status lantern_telemetry_agreement_write(const lantern_telemetry_agreement* agreed,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+LANTERN_API lantern_status lantern_telemetry_agreement_read(const char* text, size_t size,
+    const lantern_allocator* allocator, lantern_telemetry_agreement** out, lantern_error* error);
+LANTERN_API void lantern_telemetry_agreement_free(lantern_telemetry_agreement* agreed);
+/* What the screen named, and what they accepted of it. False for NULL. */
+LANTERN_API bool lantern_telemetry_agreement_told(
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_choice* out);
+LANTERN_API bool lantern_telemetry_agreement_accepted(
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_choice* out);
+/* Its user stopped these uses, these sections, or all of it: they are not asked
+ * again. Tell the server too, before anything else is sent, with
+ * lantern_client_stop_telemetry() (L-5.10-11, L-5.10-12). */
+LANTERN_API void lantern_telemetry_agreement_stop(
+    lantern_telemetry_agreement* agreed, uint32_t sections, uint32_t uses);
+LANTERN_API void lantern_telemetry_agreement_stop_all(lantern_telemetry_agreement* agreed);
+/* What its user stopped at the server, as its answer says: their own choice too
+ * (L-5.10-32). */
+LANTERN_API void lantern_telemetry_agreement_take(
+    lantern_telemetry_agreement* agreed, const lantern_telemetry_entry* entry);
+
+/* What an app asks its user, and what it may send. */
+typedef struct lantern_telemetry_plan lantern_telemetry_plan;
+/* From what the server announced and the agreement the app kept (NULL: never
+ * asked). Nothing to ask nor to send where it does not offer the family. After
+ * the handshake. */
+LANTERN_API lantern_status lantern_client_plan_telemetry(lantern_client* client,
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_plan** out, lantern_error* error);
+/* The same from a handshake the app holds. */
+LANTERN_API lantern_status lantern_plan_telemetry(const lantern_handshake* handshake,
+    const lantern_telemetry_agreement* agreed, const lantern_allocator* allocator,
+    lantern_telemetry_plan** out, lantern_error* error);
+LANTERN_API void lantern_telemetry_plan_free(lantern_telemetry_plan* plan);
+/* What to ask, and what may leave: false, and nothing filled, for nothing. */
+LANTERN_API bool lantern_telemetry_plan_ask(
+    const lantern_telemetry_plan* plan, lantern_telemetry_choice* out);
+LANTERN_API bool lantern_telemetry_plan_send(
+    const lantern_telemetry_plan* plan, lantern_telemetry_choice* out);
+/* The agreement once the user answered what the plan asks: what they accepted
+ * of it, or 0 and 0 when they refused, which is not asked again (L-5.10-9).
+ * What they agreed to before stands. USAGE when there was nothing to ask, or
+ * for what the plan does not name. */
+LANTERN_API lantern_status lantern_telemetry_plan_answer(const lantern_telemetry_plan* plan,
+    uint32_t sections, uint32_t uses, lantern_random* random, const lantern_allocator* allocator,
+    lantern_telemetry_agreement** out, lantern_error* error);
+
+/* The document an app fills, with what it could read: a section it could not
+ * stays out, which says that it is not known; one with nothing in it is there,
+ * and empty (L-5.10-16). Every string is copied; filling a section again
+ * replaces it. */
+typedef struct lantern_telemetry_draft lantern_telemetry_draft;
+LANTERN_API lantern_status lantern_telemetry_draft_create(const lantern_client_app_input* app,
+    const lantern_allocator* allocator, lantern_telemetry_draft** out, lantern_error* error);
+LANTERN_API void lantern_telemetry_draft_free(lantern_telemetry_draft* draft);
+/* What runs in the background of a console. Frozen: it is passed in an array. */
+typedef struct lantern_telemetry_module_input
+{
+    const char* id; /* its homebrew's id; may be NULL */
+    const char* name;
+    const char* version; /* may be NULL */
+} lantern_telemetry_module_input;
+typedef struct lantern_telemetry_system_input
+{
+    size_t struct_size;
+    const char* model; /* a word of the profile ("switch-oled") */
+    const char* version;
+    const char* custom_name; /* the modified system, a word of the profile; NULL: none */
+    const char* custom_version;
+    bool has_modules; /* false: not known */
+    const lantern_telemetry_module_input* modules;
+    size_t module_count;
+} lantern_telemetry_system_input;
+LANTERN_API lantern_status lantern_telemetry_draft_set_system(
+    lantern_telemetry_draft* draft, const lantern_telemetry_system_input* system, lantern_error* error);
+/* An app installed on the console. Frozen too. */
+typedef struct lantern_telemetry_app_input
+{
+    const char* title_id;
+    const char* app_id;
+    const char* type; /* "base", "update" or "dlc" */
+    uint64_t version_code;
+    const char* version_name; /* may be NULL */
+} lantern_telemetry_app_input;
+LANTERN_API lantern_status lantern_telemetry_draft_set_apps(lantern_telemetry_draft* draft,
+    const lantern_telemetry_app_input* apps, size_t count, lantern_error* error);
+/* A homebrew on the console. Frozen too. */
+typedef struct lantern_telemetry_homebrew_input
+{
+    const char* id; /* may be NULL: not known */
+    const char* name;
+    const char* version; /* may be NULL */
+    bool has_build;
+    uint64_t build;
+    const char* source; /* a word of § 5.10 ("manual"); may be NULL */
+} lantern_telemetry_homebrew_input;
+LANTERN_API lantern_status lantern_telemetry_draft_set_homebrew(lantern_telemetry_draft* draft,
+    const lantern_telemetry_homebrew_input* homebrew, size_t count, lantern_error* error);
+/* The minutes of a game in a week. Frozen too. */
+typedef struct lantern_telemetry_minutes
+{
+    const char* title_id;
+    const char* week; /* lantern_iso_week() */
+    uint64_t minutes;
+} lantern_telemetry_minutes;
+/* The weeks covered, LANTERN_TELEMETRY_WEEKS at most, and the minutes played in
+ * them: a game that is not there was not played. `partial`: the weeks the
+ * console does not know whole. */
+#define LANTERN_TELEMETRY_WEEKS 12
+LANTERN_API lantern_status lantern_telemetry_draft_set_play(lantern_telemetry_draft* draft,
+    const char* first_week, const char* last_week, const char* const* partial, size_t partial_count,
+    const lantern_telemetry_minutes* played, size_t played_count, lantern_error* error);
+/* Writes what the user agreed to, and removes each section they did not, or
+ * that the server does not want. `*may_send` false when nothing may leave: every
+ * section is then removed. USAGE for what a server would refuse. */
+LANTERN_API lantern_status lantern_telemetry_plan_prepare(
+    const lantern_telemetry_plan* plan, lantern_telemetry_draft* draft, bool* may_send, lantern_error* error);
+/* The document, borrowed until the draft changes: to show its user what leaves,
+ * and to send it. */
+LANTERN_API const lantern_telemetry* lantern_telemetry_draft_document(const lantern_telemetry_draft* draft);
+/* The first way a document breaks § 5.10's form (L-5.10-20); "" when it does not. */
+LANTERN_API const char* lantern_telemetry_problem(const lantern_telemetry* document);
+/* The document as JSON, as it is sent: what an app shows of it, or keeps. */
+LANTERN_API lantern_status lantern_write_telemetry(const lantern_telemetry* document,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+
+/* The bytes of a console's id, its NUL included. */
+#define LANTERN_CONSOLE_ID_SIZE 23
+/* A console's id (L-5.10-19): draw one for each server and each account of it,
+ * never from the hardware nor from the account, and keep it. */
+LANTERN_API lantern_status lantern_new_console_id(
+    lantern_random* random, char out[LANTERN_CONSOLE_ID_SIZE], lantern_error* error);
+LANTERN_API bool lantern_is_console_id(const char* text);
+/* The ISO 8601 week of a day ("2026-W52"), its NUL included; give the day in the
+ * console's own time zone. False for a day that is not. */
+#define LANTERN_WEEK_SIZE 9
+LANTERN_API bool lantern_iso_week(int32_t year, uint32_t month, uint32_t day, char out[LANTERN_WEEK_SIZE]);
+/* The Monday of such a week, each `out` may be NULL; false when there is no such
+ * week. */
+LANTERN_API bool lantern_iso_week_start(const char* week, int32_t* year, uint32_t* month, uint32_t* day);
+/* What a document says of a game in a week (L-5.10-17). False: not known, never
+ * to be shown nor counted as 0. `*whole` (may be NULL): whether the week is
+ * covered whole. */
+LANTERN_API bool lantern_minutes_played(const lantern_telemetry* document, const char* title_id,
+    const char* week, uint64_t* minutes, bool* whole);
+
+/* Sends a document that lantern_telemetry_plan_prepare() completed, in place of
+ * the last one: once a day at most, unless the user changed a choice
+ * (L-5.10-24). Nothing leaves where the server does not announce telemetry
+ * (UNSUPPORTED), for more than `agreed` holds (REFUSED), of another form than
+ * § 5.10's (USAGE), or above `limits.telemetry_size` (LIMIT). `homebrew`: the
+ * app's own id; `platform` NULL: the client's.
+ *
+ * Then lantern_telemetry_agreement_take() what it answers, and keep the
+ * agreement. LANTERN_CODE_GONE says that they stopped it all:
+ * lantern_telemetry_agreement_stop_all(), and nothing asks again (L-5.10-32). */
+LANTERN_API lantern_status lantern_client_send_telemetry(lantern_client* client, const char* console,
+    const char* homebrew, const lantern_telemetry* document, const lantern_telemetry_agreement* agreed,
+    const char* platform, lantern_telemetry_entry** out, lantern_error* error);
+/* What the server keeps of the account's consoles, the last received first,
+ * without the documents; and one of them with its document (scope `account`). */
+LANTERN_API lantern_status lantern_client_telemetry(lantern_client* client, const lantern_page_query* page,
+    lantern_telemetry_entries** out, lantern_error* error);
+LANTERN_API lantern_status lantern_client_telemetry_entry(lantern_client* client, const char* console,
+    const char* homebrew, lantern_telemetry_entry** out, lantern_error* error);
+/* Stops one use or one section of a console for an app, by its word
+ * (lantern_telemetry_use_word(), lantern_telemetry_section_word()), or all of it
+ * for NULL, and erases what the server kept. Send nothing before the server was
+ * told (L-5.10-12). */
+LANTERN_API lantern_status lantern_client_stop_telemetry(lantern_client* client, const char* console,
+    const char* homebrew, const char* word, lantern_error* error);
+/* The same for every console and every app of the account. */
+LANTERN_API lantern_status lantern_client_stop_all_telemetry(lantern_client* client, lantern_error* error);
+
+/* The lists of games a server may give among its sections (§ 6.5), each a bit of
+ * a set. */
+typedef uint32_t lantern_ranking;
+enum
+{
+    LANTERN_RANKING_NONE            = 0,
+    LANTERN_RANKING_MOST_PLAYED     = 1,
+    LANTERN_RANKING_RISING          = 2,
+    LANTERN_RANKING_MOST_INSTALLED  = 4,
+    LANTERN_RANKING_MOST_DOWNLOADED = 8
+};
+/* Which list a section is, for an app that shows it under its own words, its
+ * first app being the first of the list. NONE for any other, a kind of a later
+ * version included: a shelf like another, with its title (L-6.5-2). Keep the
+ * order of its `apps` in both cases (L-6.5-1). */
+LANTERN_API lantern_ranking lantern_section_ranking(const lantern_section* section);
 
 /* ------------------------------------------------------ The server (§ 17) */
 

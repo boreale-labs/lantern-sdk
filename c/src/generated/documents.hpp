@@ -1592,6 +1592,193 @@ inline lantern_app_backups* wrap_mutable(lantern::AppBackups* value) noexcept
     return reinterpret_cast<lantern_app_backups*>(value);
 }
 
+inline const lantern::TelemetrySystemCustom* as(const lantern_telemetry_system_custom* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetrySystemCustom*>(value);
+}
+inline lantern::TelemetrySystemCustom* as_mutable(lantern_telemetry_system_custom* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetrySystemCustom*>(value);
+}
+inline const lantern_telemetry_system_custom* wrap(const lantern::TelemetrySystemCustom* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_system_custom*>(value);
+}
+inline lantern_telemetry_system_custom* wrap_mutable(lantern::TelemetrySystemCustom* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_system_custom*>(value);
+}
+
+inline const lantern::TelemetryModule* as(const lantern_telemetry_module* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryModule*>(value);
+}
+inline lantern::TelemetryModule* as_mutable(lantern_telemetry_module* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryModule*>(value);
+}
+inline const lantern_telemetry_module* wrap(const lantern::TelemetryModule* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_module*>(value);
+}
+inline lantern_telemetry_module* wrap_mutable(lantern::TelemetryModule* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_module*>(value);
+}
+
+inline const lantern::TelemetrySystem* as(const lantern_telemetry_system* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetrySystem*>(value);
+}
+inline lantern::TelemetrySystem* as_mutable(lantern_telemetry_system* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetrySystem*>(value);
+}
+inline const lantern_telemetry_system* wrap(const lantern::TelemetrySystem* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_system*>(value);
+}
+inline lantern_telemetry_system* wrap_mutable(lantern::TelemetrySystem* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_system*>(value);
+}
+
+inline const lantern::TelemetryApp* as(const lantern_telemetry_app* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryApp*>(value);
+}
+inline lantern::TelemetryApp* as_mutable(lantern_telemetry_app* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryApp*>(value);
+}
+inline const lantern_telemetry_app* wrap(const lantern::TelemetryApp* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_app*>(value);
+}
+inline lantern_telemetry_app* wrap_mutable(lantern::TelemetryApp* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_app*>(value);
+}
+
+inline const lantern::TelemetryHomebrew* as(const lantern_telemetry_homebrew* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryHomebrew*>(value);
+}
+inline lantern::TelemetryHomebrew* as_mutable(lantern_telemetry_homebrew* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryHomebrew*>(value);
+}
+inline const lantern_telemetry_homebrew* wrap(const lantern::TelemetryHomebrew* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_homebrew*>(value);
+}
+inline lantern_telemetry_homebrew* wrap_mutable(lantern::TelemetryHomebrew* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_homebrew*>(value);
+}
+
+inline const lantern::TelemetryPlayTitle* as(const lantern_telemetry_play_title* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryPlayTitle*>(value);
+}
+inline lantern::TelemetryPlayTitle* as_mutable(lantern_telemetry_play_title* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryPlayTitle*>(value);
+}
+inline const lantern_telemetry_play_title* wrap(const lantern::TelemetryPlayTitle* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_play_title*>(value);
+}
+inline lantern_telemetry_play_title* wrap_mutable(lantern::TelemetryPlayTitle* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_play_title*>(value);
+}
+
+inline const lantern::TelemetryPlay* as(const lantern_telemetry_play* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryPlay*>(value);
+}
+inline lantern::TelemetryPlay* as_mutable(lantern_telemetry_play* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryPlay*>(value);
+}
+inline const lantern_telemetry_play* wrap(const lantern::TelemetryPlay* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_play*>(value);
+}
+inline lantern_telemetry_play* wrap_mutable(lantern::TelemetryPlay* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_play*>(value);
+}
+
+inline const lantern::Telemetry* as(const lantern_telemetry* value) noexcept
+{
+    return reinterpret_cast<const lantern::Telemetry*>(value);
+}
+inline lantern::Telemetry* as_mutable(lantern_telemetry* value) noexcept
+{
+    return reinterpret_cast<lantern::Telemetry*>(value);
+}
+inline const lantern_telemetry* wrap(const lantern::Telemetry* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry*>(value);
+}
+inline lantern_telemetry* wrap_mutable(lantern::Telemetry* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry*>(value);
+}
+
+inline const lantern::TelemetryEntryHistory* as(const lantern_telemetry_entry_history* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryEntryHistory*>(value);
+}
+inline lantern::TelemetryEntryHistory* as_mutable(lantern_telemetry_entry_history* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryEntryHistory*>(value);
+}
+inline const lantern_telemetry_entry_history* wrap(const lantern::TelemetryEntryHistory* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_entry_history*>(value);
+}
+inline lantern_telemetry_entry_history* wrap_mutable(lantern::TelemetryEntryHistory* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_entry_history*>(value);
+}
+
+inline const lantern::TelemetryEntry* as(const lantern_telemetry_entry* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryEntry*>(value);
+}
+inline lantern::TelemetryEntry* as_mutable(lantern_telemetry_entry* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryEntry*>(value);
+}
+inline const lantern_telemetry_entry* wrap(const lantern::TelemetryEntry* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_entry*>(value);
+}
+inline lantern_telemetry_entry* wrap_mutable(lantern::TelemetryEntry* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_entry*>(value);
+}
+
+inline const lantern::TelemetryEntries* as(const lantern_telemetry_entries* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryEntries*>(value);
+}
+inline lantern::TelemetryEntries* as_mutable(lantern_telemetry_entries* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryEntries*>(value);
+}
+inline const lantern_telemetry_entries* wrap(const lantern::TelemetryEntries* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_entries*>(value);
+}
+inline lantern_telemetry_entries* wrap_mutable(lantern::TelemetryEntries* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_entries*>(value);
+}
+
 inline const lantern::PeerReply* as(const lantern_peer_reply* value) noexcept
 {
     return reinterpret_cast<const lantern::PeerReply*>(value);

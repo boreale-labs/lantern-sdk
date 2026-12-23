@@ -62,6 +62,108 @@ ACTIONS = ["open_title", "open_homebrew", "get_title", "open_screen", "answer", 
 SCREENS = ["updates", "downloads", "requests", "account", "telemetry"]
 
 
+def telemetry(lines, vectors):
+    """§ 5.10: the minutes of a week, what to ask and to send, the documents and the entries (telemetry.json)."""
+    sections = ["system", "apps", "homebrew", "play"]
+    uses = ["view", "statistics", "messages", "rankings", "downloads", "history"]
+
+    def text(value):
+        return c_string(json.dumps(value, separators=(",", ":")))
+
+    def bits(chosen, names):
+        return sum(1 << names.index(name) for name in chosen)
+
+    def yes(value):
+        return "true" if value else "false"
+
+    def choice(value):
+        if value is None:
+            return "{ 0, 0, 0, false, 0, 0 }"
+        history = "history" in value["uses"]
+        days = value.get("history_days", 0)
+        return (
+            f"{{ sizeof(lantern_telemetry_choice), {bits(value['sections'], sections)}, {bits(value['uses'], uses)}, "
+            f"{yes(history and days is None)}, {days or 0 if history else 0}, {value.get('rankings_accounts') or 0} }}"
+        )
+
+    lines.append("typedef struct minutes_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* document;")
+    lines.append("    const char* title_id;")
+    lines.append("    const char* week;")
+    lines.append("    bool known;")
+    lines.append("    uint64_t minutes;")
+    lines.append("    bool whole;")
+    lines.append("} minutes_case;")
+    lines.append("static const minutes_case minutes_cases[] = {")
+    for case in vectors["minutes"]:
+        lines.append(
+            f"    {{ {c_string(case['name'])}, {text(vectors['sent'][case['document']])}, {c_string(case['title_id'])}, "
+            f"{c_string(case['week'])}, {yes(case['minutes'] is not None)}, {case['minutes'] or 0}, {yes(case['whole'])} }},"
+        )
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct telemetry_plan_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* handshake;")
+    lines.append("    const char* agreed; /* NULL: never asked */")
+    lines.append("    lantern_telemetry_choice ask; /* a struct_size of 0: nothing */")
+    lines.append("    lantern_telemetry_choice send;")
+    lines.append("} telemetry_plan_case;")
+    lines.append("static const telemetry_plan_case telemetry_plan_cases[] = {")
+    for case in vectors["plans"]:
+        limits = {
+            "telemetry_history_days": case["history_days"],
+            "rankings_accounts": case["rankings_accounts"],
+        }
+        hello = {
+            "schema": 1,
+            "uid": "6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14",
+            "name": "Living room shelf",
+            "base": "/api/lantern",
+            "versions": [1],
+            "platforms": ["switch"],
+            "account": {"state": "active", "scopes": ["account"], "bound": False},
+            "features": {"library": 1, "telemetry": 1},
+            "telemetry": case["telemetry"],
+            "limits": {name: value for name, value in limits.items() if value is not None},
+        }
+        agreed = "NULL"
+        if case["agreed"] is not None:
+            agreed = text({"schema": 1, "consent": "Zk3vQ0s1T9bXhR7mWc2LpA", **case["agreed"]})
+        lines.append(
+            f"    {{ {c_string(case['name'])}, {text(hello)}, {agreed}, {choice(case['ask'])}, {choice(case['send'])} }},"
+        )
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct telemetry_document_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* document;")
+    lines.append("    bool good;")
+    lines.append("} telemetry_document_case;")
+    lines.append("static const telemetry_document_case telemetry_document_cases[] = {")
+    for case in vectors["documents"]:
+        lines.append(f"    {{ {c_string(case['name'])}, {text(case['document'])}, {yes('kept' in case)} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct telemetry_entry_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* entry;")
+    lines.append("    size_t uses;")
+    lines.append("    size_t sections;")
+    lines.append("} telemetry_entry_case;")
+    lines.append("static const telemetry_entry_case telemetry_entry_cases[] = {")
+    for case in vectors["entries"]:
+        entry = case["entry"]
+        lines.append(f"    {{ {c_string(case['name'])}, {text(entry)}, {len(entry['uses'])}, {len(entry['sections'])} }},")
+    lines.append("};")
+    lines.append("")
+
+
 def messages(lines, vectors, problems):
     """§ 5.9: what a message holds beyond its text (messages.json), each in a message of the server."""
     def document(**members):
@@ -721,6 +823,7 @@ def main():
     lines.append("};")
     lines.append("")
     messages(lines, json.loads((vectors / "messages.json").read_text(encoding="utf-8")), problems)
+    telemetry(lines, json.loads((vectors / "telemetry.json").read_text(encoding="utf-8")))
     lines.append("#endif")
     lines.append("")
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")
