@@ -8,9 +8,8 @@
 //
 // With -accounts it is a private server that pairs (SPEC.md § 5): the library is for devices that paired,
 // and -token-file and -key-file get the token and the key of one the demo made, for the suite's --token and
-// --key (add -public to give the library to everyone too). -store names a folder where what the devices did, the
-// messages and the telemetry are kept in SQLite files (package sqlitestore), and the apps' own backups in a folder, in
-// place of memory.
+// --key (add -public to give the library to everyone too). -store names a folder where what the server holds is
+// kept, in place of memory: SQLite files (package sqlitestore), and a folder each for the save backups and the apps' own.
 //
 // It speaks plain HTTP on a loopback address only (SPEC.md § 2); on any other address it needs a
 // certificate and a key (-cert, -key), TLS 1.2 or later.
@@ -21,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -49,7 +49,7 @@ func main() {
 	public := flag.Bool("public", false, "with -accounts, give the library to callers without a token too")
 	tokenFile := flag.String("token-file", "", "with -accounts, write the token of a device the demo made here")
 	keyFile := flag.String("key-file", "", "with -accounts, write that device's key here (its 32-byte seed, base64)")
-	store := flag.String("store", "", "with -accounts, a folder to keep the activity, the messages, the telemetry (in SQLite files) and the apps' own backups in; without it, in memory")
+	store := flag.String("store", "", "with -accounts, a folder to keep what the server holds in: the accounts, the requests, the sync data, the activity, the messages and the telemetry (in SQLite files), the save backups and the apps' own; without it, in memory")
 	mirror := flag.String("mirror", "", "an address to serve a mirror of the files on, plain HTTP on loopback (127.0.0.1:8092): the Android app names it (SPEC.md § 19.2)")
 	flag.Parse()
 	if err := run(*addr, *cert, *key, *discovery, *dnssd, *mirror, *multicast, accountsOptions{*accounts, *public, *tokenFile, *keyFile, *store}); err != nil {
@@ -106,34 +106,22 @@ func run(addr, cert, key, discovery, dnssd, mirror string, multicast bool, acc a
 	}
 	demo.Serve(&opts, acc.on)
 	if acc.on {
-		accounts, creds, err := demo.Accounts()
+		opts.Public, opts.CheatWrites, opts.EncryptedSaves = acc.public, true, true
+		accounts := demo.AccountStore(server.NewMemoryAccounts())
+		opts.Saves, opts.Requests = server.NewMemorySaves(), server.NewMemoryRequests()
+		if acc.store != "" {
+			kept, closeAll, err := openStores(acc.store, &opts)
+			if err != nil {
+				return err
+			}
+			defer closeAll()
+			accounts = kept
+		}
+		creds, err := demo.Pair(accounts)
 		if err != nil {
 			return err
 		}
-		opts.Accounts, opts.Public, opts.CheatWrites = accounts, acc.public, true
-		opts.Saves, opts.EncryptedSaves, opts.Requests = server.NewMemorySaves(), true, server.NewMemoryRequests()
-		if acc.store != "" {
-			activity, err := sqlitestore.OpenActivity(filepath.Join(acc.store, "activity.sqlite3"))
-			if err != nil {
-				return err
-			}
-			defer activity.Close()
-			messages, err := sqlitestore.OpenMessages(filepath.Join(acc.store, "messages.sqlite3"))
-			if err != nil {
-				return err
-			}
-			defer messages.Close()
-			telemetry, err := sqlitestore.OpenTelemetry(filepath.Join(acc.store, "telemetry.sqlite3"))
-			if err != nil {
-				return err
-			}
-			defer telemetry.Close()
-			backups, err := server.OpenFileAppBackups(filepath.Join(acc.store, "app-backups"))
-			if err != nil {
-				return err
-			}
-			opts.Activity, opts.Messages, opts.Telemetry, opts.AppBackups = activity, messages, telemetry, backups
-		}
+		opts.Accounts = accounts
 		if acc.tokenFile != "" {
 			if err := os.WriteFile(acc.tokenFile, []byte(creds.Token), 0o600); err != nil {
 				return err
@@ -216,4 +204,62 @@ func spkiOf(certFile string) (string, error) {
 		return "", err
 	}
 	return lantern.SPKISHA256PEM(string(text))
+}
+
+// openStores gives opts the stores that keep what they hold in folder, and returns its accounts and what closes the files.
+func openStores(folder string, opts *server.Options) (accounts *sqlitestore.Accounts, closeAll func(), err error) {
+	var opened []io.Closer
+	closeAll = func() {
+		for _, file := range opened {
+			if err := file.Close(); err != nil {
+				log.Println(err)
+			}
+		}
+	}
+	defer func() {
+		if err != nil {
+			closeAll()
+		}
+	}()
+	at := func(name string) string { return filepath.Join(folder, name) }
+	if accounts, err = sqlitestore.OpenAccounts(at("accounts.sqlite3")); err != nil {
+		return nil, nil, err
+	}
+	opened = append(opened, accounts)
+	requests, err := sqlitestore.OpenRequests(at("requests.sqlite3"))
+	if err != nil {
+		return nil, nil, err
+	}
+	opened = append(opened, requests)
+	sync, err := sqlitestore.OpenSync(at("sync.sqlite3"), 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened = append(opened, sync)
+	activity, err := sqlitestore.OpenActivity(at("activity.sqlite3"))
+	if err != nil {
+		return nil, nil, err
+	}
+	opened = append(opened, activity)
+	messages, err := sqlitestore.OpenMessages(at("messages.sqlite3"))
+	if err != nil {
+		return nil, nil, err
+	}
+	opened = append(opened, messages)
+	telemetry, err := sqlitestore.OpenTelemetry(at("telemetry.sqlite3"))
+	if err != nil {
+		return nil, nil, err
+	}
+	opened = append(opened, telemetry)
+	saves, err := server.OpenFileSaves(at("saves"))
+	if err != nil {
+		return nil, nil, err
+	}
+	backups, err := server.OpenFileAppBackups(at("app-backups"))
+	if err != nil {
+		return nil, nil, err
+	}
+	opts.Requests, opts.Sync, opts.Activity, opts.Messages, opts.Telemetry = requests, sync, activity, messages, telemetry
+	opts.Saves, opts.AppBackups = saves, backups
+	return accounts, closeAll, nil
 }

@@ -174,23 +174,12 @@ type FileAppBackups struct {
 func OpenFileAppBackups(folder string) (*FileAppBackups, error) {
 	f := &FileAppBackups{folder: folder, writable: true, index: map[string]json.RawMessage{
 		"schema": json.RawMessage(strconv.Itoa(lantern.Schema)), "count": json.RawMessage("0")}}
-	raw, err := os.ReadFile(f.path())
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return f, nil
-	case err != nil:
+	doc, newer, err := readFolderIndex(f.path())
+	if err != nil {
 		return nil, err
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
-		return nil, &lantern.DocumentError{Where: f.path(), Reason: "not a JSON object"}
-	}
-	version := integer(doc["schema"])
-	switch {
-	case version == nil:
-		return nil, &lantern.DocumentError{Where: f.path(), Reason: "an object with an integer schema expected"}
-	case *version > lantern.Schema: // a newer writer's: read as absent, never written over
-		f.writable = false
+	if doc == nil || newer {
+		f.writable = !newer
 		return f, nil
 	}
 	if json.Unmarshal(doc["backups"], &f.entries) != nil {
@@ -199,15 +188,6 @@ func OpenFileAppBackups(folder string) (*FileAppBackups, error) {
 	delete(doc, "backups")
 	f.index = doc
 	return f, nil
-}
-
-// integer is the JSON integer raw holds; nil for anything else, null included.
-func integer(raw json.RawMessage) *int64 {
-	var n *int64
-	if json.Unmarshal(raw, &n) != nil {
-		return nil
-	}
-	return n
 }
 
 func (f *FileAppBackups) path() string { return filepath.Join(f.folder, "index.json") }
@@ -238,17 +218,14 @@ func (f *FileAppBackups) checkWritable() error {
 	if f.writable {
 		return nil
 	}
-	p := NewProblem(503, "unavailable", "The index of the apps' backups is of a newer schema than this server: it keeps none now.")
-	p.Header = http.Header{"Retry-After": {"3600"}}
-	return p
+	return newerIndex("the apps' backups")
 }
 
 // mine are the account's backups, with where each is in the index; what is no entry is passed over.
 func (f *FileAppBackups) mine(user string) (at []int, found []StoredAppBackup) {
 	for i, raw := range f.entries {
 		var line map[string]json.RawMessage
-		var owner *string
-		if json.Unmarshal(raw, &line) != nil || json.Unmarshal(line["user"], &owner) != nil || owner == nil || *owner != user {
+		if json.Unmarshal(raw, &line) != nil || !ofUser(line, user) {
 			continue
 		}
 		seq := integer(line["seq"])

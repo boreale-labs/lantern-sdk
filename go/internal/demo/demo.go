@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -338,19 +339,48 @@ const User = "lea"
 
 var demoScopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"}
 
-// Accounts is a store with the demo's account and one device of it, whose token is bound to a key
-// made now, for the conformance suite's `--token` and `--key`.
+// Accounts is a store in memory with the demo's account and its device, as Pair makes them.
 func Accounts() (*server.MemoryAccounts, Credentials, error) {
-	accounts := server.NewMemoryAccounts(server.User{Name: User, Scopes: demoScopes})
+	accounts := server.NewMemoryAccounts()
+	creds, err := Pair(accounts)
+	return accounts, creds, err
+}
+
+// AccountStore is where Pair makes the demo's account: a server.MemoryAccounts, or a sqlitestore.Accounts.
+type AccountStore interface {
+	server.Accounts
+	server.AccountAdmin
+	AddToken(token, user, device string, scopes []string, opts server.IssueOptions) (*server.Device, error)
+}
+
+// Pair makes the demo's account in accounts, unless a former run did, and one device of it in place of that run's. The
+// device's token is bound to a key made now, for the conformance suite's `--token` and `--key`.
+func Pair(accounts AccountStore) (Credentials, error) {
+	const console = "Demo console"
+	ctx := context.Background()
+	if err := accounts.CreateUser(ctx, server.User{Name: User, Scopes: demoScopes}); err != nil && !errors.Is(err, server.ErrAccountExists) {
+		return Credentials{}, err
+	}
+	former, err := accounts.Devices(ctx, User)
+	if err != nil {
+		return Credentials{}, err
+	}
+	for _, d := range former {
+		if d.Name == console {
+			if _, err := accounts.Revoke(ctx, d.ID); err != nil {
+				return Credentials{}, err
+			}
+		}
+	}
 	key, err := lantern.GenerateSigningKey()
 	if err != nil {
-		return nil, Credentials{}, err
+		return Credentials{}, err
 	}
 	token := server.NewToken()
-	if _, err := accounts.AddToken(token, User, "Demo console", demoScopes, server.IssueOptions{Key: key.Public()}); err != nil {
-		return nil, Credentials{}, err
+	if _, err := accounts.AddToken(token, User, console, demoScopes, server.IssueOptions{Key: key.Public()}); err != nil {
+		return Credentials{}, err
 	}
-	return accounts, Credentials{Token: token, Key: key}, nil
+	return Credentials{Token: token, Key: key}, nil
 }
 
 // GrantKey is the demo's grant key (SPEC.md § 19.3): made from a fixed seed, so that its public key is the same on each
