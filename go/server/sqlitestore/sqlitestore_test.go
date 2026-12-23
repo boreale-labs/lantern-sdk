@@ -112,6 +112,27 @@ func openTelemetry(t *testing.T, path string) *sqlitestore.Telemetry {
 
 // stores opens each store, and closes it at once.
 var stores = map[string]func(path string) error{
+	"accounts": func(path string) error {
+		store, err := sqlitestore.OpenAccounts(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"requests": func(path string) error {
+		store, err := sqlitestore.OpenRequests(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"sync": func(path string) error {
+		store, err := sqlitestore.OpenSync(path, 0)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
 	"activity": func(path string) error {
 		store, err := sqlitestore.OpenActivity(path)
 		if err != nil {
@@ -134,6 +155,11 @@ var stores = map[string]func(path string) error{
 		return store.Close()
 	},
 }
+
+// schemas are those of the stores whose schema is not 1.
+var schemas = map[string]int{"accounts": 2}
+
+func schemaOf(what string) int { return max(1, schemas[what]) }
 
 func fillActivity(t *testing.T, path string) {
 	t.Helper()
@@ -443,7 +469,11 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 	fixture := filepath.Join(repository(), "typescript", "test", "fixtures", "sqlite_cross.py")
 	run := func(action, kind, path string) string {
 		t.Helper()
-		cmd := exec.Command(python, fixture, action, kind, path)
+		args := []string{fixture, action, kind, path}
+		if kind == "saves" {
+			args = []string{filepath.Join("testdata", "saves.py"), action, path}
+		}
+		cmd := exec.Command(python, args...)
 		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONDONTWRITEBYTECODE=1")
 		var said bytes.Buffer
 		cmd.Stderr = &said
@@ -457,6 +487,10 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		fill, check func(*testing.T, string)
 		second      string // of what is there, the last
 	}{
+		"accounts":        {fillAccounts, checkAccounts, "for Noor"},
+		"requests":        {fillRequests, checkRequests, "not this year"},
+		"sync":            {fillSync, checkSync, `"rev": 2`},
+		"saves":           {fillSaves, checkSaves, "2099-01-01T00:00:00Z"},
 		"activity":        {fillActivity, checkActivity, "a_2"},
 		"messages":        {fillMessages, checkMessages, "m_2"},
 		"rich-messages":   {fillRichMessages, checkRichMessages, "2026-11-07T11:32:00Z"},
@@ -469,7 +503,7 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 			run("write", kind, theirs)
 			store.fill(t, ours)
 			want := run("read", kind, theirs)
-			if got := run("read", kind, ours); !sameJSON(t, got, want) || !strings.Contains(got, store.second) {
+			if got := run("read", kind, ours); !sameJSON(t, withoutDrawn(t, got), withoutDrawn(t, want)) || !strings.Contains(got, store.second) {
 				t.Errorf("Python reads of ours\n%s\nand of its own\n%s", got, want)
 			}
 			store.check(t, theirs)
@@ -582,7 +616,7 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 		text := strings.ReplaceAll(string(source), "\r\n", "\n")
 		_, after, _ := strings.Cut(text, `_TABLES = """`)
 		tables, _, found := strings.Cut(after, `"""`)
-		if !found || !strings.Contains(text, "\nSCHEMA = 1\n") {
+		if !found || !strings.Contains(text, fmt.Sprintf("\nSCHEMA = %d\n", schemaOf(what))) {
 			t.Fatalf("%s: the Python store is not as expected", what)
 		}
 		if _, after, more := strings.Cut(text, "\n_RANKINGS = (\n"); more {
@@ -633,7 +667,7 @@ func TestAFileOfANewerVersionIsLeftAlone(t *testing.T) {
 		db.Close()
 		before, _ := os.ReadFile(path)
 		var newer *sqlitestore.SchemaError
-		if err := open(path); !errors.As(err, &newer) || *newer != (sqlitestore.SchemaError{What: what, Found: 99, Known: 1}) ||
+		if err := open(path); !errors.As(err, &newer) || *newer != (sqlitestore.SchemaError{What: what, Found: 99, Known: schemaOf(what)}) ||
 			!strings.Contains(err.Error(), "schema 99") {
 			t.Errorf("%s: %v", what, err)
 		}

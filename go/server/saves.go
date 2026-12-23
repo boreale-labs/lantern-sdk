@@ -81,7 +81,7 @@ type UploadSession struct {
 // SaveStore is where a server keeps save backups and the uploads under way. It keeps bytes and documents: the
 // server does the protocol's work (the fields, the digests, the limits, the pruning beyond Kept, the zip or the
 // encrypted header), under its own lock, so a store need not be safe against itself. MemorySaves holds them in
-// memory.
+// memory, FileSaves in a folder.
 type SaveStore interface {
 	// Saves are the account's backups, the oldest kept first.
 	Saves(ctx context.Context, user string) ([]lantern.Save, error)
@@ -147,14 +147,19 @@ func (m *MemorySaves) Archive(_ context.Context, user, saveID string) (File, boo
 	for _, s := range m.saves[user] {
 		if s.save.SaveID == saveID {
 			f := FileOfBytes(s.data)
-			f.ContentType = "application/zip"
-			if s.save.Encryption != nil {
-				f.ContentType = "application/octet-stream"
-			}
+			f.ContentType = saveType(s.save)
 			return f, true, nil
 		}
 	}
 	return File{}, false, nil
+}
+
+// saveType is the type of a backup's bytes: a zip, or what only its device reads.
+func saveType(s lantern.Save) string {
+	if s.Encryption != nil {
+		return "application/octet-stream"
+	}
+	return "application/zip"
 }
 
 // Keep implements SaveStore.
@@ -217,7 +222,7 @@ func (m *MemorySaves) Append(_ context.Context, id string, data []byte) (int64, 
 	defer m.mu.Unlock()
 	u := m.uploads[id]
 	if u == nil {
-		return 0, errors.New("lantern: no such upload")
+		return 0, errNoUpload
 	}
 	u.data = append(u.data, data...)
 	return int64(len(u.data)), nil
@@ -229,7 +234,7 @@ func (m *MemorySaves) UploadDigest(_ context.Context, id string) (string, []byte
 	defer m.mu.Unlock()
 	u := m.uploads[id]
 	if u == nil {
-		return "", nil, errors.New("lantern: no such upload")
+		return "", nil, errNoUpload
 	}
 	return lantern.SHA256Hex(u.data), slices.Clone(u.data[:min(16, len(u.data))]), nil
 }
@@ -240,7 +245,7 @@ func (m *MemorySaves) KeepUpload(_ context.Context, id string, save lantern.Save
 	defer m.mu.Unlock()
 	u := m.uploads[id]
 	if u == nil {
-		return errors.New("lantern: no such upload")
+		return errNoUpload
 	}
 	delete(m.uploads, id)
 	save.Schema = nil
