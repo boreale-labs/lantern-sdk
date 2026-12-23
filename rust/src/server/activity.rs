@@ -408,7 +408,7 @@ impl Server {
         };
         self.purge_activity(store.as_ref())
             .and_then(|()| store.activity(user, self.now() - i64::from(self.activity.days) * DAY))
-            .map_err(|e| self.failed(request, &e.to_string()))
+            .map_err(|e| self.store_error(request, &e))
     }
 
     /// Erases an account's activity (L-5.8-14), its own `DELETE` or its account's.
@@ -417,7 +417,7 @@ impl Server {
             None => Ok(()),
             Some(store) => store
                 .forget(user)
-                .map_err(|e| self.failed(request, &e.to_string())),
+                .map_err(|e| self.store_error(request, &e)),
         }
     }
 
@@ -425,25 +425,32 @@ impl Server {
     /// streams end (SPEC.md § 5.8, L-5.8-6). It is noted in its account's
     /// activity. For an application's own pages too; false when there is no
     /// such device.
-    pub fn revoke_device(&self, id: &str) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`Problem`] 500 when the tokens' store fails: the token may then still
+    /// work.
+    pub fn revoke_device(&self, id: &str) -> Result<bool, Problem> {
         let Ok(gate) = self.pairing_gate() else {
-            return false;
+            return Ok(false);
         };
+        let failed = |e: StoreError| self.store_error(&Request::internal(), &e);
         let record = gate
             .auth
             .tokens
             .list()
+            .map_err(failed)?
             .into_iter()
             .map(|(_, record)| record)
             .find(|record| record.id == id);
-        if !gate.auth.tokens.revoke_device(id) {
-            return false;
+        if !gate.auth.tokens.revoke_device(id).map_err(failed)? {
+            return Ok(false);
         }
         if let Some(record) = record {
             self.note_device(&record.account, &record.id, &record.device, "signed_out");
             self.telemetry_device_gone(&record.account, &record.id);
         }
         self.wake_streams();
-        true
+        Ok(true)
     }
 }

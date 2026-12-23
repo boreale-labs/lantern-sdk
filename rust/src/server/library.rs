@@ -1,12 +1,14 @@
 //! What a server serves: a [`Library`] of apps and their files, and one held
 //! in memory for demos, tests and small servers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::auth::StoreError;
+use super::change_log::{ChangeKind, ChangeLog, LoggedChange, MemoryJournal};
 use super::events::{ChangeListener, LibraryChange};
 use super::problem::{LibraryError, Problem};
 use super::time::format_rfc3339;
@@ -348,28 +350,21 @@ pub struct MemoryLibrary {
     /// the size each file's length suits when `None`.
     deltas: bool,
     chunker: Option<u64>,
-    epoch: String,
+    log: Arc<dyn ChangeLog>,
+    /// Taken after `state` by whoever takes both.
+    logged: Mutex<Logged>,
     state: RwLock<State>,
 }
 
-/// What the journal records: an app added or removed, a title changed or removed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Change {
-    Added,
-    Removed,
-    Title,
+/// What the library knows of its journal.
+#[derive(Default)]
+struct Logged {
+    /// The changes the journal refused (a full disk): recorded before any other is, or is read.
+    waiting: VecDeque<LoggedChange>,
+    /// The position of the last change and the oldest one answered from, as last read.
+    last: u64,
+    floor: u64,
 }
-
-/// A change: its position, what it is, its key (an app's id, or `platform/title_id`) and its platform.
-struct Entry {
-    position: u64,
-    kind: Change,
-    key: String,
-    platform: String,
-}
-
-/// How many changes the journal keeps.
-const JOURNAL_KEPT: usize = 10_000;
 
 #[derive(Default)]
 struct State {
@@ -382,30 +377,12 @@ struct State {
     chunk_indexes: HashMap<String, File>,
     sections: Vec<Section>,
     media: HashMap<String, File>,
-    journal: Vec<Entry>,
+    /// The journal's position after the last change recorded.
     position: u64,
-    floor: u64,
     listeners: Vec<ChangeListener>,
 }
 
 impl State {
-    fn record(&mut self, kind: Change, key: String, platform: &str) {
-        self.position += 1;
-        self.journal.push(Entry {
-            position: self.position,
-            kind,
-            key,
-            platform: platform.to_owned(),
-        });
-        if self.journal.len() > JOURNAL_KEPT {
-            let dropped = self.journal.len() - JOURNAL_KEPT;
-            if let Some(last) = self.journal.get(dropped - 1) {
-                self.floor = last.position;
-            }
-            self.journal.drain(..dropped);
-        }
-    }
-
     /// Drops the chunk indexes of files no app and no package gives `chunks` for any more.
     fn prune_indexes(&mut self) {
         let mut kept: std::collections::HashSet<&str> = self
@@ -432,17 +409,6 @@ impl State {
             listen(self.position, vec![change.clone()]);
         }
     }
-
-    fn since(&self, after: u64, kinds: &[Change], platform: Option<&str>) -> Vec<&Entry> {
-        self.journal
-            .iter()
-            .filter(|e| {
-                e.position > after
-                    && kinds.contains(&e.kind)
-                    && platform.is_none_or(|p| e.platform == p)
-            })
-            .collect()
-    }
 }
 
 /// The families a [`MemoryLibrary`] offers unless told otherwise.
@@ -465,7 +431,7 @@ pub fn media_path(base: &str, name: &str) -> String {
     format!("{base}/v1/media/{name}")
 }
 
-fn random_id(entropy: &dyn Entropy, prefix: &str, count: usize) -> String {
+pub(super) fn random_id(entropy: &dyn Entropy, prefix: &str, count: usize) -> String {
     let mut raw = vec![0u8; count];
     entropy.fill(&mut raw);
     let text = to_base64(&raw)
@@ -489,7 +455,8 @@ impl MemoryLibrary {
             families: MEMORY_FAMILIES.to_vec(),
             deltas: false,
             chunker: None,
-            epoch: random_id(entropy.as_ref(), "", 4),
+            log: Arc::new(MemoryJournal::new(entropy.as_ref())),
+            logged: Mutex::default(),
             entropy,
             state: RwLock::new(State::default()),
         }
@@ -506,6 +473,56 @@ impl MemoryLibrary {
             .filter(|f| families.contains(f))
             .collect();
         self
+    }
+
+    /// Records the changes in `log` rather than in memory: with one that keeps them
+    /// (`SqliteJournal`, feature `sqlite`), a client's `since` still holds after a restart. The
+    /// library itself is still in memory: the application gives it the same apps again, under
+    /// the same ids, before it serves, and records there the removal of those that are gone
+    /// ([`ChangeLog::record`]).
+    #[must_use]
+    pub fn with_change_log(mut self, log: Arc<dyn ChangeLog>) -> Self {
+        self.log = log;
+        self.logged = Mutex::default();
+        let _ = self.settle(&mut self.logged()); // told by the next read
+        self
+    }
+
+    fn logged(&self) -> MutexGuard<'_, Logged> {
+        self.logged.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records a change made under the state's lock, once those that wait are. One that the
+    /// journal refuses waits: the change is made all the same.
+    fn record(&self, state: &mut State, kind: ChangeKind, key: &str, platform: &str) {
+        let mut logged = self.logged();
+        logged
+            .waiting
+            .push_back(LoggedChange::new(kind, key, platform));
+        let _ = self.settle(&mut logged); // told by the next read
+        state.position = logged.last;
+    }
+
+    /// Has the journal record what waits, and reads where it is.
+    fn settle(&self, logged: &mut Logged) -> Result<(), StoreError> {
+        while let Some(next) = logged.waiting.front() {
+            logged.last = self.log.record(next)?;
+            logged.waiting.pop_front();
+        }
+        (logged.last, logged.floor) = self.log.state()?;
+        Ok(())
+    }
+
+    /// The changes after a position, `state` being held.
+    fn since(
+        &self,
+        after: u64,
+        kinds: &[ChangeKind],
+        platform: Option<&str>,
+    ) -> Result<Vec<LoggedChange>, LibraryError> {
+        self.settle(&mut self.logged())
+            .and_then(|()| self.log.since(after, kinds, platform))
+            .map_err(LibraryError::Other)
     }
 
     /// Writes a chunk index (SPEC.md § 22.1) for each file added from now on that is at least a
@@ -627,7 +644,7 @@ impl MemoryLibrary {
         if state.apps.iter().any(|a| a.id == app.id) {
             return Err(format!("the app id {} is taken", app.id));
         }
-        state.record(Change::Added, app.id.clone(), &app.platform);
+        self.record(&mut state, ChangeKind::Added, &app.id, &app.platform);
         state.apps.push(app.clone());
         state.files.insert(file_id, file);
         if let Some((_, index)) = index {
@@ -665,7 +682,7 @@ impl MemoryLibrary {
             let file_id = app.file.rsplit('/').next().unwrap_or("").to_owned();
             state.files.remove(&file_id);
             state.prune_indexes();
-            state.record(Change::Removed, app.id.clone(), &app.platform);
+            self.record(&mut state, ChangeKind::Removed, &app.id, &app.platform);
             state.announce(&LibraryChange::new("apps", &app.platform).title(&app.title_id));
         }
     }
@@ -703,9 +720,10 @@ impl MemoryLibrary {
         }
         title.schema = None;
         let mut state = self.write()?;
-        state.record(
-            Change::Title,
-            format!("{}/{}", title.platform, title.title_id),
+        self.record(
+            &mut state,
+            ChangeKind::Title,
+            &format!("{}/{}", title.platform, title.title_id),
             &title.platform,
         );
         state.titles.insert(
@@ -724,7 +742,8 @@ impl MemoryLibrary {
                 .remove(&(platform.to_owned(), title_id.to_owned()))
                 .is_some()
         {
-            state.record(Change::Title, format!("{platform}/{title_id}"), platform);
+            let key = format!("{platform}/{title_id}");
+            self.record(&mut state, ChangeKind::Title, &key, platform);
             state.announce(&LibraryChange::new("titles", platform).title(title_id));
         }
     }
@@ -1150,15 +1169,21 @@ impl Library for MemoryLibrary {
 
 impl Journal for MemoryLibrary {
     fn epoch(&self) -> String {
-        self.epoch.clone()
+        self.log.epoch()
     }
 
     fn position(&self) -> u64 {
-        self.state.read().map_or(0, |s| s.position)
+        // Not one of a change that is under way.
+        let _state = self.state.read();
+        let mut logged = self.logged();
+        let _ = self.settle(&mut logged); // where it was, when it cannot be read
+        logged.last
     }
 
     fn oldest(&self) -> u64 {
-        self.state.read().map_or(0, |s| s.floor)
+        let mut logged = self.logged();
+        let _ = self.settle(&mut logged);
+        logged.floor
     }
 
     fn app_changes(
@@ -1167,9 +1192,9 @@ impl Journal for MemoryLibrary {
         platform: Option<&str>,
     ) -> Result<(Vec<App>, Vec<String>), LibraryError> {
         let state = self.read()?;
-        let events = state.since(after, &[Change::Added, Change::Removed], platform);
+        let events = self.since(after, &[ChangeKind::Added, ChangeKind::Removed], platform)?;
         let mut added: Vec<App> = Vec::new();
-        for e in events.iter().filter(|e| e.kind == Change::Added) {
+        for e in events.iter().filter(|e| e.kind == ChangeKind::Added) {
             if added.iter().all(|a| a.id != e.key)
                 && let Some(app) = state.apps.iter().find(|a| a.id == e.key)
             {
@@ -1178,7 +1203,7 @@ impl Journal for MemoryLibrary {
         }
         let mut removed: Vec<String> = events
             .iter()
-            .filter(|e| e.kind == Change::Removed && state.apps.iter().all(|a| a.id != e.key))
+            .filter(|e| e.kind == ChangeKind::Removed && state.apps.iter().all(|a| a.id != e.key))
             .map(|e| e.key.clone())
             .collect();
         removed.sort();
@@ -1193,11 +1218,8 @@ impl Journal for MemoryLibrary {
         _languages: &[String],
     ) -> Result<(Vec<Title>, Vec<RemovedTitle>), LibraryError> {
         let state = self.read()?;
-        let mut keys: Vec<&str> = state
-            .since(after, &[Change::Title], platform)
-            .iter()
-            .map(|e| e.key.as_str())
-            .collect();
+        let events = self.since(after, &[ChangeKind::Title], platform)?;
+        let mut keys: Vec<&str> = events.iter().map(|e| e.key.as_str()).collect();
         keys.sort_unstable();
         keys.dedup();
         let (mut changed, mut removed) = (Vec::new(), Vec::new());

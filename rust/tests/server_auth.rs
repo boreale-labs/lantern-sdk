@@ -432,12 +432,13 @@ fn a_poll_waits_then_gives_the_token_once() {
     assert!(r.server.pairings().is_empty());
 
     // The server keeps a hash, not the token (L-5.1-3).
-    let kept = r.tokens.find(&token_hash(&token.token)).unwrap();
+    let kept = r.tokens.find(&token_hash(&token.token)).unwrap().unwrap();
     assert_eq!(kept.account, "kid");
     assert_eq!(kept.device, "Lea's Switch");
     assert!(
         r.tokens
             .list()
+            .unwrap()
             .iter()
             .all(|(hash, _)| hash.len() == 64 && *hash != token.token)
     );
@@ -802,7 +803,11 @@ fn a_server_that_binds_every_token_asks_for_a_key() {
             .unwrap(),
     )
     .unwrap();
-    let kept = loose.tokens.find(&token_hash(&token.token)).unwrap();
+    let kept = loose
+        .tokens
+        .find(&token_hash(&token.token))
+        .unwrap()
+        .unwrap();
     let strict = rig_with(|a| a.bearer_only = false);
     strict
         .tokens
@@ -858,7 +863,7 @@ fn a_token_that_is_unknown_revoked_expired_or_of_a_deleted_account_is_a_401() {
             .status,
         200
     );
-    assert!(r.tokens.revoke(&token_hash(&token)));
+    assert!(r.tokens.revoke(&token_hash(&token)).unwrap());
     invalid(r.get_signed("/api/lantern/v1/apps?page_size=1", &token, &device));
 
     let other = key();

@@ -607,17 +607,81 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     next count. `server::rankings::count` is the rule alone, without a store. A
     `TelemetryStore` of your own has `rankings` and `keep_rankings` to add, and
     keeps the number each user was told, `StoredTelemetry::rankings_accounts`.
-  - **What survives a restart** (feature `sqlite`): `SqliteActivity::open`,
-    `SqliteMessages::open` and `SqliteTelemetry::open` keep the activity, the
-    messages and the telemetry in a file each, readable by its owner alone, the
-    same files as the Python and TypeScript stores. A file of a version before the messages' parts or the
-    rankings gains their tables and keeps its schema. One written by a newer version is refused (`StoreSchemaError`) and
-    left as it is. `SqliteTelemetry` overwrites what it erases, in its file and in
-    its journal. SQLite is built with the crate, so a C compiler is needed.
-    Accounts, tokens, requests, saves, the apps' own backups and sync are kept in memory or by the
-    application: `TokenRecord::new`, `StoredRequest::new`, `UploadSession::new`
-    and `Invitation::new` build again what a store of its own reads.
-  - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`; SPEC.md § 9): one
+  - **What survives a restart.** The stores named `Memory…` forget everything,
+    and are what a server has unless told otherwise. These keep it, in the same
+    files as the Python library's, so that a server may be written again in the
+    other language and keep its own:
+
+    | Store | What it keeps | Where |
+    |---|---|---|
+    | `SqliteAccounts` | the accounts, their devices (a token's hash, never the token) and their invitations | a SQLite file |
+    | `SqliteRequests` | the requests for games | a SQLite file |
+    | `SqliteSync` | the sync data | a SQLite file |
+    | `SqliteActivity` | what the devices did | a SQLite file |
+    | `SqliteMessages` | the messages | a SQLite file |
+    | `SqliteTelemetry` | the telemetry | a SQLite file |
+    | `SqliteEvents` | the events of the streams and the long polls, the last `EventOptions::keep` | a SQLite file |
+    | `SqliteJournal` | the changes of a `MemoryLibrary`, for `changes` | a SQLite file |
+    | `FileSaves` | the save backups, and the uploads under way, which go on after the restart | a folder |
+    | `FileAppBackups` | the apps' own backups | a folder |
+
+    ```rust
+    let accounts = Arc::new(SqliteAccounts::open("accounts.sqlite3")?);
+    let journal = Arc::new(SqliteJournal::open("journal.sqlite3")?);
+    let library = MemoryLibrary::new("/api/lantern", entropy.clone()).with_change_log(journal);
+    let mut events = EventOptions::new(&*entropy);
+    events.store = Some(Arc::new(SqliteEvents::open("events.sqlite3")?));
+
+    let mut options = Options::new(uid, "My shelf", &*entropy);
+    options.secret = secret; // 32 random bytes that you keep: another one refuses the ids given before
+    options.auth = Some(Auth::new(accounts.clone(), accounts.clone(), entropy).with_admin(accounts));
+    options.requests = Some(Arc::new(SqliteRequests::open("requests.sqlite3")?));
+    options.sync = Some(Arc::new(SqliteSync::open("sync.sqlite3")?));
+    options.saves = Some(SaveOptions::new(Arc::new(FileSaves::open("saves")?)));
+    options.events = Some(events);
+    ```
+
+    - The files in SQLite ask for the feature `sqlite`, which builds SQLite
+      with the crate, so a C compiler is needed; the folders do not.
+    - A SQLite file is readable by its owner alone (on Unix). A link in its
+      place is refused, and so is a file written by a newer version
+      (`StoreSchemaError`), which is left as it is. Several processes may open
+      the same one. A folder is for one process at a time; an `index.json` of a
+      newer schema is read as empty and never written over: every write then
+      gets `503`.
+    - A file of an earlier version gains what it lacks when it is opened: one of
+      accounts of schema 1 becomes one of schema 2; those of messages from before
+      their parts, and of telemetry from before the rankings, keep their schema.
+    - With `SqliteEvents` and `SqliteJournal`, a client goes on after a restart
+      from the last id or `since` it has, in place of a `410` and a full read.
+      Processes may share the events' file, with the same `Options::secret`: a
+      stream of one sends the events of the others, within
+      `EventOptions::poll` (200 ms). A `MemoryLibrary` is filled anew at each
+      start: give each app the `id` it had, or a client takes it for another
+      one, and record in the journal (`ChangeLog::record`, `ChangeKind::Removed`)
+      what went while the server was stopped.
+    - When a store cannot be read or written, the answer is a `500`, told to
+      `Options::on_error`: never a `401`, which would have a device forget its
+      token. An event or a change that a full disk refused waits in memory until
+      the file takes it.
+    - Deleting an account erases what it had in every store, and its name from
+      the events told to several accounts; an account made again under the same
+      name finds nothing of it. The SQLite files overwrite what is erased, their
+      write-ahead logs too.
+    - `SqliteAccounts` also gives an account a rating cap (`set_rating_cap`) and
+      holds one device back without unpairing it (`set_suspended`: `403`
+      `account_frozen`). Cutting an account's scopes back cuts its devices', for
+      good.
+    - The TypeScript library's file of events has another layout: only Python's
+      is read here.
+
+    A store of the application's own implements the same traits (`Accounts`,
+    `Tokens`, `AccountAdmin`, `RequestStore`, `SaveStore`, `AppBackupStore`,
+    `SyncStore`, `EventStore`, `ChangeLog`…), each method giving a `StoreError`
+    when it fails. `TokenRecord::new`, `StoredRequest::new`,
+    `UploadSession::new`, `StoredAppBackup::new`, `Invitation::new`,
+    `StoredEvent::new` and `LoggedChange::new` build again what it reads.
+  - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`, `FileSaves`; SPEC.md § 9): one
     request, or a resumable upload with the offset and the final digest, the
     most recent backups kept per title, and encrypted ones (§ 9.4) kept as
     they come.
@@ -634,9 +698,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     `413`, and nothing is dropped. The same bytes sent again by the same device
     are the backup already kept (`200`). An account sees its own alone, an
     administrator nobody's, and deleting the account erases them, whatever the
-    mode. `MemoryAppBackups` forgets them at a restart: for backups that last,
-    give a store of your own (`StoredAppBackup::new` builds again what it reads).
-  - **Requests** (`Options::requests`, `RequestStore`, `MemoryRequests`;
+    mode. `FileAppBackups` keeps them across a restart.
+  - **Requests** (`Options::requests`, `RequestStore`, `MemoryRequests`,
+    `SqliteRequests`;
     SPEC.md § 11): the table of states, and a request done when its title
     arrives in the library.
 
@@ -652,7 +716,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     that may see it (scope, account, platform, rating cap).
     `Server::shutdown` tells the streams and ends them. A client that is gone
     frees its slot at once (`Body::Stream::close`). The event `sync` tells
-    an account's streams of a collection that changed.
+    an account's streams of a collection that changed. The last
+    `EventOptions::keep` events are kept in memory, or by `EventOptions::store`.
   - **Peers** (`Options::peers`, `PeersOptions`; SPEC.md § 19.3): the grant
     key (an Ed25519 key of its own, never a device's), its public part in the
     handshake's `peers.key`, the same for every caller, and
@@ -660,7 +725,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     long (300 by default, 900 at most), for an app or a homebrew package the
     caller may read (its platform, its rating cap), `404` for any other file.
     The library names its mirrors itself, in `mirrors`.
-  - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`; SPEC.md § 20,
+  - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,
     scopes `sync.read` and `sync.write`): `wishes` and `installed`, read by
     pages and since a revision (`410` when the deletions that far back are
     gone), written by § 20.4's rule (`sync::sync_merge`, the one the client

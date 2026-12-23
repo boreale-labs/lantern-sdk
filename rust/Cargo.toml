@@ -62,7 +62,8 @@ server = ["dep:hmac", "dep:flate2", "dep:ruzstd", "dep:brotli"]
 # The server over axum (and so tower and tokio): a Router an application mounts
 axum = ["server", "dep:axum", "dep:tokio", "dep:futures-util"]
 
-# The server's activity, messages and telemetry kept in SQLite files (SQLite is built with the crate)
+# The server's stores in SQLite files: accounts, requests, sync, events, a library's journal, activity, messages and
+# telemetry (SQLite is built with the crate)
 sqlite = ["server", "dep:rusqlite"]
 
 [dev-dependencies]
@@ -105,6 +106,10 @@ required-features = ["server"]
 
 [[test]]
 name = "server"
+required-features = ["server"]
+
+[[test]]
+name = "server_stores"
 required-features = ["server"]
 
 [[test]]

@@ -213,7 +213,9 @@ impl Desk {
     }
 
     fn exists(&self, user: &str) -> bool {
-        lantern_protocol::server::Accounts::account(self.accounts.as_ref(), user).is_some()
+        lantern_protocol::server::Accounts::account(self.accounts.as_ref(), user)
+            .unwrap()
+            .is_some()
     }
 
     fn raw(
@@ -697,7 +699,7 @@ fn a_device_gone_takes_its_telemetry() {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].key, key("lea", OTHER));
         desk.send_as("lea-2", CONSOLE, SHELF, &doc).is(410, "gone");
-        assert!(desk.tokens.revoke(&token_hash("lea-2"))); // not through the server
+        assert!(desk.tokens.revoke(&token_hash("lea-2")).unwrap()); // not through the server
         desk.records().sweep().unwrap();
         assert!(desk.kept().is_empty());
         let ended = desk.store.ended(&key("lea", OTHER)).unwrap();

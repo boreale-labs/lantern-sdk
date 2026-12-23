@@ -416,7 +416,7 @@ impl Server {
         }
         let mut found = records
             .rankings(&names, |since, users| self.downloads(since, users))
-            .map_err(|e| self.failed(request, &e.to_string()))?;
+            .map_err(|e| self.store_error(request, &e))?;
         if self.activity.store.is_none()
             && let Some(found) = &mut found
         {

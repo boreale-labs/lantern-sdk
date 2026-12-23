@@ -339,7 +339,13 @@ impl Server {
         let journal = self.journal()?;
         // The events first: one that comes in between is told again, not lost. The token is an event's
         // id too (L-18.1-1), for a long poll to start from.
-        let events = self.hub().ok().map(|hub| (hub, hub.state().0));
+        let events = match self.hub() {
+            Ok(hub) => {
+                let (seq, _) = hub.state().map_err(|e| self.store_error(request, &e))?;
+                Some((hub, seq))
+            }
+            Err(_) => None,
+        };
         let current = journal.position();
         let token = match events {
             Some((hub, seq)) => hub.id(&journal.epoch(), current, seq),

@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
 
-use super::auth::{Auth, TokenRecord, known_scope, token_hash};
+use super::auth::{AccountInfo, Auth, TokenRecord, known_scope, token_hash};
 use super::respond::{json_reply, problem_reply, query};
 use super::{Body, Problem, Reply, Request, Server, document};
 use crate::bytes::{from_base64, to_hex};
@@ -53,6 +53,8 @@ pub struct PendingPairing {
 enum Phase {
     Waiting,
     Approved {
+        /// The account that the device joins.
+        account: String,
         token: String,
         granted: Vec<String>,
         rating_cap: Option<RatingCap>,
@@ -358,6 +360,7 @@ impl Server {
             .auth
             .accounts
             .account(account)
+            .map_err(|e| self.store_error(&Request::internal(), &e))?
             .ok_or_else(|| Problem::not_found("No such account."))?;
         if holder.frozen {
             return Err(Problem::new(
@@ -395,6 +398,7 @@ impl Server {
             entry.app.clone(),
         )?;
         entry.phase = Phase::Approved {
+            account: holder.name,
             token,
             granted: granted.clone(),
             rating_cap,
@@ -437,6 +441,7 @@ impl Server {
             invitation,
             app,
             last_used: None,
+            suspended: false,
         };
         let id = record.id.clone();
         gate.auth
@@ -444,7 +449,7 @@ impl Server {
             .insert(&token_hash(&token), record)
             .map_err(|error| {
                 let request = Request::internal();
-                self.failed(&request, &error.to_string())
+                self.store_error(&request, &error)
             })?;
         self.note_device(account, &id, device, "signed_in");
         Ok(token)
@@ -469,23 +474,30 @@ impl Server {
     /// Forgets the tokens of an account's devices that are not yet collected,
     /// and refuses its pairings still waiting: for an account that is deleted.
     /// Tokens already issued are the [`Tokens`](super::Tokens) store's to revoke.
-    pub fn revoke_pairing_tokens_of(&self, account: &str) {
+    ///
+    /// # Errors
+    ///
+    /// [`Problem`] 500 when the tokens' store fails.
+    pub fn revoke_pairing_tokens_of(&self, account: &str) -> Result<(), Problem> {
         let Ok(gate) = self.pairing_gate() else {
-            return;
+            return Ok(());
         };
         let mut table = gate.pairings.lock();
         for entry in table.entries.values_mut() {
-            if let Phase::Approved { token, .. } = &entry.phase
-                && gate
-                    .auth
-                    .tokens
-                    .find(&token_hash(token))
-                    .is_some_and(|r| r.account == account)
+            if let Phase::Approved {
+                account: joined,
+                token,
+                ..
+            } = &entry.phase
+                && joined == account
             {
-                gate.auth.tokens.revoke(&token_hash(token));
+                // The token may be gone with the account already.
+                let revoked = gate.auth.tokens.revoke(&token_hash(token));
                 entry.phase = Phase::Refused;
+                revoked.map_err(|e| self.store_error(&Request::internal(), &e))?;
             }
         }
+        Ok(())
     }
 
     /// `POST <base>/v1/pairing` (SPEC.md § 5.2): a device asks for a code.
@@ -617,6 +629,7 @@ impl Server {
                     Some(redeemed.invitation),
                     app.clone(),
                 )?,
+                account: redeemed.account,
                 granted: redeemed.scopes,
                 rating_cap: redeemed.rating_cap,
             },
@@ -712,6 +725,7 @@ impl Server {
                             token,
                             granted,
                             rating_cap,
+                            ..
                         },
                     key,
                     ..
@@ -816,12 +830,17 @@ fieldset{{margin:1rem 0}}button{{font:inherit;margin-right:.5rem}}</style>\
     }
 
     /// The account signed in on this page, when the application has an approver and one is.
-    fn pair_account(gate: &super::auth::Gate, request: &Request) -> Option<String> {
-        gate.auth
-            .approver
-            .as_ref()
-            .and_then(|approver| approver.account(request))
-            .filter(|name| gate.auth.accounts.account(name).is_some())
+    fn pair_account(
+        &self,
+        gate: &super::auth::Gate,
+        request: &Request,
+    ) -> Result<Option<AccountInfo>, Problem> {
+        let approver = gate.auth.approver.as_ref();
+        let Some(name) = approver.and_then(|approver| approver.account(request)) else {
+            return Ok(None);
+        };
+        let account = gate.auth.accounts.account(&name);
+        account.map_err(|e| self.store_error(request, &e))
     }
 
     #[allow(clippy::format_push_string)]
@@ -833,7 +852,7 @@ fieldset{{margin:1rem 0}}button{{font:inherit;margin-right:.5rem}}</style>\
         } else {
             Some(self.pairing_by_code(code, request.remote)?)
         };
-        let account = Self::pair_account(gate, request);
+        let account = self.pair_account(gate, request)?;
         let mut body = String::new();
         match &found {
             Some(Some(pairing)) => {
@@ -874,12 +893,8 @@ Start again on the device.</p>",
         }
         match (&account, &found) {
             (Some(account), Some(Some(pairing))) => {
-                let held = gate
-                    .auth
-                    .accounts
-                    .account(account)
-                    .map(|a| a.scopes)
-                    .unwrap_or_default();
+                let held = &account.scopes;
+                let account = &account.name;
                 let token = self.since.give_form(&pairing.id, account, self.now());
                 body.push_str(&format!(
                     "<p>Signed in as <b>{}</b>. Opening this page approved nothing.</p>\
@@ -909,7 +924,7 @@ Start again on the device.</p>",
             }
             (Some(account), _) => body.push_str(&format!(
                 "<p>Signed in as <b>{}</b>. Opening this page approves nothing.</p>",
-                html_escape(account)
+                html_escape(&account.name)
             )),
             (None, _) if gate.auth.approver.is_some() => body.push_str(
                 "<p>Opening this page approves nothing: sign in to this server to approve the device.</p>",
@@ -944,7 +959,7 @@ Start again on the device.</p>",
         if request.body.len() > 8192 {
             return Err(Problem::new(413, "too_large", "At most 8192 bytes here."));
         }
-        let account = Self::pair_account(gate, request).ok_or_else(|| {
+        let account = self.pair_account(gate, request)?.ok_or_else(|| {
             Problem::new(
                 401,
                 "unauthorized",
@@ -964,7 +979,7 @@ Start again on the device.</p>",
         let lifetime = i64::from(gate.auth.pair_expires);
         let id = self
             .since
-            .form_pairing(&form, &account, self.now(), lifetime)
+            .form_pairing(&form, &account.name, self.now(), lifetime)
             .ok_or_else(|| {
                 Problem::new(
                     403,
@@ -974,7 +989,7 @@ Start again on the device.</p>",
             })?;
         match action.as_str() {
             "approve" => {
-                let granted = self.approve_pairing(&id, &account, Some(&scopes), None)?;
+                let granted = self.approve_pairing(&id, &account.name, Some(&scopes), None)?;
                 Ok(Self::pair_html(&format!(
                     "<p>Approved: the device may use {}. It collects its token by itself.</p>",
                     html_escape(&granted.join(", "))

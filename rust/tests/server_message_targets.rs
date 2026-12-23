@@ -340,7 +340,7 @@ const STOPS: [(&str, Stop); 10] = [
         d.erase("lea", "/account/devices/current");
     }),
     ("the device revoked, not through the server", |d| {
-        assert!(d.tokens.revoke_device("d_lea"));
+        assert!(d.tokens.revoke_device("d_lea").unwrap());
     }),
     ("the owner", |d| d.set(|s| s.uses = vec!["view".to_owned()])),
     ("telemetry off", |d| d.set(|s| s.uses.clear())),

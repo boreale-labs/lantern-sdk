@@ -1,5 +1,6 @@
 //! Stores in a `SQLite` file (feature `sqlite`): what [`MemoryActivity`],
-//! [`MemoryMessages`] and [`MemoryTelemetry`] keep, surviving a restart. The files are those of the
+//! [`MemoryMessages`] and [`MemoryTelemetry`] keep, surviving a restart, and the file that the
+//! stores of the modules beside share. The files are those of the
 //! Python and TypeScript stores: a server may be written again in another
 //! language and keep its own.
 //!
@@ -36,7 +37,8 @@ use super::time::{format_rfc3339, parse_rfc3339};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StoreSchemaError {
-    /// What the file keeps: `activity`, `messages` or `telemetry`.
+    /// What the file keeps: `accounts`, `activity`, `events`, `journal`, `messages`,
+    /// `requests`, `sync` or `telemetry`.
     pub what: &'static str,
     /// The file's schema.
     pub found: i64,
@@ -100,19 +102,33 @@ fn write_ahead(db: &Connection) -> rusqlite::Result<()> {
 
 /// One file of a store: one connection, under a lock.
 #[derive(Debug)]
-struct SqliteFile {
+pub(super) struct SqliteFile {
     db: Mutex<Connection>,
 }
 
 impl SqliteFile {
     /// Opens `path`, and makes the tables of `schema` in a file that has none,
     /// then those `added` since, which it may already have.
-    fn open(
+    pub(super) fn open(
         path: &Path,
         what: &'static str,
         schema: i64,
         tables: &str,
         added: &str,
+    ) -> Result<Self, StoreError> {
+        Self::open_from(path, what, schema, tables, |db, _| {
+            Ok(db.execute_batch(added)?)
+        })
+    }
+
+    /// As [`SqliteFile::open`], `upgrade` bringing the file up from the schema it had, which it
+    /// is given (`schema` for a file just made).
+    pub(super) fn open_from(
+        path: &Path,
+        what: &'static str,
+        schema: i64,
+        tables: &str,
+        upgrade: impl FnOnce(&Connection, i64) -> Result<(), StoreError>,
     ) -> Result<Self, StoreError> {
         create_private(path)?;
         let mut db = Connection::open(path)?;
@@ -134,25 +150,29 @@ impl SqliteFile {
         // In WAL, NORMAL syncs at checkpoints, not at each commit: a crash may lose the
         // last commits but never corrupts the file.
         db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON")?;
+        // What is erased is overwritten, not only left out.
+        db.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
         let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Read again under the lock: another process may just have made the tables.
         let found = version(&change)?;
         check(found)?;
         if found == 0 {
             change.execute_batch(tables)?;
+        }
+        upgrade(&change, if found == 0 { schema } else { found })?;
+        if found != schema {
             change.pragma_update(None, "user_version", schema)?;
         }
-        change.execute_batch(added)?;
         change.commit()?;
         Ok(Self { db: Mutex::new(db) })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Everything `change` does, or nothing: a write transaction taken at once.
-    fn write<T>(
+    pub(super) fn write<T>(
         &self,
         change: impl FnOnce(&Connection) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
@@ -162,10 +182,32 @@ impl SqliteFile {
         transaction.commit()?;
         Ok(done)
     }
+
+    /// A change, then the write-ahead log emptied, so that what was erased leaves
+    /// it too; another connection that reads puts it off, no more.
+    pub(super) fn erasing<T>(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let done = self.write(change)?;
+        self.lock()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(done)
+    }
+
+    /// Several reads of one state of the file, which waits for no writer.
+    pub(super) fn read<T>(
+        &self,
+        look: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut db = self.lock();
+        let snapshot = db.transaction()?; // rolled back: it wrote nothing
+        look(&snapshot)
+    }
 }
 
 /// A time that may be absent.
-fn seconds_or_none(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<i64>> {
+pub(super) fn seconds_or_none(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<i64>> {
     match row.get_ref(at)? {
         rusqlite::types::ValueRef::Null => Ok(None),
         _ => seconds(row, at).map(Some),
@@ -173,7 +215,10 @@ fn seconds_or_none(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<i64>> {
 }
 
 /// What a column keeps as JSON.
-fn from_json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<T>> {
+pub(super) fn from_json<T: DeserializeOwned>(
+    row: &Row<'_>,
+    at: usize,
+) -> rusqlite::Result<Option<T>> {
     let text: Option<String> = row.get(at)?;
     text.map(|text| {
         serde_json::from_str(&text).map_err(|error| {
@@ -183,12 +228,12 @@ fn from_json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<
     .transpose()
 }
 
-fn to_json<T: Serialize>(value: Option<&T>) -> Result<Option<String>, StoreError> {
+pub(super) fn to_json<T: Serialize>(value: Option<&T>) -> Result<Option<String>, StoreError> {
     Ok(value.map(serde_json::to_string).transpose()?)
 }
 
 /// A time as the files keep it, in RFC 3339, to Unix seconds.
-fn seconds(row: &Row<'_>, at: usize) -> rusqlite::Result<i64> {
+pub(super) fn seconds(row: &Row<'_>, at: usize) -> rusqlite::Result<i64> {
     let text: String = row.get(at)?;
     parse_rfc3339(&text).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -331,7 +376,7 @@ impl ActivityStore for SqliteActivity {
     }
 
     fn forget(&self, user: &str) -> Result<(), StoreError> {
-        self.file.write(|db| {
+        self.file.erasing(|db| {
             db.execute("DELETE FROM activity WHERE user = ?", [user])?;
             Ok(())
         })
@@ -695,7 +740,7 @@ impl MessageStore for SqliteMessages {
     }
 
     fn forget(&self, user: &str) -> Result<(), StoreError> {
-        self.file.write(|db| {
+        self.file.erasing(|db| {
             for table in [
                 "messages",
                 "message_to",
@@ -948,8 +993,6 @@ impl SqliteTelemetry {
             TELEMETRY_TABLES,
             "",
         )?;
-        file.lock()
-            .query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
         let ranked = |db: &Connection| {
             let sql =
                 "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'telemetry_rankings')";
@@ -966,19 +1009,6 @@ impl SqliteTelemetry {
             })?;
         }
         Ok(Self { file })
-    }
-
-    /// A change, then the write-ahead log emptied, so that what was erased leaves
-    /// it too; another connection that reads puts it off, no more.
-    fn erasing<T>(
-        &self,
-        change: impl FnOnce(&Connection) -> Result<T, StoreError>,
-    ) -> Result<T, StoreError> {
-        let done = self.file.write(change)?;
-        self.file
-            .lock()
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(done)
     }
 
     /// A column of the row of this key; `None` when it is `NULL` or there is no row.
@@ -1066,7 +1096,7 @@ impl TelemetryStore for SqliteTelemetry {
     ) -> Result<StoredTelemetry, StoreError> {
         let document = serde_json::to_string(document)?;
         let history = to_json(history)?;
-        entry.seq = self.erasing(|db| {
+        entry.seq = self.file.erasing(|db| {
             let key = &entry.key;
             for table in ["telemetry", "telemetry_ended"] {
                 db.execute(
@@ -1108,7 +1138,7 @@ impl TelemetryStore for SqliteTelemetry {
     }
 
     fn drop(&self, key: &TelemetryKey, ended: Option<&str>) -> Result<(), StoreError> {
-        self.erasing(|db| {
+        self.file.erasing(|db| {
             db.execute(
                 &format!("DELETE FROM telemetry WHERE {TELEMETRY_KEY}"),
                 params![key.user, key.console, key.homebrew],
@@ -1128,7 +1158,7 @@ impl TelemetryStore for SqliteTelemetry {
     }
 
     fn forget(&self, user: &str) -> Result<(), StoreError> {
-        self.erasing(|db| {
+        self.file.erasing(|db| {
             db.execute("DELETE FROM telemetry WHERE user = ?", [user])?;
             db.execute("DELETE FROM telemetry_ended WHERE user = ?", [user])?;
             Ok(())
@@ -1144,7 +1174,7 @@ impl TelemetryStore for SqliteTelemetry {
 
     fn keep_rankings(&self, rankings: Option<&Map<String, Value>>) -> Result<(), StoreError> {
         let text = to_json(rankings)?;
-        self.erasing(|db| {
+        self.file.erasing(|db| {
             db.execute("DELETE FROM telemetry_rankings", [])?;
             if let Some(text) = text {
                 db.execute("INSERT INTO telemetry_rankings VALUES (1, ?)", [text])?;

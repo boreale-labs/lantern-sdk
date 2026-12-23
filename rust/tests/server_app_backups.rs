@@ -729,11 +729,11 @@ struct Leaving {
 }
 
 impl Accounts for Leaving {
-    fn account(&self, name: &str) -> Option<AccountInfo> {
+    fn account(&self, name: &str) -> Result<Option<AccountInfo>, StoreError> {
         let n = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         let gone_at = self.gone_at.load(Ordering::SeqCst);
         if gone_at != 0 && n >= gone_at {
-            return None;
+            return Ok(None);
         }
         self.accounts.account(name)
     }
@@ -763,7 +763,7 @@ fn an_account_deleted_meanwhile_keeps_nothing() {
         .problem(401, "unauthorized");
     assert_eq!(leaving.asked.load(Ordering::SeqCst), 2 * each);
     assert_eq!(store.backups("lea").unwrap().len(), 1);
-    assert!(shelf.accounts.account("lea").is_some());
+    assert!(shelf.accounts.account("lea").unwrap().is_some());
 }
 
 #[test]
