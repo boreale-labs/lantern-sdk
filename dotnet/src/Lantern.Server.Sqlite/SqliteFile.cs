@@ -30,9 +30,10 @@ internal sealed class SqliteFile : IDisposable
 
     /// <summary>
     /// Opens the file, and makes the tables in one that has none. With <paramref name="erases"/>, what is erased leaves the file
-    /// too: its pages are overwritten, and its log is emptied after each write.
+    /// too: its pages are overwritten, and its log is emptied after each write; with <paramref name="overwrites"/> alone, its
+    /// owner empties the log (<see cref="EmptyLog"/>) when that matters.
     /// </summary>
-    internal SqliteFile(string path, string what, long schema, string tables, bool erases = false)
+    internal SqliteFile(string path, string what, long schema, string tables, bool erases = false, bool overwrites = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         path = Path.GetFullPath(path); // which SQLite cannot take for a URI or for ":memory:"
@@ -53,7 +54,7 @@ internal sealed class SqliteFile : IDisposable
             // None of this writes: a file of a newer version is still as it was when it is refused. In WAL, NORMAL syncs
             // at checkpoints, not at each commit: a crash may lose the last commits but never corrupts the file.
             Execute(string.Create(CultureInfo.InvariantCulture, $"PRAGMA busy_timeout = {Patience * 1000}; PRAGMA synchronous = NORMAL"));
-            if (erases)
+            if (erases || overwrites)
             {
                 Execute("PRAGMA secure_delete = ON");
             }
@@ -144,12 +145,15 @@ internal sealed class SqliteFile : IDisposable
             transaction.Dispose();
             if (_erases)
             {
-                Execute("PRAGMA wal_checkpoint(TRUNCATE)"); // another connection that reads puts it off, no more
+                EmptyLog();
             }
 
             return result;
         }
     }
+
+    /// <summary>Has what was erased leave the log too; another connection that reads puts it off, no more.</summary>
+    internal void EmptyLog() => Execute("PRAGMA wal_checkpoint(TRUNCATE)");
 
     /// <summary>What <paramref name="read"/> reads is of one moment, whatever other connections write; it waits for none of them.</summary>
     internal T Read<T>(Func<T> read)

@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -21,12 +21,14 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "python" / "src"))
 
-from lantern._generated.models import ClientApp, RatingCap  # noqa: E402
+from lantern._generated.models import ClientApp, Rating, RatingCap  # noqa: E402
 from lantern.server.activity import StoredActivity  # noqa: E402
+from lantern.server.events import LibraryChange  # noqa: E402
 from lantern.server.messages import StoredImage, StoredMessage, Subject, Target  # noqa: E402
 from lantern.server.rankings import Rankings  # noqa: E402
 from lantern.server.sqlite_accounts import SqliteAccounts  # noqa: E402
 from lantern.server.sqlite_activity import SqliteActivity  # noqa: E402
+from lantern.server.sqlite_events import SqliteEventHub  # noqa: E402
 from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
 from lantern.server.sqlite_messages import SqliteMessages  # noqa: E402
 from lantern.server.sqlite_requests import SqliteRequests  # noqa: E402
@@ -84,6 +86,24 @@ def write_accounts(path: str) -> None:
         accounts.update_device(other.id, suspended=True, device="tablet 2")
         accounts.used(other.id, "2026-11-07T11:59:00Z")
         accounts.create_invitation("lea", ["library"], LATER, 2, rating_cap=RatingCap(age=10), note="for Noor")
+
+
+def read_events(path: str) -> object:
+    with SqliteEventHub(path) as hub:
+        return {"seq": hub.seq, "floor": hub.floor, "events": [dataclasses.asdict(e) for e in hub.after(0)]}
+
+
+def write_events(path: str) -> None:
+    title = "0100000000000001"
+    changes = [
+        LibraryChange("apps", "switch", title),
+        LibraryChange("homebrew", "switch", None, (Rating(system="pegi", rating="12", extra={"since": 2026}),)),
+    ]
+    with SqliteEventHub(path, keep=2) as hub:
+        hub.emit("sync", {"schema": 1}, lambda _: "s_1", scope="sync.read", user="lea")
+        data = {"schema": 1, "title_id": title, "device": "Console d'été"}
+        hub.emit("save", data, lambda _: "s_2", scope="saves", user="lea", platform="switch", title_id=title)
+        hub.emit("library", {"schema": 1}, lambda _: "s_3", scope="library", changes=changes)
 
 
 def read_journal(path: str) -> object:
@@ -349,6 +369,7 @@ READ = {
     "rich-messages": read_rich_messages,
     "message-targets": read_message_targets,
     "accounts": read_accounts,
+    "events": read_events,
     "journal": read_journal,
     "requests": read_requests,
     "sync": read_sync,
@@ -361,6 +382,7 @@ WRITE = {
     "rich-messages": write_rich_messages,
     "message-targets": write_message_targets,
     "accounts": write_accounts,
+    "events": write_events,
     "journal": write_journal,
     "requests": write_requests,
     "sync": write_sync,

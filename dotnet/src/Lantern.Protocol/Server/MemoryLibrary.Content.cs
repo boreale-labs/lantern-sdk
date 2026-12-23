@@ -8,8 +8,10 @@ namespace Lantern.Server;
 
 public sealed partial class MemoryLibrary
 {
-    /// <summary>How many changes the journal keeps.</summary>
-    private const int JournalKept = 10000;
+    // What the journal records (LoggedChange.Kind)
+    private const string Added = "added";
+    private const string Removed = "removed";
+    private const string TitleChanged = "title";
 
     private static readonly Dictionary<string, string> ImageTypes = new(StringComparer.Ordinal)
     {
@@ -25,20 +27,6 @@ public sealed partial class MemoryLibrary
     private readonly Dictionary<string, LibraryFile> _cheatFiles = new(StringComparer.Ordinal);
     private readonly List<Section> _sections = [];
     private readonly Dictionary<string, LibraryFile> _media = new(StringComparer.Ordinal);
-    private readonly List<Entry> _journal = [];
-    private int _position;
-    private int _floor;
-
-    /// <summary>What the journal records: an app added or removed, a title changed or removed.</summary>
-    private enum Change
-    {
-        Added,
-        Removed,
-        Title,
-    }
-
-    /// <summary>A change: its position, what it is, its key (an app's id, or <c>platform/title_id</c>) and its platform.</summary>
-    private sealed record Entry(int Position, Change Kind, string Key, string Platform);
 
     /// <summary>The path of the image <paramref name="name"/>, as a title's <c>url</c> gives it (SPEC.md § 7.1).</summary>
     public static string MediaPath(string baseUrl, string name) => baseUrl + "/v1/media/" + name;
@@ -50,46 +38,13 @@ public sealed partial class MemoryLibrary
     public override bool WritesCheats => true;
 
     /// <inheritdoc />
-    public string Epoch => _epoch;
+    public string Epoch => _journal.Epoch;
 
     /// <inheritdoc />
-    public int Position
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _position;
-            }
-        }
-    }
+    public int Position => _journal.Position;
 
     /// <inheritdoc />
-    public int Oldest
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _floor;
-            }
-        }
-    }
-
-    private void Record(Change kind, string key, string platform)
-    {
-        _position++;
-        _journal.Add(new Entry(_position, kind, key, platform));
-        if (_journal.Count > JournalKept)
-        {
-            var dropped = _journal.Count - JournalKept;
-            _floor = _journal[dropped - 1].Position;
-            _journal.RemoveRange(0, dropped);
-        }
-    }
-
-    private IEnumerable<Entry> Since(int after, Change[] kinds, string? platform) =>
-        _journal.Where(e => e.Position > after && kinds.Contains(e.Kind) && (platform is null || e.Platform == platform));
+    public int Oldest => _journal.Oldest;
 
     private static void CheckPlatform(string platform)
     {
@@ -131,7 +86,7 @@ public sealed partial class MemoryLibrary
         lock (_lock)
         {
             var key = stored.Platform + "/" + stored.TitleId;
-            Record(Change.Title, key, stored.Platform);
+            _journal.Record(TitleChanged, key, stored.Platform);
             _titles[key] = stored;
         }
 
@@ -146,10 +101,11 @@ public sealed partial class MemoryLibrary
         lock (_lock)
         {
             var key = platform + "/" + titleId;
-            removed = _titles.Remove(key);
+            removed = _titles.ContainsKey(key);
             if (removed)
             {
-                Record(Change.Title, key, platform);
+                _journal.Record(TitleChanged, key, platform);
+                _titles.Remove(key);
             }
         }
 
@@ -532,9 +488,9 @@ public sealed partial class MemoryLibrary
     {
         lock (_lock)
         {
-            var events = Since(after, [Change.Added, Change.Removed], platform).ToList();
+            var events = _journal.Since(after, platform);
             var added = new List<App>();
-            foreach (var e in events.Where(e => e.Kind == Change.Added))
+            foreach (var e in events.Where(e => e.Kind == Added))
             {
                 if (added.TrueForAll(a => a.Id != e.Key) && _apps.Find(a => a.Id == e.Key) is { } app)
                 {
@@ -543,7 +499,7 @@ public sealed partial class MemoryLibrary
             }
 
             var removed = events
-                .Where(e => e.Kind == Change.Removed && _apps.TrueForAll(a => a.Id != e.Key))
+                .Where(e => e.Kind == Removed && _apps.TrueForAll(a => a.Id != e.Key))
                 .Select(e => e.Key)
                 .Distinct()
                 .Order(StringComparer.Ordinal)
@@ -558,7 +514,7 @@ public sealed partial class MemoryLibrary
     {
         lock (_lock)
         {
-            var keys = Since(after, [Change.Title], platform).Select(e => e.Key).Distinct().Order(StringComparer.Ordinal).ToList();
+            var keys = _journal.Since(after, platform).Where(e => e.Kind == TitleChanged).Select(e => e.Key).Distinct().Order(StringComparer.Ordinal).ToList();
             var changed = new List<Title>();
             var removed = new List<RemovedTitle>();
             foreach (var key in keys)

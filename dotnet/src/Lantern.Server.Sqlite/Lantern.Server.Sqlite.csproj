@@ -3,7 +3,7 @@
     <RootNamespace>Lantern.Server</RootNamespace>
     <AssemblyName>Lantern.Server.Sqlite</AssemblyName>
     <PackageId>Lantern.Server.Sqlite</PackageId>
-    <Description>Lantern (https://lantern.boreale.dev/): keeps what a Lantern.Protocol server holds of its accounts (their devices and invitations, requests, sync data, activity, messages and telemetry) in SQLite files, which survive a restart and which the other languages' libraries read.</Description>
+    <Description>Lantern (https://lantern.boreale.dev/): keeps what a Lantern.Protocol server holds (its accounts with their devices and invitations, requests, sync data, activity, messages and telemetry, its events and the changes of its library) in SQLite files, which survive a restart and which the other languages' libraries read.</Description>
     <PackageTags>lantern;server;sqlite;homebrew</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

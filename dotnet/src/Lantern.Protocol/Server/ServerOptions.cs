@@ -44,8 +44,9 @@ public sealed record ServerOptions
     public int DefaultPageSize { get; init; } = 100;
 
     /// <summary>
-    /// The secret that seals cursors; random bytes by default, so a cursor given before a restart is then refused
-    /// as one the server never gave. Keep one for cursors that survive restarts.
+    /// The secret that seals cursors, <c>since</c> tokens and the ids of events; random bytes by default, so one given before
+    /// a restart is then refused as one the server never gave. Keep one, as secret as a password, for those that survive
+    /// restarts, and with an <see cref="EventOptions.Store"/> or an <see cref="IChangeLog"/> that does.
     /// </summary>
     public byte[]? Secret { get; init; }
 

@@ -9,7 +9,7 @@ using Xunit;
 namespace Lantern.Tests;
 
 /// <summary>
-/// What the stores of accounts, tokens, invitations, requests, sync data and backups do, whatever keeps what they hold: the
+/// What the stores of accounts, tokens, invitations, requests, sync data, backups, events and changes do, whatever keeps what they hold: the
 /// same tests in memory and in files. Those of activity, messages and telemetry are in <see cref="ServerAccountTests"/> and
 /// <see cref="ServerTelemetryTests"/>.
 /// </summary>
@@ -36,6 +36,84 @@ public sealed class StoreContractTests
     private static readonly TokenRecord Plain = new() { Id = "d_2", Account = "lea", Device = "tablet", Scopes = ["library"], Created = At };
 
     private static void Same(object? expected, object? got) => Assert.Equivalent(expected, got, strict: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Events(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var store = stores.Events;
+        StoredEvent Made(int seq) => new(seq, FormattableString.Invariant($"s_{seq}"), "save", new JsonObject { ["schema"] = 1 });
+        Assert.NotEmpty(store.Epoch);
+        Assert.Equal((0, 0), (store.Seq, store.Floor));
+        Assert.Empty(store.After(0));
+        for (var n = 1; n <= 5; n++)
+        {
+            Assert.Equal(n, store.Add(Made, 3).Seq);
+        }
+
+        Assert.Equal((5, 2), (store.Seq, store.Floor));
+        Assert.Equal(["s_3", "s_4", "s_5"], store.After(0).Select(e => e.Id));
+        Assert.Equal(["s_5"], store.After(4).Select(e => e.Id));
+
+        // One that could not be made takes no place
+        Assert.Throws<InvalidOperationException>(() => store.Add(_ => throw new InvalidOperationException(), 3));
+        Assert.Equal((5, 2), (store.Seq, store.Floor));
+        Assert.Throws<ArgumentOutOfRangeException>(() => store.Add(Made, 0));
+    }
+
+    /// <summary>What says nothing of a deleted account stays, in its place. L-5.7-7</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EventsForgetAnAccount(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var store = stores.Events;
+        void Add(string name, string? user, string data) => store.Add(
+            seq => new StoredEvent(seq, FormattableString.Invariant($"s_{seq}"), name, JsonNode.Parse(data)!.AsObject()) { Audience = new EventAudience { User = user } }, 5);
+        Add("save", "lea", """{"schema":1}""");
+        Add("message", null, """{"schema":1,"id":"m_1","unread":{"lea":4,"noa":2},"unread_quiet":{"lea":3}}""");
+        Add("tick", null, """{"schema":1,"unread":{"lea":4}}""");
+        Add("message", "lea", """{"schema":1,"id":"m_2","unread":{"lea":5}}""");
+        Add("save", "noa", """{"schema":1}""");
+        var epoch = store.Epoch;
+        store.Forget("lea");
+        Assert.Equal((epoch, 5, 0), (store.Epoch, store.Seq, store.Floor));
+        Assert.Equal(["s_2", "s_3", "s_5"], store.After(0).Select(e => e.Id));
+        Assert.Equal("""{"schema":1,"id":"m_1","unread":{"noa":2},"unread_quiet":{}}""", store.After(0)[0].Data.ToJsonString());
+        Assert.Equal("""{"schema":1,"unread":{"lea":4}}""", store.After(0)[1].Data.ToJsonString());
+
+        // The places that are empty now count as before in what is kept
+        Add("save", "noa", """{"schema":1}""");
+        Assert.Equal((6, 1), (store.Seq, store.Floor));
+        Assert.Equal(["s_2", "s_3", "s_5", "s_6"], store.After(0).Select(e => e.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Journal(bool inFile)
+    {
+        using var folder = new TempFolder();
+        IChangeLog Open(int keep) => inFile ? new SqliteJournal(folder.File("journal"), keep) : new MemoryJournal(keep);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Open(0));
+        var log = Open(3);
+        using var opened = log as IDisposable;
+        Assert.NotEmpty(log.Epoch);
+        Assert.Equal((0, 0), (log.Position, log.Oldest));
+        Assert.Empty(log.Since(0, null));
+        for (var n = 1; n <= 5; n++)
+        {
+            log.Record(n == 5 ? "removed" : "added", FormattableString.Invariant($"a_{n}"), n % 2 == 0 ? "ps5" : "switch");
+        }
+
+        Assert.Equal((5, 2), (log.Position, log.Oldest));
+        Assert.Equal([new("added", "a_3", "switch"), new("added", "a_4", "ps5"), new("removed", "a_5", "switch")], log.Since(0, null));
+        Assert.Equal([new("removed", "a_5", "switch")], log.Since(3, "switch"));
+        Assert.Empty(log.Since(5, null));
+    }
 
     // L-5.7-7
     [Theory]

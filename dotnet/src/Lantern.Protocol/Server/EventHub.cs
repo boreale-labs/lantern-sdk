@@ -28,6 +28,12 @@ public sealed record EventOptions
     /// <summary>The seconds a client waits before it connects again, which the stream says (<c>retry</c>, in milliseconds there) and <c>shutdown</c> too (5 by default, 1 to 3600).</summary>
     public int Retry { get; init; } = 5;
 
+    /// <summary>
+    /// Where the events are kept: in memory by default (<see cref="MemoryEvents"/>), where a restart makes every id too old. With one
+    /// that survives it, give <see cref="ServerOptions.Secret"/> too, the same each time: it seals the ids.
+    /// </summary>
+    public IEventStore? Store { get; init; }
+
     /// <summary>What is wrong with the limits, as (name, rule), or <c>null</c>.</summary>
     internal (string Name, string Rule)? Problem =>
         Heartbeat is < 5 or > 60 ? ("events.heartbeat", "5 to 60 seconds (SPEC.md § 18.4)")
@@ -55,73 +61,39 @@ public sealed record EventAudience
     public string? TitleId { get; init; }
 }
 
-/// <summary>An event as kept: its place in the journal, its type, its data, and who may see it.</summary>
-internal sealed record HubEvent(
-    int Seq, string Event, JsonObject Data, EventAudience Audience, IReadOnlyList<LibraryChange> Changes, int Position);
-
-/// <summary>The journal of events, and what streams and long polls wait on.</summary>
-internal sealed class EventHub
+/// <summary>The events of a server, and what streams and long polls wait on.</summary>
+internal sealed class EventHub(IEventStore store, int keep)
 {
-    private readonly object _sync = new();
-    private readonly List<HubEvent> _events = [];
+    private readonly Lock _sync = new();
     private readonly List<TaskCompletionSource> _waiters = [];
-    private int _seq;
-    private int _floor;
-    private bool _stopping;
+    private Timer? _watch;
+    private bool _watching;
+    private int _seen = -1;
+    private int? _retry;
 
-    /// <summary>A hub that keeps <paramref name="keep"/> events; <paramref name="entropy"/> draws its epoch.</summary>
-    public EventHub(int keep, Action<Span<byte>> entropy)
-    {
-        Keep = keep;
-        var raw = new byte[6];
-        entropy(raw);
-        Epoch = Signatures.ToBase64Url(raw);
-    }
-
-    /// <summary>The most events it keeps.</summary>
-    public int Keep { get; }
-
-    /// <summary>Changes each time a hub starts: an id of another epoch is too old (410).</summary>
-    public string Epoch { get; }
+    /// <summary>Changes with the journal: an id of another epoch is too old (410).</summary>
+    public string Epoch => store.Epoch;
 
     /// <summary>The place of the last event.</summary>
-    public int Seq
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _seq;
-            }
-        }
-    }
+    public int Seq => store.Seq;
 
     /// <summary>The oldest event an id may resume after.</summary>
-    public int Floor
+    public int Floor => store.Floor;
+
+    /// <summary>The seconds a client waits before it connects again, once the server is stopping; <c>null</c> until then.</summary>
+    public int? Stopping
     {
         get
         {
             lock (_sync)
             {
-                return _floor;
+                return _retry;
             }
         }
     }
 
-    /// <summary>Whether the server is stopping.</summary>
-    public bool Stopping
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _stopping;
-            }
-        }
-    }
-
-    /// <summary>Records an event; its place.</summary>
-    public int Emit(string name, JsonObject data, EventAudience? audience = null, IReadOnlyList<LibraryChange>? changes = null, int position = 0)
+    /// <summary>Records an event, whose id <paramref name="idOf"/> gives for its place.</summary>
+    public void Emit(string name, JsonObject data, Func<int, string> idOf, EventAudience audience, IReadOnlyList<LibraryChange>? changes = null)
     {
         var document = new JsonObject { ["schema"] = Documents.Schema };
         foreach (var (key, value) in data)
@@ -129,30 +101,18 @@ internal sealed class EventHub
             document[key] = value?.DeepClone();
         }
 
-        int seq;
-        lock (_sync)
-        {
-            seq = ++_seq;
-            _events.Add(new HubEvent(seq, name, document, audience ?? new EventAudience(), changes ?? [], position));
-            if (_events.Count > Keep)
-            {
-                var dropped = _events.Count - Keep;
-                _floor = _events[dropped - 1].Seq;
-                _events.RemoveRange(0, dropped);
-            }
-        }
-
+        store.Add(seq => new StoredEvent(seq, idOf(seq), name, document) { Audience = audience, Changes = changes ?? [] }, keep);
         Wake();
-        return seq;
     }
 
     /// <summary>The events after <paramref name="seq"/>, in order.</summary>
-    public List<HubEvent> After(int seq)
+    public IReadOnlyList<StoredEvent> After(int seq) => store.After(seq);
+
+    /// <summary>The account <paramref name="user"/> is deleted: its events go, and its streams and long polls end.</summary>
+    public void Forget(string user)
     {
-        lock (_sync)
-        {
-            return [.. _events.Where(e => e.Seq > seq)];
-        }
+        store.Forget(user);
+        Wake();
     }
 
     /// <summary>Wakes every stream and long poll: an event came, or an account changed.</summary>
@@ -171,23 +131,36 @@ internal sealed class EventHub
         }
     }
 
-    /// <summary>Waits until the next wake, <paramref name="limit"/> at most, or until <paramref name="cancellationToken"/> is cancelled.</summary>
-    public async Task WaitAsync(TimeSpan limit, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Waits for an event after <paramref name="seq"/>, another process's included, or a wake; <paramref name="limit"/> at most, or
+    /// until <paramref name="cancellationToken"/> is cancelled.
+    /// </summary>
+    public async Task WaitAsync(int seq, TimeSpan limit, CancellationToken cancellationToken = default)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_sync)
         {
-            if (_stopping)
+            if (_retry is not null)
             {
                 return;
             }
 
             _waiters.Add(done);
+            if (store.Poll is { } poll && !_watching)
+            {
+                _watching = true;
+                _watch ??= new Timer(_ => Look(poll));
+                _watch.Change(poll, Timeout.InfiniteTimeSpan);
+            }
         }
 
         try
         {
-            await done.Task.WaitAsync(limit < TimeSpan.Zero ? TimeSpan.Zero : limit, cancellationToken).ConfigureAwait(false);
+            // Read once it waits: an event that came before that wakes nobody
+            if (store.Seq <= seq)
+            {
+                await done.Task.WaitAsync(limit < TimeSpan.Zero ? TimeSpan.Zero : limit, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (TimeoutException)
         {
@@ -206,21 +179,44 @@ internal sealed class EventHub
         }
     }
 
+    /// <summary>Looks once, for all those that wait, whether another process wrote an event; no more once none waits.</summary>
+    private void Look(TimeSpan poll)
+    {
+        lock (_sync)
+        {
+            if (_waiters.Count == 0)
+            {
+                _watching = false;
+                return;
+            }
+        }
+
+        var last = -1;
+        try
+        {
+            last = store.Seq;
+        }
+#pragma warning disable CA1031 // Those woken read it in their turn, and say what fails
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+        }
+
+        if (last < 0 || last != _seen)
+        {
+            _seen = last;
+            Wake();
+        }
+
+        _watch!.Change(poll, Timeout.InfiniteTimeSpan);
+    }
+
     /// <summary>The server stops: every stream gets <c>shutdown</c>, then ends (SPEC.md § 18.2, L-18.2-2).</summary>
     public void Shutdown(int retry)
     {
         lock (_sync)
         {
-            if (_stopping)
-            {
-                return;
-            }
-        }
-
-        Emit("shutdown", new JsonObject { ["retry"] = retry });
-        lock (_sync)
-        {
-            _stopping = true;
+            _retry ??= retry;
         }
 
         Wake();
