@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/server"
 )
 
@@ -161,4 +162,105 @@ func Messages(t *testing.T, store server.MessageStore) {
 		t.Fatal(err)
 	}
 	expect("expired purged", list(store.Every(ctx, "")), "")
+}
+
+// Telemetry is what a TelemetryStore does, whatever keeps it; store is empty.
+func Telemetry(t *testing.T, store server.TelemetryStore) {
+	t.Helper()
+	ctx := context.Background()
+	shelf := server.TelemetryKey{User: "lea", Console: "Q7rT2mXv9KpLw4ZsB1nYcE", Homebrew: "org.example.shelf"}
+	entry := server.StoredTelemetry{TelemetryKey: shelf, Platform: "switch", Consent: "Zk3vQ0s1T9bXhR7mWc2LpA",
+		Received: time.Date(2026, 12, 22, 19, 30, 0, 0, time.UTC), Device: "Living room Switch", DeviceID: "d_1",
+		Uses: []string{"view", "history"}, Sections: []string{"system"}, Refused: []string{"play"}, Stopped: []string{"messages"},
+		Size: 64, HistorySize: 32, Since: "2026-12-01", HistoryDays: lantern.NoLimit}
+	document, history := `{"app":{"name":"Étagère","version":"2.7.0"}}`, `{"changes":[],"play":{"2026-W51":{"0100ABCD00010000":340}}}`
+	save := func(e server.StoredTelemetry, document, history string) server.StoredTelemetry {
+		t.Helper()
+		var held []byte
+		if history != "" {
+			held = []byte(history)
+		}
+		kept, err := store.Save(ctx, e, []byte(document), held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
+	// holds is whether the entries of user are these, the first received first.
+	holds := func(what, user string, want ...server.StoredTelemetry) {
+		t.Helper()
+		got, err := store.Entries(ctx, user)
+		if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: %+v, not %+v (%v)", what, got, want, err)
+		}
+	}
+	// has is whether the document, the history and the ended agreement of key are these, "" being none.
+	has := func(what string, key server.TelemetryKey, document, history, ended string) {
+		t.Helper()
+		d, err1 := store.Document(ctx, key)
+		h, err2 := store.History(ctx, key)
+		e, err3 := store.Ended(ctx, key)
+		if string(d) != document || string(h) != history || (d == nil) != (document == "") || (h == nil) != (history == "") || e != ended ||
+			err1 != nil || err2 != nil || err3 != nil {
+			t.Errorf("%s: %s, %s, %q (%v %v %v)", what, d, h, e, err1, err2, err3)
+		}
+	}
+	drop := func(key server.TelemetryKey, ended string) {
+		t.Helper()
+		if err := store.Drop(ctx, key, ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kept := save(entry, document, history)
+	if entry.Seq = kept.Seq; kept.Seq <= 0 || fmt.Sprint(kept) != fmt.Sprint(entry) {
+		t.Errorf("kept: %+v", kept)
+	}
+	entry.Seq = 0
+	holds("everyone's", "", kept)
+	holds("lea's", "lea", kept)
+	holds("ada's", "ada")
+	has("whole", shelf, document, history, "")
+	ofAda := shelf
+	ofAda.User = "ada"
+	has("another account's", ofAda, "", "", "")
+	limited := kept
+	limited.HistoryDays, limited.Since, limited.Refused, limited.Stopped = 30, "", nil, nil
+	save(limited, "{}", "")
+	holds("saved again, in its place", "", limited)
+	has("without a history", shelf, "{}", "", "")
+
+	other := entry
+	other.Homebrew = "org.example.frostline"
+	second := save(other, "{}", "")
+	changed := kept
+	changed.Uses = []string{"view"}
+	save(changed, "{}", "") // a choice stopped: received no later
+	holds("received no later", "", changed, second)
+	again := changed
+	again.Seq = 0
+	again = save(again, "{}", "")
+	holds("received again, last", "", second, again)
+	drop(shelf, "")
+	has("dropped, and nobody stopped it", shelf, "", "", "")
+	if next := save(entry, document, history); next.Seq <= again.Seq || again.Seq <= second.Seq {
+		t.Errorf("an order given once is given again: %d, %d, %d", second.Seq, again.Seq, next.Seq)
+	}
+
+	drop(shelf, entry.Consent)
+	has("an agreement that ended", shelf, "", "", entry.Consent)
+	has("another account's", ofAda, "", "", "")
+	entry.Consent = "b8NwYf6JrD1uEo5SaHi7Mg"
+	save(entry, "{}", "")
+	has("a new agreement", shelf, "{}", "", "")
+
+	hers := entry
+	hers.User = "ada"
+	hers = save(hers, "{}", "")
+	drop(shelf, entry.Consent)
+	if err := store.Forget(ctx, "lea"); err != nil {
+		t.Fatal(err)
+	}
+	holds("an account deleted", "", hers)
+	has("what it stopped", shelf, "", "", "")
 }

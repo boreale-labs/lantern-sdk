@@ -3731,6 +3731,451 @@ struct AppBackups
     ~AppBackups()                          = default;
 };
 
+// The modified system, its name a word of the profile.
+struct TelemetrySystemCustom
+{
+    using allocator_type = Allocator;
+
+    String name;
+    String version;
+
+    TelemetrySystemCustom() : TelemetrySystemCustom(allocator_type{}) {}
+    explicit TelemetrySystemCustom(const allocator_type& allocator)
+        : name(allocator),
+          version(allocator)
+    {
+    }
+    TelemetrySystemCustom(const TelemetrySystemCustom& other, const allocator_type& allocator)
+        : name(other.name, allocator),
+          version(other.version, allocator)
+    {
+    }
+    TelemetrySystemCustom(TelemetrySystemCustom&& other, const allocator_type& allocator)
+        : name(std::move(other.name), allocator),
+          version(std::move(other.version), allocator)
+    {
+    }
+    TelemetrySystemCustom(const TelemetrySystemCustom&)            = default;
+    TelemetrySystemCustom(TelemetrySystemCustom&&) noexcept        = default;
+    TelemetrySystemCustom& operator=(const TelemetrySystemCustom&) = default;
+    TelemetrySystemCustom& operator=(TelemetrySystemCustom&&)      = default;
+    ~TelemetrySystemCustom()                          = default;
+};
+
+// What runs in the background of a console.
+struct TelemetryModule
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String name;
+    String version;
+
+    TelemetryModule() : TelemetryModule(allocator_type{}) {}
+    explicit TelemetryModule(const allocator_type& allocator)
+        : id(allocator),
+          name(allocator),
+          version(allocator)
+    {
+    }
+    TelemetryModule(const TelemetryModule& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          name(other.name, allocator),
+          version(other.version, allocator)
+    {
+    }
+    TelemetryModule(TelemetryModule&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          name(std::move(other.name), allocator),
+          version(std::move(other.version), allocator)
+    {
+    }
+    TelemetryModule(const TelemetryModule&)            = default;
+    TelemetryModule(TelemetryModule&&) noexcept        = default;
+    TelemetryModule& operator=(const TelemetryModule&) = default;
+    TelemetryModule& operator=(TelemetryModule&&)      = default;
+    ~TelemetryModule()                          = default;
+};
+
+// A console's system.
+struct TelemetrySystem
+{
+    using allocator_type = Allocator;
+
+    String model;
+    String version;
+    std::optional<TelemetrySystemCustom> custom;
+    std::optional<Vector<TelemetryModule>> modules;
+
+    TelemetrySystem() : TelemetrySystem(allocator_type{}) {}
+    explicit TelemetrySystem(const allocator_type& allocator)
+        : model(allocator),
+          version(allocator)
+    {
+    }
+    TelemetrySystem(const TelemetrySystem& other, const allocator_type& allocator)
+        : model(other.model, allocator),
+          version(other.version, allocator),
+          custom(with_allocator(other.custom, allocator)),
+          modules(with_allocator(other.modules, allocator))
+    {
+    }
+    TelemetrySystem(TelemetrySystem&& other, const allocator_type& allocator)
+        : model(std::move(other.model), allocator),
+          version(std::move(other.version), allocator),
+          custom(with_allocator(std::move(other.custom), allocator)),
+          modules(with_allocator(std::move(other.modules), allocator))
+    {
+    }
+    TelemetrySystem(const TelemetrySystem&)            = default;
+    TelemetrySystem(TelemetrySystem&&) noexcept        = default;
+    TelemetrySystem& operator=(const TelemetrySystem&) = default;
+    TelemetrySystem& operator=(TelemetrySystem&&)      = default;
+    ~TelemetrySystem()                          = default;
+};
+
+// An app installed on a console.
+struct TelemetryApp
+{
+    using allocator_type = Allocator;
+
+    String title_id;
+    String app_id;
+    String type;
+    std::uint64_t version_code = 0;
+    String version_name;
+
+    TelemetryApp() : TelemetryApp(allocator_type{}) {}
+    explicit TelemetryApp(const allocator_type& allocator)
+        : title_id(allocator),
+          app_id(allocator),
+          type(allocator),
+          version_name(allocator)
+    {
+    }
+    TelemetryApp(const TelemetryApp& other, const allocator_type& allocator)
+        : title_id(other.title_id, allocator),
+          app_id(other.app_id, allocator),
+          type(other.type, allocator),
+          version_code(other.version_code),
+          version_name(other.version_name, allocator)
+    {
+    }
+    TelemetryApp(TelemetryApp&& other, const allocator_type& allocator)
+        : title_id(std::move(other.title_id), allocator),
+          app_id(std::move(other.app_id), allocator),
+          type(std::move(other.type), allocator),
+          version_code(other.version_code),
+          version_name(std::move(other.version_name), allocator)
+    {
+    }
+    TelemetryApp(const TelemetryApp&)            = default;
+    TelemetryApp(TelemetryApp&&) noexcept        = default;
+    TelemetryApp& operator=(const TelemetryApp&) = default;
+    TelemetryApp& operator=(TelemetryApp&&)      = default;
+    ~TelemetryApp()                          = default;
+};
+
+// A homebrew on a console.
+struct TelemetryHomebrew
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String name;
+    String version;
+    std::optional<std::uint64_t> build;
+    String source;
+
+    TelemetryHomebrew() : TelemetryHomebrew(allocator_type{}) {}
+    explicit TelemetryHomebrew(const allocator_type& allocator)
+        : id(allocator),
+          name(allocator),
+          version(allocator),
+          source(allocator)
+    {
+    }
+    TelemetryHomebrew(const TelemetryHomebrew& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          name(other.name, allocator),
+          version(other.version, allocator),
+          build(other.build),
+          source(other.source, allocator)
+    {
+    }
+    TelemetryHomebrew(TelemetryHomebrew&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          name(std::move(other.name), allocator),
+          version(std::move(other.version), allocator),
+          build(other.build),
+          source(std::move(other.source), allocator)
+    {
+    }
+    TelemetryHomebrew(const TelemetryHomebrew&)            = default;
+    TelemetryHomebrew(TelemetryHomebrew&&) noexcept        = default;
+    TelemetryHomebrew& operator=(const TelemetryHomebrew&) = default;
+    TelemetryHomebrew& operator=(TelemetryHomebrew&&)      = default;
+    ~TelemetryHomebrew()                          = default;
+};
+
+struct TelemetryPlayTitle
+{
+    using allocator_type = Allocator;
+
+    String title_id;
+    Vector<std::pair<String, std::uint64_t>> weeks;
+
+    TelemetryPlayTitle() : TelemetryPlayTitle(allocator_type{}) {}
+    explicit TelemetryPlayTitle(const allocator_type& allocator)
+        : title_id(allocator),
+          weeks(allocator)
+    {
+    }
+    TelemetryPlayTitle(const TelemetryPlayTitle& other, const allocator_type& allocator)
+        : title_id(other.title_id, allocator),
+          weeks(other.weeks, allocator)
+    {
+    }
+    TelemetryPlayTitle(TelemetryPlayTitle&& other, const allocator_type& allocator)
+        : title_id(std::move(other.title_id), allocator),
+          weeks(std::move(other.weeks), allocator)
+    {
+    }
+    TelemetryPlayTitle(const TelemetryPlayTitle&)            = default;
+    TelemetryPlayTitle(TelemetryPlayTitle&&) noexcept        = default;
+    TelemetryPlayTitle& operator=(const TelemetryPlayTitle&) = default;
+    TelemetryPlayTitle& operator=(TelemetryPlayTitle&&)      = default;
+    ~TelemetryPlayTitle()                          = default;
+};
+
+// Minutes played, by game and by week.
+struct TelemetryPlay
+{
+    using allocator_type = Allocator;
+
+    String first_week;
+    String last_week;
+    Vector<String> partial;
+    Vector<TelemetryPlayTitle> titles;
+
+    TelemetryPlay() : TelemetryPlay(allocator_type{}) {}
+    explicit TelemetryPlay(const allocator_type& allocator)
+        : first_week(allocator),
+          last_week(allocator),
+          partial(allocator),
+          titles(allocator)
+    {
+    }
+    TelemetryPlay(const TelemetryPlay& other, const allocator_type& allocator)
+        : first_week(other.first_week, allocator),
+          last_week(other.last_week, allocator),
+          partial(other.partial, allocator),
+          titles(other.titles, allocator)
+    {
+    }
+    TelemetryPlay(TelemetryPlay&& other, const allocator_type& allocator)
+        : first_week(std::move(other.first_week), allocator),
+          last_week(std::move(other.last_week), allocator),
+          partial(std::move(other.partial), allocator),
+          titles(std::move(other.titles), allocator)
+    {
+    }
+    TelemetryPlay(const TelemetryPlay&)            = default;
+    TelemetryPlay(TelemetryPlay&&) noexcept        = default;
+    TelemetryPlay& operator=(const TelemetryPlay&) = default;
+    TelemetryPlay& operator=(TelemetryPlay&&)      = default;
+    ~TelemetryPlay()                          = default;
+};
+
+// What a console tells a server about itself.
+struct Telemetry
+{
+    using allocator_type = Allocator;
+
+    String consent;
+    Vector<String> uses;
+    std::optional<U64OrNull> history_days;
+    Vector<String> refused;
+    ClientApp app;
+    std::optional<TelemetrySystem> system;
+    std::optional<Vector<TelemetryApp>> apps;
+    std::optional<Vector<TelemetryHomebrew>> homebrew;
+    std::optional<TelemetryPlay> play;
+
+    Telemetry() : Telemetry(allocator_type{}) {}
+    explicit Telemetry(const allocator_type& allocator)
+        : consent(allocator),
+          uses(allocator),
+          refused(allocator),
+          app(allocator)
+    {
+    }
+    Telemetry(const Telemetry& other, const allocator_type& allocator)
+        : consent(other.consent, allocator),
+          uses(other.uses, allocator),
+          history_days(other.history_days),
+          refused(other.refused, allocator),
+          app(other.app, allocator),
+          system(with_allocator(other.system, allocator)),
+          apps(with_allocator(other.apps, allocator)),
+          homebrew(with_allocator(other.homebrew, allocator)),
+          play(with_allocator(other.play, allocator))
+    {
+    }
+    Telemetry(Telemetry&& other, const allocator_type& allocator)
+        : consent(std::move(other.consent), allocator),
+          uses(std::move(other.uses), allocator),
+          history_days(other.history_days),
+          refused(std::move(other.refused), allocator),
+          app(std::move(other.app), allocator),
+          system(with_allocator(std::move(other.system), allocator)),
+          apps(with_allocator(std::move(other.apps), allocator)),
+          homebrew(with_allocator(std::move(other.homebrew), allocator)),
+          play(with_allocator(std::move(other.play), allocator))
+    {
+    }
+    Telemetry(const Telemetry&)            = default;
+    Telemetry(Telemetry&&) noexcept        = default;
+    Telemetry& operator=(const Telemetry&) = default;
+    Telemetry& operator=(Telemetry&&)      = default;
+    ~Telemetry()                          = default;
+};
+
+struct TelemetryEntryHistory
+{
+    using allocator_type = Allocator;
+
+    String since;
+    U64OrNull days;
+
+    TelemetryEntryHistory() : TelemetryEntryHistory(allocator_type{}) {}
+    explicit TelemetryEntryHistory(const allocator_type& allocator)
+        : since(allocator)
+    {
+    }
+    TelemetryEntryHistory(const TelemetryEntryHistory& other, const allocator_type& allocator)
+        : since(other.since, allocator),
+          days(other.days)
+    {
+    }
+    TelemetryEntryHistory(TelemetryEntryHistory&& other, const allocator_type& allocator)
+        : since(std::move(other.since), allocator),
+          days(other.days)
+    {
+    }
+    TelemetryEntryHistory(const TelemetryEntryHistory&)            = default;
+    TelemetryEntryHistory(TelemetryEntryHistory&&) noexcept        = default;
+    TelemetryEntryHistory& operator=(const TelemetryEntryHistory&) = default;
+    TelemetryEntryHistory& operator=(TelemetryEntryHistory&&)      = default;
+    ~TelemetryEntryHistory()                          = default;
+};
+
+// The answer to PUT <base>/v1/telemetry/{console}/{homebrew}, and to GET, which adds the document in telemetry.
+struct TelemetryEntry
+{
+    using allocator_type = Allocator;
+
+    std::optional<Telemetry> telemetry;
+    String platform;
+    String console;
+    String homebrew;
+    String received;
+    std::uint64_t size = 0;
+    String device;
+    String device_id;
+    Vector<String> uses;
+    Vector<String> sections;
+    Vector<String> refused;
+    Vector<String> stopped;
+    std::optional<TelemetryEntryHistory> history;
+
+    TelemetryEntry() : TelemetryEntry(allocator_type{}) {}
+    explicit TelemetryEntry(const allocator_type& allocator)
+        : platform(allocator),
+          console(allocator),
+          homebrew(allocator),
+          received(allocator),
+          device(allocator),
+          device_id(allocator),
+          uses(allocator),
+          sections(allocator),
+          refused(allocator),
+          stopped(allocator)
+    {
+    }
+    TelemetryEntry(const TelemetryEntry& other, const allocator_type& allocator)
+        : telemetry(with_allocator(other.telemetry, allocator)),
+          platform(other.platform, allocator),
+          console(other.console, allocator),
+          homebrew(other.homebrew, allocator),
+          received(other.received, allocator),
+          size(other.size),
+          device(other.device, allocator),
+          device_id(other.device_id, allocator),
+          uses(other.uses, allocator),
+          sections(other.sections, allocator),
+          refused(other.refused, allocator),
+          stopped(other.stopped, allocator),
+          history(with_allocator(other.history, allocator))
+    {
+    }
+    TelemetryEntry(TelemetryEntry&& other, const allocator_type& allocator)
+        : telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          platform(std::move(other.platform), allocator),
+          console(std::move(other.console), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          received(std::move(other.received), allocator),
+          size(other.size),
+          device(std::move(other.device), allocator),
+          device_id(std::move(other.device_id), allocator),
+          uses(std::move(other.uses), allocator),
+          sections(std::move(other.sections), allocator),
+          refused(std::move(other.refused), allocator),
+          stopped(std::move(other.stopped), allocator),
+          history(with_allocator(std::move(other.history), allocator))
+    {
+    }
+    TelemetryEntry(const TelemetryEntry&)            = default;
+    TelemetryEntry(TelemetryEntry&&) noexcept        = default;
+    TelemetryEntry& operator=(const TelemetryEntry&) = default;
+    TelemetryEntry& operator=(TelemetryEntry&&)      = default;
+    ~TelemetryEntry()                          = default;
+};
+
+// GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first.
+struct TelemetryEntries
+{
+    using allocator_type = Allocator;
+
+    Vector<TelemetryEntry> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    TelemetryEntries() : TelemetryEntries(allocator_type{}) {}
+    explicit TelemetryEntries(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    TelemetryEntries(const TelemetryEntries& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    TelemetryEntries(TelemetryEntries&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    TelemetryEntries(const TelemetryEntries&)            = default;
+    TelemetryEntries(TelemetryEntries&&) noexcept        = default;
+    TelemetryEntries& operator=(const TelemetryEntries&) = default;
+    TelemetryEntries& operator=(TelemetryEntries&&)      = default;
+    ~TelemetryEntries()                          = default;
+};
+
 struct InstalledApp
 {
     using allocator_type = Allocator;
@@ -4950,6 +5395,17 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AppBackupEncryption& out);
 [[nodiscard]] bool bind(BindContext& c, AppBackup& out);
 [[nodiscard]] bool bind(BindContext& c, AppBackups& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetrySystemCustom& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryModule& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetrySystem& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryApp& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryHomebrew& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryPlayTitle& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryPlay& out);
+[[nodiscard]] bool bind(BindContext& c, Telemetry& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryEntryHistory& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryEntry& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryEntries& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledApp& out);
 [[nodiscard]] bool bind(BindContext& c, MissingRequest& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledHomebrew& out);
@@ -5057,6 +5513,12 @@ struct Installed
 [[nodiscard]] Read<AppBackups> read_app_backups(std::string_view text, const DecodeOptions& options = {});
 // app-backup.json
 [[nodiscard]] Read<AppBackup> read_app_backup(std::string_view text, const DecodeOptions& options = {});
+// telemetry.json
+[[nodiscard]] Read<Telemetry> read_telemetry(std::string_view text, const DecodeOptions& options = {});
+// telemetry-entry.json
+[[nodiscard]] Read<TelemetryEntry> read_telemetry_entry(std::string_view text, const DecodeOptions& options = {});
+// telemetry-entries.json
+[[nodiscard]] Read<TelemetryEntries> read_telemetry_entries(std::string_view text, const DecodeOptions& options = {});
 // discovery-peer.json
 [[nodiscard]] Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options = {});
 // grant.json
@@ -5093,6 +5555,14 @@ void write(json::Writer& w, const AdminMessageCreateRich& value);
 void write(json::Writer& w, const AdminMessageCreateImage& value);
 void write(json::Writer& w, const AdminMessageCreateAction& value);
 void write(json::Writer& w, const AdminMessageCreate& value);
+void write(json::Writer& w, const TelemetrySystemCustom& value);
+void write(json::Writer& w, const TelemetryModule& value);
+void write(json::Writer& w, const TelemetrySystem& value);
+void write(json::Writer& w, const TelemetryApp& value);
+void write(json::Writer& w, const TelemetryHomebrew& value);
+void write(json::Writer& w, const TelemetryPlayTitle& value);
+void write(json::Writer& w, const TelemetryPlay& value);
+void write(json::Writer& w, const Telemetry& value);
 void write(json::Writer& w, const SyncItem& value);
 void write(json::Writer& w, const SyncWrite& value);
 void write(json::Writer& w, const Wish& value);
@@ -5130,6 +5600,8 @@ void write_message_create(const MessageCreate& value, String& out);
 void write_message_read(const MessageRead& value, String& out);
 // admin-message-create.json
 void write_admin_message_create(const AdminMessageCreate& value, String& out);
+// telemetry.json
+void write_telemetry(const Telemetry& value, String& out);
 // sync-write.json
 void write_sync_write(const SyncWrite& value, String& out);
 

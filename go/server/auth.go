@@ -142,6 +142,8 @@ func (s *Server) offered(family string) bool {
 		return s.messages != nil
 	case "admin.messages":
 		return s.admin() != nil && s.messages != nil
+	case "telemetry": // off, at 0 only once nothing is kept (L-5.10-5)
+		return s.telemetry != nil && s.telemetry.offered()
 	case "events":
 		return s.events != nil
 	case "peers":
@@ -267,7 +269,7 @@ var scopeOf = map[string]string{
 	"cheats": "cheats", "cheats.write": "cheats.write", "saves": "saves", "encrypted_saves": "saves", "requests": "requests",
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
-	"admin.messages": "admin",
+	"admin.messages": "admin", "telemetry": "account",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

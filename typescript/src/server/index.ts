@@ -50,7 +50,7 @@ export {
 } from "./activity.ts";
 export { type AdapterOptions, fetchHandler, listen, nodeHandler } from "./adapters.ts";
 export { CHEAT_BODY, checkContentDigest, LanternApp, type LanternAppOptions } from "./app.ts";
-export type { WriteMessageOptions } from "./app_messages.ts";
+export type { WriteMessageOptions, WriteToConsolesOptions } from "./app_messages.ts";
 export { archiveConsole, packageConsoles } from "./consoles.ts";
 export { Deprecated, type DeprecatedOptions } from "./deprecation.ts";
 export { DiscoveryResponder, discoveryReply, isLocalAddress } from "./discovery.ts";
@@ -112,6 +112,7 @@ export {
   type StoredMessage,
   type Subject,
   sameContent,
+  type Target,
 } from "./messages.ts";
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";

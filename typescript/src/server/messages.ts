@@ -12,6 +12,7 @@ import { canonicalJson } from "../canonical.ts";
 import type { MessageButton, RichBlock } from "../messages.ts";
 import { newId } from "./accounts.ts";
 import { compareKeys } from "./paging.ts";
+import type { TelemetryKey } from "./telemetry.ts";
 
 /** A message's `client_id` (SPEC.md § 5.9). */
 export const CLIENT_ID = /^[A-Za-z0-9_-]{16,64}$/;
@@ -121,6 +122,16 @@ export interface Recipient {
   answer?: { choice: string; time: string };
 }
 
+/**
+ * A console a message was chosen for by its telemetry (L-5.9-48): `console` and `homebrew`, those of its entry
+ * (SPEC.md § 5.10), and `device`, the name of the device that sent it.
+ */
+export interface Target {
+  console: string;
+  homebrew: string;
+  device: string;
+}
+
 type Maybe<T> = T | Promise<T>;
 
 /**
@@ -130,10 +141,11 @@ type Maybe<T> = T | Promise<T>;
 export interface MessageStore {
   /**
    * Keeps a message as the newest, and gives it with its `seq`; `to`: the accounts an announcement reaches, those
-   * that exist now (L-5.9-17). When the same `sender` and `by` already have one with this `clientId`, gives that
-   * one and keeps nothing. Undefined, and nothing kept, for an `image` the store does not have.
+   * that exist now (L-5.9-17); `targets`: the consoles it was chosen for by their telemetry, undefined for a message
+   * that was not. When the same `sender` and `by` already have one with this `clientId`, gives that one and keeps
+   * nothing. Undefined, and nothing kept, for an `image` the store does not have.
    */
-  add(message: NewMessage, to?: readonly string[]): Maybe<StoredMessage | undefined>;
+  add(message: NewMessage, to?: readonly string[], targets?: readonly Target[]): Maybe<StoredMessage | undefined>;
   /** The message a sender wrote with this `clientId`. */
   find(sender: string, by: string, clientId: string): Maybe<StoredMessage | undefined>;
   /** What an account sees, the oldest first: its conversation without what it removed, and the announcements that reached it. */
@@ -181,6 +193,16 @@ export interface MessageStore {
   saw(user: string, messageIds: readonly string[], time: string): Maybe<void>;
   /** The accounts a message was written to, by name, those that removed it included. */
   recipients(messageId: string): Maybe<readonly Recipient[]>;
+  /**
+   * The consoles for which the messages chosen by telemetry were, by the id of the message: those of an account's
+   * conversation, or every one. A message whose consoles all stopped is there, with none.
+   */
+  targets(user?: string): Maybe<ReadonlyMap<string, readonly Target[]>>;
+  /**
+   * Takes a console, by its entry, out of the targets of its account's messages, which stay (L-5.9-51); without
+   * `entry`, every console of everyone's.
+   */
+  untarget(entry?: TelemetryKey): Maybe<void>;
   /** Keeps an image a message may name; one already kept has just come again (L-5.9-36). */
   keepImage(image: StoredImage, data: Uint8Array, time: string): Maybe<void>;
   /** What is kept of an image. */
@@ -210,10 +232,11 @@ export class MemoryMessageStore implements MessageStore {
   readonly #answers = new Map<string, Map<string, { choice: string; time: string }>>(); // by message, then account
   readonly #seen = new Map<string, Map<string, string>>();
   readonly #views = new Set<string>();
+  readonly #targets = new Map<string, readonly Target[]>(); // of the messages chosen by telemetry, by their id
   readonly #images = new Map<string, KeptImage>();
   #seq = 0;
 
-  add(message: NewMessage, to: readonly string[] = []): StoredMessage | undefined {
+  add(message: NewMessage, to: readonly string[] = [], targets?: readonly Target[]): StoredMessage | undefined {
     const old = this.find(message.sender, message.by, message.clientId);
     if (old !== undefined) return old;
     if (message.image !== undefined) {
@@ -224,6 +247,7 @@ export class MemoryMessageStore implements MessageStore {
     const kept: StoredMessage = { ...message, seq: ++this.#seq };
     this.#messages.push(kept);
     if (kept.user === undefined) this.#to.set(kept.id, new Set(to));
+    if (targets !== undefined) this.#targets.set(kept.id, [...targets]);
     return kept;
   }
 
@@ -339,6 +363,19 @@ export class MemoryMessageStore implements MessageStore {
       });
   }
 
+  targets(user?: string): Map<string, readonly Target[]> {
+    const out = new Map<string, readonly Target[]>();
+    for (const { id } of this.every(user)) {
+      const found = this.#targets.get(id);
+      if (found !== undefined) out.set(id, found);
+    }
+    return out;
+  }
+
+  untarget(entry?: TelemetryKey): void {
+    for (const [id, found] of this.targets(entry?.user)) this.#targets.set(id, targetsWithout(found, entry));
+  }
+
   keepImage(image: StoredImage, data: Uint8Array, time: string): void {
     const kept = this.#images.get(image.sha256);
     if (kept !== undefined) kept.added = time;
@@ -369,9 +406,15 @@ export class MemoryMessageStore implements MessageStore {
     this.#messages = this.#messages.filter((m) => !ids.has(m.id));
     for (const id of ids) {
       this.#hidden.delete(id);
-      for (const byMessage of [this.#to, this.#removed, this.#answers, this.#seen]) byMessage.delete(id);
+      for (const byMessage of [this.#to, this.#removed, this.#answers, this.#seen, this.#targets]) byMessage.delete(id);
     }
   }
+}
+
+/** The targets but the console of `entry`; none without `entry`. */
+export function targetsWithout(targets: readonly Target[], entry?: TelemetryKey): Target[] {
+  if (entry === undefined) return [];
+  return targets.filter((t) => t.console !== entry.console || t.homebrew !== entry.homebrew);
 }
 
 /** The value of `key`, made when there is none. */

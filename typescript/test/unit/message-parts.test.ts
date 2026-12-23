@@ -411,7 +411,7 @@ describe("the server", () => {
       const path = join(folder, "messages.db");
       new SqliteMessageStore(path).close();
       let db = new DatabaseSync(path);
-      for (const name of ["parts", "removed", "answers", "seen", "views", "images"])
+      for (const name of ["parts", "removed", "answers", "seen", "views", "images", "targets"])
         db.exec(`DROP TABLE message_${name}`);
       db.prepare(
         `INSERT INTO messages (id, sender, by, user, client_id, created, body)
