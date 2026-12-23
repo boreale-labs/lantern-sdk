@@ -32,6 +32,7 @@
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
 #include <lantern/sync_store.hpp>
+#include <lantern/telemetry_store.hpp>
 
 namespace lantern::detail
 {
@@ -387,6 +388,15 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     // with parts_now(). Taken after `messages_mutex` when both are.
     mutable OfferedParts message_parts;
     mutable std::mutex parts_mutex;
+    // The telemetry (§ 5.10) and its store. This mutex makes an entry's checks and the change they lead to
+    // one step, and guards what follows: the owner's settings, which change while the server runs, when
+    // everything was last swept, and whether the settings changed since. Taken before `messages_mutex` when
+    // both are.
+    TelemetryStore* telemetry = nullptr;
+    mutable TelemetrySettings telemetry_settings;
+    mutable std::optional<std::int64_t> telemetry_swept;
+    mutable bool telemetry_changed = true;
+    mutable std::mutex telemetry_mutex;
     // The sync data (§ 20) and its store; this mutex makes a write's checks (generation, If-Match, the
     // limit) and the changes they lead to one step.
     SyncStore* sync = nullptr;
@@ -850,6 +860,21 @@ template <class Sink> Pumped pump(const ServerState& state, const ServerRequest&
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view homebrew);
 [[nodiscard]] Answer app_backup_route(const ServerState& state, const ServerRequest& request,
     const Caller& caller, std::string_view homebrew, std::string_view backup_id);
+
+// Telemetry (§ 5.10), for a caller with the scope `account`: what its owner decided, whether the family is
+// offered (turned off, it still is while something is kept), and how many entries an account has.
+[[nodiscard]] TelemetrySettings telemetry_now(const ServerState& state);
+[[nodiscard]] Result<bool> offers_telemetry(const ServerState& state);
+[[nodiscard]] Result<std::size_t> telemetry_count(const ServerState& state, std::string_view user);
+// What a device signed out or revoked sent last, and all of an account deleted.
+[[nodiscard]] Result<void> telemetry_device_gone(const ServerState& state, std::string_view device_id);
+[[nodiscard]] Result<void> forget_telemetry(const ServerState& state, std::string_view user);
+[[nodiscard]] Answer telemetry_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer telemetry_one_route(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, std::string_view console, std::string_view homebrew);
+[[nodiscard]] Answer telemetry_choice_route(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, std::string_view console, std::string_view homebrew, std::string_view choice);
 
 // Who calls (§ 4.2, § 5.1): no token (anonymous), a token of an account, or
 // of an account that is frozen. A token is checked against the store; its

@@ -42,6 +42,12 @@
 //   backups of § 9.5, for the scope `app_backups`: the listing, sending one,
 //   its bytes, erasing one or all of a homebrew's. They are encrypted on the
 //   device: the server takes none in clear and cannot read those it has;
+// - with a TelemetryStore (telemetry_store.hpp) and accounts, once the
+//   server's owner says what it is for (ServerOptions::telemetry_settings):
+//   the telemetry of § 5.10, for the scope `account`: an account's entries,
+//   sending one, reading it back, stopping a use, a section or all of it;
+//   the history, and what goes by itself. The server's own pages read it by
+//   use (Server::telemetry()). Rankings are not here yet;
 // - with a RequestStore (requests.hpp) and accounts: the requests for games of
 //   § 11, for the scope `requests`: the account's own, asking (the same open
 //   title gives the open request), withdrawing; the admin decides them
@@ -121,6 +127,7 @@
 #include <lantern/messages.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/sha256.hpp>
+#include <lantern/telemetry_store.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>
 
@@ -169,9 +176,8 @@ struct ServerRequest
     // A body the adapter did not buffer: `body` is then empty, `stream_length`
     // bytes (Content-Length) are to be read from `stream`, which the server
     // reads only on the routes that take a body of that size (the save
-    // uploads of § 9.2 and § 9.3, an app's backup of § 9.5) and answers 413 on every other; nothing
-    // read, the adapter closes the connection after the answer. Null: the
-    // body is `body`.
+    // uploads of § 9.2 and § 9.3, an app's backup of § 9.5, telemetry) and answers 413 on every other;
+    // nothing read, the adapter closes the connection after the answer. Null: the body is `body`.
     BodyReader* stream          = nullptr;
     std::uint64_t stream_length = 0;
     std::string_view scheme; // "https" or "http", the one the request came by; empty: ServerOptions::scheme
@@ -1070,6 +1076,14 @@ struct ServerOptions
     AppBackupsMode app_backups_mode = AppBackupsMode::off;
     AppBackupLimits app_backup_limits;
 
+    // The telemetry of the accounts' consoles, once their user agreed to it (§ 5.10), for the scope
+    // `account`: where it is kept, and what the server's owner decides, each use they make of it above all:
+    // without one it is off, no document is taken, and what is kept is still listed, given and erased by its
+    // user (L-5.10-5). Server::set_telemetry_settings() changes it while the server runs. Needs `accounts`.
+    // It must outlive the server.
+    TelemetryStore* telemetry = nullptr;
+    TelemetrySettings telemetry_settings;
+
     // Requests for games (§ 11), for the accounts with the scope `requests`:
     // where they are kept. Needs `accounts`; without it the server offers no
     // `requests`. It must outlive the server.
@@ -1210,6 +1224,26 @@ class Server
     // Category::usage for a mode other than `off` without `app_backups`.
     [[nodiscard]] AppBackupsMode app_backups_mode() const noexcept;
     [[nodiscard]] Result<void> set_app_backups_mode(AppBackupsMode mode) const;
+
+    // What the server's owner says of telemetry (§ 5.10), from the next request on: what is no longer offered
+    // is erased at once (L-5.10-42). Category::usage for settings a server does not take, or without a store.
+    [[nodiscard]] TelemetrySettings telemetry_settings() const;
+    [[nodiscard]] Result<void> set_telemetry_settings(const TelemetrySettings& settings) const;
+    // Erases what is too old, and what a device that is gone sent. Reading and sending do too: call it once a
+    // day, for a server that nobody asks.
+    [[nodiscard]] Result<void> sweep_telemetry() const;
+    // For the app's own pages, which read telemetry for a use and get only what that use is in effect for
+    // (L-5.10-27): `view` for what is shown console by console, `statistics` for what is counted with the
+    // others', `messages` to choose whom to write to. The entries of an account, or of everyone when `user`
+    // is empty, the last received first.
+    [[nodiscard]] Result<Vector<StoredTelemetry>> telemetry(
+        TelemetryUse use, std::string_view user = {}, const Allocator& allocator = {}) const;
+    // An entry's document, its uses those in effect, and its history; nothing when there is none for that
+    // use.
+    [[nodiscard]] Read<Telemetry> telemetry_document(
+        TelemetryUse use, const TelemetryKey& key, const Allocator& allocator = {}) const;
+    [[nodiscard]] Read<TelemetryHistory> telemetry_history(
+        TelemetryUse use, const TelemetryKey& key, const Allocator& allocator = {}) const;
 
     // Writes as the administrators do (§ 5.9), for the app's own pages; the account's devices and the
     // administrators' get the event `message`. The same `client_id` again gives the message already kept.
