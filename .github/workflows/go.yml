@@ -128,10 +128,23 @@ jobs:
       - name: Every fuzz target, 20 seconds each
         run: |
           set -euo pipefail
+          log="$RUNNER_TEMP/fuzz.log"
           for pkg in $(go list ./...); do
             for target in $(go test "$pkg" -list '^Fuzz' | grep '^Fuzz' || true); do
               echo "::group::$pkg $target"
-              go test "$pkg" -run '^$' -fuzz "^${target}\$" -fuzztime 20s
+              # When the 20 seconds run out while a worker is busy, go test can
+              # report its own deadline as a failure. No input is at fault then:
+              # run the target again, 3 times at most. Any other failure stands.
+              for try in 1 2 3; do
+                if go test "$pkg" -run '^$' -fuzz "^${target}\$" -fuzztime 20s 2>&1 | tee "$log"; then
+                  break
+                fi
+                if [ "$try" = 3 ] || grep -q 'Failing input written to' "$log" ||
+                  ! grep -Eq '^ +context deadline exceeded$' "$log"; then
+                  exit 1
+                fi
+                echo "::notice::$target: the fuzzing time ran out mid-run, trying again"
+              done
               echo "::endgroup::"
             done
           done
