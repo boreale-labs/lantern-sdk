@@ -26,7 +26,7 @@ String origin_of(std::string_view url, Allocator allocator)
     if (!parts)
         return origin;
     std::array<char, 6> port {};
-    const auto end = std::to_chars(port.data(), port.data() + port.size(), parts->port).ptr;
+    auto* const end = std::to_chars(port.data(), port.data() + port.size(), parts->port).ptr;
     origin.reserve(parts->scheme.size() + parts->host.size() + 9);
     origin.append(parts->scheme);
     origin.append("://");
@@ -67,15 +67,24 @@ std::optional<std::size_t> choose_source(
     const std::size_t count = std::min(rates.size(), measured_sources);
     std::optional<std::size_t> first;
     std::optional<std::size_t> best;
+    std::uint64_t first_rate = 0;
+    std::uint64_t best_rate  = 0;
     for (std::size_t i = 0; i < count; ++i)
     {
-        if (!rates[i])
+        const std::optional<std::uint64_t>& rate = rates[i];
+        if (!rate)
             continue;
         if (!first)
-            first = i;
-        else if (*rates[i] / 2 >= *rates[*first] && (i >= loads.size() || loads[i] != "high")
-            && (!best || *rates[i] > *rates[*best]))
-            best = i;
+        {
+            first      = i;
+            first_rate = *rate;
+        }
+        else if (*rate / 2 >= first_rate && (i >= loads.size() || loads[i] != "high")
+            && (!best || *rate > best_rate))
+        {
+            best      = i;
+            best_rate = *rate;
+        }
     }
     return best ? best : first;
 }

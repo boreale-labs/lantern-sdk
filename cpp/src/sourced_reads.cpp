@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <numeric>
 #include <string>
 
 #include <lantern/client.hpp>
@@ -67,14 +68,13 @@ class Client::SourceFeed
         : checked_(true)
         , chunks_(chunks)
         , offset_(offset)
+        , end_(std::accumulate(chunks.begin(), chunks.end(), offset,
+              [](std::uint64_t at, const IndexedChunk& chunk) { return at + chunk.length; }))
         , sink_(sink)
         , stop_(stop)
         , chunk_(allocator)
         , gave_(allocator)
     {
-        end_ = offset;
-        for (const IndexedChunk& chunk : chunks)
-            end_ += chunk.length;
     }
     SourceFeed(std::uint64_t offset, std::uint64_t end, DownloadSink& sink, const std::atomic<bool>* stop,
         Allocator allocator)
@@ -92,7 +92,7 @@ class Client::SourceFeed
     [[nodiscard]] std::uint64_t offset() const noexcept { return offset_; }
     [[nodiscard]] bool finished() const noexcept { return offset_ == end_; }
     // What the app did, not a source: its sink failed, or it asked to stop.
-    [[nodiscard]] const std::optional<Error>& own_error() const noexcept { return own_error_; }
+    [[nodiscard]] const Error* own_error() const noexcept { return own_error_ ? &*own_error_ : nullptr; }
 
     // A request of about `limit` bytes from offset(), at the border of a chunk.
     [[nodiscard]] ByteRange range(std::uint64_t limit) const noexcept
@@ -116,8 +116,8 @@ class Client::SourceFeed
 
     Result<void> feed(std::span<const std::byte> bytes)
     {
-        if (stopped())
-            return std::unexpected(*own_error_);
+        if (const Error* why = stopped())
+            return std::unexpected(*why);
         if (!checked_)
             return keep(bytes);
         while (!bytes.empty())
@@ -147,11 +147,12 @@ class Client::SourceFeed
         return {};
     }
 
-    [[nodiscard]] bool stopped()
+    // Why nothing more should be read, or null.
+    [[nodiscard]] const Error* stopped()
     {
         if (!own_error_ && stop_ != nullptr && stop_->load(std::memory_order_relaxed))
             own_error_ = Error::make(Category::usage, "the download was stopped");
-        return own_error_.has_value();
+        return own_error();
     }
 
     // Who gave bytes that were kept, each once.
@@ -217,7 +218,7 @@ class Client::SourceHandler final : public ResponseHandler
     bool on_status(std::uint16_t status) override
     {
         status_ = status;
-        return !feed_.stopped();
+        return feed_.stopped() == nullptr;
     }
 
     bool on_header(std::string_view name, std::string_view value) override
@@ -329,16 +330,22 @@ void Client::ask_grant(FileSources& file)
     std::int64_t expires = 0;
     if (handshake_ && offers(Family::peers) != 0)
     {
-        const auto got = grant(file.target_.sha256);
+        auto got                    = grant(file.target_.sha256);
+        std::optional<Grant> answer = got ? std::move(*got) : std::nullopt;
+        if (!answer || !handshake_) // asked again meanwhile, it may be gone
+        {
+            file.granted({}, 0, now);
+            return;
+        }
         const auto key = grant_key_of(*handshake_);
-        if (got && *got && key && (*got)->size == file.target_.size && detail::header_value((*got)->grant))
+        if (key && answer->size == file.target_.size && detail::header_value(answer->grant))
         {
             // grant() verified it: its claims say when it expires
             const GrantKey server { handshake_->uid, *key };
             if (const auto claims
-                = verify_grant((*got)->grant, file.target_.sha256, now, std::span(&server, 1)))
+                = verify_grant(answer->grant, file.target_.sha256, now, std::span(&server, 1)))
             {
-                given   = **got;
+                given   = std::move(answer);
                 expires = claims->exp;
             }
         }
@@ -350,8 +357,8 @@ void Client::find_sources(FileSources& file, const AppChunks* chunks)
 {
     if (chunks != nullptr && !file.index_)
     {
-        if (auto index = chunk_index(*chunks, file.target()); index && *index)
-            file.index_ = std::move(**index);
+        if (auto index = chunk_index(*chunks, file.target()))
+            file.index_ = std::move(*index);
     }
     ask_grant(file);
     // Without an index, nothing would tell which of two sources lied
@@ -363,8 +370,8 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
 {
     while (!feed.finished())
     {
-        if (feed.stopped())
-            return std::unexpected(*feed.own_error());
+        if (const Error* why = feed.stopped())
+            return std::unexpected(*why);
         const auto due = [&] { return file.needs_grant(clock_->unix_seconds() + clock_offset_); };
         if (due())
         {
@@ -376,9 +383,10 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
         if (ask.server && !server)
             return fail(Category::transport, "no source left to read the file from");
 
-        const ByteRange range  = feed.range(ask.server ? std::numeric_limits<std::uint64_t>::max()
-                 : ask.trial                           ? source_measure
-                                                       : source_range);
+        std::uint64_t limit = ask.trial ? source_measure : source_range;
+        if (ask.server)
+            limit = std::numeric_limits<std::uint64_t>::max();
+        const ByteRange range  = feed.range(limit);
         const std::string text = "bytes=" + std::to_string(range.first) + '-' + std::to_string(range.last);
         std::array<Header, 2> extra {};
         std::size_t extras = 0;
@@ -414,8 +422,8 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
         SourceHandler handler(feed, range, file, *file.memory_, ask, max_error_body_, allocator_);
         const auto sent = exchange(call, handler);
         file.counted(ask, feed.offset() - before);
-        if (feed.own_error())
-            return std::unexpected(*feed.own_error());
+        if (const Error* why = feed.own_error())
+            return std::unexpected(*why);
 
         std::optional<Error> error = handler.error();
         if (!error && handler.status() != 0 && !handler.success())

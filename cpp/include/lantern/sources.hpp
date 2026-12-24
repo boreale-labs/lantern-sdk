@@ -117,7 +117,7 @@ class SourceMemory
         std::optional<Time> lied;
         std::optional<Time> measured;
         std::uint64_t rate = 0;
-        Time used {};
+        Time used;
 
         explicit Mirror(const allocator_type& allocator = {})
             : origin(allocator)
