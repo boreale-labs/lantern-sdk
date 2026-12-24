@@ -72,7 +72,7 @@ MeasuredDownload measured(const lantern_measured_download& download) noexcept
 
 } // namespace
 
-void lantern_pace_watch::heard(const lantern::PaceHeard& said)
+void PaceCalls::heard(const lantern::PaceHeard& said)
 {
     lantern_pace_heard out {};
     out.struct_size = sizeof(out);
@@ -80,14 +80,14 @@ void lantern_pace_watch::heard(const lantern::PaceHeard& said)
     out.from    = static_cast<lantern_bytes_from>(said.from);
     out.pace    = pace_of(said.pace);
     out.wait_ms = static_cast<std::uint64_t>(std::max<std::int64_t>(said.wait.count(), 0));
-    callbacks().heard(callbacks().user, &out);
+    callbacks_->heard(callbacks_->user, &out);
 }
 
-bool lantern_pace_watch::pause(std::chrono::milliseconds time)
+bool PaceCalls::pause(std::chrono::milliseconds time)
 {
-    if (callbacks().pause == nullptr)
+    if (callbacks_->pause == nullptr)
         return lantern::PaceWatch::pause(time);
-    return callbacks().pause(callbacks().user, static_cast<std::uint32_t>(time.count()));
+    return callbacks_->pause(callbacks_->user, static_cast<std::uint32_t>(time.count()));
 }
 
 // NOLINTBEGIN(readability-identifier-naming,misc-use-internal-linkage)

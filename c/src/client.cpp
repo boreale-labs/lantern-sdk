@@ -178,7 +178,7 @@ LANTERN_API lantern_status lantern_client_create(
     settings.deprecations  = c.deprecations;
     settings.system        = text(c.system);
     settings.system_decide = c.system_decide;
-    settings.pace          = c.pace;
+    settings.pace          = c.pace == nullptr ? nullptr : &c.pace->watch;
     if (c.longest_wait_s != 0)
         settings.longest_wait = std::chrono::seconds(c.longest_wait_s);
     auto made = lantern::Client::create(*c.transport->impl, settings);
