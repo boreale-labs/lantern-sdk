@@ -23,7 +23,17 @@ import 'src/transport.dart' show Headers;
 ///
 /// [secure] says whether the requests came over TLS (a proxy that ends it
 /// says so by `X-Forwarded-Proto`, which this handler does not read: say it).
-shelf.Handler lanternHandler(LanternServer server, {bool? secure}) {
+///
+/// [trustedProxies] are the networks of the reverse proxies in front of the
+/// server (`['10.0.0.0/8']`): the limits by address then count a client by its
+/// `X-Forwarded-For` address, as far as these proxies vouch for it
+/// ([TrustedProxies]). None by default.
+shelf.Handler lanternHandler(
+  LanternServer server, {
+  bool? secure,
+  Iterable<String> trustedProxies = const [],
+}) {
+  final proxies = TrustedProxies(trustedProxies);
   return (shelf.Request request) async {
     final path = request.requestedUri.path;
     if (!server.owns(path)) {
@@ -42,6 +52,10 @@ shelf.Handler lanternHandler(LanternServer server, {bool? secure}) {
       declared: request.contentLength,
     );
     final info = request.context['shelf.io.connection_info'];
+    final (remote, :shared) = proxies.caller(
+      info is io.HttpConnectionInfo ? info.remoteAddress.address : null,
+      headers,
+    );
     final reply = await server.handle(
       ServerRequest(
         method: request.method,
@@ -51,9 +65,8 @@ shelf.Handler lanternHandler(LanternServer server, {bool? secure}) {
         body: body,
         bodyFault: fault,
         secure: secure ?? request.requestedUri.scheme == 'https',
-        remote: info is io.HttpConnectionInfo
-            ? info.remoteAddress.address
-            : null,
+        remote: remote,
+        remoteShared: shared,
       ),
     );
     final out = <String, String>{
