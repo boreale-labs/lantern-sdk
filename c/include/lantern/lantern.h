@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 38
+#define LANTERN_C_API_VERSION 39
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -516,6 +516,14 @@ typedef struct lantern_request
      * instead of the lantern_trust. Only given to a transport that says
      * `checks_peers`. */
     lantern_connection_check* check;
+    /* Since API 39. True: a mirror over a connection that the CA store and the
+     * mirror's name decide, not the lantern_trust, whose pin is the server's
+     * own (§ 19.7). Never with `check`, and only given to a transport that
+     * says `judges_mirrors`. */
+    bool by_ca;
+    /* Since API 39. Give up once no byte came for this long, when it is shorter
+     * than the transport's own timeout; 0 leaves that one alone. */
+    uint32_t patience_ms;
 } lantern_request;
 
 /* Where a transport hands the answer as it comes: the status, each header
@@ -548,6 +556,10 @@ typedef struct lantern_transport_callbacks
      * one. False (the default): no request goes to a peer over HTTPS
      * through this transport, the call gives LANTERN_ERROR_UNSUPPORTED. */
     bool checks_peers;
+    /* Since API 39. True: send() reads lantern_request.by_ca. False (the
+     * default): no request marked so goes through this transport, and a file
+     * is not read from the mirrors its grant names without an `spki`. */
+    bool judges_mirrors;
 } lantern_transport_callbacks;
 typedef struct lantern_transport lantern_transport;
 LANTERN_API lantern_status lantern_transport_create(const lantern_transport_callbacks* callbacks,
@@ -2098,8 +2110,8 @@ LANTERN_API lantern_status lantern_client_download_from_peer(lantern_client* cli
  * API 6 (draft 0.7), like everything below. */
 typedef struct lantern_chunk_index lantern_chunk_index;
 LANTERN_API void lantern_chunk_index_free(lantern_chunk_index* index);
-/* The whole file's size and SHA-256, and the chunker's size (`lantern-cdc-1`,
- * 64 KiB to 4 MiB). */
+/* The whole file's size and SHA-256, and the chunker's size (`lantern-cdc-1` or
+ * `lantern-fixed-1`, 64 KiB to 4 MiB). */
 LANTERN_API uint64_t lantern_chunk_index_size(const lantern_chunk_index* index);
 LANTERN_API void lantern_chunk_index_sha256(const lantern_chunk_index* index, uint8_t out[32]);
 LANTERN_API uint64_t lantern_chunk_index_chunker_size(const lantern_chunk_index* index);
@@ -2139,6 +2151,8 @@ typedef struct lantern_delta_peer
     const lantern_peer_endpoint* endpoint;
     const lantern_grant* grant;
 } lantern_delta_peer;
+/* Since API 39: the sources of one file, below. */
+typedef struct lantern_file_sources lantern_file_sources;
 typedef struct lantern_delta_options
 {
     size_t struct_size;
@@ -2159,6 +2173,9 @@ typedef struct lantern_delta_options
     /* Since API 23. What each of `peers` says it is, in order (`peer_count`
      * of them); NULL, or a NULL one: a peer that cannot be identified. */
     const lantern_peer_identity* const* peer_identities;
+    /* Since API 39. The file's sources (lantern_client_find_sources()), asked
+     * before any of those; NULL: none. */
+    lantern_file_sources* sources;
 } lantern_delta_options;
 typedef struct lantern_delta_report
 {
@@ -2191,6 +2208,100 @@ LANTERN_API lantern_status lantern_client_download_with_index(lantern_client* cl
     const lantern_download_target* target, const lantern_chunk_index* index, const lantern_seed* seeds,
     size_t seed_count, lantern_download_sink* sink, const lantern_delta_options* options,
     lantern_delta_report* report, lantern_error* error);
+
+/* ----------------------------- The mirrors a grant names (§ 19.7, § 22.5) */
+
+/* Since API 39, like everything below. A server names, in the answer to a
+ * grant, mirrors that serve the file to the holder of that grant. One is
+ * trusted for nothing: it gets the grant and nothing else of the server's,
+ * over a connection its `spki` or the CA store vouches for; each chunk is
+ * checked before the sink gets it; and the server is always the last source,
+ * so that a mirror that lies, stalls or lost the file costs time, never an
+ * error.
+ *
+ *     lantern_file_sources_create(memory, &target, NULL, &file, &error);
+ *     lantern_client_find_sources(client, file, chunks, &error);   chunks: the app's
+ *     lantern_client_download_with_sources(client, file, state, sink, NULL, &error);
+ *
+ * A transport of callbacks reads from them once it says `judges_mirrors`, and
+ * `checks_peers` for those that have an `spki`; the library's own do. */
+
+/* What the app learnt of its server's mirrors, for an hour, told to nobody:
+ * which one lied and how fast each was from here. Keep one per server, for
+ * every file and client of it, from any thread (the allocator's too). */
+typedef struct lantern_source_memory lantern_source_memory;
+LANTERN_API lantern_status lantern_source_memory_create(
+    const lantern_allocator* allocator, lantern_source_memory** out, lantern_error* error);
+LANTERN_API void lantern_source_memory_free(lantern_source_memory* memory);
+
+/* Where an app's or a package's chunk index is, for an app that kept its three
+ * members and not the document (a queue of downloads): freed with
+ * lantern_app_chunks_free(), unlike the one of a document, which is borrowed. */
+LANTERN_API lantern_status lantern_app_chunks_create(const char* url, uint64_t size, const uint8_t sha256[32],
+    const lantern_allocator* allocator, lantern_app_chunks** out, lantern_error* error);
+LANTERN_API void lantern_app_chunks_free(lantern_app_chunks* chunks);
+
+/* One file and where it is read: its grant, its index, the sources left.
+ * Several clients of the same server, each on its thread, may read from the
+ * same one at once, and share what each learns: the allocator is then used
+ * from those threads. `memory` must outlive it; `target` is copied. */
+LANTERN_API lantern_status lantern_file_sources_create(lantern_source_memory* memory,
+    const lantern_download_target* target, const lantern_allocator* allocator, lantern_file_sources** out,
+    lantern_error* error);
+LANTERN_API void lantern_file_sources_free(lantern_file_sources* file);
+/* The document's public mirrors (§ 19.2), by their addresses, tried after the
+ * grant's sources: 8 at most, those of a mirror's form. Before any read. */
+LANTERN_API lantern_status lantern_file_sources_add_mirrors(
+    lantern_file_sources* file, const char* const* urls, size_t count, lantern_error* error);
+/* The server's chunk index, checked: borrowed, NULL when the file has none usable. */
+LANTERN_API const lantern_chunk_index* lantern_file_sources_index(const lantern_file_sources* file);
+/* Where the chunk `number` of the index begins; the file's size, or 0 without
+ * an index, past the last one. */
+LANTERN_API uint64_t lantern_file_sources_offset_of(const lantern_file_sources* file, size_t number);
+/* The chunks that hold the bytes `first_byte` to `last_byte`, included. False,
+ * without any, when there is no index or the range is not in the file. */
+LANTERN_API bool lantern_file_sources_chunks_of(
+    const lantern_file_sources* file, uint64_t first_byte, uint64_t last_byte, size_t* first, size_t* count);
+/* How many sources may still be tried before the server. */
+LANTERN_API size_t lantern_file_sources_left(const lantern_file_sources* file);
+/* The bytes that came so far from the sources and from the server, once
+ * checked (or as they came, for a file without an index). */
+LANTERN_API void lantern_file_sources_read(
+    const lantern_file_sources* file, uint64_t* from_sources, uint64_t* from_server);
+
+/* A flag that any thread raises to stop the calls that were given it: they
+ * then return LANTERN_ERROR_USAGE. Free it once they all did. */
+typedef struct lantern_stop lantern_stop;
+LANTERN_API lantern_status lantern_stop_create(
+    const lantern_allocator* allocator, lantern_stop** out, lantern_error* error);
+LANTERN_API void lantern_stop_free(lantern_stop* stop);
+/* True stops; false lets the calls to come go on. */
+LANTERN_API void lantern_stop_set(lantern_stop* stop, bool stopped);
+LANTERN_API bool lantern_stop_is_set(const lantern_stop* stop);
+
+/* Finds where `file` may be read, before it is: its chunk index (`chunks`, an
+ * app's or a package's; NULL: none), and a grant with the mirrors its server
+ * names. Neither is needed: what the server does not give, or answers with an
+ * error, is passed by, and the file then comes from the server alone. */
+LANTERN_API lantern_status lantern_client_find_sources(lantern_client* client, lantern_file_sources* file,
+    const lantern_app_chunks* chunks, lantern_error* error);
+/* The file whole into `sink`, from what `state` has received on, as
+ * lantern_client_download(): from the sources, then from the server, which is
+ * asked last and alone may fail. The first sources are measured for a file of
+ * 100 MB or more. Without an index the bytes are written as they come and the
+ * whole file is checked: the sink is emptied (restart) when a source lied.
+ * `stop` may be NULL. */
+LANTERN_API lantern_status lantern_client_download_with_sources(lantern_client* client,
+    lantern_file_sources* file, lantern_download_state* state, lantern_download_sink* sink,
+    const lantern_stop* stop, lantern_error* error);
+/* The `count` chunks of the index from `first` on, each written whole and
+ * checked, in their order: for an installer that reads as it installs (§ 22.5),
+ * from several clients and threads at once if it wants. It takes the memory of
+ * one chunk. An error is the server's, or the sink's: the chunks written before
+ * it are good. An installer that read every chunk still checks the whole file's
+ * SHA-256 before it makes anything final (L-22.5-3). */
+LANTERN_API lantern_status lantern_client_read_chunks(lantern_client* client, lantern_file_sources* file,
+    size_t first, size_t count, lantern_download_sink* sink, const lantern_stop* stop, lantern_error* error);
 
 /* 10/8, 172.16/12, 192.168/16, fc00::/7 or fe80::/10, written as an address. */
 LANTERN_API bool lantern_is_private_host(const char* host);

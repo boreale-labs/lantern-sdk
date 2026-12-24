@@ -18,6 +18,7 @@ typedef struct native_client
 {
     JavaVM* vm;
     jobject transport; /* a global reference */
+    jobject mirrors; /* the app's MirrorTransport, another one; NULL: none */
     lantern_transport* lantern_transport;
     lantern_random* random;
     lantern_client* client;
@@ -53,6 +54,8 @@ void add_text(const field_list* out, lantern_str text);
 void add_chars(const field_list* out, const char* chars);
 void add_count(const field_list* out, uint64_t count);
 void add_flag(const field_list* out, bool flag);
+/* Where an app's file is, for appFile() (Sources.kt) */
+void add_app_file(const field_list* out, const lantern_app* app);
 
 /* The other way: a byte[][] of UTF-8 texts as C strings, NULL for null. */
 typedef struct text_list

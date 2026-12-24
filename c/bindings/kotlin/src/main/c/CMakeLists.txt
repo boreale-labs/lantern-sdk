@@ -9,7 +9,7 @@ if (NOT TARGET Lantern::c_static)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../.. ${CMAKE_CURRENT_BINARY_DIR}/lantern-c)
 endif ()
 
-add_library(lantern_jni SHARED lantern_jni.c lantern_jni_account.c lantern_jni_telemetry.c)
+add_library(lantern_jni SHARED lantern_jni.c lantern_jni_account.c lantern_jni_sources.c lantern_jni_telemetry.c)
 set_target_properties(lantern_jni PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 38).
+specification's **draft 0.11** (C API version 39).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -30,7 +30,7 @@ nothing in the C API (still version 7): `lantern_transport_create_curl()` and
 (below): so far Lantern Core, the library of apps and their files, and, since
 version 10, the accounts of § 5: tokens, pairing, invitations and signed
 requests, and, since version 11, the titles (§ 7) with their images, and the
-sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups). Since version 34, the client has the telemetry a user agrees to send (§ 5.10), and since version 35 the server takes it, ranks its games and writes to consoles chosen by it: [below](#telemetry-on-a-server). Since version 36, a server's accounts, requests, sync data and events may be kept across a restart: [below](#what-survives-a-restart).
+sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups). Since version 34, the client has the telemetry a user agrees to send (§ 5.10), and since version 35 the server takes it, ranks its games and writes to consoles chosen by it: [below](#telemetry-on-a-server). Since version 36, a server's accounts, requests, sync data and events may be kept across a restart: [below](#what-survives-a-restart). Since version 39, the client reads a file from the mirrors its grant names (§ 19.7), whole or by checked chunks (§ 22.5): [below](#the-mirrors-a-grant-names).
 
 ## Families
 
@@ -165,6 +165,9 @@ runs on, the account and its messages, writes one, and signs out. Beside it:
   sent, listed and opened again.
 - `Sections.swift`: the shelves, and which of them are lists of games
   (`ranking`), with their weeks.
+- `Sources.swift`: a file from the mirrors its grant names, then from the
+  server: whole, stopped and resumed, or by the chunks an installer needs. The
+  app's `MirrorTransport` asks the mirrors, apart from its `Transport`.
 - `Telemetry.swift`: what to ask, the agreement as the JSON the app keeps, a
   document with only what was agreed to, and the stop of a use, of a section or
   of all of it.
@@ -188,10 +191,10 @@ that calls `handle()` in the process. Like the C server, it must not call
 ### Android: JNI
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
-stack, errors as exceptions), with `Messages.kt`, `Saves.kt`, `Sections.kt` and
-`Telemetry.kt` for the same calls as the Swift files of these names, and its JNI
-side (`lantern_jni.c`, `lantern_jni_account.c`, `lantern_jni_telemetry.c`), one
-native method per call. Names and messages
+stack, errors as exceptions), with `Messages.kt`, `Saves.kt`, `Sections.kt`,
+`Sources.kt` and `Telemetry.kt` for the same calls as the Swift files of these
+names, and its JNI side (`lantern_jni.c`, `lantern_jni_account.c`,
+`lantern_jni_sources.c`, `lantern_jni_telemetry.c`), one native method per call. Names and messages
 cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
 another way. It is a Gradle
 build too: the CI (`kotlin` in `c.yml`) compiles the files with warnings as
@@ -884,6 +887,49 @@ a static library's downloads: nothing checks those.
 `examples/download_from_peer.c` does all of it: pins in files, the user asked
 on the terminal.
 
+## The mirrors a grant names
+
+Since version 39. A server may name, in the answer to a file's grant, mirrors
+that serve it to the holder of that grant (§ 19.7). Nothing is taken on their
+word, and the server is asked last, so a mirror that lies, stalls or lost the
+file costs time, never an error:
+
+```c
+lantern_source_memory* memory = NULL;   /* one per server, for as long as the app runs */
+lantern_source_memory_create(NULL, &memory, &error);
+
+lantern_file_sources* file = NULL;      /* one per file; `target` as for lantern_client_download() */
+lantern_file_sources_create(memory, &target, NULL, &file, &error);
+lantern_client_find_sources(client, file, lantern_app_get_chunks(app), &error);
+lantern_client_download_with_sources(client, file, state, sink, stop, &error);   /* `stop` may be NULL */
+```
+
+- **What is checked.** A mirror gets the grant, the range and the
+  `User-Agent`, over a connection its `spki` or the CA store vouches for. With
+  the server's chunk index each chunk is checked before the sink gets it;
+  without one the whole file is, at its end, and the sink is emptied
+  (`restart`) if a mirror lied. One that lied is left for an hour, for every
+  file (`lantern_source_memory`).
+- **Chunks as they are needed (§ 22.5).** An installer that reads as it
+  installs asks `lantern_file_sources_chunks_of()` which chunks hold a range of
+  bytes, then `lantern_client_read_chunks()`, from as many clients and threads
+  as it has connections: they share the `lantern_file_sources`. Make nothing
+  final before the whole file's SHA-256 is checked too (L-22.5-3).
+- **Stopping.** `lantern_stop_set()`, from any thread, ends the calls that were
+  given the `lantern_stop`; `lantern_download_state` keeps where a download is.
+- **With the rest.** `lantern_delta_options.sources` gives the same sources to a
+  differential update, `lantern_file_sources_add_mirrors()` tries the document's
+  public mirrors after them, and `lantern_file_sources_read()` says how much
+  came from where. An app that kept a file in a queue, and not its document,
+  makes the `lantern_app_chunks` again with `lantern_app_chunks_create()`.
+- **The app's own transport.** The library's transports do all of it. One of
+  callbacks says what it can judge, and a mirror it cannot is passed by:
+  `checks_peers` for those with an `spki` ([as for a peer](#peers-and-the-devices-system)),
+  `judges_mirrors` for the others. Then, when `lantern_request.by_ca` is true,
+  the connection is one of the CA store's and the host name's, never of the
+  `lantern_trust`'s pin, which is the server's own key. It follows no redirect,
+  and gives up after `patience_ms` without a byte.
+
 ## The account, its messages and the console
 
 Since version 27.
@@ -1355,7 +1401,8 @@ the reference server.
   draft 0.7's canonical-json and chunks, draft 0.9's app-requires, the
   peers' peer-pinning and min-system, draft 0.11's consoles and server-icon) written
   as a C header by `tests/support/vectors.py`; an allocator that counts,
-  back to zero; structs of an older header. Linked once against the shared
+  back to zero; structs of an older header; and the mirrors of a grant that
+  serve, lie, refuse or show another key (`sources_tests.c`). Linked once against the shared
   library (what it exports is enough) and once against the static one.
 - **Integration** (`tests/integration/`): the C API against the
   specification's reference server on loopback, started by
@@ -1426,5 +1473,5 @@ the reference server.
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
 | `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) and keeps its state in a folder (`--state`, `folder_blobs.h`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, telemetry, a small server), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors, telemetry, a small server), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

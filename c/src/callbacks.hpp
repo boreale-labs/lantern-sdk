@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +33,7 @@
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
+#include <lantern/sources.hpp>
 #include <lantern/static_export.hpp>
 #include <lantern/static_library.hpp>
 #include <lantern/sync_store.hpp>
@@ -326,6 +328,43 @@ struct lantern_client
         , client(std::move(made))
     {
     }
+};
+
+struct lantern_source_memory
+{
+    lantern::SourceMemory memory;
+
+    explicit lantern_source_memory(lantern::Allocator allocator)
+        : memory(allocator)
+    {
+    }
+};
+
+// A file's sources, and the `min_system` its target points to.
+struct lantern_file_sources
+{
+    std::optional<lantern::AppMinSystem> min_system;
+    lantern::FileSources file;
+
+    lantern_file_sources(
+        lantern::SourceMemory& memory, const lantern::DownloadTarget& target, lantern::Allocator allocator)
+        : file(memory, keep(target, allocator), allocator)
+    {
+    }
+
+  private:
+    // `min_system` is made before `file`, which is given what it holds
+    lantern::DownloadTarget keep(lantern::DownloadTarget target, lantern::Allocator allocator)
+    {
+        if (target.min_system != nullptr)
+            target.min_system = &min_system.emplace(*target.min_system, allocator);
+        return target;
+    }
+};
+
+struct lantern_stop
+{
+    std::atomic<bool> stopped { false };
 };
 
 // A pairing in progress, and its server key's short fingerprint as a
