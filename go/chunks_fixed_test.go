@@ -76,7 +76,7 @@ func loadFixedVectors(t *testing.T) fixedVectors {
 	return v.Fixed
 }
 
-// L-22.4-1, L-22.4-2
+// L-22.4-1
 func TestFixedIndexVectors(t *testing.T) {
 	v := loadFixedVectors(t)
 	for _, c := range v.Cases {
