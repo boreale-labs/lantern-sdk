@@ -559,7 +559,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   code and, where the application signs them in (`Approver`), approves; limits
   per address; `approvePairing`, `refusePairing`), tokens kept as hashes, bound
   to a device key, and the signature of every request they carry checked in the
-  order of § 5.4. Without a `ServerAuth` it serves everyone and refuses a token
+  order of § 5.4. A server remembers `ServerAuth.nonceLimit` signed requests
+  (200,000 unless told): one key may hold a tenth of them, and one network, an
+  IPv4 address or an IPv6 /64, a quarter or `ServerAuth.nonceNetworkLimit`; past
+  any, `429 slow_down`. Without a `ServerAuth` it serves everyone and refuses a token
   with 401. What listens is `server_io.dart` (`serve`, over `dart:io`) or
   `shelf.dart` (`lanternHandler`, for a shelf application); TLS is the
   application's. `example/serve_io.dart`, `example/serve_shelf.dart` and the
@@ -622,9 +625,30 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 
   The server keeps eight at most, leaves out an address or an `spki` that is not
   one (`onError` is told), and names a private address to a caller of a private
-  network alone, by `ServerRequest.remote`. A function that throws costs no
+  network alone, by `ServerRequest.remote` (behind a proxy, name it: see below).
+  A function that throws costs no
   grant. This library has no mirror program; `python -m lantern.peer --mirror` is
   one.
+- **Behind a reverse proxy.** The limits of pairing, of event streams and of
+  remembered signatures count by address, and behind a proxy every client has
+  the proxy's. Name it, and they count a client by its `X-Forwarded-For`
+  address, as far as these proxies vouch for it:
+
+  ```dart
+  await serve(
+    server,
+    trustedProxies: ['10.0.0.0/8'], // networks or addresses; none is trusted by default
+    secure: true, // when the proxy ends TLS
+  );
+  ```
+
+  `lanternHandler` takes the same two. Two cases have no limit by network, so
+  that a fleet behind a proxy is never locked out: a proxy you did not name,
+  when its address is local and it sends `X-Forwarded-For` or `Forwarded` (or
+  speaks over a Unix socket), and a named one that does not say who its client
+  is. A client's own header never picks its address. What listens in another way
+  gives `ServerRequest.remote` and `remoteShared` itself, with
+  `TrustedProxies.caller`.
 - **The errors** are all a `LanternException` (`DocumentException`,
   `ProblemException`, `PinMismatchException`…); nothing else is thrown on
   purpose.

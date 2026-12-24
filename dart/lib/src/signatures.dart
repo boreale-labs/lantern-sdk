@@ -23,6 +23,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'bytes.dart';
@@ -361,8 +362,10 @@ final class NonceCacheFull extends LanternException {
 
 /// The nonces taken, per key, kept [keep] seconds (twice `auth.skew` at least,
 /// SPEC.md § 5.4): a nonce is never taken twice within them. Bounded: the
-/// expired go first, and past [limit] live ones a new nonce is refused
-/// ([NonceCacheFull]), never one evicted before its time.
+/// expired go first, and past [limit] live ones, or [perKey] of one key's, a
+/// new nonce is refused ([NonceCacheFull]), never one evicted before its time.
+/// The quota per key keeps one device from filling the cache for all the
+/// others, and [perNetwork] one network, whatever the number of its keys.
 final class NonceCache {
   /// How long a nonce is kept, in seconds.
   final double keep;
@@ -370,28 +373,63 @@ final class NonceCache {
   /// How many nonces are kept at most.
   final int limit;
 
+  /// How many of them one key holds at most.
+  final int perKey;
+
+  /// How many of them one network holds at most.
+  final int perNetwork;
+
+  final Map<String, int> _ofKey = {};
+  final Map<String, int> _ofNetwork = {};
+
   // Oldest first: every nonce is kept as long as another, so the order of
   // insertion is the order of expiry and the expired are at the front (a map
   // keeps its order of insertion).
-  final Map<String, double> _seen = {};
+  final Map<String, (double, String?)> _seen = {};
 
-  /// A cache keeping nonces [keep] seconds, at most [limit] of them.
-  NonceCache({this.keep = 2.0 * defaultSkew, int limit = 200000})
-    : limit = limit < 1 ? 1 : limit;
+  /// A cache keeping nonces [keep] seconds, at most [limit] of them, and as
+  /// many for one key or one network unless told.
+  NonceCache({
+    this.keep = 2.0 * defaultSkew,
+    int limit = 200000,
+    int? perKey,
+    int? perNetwork,
+  }) : limit = max(1, limit),
+       perKey = max(1, perKey ?? limit),
+       perNetwork = max(1, perNetwork ?? limit);
+
+  static void _release(Map<String, int> held, String owner) {
+    final left = (held[owner] ?? 1) - 1;
+    if (left > 0) {
+      held[owner] = left;
+    } else {
+      held.remove(owner);
+    }
+  }
 
   /// True the first time; false when it was taken within the window. [now] is
   /// the server's clock, in seconds. Throws [NonceCacheFull] when [limit]
-  /// nonces are still live.
-  bool take(String keyId, String nonce, double now) {
+  /// nonces are still live, or when this key, or the [network] it comes from,
+  /// holds its share of them.
+  bool take(String keyId, String nonce, double now, {String? network}) {
     while (_seen.isNotEmpty) {
       final oldest = _seen.entries.first;
-      if (oldest.value > now) break;
+      final (until, from) = oldest.value;
+      if (until > now) break;
       _seen.remove(oldest.key);
+      _release(_ofKey, oldest.key.substring(0, oldest.key.indexOf(' ')));
+      if (from != null) _release(_ofNetwork, from);
     }
     final entry = '$keyId $nonce';
     if (_seen.containsKey(entry)) return false;
-    if (_seen.length >= limit) throw const NonceCacheFull();
-    _seen[entry] = now + keep;
+    final mine = _ofKey[keyId] ?? 0;
+    final near = network == null ? 0 : _ofNetwork[network] ?? 0;
+    if (_seen.length >= limit || mine >= perKey || near >= perNetwork) {
+      throw const NonceCacheFull();
+    }
+    _ofKey[keyId] = mine + 1;
+    if (network != null) _ofNetwork[network] = near + 1;
+    _seen[entry] = (now + keep, network);
     return true;
   }
 
@@ -444,7 +482,8 @@ final class RequestHeaders {
 /// of SPEC.md § 5.4. [uri] is the request's `@target-uri` ([receivedUri]).
 /// [withToken] says whether the request carries a token (so `authorization` is
 /// covered), [withBody] whether it has a body (so `content-digest` is); [nonces]
-/// are the nonces taken, [skew] is `auth.skew` in seconds and [now] the server's
+/// are the nonces taken, [network] is where the request comes from, for its
+/// share of them (`null` when it is not known, or a proxy's), [skew] is `auth.skew` in seconds and [now] the server's
 /// clock, Unix seconds. The body's match with its `Content-Digest` is the
 /// caller's to check after (422 `digest_mismatch`).
 ///
@@ -457,6 +496,7 @@ Future<VerifiedSignature> verifyRequest({
   required bool withToken,
   required bool withBody,
   required NonceCache nonces,
+  String? network,
   int skew = defaultSkew,
   required double now,
 }) async {
@@ -534,7 +574,7 @@ Future<VerifiedSignature> verifyRequest({
     );
   }
   final nonce = m.group(3)!;
-  if (!nonces.take(kid, nonce, now)) {
+  if (!nonces.take(kid, nonce, now, network: network)) {
     throw const SignatureRefused(
       'signature_replayed',
       'This nonce was taken already: a new one for each request.',
