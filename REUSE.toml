@@ -32,6 +32,13 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 JigSawFr"
 SPDX-License-Identifier = "MIT"
 
+# The Dart tests' Ed25519 vectors, those of Project Wycheproof written as Dart.
+[[annotations]]
+path = ["dart/test/support/wycheproof_ed25519.dart"]
+precedence = "override"
+SPDX-FileCopyrightText = "2016-2026 Google LLC and the Project Wycheproof authors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # The C# library's classes and schemas, generated from the specification's
 # (boreale-labs/lantern, MIT) by dotnet/tools/generate.py.
 [[annotations]]

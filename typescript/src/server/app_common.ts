@@ -421,6 +421,12 @@ export interface LanternAppOptions {
    * device holds a tenth at most. Past either, 429 `slow_down`: raise it for a server that is asked more.
    */
   nonceLimit?: number;
+  /**
+   * How many of them one network holds (an IPv4 address, an IPv6 /64), a quarter of `nonceLimit` by default. Raise it
+   * where many devices come by one address; behind a proxy, name it instead (`trustedProxies` of the adapters). An
+   * address known to be a proxy's has no such limit.
+   */
+  nonceNetworkLimit?: number;
   /** The server's approval page (a path on its origin, or an absolute URL), `/pair` by default. */
   verify?: string;
   /** The SHA-256 of the server's TLS key (hex), which invitation links carry when no CA vouches for it (§ 5.5). */

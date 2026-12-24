@@ -75,7 +75,7 @@ import {
   type StoredMessage,
 } from "./messages.ts";
 import { Cursors, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
-import { approvalPage, Limiter, PairingDesk, slowDown } from "./pairing.ts";
+import { approvalPage, Limiter, limiterKey, PairingDesk, slowDown } from "./pairing.ts";
 import {
   FEWEST_APPS,
   type GameDownload,
@@ -177,6 +177,9 @@ export abstract class AppBase {
     const nonceLimit = options.nonceLimit ?? 200_000;
     if (!Number.isSafeInteger(nonceLimit) || nonceLimit < 1)
       throw new RangeError("nonceLimit is a whole number from 1");
+    const nonceNetworkLimit = options.nonceNetworkLimit ?? Math.max(1, Math.floor(nonceLimit / 4));
+    if (!Number.isSafeInteger(nonceNetworkLimit) || nonceNetworkLimit < 1)
+      throw new RangeError("nonceNetworkLimit is a whole number from 1");
     if (options.accounts !== undefined && options.authenticate !== undefined)
       throw new TypeError("accounts or authenticate, not both");
     const base = options.base ?? "/api/lantern";
@@ -208,7 +211,13 @@ export abstract class AppBase {
     this.scheme = options.scheme;
     this.hsts = options.hsts ?? options.scheme === "https";
     this.pairPage = options.pairPage;
-    this.nonces = new sig.NonceCache(2 * skew, nonceLimit, undefined, Math.max(1, Math.floor(nonceLimit / 10)));
+    this.nonces = new sig.NonceCache(
+      2 * skew,
+      nonceLimit,
+      undefined,
+      Math.max(1, Math.floor(nonceLimit / 10)),
+      nonceNetworkLimit,
+    );
     this.desk =
       options.accounts !== undefined
         ? new PairingDesk(options.accounts, {
@@ -908,6 +917,7 @@ export abstract class AppBase {
         withToken,
         withBody: request.body.length > 0,
         nonces: this.nonces,
+        ...(request.remote !== "" && !request.remoteShared ? { network: limiterKey(request.remote) } : {}),
         skew: this.skew,
       });
     } catch (e) {
