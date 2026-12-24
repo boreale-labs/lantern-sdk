@@ -65,6 +65,9 @@ struct Pace
 // A Lantern-Pace header; nothing for one that cannot be read, one past 256 bytes and a word this library does
 // not know. A parameter it does not know, or not of its form, is left out (L-6.7-7).
 [[nodiscard]] std::optional<Pace> read_pace(std::string_view header) noexcept;
+// The header's value for `pace`. Category::usage for one that § 6.7 has no way to write: `on` or `ends_in`
+// without `limited`, a limit that ends in 0 seconds or in more than a week.
+[[nodiscard]] Result<String> write_pace(const Pace& pace, const Allocator& allocator = {});
 
 enum class BytesFrom : std::uint8_t
 {

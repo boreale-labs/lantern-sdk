@@ -86,7 +86,8 @@
 //   signed for an app or a homebrew package the caller may read. The peers
 //   themselves (§ 19.4) are consoles, not servers: PeerGate (peers.hpp). With
 //   ServerOptions::sources, a grant names the mirrors that hold the file
-//   (§ 19.7, mirrors.hpp);
+//   (§ 19.7, mirrors.hpp). ServerOptions::pace says with a file's bytes what
+//   slows them (`Lantern-Pace`, § 6.7, pace.hpp);
 // - with a SyncStore (sync_store.hpp) and accounts: the sync of § 20, for the
 //   scopes `sync.read` and `sync.write`: the overview with the device's id,
 //   the collections `wishes` and `installed` read whole or after a revision
@@ -144,6 +145,7 @@ namespace lantern
 class SaveStore;
 class AppBackupStore;
 class RequestStore;
+class PaceTeller;
 class SourceNamer;
 class SyncStore;
 
@@ -1092,6 +1094,9 @@ struct ServerOptions
     // Names, in the answer to a grant, the mirrors that hold the file (§ 19.7, mirrors.hpp). Needs
     // `grant_seed`; null: none. It must outlive the server.
     SourceNamer* sources = nullptr;
+    // Says what slows the file a caller is about to get, which its answer tells the client (`Lantern-Pace`,
+    // § 6.7, pace.hpp); null: nothing. It must outlive the server.
+    PaceTeller* pace = nullptr;
     // Seconds a new token lives; 0: until it is revoked.
     std::uint32_t token_lifetime = 0;
     // A pairing's code: seconds between two polls (1 to 60), seconds it

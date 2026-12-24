@@ -766,6 +766,7 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         state->grant_lifetime = options.grant_lifetime;
         state->sources        = options.sources;
     }
+    state->pace   = options.pace;
     state->deltas = options.deltas;
     state->admin  = options.accounts != nullptr && options.admin && options.accounts->administers();
     if (options.secret)

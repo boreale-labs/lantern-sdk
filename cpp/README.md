@@ -816,6 +816,26 @@ could not use, and names a private address to a caller of a private network alon
 (`options.trusted_proxies`). An error costs no grant, which goes without sources. The server goes on serving every file itself.
 This library has no mirror program; `python -m lantern.peer --mirror` is one.
 
+**What slows a file** (§ 6.7; `options.pace`, a `PaceTeller` of `pace.hpp`). It is asked for each file about to be
+sent, with who asks, and says what is true of these bytes, or nothing:
+
+```cpp
+class Limits final : public lantern::PaceTeller
+{
+    lantern::PaceTold pace(const lantern::PaceQuery& query) override
+    {
+        if (!limits.slows(query.account))                // a limit that is not reached slows nobody
+            return {};
+        return { .pace = lantern::Pace { lantern::PaceWord::limited, lantern::PaceOn::account, limits.seconds_left() } };
+    }
+};
+```
+
+The header `Lantern-Pace` goes with the bytes of a file, never with a `HEAD`, is shown to the pages of
+`options.cors_origins`, and tells whose limit it is to a caller with a token alone (L-6.7-3). It holds nothing back: the
+limit is your app's, as it reads `ServerResponse::file`. Slow the bytes rather than refuse them; to have a client come
+back later all the same, give `retry_after`, which makes the answer a `429 slow_down`.
+
 **Deltas** (§ 22; `options.deltas`). The server's side of the family is the **chunk index**:
 `MemoryLibrary::offer_deltas({.chunker_size, .min_file_size, .chunker})` (call it before adding) gives
 `chunks` (`url`, `size`, `sha256`) to each app and homebrew package whose file is at least
@@ -933,7 +953,7 @@ need `--peer` and are left out), +sync (the overview, the merge rule, a date far
 If-Match, another generation, another device's item, malformed items), +deltas (the demo's two updates of one game carry chunk indexes: their bytes, their cut
 again, the route, a newer version put together from the older), +encrypted_saves (except without it, where a backup with an
 encryption must be a 400), +app_backups (sent, sent again, listed, opened, the oldest dropped, erased; closed, a new
-one is a 403) and +telemetry (what is refused, a document kept and read back, a choice stopped, the uses in effect, the
+one is a 403) and +telemetry (what is refused, a document kept and read back, a choice stopped, the uses in effect, the section `transfers`, the
 history, the rankings and what is kept for them alone, what ends it; except when off); anonymously the suite leaves out the signed requests it has no key
 for and the writing of a set. `ctest -R server` plays the library read by this library's own
 client over the listener, `ctest -R unit` (five tests, one per group of source files, run side by side) the server's cases in memory.

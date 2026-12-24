@@ -435,6 +435,7 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     std::array<std::uint8_t, 32> grant_public {};
     std::uint32_t grant_lifetime = 0;
     SourceNamer* sources         = nullptr; // the mirrors a grant names (§ 19.7)
+    PaceTeller* pace             = nullptr; // what slows a file, said with its bytes (§ 6.7)
     // Differential updates (§ 22): the chunk indexes are served.
     bool deltas = false;
     // The administration API (§ 5.7) and the invitations (§ 5.5): the account store keeps what they need.

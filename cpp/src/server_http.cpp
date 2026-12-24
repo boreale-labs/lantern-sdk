@@ -675,7 +675,12 @@ void add_cors_headers(const ServerState& state, const ServerRequest& request, Se
     {
         response.headers.set("Access-Control-Allow-Origin", *allow);
         if (response.status != 204 || request.method != "OPTIONS")
-            response.headers.set("Access-Control-Expose-Headers", cors_exposed);
+        {
+            String exposed(cors_exposed, state.allocator);
+            if (response.headers.get("Lantern-Pace"))
+                exposed.append(", Lantern-Pace");
+            response.headers.set("Access-Control-Expose-Headers", exposed);
+        }
     }
     if (!state.cors_origins.empty() && !state.cors_any && is_cors_route(state, request.path))
     {

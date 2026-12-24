@@ -5,7 +5,7 @@
 //                         [--app-backups open|closed|off] [--telemetry USES]
 //                         [--rankings-accounts N] [--state DIR]
 //                         [--discovery-port N] [--dnssd-port N] [--mdns]
-//                         [--source URL] [--fixed-chunks]
+//                         [--source URL] [--fixed-chunks] [--pace HEADER]
 //     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
 //
 // It serves the library (Lantern Core: the handshake, the apps, what a
@@ -33,8 +33,10 @@
 // their telemetry, their messages and their apps' backups, the requests, the sync data, the journal of events
 // and the secret of the cursors in files of DIR, so that a restart finds them (persist.hpp): the demo
 // accounts are made the first time only. `--source URL` names in each grant a mirror that serves the files to
-// its holder at URL/<sha256> (§ 19.7); `--fixed-chunks` cuts the indexes by lantern-fixed-1 (§ 22.4). Plain
-// HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a free one.
+// its holder at URL/<sha256> (§ 19.7); `--fixed-chunks` cuts the indexes by lantern-fixed-1 (§ 22.4).
+// `--pace "limited;on=account;for=60"` says it with each file, as a server that slows them would (§ 6.7; this
+// one does not). Plain HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a
+// free one.
 //
 // It announces itself (announce.hpp) when asked: `--discovery-port N` answers the datagram of § 4.1 on UDP N
 // (47115 is the protocol's), `--dnssd-port N` answers DNS-SD questions on UDP N, on loopback, advertising
@@ -93,6 +95,18 @@ class OneMirror final : public lantern::SourceNamer
     }
 };
 
+// Says the same of every file (`--pace`).
+class OnePace final : public lantern::PaceTeller
+{
+  public:
+    std::optional<lantern::Pace> said;
+
+    lantern::PaceTold pace(const lantern::PaceQuery& /*query*/) override
+    {
+        return { .pace = said, .retry_after = 0 };
+    }
+};
+
 int report(const lantern::Error& error)
 {
     std::fprintf(
@@ -109,6 +123,7 @@ int main(int argc, char** argv)
     bool encrypted  = true;
     std::string state_dir;
     OneMirror sources;
+    OnePace pace;
     auto chunker          = lantern::Chunker::cdc;
     long discovery_port   = -1;
     long dnssd_port       = -1;
@@ -139,6 +154,16 @@ int main(int argc, char** argv)
         if (flag == "--mdns")
         {
             mdns = true;
+            continue;
+        }
+        if (flag == "--pace" && i + 1 < argc)
+        {
+            pace.said = lantern::read_pace(argv[++i]);
+            if (!pace.said)
+            {
+                std::fprintf(stderr, "--pace is a Lantern-Pace, as busy or limited;for=60\n");
+                return 2;
+            }
             continue;
         }
         if (flag == "--source" && i + 1 < argc)
@@ -216,7 +241,8 @@ int main(int argc, char** argv)
             std::fprintf(stderr,
                 "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] "
                 "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR] "
-                "[--discovery-port N] [--dnssd-port N] [--mdns] [--source URL] [--fixed-chunks]\n");
+                "[--discovery-port N] [--dnssd-port N] [--mdns] [--source URL] [--fixed-chunks] "
+                "[--pace HEADER]\n");
             return 2;
         }
         port = static_cast<unsigned>(n);
@@ -363,6 +389,7 @@ int main(int argc, char** argv)
     options.secret                               = secret;
     options.event_log                            = event_log.get();
     options.grant_seed                           = lantern::demo::grant_seed();
+    options.pace                                 = pace.said ? &pace : nullptr;
     options.sources                              = sources.url.empty() ? nullptr : &sources;
     options.encrypted_saves                      = encrypted;
     options.deltas                               = true;

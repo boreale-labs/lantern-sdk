@@ -126,6 +126,9 @@ TEST_CASE("transfers: what a client reads of Lantern-Pace (L-6.7-7)")
         CHECK(got->ends_in.has_value() == (ends != nullptr));
         if (ends != nullptr && got->ends_in)
             CHECK(*got->ends_in == *ends->to_u64());
+        const auto written = write_pace(*got);
+        REQUIRE(written);
+        CHECK(read_pace(*written) == got);
     }
     for (const std::string_view wrong : { "", " ", "limited;", "limited;on", "limited ;for=60", "limited;for",
              "limited;x=\"a", "limited;x=:a", "limited;x=%\"%zz\"", "limited;x=?2", "limited;x=1.",
@@ -134,6 +137,22 @@ TEST_CASE("transfers: what a client reads of Lantern-Pace (L-6.7-7)")
         CAPTURE(wrong);
         const auto got = read_pace(wrong);
         CHECK((!got || *got == Pace {})); // absent, or without the parameter
+    }
+}
+
+TEST_CASE("transfers: a pace that § 6.7 has no way to write is refused")
+{
+    CHECK(*write_pace({}) == "limited");
+    CHECK(*write_pace({ PaceWord::cold }) == "cold");
+    CHECK(*write_pace({ PaceWord::limited, PaceOn::account, 12600U }) == "limited;on=account;for=12600");
+    CHECK(*write_pace({ PaceWord::limited, PaceOn::device, 604'800U }) == "limited;on=device;for=604800");
+    for (const Pace& wrong : { Pace { PaceWord::busy, PaceOn::account },
+             Pace { PaceWord::cold, std::nullopt, 60U }, Pace { PaceWord::limited, std::nullopt, 0U },
+             Pace { PaceWord::limited, std::nullopt, 604'801U } })
+    {
+        const auto made = write_pace(wrong);
+        REQUIRE_FALSE(made);
+        CHECK(made.error().category() == Category::usage);
     }
 }
 

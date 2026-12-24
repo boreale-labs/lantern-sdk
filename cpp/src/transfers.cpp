@@ -2,6 +2,8 @@
 #include <lantern/transfers.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <thread>
 
 #include <lantern/client.hpp>
@@ -215,6 +217,25 @@ template <class T> T median(Vector<T>& values)
 }
 
 } // namespace
+
+Result<String> write_pace(const Pace& pace, const Allocator& allocator)
+{
+    const auto word = static_cast<std::size_t>(pace.word);
+    if (word >= pace_words.size() || (pace.word != PaceWord::limited && (pace.on || pace.ends_in))
+        || (pace.ends_in && (*pace.ends_in == 0 || *pace.ends_in > pace_longest)))
+        return fail(Category::usage, "not a pace of SPEC.md 6.7");
+    String out(pace_words[word], allocator);
+    if (pace.on)
+        out.append(*pace.on == PaceOn::account ? ";on=account" : ";on=device");
+    if (pace.ends_in)
+    {
+        std::array<char, 16> number {};
+        const auto* end = std::to_chars(number.data(), number.data() + number.size(), *pace.ends_in).ptr;
+        out.append(";for=");
+        out.append(number.data(), static_cast<std::size_t>(end - number.data()));
+    }
+    return out;
+}
 
 std::optional<Pace> read_pace(std::string_view header) noexcept
 {
