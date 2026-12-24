@@ -9,20 +9,35 @@
 
 The toolkit's handlers are synchronous (a Library may read a database or a
 disk): they run in Starlette's thread pool, and files are streamed from it.
+Event streams and long polls wait in the event loop (asyncio): however many are
+open, they hold no thread, and look at the events from a few of their own.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable, Iterator
+import asyncio
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from typing import TypeVar
 
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from fastapi import FastAPI
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from lantern.http import Headers
 from lantern.server.app import LanternApp
-from lantern.server.http import BODY_LIMIT, ProblemError, ServerRequest, ServerResponse, problem_response
+from lantern.server.events import EventStreamBody
+from lantern.server.http import (
+    BODY_LIMIT,
+    ProblemError,
+    ServerRequest,
+    ServerResponse,
+    WaitingResponse,
+    problem_response,
+)
 from lantern.server.proxies import TrustedProxies
 from lantern.vocabulary import decimal_text
 
@@ -30,6 +45,45 @@ METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 _WITH_BODY = ("POST", "PUT", "PATCH")
 #: A body above the limit is still read, and dropped, up to this: the client then gets its 413.
 DRAIN = 4 << 20
+#: The threads that look at the events for the streams and long polls: an event wakes them all at once, and the other
+#: requests keep the pool to themselves.
+EVENT_THREADS = 4
+
+_T = TypeVar("_T")
+_event_threads: RunVar[CapacityLimiter] = RunVar("lantern_event_threads")
+
+
+async def _look(call: Callable[[], _T]) -> _T:
+    """`call`, in one of the EVENT_THREADS of this event loop."""
+    try:
+        limiter = _event_threads.get()
+    except LookupError:
+        limiter = CapacityLimiter(EVENT_THREADS)
+        _event_threads.set(limiter)
+    return await to_thread.run_sync(call, limiter=limiter)
+
+
+def _on_asyncio() -> bool:
+    """Whether this is asyncio's loop: on another one (trio), streams and long polls wait in a thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+class _EventStream(StreamingResponse):
+    """An event stream, waiting in the loop; its slot is freed whatever ends it, even before its first line."""
+
+    def __init__(self, body: EventStreamBody, status: int, headers: dict[str, str]) -> None:
+        super().__init__(body.astream(_look), status_code=status, headers=headers)
+        self.body_released = body.release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.body_released()
 
 
 async def to_request(
@@ -78,6 +132,8 @@ def to_response(resp: ServerResponse) -> Response:
     headers = dict(resp.headers.items())
     if isinstance(resp.body, bytes):
         return Response(resp.body, status_code=resp.status, headers=headers)
+    if isinstance(resp.body, EventStreamBody) and _on_asyncio():
+        return _EventStream(resp.body, resp.status, headers)
     if resp.streaming:
         return StreamingResponse(_stream(resp), status_code=resp.status, headers=headers)
     return StreamingResponse(iterate_in_threadpool(iter(resp.body)), status_code=resp.status, headers=headers)
@@ -113,7 +169,16 @@ def include(
         converted = await to_request(request, limit, proxies)
         if isinstance(converted, ServerResponse):
             return to_response(converted)
-        return to_response(await run_in_threadpool(lantern.handle, converted))
+        converted.waits = _on_asyncio()
+        response = await run_in_threadpool(lantern.handle, converted)
+        while isinstance(response, WaitingResponse):
+            try:
+                await response.wait()
+                response = await _look(response.again)
+            except BaseException:
+                response.close()
+                raise
+        return to_response(response)
 
     paths = ["/.well-known/lantern", lantern.base + "/v1", lantern.base + "/v1/{rest:path}"]
     if lantern.verify_path is not None and lantern.pair_page is None:

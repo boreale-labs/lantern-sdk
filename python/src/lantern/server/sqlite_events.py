@@ -23,6 +23,8 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sqlite3
+import threading
 import time
 from collections.abc import Callable, Sequence
 
@@ -35,6 +37,8 @@ __all__ = ["SCHEMA", "EventsSchemaError", "SqliteEventHub"]
 
 #: The schema this version writes (SQLite's `user_version`).
 SCHEMA = 1
+#: The seconds the file is still watched after the last wait of a stream or long poll in an event loop.
+WATCH = 5.0
 
 EventsSchemaError = StoreSchemaError
 
@@ -110,6 +114,9 @@ class SqliteEventHub(EventHub):
             db.execute("INSERT OR IGNORE INTO meta VALUES ('floor', '0')")
             self.epoch = str(db.execute("SELECT value FROM meta WHERE key = 'epoch'").fetchone()[0])
         self._open_streams()
+        self._closing = threading.Event()
+        self._watcher: threading.Thread | None = None
+        self._watched = 0.0
 
     def _meta(self, key: str) -> int:
         with self._file.lock:
@@ -182,6 +189,34 @@ class SqliteEventHub(EventHub):
                     db.execute("UPDATE events SET data = ? WHERE position = ?", (_compact(left), position))
         self._file.empty_log()
 
+    async def changed_since(self, turn: int, timeout: float) -> None:
+        self._watch()
+        await super().changed_since(turn, timeout)
+
+    def _watch(self) -> None:
+        """One thread reads the file for every stream and long poll that waits in an event loop, and wakes them at
+        what another process wrote. It ends when none has waited for a while."""
+        with self.changed:
+            self._watched = time.monotonic()
+            if (self._watcher is None or not self._watcher.is_alive()) and not self._closing.is_set():
+                self._watcher = threading.Thread(target=self._follow, name="lantern-events", daemon=True)
+                self._watcher.start()
+
+    def _follow(self) -> None:
+        last = -1  # the first look always wakes: what came before it is not known
+        while not self._closing.wait(self.poll):
+            with self.changed:
+                if time.monotonic() - self._watched > WATCH:
+                    self._watcher = None
+                    return
+            try:
+                seq = self.seq
+            except sqlite3.Error:  # a file busy for a moment: the next look says
+                continue
+            if seq != last:
+                last = seq
+                self.wake()
+
     def wait(self, seq: int, timeout: float) -> None:
         """Waits at most `timeout` seconds for an event after `seq` (of this process, at once; of another,
         within `poll`), or a wake."""
@@ -194,6 +229,11 @@ class SqliteEventHub(EventHub):
                 self.changed.wait(min(left, self.poll))
 
     def close(self) -> None:
+        self._closing.set()
+        with self.changed:
+            watcher = self._watcher
+        if watcher is not None:
+            watcher.join()
         self._file.close()
 
     def __enter__(self) -> SqliteEventHub:

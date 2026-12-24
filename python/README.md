@@ -851,8 +851,8 @@ the accounts that hold it:
   (`key_required`);
 - signed requests (§ 5.4): every request of a bound token is checked
   (components, parameters, the token's key, the window `skew`, a replay
-  cache of nonces kept twice the window, of which one key may hold a tenth and one network, an IPv6 /64
-  or an IPv4 address, a quarter), then its body against its
+  cache of nonces kept twice the window, `nonce_limit` of them, 200 000 unless told (some 300 bytes each), of which one key may
+  hold a tenth and one network, an IPv6 /64 or an IPv4 address, a quarter or `nonce_network_limit`), then its body against its
   `Content-Digest`; a refusal carries `Accept-Signature`;
 - the approval: the server's own page at `verify` (`pair_page=`, which
   signs the user in and calls `app.desk.approve()`); without it, LanternApp
@@ -879,7 +879,11 @@ Draft 0.5's families, each an option of `LanternApp`:
   MemoryLibrary tells it of its changes (`library`); a server sends its own
   with `app.emit()` or `app.library_changed()`. The Flask and FastAPI
   adapters send a stream as it comes, and free its slot once the client
-  left;
+  left. With FastAPI, streams and long polls wait in the event loop: hundreds
+  of them hold no thread. With Flask, each holds the thread that answers it. An adapter
+  of your own that waits by itself sets `ServerRequest.waits`, and gets a
+  `WaitingResponse` for a long poll with nothing to say yet; it reads a stream
+  by `EventStreamBody.astream()`;
 - grants (§ 19.3), with `grant_seed` (the server's grant key, kept): the
   handshake's `peers`, and `<base>/v1/grants/sha256/{hex}` for the files a
   caller may read;

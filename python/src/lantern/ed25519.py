@@ -21,6 +21,7 @@ own reference code (§ 5.1.7).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import secrets
 
@@ -101,27 +102,49 @@ def _small_order(point: Point) -> bool:
     return _same(_multiply(8, point), _IDENTITY)
 
 
-def _strict(public: bytes, signature: bytes) -> bool:
+#: The eight points of small order, as their canonical encodings.
+_SMALL_ORDER = frozenset(
+    bytes.fromhex(point)
+    for point in (
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    )
+)
+
+
+@functools.lru_cache(maxsize=8192)
+def _key(public: bytes) -> Point | None:
+    """The point of a public key a verification takes, or None: it decodes, and is not of small order. Kept for the
+    keys used last: a device signs every request with the same one, and a key is no secret."""
+    point = _decode(public)
+    return None if point is None or _small_order(point) else point
+
+
+def _strict(public: bytes, signature: bytes) -> tuple[Point, Point, int] | None:
     """The checks every verification makes first, whatever the backend: both
     points decode, neither has a small order, and S is reduced. Without them
     a key of small order with a crafted signature verifies on some messages
-    (and some libraries accept it outright)."""
+    (and some libraries accept it outright). The key's point, R's, and S."""
     if len(public) != 32 or len(signature) != 64:
-        return False
-    a, r = _decode(public), _decode(signature[:32])
-    if a is None or r is None or _small_order(a) or _small_order(r):
-        return False
-    return int.from_bytes(signature[32:], "little") < L
+        return None
+    a, r, s = _key(public), _decode(signature[:32]), int.from_bytes(signature[32:], "little")
+    if a is None or r is None or _small_order(r) or s >= L:
+        return None
+    return a, r, s
 
 
 def verify_pure(public: bytes, message: bytes, signature: bytes) -> bool:
     """RFC 8032 § 5.1.7, in pure Python, with the checks of `_strict`."""
-    if not _strict(public, signature):
+    checked = _strict(public, signature)
+    if checked is None:
         return False
-    a, r = _decode(public), _decode(signature[:32])
-    s = int.from_bytes(signature[32:], "little")
-    if a is None or r is None:
-        return False
+    a, r, s = checked
     h = int.from_bytes(hashlib.sha512(signature[:32] + public + message).digest(), "little") % L
     return _same(_multiply(s, G), _add(r, _multiply(h, a)))
 
@@ -137,13 +160,18 @@ def backend() -> str:
 
 def verify(public: bytes, message: bytes, signature: bytes) -> bool:
     """Whether `signature` (64 bytes) is `public`'s (32 bytes) over `message`."""
-    if not _strict(public, signature):
-        return False
     try:
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     except ImportError:
         return verify_pure(public, message, signature)
+    # The checks of `_strict`, without decoding R, which costs more than the rest: the package computes the only R that
+    # satisfies the equation and compares its encoding, always canonical, with the signature's bytes, so that an R
+    # which does not decode, or not canonically, never verifies. One of small order could: it is refused here.
+    if len(public) != 32 or len(signature) != 64 or signature[:32] in _SMALL_ORDER or _key(public) is None:
+        return False
+    if int.from_bytes(signature[32:], "little") >= L:
+        return False
     try:
         Ed25519PublicKey.from_public_bytes(public).verify(signature, message)
     except (InvalidSignature, ValueError):

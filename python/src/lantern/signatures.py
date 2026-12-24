@@ -266,6 +266,8 @@ class NonceCache:
         group_share: int | None = None,
     ):
         self.keep, self.limit, self.clock = keep, limit, clock
+        if limit < 1 or (group_share is not None and group_share < 1):
+            raise ValueError("a nonce cache holds at least one nonce, and one of each network")
         self.share = max(1, limit // 10) if share is None else share
         # Wider than a key's: behind a proxy nobody told about, every client has the proxy's address
         self.group_share = max(1, limit // 4) if group_share is None else group_share
