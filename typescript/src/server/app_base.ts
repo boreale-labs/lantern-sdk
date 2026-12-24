@@ -174,6 +174,9 @@ export abstract class AppBase {
     const skew = options.skew ?? sig.SKEW;
     if (skew < sig.SKEW_RANGE[0] || skew > sig.SKEW_RANGE[1])
       throw new RangeError("skew is 60 to 900 seconds (SPEC.md § 5.4)");
+    const nonceLimit = options.nonceLimit ?? 200_000;
+    if (!Number.isSafeInteger(nonceLimit) || nonceLimit < 1)
+      throw new RangeError("nonceLimit is a whole number from 1");
     if (options.accounts !== undefined && options.authenticate !== undefined)
       throw new TypeError("accounts or authenticate, not both");
     const base = options.base ?? "/api/lantern";
@@ -205,7 +208,7 @@ export abstract class AppBase {
     this.scheme = options.scheme;
     this.hsts = options.hsts ?? options.scheme === "https";
     this.pairPage = options.pairPage;
-    this.nonces = new sig.NonceCache(2 * skew, 200_000, undefined, 20_000);
+    this.nonces = new sig.NonceCache(2 * skew, nonceLimit, undefined, Math.max(1, Math.floor(nonceLimit / 10)));
     this.desk =
       options.accounts !== undefined
         ? new PairingDesk(options.accounts, {

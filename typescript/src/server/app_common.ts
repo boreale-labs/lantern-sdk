@@ -416,6 +416,11 @@ export interface LanternAppOptions {
   boundOnly?: boolean;
   /** auth.skew, 60 to 900 seconds. */
   skew?: number;
+  /**
+   * How many signed requests are remembered against replays, for twice `skew` each: 200,000 by default, of which one
+   * device holds a tenth at most. Past either, 429 `slow_down`: raise it for a server that is asked more.
+   */
+  nonceLimit?: number;
   /** The server's approval page (a path on its origin, or an absolute URL), `/pair` by default. */
   verify?: string;
   /** The SHA-256 of the server's TLS key (hex), which invitation links carry when no CA vouches for it (§ 5.5). */
