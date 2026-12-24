@@ -55,9 +55,9 @@ enum class PaceOn : std::uint8_t
 // What a server says of the bytes it sends. `on` and `ends_in` go with `limited` alone.
 struct Pace
 {
-    PaceWord word = PaceWord::limited;
-    std::optional<PaceOn> on {};
-    std::optional<std::uint32_t> ends_in {}; // in how many seconds the limit ends, a week at most
+    PaceWord word                        = PaceWord::limited;
+    std::optional<PaceOn> on             = std::nullopt;
+    std::optional<std::uint32_t> ends_in = std::nullopt; // in how many seconds the limit ends, a week at most
 
     friend bool operator==(const Pace&, const Pace&) = default;
 };
@@ -147,7 +147,7 @@ struct MeasuredDownload
     // The part of it that went to each of slow_causes.
     std::array<std::chrono::milliseconds, slow_causes.size()> spent {};
     // The Monday of the week it ended, in the console's own time zone (iso_monday()): the day is not kept.
-    std::chrono::sys_days week {};
+    std::chrono::sys_days week;
     TransferLink link = TransferLink::unknown;
     std::optional<std::uint8_t> bars; // the Wi-Fi's, 0 to 3
     TransferStorage storage = TransferStorage::unknown;

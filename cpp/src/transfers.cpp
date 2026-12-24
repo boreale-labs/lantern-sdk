@@ -166,8 +166,11 @@ class ItemReader
             take([](char c) { return c >= ' ' && c <= '~' && c != '"' && c != '%'; });
             if (!skip('%'))
                 return skip('"');
-            if (!hex() || !hex())
-                return false;
+            for (int digits = 0; digits < 2; ++digits)
+            {
+                if (!hex())
+                    return false;
+            }
         }
     }
 
@@ -184,6 +187,15 @@ std::optional<std::uint32_t> ends_in(std::string_view text) noexcept
     if (seconds == 0 || seconds > pace_longest)
         return std::nullopt;
     return static_cast<std::uint32_t>(seconds);
+}
+
+std::optional<PaceOn> pace_on(std::string_view text) noexcept
+{
+    if (text == "account")
+        return PaceOn::account;
+    if (text == "device")
+        return PaceOn::device;
+    return std::nullopt;
 }
 
 std::uint64_t two_digits(std::uint64_t number) noexcept
@@ -210,28 +222,30 @@ std::optional<Pace> read_pace(std::string_view header) noexcept
         return std::nullopt;
     ItemReader reader(header);
     reader.spaces();
-    const auto word = std::ranges::find(pace_words, reader.token());
+    const auto word
+        = static_cast<std::size_t>(std::ranges::find(pace_words, reader.token()) - pace_words.begin());
     Pace out;
     while (reader.skip(';'))
     {
         reader.spaces();
-        const std::string_view key = reader.key();
-        std::string_view value;
-        if (key.empty() || (reader.skip('=') && (value = reader.value()).empty()))
+        const std::string_view key   = reader.key();
+        const bool given             = reader.skip('=');
+        const std::string_view value = given ? reader.value() : std::string_view {};
+        if (key.empty() || (given && value.empty()))
             return std::nullopt;
         // Said twice, the last one counts (RFC 9651 § 4.2.3.2)
         if (key == "on")
-            out.on = value == "account" ? std::optional(PaceOn::account)
-                : value == "device"     ? std::optional(PaceOn::device)
-                                        : std::nullopt;
+            out.on = pace_on(value);
         else if (key == "for")
             out.ends_in = ends_in(value);
     }
     reader.spaces();
-    if (word == pace_words.end() || !reader.finished())
+    if (word == pace_words.size() || !reader.finished())
         return std::nullopt;
-    out.word = static_cast<PaceWord>(word - pace_words.begin());
-    return out.word == PaceWord::limited ? out : Pace { .word = out.word, .on = {}, .ends_in = {} };
+    if (word != 0) // `limited` alone has parameters
+        out = {};
+    out.word = static_cast<PaceWord>(word);
+    return out;
 }
 
 bool PaceWatch::pause(std::chrono::milliseconds time)
