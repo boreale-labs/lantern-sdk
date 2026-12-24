@@ -123,7 +123,7 @@ class Client::SourceFeed
         while (!bytes.empty())
         {
             const IndexedChunk& chunk = chunks_[next_];
-            const auto part           = bytes.first(std::min(bytes.size(), chunk.length - chunk_.size()));
+            const auto part = bytes.first(std::min<std::size_t>(bytes.size(), chunk.length - chunk_.size()));
             if (chunk_.empty() && part.size() == chunk.length)
             {
                 // Whole in the transport's buffer: no copy
