@@ -13,6 +13,9 @@ enum class TelemetrySection(override val bit: Int) : Bit {
     APPS(2),
     HOMEBREW(4),
     PLAY(8),
+
+    /** For an app that measures its downloads (`Transfers`): leave it out of the screen otherwise. */
+    TRANSFERS(16),
 }
 
 enum class TelemetryUse(override val bit: Int) : Bit {
@@ -61,6 +64,7 @@ data class Telemetry(
     val apps: List<InstalledApp>? = null,
     val homebrew: List<InstalledHomebrew>? = null,
     val play: Play? = null,
+    val transfers: Transfers? = null,
 )
 
 /** `modules` null: not known. The words are those of the platform's profile ("switch-oled", "atmosphere"). */
@@ -137,6 +141,12 @@ fun Client.sendTelemetry(agreement: ByteArray, console: String, homebrew: String
             play = telemetry.play?.let { of ->
                 texts(of.firstWeek, of.lastWeek, "${of.partial.size}", *of.partial.toTypedArray()) +
                     flat(of.played) { texts(it.titleId, it.week, "${it.minutes}") }
+            },
+            transfers = telemetry.transfers?.let { of ->
+                texts(of.week) + flat(of.downloads) {
+                    texts("${it.bytes}", "${it.lastedMillis}", *it.spent().map(Long::toString).toTypedArray()) +
+                        texts(it.week, "${it.link.ordinal}", "${it.storage.ordinal}", it.bars?.toString())
+                }
             },
         ),
     )

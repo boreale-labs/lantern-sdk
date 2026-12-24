@@ -20,6 +20,7 @@ typedef struct native_file
 typedef struct native_sink
 {
     JNIEnv* env;
+    native_client* client;
     jobject sink;
     jmethodID write;
     jmethodID restart;
@@ -312,6 +313,8 @@ static lantern_status sink_write(void* user, const uint8_t* bytes, size_t size)
 {
     native_sink* native = user;
     JNIEnv* env         = native->env;
+    if (native->client->pace_thrown != NULL)
+        return LANTERN_ERROR_STORAGE; /* the app's PaceWatch threw: no more of it */
     if (size == 0)
         return LANTERN_OK;
     const lantern_str piece = { (const char*)bytes, size };
@@ -335,12 +338,14 @@ static lantern_status sink_restart(void* user)
 static void read_into(
     JNIEnv* env, jlong handle, const native_file* file, jint first, jint count, jobject app_sink)
 {
-    lantern_client* client      = ((native_client*)(intptr_t)handle)->client;
+    native_client* owner        = (native_client*)(intptr_t)handle;
+    lantern_client* client      = owner->client;
     lantern_error error         = LANTERN_INIT(lantern_error);
     lantern_download_sink* sink = NULL;
     jclass type                 = (*env)->GetObjectClass(env, app_sink);
     native_sink native          = {
         env,
+        owner,
         app_sink,
         (*env)->GetMethodID(env, type, "write", "([B)V"),
         (*env)->GetMethodID(env, type, "restart", "()V"),
@@ -358,6 +363,12 @@ static void read_into(
         status = lantern_client_read_chunks(
             client, file->sources, (size_t)first, (size_t)count, sink, file->stop, &error);
     lantern_download_sink_free(sink);
+    const jthrowable pace_thrown = owner->pace_thrown;
+    owner->pace_thrown           = NULL;
+    if (native.thrown == NULL)
+        native.thrown = pace_thrown;
+    else if (pace_thrown != NULL)
+        (*env)->DeleteGlobalRef(env, pace_thrown);
     if (native.thrown != NULL)
     {
         (*env)->Throw(env, native.thrown);

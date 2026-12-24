@@ -131,6 +131,13 @@ struct lantern_system_decider final : lantern::SystemDecider, CallbackHolder<lan
     [[nodiscard]] bool proceed(const lantern::SystemCheck& check, const lantern::AppMinSystem& want) override;
 };
 
+struct lantern_pace_watch final : lantern::PaceWatch, CallbackHolder<lantern_pace_callbacks>
+{
+    using CallbackHolder::CallbackHolder;
+    void heard(const lantern::PaceHeard& said) override;
+    [[nodiscard]] bool pause(std::chrono::milliseconds time) override;
+};
+
 // The app's pins and its screen (§ 19.6), and the library's decision over them.
 struct lantern_peer_trust final : lantern::PeerPinStore,
                                   lantern::PeerPrompter,

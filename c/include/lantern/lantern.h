@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 39
+#define LANTERN_C_API_VERSION 40
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -812,6 +812,75 @@ LANTERN_API lantern_status lantern_system_decider_create(const lantern_system_ca
     const lantern_allocator* allocator, lantern_system_decider** out, lantern_error* error);
 LANTERN_API void lantern_system_decider_free(lantern_system_decider* decider);
 
+/* Since API 40, down to the client. What a server or a mirror says of the
+ * bytes it sends (Lantern-Pace, § 6.7). */
+typedef int32_t lantern_pace_word;
+enum
+{
+    LANTERN_PACE_NONE    = 0, /* it says nothing */
+    LANTERN_PACE_LIMITED = 1, /* it holds the bytes back */
+    LANTERN_PACE_BUSY    = 2, /* others download too */
+    LANTERN_PACE_COLD    = 3 /* the file comes from a slower place */
+};
+/* Whose limit it is. */
+typedef int32_t lantern_pace_on;
+enum
+{
+    LANTERN_PACE_ON_UNSAID  = 0, /* or the server's own */
+    LANTERN_PACE_ON_ACCOUNT = 1,
+    LANTERN_PACE_ON_DEVICE  = 2
+};
+/* `on` and `ends_in` go with LIMITED alone. Frozen: it is a member of others. */
+typedef struct lantern_pace
+{
+    lantern_pace_word word;
+    lantern_pace_on on;
+    uint32_t ends_in; /* in how many seconds the limit ends, a week at most; 0: not said */
+} lantern_pace;
+/* Reads the header, for an app that reads a file by itself. False, and NONE,
+ * for one that cannot be read or a word this library does not know (L-6.7-7). */
+LANTERN_API bool lantern_read_pace(const char* header, size_t size, lantern_pace* out);
+
+typedef int32_t lantern_bytes_from;
+enum
+{
+    LANTERN_BYTES_FROM_SERVER = 0,
+    LANTERN_BYTES_FROM_MIRROR = 1,
+    LANTERN_BYTES_FROM_PEER   = 2 /* never counted in telemetry (L-5.10-59) */
+};
+typedef struct lantern_pace_heard
+{
+    size_t struct_size;
+    uint8_t file[32]; /* its SHA-256 */
+    lantern_bytes_from from;
+    lantern_pace pace;
+    /* 0: its bytes begin. Otherwise it asked to come back later (a 429, or a
+     * 503 with Retry-After: Annex B.2), and this is the time left. */
+    uint64_t wait_ms;
+} lantern_pace_heard;
+/* Hears what slows the files a client reads, on the thread that reads them. It
+ * is a hint for people: show it only once the app saw for itself that it waits
+ * for the network. Never call the client from here. */
+typedef struct lantern_pace_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* As the bytes of each request begin, and once a second while a wait goes
+     * on. Required; `said` lives until it returns. */
+    void (*heard)(void* user, const lantern_pace_heard* said);
+    /* Lets this time pass, 200 ms at most, in a wait that was asked for; false
+     * gives the download up, as when its user cancels it. NULL: it sleeps, and
+     * a lantern_stop still ends the wait. */
+    bool (*pause)(void* user, uint32_t milliseconds);
+    void (*release)(void* user);
+} lantern_pace_callbacks;
+/* One may serve several clients when its callbacks may be called from their
+ * threads. */
+typedef struct lantern_pace_watch lantern_pace_watch;
+LANTERN_API lantern_status lantern_pace_watch_create(const lantern_pace_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_pace_watch** out, lantern_error* error);
+LANTERN_API void lantern_pace_watch_free(lantern_pace_watch* watch);
+
 /* -------------------------------------------------------------- The client */
 
 typedef struct lantern_client lantern_client;
@@ -858,6 +927,14 @@ typedef struct lantern_client_config
      * refused (LANTERN_ERROR_REFUSED) and a floor goes on. Borrowed, and must
      * outlive the client. */
     lantern_system_decider* system_decide;
+    /* Since API 40. Hears what slows the files, and lets a download wait for a
+     * server that asks to come back later; NULL: such an answer fails at once,
+     * with its status and `retry_after`, since nobody could cancel the wait.
+     * Borrowed, and must outlive the client. */
+    lantern_pace_watch* pace;
+    /* Since API 40. The longest wait in all without a byte, in seconds, before
+     * that failure; 0: 600. */
+    uint32_t longest_wait_s;
 } lantern_client_config;
 
 LANTERN_API lantern_status lantern_client_create(
@@ -3125,8 +3202,8 @@ enum
     LANTERN_TELEMETRY_SECTION_APPS     = 2,
     LANTERN_TELEMETRY_SECTION_HOMEBREW = 4,
     LANTERN_TELEMETRY_SECTION_PLAY     = 8,
-    /* What slows the console's downloads (since version 38): for a server and the entries it keeps. A
-     * lantern_telemetry_draft cannot hold it yet: leave it out of what an app asks its user for. */
+    /* What slows the console's downloads (since version 38): lantern_measured_download, below. An app that
+     * does not measure them leaves it out of what it asks its user for. */
     LANTERN_TELEMETRY_SECTION_TRANSFERS = 16
 };
 enum
@@ -3279,6 +3356,71 @@ typedef struct lantern_telemetry_minutes
 LANTERN_API lantern_status lantern_telemetry_draft_set_play(lantern_telemetry_draft* draft,
     const char* first_week, const char* last_week, const char* const* partial, size_t partial_count,
     const lantern_telemetry_minutes* played, size_t played_count, lantern_error* error);
+
+/* Since API 40. What slowed a download; also its place in `spent_ms`, below. */
+typedef int32_t lantern_slow_cause;
+enum
+{
+    LANTERN_SLOW_NETWORK    = 0, /* it waited for bytes, and the server said nothing of itself */
+    LANTERN_SLOW_LIMITED    = 1,
+    LANTERN_SLOW_BUSY       = 2,
+    LANTERN_SLOW_COLD       = 3,
+    LANTERN_SLOW_PROCESSING = 4, /* it decrypted, decompressed or checked */
+    LANTERN_SLOW_STORAGE    = 5 /* it wrote */
+};
+#define LANTERN_SLOW_CAUSES 6
+/* The word a document has for it; "" for another value. */
+LANTERN_API const char* lantern_slow_cause_word(lantern_slow_cause cause);
+/* What the time spent waiting for bytes counts as, after what their server or
+ * mirror said last; NULL: nothing. */
+LANTERN_API lantern_slow_cause lantern_slow_cause_of(const lantern_pace* pace);
+
+typedef int32_t lantern_transfer_link;
+enum
+{
+    LANTERN_TRANSFER_LINK_UNKNOWN = 0, /* or it changed during the download */
+    LANTERN_TRANSFER_LINK_WIFI    = 1,
+    LANTERN_TRANSFER_LINK_WIRED   = 2
+};
+typedef int32_t lantern_transfer_storage;
+enum
+{
+    LANTERN_TRANSFER_STORAGE_UNKNOWN  = 0, /* or it changed during the download */
+    LANTERN_TRANSFER_STORAGE_INTERNAL = 1,
+    LANTERN_TRANSFER_STORAGE_CARD     = 2
+};
+/* A download that ended, as its app measured it. Frozen: it is passed in an array. */
+typedef struct lantern_measured_download
+{
+    /* What this server and the mirrors it names gave, never a peer (L-5.10-59). */
+    uint64_t bytes;
+    /* From its first request to its last byte written, without the pauses, the
+     * console's sleep and the waits the server asked for. */
+    uint64_t lasted_ms;
+    /* The part of it that went to each lantern_slow_cause. */
+    uint64_t spent_ms[LANTERN_SLOW_CAUSES];
+    /* The week it ended, of lantern_iso_week(): keep no more of the day. */
+    const char* week;
+    lantern_transfer_link link;
+    lantern_transfer_storage storage;
+    bool has_bars;
+    uint8_t bars; /* the Wi-Fi's, 0 to 3 */
+} lantern_measured_download;
+/* Whether a download is long enough to say something, 200 MB and 60 s at least
+ * (L-5.10-60): keep those, on the device, for LANTERN_TRANSFER_WEEKS. */
+LANTERN_API bool lantern_download_counts(const lantern_measured_download* download);
+/* The cause that took 70 % of the time or more (L-5.10-62), for the app's own
+ * advice too; false when none did. */
+LANTERN_API bool lantern_download_slowed_by(
+    const lantern_measured_download* download, lantern_slow_cause* out);
+/* The section `transfers`: the week `this_week`, of lantern_iso_week(), and the
+ * ones before it. The downloads that do not count, or of other weeks, are left
+ * out. USAGE for a week that is not one, or a link, a storage or bars that are
+ * not those above. */
+#define LANTERN_TRANSFER_WEEKS 4
+LANTERN_API lantern_status lantern_telemetry_draft_set_transfers(lantern_telemetry_draft* draft,
+    const char* this_week, const lantern_measured_download* downloads, size_t count, lantern_error* error);
+
 /* Writes what the user agreed to, and removes each section they did not, or
  * that the server does not want. `*may_send` false when nothing may leave: every
  * section is then removed. USAGE for what a server would refuse. */

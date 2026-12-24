@@ -36,8 +36,11 @@ internal class ScriptedServer(
     }
 
     /** Signed in, after the handshake. */
-    fun <T> client(use: (Client) -> T): T =
-        Client("https://shelf.example.org", "LanternKotlin/0.5", "switch", this).use {
+    fun <T> client(pace: PaceWatch? = null, longestWaitSeconds: Int = 600, use: (Client) -> T): T =
+        Client(
+            "https://shelf.example.org", "LanternKotlin/0.5", "switch", this,
+            pace = pace, longestWaitSeconds = longestWaitSeconds,
+        ).use {
             it.handshake()
             it.setToken(TOKEN)
             use(it)

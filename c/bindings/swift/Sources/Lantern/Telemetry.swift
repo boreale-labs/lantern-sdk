@@ -14,6 +14,8 @@ public enum TelemetrySection: UInt32, CaseIterable {
     case apps = 2
     case homebrew = 4
     case play = 8
+    /// For an app that measures its downloads (`Transfers`): leave it out of the screen otherwise.
+    case transfers = 16
 }
 
 public enum TelemetryUse: UInt32, CaseIterable {
@@ -69,6 +71,7 @@ public struct Telemetry {
     public var apps: [InstalledApp]?
     public var homebrew: [InstalledHomebrew]?
     public var play: Play?
+    public var transfers: Transfers?
 
     public init(appName: String, appVersion: String) {
         self.appName = appName
@@ -300,6 +303,14 @@ private func fill(_ draft: inout OpaquePointer?, _ telemetry: Telemetry) throws 
             let partial = play.partial.map { text($0) }
             try check(lantern_telemetry_draft_set_play(draft, play.firstWeek, play.lastWeek, partial, partial.count,
                                                        played, played.count, &error), error)
+        }
+        if let transfers = telemetry.transfers {
+            let list = transfers.downloads.map { one in
+                var native = one.native
+                native.week = text(one.week)
+                return native
+            }
+            try check(lantern_telemetry_draft_set_transfers(draft, transfers.week, list, list.count, &error), error)
         }
     }
 }

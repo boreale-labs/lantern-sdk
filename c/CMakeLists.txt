@@ -137,6 +137,7 @@ set(LANTERN_C_SOURCES
     src/static_export.cpp
     src/static_library.cpp
     src/sync.cpp
+    src/transfers.cpp
     src/transports.cpp
     src/variants.cpp)
 

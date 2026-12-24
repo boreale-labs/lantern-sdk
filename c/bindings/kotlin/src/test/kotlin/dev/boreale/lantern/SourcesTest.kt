@@ -156,8 +156,8 @@ private class Fleet(private vararg val mirrors: String) : MirrorTransport {
     )
 
     /** Signed in, after the handshake. */
-    fun client(mirrors: MirrorTransport? = this): Client =
-        Client("https://shelf.example.org", "LanternKotlin/0.7", "switch", server, mirrors).also {
+    fun client(mirrors: MirrorTransport? = this, pace: PaceWatch? = null): Client =
+        Client("https://shelf.example.org", "LanternKotlin/0.7", "switch", server, mirrors, pace).also {
             it.handshake()
             it.setToken(TOKEN)
         }
@@ -282,6 +282,23 @@ class SourcesTest {
                 assertEquals(0, kept.restarts)
             }
         }
+    }
+
+    /** L-6.7-6: a mirror knows no account. */
+    @Test
+    fun aMirrorSaysItsPace() {
+        val fleet = Fleet("north.example.org")
+        fleet.answers = { _, first, bytes ->
+            val answer = fleet.part(first, bytes)
+            HttpResponse(206, answer.headers + arrayOf("Lantern-Pace", "limited;on=account;for=60"), answer.body, answer.stream)
+        }
+        val said = mutableListOf<PaceHeard>()
+        fleet.client(pace = { said += it }).use { client ->
+            SourceMemory().use { memory -> client.openFile(fleet.app, memory).use { client.download(it, Memory()) } }
+        }
+        assertEquals(
+            listOf(PaceHeard(fleet.sha256, BytesFrom.MIRROR, Pace(PaceWord.LIMITED, null, 60), 0)), said.toList(),
+        )
     }
 
     @Test

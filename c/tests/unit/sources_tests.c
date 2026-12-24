@@ -47,6 +47,10 @@ typedef struct fleet
     int unmarked; /* requests to a mirror with neither `by_ca` nor `check` */
     int by_ca;
     uint32_t patience;
+    const char* mirror_pace; /* what the mirrors say of themselves; NULL: nothing */
+    int heard;
+    lantern_pace_heard last; /* what the client's watch heard last */
+    lantern_pace_watch* watch;
     lantern_transport* transport;
     lantern_clock* clock;
     lantern_client* client;
@@ -61,6 +65,13 @@ static int64_t fixed_time(void* user)
 {
     (void)user;
     return NOW;
+}
+
+static void heard(void* user, const lantern_pace_heard* said)
+{
+    fleet* f = user;
+    ++f->heard;
+    f->last = *said;
 }
 
 static void base64(const uint8_t* bytes, size_t size, bool url, char* out)
@@ -126,6 +137,9 @@ static lantern_status serve(fleet* f, const lantern_request* request, const char
     if (!lantern_response_status(response, range == NULL ? 200 : 206))
         return LANTERN_OK;
     if (range != NULL && !lantern_response_header(response, "Content-Range", 13, content_range, (size_t)size))
+        return LANTERN_OK;
+    if (f->mirror_pace != NULL && strcmp(host, "shelf") != 0
+        && !lantern_response_header(response, "Lantern-Pace", 12, f->mirror_pace, strlen(f->mirror_pace)))
         return LANTERN_OK;
     /* By pieces, as a network gives them */
     for (size_t i = first; i <= last;)
@@ -301,6 +315,9 @@ static bool fleet_open(fleet* f, bool checks_peers, bool judges_mirrors)
     transport.judges_mirrors              = judges_mirrors;
     lantern_clock_callbacks clock         = LANTERN_INIT(lantern_clock_callbacks);
     clock.unix_seconds                    = fixed_time;
+    lantern_pace_callbacks pace           = LANTERN_INIT(lantern_pace_callbacks);
+    pace.user                             = f;
+    pace.heard                            = heard;
     lantern_error error                   = LANTERN_INIT(lantern_error);
     const lantern_allocator* a            = &f->allocator;
     char url[128];
@@ -312,6 +329,7 @@ static bool fleet_open(fleet* f, bool checks_peers, bool judges_mirrors)
     memcpy(f->target.sha256, f->sha256, 32);
     if (!CHECK_CALL(lantern_transport_create(&transport, a, &f->transport, &error), LANTERN_OK, &error)
         || !CHECK_CALL(lantern_clock_create(&clock, a, &f->clock, &error), LANTERN_OK, &error)
+        || !CHECK_CALL(lantern_pace_watch_create(&pace, a, &f->watch, &error), LANTERN_OK, &error)
         || !CHECK_CALL(lantern_source_memory_create(a, &f->memory, &error), LANTERN_OK, &error)
         || !CHECK_CALL(
             lantern_app_chunks_create(url, strlen(f->index), f->index_sha256, a, &f->chunks, &error),
@@ -325,6 +343,7 @@ static bool fleet_open(fleet* f, bool checks_peers, bool judges_mirrors)
     config.transport             = f->transport;
     config.clock                 = f->clock;
     config.allocator             = a;
+    config.pace                  = f->watch;
     lantern_handshake* handshake = NULL;
     const bool opened = CHECK_CALL(lantern_client_create(&config, &f->client, &error), LANTERN_OK, &error)
         && CHECK_CALL(lantern_client_handshake(f->client, &handshake, &error), LANTERN_OK, &error)
@@ -339,6 +358,7 @@ static void fleet_close(fleet* f)
     lantern_client_free(f->client);
     lantern_app_chunks_free(f->chunks);
     lantern_source_memory_free(f->memory);
+    lantern_pace_watch_free(f->watch);
     lantern_clock_free(f->clock);
     lantern_transport_free(f->transport);
     free(f->file);
@@ -398,6 +418,24 @@ static void a_file_comes_from_the_mirror_its_grant_names(void)
         CHECK(f.by_ca == 1);
         CHECK(f.patience > 0);
         downloads(&f, false, 0, "north.example.org 0;");
+    }
+    fleet_close(&f);
+}
+
+/* L-6.7-6: a mirror knows no account */
+static void a_mirror_s_pace_is_told_without_whose_limit_it_is(void)
+{
+    fleet f;
+    if (fleet_open(&f, true, true))
+    {
+        name_mirror(&f, "north.example.org", ALWAYS);
+        f.mirror_pace = "limited;on=account;for=60";
+        downloads(&f, true, 0, "north.example.org 0;");
+        CHECK(f.heard == 1);
+        CHECK(f.last.from == LANTERN_BYTES_FROM_MIRROR && f.last.wait_ms == 0);
+        CHECK(memcmp(f.last.file, f.sha256, 32) == 0);
+        CHECK(f.last.pace.word == LANTERN_PACE_LIMITED && f.last.pace.on == LANTERN_PACE_ON_UNSAID);
+        CHECK(f.last.pace.ends_in == 60);
     }
     fleet_close(&f);
 }
@@ -645,6 +683,8 @@ static void what_is_missing_is_told(void)
 
 const test_case sources_tests[] = {
     { "sources: a file from the mirror its grant names", a_file_comes_from_the_mirror_its_grant_names },
+    { "sources: a mirror's pace, without whose limit it is (L-6.7-6)",
+        a_mirror_s_pace_is_told_without_whose_limit_it_is },
     { "sources: a mirror that lies is left", a_mirror_that_lies_is_left },
     { "sources: mirrors that refuse end on the server", mirrors_that_refuse_end_on_the_server },
     { "sources: a mirror's key, or the CA store", a_mirror_is_trusted_by_its_key_or_by_the_ca_store },

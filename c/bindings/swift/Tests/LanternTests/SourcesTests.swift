@@ -43,6 +43,8 @@ private final class Fleet: MirrorTransport {
     var requests: [MirrorRequest] = []
     var liesAt: [String: Int] = [:]
     var cutsAt: [String: Int] = [:]
+    /// What the mirrors say of themselves.
+    var pace: String?
     private let mirrors: [(host: String, spki: String?)]
     private let lock = NSLock()
 
@@ -73,8 +75,11 @@ private final class Fleet: MirrorTransport {
         }
         let end = cutsAt[host].map { max(0, min($0, bytes.count)) } ?? bytes.count
         var at = 0
-        return HTTPResponse(status: range.isEmpty ? 200 : 206,
-                            headers: range.isEmpty ? [] : [("Content-Range", "bytes \(first)-\(last)/\(file.count)")],
+        var lines = range.isEmpty ? [] : [("Content-Range", "bytes \(first)-\(last)/\(file.count)")]
+        if let pace, host != "shelf" {
+            lines.append(("Lantern-Pace", pace))
+        }
+        return HTTPResponse(status: range.isEmpty ? 200 : 206, headers: lines,
                             body: Data()) { [cut = cutsAt[host] != nil] in
             if at == end {
                 if cut {
@@ -98,7 +103,7 @@ private final class Fleet: MirrorTransport {
     }
 
     /// Signed in, after the handshake; `alone`: without a MirrorTransport.
-    func client(alone: Bool = false) throws -> Client {
+    func client(alone: Bool = false, pace: PaceWatch? = nil) throws -> Client {
         var key: OpaquePointer?
         XCTAssertEqual(lantern_device_key_from_seed([UInt8](repeating: 7, count: 32), nil, &key, nil), 0)
         defer { lantern_device_key_free(key) }
@@ -134,7 +139,7 @@ private final class Fleet: MirrorTransport {
             }
             return asked.path == "/files/f_frost" ? part("shelf", asked.headers) : refuse(404, "not_found")
         }
-        return try server.client(mirrors: alone ? nil : self)
+        return try server.client(mirrors: alone ? nil : self, pace: pace)
     }
 
     /// The whole file, checked, and who was asked for it.
@@ -207,6 +212,21 @@ final class SourcesTests: XCTestCase {
         XCTAssertEqual(halves[0].bytes + halves[1].bytes, fleet.file)
         XCTAssertEqual(file.read.fromMirrors, UInt64(fleet.file.count))
         XCTAssertEqual(file.read.fromServer, 0)
+    }
+
+    /// L-6.7-6: a mirror knows no account.
+    func testAMirrorSaysItsPace() throws {
+        final class Watch: PaceWatch {
+            var said: [PaceHeard] = []
+            func heard(_ said: PaceHeard) { self.said.append(said) }
+        }
+        let fleet = Fleet(("north.example.org", nil))
+        fleet.pace = "limited;on=account;for=60"
+        let watch = Watch()
+        let client = try fleet.client(pace: watch)
+        try client.download(try client.open(fleet.app, memory: try SourceMemory()), to: Memory())
+        XCTAssertEqual(watch.said, [PaceHeard(file: fleet.app.sha256, from: .mirror,
+                                              pace: .limited(on: nil, endsIn: 60), wait: nil)])
     }
 
     func testADownloadStopsAndGoesOn() throws {

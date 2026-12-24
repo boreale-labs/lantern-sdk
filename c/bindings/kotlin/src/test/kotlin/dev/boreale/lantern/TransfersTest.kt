@@ -1,0 +1,158 @@
+// What slows a download (SPEC.md 5.10, 6.7): a server that says so, or that
+// asks to come back later, and what telemetry tells of it.
+package dev.boreale.lantern
+
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private val frost = "the bytes of Frostline Tales".toByteArray()
+
+private val measured = MeasuredDownload(
+    bytes = 900_000_000, lastedMillis = 100_000,
+    spentMillis = mapOf(SlowCause.STORAGE to 75_000L, SlowCause.NETWORK to 10_000L),
+    week = "2026-W52", link = TransferLink.WIFI, storage = TransferStorage.CARD, bars = 2,
+)
+
+/** What the server answers to a document. */
+private const val ENTRY =
+    """{"schema":1,"platform":"switch","console":"Q7rT2mXv9KpLw4ZsB1nYcE","homebrew":"org.example.shelf","received":"2026-12-23T10:00:00Z","size":300,"device":"Living room Switch","device_id":"d_4kP9","uses":["view"],"sections":["transfers"],"refused":[],"stopped":[]}"""
+
+/** Hears, and lets the time pass until `most` milliseconds of a wait. */
+private class Watch(private val most: Long = Long.MAX_VALUE) : PaceWatch {
+    val said = mutableListOf<PaceHeard>()
+    var waited = 0L
+
+    override fun heard(said: PaceHeard) {
+        this.said += said
+    }
+
+    override fun pause(millis: Long): Boolean {
+        assertTrue(millis in 1..200)
+        waited += millis
+        return waited < most && super.pause(millis)
+    }
+}
+
+class TransfersTest {
+    private val app = AppFile("/api/lantern/v1/files/f_frost", frost.size.toLong(), sha256(frost))
+
+    /** Says later once, for `seconds`, then gives the file and says that it limits this account. */
+    private fun server(seconds: Int): ScriptedServer {
+        var refused = false
+        return ScriptedServer { asked ->
+            when {
+                asked.path != "/files/f_frost" -> refuse(404, "not_found")
+                !refused -> refuse(429, "rate_limited").let {
+                    refused = true
+                    HttpResponse(429, it.headers + arrayOf("Retry-After", "$seconds", "Lantern-Pace", "busy"), it.body)
+                }
+                else -> HttpResponse(200, arrayOf("Lantern-Pace", "limited;on=account;for=12600"), frost)
+            }
+        }
+    }
+
+    private fun Client.take(sink: DownloadSink) =
+        SourceMemory().use { memory -> openFile(app, memory).use { download(it, sink) } }
+
+    private class Kept : DownloadSink {
+        var bytes = ByteArray(0)
+
+        override fun write(bytes: ByteArray) {
+            this.bytes += bytes
+        }
+
+        override fun restart() {
+            bytes = ByteArray(0)
+        }
+    }
+
+    @Test
+    fun aServerThatSaysLaterIsWaitedFor() {
+        val watch = Watch()
+        val sink = Kept()
+        server(1).client(watch) { it.take(sink) }
+        assertContentEquals(frost, sink.bytes)
+        assertTrue(watch.waited >= 900, "${watch.waited}")
+        val first = watch.said.first()
+        assertEquals(BytesFrom.SERVER, first.from)
+        assertEquals(Pace(PaceWord.BUSY), first.pace)
+        assertTrue(first.waitMillis > 0)
+        assertEquals(
+            PaceHeard(app.sha256, BytesFrom.SERVER, Pace(PaceWord.LIMITED, PaceOn.ACCOUNT, 12600), 0), watch.said.last(),
+        )
+    }
+
+    @Test
+    fun aWaitIsGivenUp() {
+        val watch = Watch(most = 300)
+        server(60).client(watch) { client -> assertFailsWith<LanternException> { client.take(Kept()) } }
+        assertTrue(watch.waited in 300..500)
+        // Longer than the app allows, or with nobody to cancel it: at once
+        val impatient = Watch()
+        server(60).client(impatient, longestWaitSeconds = 5) { client ->
+            assertFailsWith<LanternException> { client.take(Kept()) }
+        }
+        assertEquals(0, impatient.waited)
+        server(60).client { client -> assertFailsWith<LanternException> { client.take(Kept()) } }
+    }
+
+    @Test
+    fun whatTheWatchThrowsComesOut() {
+        class Gone : Exception("the screen is gone")
+
+        val atTheWait = PaceWatch { throw Gone() }
+        server(60).client(atTheWait) { client -> assertFailsWith<Gone> { client.take(Kept()) } }
+        val atTheBytes = PaceWatch { if (it.waitMillis == 0L) throw Gone() }
+        val sink = Kept()
+        server(1).client(atTheBytes) { client ->
+            assertFailsWith<Gone> { client.take(sink) }
+            assertEquals(0, sink.bytes.size)
+            assertFailsWith<Gone> { client.take(sink) } // each time, and the client goes on
+        }
+    }
+
+    @Test
+    fun aDownloadHasACause() {
+        assertEquals(SlowCause.STORAGE, measured.slowedBy)
+        assertNull(measured.copy(spentMillis = emptyMap()).slowedBy)
+        assertTrue(measured.counts)
+        assertFalse(measured.copy(lastedMillis = 59_999).counts)
+        assertFalse(measured.copy(bytes = 199_999_999).counts)
+        assertEquals(SlowCause.NETWORK, SlowCause.of(null))
+        assertEquals(
+            listOf(SlowCause.LIMITED, SlowCause.BUSY, SlowCause.COLD), PaceWord.entries.map { SlowCause.of(Pace(it)) },
+        )
+        assertFailsWith<IllegalArgumentException> { measured.copy(bars = 4) }
+    }
+
+    @Test
+    fun telemetryTellsThemInGroups() {
+        val offered = { hello: String ->
+            hello.replace("\"telemetry\": 0", "\"telemetry\": 1")
+                .replace("\"limits\": {", """"telemetry":{"sections":["transfers"],"uses":["view"]},"limits": {""")
+        }
+        val server = ScriptedServer(offered) { answer(ENTRY) }
+        val kept = listOf(measured, measured.copy(week = "2026-W40"), measured.copy(bytes = 1000), measured.copy(bars = null))
+        server.client {
+            val agreed = it.answerTelemetry(null, setOf(TelemetrySection.TRANSFERS), setOf(TelemetryUse.VIEW))
+            val said = Telemetry("Paper Shelf", "2.7.0", transfers = Transfers("2026-W52", kept))
+            assertTrue(it.sendTelemetry(agreed, "Q7rT2mXv9KpLw4ZsB1nYcE", "org.example.shelf", said).done)
+            assertFailsWith<LanternException> {
+                it.sendTelemetry(
+                    agreed, "Q7rT2mXv9KpLw4ZsB1nYcE", "org.example.shelf",
+                    said.copy(transfers = Transfers("last week", kept)),
+                )
+            }
+        }
+        val sent = server.asked.single().text
+        listOf(
+            """"first_week":"2026-W49","last_week":"2026-W52"""", """"downloads":2""", """"rate":9000000""",
+            """"slowed_by":{"storage":2}""", """"link":"wifi"""", """"storage":"card"""", """"bars":2""",
+        ).forEach { assertTrue(it in sent, sent) }
+    }
+}

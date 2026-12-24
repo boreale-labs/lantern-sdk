@@ -1,0 +1,209 @@
+// What slows a download (SPEC.md 5.10, 6.7): what the server and its mirrors
+// say of their own pace, the waits they ask for, and what the app measured, for
+// its own advice and for the section `transfers` of telemetry (Telemetry.swift).
+import CLantern
+import Foundation
+
+/// What a server says of the bytes it sends.
+public enum Pace: Equatable {
+    /// Whose limit it is.
+    public enum On: Int32 {
+        case account = 1
+        case device = 2
+    }
+
+    /// The server holds the bytes back. `on`: nil for the server's own limit, or when it is not said; `endsIn`: in
+    /// how many seconds it ends, nil when it is not said.
+    case limited(on: On?, endsIn: UInt32?)
+    /// Others download too.
+    case busy
+    /// The file comes from a slower place.
+    case cold
+
+    init?(_ pace: lantern_pace) {
+        switch Int(pace.word) {
+        case Int(LANTERN_PACE_LIMITED):
+            self = .limited(on: On(rawValue: pace.on), endsIn: pace.ends_in == 0 ? nil : pace.ends_in)
+        case Int(LANTERN_PACE_BUSY): self = .busy
+        case Int(LANTERN_PACE_COLD): self = .cold
+        default: return nil
+        }
+    }
+}
+
+/// A download from a peer is not told in telemetry.
+public enum BytesFrom: Int32 {
+    case server = 0
+    case mirror = 1
+    case peer = 2
+}
+
+/// What was heard of a file.
+public struct PaceHeard: Equatable {
+    /// Its SHA-256.
+    public let file: [UInt8]
+    public let from: BytesFrom
+    /// Nil when nothing was said.
+    public let pace: Pace?
+    /// Nil: its bytes begin. Otherwise it asked to come back later, and this is the time left.
+    public let wait: TimeInterval?
+}
+
+/// Hears what slows the files that a client reads, on the thread that reads them. It is a hint for people: show it
+/// only once the app saw for itself that it waits for the network. Do not call the client from here.
+public protocol PaceWatch: AnyObject {
+    /// As the bytes of each request begin, and once a second while a wait goes on.
+    func heard(_ said: PaceHeard)
+    /// Lets this time pass, a fifth of a second at most, in a wait that was asked for; false gives the download up.
+    /// By default it sleeps: `FileSources.cancel()` ends the wait too.
+    func pause(_ time: TimeInterval) -> Bool
+}
+
+extension PaceWatch {
+    public func pause(_ time: TimeInterval) -> Bool {
+        Thread.sleep(forTimeInterval: time)
+        return true
+    }
+}
+
+/// The C callbacks' `user`, held by the client.
+final class PaceBox {
+    private let watch: PaceWatch
+
+    init(_ watch: PaceWatch) {
+        self.watch = watch
+    }
+
+    /// The native watch, which does not retain this object.
+    func create() throws -> OpaquePointer? {
+        var callbacks = lantern_pace_callbacks()
+        callbacks.struct_size = MemoryLayout<lantern_pace_callbacks>.size
+        callbacks.user = Unmanaged.passUnretained(self).toOpaque()
+        callbacks.heard = { user, said in
+            let said = said!.pointee
+            let heard = PaceHeard(file: withUnsafeBytes(of: said.file) { [UInt8]($0) },
+                                  from: BytesFrom(rawValue: said.from) ?? .server, pace: Pace(said.pace),
+                                  wait: said.wait_ms == 0 ? nil : TimeInterval(said.wait_ms) / 1000)
+            Unmanaged<PaceBox>.fromOpaque(user!).takeUnretainedValue().watch.heard(heard)
+        }
+        callbacks.pause = { user, milliseconds in
+            Unmanaged<PaceBox>.fromOpaque(user!).takeUnretainedValue().watch.pause(TimeInterval(milliseconds) / 1000)
+        }
+        var error = newError()
+        var made: OpaquePointer?
+        try check(lantern_pace_watch_create(&callbacks, nil, &made, &error), error)
+        return made
+    }
+}
+
+/// What slowed a download.
+public enum SlowCause: Int32, CaseIterable {
+    /// It waited for bytes, and the server said nothing of itself.
+    case network = 0
+    case limited = 1
+    case busy = 2
+    case cold = 3
+    /// It decrypted, decompressed or checked.
+    case processing = 4
+    /// It wrote.
+    case storage = 5
+
+    /// What the time spent waiting for bytes counts as, after what was heard last.
+    public init(waitingWith pace: Pace?) {
+        switch pace {
+        case nil: self = .network
+        case .limited: self = .limited
+        case .busy: self = .busy
+        case .cold: self = .cold
+        }
+    }
+}
+
+/// `unknown` too when it changed during the download.
+public enum TransferLink: Int32 {
+    case unknown = 0
+    case wifi = 1
+    case wired = 2
+}
+
+/// `unknown` too when it changed during the download.
+public enum TransferStorage: Int32 {
+    case unknown = 0
+    /// The device's own.
+    case `internal` = 1
+    case card = 2
+}
+
+/// A download that ended, as the app measured it.
+public struct MeasuredDownload: Equatable {
+    /// What this server and the mirrors it names gave, never a peer.
+    public var bytes: UInt64
+    /// In seconds, from its first request to its last byte written, without the pauses, the device's sleep and the
+    /// waits that the server asked for.
+    public var lasted: TimeInterval
+    /// The part of it that went to each cause.
+    public var spent: [SlowCause: TimeInterval]
+    /// The week it ended (`Lantern.isoWeek`): keep no more of the day.
+    public var week: String
+    public var link: TransferLink
+    public var storage: TransferStorage
+    /// The Wi-Fi's, 0 to 3; nil when it is not known.
+    public var bars: UInt8?
+
+    public init(bytes: UInt64, lasted: TimeInterval, spent: [SlowCause: TimeInterval], week: String,
+                link: TransferLink = .unknown, storage: TransferStorage = .unknown, bars: UInt8? = nil) {
+        self.bytes = bytes
+        self.lasted = lasted
+        self.spent = spent
+        self.week = week
+        self.link = link
+        self.storage = storage
+        self.bars = bars
+    }
+
+    /// Whether it is long enough to say something, 200 MB and 60 s: keep those, on the device, for four weeks.
+    public var counts: Bool {
+        withUnsafePointer(to: native) { lantern_download_counts($0) }
+    }
+
+    /// What took 70 % of the time or more; nil when nothing did.
+    public var slowedBy: SlowCause? {
+        var cause: lantern_slow_cause = 0
+        let slowed = withUnsafePointer(to: native) { lantern_download_slowed_by($0, &cause) }
+        return slowed ? SlowCause(rawValue: cause) : nil
+    }
+
+    /// Without its week, a string to keep alive.
+    var native: lantern_measured_download {
+        func milliseconds(_ time: TimeInterval?) -> UInt64 {
+            let time = (time ?? 0) * 1000
+            return time > 0 ? UInt64(min(time.rounded(), 1e15)) : 0
+        }
+        var out = lantern_measured_download()
+        out.bytes = bytes
+        out.lasted_ms = milliseconds(lasted)
+        withUnsafeMutableBytes(of: &out.spent_ms) { raw in
+            let times = raw.bindMemory(to: UInt64.self)
+            for cause in SlowCause.allCases {
+                times[Int(cause.rawValue)] = milliseconds(spent[cause])
+            }
+        }
+        out.link = link.rawValue
+        out.storage = storage.rawValue
+        out.has_bars = bars != nil
+        out.bars = bars ?? 0
+        return out
+    }
+}
+
+/// For `Telemetry.transfers`: this week (`Lantern.isoWeek`), and what the app kept of it and of the three before. The
+/// downloads that do not count, or of other weeks, are left out.
+public struct Transfers {
+    public var week: String
+    public var downloads: [MeasuredDownload]
+
+    public init(week: String, downloads: [MeasuredDownload]) {
+        self.week = week
+        self.downloads = downloads
+    }
+}

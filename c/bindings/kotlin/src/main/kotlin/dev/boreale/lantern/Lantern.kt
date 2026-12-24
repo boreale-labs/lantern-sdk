@@ -91,7 +91,9 @@ data class Account(val name: String, val state: String, val device: String, val 
 /**
  * A lantern_client: one thread at a time; close it when done. `mirrors` asks the
  * mirrors that a grant names (SPEC.md 19.7); without it every file comes from the
- * server.
+ * server. `pace` hears what slows a file (Transfers.kt), and lets a download wait
+ * for a server that asks to come back later, `longestWaitSeconds` in all without a
+ * byte; without it such an answer is thrown at once.
  */
 class Client(
     origin: String,
@@ -99,8 +101,15 @@ class Client(
     platform: String?,
     transport: Transport,
     mirrors: MirrorTransport? = null,
+    pace: PaceWatch? = null,
+    longestWaitSeconds: Int = 600,
 ) : AutoCloseable {
-    private var handle: Long = Native.clientCreate(origin, userAgent, platform, transport, mirrors)
+    init {
+        require(longestWaitSeconds > 0) { "a wait lasts a second at least" }
+    }
+
+    private var handle: Long =
+        Native.clientCreate(origin, userAgent, platform, transport, mirrors, pace?.let(::PaceBox), longestWaitSeconds)
 
     /** The native client, for the functions of the other files. */
     internal fun open(): Long {
@@ -233,6 +242,7 @@ internal object Native {
     external fun shortForm(sha256: ByteArray): String
     external fun clientCreate(
         origin: String, userAgent: String, platform: String?, transport: Transport, mirrors: MirrorTransport?,
+        pace: PaceBox?, longestWaitSeconds: Int,
     ): Long
     external fun clientHandshake(handle: Long): Array<String>?
     external fun clientApps(
@@ -292,7 +302,11 @@ internal object Native {
     external fun clientSendTelemetry(
         handle: Long, agreement: ByteArray, console: String, homebrew: String, app: Array<ByteArray?>,
         system: Array<ByteArray?>?, apps: Array<ByteArray?>?, homebrews: Array<ByteArray?>?, play: Array<ByteArray?>?,
+        transfers: Array<ByteArray?>?,
     ): ArrayList<ByteArray>
+    external fun downloadCounts(bytes: Long, lastedMillis: Long): Boolean
+    external fun downloadSlowedBy(lastedMillis: Long, spentMillis: LongArray): Int
+    external fun slowCauseOf(word: Int): Int
     external fun clientStopTelemetry(
         handle: Long, agreement: ByteArray, console: String, homebrew: String, section: Int, use: Int,
     ): ArrayList<ByteArray>
