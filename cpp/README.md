@@ -470,10 +470,25 @@ server->approve_pairing(typed_code, "lea");              // the scopes asked for
   with `Accept-Signature`; a body that does not match its `Content-Digest` is a
   `422 digest_mismatch`. The window (`options.skew`, 300 s) and the replay
   memory (a nonce is kept per key for twice the window, in `options.nonce_limit`
-  entries, a tenth of them at most for one key; full, the server answers
-  `429` rather than forget) are read from the
+  entries, 200,000 unless told, a tenth of them at most for one key and a quarter for
+  one network, or `options.nonce_network_limit`; full, the server answers `429` rather than forget) are read from the
   `Clock` given to `Server::create()`. A pairing made with a key polls with
   requests signed by it. `options.bound_only` refuses tokens without a key.
+
+**Behind a reverse proxy.** The limits of pairing, of event streams and of the signatures remembered count by
+address, an IPv4 one or an IPv6 /64, and behind a proxy every client has the proxy's. Name it, and they count a
+client by its `X-Forwarded-For` address, as far as these proxies vouch for it:
+
+```cpp
+constexpr std::array<std::string_view, 1> proxies { "10.0.0.0/8" };   // networks or addresses; none by default
+options.trusted_proxies = proxies;
+```
+
+`ServerRequest::remote` stays the connection's address: the server reads the header itself. Two cases have no limit
+of remembered signatures by network, so that a fleet behind a proxy is never locked out: a proxy you did not name,
+when its address is local and it sends `X-Forwarded-For` or `Forwarded` (or speaks over a Unix socket: `remote` is
+empty), and a named one that does not say who its client is. A client's own header never picks its address. An app
+that learns the address another way gives it in `remote`, and says with `remote_shared` when it is only a proxy's.
 
 **Save backups** (§ 9, the scope `saves`; `options.saves`, which needs accounts).
 A backup belongs to the account whose token wrote it, and no other sees it.
@@ -797,8 +812,8 @@ It is called for each grant, with the file, the platform, the address and the ac
 it already knows. `spread()` puts the least busy first (`GrantSource::load`: `low`, `medium`, `high`), and those as
 busy in an order that differs from one caller to the next, so that a thousand consoles that ask at once do not all go to
 the same one. The server names eight at most, leaves out (and tells `left_out()`) an address or an `spki` that a client
-could not use, and names a private address to a caller of a private network alone: `ServerRequest::remote` must be the
-caller's address. An error costs no grant, which goes without sources. The server goes on serving every file itself.
+could not use, and names a private address to a caller of a private network alone: behind a proxy, name it
+(`options.trusted_proxies`). An error costs no grant, which goes without sources. The server goes on serving every file itself.
 This library has no mirror program; `python -m lantern.peer --mirror` is one.
 
 **Deltas** (§ 22; `options.deltas`). The server's side of the family is the **chunk index**:

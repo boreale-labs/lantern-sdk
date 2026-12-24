@@ -713,17 +713,27 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         state->cors_origins.emplace_back(origin);
         state->cors_any = state->cors_any || origin == "*";
     }
-    state->hsts              = options.hsts;
-    state->compression       = options.compression;
-    state->compression_min   = options.compression_min;
-    state->hsts_max_age      = options.hsts_max_age;
-    state->page_limit        = options.page_limit;
-    state->default_page_size = options.default_page_size;
-    state->cursor_lifetime   = options.cursor_lifetime;
-    state->require_auth      = options.require_auth;
-    state->bound_only        = options.bound_only;
-    state->skew              = options.skew;
-    state->nonce_limit       = options.nonce_limit;
+    state->hsts                = options.hsts;
+    state->compression         = options.compression;
+    state->compression_min     = options.compression_min;
+    state->hsts_max_age        = options.hsts_max_age;
+    state->page_limit          = options.page_limit;
+    state->default_page_size   = options.default_page_size;
+    state->cursor_lifetime     = options.cursor_lifetime;
+    state->require_auth        = options.require_auth;
+    state->bound_only          = options.bound_only;
+    state->skew                = options.skew;
+    state->nonce_limit         = options.nonce_limit;
+    state->nonce_network_limit = options.nonce_network_limit != 0
+        ? options.nonce_network_limit
+        : std::max<std::uint32_t>(options.nonce_limit / 4, 1);
+    for (const std::string_view each : options.trusted_proxies)
+    {
+        const auto network = detail::parse_network(each);
+        if (!network)
+            return fail(Category::usage, "a trusted proxy is an address or a network, such as 10.0.0.0/8");
+        state->trusted_proxies.push_back(*network);
+    }
     state->verify.assign(options.verify);
     state->spki                = options.spki;
     state->token_lifetime      = options.token_lifetime;
@@ -814,7 +824,7 @@ ServerResponse Server::handle(const ServerRequest& request) const
     detail::settle_if_pending(state);
     Answer answer = request.method == "OPTIONS" && detail::is_cors_route(state, request.path)
         ? detail::preflight(state, request)
-        : route(state, request);
+        : route(state, detail::seen_by(state, request));
     ServerResponse response
         = answer ? std::move(*answer) : detail::problem_response(state, request, answer.error());
     detail::add_cors_headers(state, request, response);

@@ -30,7 +30,8 @@ struct SourceQuery
     Digest sha256 {};
     std::uint64_t size = 0;
     std::string_view platform; // the one the caller named; empty: none
-    // The caller's network address, as the server sees it (ServerRequest::remote).
+    // The caller's network address, behind the proxies the server trusts too
+    // (ServerOptions::trusted_proxies).
     std::string_view address;
     // The caller's account and device; empty for an anonymous one.
     std::string_view account;

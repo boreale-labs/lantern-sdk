@@ -112,6 +112,8 @@ struct Fixture
         server.emplace(std::move(*made));
     }
 
+    std::string forwarded; // what a proxy adds
+
     // The answer to a grant asked from `address`, as text.
     [[nodiscard]] std::string ask(std::string_view address, std::string_view with = {}) const
     {
@@ -121,6 +123,8 @@ struct Fixture
         std::vector<Header> headers { { "Host", "shelf.example.org" }, { "Lantern-Platform", "switch" } };
         if (!with.empty())
             headers.push_back({ "Authorization", bearer });
+        if (!forwarded.empty())
+            headers.push_back({ "X-Forwarded-For", forwarded });
         ServerRequest request;
         request.method   = "GET";
         request.path     = path;
@@ -187,6 +191,14 @@ TEST_CASE("mirrors: the app is told which file, and who asks")
     CHECK_FALSE(f.ask("203.0.113.7", token).empty());
     CHECK(f.names.asked.account == "lea");
     CHECK(f.names.asked.device_id.starts_with("d_"));
+}
+
+TEST_CASE("mirrors: a proxy's address says nothing of where the caller is (L-19.7-4)")
+{
+    Fixture f;
+    f.names.given = { at("http://192.168.1.4:8080/f"), at("https://m.example.org/f") };
+    f.forwarded   = "203.0.113.7";
+    CHECK(f.urls("127.0.0.1") == std::vector<std::string> { "https://m.example.org/f" });
 }
 
 TEST_CASE("mirrors: one at a private address is named to a caller of a private network alone (L-19.7-4)")

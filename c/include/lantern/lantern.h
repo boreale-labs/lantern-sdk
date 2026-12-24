@@ -5314,7 +5314,8 @@ typedef struct lantern_server_options
      * (`auth.skew`), 60 to 900 (0: 60). A nonce is kept twice as long. */
     uint32_t skew;
     /* The most nonces kept at once, then a signed request is a 429 until the
-     * oldest expire (0: 65536). */
+     * oldest expire (0: 200000). A device key holds a tenth of it at most, and
+     * a network (an IPv4 address, an IPv6 /64) a quarter. */
     uint32_t nonce_limit;
     /* The approval page (§ 5.2, § 5.3): a path of this server, which shows the
      * code and the short fingerprint of `spki` and approves nothing, or an
