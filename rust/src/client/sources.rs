@@ -30,13 +30,16 @@ use crate::peers::{
     GRANT_HEADER, GRANT_LIFETIME_LIMIT, GRANT_LIMIT, Peer, blob_url, grant_key, lower_hex,
     plain_http_to_peer, usable_mirrors, verify_grant,
 };
+use crate::problem::problem_error;
 use crate::sources::MirrorMemory;
 use crate::system::DeviceSystem;
+use crate::transfers::{PACE_HEADER, Pace, read_pace};
 use crate::transport::{Headers, Request, Response, Transport};
 use std::time::Duration;
 
 use super::delta::check_range;
-use super::reader::{Ask, FileReader, Pace, Place, Route, Via};
+use super::pace::pace_of;
+use super::reader::{Ask, FileReader, Place, Reading, Route, Via};
 use super::{Call, Client, document};
 
 /// The seconds a grant may live beyond `peers.grant_lifetime` before it is
@@ -107,10 +110,10 @@ pub struct Sources<'a> {
     peer_pins: Option<&'a dyn PeerPins>,
     peer_asker: Option<&'a dyn PeerAsker>,
     mirror_transport: Option<&'a dyn Transport>,
-    system: Option<DeviceSystem<'a>>,
+    pub(super) system: Option<DeviceSystem<'a>>,
     named: Option<(&'a dyn SourceTransport, &'a MirrorMemory)>,
-    chunks: Option<&'a ChunksRef>,
-    pub(super) pace: Pace,
+    pub(super) chunks: Option<&'a ChunksRef>,
+    pub(super) reading: Reading,
 }
 
 impl std::fmt::Debug for Sources<'_> {
@@ -175,7 +178,7 @@ impl<'a> Sources<'a> {
     }
 
     /// With the app's own index.
-    fn for_app(mut self, app: &'a App) -> Self {
+    pub(super) fn for_app(mut self, app: &'a App) -> Self {
         self.chunks = app.chunks.as_ref().or(self.chunks);
         self
     }
@@ -205,8 +208,11 @@ impl<'a> Sources<'a> {
     }
 }
 
+/// The key each peer was let in with, asked of the user once.
+pub(super) type PeerKeys = HashMap<usize, Option<String>>;
+
 /// Where the bytes a [`FileReader`] checked go.
-trait Keep {
+pub(super) trait Keep {
     /// Keeps the file's next bytes.
     fn keep(&mut self, body: &[u8]) -> Result<()>;
     /// Throws away all that was kept.
@@ -224,7 +230,7 @@ impl Keep for IntoSink<'_> {
     }
 }
 
-struct IntoWriter<'a>(&'a mut dyn FnMut(&[u8]) -> Result<()>);
+pub(super) struct IntoWriter<'a>(pub &'a mut dyn FnMut(&[u8]) -> Result<()>);
 
 impl Keep for IntoWriter<'_> {
     fn keep(&mut self, body: &[u8]) -> Result<()> {
@@ -246,6 +252,17 @@ enum Stop {
 
 fn there(error: Error) -> Stop {
     Stop::There(error, false)
+}
+
+/// What a source answered: `429` and `503` with what they say of its pace, and
+/// of when to come back.
+fn asked_failure(what: &str, status: u16, headers: &Headers) -> Error {
+    if status != 429 && status != 503 {
+        return source_failure(what, status, headers, &[]);
+    }
+    let mut problem = problem_error(status, &[], headers.get("Retry-After"));
+    problem.pace = read_pace(headers.get(PACE_HEADER)).map(Pace::told_to_anyone);
+    problem.into()
 }
 
 fn source_failure(what: &str, status: u16, _headers: &Headers, _body: &[u8]) -> Error {
@@ -411,7 +428,7 @@ impl<T: Transport> Client<T> {
         let grant = self.grant_for(expected, sources)?;
         let fresh = MirrorMemory::new();
         let route = self.route(url, mirrors, expected, sources, grant, &fresh)?;
-        let mut reader = FileReader::new(expected, Some(&index), route, sources.pace);
+        let mut reader = FileReader::new(expected, Some(&index), route, sources.reading);
         self.read_route(&mut reader, expected, sources, &mut IntoWriter(write))
     }
 
@@ -486,7 +503,7 @@ impl<T: Transport> Client<T> {
                     transport.send(request, timeout, key.as_deref())
                 };
                 if self
-                    .read_source(&send, &target, &extra, sink, expected)
+                    .read_source(Source::Peer, &send, &target, &extra, sink, expected)
                     .is_ok()
                 {
                     return Ok(Source::Peer);
@@ -498,7 +515,14 @@ impl<T: Transport> Client<T> {
                 tried = true;
                 let send = |request: &Request, timeout: Duration| transport.send(request, timeout);
                 if self
-                    .read_source(&send, &address, &Headers::new(), sink, expected)
+                    .read_source(
+                        Source::Mirror,
+                        &send,
+                        &address,
+                        &Headers::new(),
+                        sink,
+                        expected,
+                    )
                     .is_ok()
                 {
                     return Ok(Source::Mirror);
@@ -516,7 +540,7 @@ impl<T: Transport> Client<T> {
 
     /// The grant of a file, when a source of the caller's needs one, asked of
     /// the server once; `None` when the server gives none.
-    fn grant_for(
+    pub(super) fn grant_for(
         &mut self,
         expected: Expected<'_>,
         sources: &Sources<'_>,
@@ -540,7 +564,7 @@ impl<T: Transport> Client<T> {
 
     /// Where the file is read: the sources its grant names, the peers, its
     /// mirrors, and the server last.
-    fn route<'a>(
+    pub(super) fn route<'a>(
         &self,
         url: &str,
         mirrors: &[Mirror],
@@ -592,7 +616,7 @@ impl<T: Transport> Client<T> {
             .and_then(|chunks| self.chunk_index(chunks, expected).ok());
         let fresh = MirrorMemory::new();
         let route = self.route(url, mirrors, expected, sources, grant, &fresh)?;
-        let mut reader = FileReader::new(expected, index.as_ref(), route, sources.pace);
+        let mut reader = FileReader::new(expected, index.as_ref(), route, sources.reading);
         reader.resume(sink)?;
         match self.read_route(&mut reader, expected, sources, &mut IntoSink(sink)) {
             Ok(from) => {
@@ -623,37 +647,60 @@ impl<T: Transport> Client<T> {
         out: &mut dyn Keep,
     ) -> Result<Source> {
         let mut from = Source::Server;
-        // The key each peer was let in with, asked of the user once.
-        let mut keys = HashMap::new();
+        let mut keys = PeerKeys::new();
         loop {
-            while !reader.finished() {
-                if reader.route.needs_grant(self.now()) {
-                    let grant = self
-                        .grant(expected.sha256)
-                        .ok()
-                        .filter(|g| u64::try_from(g.size) == Ok(expected.size));
-                    let now = self.now();
-                    reader.route.granted(grant, sources.named.is_some(), now);
-                }
-                let ask = reader.next();
-                match self.read_ask(reader, &ask, expected, sources, &mut keys, out) {
-                    Ok(()) => {
-                        from = match ask.place.via {
-                            Via::Named(_) => Source::Named,
-                            Via::Peer(_) => Source::Peer,
-                            Via::Mirror => Source::Mirror,
-                            Via::Server => Source::Server,
-                        }
-                    }
-                    Err(Stop::Here(e)) => return Err(e),
-                    Err(Stop::There(e, slow)) => reader.route.failed(&ask.place, e, slow)?,
-                }
+            if let Some(last) = self.read_on(reader, expected, sources, &mut keys, out)? {
+                from = last;
             }
             if reader.finish()? {
                 return Ok(from);
             }
             out.restart()?;
         }
+    }
+
+    /// Reads all that `reader` still wants, whichever source gives it, and gives
+    /// the source of its last bytes. One that asks to come back later is passed
+    /// by until then, and waited for when none is left (Annex B.2).
+    pub(super) fn read_on(
+        &mut self,
+        reader: &mut FileReader<'_>,
+        expected: Expected<'_>,
+        sources: &Sources<'_>,
+        keys: &mut PeerKeys,
+        out: &mut dyn Keep,
+    ) -> Result<Option<Source>> {
+        let mut from = None;
+        while !reader.finished() {
+            if let Some((source, pace, seconds)) = reader.route.delay() {
+                self.wait_for(expected.sha256, source, pace, seconds)?;
+            }
+            if reader.route.needs_grant(self.now()) {
+                let grant = self
+                    .grant(expected.sha256)
+                    .ok()
+                    .filter(|g| u64::try_from(g.size) == Ok(expected.size));
+                let now = self.now();
+                reader.route.granted(grant, sources.named.is_some(), now);
+            }
+            let ask = reader.next();
+            match self.read_ask(reader, &ask, expected, sources, keys, out) {
+                Ok(()) => from = Some(ask.place.via.source()),
+                Err(Stop::Here(e)) => return Err(e),
+                Err(Stop::There(e, slow)) => {
+                    let patience = if ask.place.via == Via::Server {
+                        self.patience()
+                    } else {
+                        self.options.longest_wait.as_secs_f64()
+                    };
+                    let jitter = self.jitter();
+                    if !reader.route.holds(&ask.place, &e, patience, jitter) {
+                        reader.route.failed(&ask.place, e, slow)?;
+                    }
+                }
+            }
+        }
+        Ok(from)
     }
 
     /// One range of one source, checked and kept as it comes.
@@ -663,7 +710,7 @@ impl<T: Transport> Client<T> {
         ask: &Ask,
         expected: Expected<'_>,
         sources: &Sources<'_>,
-        keys: &mut HashMap<usize, Option<String>>,
+        keys: &mut PeerKeys,
         out: &mut dyn Keep,
     ) -> std::result::Result<(), Stop> {
         let mut began = reader.now();
@@ -673,6 +720,9 @@ impl<T: Transport> Client<T> {
             self.ask_source(ask, reader.route.grant(), expected, sources, keys)
         }
         .map_err(there)?;
+        let source = ask.place.via.source();
+        let pace = pace_of(&response.headers, source);
+        self.hear(expected.sha256, source, pace);
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             let n = response.body.read(&mut buffer).map_err(|e| {
@@ -710,10 +760,10 @@ impl<T: Transport> Client<T> {
         grant: Option<&str>,
         expected: Expected<'_>,
         sources: &Sources<'_>,
-        keys: &mut HashMap<usize, Option<String>>,
+        keys: &mut PeerKeys,
     ) -> Result<Response> {
         let url = &ask.place.url;
-        let silence = Duration::try_from_secs_f64(sources.pace.silence).unwrap_or_default();
+        let silence = Duration::try_from_secs_f64(sources.reading.silence).unwrap_or_default();
         let timeout = self.options.timeout.min(silence);
         let mut headers = Headers::new();
         headers.set("User-Agent", self.options.user_agent.clone());
@@ -761,7 +811,7 @@ impl<T: Transport> Client<T> {
                 .send(&request, timeout)?,
         };
         if response.status != 200 && response.status != 206 {
-            return Err(source_failure(url, response.status, &response.headers, &[]));
+            return Err(asked_failure(url, response.status, &response.headers));
         }
         check_range(url, &response, (ask.start, ask.end), expected)?;
         Ok(response)
@@ -772,6 +822,7 @@ impl<T: Transport> Client<T> {
     /// checked as the server's is.
     fn read_source(
         &self,
+        source: Source,
         send: &dyn Fn(&Request, Duration) -> Result<Response>,
         target: &str,
         extra: &Headers,
@@ -796,7 +847,7 @@ impl<T: Transport> Client<T> {
                 for (name, value) in extra.iter() {
                     headers.set(name, value);
                 }
-                send(
+                let response = send(
                     &Request {
                         method: "GET".to_owned(),
                         url: target.to_owned(),
@@ -804,7 +855,12 @@ impl<T: Transport> Client<T> {
                         body: Vec::new(),
                     },
                     timeout,
-                )
+                )?;
+                if matches!(response.status, 200 | 206) {
+                    let pace = pace_of(&response.headers, source);
+                    self.hear(expected.sha256, source, pace);
+                }
+                Ok(response)
             },
             &source_failure,
         )

@@ -28,7 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lantern_protocol::client::{
-    AdminList, AppsOptions, Client, ClientOptions, Entropy, EventsOptions, Source, Sources,
+    AdminList, AppsOptions, Client, ClientOptions, Entropy, EventsOptions, Heard, PaceWatch,
+    Source, Sources,
 };
 use lantern_protocol::download::FileSink;
 use lantern_protocol::error::Error;
@@ -228,6 +229,7 @@ fn case(name: &str) -> Option<fn(&str)> {
         "manifest-too-long" => manifest_too_long,
         "bad-digest" | "wrong-bytes" | "extra-bytes" => refused_download,
         "truncated" => truncated,
+        "later-for-ever" => later_for_ever,
         "wrong-content-range" => wrong_content_range,
         "small-order-key" => small_order_key,
         "expired-challenge" | "replayed-challenge" => challenges,
@@ -351,6 +353,41 @@ fn refused_download(name: &str) {
         !dest.exists() && !part(&dest).exists(),
         "something of the refused file is kept"
     );
+}
+
+/// Nobody waits for thirty years: the application is told, and nothing is written.
+fn later_for_ever(name: &str) {
+    struct Never;
+    impl PaceWatch for Never {
+        fn heard(&self, heard: &Heard<'_>) {
+            panic!("{heard:?}");
+        }
+        fn pause(&self, _: Duration) -> bool {
+            panic!("the client waits");
+        }
+    }
+    let h = Hostile::start(name);
+    for watched in [false, true] {
+        let mut options = ClientOptions::new(Arc::new(Counter(AtomicU8::new(1))));
+        if watched {
+            options.pace = Some(Arc::new(Never));
+        }
+        let mut c = Client::new(&h.scenario.url, h.transport(false), options).unwrap();
+        c.set_token(Some(&h.scenario.token), None).unwrap();
+        let app = first_app(&mut c);
+        let dest = dir(name).join("frost.nsp");
+        let err = c.download_app(&app, &mut FileSink::new(&dest)).unwrap_err();
+        let Error::Problem(problem) = &err else {
+            panic!("{err:?}: {}", h.expect());
+        };
+        assert_eq!(problem.status, 429);
+        assert_eq!(problem.retry_after, Some(999_999_999));
+        assert_eq!(problem.pace, None, "a header past its limit");
+        assert!(!dest.exists() && !part(&dest).exists());
+        let asked = h.wait_for(1 + usize::from(watched));
+        let files = asked.iter().filter(|r| r.path == app.file).count();
+        assert_eq!(files, 1 + usize::from(watched), "{asked:?}");
+    }
 }
 
 fn truncated(name: &str) {

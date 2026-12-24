@@ -16,6 +16,7 @@ use lantern_protocol::telemetry::{
     Agreement, Choice, Plan, RANKINGS, Readings, document, is_consent, is_console_id,
     minutes_played, new_console_id, plan, ranking_of, read, week_of, week_start,
 };
+use lantern_protocol::transfers;
 use serde_json::{Value, json};
 
 const CONSENT: &str = "Zk3vQ0s1T9bXhR7mWc2LpA";
@@ -415,6 +416,7 @@ fn a_document_holds_what_was_agreed_to_alone() {
     (weeks.first_week, weeks.last_week) = ("2026-W52".to_owned(), "2026-W52".to_owned());
     let mut known = system("23.0.1");
     let _ = known.extra.insert("serial".to_owned(), "fictional".into());
+    let slowed = transfers::section(&[], "2026-W52").unwrap();
     let made = document(
         &plan,
         &app(),
@@ -423,6 +425,7 @@ fn a_document_holds_what_was_agreed_to_alone() {
             apps: Some(Vec::new()),
             homebrew: Some(vec![radio]),
             play: Some(weeks),
+            transfers: Some(slowed.clone()),
         },
     );
     assert_eq!(
@@ -442,6 +445,17 @@ fn a_document_holds_what_was_agreed_to_alone() {
         system: Some(system),
         ..Readings::default()
     };
+    let mut offer = offer();
+    offer.sections.push("transfers".to_owned());
+    let first = lantern_protocol::telemetry::plan(Some(&offer), None, None, None);
+    let agreed = answered(&first, &["transfers"], &["view"]);
+    let then = lantern_protocol::telemetry::plan(Some(&offer), None, Some(&agreed), None);
+    let readings = Readings {
+        transfers: Some(slowed.clone()),
+        ..Readings::default()
+    };
+    let made = document(&then, &app(), readings).unwrap().unwrap();
+    assert_eq!(made.transfers, Some(slowed));
     let unread = document(&plan, &app(), of(known)).unwrap().unwrap();
     assert_eq!(unread.apps, None, "not known is not empty");
     let before = document(&planned(None, None), &app(), of(system("23.0.1")));

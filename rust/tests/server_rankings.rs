@@ -935,6 +935,7 @@ fn readings(games: &[&str]) -> Readings {
         apps: serde_json::from_value(whole["apps"].clone()).unwrap(),
         homebrew: None,
         play: serde_json::from_value(whole["play"].clone()).unwrap(),
+        transfers: None,
     }
 }
 

@@ -26,16 +26,17 @@ use crate::documents::SCHEMA;
 use crate::error::{Error, Result};
 use crate::generated::models::{
     ClientApp, Handshake, HandshakeTelemetry, Section, Telemetry, TelemetryApp, TelemetryEntry,
-    TelemetryHomebrew, TelemetryPlay, TelemetrySystem,
+    TelemetryHomebrew, TelemetryPlay, TelemetrySystem, TelemetryTransfers,
 };
 use crate::limits::{IJSON_INTEGER, NAME};
 use crate::signatures::to_base64url;
 use crate::sync::{civil_from_days, days_from_civil, days_in_month};
+use crate::transfers::{self, CAUSES, LINKS, STORAGES};
 use crate::vocabulary::{CORE_ID, PLATFORM, WORD, is_homebrew_id, pattern};
 
 /// The sections this library knows, in the specification's order: a client
 /// neither sends nor agrees to another (L-5.10-4).
-pub const SECTIONS: [&str; 4] = ["system", "apps", "homebrew", "play"];
+pub const SECTIONS: [&str; 5] = ["system", "apps", "homebrew", "play", "transfers"];
 /// The uses this library knows, in the specification's order.
 pub const USES: [&str; 6] = [
     "view",
@@ -461,6 +462,78 @@ fn read_play(value: &Value, at: &str) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
+/// A cause this library does not know is left out, with a group of a link or a
+/// storage it does not know, and the rest is taken (L-5.10-63).
+fn read_transfers(value: &Value, at: &str) -> Result<Value> {
+    let mut out = fields(
+        value,
+        at,
+        &[
+            ("first_week", true, is_week),
+            ("last_week", true, is_week),
+            ("groups", true, Value::is_array),
+        ],
+    )?;
+    let day = |key: &str| out.get(key).and_then(Value::as_str).and_then(week_day);
+    let weeks = transfers::WEEKS;
+    let covers = day("first_week").zip(day("last_week"));
+    if !covers.is_some_and(|(first, last)| (0..7 * weeks).contains(&(last - first))) {
+        let why = format!("covers 1 to {weeks} weeks, first_week to last_week");
+        return Err(Error::field(why, at));
+    }
+    let at = format!("{at}.groups");
+    let given = out.get("groups").map_or(Ok(&[][..]), |v| list(v, &at))?;
+    let known: [Field; 6] = [
+        ("link", false, is_word),
+        ("bars", false, |v| v.as_u64().is_some_and(|n| n <= 3)),
+        ("storage", false, is_word),
+        ("downloads", true, is_positive),
+        ("rate", true, is_positive),
+        ("slowed_by", true, Value::is_object),
+    ];
+    let mut groups = Vec::new();
+    for (i, mut group) in objects(given, &at, &known)?.into_iter().enumerate() {
+        let at = format!("{at}[{i}]");
+        let word = |key: &str| group.get(key).and_then(Value::as_str);
+        let (link, storage) = (word("link"), word("storage"));
+        if link.is_some_and(|l| !LINKS.contains(&l))
+            || storage.is_some_and(|s| !STORAGES.contains(&s))
+        {
+            continue;
+        }
+        if group.contains_key("bars") && link != Some("wifi") {
+            return Err(Error::field("bars goes with the link wifi alone", at));
+        }
+        let mut causes = Map::new();
+        for (cause, n) in group
+            .get("slowed_by")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if !WORD.is_match(cause) || !is_positive(n) {
+                let why = "a number of downloads, 1 or more, by cause";
+                return Err(Error::field(why, format!("{at}.slowed_by")));
+            }
+            if CAUSES.contains(&cause.as_str()) {
+                causes.insert(cause.clone(), n.clone());
+            }
+        }
+        // Six numbers of 53 bits at most.
+        let slowed: u64 = causes.values().filter_map(Value::as_u64).sum();
+        if group.get("downloads").and_then(Value::as_u64) < Some(slowed) {
+            let why = "more downloads than the group has";
+            return Err(Error::field(why, format!("{at}.slowed_by")));
+        }
+        group.insert("slowed_by".to_owned(), causes.into());
+        groups.push(group);
+    }
+    let pair = |g: &Map<String, Value>| (g.get("link").cloned(), g.get("storage").cloned());
+    once(groups.iter().map(pair), &at, "a link and storage")?;
+    out.insert("groups".to_owned(), groups.into());
+    Ok(Value::Object(out))
+}
+
 /// What a telemetry document says, checked as a server must (L-5.10-20) and
 /// without what SPEC.md § 5.10 does not define (L-5.10-21), its `schema` with them.
 ///
@@ -524,7 +597,8 @@ pub fn read(document: &Value) -> Result<Map<String, Value>> {
             "system" => read_system(given, &at)?,
             "apps" => read_apps(given, &at)?,
             "homebrew" => read_homebrew(given, &at)?,
-            _ => read_play(given, &at)?,
+            "play" => read_play(given, &at)?,
+            _ => read_transfers(given, &at)?,
         };
         out.insert(section.to_owned(), kept);
     }
@@ -951,6 +1025,8 @@ pub struct Readings {
     pub homebrew: Option<Vec<TelemetryHomebrew>>,
     /// The minutes by game and by week.
     pub play: Option<TelemetryPlay>,
+    /// What slowed the downloads, [`transfers::section`]'s.
+    pub transfers: Option<TelemetryTransfers>,
 }
 
 /// The document to send, of what `planned` lets leave and of nothing else: a
@@ -976,6 +1052,7 @@ pub fn document(planned: &Plan, app: &ClientApp, read_of: Readings) -> Result<Op
         apps: read_of.apps.filter(|_| may("apps")),
         homebrew: read_of.homebrew.filter(|_| may("homebrew")),
         play: read_of.play.filter(|_| may("play")),
+        transfers: read_of.transfers.filter(|_| may("transfers")),
         ..Telemetry::default()
     };
     serde_json::from_value(to_send(&made)?)

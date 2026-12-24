@@ -720,6 +720,20 @@ impl CheckedChunks {
         }
     }
 
+    /// A check of the bytes `start` to `end` alone, inclusive, which are whole
+    /// chunks: [`finish`](Self::finish) says nothing of them.
+    pub(crate) fn part(index: &ChunkList, start: u64, end: u64) -> Self {
+        let mut part = Self::new(index);
+        let mut offset = 0;
+        part.chunks.retain(|chunk| {
+            let kept = (start..=end).contains(&offset);
+            offset += chunk.size;
+            kept
+        });
+        part.given = start;
+        part
+    }
+
     /// The bytes given so far, each checked: where to read on after a source
     /// failed.
     #[must_use]

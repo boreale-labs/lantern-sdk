@@ -350,7 +350,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `Sources::with_chunks` for another file) each chunk is checked before it is
   kept, so that a source that lies, refuses, redirects, is silent for 10
   seconds or slows down costs the chunk it was sending, and the next one goes on
-  from there. Without an index the file is checked at its end, and read again
+  from there. One that asks to come back later (`429`, or `503` with
+  `Retry-After`) is passed by until then, while the next one serves, and is
+  asked again (Annex B.2). Without an index the file is checked at its end, and read again
   without who gave it when it is wrong. The server's own failure is the only
   error; what was checked by then stays in the sink for the next call.
   `MirrorMemory` leaves a mirror that lied alone for an hour (L-19.7-10) and
@@ -359,6 +361,61 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `sources` has what a client decides, checked against `vectors/sources.json`
   (`usable_sources`, `source_trusted`, `after_source`, `choose_source`); a
   transport of your own implements `SourceTransport`.
+
+- **What slows a download** (SPEC.md § 6.7, § 5.10; `transfers`):
+  `ClientOptions::pace` hears what the server and its mirrors say of their own
+  pace (`Lantern-Pace`), as the bytes of each request begin. With it, a download
+  also waits for a server that asks to come back later (`429`, or `503` with
+  `Retry-After`: Annex B.2), the time it says or longer, `longest_wait` in all
+  without a byte (ten minutes). Without it, or past that, the call fails with
+  the server's error, its `retry_after` and its `pace`: nobody could stop the
+  wait.
+
+  ```rust
+  impl PaceWatch for Screen { // on the thread that downloads
+      fn heard(&self, heard: &Heard<'_>) {
+          if !heard.wait.is_zero() {
+              self.later(heard.wait); // once a second while it waits
+          } else if heard.source != Source::Peer {
+              self.pace(heard.pace); // limited, busy, cold; `None` when it says nothing
+          }
+      }
+      fn pause(&self, time: Duration) -> bool { // 200 ms at most
+          std::thread::sleep(time);
+          !self.cancelled() // `false`: `Error::Stopped`
+      }
+  }
+  options.pace = Some(screen.clone());
+  ```
+
+  It is a hint for people: show it only once the app saw for itself that it
+  waits for the network, and not its own work or the storage. In WebAssembly,
+  where a thread cannot sleep, `pause` is the application's to write.
+
+  An app that measures its downloads has the cause of each, for its own advice,
+  and the section `transfers` of telemetry, for a user who agreed to it:
+
+  ```rust
+  let mut done = Download {
+      bytes: received,  // from this server and its mirrors, never from a peer
+      lasted,           // without the pauses, the sleep and the waits asked for
+      week: week_of(2026, 12, 24).unwrap_or_default(), // the console's own time zone
+      link: Some(Link::Wifi),
+      bars: Some(2),
+      storage: Some(Storage::Card),
+      ..Download::default()
+  };
+  done.spend(SlowCause::from(pace), waiting_for_bytes);
+  done.spend(SlowCause::Processing, decrypting);
+  done.spend(SlowCause::Storage, writing);
+  if done.slowed_by() == Some(SlowCause::Storage) {
+      advise_another_card(); // 70 % of the time or more
+  }
+  if done.counts() {
+      kept.push(done); // 200 MB and 60 s at least; four weeks of them, on the device
+  }
+  readings.transfers = transfers::section(&kept, &this_week); // then `telemetry::document`
+  ```
 
 - **Installing as it reads** (SPEC.md § 22.5): `Client::read_app_checked` (and
   `read_checked`) hands an installer the file a chunk at a time, from the same
@@ -432,8 +489,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   commits only once the file's `sha256` is right. It reads the whole file
   instead, and gives `None`, when the app has no index, the server withdrew
   the family, the index cannot be used, no chunk is in the seeds, or a range or
-  a chunk fails (L-22.3-4). The ranges are read from the server alone; a mirror
-  or a peer is read through `assemble`'s own `read` callback.
+  a chunk fails (L-22.3-4). These read from the server alone:
+  `download_app_via_with_seeds`, and `download_via_with_seeds` for another file,
+  take the ranges, or the whole file, from the sources of `download_app_via`,
+  each chunk checked before it is kept, and from the server last.
 
 - **Static libraries, read** (SPEC.md § 21): `static_library::StaticLibrary`
   reads a library served as files, over a `StaticSource` it is given: a folder
@@ -605,6 +664,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     is too old. Nothing of a document is said in an error. An expired token, or
     one your `Tokens` no longer lists, is a device gone: what it sent is erased,
     so `Tokens::list` must not answer an empty list when it only failed.
+
+    The section `transfers` (what slows a console's downloads) is asked for
+    with the others unless `sections` leaves it out, and no history holds it
+    (L-5.10-64).
 
     With the use `messages`, the application's own pages may choose by it whom
     to write to (§ 5.9), and by nothing else:
@@ -786,6 +849,26 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     `spki` that is not one is left out, a private address is named to callers of
     a private network alone (L-19.7-4), 8 at most, and a function that fails
     costs no grant (`Options::on_error` is told).
+  - **What slows a file** (`Options::pace`, `Pacer`; SPEC.md § 6.7): a
+    function asked for each file (`PaceQuery`: its SHA-256, its size, the
+    caller's address and account) says what is true of these bytes, or nothing:
+
+    ```rust
+    options.pace = Some(Arc::new(move |query| {
+        Ok(if limits.slows(query.account.as_deref()) {
+            Some(Pace::Limited { on: Some(PaceOn::Account), ends_in: Some(limits.seconds_left()) })
+        } else {
+            downloads.many().then_some(Pace::Busy)
+        })
+    }));
+    ```
+
+    It is sent as `Lantern-Pace` with the bytes of a file, never with a `HEAD`,
+    is shown to the pages of `cors_origins`, and tells whose limit it is to a
+    caller with a token alone (L-6.7-3). It holds nothing back: the limit is
+    your server's. Slow the bytes rather than refuse them; to have a client come
+    back later all the same, answer `Problem::new(429, "slow_down", …)` with a
+    `Retry-After` in its `headers`.
   - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,
     scopes `sync.read` and `sync.write`): `wishes` and `installed`, read by
     pages and since a revision (`410` when the deletions that far back are

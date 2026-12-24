@@ -133,6 +133,7 @@ fn agree(
         apps: serde_json::from_value(json!(apps)).unwrap(),
         homebrew: None,
         play: serde_json::from_value(play).unwrap(),
+        transfers: None,
     };
     let allowed = client.plan_telemetry(Some(&agreed)).unwrap();
     let app = ClientApp::new("ExampleShelf", "2.7.0");
