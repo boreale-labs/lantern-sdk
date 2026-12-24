@@ -12,7 +12,7 @@ scope and names it mirrors.
 **Status: early, complete for draft 0.11, client and server toolkit.** The client speaks every
 route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery (Node), events (a stream over fetch
-and long polls), grants, mirrors and peers, sync, telemetry once its user
+and long polls), grants, peers and mirrors, those a grant names included, sync, telemetry once its user
 agreed to it, end-to-end encrypted
 saves, the apps' own backups, static libraries and differential updates (a newer version put
 together from the bytes of an older one, § 22). The server toolkit pairs devices, checks signed
@@ -382,7 +382,7 @@ const peers = await discoverPeers([directedBroadcast("192.168.1.20", 24)], { ser
 await client.downloadAppTo(app, "frostline.nsp", { peers, mirrors: true, onSource: (s) => console.log(s) });
 ```
 
-- A file comes from peers holding it (with a grant, two at most), then the
+- A file comes from the mirrors the grant names (below), then peers holding it (with a grant, two at most), then the
   app's mirrors, then the server: whatever a source serves is checked by
   the file's size and SHA-256 before anything is kept, a source that gives
   more bytes than the size is stopped, and one that fails is passed by
@@ -427,6 +427,50 @@ await client.downloadAppTo(app, "frostline.nsp", { peers, mirrors: true, onSourc
 const client = new NodeLanternClient(url, {
   askPeer: async (q) => (await dialog(q.warning, q.presented)) ?? "refuse", // "trust-once" | "pin" | "refuse"
 });
+```
+
+### Mirrors that ask for a grant
+
+A server may name, in the answer to a file's grant, mirrors that serve it to whoever holds the grant (§ 19.7). Once the
+handshake is read, every download of an app or a package asks for a grant and tries those first; the server is always the
+last source, so its own answer is the only error:
+
+```ts
+const mirrorMemory = new MirrorMemory(); // what is learnt of the mirrors, for an hour: share one between the clients of a server
+const client = new NodeLanternClient(url, {
+  mirrorMemory,
+  onSourceFailure: (f) => log(f.kind, f.url, f.lied, f.error),
+});
+await client.handshake();
+await client.downloadAppTo(app, "frostline.nsz", { onSource: (from) => console.log(from) }); // "source", "peer", "mirror" or "server"
+```
+
+- The file is read as ranges of 64 MiB, and each chunk checked by the server's index (`app.chunks`) before it is
+  written: a mirror that fails costs one chunk, and the next one goes on from there. After a cut, the next call checks
+  what the sink holds (the `.part`) and reads the rest. A file without an index is checked at its end, and read again
+  without the mirrors that gave it when it is wrong.
+- A mirror that lies is left at once, and for an hour for other files; one that refuses, redirects, stops, says nothing
+  for 10 seconds or slows down is left for this file. After a `403`, another grant is asked for, once.
+- From 100 MB, the first three are measured with bytes the file needs anyway, and another than the first is kept only
+  when it is twice as fast.
+- A mirror gets the grant and nothing else. When the server gives its `spki`, that key is what its certificate must have
+  (the node transport checks it before it sends a byte; `fetch()` cannot, and leaves that mirror out); otherwise the CA
+  store decides, and nobody is asked.
+- `{ named: false }` leaves them out. `downloadWithSeeds()` and `downloadPackage()` read from the same places.
+- Each one left is told to `onSourceFailure`; without it, a mirror that lied goes to `console.warn`, the others to
+  `console.debug`. A sink of your own may have `truncate(size)`, to keep what was right of a cut download.
+
+An installer that takes a file as it comes (§ 22.5) uses `readChecked()`: whole chunks, each checked before it is given.
+What it installs becomes final only once the loop ended without an error:
+
+```ts
+try {
+  for await (const chunk of client.readChecked(app)) await install.write(chunk);
+  await install.commit();
+} catch (e) {
+  await install.undo(); // IntegrityError: the whole file is not the document's
+  throw e; // chunks.UnusableIndex, before any chunk: no index, use downloadApp()
+}
 ```
 
 ### Sync
@@ -671,7 +715,8 @@ bytes came from it (`resumed`, part of `reused`). `StaticLibrary.downloadWithSee
 library whose source gives ranges (`HttpStaticSource`, `FileStaticSource`).
 The pieces are public in `chunks`: `cut`, `chunkSizeFor`, `chunkIndex`,
 `chunksRef`, `readChunkIndex`, `deltaPlan`, `rangesOf`, `assemble`,
-`assembleInto`.
+`assembleInto`; `fixedChunkIndex` makes an index by `lantern-fixed-1` from any
+async iterable, and `checkedChunks` checks a stream by an index, with no network.
 
 ### In a browser
 
@@ -1173,7 +1218,36 @@ its SHA-256 to the holder of a grant that verifies by its server's
 `peers.key`, to its own networks only, `slots` downloads at once and a few
 requests a second per address (429 beyond), problem+json without
 `WWW-Authenticate`; `peerFiles()` finds which of a folder's files are its
-server's, and `discovery()` answers the datagrams that ask for peers.
+server's, and `discovery()` answers the datagrams that ask for peers. With
+`mirror: true` it is a mirror its server names (below): any network, up to 256
+`slots`, still a grant for each file, and no answer to discovery. It speaks
+plain HTTP: on the internet, put it behind a proxy that has a certificate.
+
+### Mirrors the server names
+
+`peers.sources` names, in the answer to a grant, mirrors that serve the file to its holder (§ 19.7):
+
+```ts
+import { LanternApp, spread } from "lantern-protocol/server";
+
+new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  peers: {
+    seed: GRANT_SEED, // for grants alone
+    sources: (q) => {
+      // Name only a mirror that holds these bytes and checked them
+      const held = mirrors.filter((m) => m.checked.has(q.sha256));
+      const named = held.map((m) => ({ url: `${m.url}/v1/blobs/sha256/${q.sha256}`, spki: m.spki, load: m.load }));
+      return spread(named, q); // the least busy first, and not the same one for everybody
+    },
+  },
+});
+```
+
+The first one named is the default: to have a mirror used, name it first, or alone. The server keeps eight at most,
+leaves out (and tells `onError`) an address or an `spki` that is not one, and names a private address to a caller of a
+private network alone. A function that fails costs no grant.
 
 ### What the server says of itself
 
@@ -1198,7 +1272,10 @@ or one per language, given in the best the caller accepts.
 
 `MemoryLibrary` cuts every app and package of 128 KiB to 64 MiB into chunks
 when it is added (`new MemoryLibrary({ deltas: { min, max } })`, or `deltas:
-false` for none), once per SHA-256, and gives it `chunks`; the toolkit serves
+false` for none), once per SHA-256, and gives it `chunks`; `deltas: { fixed:
+true }` cuts every 4 MiB instead (`lantern-fixed-1`, § 22.4), files of any size
+and in one read, which is enough to check what a mirror sends, but finds far
+less of what a device already holds; the toolkit serves
 the index at `GET <base>/v1/chunks/sha256/{hex}` (scope `library`, the
 caller's platform and rating cap as for the file, `404` otherwise) and offers
 `features.deltas`. A library of your own implements `chunks(sha256)` (the
@@ -1285,9 +1362,8 @@ and `GenerationChanged` (sync). All derive from `LanternError`.
 - Pinning in a browser: impossible (above).
 - Images of a library's folder served on the server's own origin (SPEC.md
   § 7.1's `media` route): a title's `icon` and the like stay external.
-- A download that keeps the chunks it checked to resume with after a lost
-  connection (SPEC.md § 22.3 leaves it to the client): a delta download that
-  fails reads the whole file.
+- A mirror program: `PeerServer` serves files it is given, and fetches none.
+  `python -m lantern.peer --mirror` is one.
 - Drawing the QR code of `verifyComplete` or of a save key: the client gives
   their text.
 - Installing: the library says what to write and where, and checks it; it

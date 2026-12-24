@@ -7,6 +7,7 @@
  */
 
 import * as m from "../model.ts";
+import { readSources } from "../sources.ts";
 
 /** Genres of a title or a homebrew (SPEC.md § 7.1). */
 export const GENRES = [
@@ -1403,7 +1404,7 @@ export function readGrant(value: unknown, where = "Grant"): Grant {
   m.req(o, "size", where, m.int);
   m.req(o, "grant", where, m.str);
   m.req(o, "expires", where, m.str);
-  m.lenient(o, "sources", where, m.list(readGrantSource));
+  if (o["sources"] !== undefined) o["sources"] = readSources(o["sources"]);
   return o as unknown as Grant;
 }
 

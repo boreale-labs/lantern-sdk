@@ -13,7 +13,8 @@
  * administrators (MemoryMessageStore) and what its consoles say of themselves
  * once their user agreed (telemetry, MemoryTelemetryStore), from which it
  * ranks its games (countRankings());
- * PeerServer is a console's sharing (§ 19.4). The
+ * PeerServer is a console's sharing (§ 19.4), or a mirror that asks for a
+ * grant (§ 19.7), which a server names in its grants (spread()). The
  * pieces it is made of (problem+json, cursors, files with ranges and digests,
  * the platform filter, the pairing desk, LAN discovery) are usable on their own.
  */
@@ -163,6 +164,7 @@ export {
   saveContentType,
   type UploadState,
 } from "./saves.ts";
+export { type SourceNamer, type SourceQuery, spread } from "./sources.ts";
 export { MemorySyncStore, publicItem, type SentItem, type StoredItem, type SyncStore } from "./sync.ts";
 export {
   historyOf,

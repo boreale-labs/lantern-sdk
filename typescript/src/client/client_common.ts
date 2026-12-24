@@ -13,6 +13,7 @@ import type { SystemCheck } from "../system.ts";
 import { WORDS_MAX } from "../variants.ts";
 import { FAMILIES, isPlatform } from "../vocabulary.ts";
 import type { DeltaReport } from "./delta.ts";
+import type { MirrorMemory, OriginKind, SourceFailure } from "./route.ts";
 import type { Credentials, RequestSigner, Transport } from "./transport.ts";
 
 export const VERSION = "0.5.0"; // x-release-please-version (the SDK's one version: RELEASING.md)
@@ -85,6 +86,16 @@ export interface ClientOptions {
    * it, nobody can be asked (a transfer in the background) and the client refuses: the file comes from its server.
    */
   askPeer?: PeerAsker;
+  /**
+   * What this client learns of the mirrors its server names (SPEC.md § 19.7): which lied, and how fast each was. Its
+   * own by default; clients of one server may share one.
+   */
+  mirrorMemory?: MirrorMemory;
+  /**
+   * Told of each mirror or peer that failed and was left, never with the grant; by default console.warn for one that
+   * gave other bytes than the server's, console.debug for the others.
+   */
+  onSourceFailure?: (failure: SourceFailure) => void;
 }
 
 /** What a client tells its user about a peer in a state that asks (SPEC.md § 19.6, L-19.6-3). */
@@ -183,14 +194,22 @@ export interface SaveOptions {
   platform?: string;
 }
 
-/** Where else a file may come from (SPEC.md § 19): its mirrors, peers that hold it; the server last. */
+/** Where else a file may come from (SPEC.md § 19): mirrors its grant names, peers that hold it, its mirrors; the server last. */
 export interface SourceOptions {
-  /** Try the file's mirrors first (false by default). */
+  /**
+   * Read from the mirrors the server names in the file's grant (SPEC.md § 19.7): true by default, once the handshake of
+   * a server that gives grants was read. `false` asks for no grant on their account.
+   */
+  named?: boolean;
+  /** Try the file's own mirrors (§ 19.2) before the server (false by default). */
   mirrors?: boolean;
   /** Peers to ask first, with a grant of the server (at most 2 are read from). */
   peers?: readonly Peer[];
-  /** Told where the file came from, and why each source before it was passed by. */
-  onSource?: (source: "peer" | "mirror" | "server", url: string, passed: { url: string; error: unknown }[]) => void;
+  /**
+   * Told where the file came from (`source`: a mirror its grant names; the last that served, when there were several),
+   * and why each one before it was passed by.
+   */
+  onSource?: (source: OriginKind, url: string, passed: { url: string; error: unknown }[]) => void;
   /**
    * The device's system version, dotted, in the profile's numbering (`17.0.2`). With it, an app that asks for a newer
    * system (`min_system`, SPEC.md § 6.1) is checked before anything is downloaded (L-6.1-8). Without it, or with one

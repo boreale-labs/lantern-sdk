@@ -29,6 +29,7 @@ import {
   trimSlashes,
   USER_AGENT,
 } from "./client_common.ts";
+import { MirrorMemory, type SourceFailure } from "./route.ts";
 import {
   BearerToken,
   DeviceSigner,
@@ -39,6 +40,18 @@ import {
   type Transport,
   type TransportRequest,
 } from "./transport.ts";
+
+/** One line for a mirror or a peer left for a file: where and which bytes, never the grant. */
+function logSourceFailure(f: SourceFailure): void {
+  // On one line: a server chose the address, and the error may quote it.
+  const line = (text: string) => printable(text, 300).replaceAll("\n", " ");
+  const why = line(f.error instanceof Error ? f.error.message : String(f.error));
+  const what = `at byte ${f.offset} of ${f.sha256.slice(0, 12)}…: ${why}`;
+  const from = `${f.kind} ${line(f.url)}`;
+  if (f.lied) console.warn(`lantern: the ${from} gave other bytes than its server's, ${what}`);
+  // biome-ignore lint/suspicious/noConsole: a debug line, for whoever looks why a mirror does not serve
+  else console.debug(`lantern: the ${from} is left, ${what}`);
+}
 
 /** The state, the plumbing of every call and the handshake. Composed with the other families into LanternClient (client.ts). */
 export abstract class ClientBase {
@@ -69,6 +82,9 @@ export abstract class ClientBase {
   /** The peers the user let this client use (SPEC.md § 19.6) and who asks the user about one that needs it. */
   readonly peerPins: PeerPins;
   protected readonly askPeer: PeerAsker | undefined;
+  /** What was learnt of the mirrors the server names (SPEC.md § 19.7). */
+  readonly mirrorMemory: MirrorMemory;
+  protected readonly onSourceFailure: (failure: SourceFailure) => void;
   protected sync: SyncState | undefined;
   protected readonly extractable: boolean;
   protected readonly onDeprecation: (d: Deprecation) => void;
@@ -123,6 +139,8 @@ export abstract class ClientBase {
     this.elsewhere = options.elsewhere ?? (() => new FetchTransport());
     this.peerPins = options.peerPins ?? new MemoryPeerPins();
     this.askPeer = options.askPeer;
+    this.mirrorMemory = options.mirrorMemory ?? new MirrorMemory();
+    this.onSourceFailure = options.onSourceFailure ?? logSourceFailure;
     if (zone !== undefined) {
       if (this.transport.useZone === undefined)
         throw new Unsupported(

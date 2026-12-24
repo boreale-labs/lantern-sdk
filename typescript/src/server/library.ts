@@ -10,7 +10,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { toBase64Url } from "../bytes.ts";
 import * as chunks from "../chunks.ts";
 import type {
@@ -47,6 +47,17 @@ const IMAGE_TYPES = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", g
 /** The sizes of the files cut into chunks by default (SPEC.md § 22.1): a smaller one gains nothing, a larger one takes long to cut. */
 export const DELTAS_MIN = 128 << 10;
 export const DELTAS_MAX = 64 << 20;
+
+/** A file's bytes, a piece at a time. */
+function* piecesOf(path: string): Generator<Uint8Array> {
+  const file = openSync(path, "r");
+  try {
+    const piece = new Uint8Array(1 << 20);
+    for (let n = readSync(file, piece); n > 0; n = readSync(file, piece)) yield piece.subarray(0, n);
+  } finally {
+    closeSync(file);
+  }
+}
 
 /**
  * The caller, as `authenticate` (or the server's Accounts) resolves it: its
@@ -259,7 +270,10 @@ export class MemoryLibrary implements Library, Journal {
 
   /**
    * `deltas`: the sizes of the files cut into chunks, `min` to `max` bytes (128 KiB to 64 MiB by default), each
-   * one's index made once, by its SHA-256 (SPEC.md § 22); `false`: no file is, and the family is not offered.
+   * one's index made once, by its SHA-256 (SPEC.md § 22); `false`: no file is, and the family is not offered. `fixed`
+   * cuts by `lantern-fixed-1` (§ 22.4) instead, in chunks of that many bytes (`true`: 4 MiB), in one read of each file
+   * and none of it held, so a file of any size by default: it serves to check a file as it comes from a mirror, while
+   * two versions share few of these chunks.
    */
   constructor(
     options: {
@@ -267,11 +281,17 @@ export class MemoryLibrary implements Library, Journal {
       families?: Iterable<string>;
       /** `false`: no journal (the family `changes` is not offered); a `ChangeLog` to record in it (default: in memory). */
       journal?: boolean | ChangeLog;
-      deltas?: false | { min?: number; max?: number };
+      deltas?: false | { min?: number; max?: number; fixed?: boolean | number };
     } = {},
   ) {
     this.base = trimTrailingSlashes(options.base ?? "/api/lantern");
-    this.#deltas = options.deltas === false ? undefined : { min: DELTAS_MIN, max: DELTAS_MAX, ...options.deltas };
+    if (options.deltas !== false) {
+      const { fixed: asked, ...sizes } = options.deltas ?? {};
+      const fixed = asked === true ? chunks.FIXED_SIZE : asked || undefined;
+      if (fixed !== undefined) chunks.bounds(fixed); // RangeError for a size no chunker has
+      const max = fixed === undefined ? DELTAS_MAX : fixed * chunks.CHUNKS_LIMIT;
+      this.#deltas = { min: DELTAS_MIN, max, ...sizes, fixed };
+    }
     const families = new Set(options.families ?? LIBRARY_FAMILIES);
     if (this.#deltas === undefined) families.delete("deltas");
     this.families = families;
@@ -283,7 +303,7 @@ export class MemoryLibrary implements Library, Journal {
           : new MemoryJournal();
   }
 
-  readonly #deltas: { min: number; max: number } | undefined;
+  readonly #deltas: { min: number; max: number; fixed: number | undefined } | undefined;
   readonly #indexes = new Map<string, Uint8Array>();
 
   /**
@@ -294,8 +314,21 @@ export class MemoryLibrary implements Library, Journal {
   chunkReference(file: FileRef): ChunksRef | undefined {
     const limits = this.#deltas;
     if (limits === undefined || file.size < limits.min || file.size > limits.max) return undefined;
-    if (chunks.chunkSizeFor(file.size) === undefined) return undefined;
+    const { fixed } = limits;
+    if (fixed === undefined ? chunks.chunkSizeFor(file.size) === undefined : file.size > fixed * chunks.CHUNKS_LIMIT)
+      return undefined;
     let raw = this.#indexes.get(file.sha256);
+    if (raw === undefined && fixed !== undefined) {
+      let made: ReturnType<typeof chunks.fixedChunkIndexSync>;
+      try {
+        made = chunks.fixedChunkIndexSync(file.data ?? piecesOf(file.path), fixed, { hash: nodeSha256 });
+      } catch {
+        return undefined;
+      }
+      if (made.document.sha256 !== file.sha256) return undefined; // not the bytes it says: no index
+      raw = made.bytes;
+      this.#indexes.set(file.sha256, raw);
+    }
     if (raw === undefined) {
       let data = file.data;
       if (data === undefined) {

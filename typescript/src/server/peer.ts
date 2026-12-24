@@ -50,6 +50,12 @@ export interface PeerOptions {
   files: ReadonlyMap<string, { path: string; size: number }>;
   /** The grant keys of the servers it paired with: {uid: their `peers.key`, 32 bytes or base64}. */
   keys: Readonly<Record<string, Uint8Array | string>>;
+  /**
+   * Serve as a mirror its server names in its grants (SPEC.md § 19.7) instead of a peer of the LAN: any network is
+   * answered, still to the holder of a grant alone, with up to 256 slots (8), and nothing is found by discovery. Reached
+   * from the Internet, it speaks HTTPS: listen() keeps plain HTTP to a private network.
+   */
+  mirror?: boolean;
   /** Downloads at once, 1 to 8 (2). */
   slots?: number;
   /** Its base path (`/lantern`). */
@@ -64,6 +70,8 @@ export interface PeerOptions {
   clock?: () => number;
 }
 
+/** What a mirror may serve at once. */
+const MIRROR_SLOTS = 256;
 const ROUTE = /^\/v1\/blobs\/sha256\/([0-9a-f]{64})$/;
 
 /** The fingerprint of the certificate a peer serves: `cert` is the PEM (text or bytes) or the DER, or a list whose first is the leaf's. */
@@ -83,6 +91,8 @@ export class PeerServer {
   readonly files: ReadonlyMap<string, { path: string; size: number }>;
   readonly keys: Readonly<Record<string, Uint8Array | string>>;
   readonly slots: number;
+  /** Whether it is a mirror its server names, not a peer of the LAN. */
+  readonly mirror: boolean;
   readonly base: string;
   readonly name: string;
   readonly uid: string;
@@ -94,8 +104,10 @@ export class PeerServer {
   #spki: string | undefined;
 
   constructor(options: PeerOptions) {
-    const slots = options.slots ?? 2;
-    if (!Number.isInteger(slots) || slots < 1 || slots > 8) throw new RangeError("slots is 1 to 8 (SPEC.md § 19.4)");
+    this.mirror = options.mirror ?? false;
+    const slots = options.slots ?? (this.mirror ? 8 : 2);
+    if (!Number.isInteger(slots) || slots < 1 || slots > (this.mirror ? MIRROR_SLOTS : 8))
+      throw new RangeError(`slots is 1 to 8 (SPEC.md § 19.4), to ${MIRROR_SLOTS} for a mirror`);
     this.files = options.files;
     this.keys = options.keys;
     this.slots = slots;
@@ -132,7 +144,7 @@ export class PeerServer {
   /** The answer to a request; `release()` once its body is sent (a slot is held while it is). */
   async handle(request: ServerRequest): Promise<{ response: ServerResponse; release: () => void }> {
     const none = (): void => undefined;
-    if (!isLocalAddress(request.remote))
+    if (!this.mirror && !isLocalAddress(request.remote))
       return {
         response: this.#problem(request, 403, "forbidden", "A peer answers its own networks only."),
         release: none,
@@ -277,6 +289,7 @@ export class PeerServer {
   advertiseDnssd(
     options: Omit<DnssdOptions, "service" | "name" | "port" | "txt"> & { port?: number } = {},
   ): Promise<DnssdAdvertiser> {
+    if (this.mirror) throw new RangeError("a mirror is named by its server, not found on the network");
     const { port, ...rest } = options;
     const served = port ?? this.#port;
     if (served === 0) throw new RangeError("advertiseDnssd() needs a port: listen() first, or give one");
@@ -298,7 +311,7 @@ export class PeerServer {
 
   /** Its reply to a discovery datagram (§ 19.5): only to one that asks for peers, from its own networks. */
   reply(data: Uint8Array, address: string): Uint8Array | undefined {
-    if (data.length > DATAGRAM || !isLocalAddress(address)) return undefined;
+    if (this.mirror || data.length > DATAGRAM || !isLocalAddress(address)) return undefined; // a mirror is named, not found
     let doc: unknown;
     try {
       doc = JSON.parse(fromUtf8(data));

@@ -80,8 +80,13 @@ const IGNORED = new Set([
   "Message.image",
   "Message.actions",
   "Message.targets",
-  "Grant.sources",
 ]);
+
+/** The fields read by a function of the library's own, not by their type's reader: what replaces the generated line. */
+const OWN_READERS: Readonly<Record<string, string>> = {
+  // A source that cannot be used is skipped, and the others kept (SPEC.md § 19.7, L-19.7-5).
+  "Grant.sources": 'if (o["sources"] !== undefined) o["sources"] = readSources(o["sources"]);',
+};
 // The vocabularies the schemas enumerate, by where they are.
 const VOCABULARIES: Record<string, [string, string[], string]> = {
   GENRES: ["common", ["$defs", "genre", "enum"], "Genres of a title or a homebrew (SPEC.md § 7.1)."],
@@ -304,6 +309,7 @@ class Generator {
       " */",
       "",
       'import * as m from "../model.ts";',
+      'import { readSources } from "../sources.ts";',
       "",
     ];
     for (const [name, path] of Object.entries(VOCABULARIES)) {
@@ -348,6 +354,11 @@ class Generator {
     );
     out.push("  const o = m.obj(value, where);");
     for (const f of model.fields) {
+      const own = OWN_READERS[`${model.name}.${f.key}`];
+      if (own !== undefined) {
+        out.push(`  ${own}`);
+        continue;
+      }
       const read = f.required ? "req" : IGNORED.has(`${model.name}.${f.key}`) ? "lenient" : "opt";
       out.push(`  m.${read}(o, ${JSON.stringify(f.key)}, where, ${f.type.check});`);
     }

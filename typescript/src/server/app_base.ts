@@ -87,6 +87,7 @@ import {
 } from "./rankings.ts";
 import { MemoryRequestStore, type RequestStore } from "./requests.ts";
 import { MemorySaveStore, type SaveStore } from "./saves.ts";
+import type { SourceNamer } from "./sources.ts";
 import { MemorySyncStore, type SyncStore } from "./sync.ts";
 import { MemoryTelemetryStore, TELEMETRY_MOST, TelemetryRecords } from "./telemetry.ts";
 import { Underway } from "./underway.ts";
@@ -167,6 +168,8 @@ export abstract class AppBase {
   /** The routes going away (SPEC.md § 3.4), by path below the base. */
   readonly deprecated: ReadonlyMap<string, Deprecated>;
   protected readonly grantKey: Promise<ed25519.KeyPair> | undefined;
+  /** Names the mirrors of a grant's answer (SPEC.md § 19.7). */
+  protected readonly sourceNamer: SourceNamer | undefined;
   protected readonly open = new Map<string, number>();
   onError: (error: unknown) => void;
 
@@ -258,6 +261,7 @@ export abstract class AppBase {
           : ed25519.generate()
         : undefined;
     this.grantKey?.catch(() => undefined);
+    this.sourceNamer = options.peers?.sources;
     this.saveStore = options.saves === true ? new MemorySaveStore() : options.saves;
     this.saveSize = options.saveSize ?? 1 << 30;
     this.saveBody = options.saveBody ?? Math.min(4 << 20, this.saveSize);

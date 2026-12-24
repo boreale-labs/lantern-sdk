@@ -397,6 +397,37 @@ describe("the malicious test server", () => {
   );
 
   when(
+    "sources-hostile",
+    "the mirrors a grant names that redirect, serve half a file or another one: each left, sent the grant and no token; the server's file taken",
+    async () => {
+      await scenario("sources-hostile", async (server) => {
+        const dest = join(folder, "sources.nsp");
+        const c = client(server);
+        await c.handshake();
+        const app = (await c.apps()).items[0];
+        assert.ok(app);
+        const sources: string[] = [];
+        await c.downloadAppTo(app, dest, { onSource: (s) => sources.push(s) });
+        assert.deepEqual(sources, ["server"]);
+        assert.equal(createHash("sha256").update(readFileSync(dest)).digest("hex"), app.sha256);
+        assert.ok(!existsSync(`${dest}.part`));
+        await c.close();
+        await until(() => requestsOf(server.log).at(-1)?.path === "/api/lantern/v1/files/f_frost");
+        const seen = requestsOf(server.log);
+        const asked = seen.filter((r) => r.path.startsWith("/source/"));
+        assert.deepEqual(
+          asked.map((r) => r.path),
+          ["/source/moved", "/source/half", "/source/other"],
+        );
+        assert.ok(asked.every((r) => r.grant !== null && r.authorization === null));
+        assert.ok(seen.every((r) => !r.path.startsWith("/elsewhere/")));
+        const last = seen.at(-1);
+        assert.deepEqual([last?.path, last?.grant], ["/api/lantern/v1/files/f_frost", null]);
+      });
+    },
+  );
+
+  when(
     "mirror-url-injection",
     "mirrors with a space or a control character in the URL: passed by, no header smuggled; the server's file taken",
     async () => {

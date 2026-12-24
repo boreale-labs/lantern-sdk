@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import * as dgram from "node:dgram";
 import { createReadStream } from "node:fs";
-import { chmod, type FileHandle, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { chmod, type FileHandle, mkdir, open, readFile, rename, stat, truncate, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isObject, type JSONObject, LanternError, SCHEMA } from "../base.ts";
 import {
@@ -127,6 +127,11 @@ export class FileSink implements DownloadSink {
   async reset(): Promise<void> {
     await this.#close();
     await unlink(this.part).catch(() => undefined);
+  }
+
+  async truncate(size: number): Promise<void> {
+    await this.#close();
+    await truncate(this.part, size);
   }
 
   async commit(): Promise<void> {

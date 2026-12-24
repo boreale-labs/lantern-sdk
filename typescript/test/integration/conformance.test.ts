@@ -22,7 +22,7 @@ import { Readable } from "node:stream";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
 import * as ed25519 from "../../src/ed25519.ts";
-import { bytes } from "../../src/index.ts";
+import { bytes, peers } from "../../src/index.ts";
 import { SqliteTelemetryStore } from "../../src/node/index.ts";
 import {
   DiscoveryResponder,
@@ -32,6 +32,7 @@ import {
   type MemoryLibrary,
   PeerServer,
   periodOf,
+  type SourceQuery,
 } from "../../src/server/index.ts";
 import { spkiSha256 } from "../../src/spki.ts";
 import { read as readTelemetry } from "../../src/telemetry.ts";
@@ -232,6 +233,8 @@ const WITH_TOKEN = [
   "events.rating-cap",
   "peers.handshake",
   "peers.grant",
+  "peers.sources",
+  "peers.sources-fetch",
   "peer.refused",
   "peer.serves",
   "peer.rate",
@@ -250,7 +253,9 @@ const LEVELS =
   "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas";
 
 /** A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4). */
-async function demoPeer(app: LanternApp): Promise<{ url: string; discoveryPort: number; close(): Promise<void> }> {
+async function demoPeer(
+  app: LanternApp,
+): Promise<{ url: string; mirror: string; discoveryPort: number; close(): Promise<void> }> {
   const lib = app.library as MemoryLibrary;
   const files = new Map<string, { path: string; size: number }>();
   for (const a of lib.apps()) {
@@ -263,13 +268,17 @@ async function demoPeer(app: LanternApp): Promise<{ url: string; discoveryPort: 
   const key = (await ed25519.fromSeed(GRANT_SEED)).publicKey;
   const peer = new PeerServer({ files, keys: { [UID]: key } });
   const served = await peer.listen();
+  // The same files on a mirror the demo names in its grants (§ 19.7): peers.sources, peers.sources-fetch
+  const mirror = await new PeerServer({ files, keys: { [UID]: key }, mirror: true }).listen();
   // It answers discovery datagrams that ask for peers (§ 19.5), on a port of its own: peer.discovery
   const datagrams = await peer.discovery(0, "127.0.0.1");
   return {
     url: served.url,
+    mirror: mirror.url,
     discoveryPort: datagrams.port,
     close: async () => {
       datagrams.close();
+      await mirror.close();
       await served.close();
     },
   };
@@ -327,7 +336,7 @@ async function suite(
     join(SPEC, "conformance", "run.py"),
     url,
     ...(token ? ["--token", DEMO_TOKEN, "--key", keyFile, "--admin-writes"] : []),
-    ...(peer !== undefined ? ["--peer", peer] : []),
+    ...(peer !== undefined ? ["--peer", peer, "--fetch-mirrors"] : []),
     "--origin",
     DEMO_ORIGIN,
     ...extra,
@@ -345,9 +354,12 @@ for (const adapter of ["node:http", "fetchHandler"]) {
   describe(`the conformance suite against the demo, through ${adapter}`, () => {
     for (const token of [false, true]) {
       test(token ? "with a token bound to its key" : "anonymously", async () => {
-        const app = await makeLantern({}, { deltas: true, variants: true });
+        let mirror: string | undefined;
+        const sources = (q: SourceQuery) => (mirror === undefined ? [] : [{ url: peers.blobUrl(mirror, q.sha256) }]);
+        const app = await makeLantern({ peers: { seed: GRANT_SEED, sources } }, { deltas: true, variants: true });
         const served = adapter === "node:http" ? await listen(app) : await overFetch(app);
         const peer = token ? await demoPeer(app) : undefined;
+        mirror = peer?.mirror;
         const responder =
           peer !== undefined
             ? await DiscoveryResponder.start(app, {
