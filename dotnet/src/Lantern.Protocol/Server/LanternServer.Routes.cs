@@ -103,13 +103,42 @@ public sealed partial class LanternServer
         }
 
         var file = await _library.FileAsync(id, ct).ConfigureAwait(false);
+        // Asked first: what it refuses opens no file
+        var pace = request.Method == "GET" ? await PaceAsync(request, caller, file, ct).ConfigureAwait(false) : null;
         var reply = ServeFile(request, file);
+        if (pace is not null)
+        {
+            reply.Headers.Set(Transfers.PaceHeader, pace);
+        }
+
         if (request.Method == "GET")
         {
             await NoteDownloadAsync(caller, id).ConfigureAwait(false);
         }
 
         return reply;
+    }
+
+    /// <summary>The <c>Lantern-Pace</c> of a file's answer (SPEC.md § 6.7), <c>null</c> for none: a hint, so what fails here costs no file.</summary>
+    private async Task<string?> PaceAsync(ServerRequest request, Caller caller, LibraryFile file, CancellationToken ct)
+    {
+        if (_pace is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var pace = await _pace(new PaceQuery(file.Sha256, file.Size, AddressOf(request), caller.Name, caller.DeviceId), ct).ConfigureAwait(false);
+            return (caller.State == CallerState.Anonymous ? pace?.ToldToAnyone() : pace)?.Header();
+        }
+        catch (Exception error) when (error is not ServerProblemException && (error is not OperationCanceledException || !ct.IsCancellationRequested))
+#pragma warning disable CA1031 // the application's function: whatever it throws
+        {
+            _onError?.Invoke(request, error);
+            return null;
+        }
+#pragma warning restore CA1031
     }
 
     private async Task<bool> FileHiddenAsync(Caller caller, string id, CancellationToken ct)

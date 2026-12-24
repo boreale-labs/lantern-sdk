@@ -737,6 +737,36 @@ public sealed class ServerTelemetryTests
         Assert.Empty(await home.KeptAsync());
     });
 
+    /// <summary>L-5.10-64: from one document to the next, it would tell the days of its downloads.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task NoHistoryHoldsWhatSlowsAConsole(bool inFile) => RunAsync(inFile, All, async home =>
+    {
+        static JsonObject Slow(int downloads) => Historic(o => o["transfers"] = new JsonObject
+        {
+            ["first_week"] = "2026-W49",
+            ["last_week"] = "2026-W52",
+            ["groups"] = new JsonArray(new JsonObject
+            {
+                ["link"] = "wifi",
+                ["bars"] = 1,
+                ["downloads"] = downloads,
+                ["rate"] = 9400000,
+                ["slowed_by"] = new JsonObject { ["network"] = 2 },
+            }),
+        });
+
+        await home.SentAsync("lea", One, Slow(3), 201);
+        home.Now += Day;
+        await home.SentAsync("lea", One, Slow(4), 200);
+        var entry = await home.EntryAsync(One);
+        Assert.Equal(["system", "apps", "play", "transfers"], entry.Sections);
+        Assert.Equal(4, entry.Telemetry!.Transfers!.Groups[0].Downloads);
+        var held = await home.HistoryAsync();
+        Assert.DoesNotContain("9400000", held!.ToJson().ToJsonString(), StringComparison.Ordinal);
+    });
+
     /// <summary>L-5.10-36</summary>
     [Theory]
     [InlineData(false)]
@@ -856,11 +886,12 @@ public sealed class ServerTelemetryTests
                 LastWeek = "2026-W51",
                 Titles = [new TelemetryPlayTitles { TitleId = Game, Weeks = new Dictionary<string, long> { ["2026-W51"] = 340 } }],
             },
+            Transfers = Transfers.Section([], new DateOnly(2026, 12, 24)),
         };
         async Task<Telemetry> MadeAsync() => (await client.PlanTelemetryAsync(agreed)).Document(new ClientApp { Name = "ExampleShelf", Version = "2.7.0" }, content)!;
 
         var entry = await client.SendTelemetryAsync(Console, Shelf, await MadeAsync(), agreed);
-        Assert.Equal(["system", "apps", "play"], entry.Sections);
+        Assert.Equal(["system", "apps", "play", "transfers"], entry.Sections);
         Assert.NotNull(entry.History);
         await client.SendTelemetryAsync(Other, Shelf, await MadeAsync(), agreed, "ps5");
         var listed = new List<string>();
@@ -877,7 +908,7 @@ public sealed class ServerTelemetryTests
 
         await client.StopTelemetryAsync(Console, Shelf, "play");
         agreed = agreed.Taking(await client.TelemetryEntryAsync(Console, Shelf));
-        Assert.Equal(["system", "apps", "homebrew"], agreed.Accepted.Sections);
+        Assert.Equal(["system", "apps", "homebrew", "transfers"], agreed.Accepted.Sections);
         var made = await MadeAsync();
         Assert.Null(made.Play);
         Assert.Equal(["play"], made.Refused);

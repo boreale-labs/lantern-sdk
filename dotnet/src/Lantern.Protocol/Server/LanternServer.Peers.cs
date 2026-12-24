@@ -100,6 +100,10 @@ public sealed partial class LanternServer
         ];
     }
 
+    // The caller's own address: not Unmap, which keeps the /64 of an IPv6 one.
+    private static string? AddressOf(ServerRequest request) =>
+        IPAddress.TryParse(request.Remote, out var ip) && ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : request.Remote;
+
     // The `sources` of a grant's answer, null for none: a mirror is a hint, so what fails here costs no grant.
     private async Task<IReadOnlyList<GrantSource>?> SourcesAsync(ServerRequest request, Caller caller, string sha, long size, CancellationToken ct)
     {
@@ -108,8 +112,8 @@ public sealed partial class LanternServer
             return null;
         }
 
-        // Not Unmap, which keeps the /64 of an IPv6 address: it is the caller's own that is private or not
-        var address = IPAddress.TryParse(request.Remote, out var ip) && ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : request.Remote;
+        // It is the caller's own address that is private or not
+        var address = AddressOf(request);
         IReadOnlyList<GrantSource> named;
         try
         {

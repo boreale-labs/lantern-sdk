@@ -103,15 +103,18 @@ public sealed class ProblemException : LanternException
     /// <summary><c>Retry-After</c>, in seconds, when the server said.</summary>
     public long? RetryAfter { get; }
 
+    /// <summary>What the server said of its pace (<c>Lantern-Pace</c>, SPEC.md § 6.7), when it did.</summary>
+    public Pace? Pace { get; private init; }
+
     /// <summary>Whether this is one of the signature refusals of SPEC.md § 5.4.</summary>
     public bool IsSignature => Kind is ProblemKind.SignatureRequired or ProblemKind.SignatureInvalid
         or ProblemKind.SignatureExpired or ProblemKind.SignatureReplayed;
 
     /// <summary>
     /// The error for an answer: its kind by status, its problem document when the body is one (an unreadable
-    /// body still gives the status). <paramref name="retryAfter"/> is the value of the <c>Retry-After</c> header.
+    /// body still gives the status). <paramref name="retryAfter"/> is the value of the <c>Retry-After</c> header, <paramref name="pace"/> that of <c>Lantern-Pace</c>.
     /// </summary>
-    public static ProblemException From(int status, ReadOnlySpan<byte> body, string? retryAfter = null)
+    public static ProblemException From(int status, ReadOnlySpan<byte> body, string? retryAfter = null, string? pace = null)
     {
         Problem? problem;
         try
@@ -132,7 +135,10 @@ public sealed class ProblemException : LanternException
             problem,
             code,
             string.IsNullOrEmpty(text) ? null : Text.Printable(text, DetailLimit),
-            Seconds(retryAfter));
+            Seconds(retryAfter))
+        {
+            Pace = Transfers.ReadPace(pace),
+        };
     }
 
     private static string Describe(int status, string? code, string? detail)

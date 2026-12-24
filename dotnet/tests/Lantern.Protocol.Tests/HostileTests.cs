@@ -391,6 +391,19 @@ public sealed class HostileTests : IDisposable
         Assert.Equal(("/api/lantern/v1/files/f_frost", null), (seen[^1].Path, seen[^1].Grant));
     }
 
+    // L-6.7-7, Annex B.2
+    [Fact]
+    public async Task AWaitOfYearsIsTheUsersToDecide()
+    {
+        var h = await Scenario("later-for-ever");
+        var client = ClientOf(h);
+        var app = (await All(client.AppsAsync())).First();
+        var error = await Assert.ThrowsAsync<ProblemException>(() => client.DownloadAppAsync(app, new MemorySink()));
+        Assert.Equal((ProblemKind.SlowDown, 999_999_999L, null), (error.Kind, error.RetryAfter, error.Pace));
+        var seen = await h.WaitForAsync(3);
+        Assert.Single(seen, r => r.Path.Contains("/files/", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task AFilePathWithAControlCharacterIsRefusedAndSmugglesNoHeader()
     {
@@ -456,7 +469,7 @@ public sealed class HostileTests : IDisposable
         Assert.NotEmpty(listed);
 
         // Those that some languages do not have yet, and that have their test here, are listed with --all
-        string[] awaited = ["message-image", "sources-hostile"];
+        string[] awaited = ["later-for-ever", "message-image", "sources-hostile"];
         var all = await ListedAsync("--all");
         Assert.All(awaited, n => Assert.Contains(n, all));
 
