@@ -39,16 +39,32 @@
 namespace lantern::detail
 {
 
+// An address, or a network of them: `bits` of `base`, whose addresses have `size` bits (32 or 128).
+struct Network
+{
+    std::array<std::uint8_t, 16> base {};
+    std::uint32_t bits = 0;
+    std::uint32_t size = 0;
+};
+
 // What a request changes in the server itself, behind one mutex: the nonces
 // taken (§ 5.4) and the requests per address (§ 5.2). Time is the injected
 // Clock's, in Unix seconds.
 struct AuthRuntime
 {
-    // "<keyid> <nonce>" -> when it may be forgotten
-    std::pmr::unordered_map<String, std::int64_t> nonces;
-    // keyid -> how many of `nonces` are its
-    std::pmr::unordered_map<String, std::uint32_t> nonce_counts;
-    std::int64_t next_prune = 0;
+    using Count = std::pair<const String, std::uint32_t>;
+    // When a nonce may be forgotten, and who it counts for: entries of the tables below, which stay in place
+    struct NonceEnd
+    {
+        std::int64_t until  = 0;
+        const String* nonce = nullptr;
+        Count* of_key       = nullptr;
+        Count* of_network   = nullptr; // null: an address that many clients share
+    };
+    std::pmr::unordered_set<String> nonces; // "<keyid> <nonce>"
+    std::pmr::unordered_map<String, std::uint32_t> nonce_counts; // keyid -> how many of `nonces` are its
+    std::pmr::unordered_map<String, std::uint32_t> nonce_networks; // limiter_key() -> how many are its
+    Vector<NonceEnd> nonce_ends; // a heap, the first to forget in front
     // address -> the seconds its recent events happened at
     std::pmr::unordered_map<String, Vector<std::int64_t>> pairing_hits;
     std::pmr::unordered_map<String, Vector<std::int64_t>> invitation_hits;
@@ -60,6 +76,8 @@ struct AuthRuntime
     explicit AuthRuntime(const Allocator& memory)
         : nonces(memory)
         , nonce_counts(memory)
+        , nonce_networks(memory)
+        , nonce_ends(memory)
         , pairing_hits(memory)
         , invitation_hits(memory)
     {
@@ -328,18 +346,20 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     Vector<std::pair<Ranking, Vector<ServerText>>> ranking_titles; // those the server's owner chose
     std::optional<AboutState> about;
     Vector<String> cors_origins;
-    bool cors_any                   = false;
-    bool hsts                       = false;
-    bool compression                = false;
-    std::uint32_t compression_min   = 0;
-    std::uint32_t hsts_max_age      = 0;
-    std::uint32_t page_limit        = 0;
-    std::uint32_t default_page_size = 0;
-    std::uint32_t cursor_lifetime   = 0;
-    bool require_auth               = false;
-    bool bound_only                 = false;
-    std::uint32_t skew              = 0;
-    std::uint32_t nonce_limit       = 0;
+    bool cors_any                     = false;
+    bool hsts                         = false;
+    bool compression                  = false;
+    std::uint32_t compression_min     = 0;
+    std::uint32_t hsts_max_age        = 0;
+    std::uint32_t page_limit          = 0;
+    std::uint32_t default_page_size   = 0;
+    std::uint32_t cursor_lifetime     = 0;
+    bool require_auth                 = false;
+    bool bound_only                   = false;
+    std::uint32_t skew                = 0;
+    std::uint32_t nonce_limit         = 0;
+    std::uint32_t nonce_network_limit = 0;
+    Vector<Network> trusted_proxies; // the reverse proxies whose X-Forwarded-For is believed
     String verify; // a path of this server (starting with /), or an absolute URL
     std::optional<Digest> spki;
     std::uint32_t token_lifetime      = 0;
@@ -446,6 +466,7 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
         , motd(memory)
         , ranking_titles(memory)
         , cors_origins(memory)
+        , trusted_proxies(memory)
         , verify(memory)
         , runtime(memory)
         , writing(memory)
@@ -1093,6 +1114,11 @@ void settle_if_pending(const ServerState& state);
 // epoch, floor and events are then those of the log.
 [[nodiscard]] Result<void> open_event_log(ServerState& state, RandomSource& random);
 void record_pairing_event(const ServerState& state, const PendingPairing& pairing);
+// "10.0.0.0/8", "192.0.2.7", "::1"; none for anything else.
+[[nodiscard]] std::optional<Network> parse_network(std::string_view text);
+// The request with `remote` the address of who asks: the caller's behind a trusted proxy, and `remote_shared`
+// when it is known to be a proxy's, or nobody's.
+[[nodiscard]] ServerRequest seen_by(const ServerState& state, const ServerRequest& request);
 // The address as text, an IPv4-mapped IPv6 one as its IPv4 address.
 [[nodiscard]] String plain_address(std::string_view remote, const Allocator& allocator);
 // The address a limit counts: an IPv4-mapped IPv6 address as its IPv4 one, any other IPv6 address as its /64

@@ -126,6 +126,7 @@ add_library(lantern
     src/server_message_parts.cpp
     src/server_messages.cpp
     src/server_missing.cpp
+    src/server_network.cpp
     src/server_params.cpp
     src/server_peers.cpp
     src/server_rankings.cpp

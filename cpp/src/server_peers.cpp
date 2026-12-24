@@ -56,15 +56,15 @@ bool on_private_network(std::string_view host) noexcept
 }
 
 // The sources to name (§ 19.7): those the app gives that a client can use (L-19.7-1), one at a private
-// address for a caller of a private network alone (L-19.7-4), 8 at most. A mirror is a hint: the app's
-// failure to name them costs no grant.
-Vector<GrantSource> sources_of(const ServerState& state, const SourceQuery& query)
+// address for a caller of a private network alone (L-19.7-4), which a proxy's address does not say, 8 at
+// most. A mirror is a hint: the app's failure to name them costs no grant.
+Vector<GrantSource> sources_of(const ServerState& state, const SourceQuery& query, bool shared)
 {
     Vector<GrantSource> out(state.allocator);
     auto named = state.sources->sources(query, state.allocator);
     if (!named)
         return out;
-    const bool near = on_private_network(query.address);
+    const bool near = !shared && on_private_network(query.address);
     for (GrantSource& source : *named)
     {
         if (out.size() == sources_limit)
@@ -154,7 +154,7 @@ Answer grant_route(
         query.address      = address;
         query.account      = caller.name;
         query.device_id    = caller.device_id;
-        const auto sources = sources_of(state, query);
+        const auto sources = sources_of(state, query, request.remote_shared);
         if (!sources.empty())
             write_sources(w, sources);
     }

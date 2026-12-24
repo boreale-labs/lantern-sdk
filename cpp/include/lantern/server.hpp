@@ -190,7 +190,13 @@ struct ServerRequest
     std::uint64_t stream_length = 0;
     std::string_view scheme; // "https" or "http", the one the request came by; empty: ServerOptions::scheme
     std::string_view target; // the request target as sent, path and query
-    std::string_view remote; // the caller's address, as text
+    // The caller's address, as text: the connection's. Behind a reverse proxy that is the proxy's: name it in
+    // ServerOptions::trusted_proxies, or give here the address it vouches for.
+    std::string_view remote;
+    // `remote` is known to be a proxy's, which many clients share: it has no share of the nonces of its own
+    // (ServerOptions::nonce_network_limit) and is not told of mirrors at private addresses. The server
+    // sees by itself that a proxy is one when it is named, or local and sends X-Forwarded-For or Forwarded.
+    bool remote_shared = false;
     // For a request the server held (ServerResponse::hold_ms), which the
     // adapter calls handle() with again, unchanged: `resumed` is true (the
     // signature of the first call was checked, and its nonce taken once) and
@@ -1051,8 +1057,19 @@ struct ServerOptions
     std::uint32_t skew = default_skew;
     // The most nonces kept at once; past it, a signed request is a 429 until
     // the oldest expire; one device key (`keyid`) holds a tenth of it at most, so that one device
-    // that signs without end is refused alone. A nonce is never forgotten early (L-5.4-9).
-    std::uint32_t nonce_limit = 65536;
+    // that signs without end is refused alone. A nonce is never forgotten early (L-5.4-9). Each takes some
+    // 250 bytes while it is kept: a server with little memory gives less.
+    std::uint32_t nonce_limit = 200'000;
+    // The most of them one network holds, an IPv4 address or an IPv6 /64, so that one who pairs many keys
+    // does not fill the memory alone; 0: a quarter of `nonce_limit`. An address known to be a proxy's
+    // (ServerRequest::remote_shared) has no limit of its own.
+    std::uint32_t nonce_network_limit = 0;
+    // The addresses and networks ("10.0.0.0/8", "192.0.2.7", "::1") of the reverse proxies in front of this
+    // server. The limits of pairing, of event streams and of nonces count by address: from one of these
+    // proxies, the caller is the rightmost address of X-Forwarded-For that is not a proxy's of the list, and
+    // from anyone else the header is not believed. An entry that is neither is a Category::usage. Read
+    // by create(), and not kept.
+    std::span<const std::string_view> trusted_proxies;
     // The approval page (§ 5.2, § 5.3): a path of this server, which then
     // shows the code and the short fingerprint of `spki` and approves
     // nothing, or an absolute URL of the app's own page.
