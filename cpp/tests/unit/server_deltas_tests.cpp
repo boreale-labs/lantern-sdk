@@ -668,3 +668,59 @@ TEST_CASE("deltas: a homebrew package of enough bytes carries chunks too, for it
     REQUIRE(gone);
     CHECK_FALSE(gone->has_value());
 }
+
+TEST_CASE("deltas: the indexes by lantern-fixed-1 are the vectors', from pieces of any size (L-22.4-1)")
+{
+    const std::string text = spec_file("vectors/chunks.json");
+    std::deque<std::string> keep;
+    const json::Document doc = parsed(text, keep);
+    std::size_t checked      = 0;
+    for (const json::Value& v : doc.root().find("fixed")->find("cases")->items())
+    {
+        CAPTURE(v.find("name")->text());
+        const Bytes content      = file_of(*v.find("file"));
+        const std::uint64_t size = *v.find("chunker")->find("size")->to_u64();
+        for (const std::size_t piece : { std::size_t { 1000 }, std::size_t { 65536 }, content.size() + 1 })
+        {
+            FixedIndexer indexer(size);
+            for (std::size_t at = 0; at < content.size(); at += piece)
+                indexer.update(std::span(content).subspan(at, std::min(piece, content.size() - at)));
+            const auto index = indexer.finish();
+            REQUIRE(index);
+            CHECK(write_chunk_index(*index) == v.find("index")->text());
+        }
+        ChunkingOptions chunking;
+        chunking.chunker       = Chunker::fixed;
+        chunking.chunker_size  = size;
+        chunking.min_file_size = 0;
+        if (!content.empty())
+        {
+            const Shelf shelf(chunking, content);
+            const auto served
+                = get(*shelf.server, "/chunks/sha256/" + std::string(v.find("file_sha256")->text()));
+            REQUIRE(served.status == 200);
+            CHECK(body_of(served) == v.find("index")->text());
+        }
+        ++checked;
+    }
+    CHECK(checked >= 4);
+}
+
+TEST_CASE("deltas: lantern-fixed-1 cuts chunks of 4 MiB unless told, and refuses what is not a size")
+{
+    const Bytes content(5'000'000);
+    ChunkingOptions chunking;
+    chunking.chunker = Chunker::fixed;
+    const Shelf shelf(chunking, content);
+    const std::string raw = body_of(get(*shelf.server, "/chunks/sha256/" + hex_of(Sha256::of(content))));
+    const auto index      = read_chunk_index(raw, nullptr, Sha256::of(content), content.size());
+    REQUIRE(index);
+    REQUIRE(*index);
+    CHECK((*index)->chunker == Chunker::fixed);
+    CHECK((*index)->chunker_size == cdc_size_most);
+    CHECK((*index)->chunks.size() == 2);
+
+    FixedIndexer wrong(100'000);
+    wrong.update(content);
+    CHECK_FALSE(wrong.finish());
+}

@@ -84,7 +84,9 @@
 //   the grant key's public half in the handshake (`peers.key`,
 //   `peers.grant_lifetime`) and the grants at <base>/v1/grants/sha256/<hex>,
 //   signed for an app or a homebrew package the caller may read. The peers
-//   themselves (§ 19.4) are consoles, not servers: PeerGate (peers.hpp);
+//   themselves (§ 19.4) are consoles, not servers: PeerGate (peers.hpp). With
+//   ServerOptions::sources, a grant names the mirrors that hold the file
+//   (§ 19.7, mirrors.hpp);
 // - with a SyncStore (sync_store.hpp) and accounts: the sync of § 20, for the
 //   scopes `sync.read` and `sync.write`: the overview with the device's id,
 //   the collections `wishes` and `installed` read whole or after a revision
@@ -100,10 +102,9 @@
 //
 // Approving a pairing is the app's, or an admin's: the app's own page, once
 // the user is signed in there, calls Server::approve_pairing(); an admin app
-// uses the administration API. Mirrors and the other families are not here yet: a
-// request for one is a route the server does not have (404), and the
-// handshake says so (`features`). Its announcement on the LAN is announce.hpp's. JSON is sent as it is
-// written, never compressed (§ 2.1 asks a server to, as a SHOULD).
+// uses the administration API. A family that is not offered is a route the
+// server does not have (404), and the handshake says so (`features`). Its announcement on the LAN is
+// announce.hpp's. JSON is sent as it is written, never compressed (§ 2.1 asks a server to, as a SHOULD).
 //
 // A Server keeps nothing that a request changes but what the AccountStore
 // keeps, the replay window and the limits per address, which it guards
@@ -124,6 +125,7 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/chunks.hpp>
 #include <lantern/device_key.hpp>
 #include <lantern/error.hpp>
 #include <lantern/http_signature.hpp>
@@ -142,6 +144,7 @@ namespace lantern
 class SaveStore;
 class AppBackupStore;
 class RequestStore;
+class SourceNamer;
 class SyncStore;
 
 // A request, as the adapter hands it over. It only looks at what the
@@ -593,6 +596,9 @@ struct ChunkingOptions
     std::uint64_t chunker_size = 0;
     // A file below this many bytes gets no `chunks` (a small one gains nothing).
     std::uint64_t min_file_size = std::uint64_t { 1 } << 20U;
+    // Chunker::fixed: `lantern-fixed-1` (§ 22.4), chunks of `chunker_size` bytes (0: 4 MiB), cheaper to make:
+    // enough to check what a mirror sends, while an update finds little of what a device already holds.
+    Chunker chunker = Chunker::cdc;
 };
 
 // A Library held in memory: a reference to read, the base of tests and
@@ -1066,6 +1072,9 @@ struct ServerOptions
     std::optional<std::array<std::uint8_t, 32>> grant_seed;
     // `peers.grant_lifetime`: the seconds a grant lives, 1 to 900.
     std::uint32_t grant_lifetime = 600;
+    // Names, in the answer to a grant, the mirrors that hold the file (§ 19.7, mirrors.hpp). Needs
+    // `grant_seed`; null: none. It must outlive the server.
+    SourceNamer* sources = nullptr;
     // Seconds a new token lives; 0: until it is revoked.
     std::uint32_t token_lifetime = 0;
     // A pairing's code: seconds between two polls (1 to 60), seconds it

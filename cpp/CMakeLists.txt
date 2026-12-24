@@ -105,6 +105,7 @@ add_library(lantern
     src/saves.cpp
     src/system.cpp
     src/variants.cpp
+    src/mirrors.cpp
     src/server.cpp
     src/server_about.cpp
     src/server_account.cpp
