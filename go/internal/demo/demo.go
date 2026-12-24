@@ -19,6 +19,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -467,3 +468,47 @@ func NewMirror() (*Mirror, error) {
 
 // URL is the address of the Android app's file at the mirror, when the mirror listens at origin (http://127.0.0.1:8092).
 func (m *Mirror) URL(origin string) string { return origin + m.file }
+
+// Blobs is a mirror that the demo server names in its grants (SPEC.md § 19.7): it serves the files of lib at
+// /blobs/sha256/{hex} to whoever holds a grant of the server uid, signed by GrantKey, and refuses the others.
+func Blobs(lib *server.MemoryLibrary, uid string) http.Handler {
+	keys := map[string]string{uid: base64.StdEncoding.EncodeToString(GrantKey().Public().(ed25519.PublicKey))}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /blobs/sha256/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		sha := r.PathValue("sha")
+		grant := lantern.VerifyGrant(r.Header.Get(lantern.GrantHeader), keys, time.Now().Unix())
+		if grant == nil || grant.SHA256 != sha {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"schema":1,"status":403,"code":"forbidden","title":"This file needs a grant"}`)
+			return
+		}
+		apps, err := lib.Apps(r.Context())
+		if err != nil {
+			http.Error(w, "", http.StatusInternalServerError)
+			return
+		}
+		for _, a := range apps {
+			if a.SHA256 != sha {
+				continue
+			}
+			file, err := lib.File(r.Context(), a.File[strings.LastIndexByte(a.File, '/')+1:])
+			if err != nil {
+				break
+			}
+			body, err := file.Open()
+			if err != nil {
+				break
+			}
+			defer body.Close()
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if sum, err := hex.DecodeString(sha); err == nil {
+				w.Header().Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum)+":")
+			}
+			http.ServeContent(w, r, "", time.Time{}, body)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	return mux
+}

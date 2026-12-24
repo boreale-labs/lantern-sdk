@@ -9,13 +9,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"iter"
 	"math/bits"
 	"sync"
 )
 
-// Differential updates (SPEC.md § 22): the chunker lantern-cdc-1 (§ 22.2), a file's chunk index
-// (§ 22.1), the check a client makes before it uses one (§ 22.3, L-22.3-1), and the plan of what
-// to take from the bytes a client holds (its seeds) and what to read.
+// Differential updates (SPEC.md § 22): the chunkers lantern-cdc-1 (§ 22.2) and lantern-fixed-1
+// (§ 22.4), a file's chunk index (§ 22.1), the check a client makes before it uses one (§ 22.3,
+// L-22.3-1), the plan of what to take from the bytes a client holds (its seeds) and what to read, and
+// a file given chunk by chunk as each is checked (§ 22.5).
 //
 //	doc, raw, _ := lantern.BuildChunkIndex(file, 0)                // a server's
 //	index, _ := lantern.ReadChunkIndex(raw, app.Chunks, app.SHA256, app.Size)   // a client's
@@ -24,6 +27,8 @@ import (
 // The limits and names of the family.
 const (
 	ChunkerAlgorithm = "lantern-cdc-1"
+	FixedChunker     = "lantern-fixed-1" // chunks of one size, the last apart (SPEC.md § 22.4)
+	FixedChunkSize   = 4 << 20           // the size § 22.4 advises for a large file
 	ChunkIndexSchema = 1
 	ChunksLimit      = 100000  // chunks in an index, at most (SPEC.md § 13)
 	ChunkIndexLimit  = 8 << 20 // an index's bytes, at most (SPEC.md § 13)
@@ -133,7 +138,7 @@ func ChunkSizeFor(length int64) int64 {
 	return 0
 }
 
-// ChunkList is a chunk index whose chunks are typed.
+// ChunkList is a chunk index whose chunks are typed. Alg is the chunker that cut it, ChunkerAlgorithm or FixedChunker.
 type ChunkList struct {
 	Schema    int64
 	SHA256    string
@@ -147,6 +152,37 @@ type ChunkList struct {
 type ChunkEntry struct {
 	Size   int64
 	SHA256 string
+}
+
+// longestChunk is the `max` of a chunker: the bytes of its longest chunk (SPEC.md § 22.2, § 22.4);
+// 0 for a chunker this library does not know.
+func longestChunk(alg string, size int64) int64 {
+	_, max, _, err := ChunkBounds(size)
+	switch {
+	case err != nil:
+		return 0
+	case alg == FixedChunker:
+		return size
+	case alg == ChunkerAlgorithm:
+		return max
+	}
+	return 0
+}
+
+// cutBy is data's chunks by the chunker alg of size.
+func cutBy(alg string, data []byte, size int64) ([]Cut, error) {
+	if alg != FixedChunker {
+		return CutFile(data, size)
+	}
+	if !validChunkerSize(size) {
+		_, _, _, err := ChunkBounds(size)
+		return nil, err
+	}
+	var out []Cut
+	for start, n := int64(0), int64(len(data)); start < n; start += size {
+		out = append(out, Cut{start, min(size, n-start)})
+	}
+	return out, nil
 }
 
 func hexSum(data []byte) string {
@@ -169,23 +205,67 @@ func BuildChunkIndex(data []byte, size int64) (*ChunkList, []byte, error) {
 		return nil, nil, err
 	}
 	list := &ChunkList{Schema: ChunkIndexSchema, SHA256: hexSum(data), Size: int64(len(data)), Alg: ChunkerAlgorithm, ChunkSize: size}
-	chunks := make([]any, 0, len(cuts))
 	for _, c := range cuts {
-		sum := hexSum(data[c.Offset : c.Offset+c.Length])
-		list.Chunks = append(list.Chunks, ChunkEntry{c.Length, sum})
-		chunks = append(chunks, []any{c.Length, sum})
+		list.Chunks = append(list.Chunks, ChunkEntry{c.Length, hexSum(data[c.Offset : c.Offset+c.Length])})
 	}
-	raw, err := Canonical(map[string]any{
-		"schema":  int64(ChunkIndexSchema),
-		"sha256":  list.SHA256,
-		"size":    list.Size,
-		"chunker": map[string]any{"alg": ChunkerAlgorithm, "size": size},
-		"chunks":  chunks,
-	})
+	raw, err := list.canonical()
 	if err != nil {
 		return nil, nil, err
 	}
 	return list, raw, nil
+}
+
+// BuildFixedIndex is the chunk index by lantern-fixed-1 (SPEC.md § 22.4) of the file r reads, made in one read of it
+// with its SHA-256 (the list's SHA256 and Size), whatever its size: its document and its canonical bytes. size is the
+// chunker's, FixedChunkSize when 0. It serves to check a file as it comes from a mirror (§ 22.5): two versions share
+// only the chunks that did not move, so a file that has an index by lantern-cdc-1 does better to keep it. An error for
+// a file too large for an index, 100,000 chunks.
+func BuildFixedIndex(r io.Reader, size int64) (*ChunkList, []byte, error) {
+	if size == 0 {
+		size = FixedChunkSize
+	}
+	if _, _, _, err := ChunkBounds(size); err != nil {
+		return nil, nil, err
+	}
+	list := &ChunkList{Schema: ChunkIndexSchema, Alg: FixedChunker, ChunkSize: size}
+	whole, chunk := NewSha256(), NewSha256()
+	for {
+		n, err := io.CopyN(io.MultiWriter(whole, chunk), r, size)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, nil, err
+		}
+		if n > 0 {
+			if len(list.Chunks) == ChunksLimit {
+				return nil, nil, errors.New("lantern: a file too large for a chunk index")
+			}
+			list.Chunks = append(list.Chunks, ChunkEntry{n, chunk.Hex()})
+			chunk = NewSha256()
+		}
+		if n < size {
+			break
+		}
+	}
+	list.SHA256, list.Size = whole.Hex(), whole.Size()
+	raw, err := list.canonical()
+	if err != nil {
+		return nil, nil, err
+	}
+	return list, raw, nil
+}
+
+// canonical is the index's document in canonical JSON (SPEC.md § 2.3).
+func (l *ChunkList) canonical() ([]byte, error) {
+	chunks := make([]any, len(l.Chunks))
+	for i, c := range l.Chunks {
+		chunks[i] = []any{c.Size, c.SHA256}
+	}
+	return Canonical(map[string]any{
+		"schema":  int64(ChunkIndexSchema),
+		"sha256":  l.SHA256,
+		"size":    l.Size,
+		"chunker": map[string]any{"alg": l.Alg, "size": l.ChunkSize},
+		"chunks":  chunks,
+	})
 }
 
 // ChunksRefFor is an app's or package's `chunks`: where the index is, and its size and SHA-256.
@@ -196,8 +276,8 @@ func ChunksRefFor(url string, index []byte) ChunksRef {
 // ReadChunkIndex is the index a client may use for the file of sha and size, from the bytes raw it
 // read at ref.URL (SPEC.md § 22.3, L-22.3-1): their size and SHA-256 those of ref, a document of
 // schema 1 (above it: absent), naming that file, by a chunker it knows, with chunks of 1 byte to
-// the chunker's max whose sizes add up to the file's, 100,000 at most, their SHA-256 in lower
-// case. An error that errors.Is(err, ErrUnusableIndex) otherwise.
+// the chunker's max (with lantern-fixed-1, all of its size but the last: L-22.4-1) whose sizes add up
+// to the file's, 100,000 at most, their SHA-256 in lower case. An error that errors.Is(err, ErrUnusableIndex) otherwise.
 func ReadChunkIndex(raw []byte, ref *ChunksRef, sha string, size int64) (*ChunkList, error) {
 	if ref == nil || !SHA256Pattern.MatchString(ref.SHA256) {
 		return nil, unusable("no chunk index to compare it with")
@@ -226,7 +306,8 @@ func ReadChunkIndex(raw []byte, ref *ChunksRef, sha string, size int64) (*ChunkL
 	chunker, _ := obj["chunker"].(map[string]any)
 	alg, _ := chunker["alg"].(string)
 	csize, ok := integer(chunker["size"])
-	if chunker == nil || alg != ChunkerAlgorithm || !ok || !validChunkerSize(csize) {
+	max := longestChunk(alg, csize)
+	if chunker == nil || !ok || max == 0 {
 		return nil, unusable("a chunker this client does not know")
 	}
 	gotSize, okSize := integer(obj["size"])
@@ -237,7 +318,6 @@ func ReadChunkIndex(raw []byte, ref *ChunksRef, sha string, size int64) (*ChunkL
 	if !ok || len(chunks) > ChunksLimit {
 		return nil, unusable("chunks: a list of %d at most", ChunksLimit)
 	}
-	_, max, _, _ := ChunkBounds(csize)
 	list := &ChunkList{Schema: schema, SHA256: sha, Size: size, Alg: alg, ChunkSize: csize, Chunks: make([]ChunkEntry, 0, len(chunks))}
 	var total int64
 	for _, c := range chunks {
@@ -255,6 +335,13 @@ func ReadChunkIndex(raw []byte, ref *ChunksRef, sha string, size int64) (*ChunkL
 	}
 	if total != size {
 		return nil, unusable("its chunks add up to %d bytes, not the file's %d", total, size)
+	}
+	if alg == FixedChunker && len(list.Chunks) > 0 {
+		for _, c := range list.Chunks[:len(list.Chunks)-1] {
+			if c.Size != csize { // L-22.4-1
+				return nil, unusable("%s: a chunk before the last of %d bytes, not %d", alg, c.Size, csize)
+			}
+		}
 	}
 	return list, nil
 }
@@ -281,9 +368,13 @@ type PlanEntry struct {
 // FromSeed says whether the chunk is taken from a seed.
 func (p PlanEntry) FromSeed() bool { return p.Seed >= 0 }
 
-// SeedChunks is where each chunk of a seed is: SHA-256 → the first place of those bytes.
+// SeedChunks is where each chunk of a seed is, cut by lantern-cdc-1: SHA-256 → the first place of those bytes.
 func SeedChunks(seed []byte, size int64) (map[string]Cut, error) {
-	cuts, err := CutFile(seed, size)
+	return seedChunks(ChunkerAlgorithm, seed, size)
+}
+
+func seedChunks(alg string, seed []byte, size int64) (map[string]Cut, error) {
+	cuts, err := cutBy(alg, seed, size)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +393,7 @@ func SeedChunks(seed []byte, size int64) (map[string]Cut, error) {
 func DeltaPlan(index *ChunkList, seeds [][]byte) ([]PlanEntry, error) {
 	found := make([]map[string]Cut, len(seeds))
 	for i, s := range seeds {
-		m, err := SeedChunks(s, index.ChunkSize)
+		m, err := seedChunks(index.Alg, s, index.ChunkSize)
 		if err != nil {
 			return nil, err
 		}
@@ -410,6 +501,44 @@ func Assemble(index *ChunkList, seeds [][]byte, plan []PlanEntry, read ReadRange
 		return fmt.Errorf("%w: the file put together does not match its sha256", ErrChunkRefused)
 	}
 	return nil
+}
+
+// CheckedChunks are the chunks of the file an index describes, from its bytes as r gives them, each held whole and
+// given only once its SHA-256 was checked (SPEC.md § 22.5, L-22.5-2): an installer may take them as they come. The
+// bytes are valid until the next one. It ends with an error that errors.Is(err, ErrChunkRefused) for a chunk that
+// fails, of which nothing is given (L-22.5-4), for more or fewer bytes than the file's, and at the end when the whole
+// file is not the index's: what was installed is then undone (L-22.5-3).
+func CheckedChunks(index *ChunkList, r io.Reader) iter.Seq2[[]byte, error] {
+	return func(yield func([]byte, error) bool) {
+		whole := NewSha256()
+		var held []byte
+		for _, c := range index.Chunks {
+			if int64(cap(held)) < c.Size {
+				held = make([]byte, c.Size)
+			}
+			held = held[:c.Size]
+			if _, err := io.ReadFull(r, held); err == io.EOF || err == io.ErrUnexpectedEOF {
+				yield(nil, fmt.Errorf("%w: the bytes end before the chunk at %d does", ErrChunkRefused, whole.Size()))
+				return
+			} else if err != nil {
+				yield(nil, err)
+				return
+			}
+			if hexSum(held) != c.SHA256 {
+				yield(nil, fmt.Errorf("%w: the chunk at %d does not match its SHA-256", ErrChunkRefused, whole.Size()))
+				return
+			}
+			_, _ = whole.Write(held)
+			if !yield(held, nil) {
+				return
+			}
+		}
+		if n, _ := io.ReadFull(r, make([]byte, 1)); n > 0 {
+			yield(nil, fmt.Errorf("%w: more bytes than the file's %d", ErrChunkRefused, whole.Size()))
+		} else if whole.Hex() != index.SHA256 {
+			yield(nil, fmt.Errorf("%w: the file its chunks make does not match its sha256", ErrChunkRefused))
+		}
+	}
 }
 
 func mustHex(s string) []byte {

@@ -104,6 +104,7 @@ pub mod rankings;
 mod requests;
 mod respond;
 mod saves;
+mod sources;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 #[cfg(feature = "sqlite")]
@@ -152,6 +153,7 @@ pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
 pub use rankings::Rankings;
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
 pub use saves::{MemorySaves, SAVE_SCHEME, SaveLimits, SaveOptions, SaveStore, UploadSession};
+pub use sources::{SourceNamer, SourceQuery, spread};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteActivity, SqliteMessages, SqliteTelemetry, StoreSchemaError};
 #[cfg(feature = "sqlite")]

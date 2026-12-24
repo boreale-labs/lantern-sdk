@@ -1142,7 +1142,7 @@ pub struct Grant {
     pub size: i64,
     pub grant: String,
     pub expires: String,
-    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::sources::lenient", skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<GrantSource>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]

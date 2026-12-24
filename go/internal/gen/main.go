@@ -83,6 +83,10 @@ var tolerant = map[[2]string]bool{
 	{"Grant", "sources"}:             true,
 }
 
+// ownTypes are the fields whose type is written by hand, for a reader the generated one does not have: a grant's
+// sources are read one by one, and those a client cannot use left out (SPEC.md § 19.7, L-19.7-5).
+var ownTypes = map[[2]string]string{{"Grant", "sources"}: "GrantSources"}
+
 type effective struct{ method, vocab, def, section, why string }
 
 // effectives are the fields of an open vocabulary, read through a method that
@@ -560,6 +564,9 @@ func (g *generator) source() string {
 			pointer := (f.t.kind == kScalar || f.t.kind == kModel || f.t.kind == kUnion) && (!f.required || f.t.nullable)
 			if pointer {
 				t = "*" + t
+			}
+			if own := ownTypes[[2]string{name, f.key}]; own != "" {
+				t = own
 			}
 			tag := fmt.Sprintf("json:%q", f.key)
 			var flags []string

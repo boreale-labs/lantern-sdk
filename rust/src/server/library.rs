@@ -15,6 +15,7 @@ use super::time::format_rfc3339;
 use sha2::{Digest, Sha256};
 
 use crate::bytes::{to_base64, to_hex};
+use crate::chunks::Chunker;
 use crate::client::Entropy;
 use crate::digest::sha256_hex;
 use crate::generated::models::{App, CheatSet, ChunksRef, Homebrew, RemovedTitle, Section, Title};
@@ -349,7 +350,9 @@ pub struct MemoryLibrary {
     /// Whether the library writes chunk indexes (SPEC.md § 22.1), and at which chunker size:
     /// the size each file's length suits when `None`.
     deltas: bool,
-    chunker: Option<u64>,
+    chunk_size: Option<u64>,
+    /// How the files are cut.
+    chunker: Chunker,
     log: Arc<dyn ChangeLog>,
     /// Taken after `state` by whoever takes both.
     logged: Mutex<Logged>,
@@ -454,7 +457,8 @@ impl MemoryLibrary {
             }),
             families: MEMORY_FAMILIES.to_vec(),
             deltas: false,
-            chunker: None,
+            chunk_size: None,
+            chunker: Chunker::Cdc,
             log: Arc::new(MemoryJournal::new(entropy.as_ref())),
             logged: Mutex::default(),
             entropy,
@@ -541,8 +545,19 @@ impl MemoryLibrary {
             ));
         }
         self.deltas = true;
-        self.chunker = size;
+        self.chunk_size = size;
         Ok(self)
+    }
+
+    /// Cuts the files added from now on, when the library writes indexes
+    /// ([`with_deltas`](Self::with_deltas)), with `chunker`:
+    /// [`Chunker::Cdc`], the default, whose chunks an update has in common with
+    /// the version before it, or [`Chunker::Fixed`] (SPEC.md § 22.4), cheaper to
+    /// cut, for files that no update shares and mirrors serve.
+    #[must_use]
+    pub fn with_chunker(mut self, chunker: Chunker) -> Self {
+        self.chunker = chunker;
+        self
     }
 
     /// The `chunks` of a file and the file of its index, when the library writes indexes and the
@@ -551,29 +566,21 @@ impl MemoryLibrary {
         if !self.deltas {
             return Ok(None);
         }
-        let Some(size) = self
-            .chunker
-            .or_else(|| crate::chunks::chunk_size_for(file.size))
-        else {
+        let Some(size) = self.chunk_size.or_else(|| self.chunker.size_for(file.size)) else {
             return Ok(None);
         };
         // A file shorter than a chunk gains nothing from an index (SPEC.md § 22.1)
         if file.size < size {
             return Ok(None);
         }
-        let mut data = Vec::new();
-        (file.open)()
-            .and_then(|source| {
-                source
-                    .take(file.size.saturating_add(1))
-                    .read_to_end(&mut data)
-            })
-            .map_err(|e| format!("cannot read the file to cut it: {e}"))?;
-        if data.len() as u64 != file.size || crate::digest::sha256_hex(&data) != file.sha256 {
+        let mut source =
+            (file.open)().map_err(|e| format!("cannot read the file to cut it: {e}"))?;
+        let (index, raw) =
+            crate::chunks::index_file(&mut source, file.size, self.chunker, Some(size))
+                .map_err(|e| e.to_string())?;
+        if index.sha256 != file.sha256 {
             return Err("the file is not the size and the SHA-256 it was given with".to_owned());
         }
-        let (_, raw) =
-            crate::chunks::build_chunk_index(&data, Some(size)).map_err(|e| e.to_string())?;
         let url = format!("{}/v1/chunks/sha256/{}", self.base, file.sha256);
         let reference = crate::chunks::chunks_ref_for(&url, &raw);
         let mut index = File::from_bytes(raw);

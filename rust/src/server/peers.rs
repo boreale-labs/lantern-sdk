@@ -12,6 +12,7 @@ use serde_json::Map;
 
 use super::auth::Caller;
 use super::respond::{json_reply, platform_of, query};
+use super::sources::{SourceNamer, SourceQuery};
 use super::time::format_rfc3339;
 use super::{Problem, Reply, Request, Server};
 use crate::documents::SCHEMA;
@@ -38,6 +39,9 @@ pub struct PeersOptions {
     pub key: DeviceKey,
     /// How many seconds ahead a grant's `exp` is, 1 to 900 ([`GRANT_LIFETIME`] by default).
     pub lifetime: u32,
+    /// Names the mirrors that hold a file (SPEC.md § 19.7), for a grant's
+    /// `sources`; none is named by default.
+    pub sources: Option<SourceNamer>,
 }
 
 impl PeersOptions {
@@ -47,7 +51,31 @@ impl PeersOptions {
         Self {
             key,
             lifetime: GRANT_LIFETIME,
+            sources: None,
         }
+    }
+
+    /// With the mirrors `namer` names for each grant (SPEC.md § 19.7):
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use lantern_protocol::generated::models::GrantSource;
+    /// use lantern_protocol::server::{PeersOptions, SourceQuery, spread};
+    /// # use lantern_protocol::signatures::DeviceKey;
+    /// # let key = DeviceKey::from_seed([7; 32]);
+    ///
+    /// let peers = PeersOptions::new(key).with_sources(Arc::new(|query: &SourceQuery| {
+    ///     // Those that were checked to hold the file (L-19.7-2).
+    ///     let held = ["https://north.example.org", "https://south.example.org"].map(|mirror| {
+    ///         GrantSource::new(format!("{mirror}/lantern/v1/blobs/sha256/{}", query.sha256))
+    ///     });
+    ///     Ok(spread(held.to_vec(), query))
+    /// }));
+    /// ```
+    #[must_use]
+    pub fn with_sources(mut self, namer: SourceNamer) -> Self {
+        self.sources = Some(namer);
+        self
     }
 
     /// What is wrong with the options: the field and what it takes.
@@ -68,6 +96,7 @@ impl std::fmt::Debug for PeersOptions {
         f.debug_struct("PeersOptions")
             .field("key", &self.key.fingerprint())
             .field("lifetime", &self.lifetime)
+            .field("sources", &self.sources.is_some())
             .finish()
     }
 }
@@ -140,6 +169,16 @@ impl Server {
         let exp = self.now().saturating_add(i64::from(peers.lifetime));
         let grant = sign_grant(&peers.key, &self.uid, sha256, size, exp)
             .map_err(|e| self.failed(request, &e.to_string()))?;
+        let sources = peers.sources.as_ref().and_then(|namer| {
+            let query = SourceQuery {
+                sha256: sha256.to_owned(),
+                size: u64::try_from(size).unwrap_or(0),
+                platform,
+                address: request.remote,
+                account: caller.name.clone(),
+            };
+            self.sources_of(request, namer, &query)
+        });
         let mut reply = json_reply(
             request,
             200,
@@ -149,7 +188,7 @@ impl Server {
                 size,
                 grant,
                 expires: format_rfc3339(exp),
-                sources: None,
+                sources,
                 extra: Map::new(),
             },
         )?;

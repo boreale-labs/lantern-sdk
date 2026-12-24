@@ -1148,12 +1148,12 @@ func (m DiscoveryRequest) MarshalJSON() ([]byte, error) { return model.Encode(m)
 //
 // From grant.
 type Grant struct {
-	Schema  int64         `json:"schema" lantern:"required"`
-	SHA256  string        `json:"sha256" lantern:"required"`
-	Size    int64         `json:"size" lantern:"required"`
-	Grant   string        `json:"grant" lantern:"required"`
-	Expires string        `json:"expires" lantern:"required"`
-	Sources []GrantSource `json:"sources" lantern:"tolerant"`
+	Schema  int64        `json:"schema" lantern:"required"`
+	SHA256  string       `json:"sha256" lantern:"required"`
+	Size    int64        `json:"size" lantern:"required"`
+	Grant   string       `json:"grant" lantern:"required"`
+	Expires string       `json:"expires" lantern:"required"`
+	Sources GrantSources `json:"sources" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }

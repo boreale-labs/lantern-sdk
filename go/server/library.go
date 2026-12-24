@@ -48,7 +48,8 @@ type MemoryLibrary struct {
 	families   map[string]bool
 	listeners  []func(int64, []LibraryChange)
 	chunkSize  int64
-	chunks     map[string][]byte // the chunk indexes by their file's SHA-256, with WithChunks
+	chunkFixed bool              // by lantern-fixed-1, with WithFixedChunks
+	chunks     map[string][]byte // the chunk indexes by their file's SHA-256, with WithChunks or WithFixedChunks
 	// removedTitle remembers the title of an app removed, for the event that tells of it.
 	removedTitle map[string]string
 }
