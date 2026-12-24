@@ -493,7 +493,7 @@ srv, err := server.New(lib, server.Options{
 })
 ```
 
-The server keeps eight at most, leaves out (and logs) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, name it (below). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
+The server keeps eight at most, leaves out (and logs) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, [name it](#behind-a-reverse-proxy). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
 
 `server.WithFixedChunks(0)` gives a `MemoryLibrary`'s files an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `lantern.BuildFixedIndex` makes one from any `io.Reader`. It is enough to check what a mirror sends; for updates, `WithChunks` (`lantern-cdc-1`) finds far more of what a device already holds. `lantern.CheckedChunks` checks a stream by an index, with no network.
 
