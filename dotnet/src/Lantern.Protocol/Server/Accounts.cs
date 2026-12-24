@@ -511,8 +511,8 @@ public sealed class ServerAuth
     public (int Count, int Window) PairAttempts { get; init; } = (10, 600);
 
     /// <summary>
-    /// How many live nonces the server keeps (200 000 by default): past it a new nonce is refused with a 429
-    /// <c>slow_down</c>, never one forgotten before its time (SPEC.md § 5.4).
+    /// How many live nonces the server keeps (200 000 by default), one device a tenth of them at most: past it a new
+    /// nonce is refused with a 429 <c>slow_down</c>, never one forgotten before its time (SPEC.md § 5.4).
     /// </summary>
     public int NonceLimit { get; init; } = 200000;
 

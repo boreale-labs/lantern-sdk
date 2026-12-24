@@ -512,8 +512,8 @@ public sealed record AcceptSignature(IReadOnlyList<string> Components, string? K
 /// <summary>
 /// The nonces a server took, per key, kept for twice the skew (SPEC.md § 5.4): a request is taken once, within its
 /// window, whatever the network replays. Bounded: the expired go first, and past the limit of live ones a new nonce is
-/// refused (<see cref="NonceCacheFullException"/>), never one evicted before its time. One key holds three quarters of
-/// the limit at most, so that a device that signs without end cannot leave the others a 429.
+/// refused (<see cref="NonceCacheFullException"/>), never one evicted before its time. One key holds a tenth of
+/// the limit at most, so that a device that signs without end is refused alone.
 /// </summary>
 public sealed class NonceCache
 {
@@ -533,7 +533,7 @@ public sealed class NonceCache
     {
         _keep = keep;
         _limit = Math.Max(limit, 1);
-        _perKey = (int)(((long)_limit * 3 + 3) / 4);
+        _perKey = Math.Max(_limit / 10, 1);
     }
 
     /// <summary>
