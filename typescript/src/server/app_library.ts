@@ -7,6 +7,7 @@ import { missing } from "../missing.ts";
 import { signGrant } from "../peers.ts";
 import * as ratings from "../ratings.ts";
 import { caseless } from "../text.ts";
+import { PACE_HEADER } from "../transfers.ts";
 import { FORMAT_WORD, REQUIRES_TOKEN } from "../variants.ts";
 import { CORE_ID, SHA256_HEX, WORD } from "../vocabulary.ts";
 import { utc } from "./accounts.ts";
@@ -25,6 +26,7 @@ import {
   type ServerResponse,
 } from "./http.ts";
 import type { Account, Library } from "./library.ts";
+import { saidPace } from "./pace.ts";
 import type { SortKey } from "./paging.ts";
 import { namedSources } from "./sources.ts";
 
@@ -133,7 +135,14 @@ export abstract class AppLibrary extends AppBase {
     const file = await this.library.file(id);
     if (file === undefined || (await this.fileHidden(account, id))) throw notFound("No such file; read the app again.");
     const response = fileResponse(request, file);
-    if (request.method === "GET") await this.noteDownload(account, id);
+    if (request.method !== "GET") return response;
+    if (this.pacer !== undefined) {
+      const { sha256, size } = file;
+      const query = { sha256, size, address: request.remote, account: account.name, device: account.device };
+      const said = await saidPace(this.pacer, query, account.state !== "anonymous", (e) => this.onError(e));
+      if (said !== undefined) response.headers.set(PACE_HEADER, said);
+    }
+    await this.noteDownload(account, id);
     return response;
   }
 

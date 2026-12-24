@@ -11,7 +11,7 @@ public sealed partial class LanternServer
 
     private const string CorsExposed =
         "Date, ETag, Content-Range, Accept-Ranges, Repr-Digest, Retry-After, WWW-Authenticate, Accept-Signature, " +
-        "Upload-Offset, Upload-Length, Lantern-Chunk-Size, Allow, Deprecation, Sunset, Link";
+        "Upload-Offset, Upload-Length, Lantern-Chunk-Size, Allow, Deprecation, Sunset, Link, Lantern-Pace";
 
     private static readonly string[] CorsHeaders =
     [

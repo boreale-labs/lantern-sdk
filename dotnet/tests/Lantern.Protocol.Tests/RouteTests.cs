@@ -30,7 +30,7 @@ public sealed class RouteTests
 
     /// <summary>
     /// A mirror that answers as its behaviour says: "good", "lies", "lies late", a status, "cut", "stalls", "drips",
-    /// "redirect", "whole", "forbidden once", "gone later".
+    /// "redirect", "whole", "forbidden once", "gone later", "later once" (in five seconds).
     /// </summary>
     private sealed class BadMirror : IAsyncDisposable
     {
@@ -46,6 +46,9 @@ public sealed class RouteTests
         }
 
         public string How { get; set; }
+
+        /// <summary>What it says of its pace.</summary>
+        public string? Pace { get; set; }
 
         public string Url { get; private set; } = string.Empty;
 
@@ -90,6 +93,7 @@ public sealed class RouteTests
                 {
                     "forbidden once" when _requests.Count == 1 => "403",
                     "gone later" when _requests.Count > 1 => "404",
+                    "later once" when _requests.Count == 1 => "429",
                     _ => how,
                 };
             }
@@ -98,6 +102,11 @@ public sealed class RouteTests
             if (int.TryParse(how, out var status))
             {
                 answer.StatusCode = status;
+                if (How == "later once")
+                {
+                    answer.Headers.RetryAfter = "5";
+                }
+
                 return;
             }
 
@@ -111,6 +120,11 @@ public sealed class RouteTests
             var (start, end) = (int.Parse(range[0], CultureInfo.InvariantCulture), int.Parse(range[1], CultureInfo.InvariantCulture));
             var body = _data[start..(end + 1)];
             answer.StatusCode = 206;
+            if (Pace is not null)
+            {
+                answer.Headers["Lantern-Pace"] = Pace;
+            }
+
             if (how == "lies")
             {
                 body[0] ^= 1;
@@ -175,7 +189,7 @@ public sealed class RouteTests
     }
 
     /// <summary>A server of one file, the mirrors its grants name, and what a client sees of it.</summary>
-    private sealed class Rig : IAsyncDisposable
+    private sealed class Rig : IAsyncDisposable, IProgress<PaceHeard>
     {
         private readonly List<IDisposable> _transports = [];
         private readonly List<BadMirror> _mirrors = [];
@@ -195,6 +209,24 @@ public sealed class RouteTests
 
         /// <summary>The index it serves in place of the file's.</summary>
         public byte[]? Index { get; set; }
+
+        /// <summary>What the server says of its pace.</summary>
+        public Pacer Pace { get; set; } = (_, _) => Task.FromResult<Pace?>(null);
+
+        /// <summary>What its clients hear of it.</summary>
+        public List<PaceHeard> Heard { get; } = [];
+
+        /// <summary>Told of what they hear.</summary>
+        public Action<PaceHeard>? OnPace { get; set; }
+
+        /// <summary>The time they waited.</summary>
+        public TimeSpan Waited { get; private set; }
+
+        void IProgress<PaceHeard>.Report(PaceHeard value)
+        {
+            Heard.Add(value);
+            OnPace?.Invoke(value);
+        }
 
         /// <summary>The seconds the client's clock is ahead.</summary>
         public double Ahead { get; set; }
@@ -223,6 +255,7 @@ public sealed class RouteTests
             rig.App = await library.AddFixedChunkIndexAsync(app.Id, Piece);
             var options = Served.Options() with
             {
+                Pace = (query, ct) => rig.Pace(query, ct),
                 Peers = new PeersOptions
                 {
                     Sources = (_, _) =>
@@ -275,8 +308,14 @@ public sealed class RouteTests
             {
                 Platform = "switch",
                 Clock = () => (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0) + Ahead,
+                OnPace = this,
             })
             {
+                Sleep = (time, _) =>
+                {
+                    Waited += time;
+                    return Task.CompletedTask;
+                },
                 Pace = pace ?? Short,
             };
         }
@@ -383,6 +422,90 @@ public sealed class RouteTests
         Assert.Equal(how == "gone later" ? 2 : 1, bad.Requests.Count);
         Assert.StartsWith(FormattableString.Invariant($"bytes={kept * Piece}-"), good.Ranges[0], StringComparison.Ordinal);
         Assert.Equal(0, rig.Whole);
+    }
+
+    // Annex B.2: passed by for the time it says, the server serving meanwhile, then asked again
+    [Fact]
+    public async Task OneThatSaysLaterIsAskedAgainThen()
+    {
+        await using var rig = await Rig.StartAsync();
+        var mirror = await rig.MirrorAsync("later once");
+        var time = new SourceTests.Hand();
+        rig.OnPace = _ => time.Now += TimeSpan.FromSeconds(3); // as long as each request takes
+        await rig.DownloadAsync(new MirrorMemory(time));
+        Assert.Equal([Source.Server, Source.Server, Source.Named], rig.Heard.Select(h => h.Source));
+        Assert.Equal(2, mirror.Requests.Count);
+        Assert.Equal(TimeSpan.Zero, rig.Waited); // the server served: nobody waited
+    }
+
+    // Annex B.2: from the last chunk checked, and its pace is told meanwhile
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("404", false)]
+    [InlineData("404", true)]
+    public async Task TheServerIsWaitedForWhenItSaysLater(string? how, bool seeds)
+    {
+        await using var rig = await Rig.StartAsync();
+        if (how is not null)
+        {
+            await rig.MirrorAsync(how);
+        }
+
+        var asked = 0;
+        var time = new SourceTests.Hand();
+        rig.OnPace = h => time.Now += h.Wait < TimeSpan.FromSeconds(1) ? h.Wait : TimeSpan.FromSeconds(1);
+        rig.Pace = (_, _) => ++asked < 4
+            ? throw ServerProblemException.SlowDown(2, "Later.").WithHeader("Lantern-Pace", "busy")
+            : Task.FromResult<Pace?>(new Pace("cold"));
+        if (seeds)
+        {
+            var sink = new MemorySink();
+            var report = await rig.Client().DownloadAppWithSeedsAsync(rig.App, sink, [File[..(5 * Piece)]], rig.Sources(new MirrorMemory(time)), null);
+            Assert.Equal(5 * Piece, report!.Reused);
+            Assert.Equal(File, sink.Bytes);
+        }
+        else
+        {
+            await rig.DownloadAsync(new MirrorMemory(time));
+        }
+
+        Assert.Equal(4, asked);
+        Assert.True(rig.Waited >= TimeSpan.FromSeconds(5.9), rig.Waited.ToString());
+        Assert.All(rig.Heard.Where(h => h.Wait > TimeSpan.Zero), h => Assert.Equal((Source.Server, new Pace("busy")), (h.Source, h.Pace)));
+        Assert.Equal(new PaceHeard(rig.App.Sha256, Source.Server, new Pace("cold"), TimeSpan.Zero), rig.Heard[^1]);
+    }
+
+    // Annex B.2: a time that nobody waits for is the application's to know, asked of the server once
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AServerThatSaysMuchLaterIsAskedOnce(bool seeds)
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.MirrorAsync("404");
+        var asked = 0;
+        rig.Pace = (_, _) =>
+        {
+            asked++;
+            throw ServerProblemException.SlowDown(7200, "Tomorrow.");
+        };
+        var sink = new MemorySink();
+        var error = await Assert.ThrowsAsync<ProblemException>(() => seeds
+            ? rig.Client().DownloadAppWithSeedsAsync(rig.App, sink, [File[..(5 * Piece)]], rig.Sources(), null)
+            : rig.Client().DownloadAppViaAsync(rig.App, sink, rig.Sources()));
+        Assert.Equal((7200L, 1, TimeSpan.Zero), (error.RetryAfter, asked, rig.Waited));
+        Assert.Empty(sink.Bytes);
+    }
+
+    // L-6.7-6
+    [Fact]
+    public async Task AMirrorKnowsNoAccount()
+    {
+        await using var rig = await Rig.StartAsync();
+        (await rig.MirrorAsync("good")).Pace = "limited;on=account;for=60";
+        await rig.DownloadAsync();
+        Assert.All(rig.Heard, h => Assert.Equal((Source.Named, new Pace("limited", null, 60)), (h.Source, h.Pace)));
+        Assert.Equal(3, rig.Heard.Count);
     }
 
     // L-19.7-3, L-19.7-11

@@ -517,7 +517,7 @@ void main() {
 
     await client.stopTelemetry(_console, _shelf, 'play');
     agreed = agreed.taking(await client.telemetryEntry(_console, _shelf));
-    expect(agreed.sections, ['system', 'apps', 'homebrew']);
+    expect(agreed.sections, ['system', 'apps', 'homebrew', 'transfers']);
     made = await make();
     expect(
       [made.play, made.refused],

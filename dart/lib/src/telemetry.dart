@@ -22,6 +22,8 @@ import 'generated/models.dart';
 import 'json.dart' show JsonObject, asObject;
 import 'limits.dart' show ijsonInteger, utf8Length;
 import 'signatures.dart' show toBase64Url;
+import 'transfers.dart'
+    show SlowCause, TransferLink, TransferStorage, transferWeeks;
 import 'vocabulary.dart' show coreId, isHomebrewId, word;
 
 /// The sections this library knows, in the specification's order: a client
@@ -31,6 +33,7 @@ const List<String> telemetrySections = <String>[
   'apps',
   'homebrew',
   'play',
+  'transfers',
 ];
 
 /// The uses this library knows, in the specification's order.
@@ -220,7 +223,7 @@ bool _isWeek(Object? v) => v is String && weekStart(v) != null;
 /// Days a history is kept, `null` without a limit.
 bool _isDays(Object? v) => v == null || _integer(v);
 
-bool _isAccounts(Object? v) => _integer(v) && v != 0;
+bool _positive(Object? v) => _integer(v) && v != 0;
 
 /// The members of [value] the specification defines, checked; the others are
 /// dropped (L-5.10-21).
@@ -393,6 +396,70 @@ JsonObject _readPlay(Object? value, String where) {
   return {...out, 'titles': titles};
 }
 
+/// A cause this library does not know is left out, with a group of a link or a
+/// storage it does not know, and the rest is taken (L-5.10-63).
+JsonObject _readTransfers(Object? value, String where) {
+  final out = _fields(value, where, {
+    'first_week': _isWeek,
+    'last_week': _isWeek,
+    'groups': _isList,
+  });
+  final first = weekStart(out['first_week']! as String)!;
+  final last = weekStart(out['last_week']! as String)!;
+  final days = last.difference(first).inDays;
+  if (days < 0 || days >= transferWeeks * 7) {
+    throw DocumentException(
+      'covers 1 to $transferWeeks weeks, first_week to last_week',
+      where,
+    );
+  }
+  bool known(List<Enum> words, Object? word) =>
+      word == null || words.any((w) => w.name == word);
+  final groups = <JsonObject>[];
+  for (final (i, g) in _list(out['groups'], '$where.groups').indexed) {
+    final at = '$where.groups[$i]';
+    final group = _fields(
+      g,
+      at,
+      {'downloads': _positive, 'rate': _positive, 'slowed_by': _isObject},
+      {'link': _word, 'storage': _word, 'bars': _upTo(3)},
+    );
+    if (!known(TransferLink.values, group['link']) ||
+        !known(TransferStorage.values, group['storage'])) {
+      continue;
+    }
+    if (group.containsKey('bars') && group['link'] != TransferLink.wifi.name) {
+      throw DocumentException('bars goes with the link wifi alone', at);
+    }
+    final slowed = group['slowed_by']! as Map<Object?, Object?>;
+    if (!slowed.entries.every((e) => _word(e.key) && _positive(e.value))) {
+      throw DocumentException(
+        'a number of downloads, 1 or more, by cause',
+        '$at.slowed_by',
+      );
+    }
+    final causes = {
+      for (final MapEntry(key: cause, value: n) in slowed.entries)
+        if (cause is String && n is num && known(SlowCause.values, cause))
+          cause: n,
+    };
+    if (causes.values.fold<num>(0, (sum, n) => sum + n) >
+        (group['downloads']! as num)) {
+      throw DocumentException(
+        'more downloads than the group has',
+        '$at.slowed_by',
+      );
+    }
+    groups.add({...group, 'slowed_by': causes});
+  }
+  _once(
+    groups.map((g) => (g['link'], g['storage'])),
+    '$where.groups',
+    'a link and storage',
+  );
+  return {...out, 'groups': groups};
+}
+
 /// What a telemetry document says, checked as a server must (L-5.10-20) and
 /// without what SPEC.md § 5.10 does not define (L-5.10-21), its `schema` with
 /// it. Its `refused` is always there.
@@ -418,7 +485,7 @@ Telemetry readTelemetry(Object? document) {
   out['uses'] = uses;
   if (uses.contains('rankings')) {
     final accounts = given['rankings_accounts'];
-    if (!_isAccounts(accounts)) {
+    if (!_positive(accounts)) {
       throw const DocumentException(
         'rankings needs the number of accounts its user was told',
         '$where.rankings_accounts',
@@ -455,7 +522,8 @@ Telemetry readTelemetry(Object? document) {
       'system' => _readSystem(value, at),
       'apps' => _readApps(value, at),
       'homebrew' => _readHomebrew(value, at),
-      _ => _readPlay(value, at),
+      'play' => _readPlay(value, at),
+      _ => _readTransfers(value, at),
     };
   }
   return Telemetry.fromJson(out, where);
@@ -618,14 +686,14 @@ final class TelemetryAgreement {
         'schema': _integer,
         'consent': _agreed,
         'history_days': _isDays,
-        'rankings_accounts': _isAccounts,
+        'rankings_accounts': _positive,
       },
     );
     final told = _fields(
       doc['told'],
       '$where.told',
       {'sections': _isList, 'uses': _isList},
-      {'history_days': _isDays, 'rankings_accounts': _isAccounts},
+      {'history_days': _isDays, 'rankings_accounts': _positive},
     );
     int? days(JsonObject of, int? absent) => of.containsKey('history_days')
         ? (of['history_days'] as num?)?.toInt()
@@ -824,7 +892,8 @@ final class TelemetryPlan {
   /// section given that its user did not agree to, or that the server does not
   /// want, is left out. `null` when nothing may be sent. A section that the app
   /// could not read stays `null`, which says that it is not known; one with
-  /// nothing in it is an empty list (L-5.10-16).
+  /// nothing in it is an empty list (L-5.10-16). [transfers] is made by
+  /// `transfersSection`.
   ///
   /// Throws a [DocumentException] for what a server would refuse. Never put in
   /// it a day or an hour, a user's name or which user played, a serial number,
@@ -835,6 +904,7 @@ final class TelemetryPlan {
     List<TelemetryApp>? apps,
     List<TelemetryHomebrew>? homebrew,
     TelemetryPlay? play,
+    TelemetryTransfers? transfers,
   }) {
     final may = send;
     final consent = agreed.consent;
@@ -846,6 +916,7 @@ final class TelemetryPlan {
       'apps': apps?.map((a) => a.toJson()).toList(),
       'homebrew': homebrew?.map((h) => h.toJson()).toList(),
       'play': play?.toJson(),
+      'transfers': transfers?.toJson(),
     };
     return Telemetry.fromJson(<String, Object?>{
       'schema': schema,

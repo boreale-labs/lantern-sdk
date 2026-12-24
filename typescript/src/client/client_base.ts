@@ -17,6 +17,7 @@ import { MemoryPeerPins, type PeerPins, type ServerRecord } from "../pinning.ts"
 import { type HasherFactory, sha256Factory } from "../sha256.ts";
 import { DeviceKey, SKEW } from "../signatures.ts";
 import type { SyncState } from "../sync.ts";
+import type { Heard, Pace } from "../transfers.ts";
 import { isPlatform } from "../vocabulary.ts";
 import {
   ACCEPT_SCHEMA,
@@ -29,7 +30,8 @@ import {
   trimSlashes,
   USER_AGENT,
 } from "./client_common.ts";
-import { MirrorMemory, type SourceFailure } from "./route.ts";
+import { PATIENCE } from "./later.ts";
+import { MirrorMemory, type OriginKind, type SourceFailure } from "./route.ts";
 import {
   BearerToken,
   DeviceSigner,
@@ -85,6 +87,10 @@ export abstract class ClientBase {
   /** What was learnt of the mirrors the server names (SPEC.md § 19.7). */
   readonly mirrorMemory: MirrorMemory;
   protected readonly onSourceFailure: (failure: SourceFailure) => void;
+  protected readonly onPace: ((heard: Heard) => void) | undefined;
+  /** The seconds a server is waited for: none without an `onPace`, as nobody could stop the wait. */
+  protected readonly patience: number;
+  readonly #thrown = new WeakSet<object>();
   protected sync: SyncState | undefined;
   protected readonly extractable: boolean;
   protected readonly onDeprecation: (d: Deprecation) => void;
@@ -141,6 +147,8 @@ export abstract class ClientBase {
     this.askPeer = options.askPeer;
     this.mirrorMemory = options.mirrorMemory ?? new MirrorMemory();
     this.onSourceFailure = options.onSourceFailure ?? logSourceFailure;
+    this.onPace = options.onPace;
+    this.patience = options.onPace === undefined ? 0 : (options.patience ?? PATIENCE);
     if (zone !== undefined) {
       if (this.transport.useZone === undefined)
         throw new Unsupported(
@@ -206,6 +214,35 @@ export abstract class ClientBase {
   /** The time to sign with: this device's clock, corrected by its offset to the server's. */
   now(): number {
     return Date.now() / 1000 + this.clockOffset;
+  }
+
+  // What slows a file (SPEC.md § 6.7, Annex B.2).
+
+  /** Tells the app what the origin of a file says of itself; what it throws stops the download. */
+  protected hear(heard: Heard): void {
+    try {
+      this.onPace?.(heard);
+    } catch (e) {
+      if (typeof e === "object" && e !== null) this.#thrown.add(e);
+      throw e;
+    }
+  }
+
+  /** Whether an error is one that `onPace` threw: no other origin is then asked. */
+  protected stopped(error: unknown): boolean {
+    return typeof error === "object" && error !== null && this.#thrown.has(error);
+  }
+
+  /** Waits `seconds`, as the origin of a file asked, the app told of it every second. */
+  protected async pause(sha256: string, source: OriginKind, pace: Pace | undefined, seconds: number): Promise<void> {
+    for (let left = seconds; left > 0; left -= 1) {
+      this.hear({ sha256, source, pace, wait: left });
+      await this.sleep(Math.min(left, 1));
+    }
+  }
+
+  protected sleep(seconds: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, seconds * 1000));
   }
 
   // Plumbing.

@@ -66,6 +66,7 @@ import '../telemetry.dart'
         readTelemetry,
         telemetrySections,
         telemetryUses;
+import '../transfers.dart' show Pace, paceHeader;
 import '../transport.dart' show Headers;
 import '../variants.dart' show formatWord, requiresToken, wordsMax;
 import '../vocabulary.dart' as vocabulary;
@@ -98,6 +99,7 @@ part 'sync_routes.dart';
 part 'telemetry_routes.dart';
 part 'families.dart';
 part 'files.dart';
+part 'pace.dart';
 part 'pairing.dart';
 part 'respond.dart';
 part 'saves_routes.dart';
@@ -260,6 +262,11 @@ final class ServerOptions {
   /// family `peers` needs them.
   final PeersOptions? peers;
 
+  /// Says of the bytes a caller gets that the server holds them back, is busy or
+  /// reads them from a slower place (`Lantern-Pace`, SPEC.md § 6.7); `null` says
+  /// nothing.
+  final Pacer? pace;
+
   /// Events (SPEC.md § 18): the stream and the long poll, with these limits;
   /// `null`, the default, offers none.
   final EventOptions? events;
@@ -307,6 +314,7 @@ final class ServerOptions {
     this.sync,
     this.syncItems = 10000,
     this.peers,
+    this.pace,
     int Function()? clock,
     this.entropy = secureEntropy,
   }) : secret = secret ?? _drawSecret(entropy),
@@ -416,7 +424,7 @@ abstract class _Core {
 
 /// The server: an answer for each [ServerRequest].
 final class LanternServer extends _Core
-    with _CorsPart, _FilesPart, _AuthPart, _PairingPart {
+    with _CorsPart, _FilesPart, _PacePart, _AuthPart, _PairingPart {
   final LanternLibrary _lib;
   final String _uid;
   final String _name;
@@ -464,6 +472,8 @@ final class LanternServer extends _Core
   final Future<SigningKey>? _grantKey;
   final int _grantLifetime;
   final SourceNamer? _sourceNamer;
+  @override
+  final Pacer? _pacer;
   final EventHub? _hub;
   final EventOptions? _eventOptions;
   final Map<String, int> _openStreams = <String, int>{};
@@ -540,6 +550,7 @@ final class LanternServer extends _Core
           : SigningKey.fromSeed(o.peers!.seed!),
       _grantLifetime = o.peers?.lifetime ?? 600,
       _sourceNamer = o.peers?.sources,
+      _pacer = o.pace,
       _hub = o.events == null
           ? null
           : EventHub(
@@ -1315,6 +1326,10 @@ final class LanternServer extends _Core
     final file = await _lib.file(id);
     final reply = _serveFile(request, file);
     if (request.method == 'GET' && reply.status < 300) {
+      final said = await _saidPace(request, caller, file);
+      if (said != null) {
+        reply.headers.set(paceHeader, said);
+      }
       await _noteDownload(caller, id);
     }
     return reply;

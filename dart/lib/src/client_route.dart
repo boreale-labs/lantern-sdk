@@ -51,13 +51,13 @@ final class _Reading {
   final Expected expected;
   final Sources sources;
   final Route route;
-  final Pace pace;
+  final Tuning tuning;
 
   /// Whether each peer was let in, asked of the user once.
   final Map<Peer, bool> _trusted = <Peer, bool>{};
 
   _Reading(this.client, this.expected, this.sources, this.route)
-    : pace = paceForTests ?? const Pace();
+    : tuning = tuningForTests ?? const Tuning();
 
   /// Reads what [reader] still lacks, and gives the source of its last bytes.
   Future<Source> read(FileReader reader, ChunkWriter keep) async {
@@ -71,15 +71,16 @@ final class _Reading {
           named: sources.sourceTransport != null,
         );
       }
+      if (route.wait case (final place, final seconds)) {
+        final said = route.later.pace(place.url);
+        await client._pause(expected.sha256, _sourceOf(place), said, seconds);
+      }
       final ask = reader.next();
       try {
         await _readAsk(reader, ask, keep);
-        from = switch (ask.place.via) {
-          Via.named => Source.named,
-          Via.peer => Source.peer,
-          Via.mirror => Source.mirror,
-          Via.server => Source.server,
-        };
+        from = _sourceOf(ask.place);
+      } on _Stopped {
+        rethrow;
       } on _KeepFailure catch (failure) {
         Error.throwWithStackTrace(failure.error, failure.stack);
       } on _TooSlow {
@@ -95,6 +96,13 @@ final class _Reading {
     return from;
   }
 
+  static Source _sourceOf(Place place) => switch (place.via) {
+    Via.named => Source.named,
+    Via.peer => Source.peer,
+    Via.mirror => Source.mirror,
+    Via.server => Source.server,
+  };
+
   /// One range of one source, checked and kept as it comes.
   Future<void> _readAsk(FileReader reader, Ask ask, ChunkWriter keep) async {
     final place = ask.place;
@@ -104,6 +112,7 @@ final class _Reading {
     final response = server
         ? await client._openRange(place.url, expected, ask.start, ask.end)
         : await _askSource(ask);
+    client._begins(expected.sha256, _sourceOf(place), response);
     final body = StreamIterator<List<int>>(response.body);
     try {
       while (true) {
@@ -148,7 +157,7 @@ final class _Reading {
 
   Duration get _silence {
     final timeout = client._options.timeout;
-    return timeout < pace.silence ? timeout : pace.silence;
+    return timeout < tuning.silence ? timeout : tuning.silence;
   }
 
   /// The answer of a source for a range of the file, checked but for its body.
@@ -193,6 +202,15 @@ final class _Reading {
         throw unreachable;
     }
     try {
+      if (response.status == 429 || response.status == 503) {
+        // A wait when it says so (Annex B.2)
+        throw Client._error(
+          place.url,
+          response.status,
+          response.headers,
+          const <int>[],
+        );
+      }
       if (response.status != 200 && response.status != 206) {
         throw _sourceFailure(
           place.url,
@@ -313,6 +331,7 @@ extension ClientRoutes on Client {
       _join(url, 'download'),
       others,
       sources.memory ?? MirrorMemory(),
+      patience: _patience,
     )..granted(grant, now, named: sources.sourceTransport != null);
     return _Reading(this, expected, sources, route);
   }
@@ -340,7 +359,7 @@ extension ClientRoutes on Client {
       }
     }
     final reading = _reading(url, mirrors, expected, sources, grant);
-    final reader = FileReader(expected, index, reading.route, reading.pace);
+    final reader = FileReader(expected, index, reading.route, reading.tuning);
     await reader.resume(sink);
     try {
       var from = await reading.read(reader, sink.append);
@@ -353,7 +372,7 @@ extension ClientRoutes on Client {
     } on IntegrityException {
       // The index does not agree with its document: the whole file (L-22.3-4)
       await sink.reset();
-      await download(url, sink, expected);
+      await _download(url, sink, expected);
       return Source.server;
     } on Object {
       if (!reader.byChunks) {
@@ -383,18 +402,18 @@ extension ClientRoutes on Client {
     ChunksRef? chunks,
     Sources sources,
     ChunkWriter write,
-  ) async {
+  ) => _told(() async {
     if (chunks == null) {
       throw const DocumentException('a file without a chunk index', 'chunks');
     }
     final index = await _chunkIndex(chunks, expected);
     final grant = await _grantFor(expected, sources);
     final reading = _reading(url, mirrors, expected, sources, grant);
-    final reader = FileReader(expected, index, reading.route, reading.pace);
+    final reader = FileReader(expected, index, reading.route, reading.tuning);
     final from = await reading.read(reader, write);
     reader.finish();
     return from;
-  }
+  });
 
   /// An app's file, a chunk at a time, for an installer that takes it as it
   /// comes (see [readChecked]). [system] and [onSystem] as

@@ -29,10 +29,11 @@ const Set<String> _reviewed = {
   // the document the store itself wrote
   'src/server/telemetry.dart: return found == null ? null : jsonDecode(found.\$2) as JsonObject;',
   'src/server/telemetry.dart: return text == null ? null : jsonDecode(text) as JsonObject;',
-  // what `_fields` has just checked: two weeks, a map, a day
+  // what `_fields` has just checked: two weeks, two maps, a day
   'src/telemetry.dart: final first = weekStart(out[\'first_week\']! as String)!;',
   'src/telemetry.dart: final last = weekStart(out[\'last_week\']! as String)!;',
   'src/telemetry.dart: final weeks = title[\'weeks\']! as Map<Object?, Object?>;',
+  'src/telemetry.dart: final slowed = group[\'slowed_by\']! as Map<Object?, Object?>;',
   'src/telemetry.dart: consent: doc[\'consent\'] as String?,',
   // a read that is not `done`
   'src/web_transport.dart: yield (next.value! as JSUint8Array).toDart;',

@@ -14,7 +14,7 @@ import {
 } from "./client_common.ts";
 import { ClientPeers } from "./client_peers.ts";
 import type { DownloadSink } from "./download.ts";
-import { FileReader, type Origin, PACE, type Pace, RESTART, Route } from "./route.ts";
+import { FileReader, type Origin, READING, RESTART, type Reading, Route } from "./route.ts";
 import { readBody, type Transport, type TransportResponse } from "./transport.ts";
 
 /** A file of the library: an app's, a homebrew package's. */
@@ -30,7 +30,7 @@ export interface LibraryFile {
 /** Files read from the mirrors a grant names (SPEC.md § 19.7), from peers and public mirrors, and from the server. */
 export abstract class ClientSources extends ClientPeers {
   /** The ranges asked for and the waits (Annex B.19). */
-  protected readonly pace: Pace = { ...PACE };
+  protected readonly reading: Reading = { ...READING };
 
   /**
    * The bytes of a file's chunk index, read at `file.chunks.url` (a route of this server) and checked before
@@ -109,7 +109,7 @@ export abstract class ClientSources extends ClientPeers {
     }
     const route = new Route({
       file,
-      pace: this.pace,
+      reading: this.reading,
       memory: this.mirrorMemory,
       named,
       peers,
@@ -134,6 +134,10 @@ export abstract class ClientSources extends ClientPeers {
         open: (start, end) => this.#fromServer(file.file, start, end),
       },
       failure: (f) => this.onSourceFailure(f),
+      patience: this.patience,
+      hear: (heard) => this.hear(heard),
+      pause: (...wait) => this.pause(...wait),
+      stopped: (error) => this.stopped(error),
     });
     if (peers.length > 0 || (named && this.hello?.peers !== undefined)) await route.renew();
     return route;
@@ -228,11 +232,12 @@ export abstract class ClientSources extends ClientPeers {
       let got = 0;
       let done = 0;
       while (done < expected.length) {
-        if (route.needsGrant()) await route.renew();
+        await route.ready();
         const o = route.current();
         try {
           for await (const chunk of route.pull(o, start + got, end, expected.slice(done), this.hash)) {
             out.set(chunk, got);
+            route.later.came(o.url);
             got += chunk.length;
             done++;
           }
@@ -257,6 +262,9 @@ export abstract class ClientSources extends ClientPeers {
    * last chunk checked: the only error is what the server itself answers. A file of 100 MB or more with an index is
    * read from the fastest of the first three when it is twice as fast as the first, measured with bytes it needs
    * anyway. What was learnt of the mirrors is kept in `mirrorMemory`, and each failure told to `onSourceFailure`.
+   *
+   * A mirror that asks to come back later (429, or 503 with Retry-After: Annex B.2) is passed by until then, and asked
+   * again; the server is waited for when the client has an `onPace`, for `patience` seconds.
    */
   async downloadFile(
     file: LibraryFile,
@@ -296,7 +304,7 @@ export abstract class ClientSources extends ClientPeers {
       try {
         await read();
       } catch (error) {
-        if (!(error instanceof LanternError)) throw error;
+        if (!(error instanceof LanternError) || this.stopped(error)) throw error;
         passed.push({ url, error });
         const lied = error instanceof IntegrityError;
         this.onSourceFailure({ kind, url, lied, sha256: file.sha256, offset: 0, error });
@@ -313,11 +321,11 @@ export abstract class ClientSources extends ClientPeers {
       }
       const url = blobUrl(peer.url, file.sha256);
       const headers = { [GRANT_HEADER]: grant };
-      const read = () => this.downloadElsewhere(url, sink, file, { verify: false, peer, headers, ...progress });
+      const read = () => this.downloadElsewhere(url, sink, file, { kind: "peer", peer, headers, ...progress });
       if (await from("peer", url, read)) return true;
     }
     for (const url of options.mirrors ? usableMirrors(file) : []) {
-      if (await from("mirror", url, () => this.downloadElsewhere(url, sink, file, { verify: true, ...progress })))
+      if (await from("mirror", url, () => this.downloadElsewhere(url, sink, file, { kind: "mirror", ...progress })))
         return true;
     }
     return false;

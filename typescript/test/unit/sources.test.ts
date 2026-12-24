@@ -13,18 +13,21 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, describe, test } from "node:test";
-import type { Pace } from "../../src/client/route.ts";
+import type { Reading } from "../../src/client/route.ts";
 import {
   type App,
   chunks as chunkTools,
   type DeltaReport,
   type GrantSource,
+  type Heard,
   IntegrityError,
   LanternClient,
   MemorySink,
   MirrorMemory,
   NotFound,
+  type Pace,
   type Package,
+  ProblemError,
   readGrant,
   type SourceFailure,
   type SourceOptions,
@@ -32,7 +35,15 @@ import {
   spkiSha256,
 } from "../../src/index.ts";
 import { NodeLanternClient } from "../../src/node/index.ts";
-import { LanternApp, listen, MemoryLibrary, type ServerRequest, type ServerResponse } from "../../src/server/index.ts";
+import {
+  HttpProblem,
+  LanternApp,
+  listen,
+  MemoryLibrary,
+  type PaceQuery,
+  type ServerRequest,
+  type ServerResponse,
+} from "../../src/server/index.ts";
 import { BASE, blob, GRANT_SEED, UID } from "../demo.ts";
 import { AGENT, vectors } from "../helpers.ts";
 
@@ -109,6 +120,8 @@ class Mirror {
   readonly data: Uint8Array;
   readonly seen: http.IncomingHttpHeaders[] = [];
   readonly paths: string[] = [];
+  /** Its Lantern-Pace. */
+  pace: string | undefined;
   /** What a grant says of it. */
   source: GrantSource = { url: "" };
 
@@ -131,6 +144,10 @@ class Mirror {
     this.paths.push(req.url ?? "");
     let how = this.how;
     if (how === "forbidden once" && this.seen.length === 1) how = "403";
+    if (how === "later once" && this.seen.length === 1) {
+      res.writeHead(429, { "Retry-After": "5" }).end();
+      return;
+    }
     if (how === "gone later" && this.seen.length > 1) how = "404";
     if (/^\d+$/.test(how)) {
       res.writeHead(Number(how)).end();
@@ -149,6 +166,7 @@ class Mirror {
     const [start, end] = [Number(m[1]), Number(m[2])];
     let body = new Uint8Array(this.data.subarray(start, end + 1));
     const headers: http.OutgoingHttpHeaders = { "Content-Range": `bytes ${start}-${end}/${this.data.length}` };
+    if (this.pace !== undefined) headers["Lantern-Pace"] = this.pace;
     if (how === "lies") body[0] = (body[0] as number) ^ 1;
     if (how === "lies late" && start <= 3 * PIECE && 3 * PIECE <= end)
       body[3 * PIECE - start] = (body[3 * PIECE - start] as number) ^ 1;
@@ -187,6 +205,8 @@ class Shelf {
   /** The server has lost the file. */
   gone = false;
   index: Uint8Array | undefined;
+  /** What the server says of its own pace. */
+  pace: (query: PaceQuery) => Pace | undefined = () => undefined;
 
   static async open(): Promise<Shelf> {
     const shelf = new Shelf();
@@ -219,6 +239,7 @@ class Shelf {
       uid: UID,
       name: "Demo shelf",
       base: BASE,
+      pace: (query) => shelf.pace(query),
       peers: {
         seed: GRANT_SEED,
         lifetime: 300,
@@ -258,12 +279,22 @@ class Shelf {
   }
 
   async client(
-    options: { memory?: MirrorMemory; pace?: Partial<Pace>; failures?: SourceFailure[]; fetch?: boolean } = {},
+    options: {
+      memory?: MirrorMemory;
+      reading?: Partial<Reading>;
+      failures?: SourceFailure[];
+      fetch?: boolean;
+      onPace?: (h: Heard) => void;
+      waits?: number[];
+      patience?: number;
+    } = {},
   ): Promise<NodeLanternClient> {
     const given = {
       userAgent: AGENT,
       platform: "switch",
       onSourceFailure: (f: SourceFailure) => void options.failures?.push(f),
+      ...(options.onPace !== undefined ? { onPace: options.onPace } : {}),
+      ...(options.patience !== undefined ? { patience: options.patience } : {}),
       ...(options.memory !== undefined ? { mirrorMemory: options.memory } : {}),
     };
     const c = (
@@ -271,7 +302,13 @@ class Shelf {
     ) as NodeLanternClient;
     closing.push(() => c.close());
     await c.handshake();
-    Object.assign((c as unknown as { pace: Pace }).pace, { range: 4 * PIECE, measure: PIECE, ...options.pace });
+    Object.assign((c as unknown as { reading: Reading }).reading, {
+      range: 4 * PIECE,
+      measure: PIECE,
+      ...options.reading,
+    });
+    // Nobody waits here: what would have been is noted.
+    Object.assign(c, { sleep: async (seconds: number) => void options.waits?.push(seconds) });
     return c;
   }
 
@@ -322,7 +359,7 @@ describe("a file read from the mirrors its grant names (SPEC.md § 19.7)", { tim
   });
 
   const starts: Record<string, number> = { "lies late": 3 * PIECE, cut: 2 * PIECE, "gone later": 4 * PIECE };
-  const failing = ["lies", "404", "429", "503", "500", "redirect", "whole", "another range", "encoded", "digest"];
+  const failing = ["lies", "404", "503", "500", "redirect", "whole", "another range", "encoded", "digest"];
   for (const how of [...failing, ...Object.keys(starts)]) {
     test(`[L-19.7-8][L-19.7-9][L-19.7-11] one that fails (${how}) is left for the next, from the last chunk checked`, async () => {
       const k = await Shelf.open();
@@ -410,7 +447,7 @@ describe("a file read from the mirrors its grant names (SPEC.md § 19.7)", { tim
       test(`[L-19.7-11] one that ${how} is left${fetch ? " (over fetch)" : ""}`, async () => {
         const k = await Shelf.open();
         const [bad, good] = [await k.mirror(how), await k.mirror("good")];
-        const c = await k.client({ pace: { silence: 0.3 }, fetch });
+        const c = await k.client({ reading: { silence: 0.3 }, fetch });
         const sink = new MemorySink();
         const began = Date.now();
         await c.downloadApp(k.app, sink);
@@ -426,7 +463,7 @@ describe("a file read from the mirrors its grant names (SPEC.md § 19.7)", { tim
     const mirrors: Mirror[] = [];
     for (let i = 0; i < 4; i++) mirrors.push(await k.mirror("good"));
     const memory = new MirrorMemory();
-    const c = await k.client({ memory, pace: { measureFrom: PIECE } });
+    const c = await k.client({ memory, reading: { measureFrom: PIECE } });
     await k.download(c);
     const first = mirrors.map((m) => m.ranges[0]);
     const trials = [0, 1, 2].map((i) => `bytes=${i * PIECE}-${(i + 1) * PIECE - 1}`);
@@ -452,7 +489,7 @@ describe("a file read from the mirrors its grant names (SPEC.md § 19.7)", { tim
       mirrors.forEach((m, i) => {
         memory.measured(m.source.url, 1000 * (i + 1) * 2);
       });
-      await k.download(await k.client({ memory, pace: { measureFrom: PIECE } }));
+      await k.download(await k.client({ memory, reading: { measureFrom: PIECE } }));
       assert.deepEqual(
         mirrors.map((m) => m.seen.length > 0),
         [taken === 0, taken === 1],
@@ -467,7 +504,7 @@ describe("a file read from the mirrors its grant names (SPEC.md § 19.7)", { tim
     // Each look at the clock is a second later: every wait is a second, and each window of a second is judged.
     const memory = new MirrorMemory({ clock: () => ++now });
     for (const m of mirrors) memory.measured(m.source.url, 1e12);
-    const c = await k.client({ memory, pace: { silence: 1, slowest: 1 } });
+    const c = await k.client({ memory, reading: { silence: 1, slowest: 1 } });
     await k.download(c);
     assert.ok(mirrors[0]?.seen.length === 1 && (mirrors[1]?.seen.length ?? 0) > 1, "changed once");
     assert.equal(mirrors[2]?.seen.length, 0);
@@ -616,6 +653,113 @@ describe("a file read from the mirrors its grant names (SPEC.md § 19.7)", { tim
     assert.deepEqual(sink.bytes(), DATA);
     assert.equal(report?.read, 4 * PIECE);
     assert.deepEqual([cut.seen.length, good.ranges], [1, [`bytes=${6 * PIECE}-${8 * PIECE - 1}`]]);
+  });
+
+  test("Annex B.2: one that says later is passed by, the server serving meanwhile, then asked again", async () => {
+    const k = await Shelf.open();
+    const mirror = await k.mirror("later once");
+    let now = 0;
+    const heard: Heard[] = [];
+    const onPace = (h: Heard) => {
+      heard.push(h);
+      now += 3; // as long as each request takes
+    };
+    const failures: SourceFailure[] = [];
+    const memory = new MirrorMemory({ clock: () => now });
+    assert.equal(await k.download(await k.client({ memory, onPace, failures })), "source");
+    assert.deepEqual(
+      heard.map((h) => [h.source, h.wait]),
+      [
+        ["server", 0],
+        ["server", 0],
+        ["source", 0],
+      ],
+    );
+    assert.deepEqual([mirror.seen.length, k.whole, failures], [2, 2, []]);
+  });
+
+  /** A server that says later to its first `times` requests for the file. */
+  const later = (k: Shelf, times: number, seconds = 2): (() => number) => {
+    let asked = 0;
+    k.pace = () => {
+      if (++asked > times) return { word: "cold" };
+      throw new HttpProblem(429, "slow_down", "Later.", {
+        headers: { "Retry-After": String(seconds), "Lantern-Pace": "busy" },
+      });
+    };
+    return () => asked;
+  };
+
+  for (const mirrored of [true, false])
+    test(`Annex B.2: the server is waited for when it says later${mirrored ? ", its mirror gone" : ""}`, async () => {
+      const k = await Shelf.open();
+      if (mirrored) await k.mirror("404");
+      const asked = later(k, 3);
+      const heard: Heard[] = [];
+      const waits: number[] = [];
+      assert.equal(await k.download(await k.client({ onPace: (h) => void heard.push(h), waits })), "server");
+      assert.equal(asked(), 4);
+      const waited = waits.reduce((a, b) => a + b, 0);
+      assert.ok(waited > 5.9 && waited < 12, `${waited}`);
+      const told = heard.filter((h) => h.wait > 0);
+      assert.ok(told.length >= 6 && told.every((h) => h.pace?.word === "busy" && h.source === "server"));
+      assert.deepEqual(heard.at(-1), { sha256: k.app.sha256, source: "server", pace: { word: "cold" }, wait: 0 });
+    });
+
+  for (const mirrored of [true, false])
+    test(`a client that nobody can stop does not wait${mirrored ? ", its mirror gone" : ""}`, async () => {
+      const k = await Shelf.open();
+      if (mirrored) await k.mirror("404");
+      const asked = later(k, 1);
+      const waits: number[] = [];
+      await assert.rejects(k.download(await k.client({ waits })), (e: unknown) => {
+        assert.ok(e instanceof ProblemError);
+        assert.deepEqual([e.status, e.retryAfter], [429, 2]);
+        return true;
+      });
+      assert.deepEqual([asked(), waits], [1, []]);
+    });
+
+  for (const stop of [new Error("stopped"), new NotFound(404)])
+    test(`what onPace throws (${stop.name}) stops the download, and no other place is asked`, async () => {
+      const k = await Shelf.open();
+      const mirrors = [await k.mirror("good"), await k.mirror("good")];
+      const onPace = () => {
+        throw stop;
+      };
+      const c = await k.client({ onPace });
+      const same = (e: unknown) => e === stop;
+      await assert.rejects(k.download(c), same);
+      await assert.rejects(c.readChecked(k.app).next(), same);
+      await assert.rejects(c.downloadAppWithSeeds(k.app, new MemorySink(), [changed(0)]), same);
+      assert.deepEqual([mirrors.map((m) => m.seen.length), k.whole], [[3, 0], 0]);
+    });
+
+  test("an update whose server says later: its error, and the whole file is not asked for", async () => {
+    const k = await Shelf.open();
+    const asked = later(k, 9);
+    const c = await k.client();
+    await assert.rejects(c.downloadAppWithSeeds(k.app, new MemorySink(), [changed(0)]), { status: 429 });
+    assert.equal(asked(), 1);
+    const waiting = await k.client({ onPace: () => undefined });
+    const sink = new MemorySink();
+    let report: DeltaReport | undefined;
+    later(k, 2);
+    await waiting.downloadAppWithSeeds(k.app, sink, [changed(0)], {
+      onDelta: (r) => {
+        report = r;
+      },
+    });
+    assert.deepEqual([sink.bytes(), report?.read], [DATA, PIECE]);
+  });
+
+  test("[L-6.7-6] [L-6.7-8] each answer says it again, and a mirror knows no account", async () => {
+    const k = await Shelf.open();
+    (await k.mirror("good")).pace = "limited;on=account;for=60";
+    const heard: Heard[] = [];
+    await k.download(await k.client({ onPace: (h) => void heard.push(h) }));
+    assert.equal(heard.length, 3);
+    for (const h of heard) assert.deepEqual([h.source, h.pace], ["source", { word: "limited", endsIn: 60 }]);
   });
 
   test("a homebrew package comes from them as an app does", async () => {

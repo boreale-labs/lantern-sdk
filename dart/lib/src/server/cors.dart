@@ -31,7 +31,7 @@ const List<String> _corsHeaders = [
 const String _corsExposed =
     'Date, ETag, Content-Range, Accept-Ranges, Repr-Digest, Retry-After, '
     'WWW-Authenticate, Accept-Signature, Upload-Offset, Upload-Length, '
-    'Lantern-Chunk-Size, Allow, Deprecation, Sunset, Link';
+    'Lantern-Chunk-Size, Lantern-Pace, Allow, Deprecation, Sunset, Link';
 
 final RegExp _originForm = RegExp(
   r'^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$'

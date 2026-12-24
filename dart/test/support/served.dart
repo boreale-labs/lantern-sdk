@@ -64,11 +64,16 @@ Future<Running> start({
   AppBackupOptions? appBackups,
   EventOptions? events,
   Uint8List? secret,
+  // A cursor says when it was made, to a sixtieth of its lifetime: a page the
+  // conformance suite reads twice would differ, and its ETag, when that time
+  // passes in between. One that lasts for ever says nothing.
+  int cursorLifetime = 1 << 40,
   bool sync = false,
   ServerAuth? auth,
   RequestStore? requests,
   SyncStore? syncStore,
   PeersOptions? peers,
+  Pacer? pace,
   ServerAbout? about,
   ActivityStore? activity,
   int activityDays = 30,
@@ -155,7 +160,9 @@ Future<Running> start({
           : null,
       events: events,
       secret: secret,
+      cursorLifetime: cursorLifetime,
       peers: peers,
+      pace: pace,
       clock: clock,
       pageLimit: pageLimit,
       onError: onError,

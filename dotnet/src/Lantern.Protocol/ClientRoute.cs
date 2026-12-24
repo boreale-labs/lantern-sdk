@@ -89,6 +89,8 @@ public sealed partial class LanternClient
     // says nothing for ten seconds, before its answer or during it, is given up (Annex B.19).
     private async Task<TransportResponse> AskSourceAsync(
         Func<TransportRequest, TimeSpan, CancellationToken, Task<TransportResponse>> send,
+        Source kind,
+        string sha256,
         string target,
         string? grant,
         long start,
@@ -108,15 +110,16 @@ public sealed partial class LanternClient
         var response = await send(new TransportRequest("GET", target, headers), timeout, cancellationToken).ConfigureAwait(false);
         if (response.Status is 200 or 206)
         {
+            Hear(sha256, kind, response);
             return response;
         }
 
         response.Dispose();
-        throw SourceFailure(Text.Clip(target, 100), response.Status);
+        throw SourceFailure(Text.Clip(target, 100), response.Status, response.Headers);
     }
 
     // Asks the server for a range of its own file, with the client's credentials.
-    private async Task<TransportResponse> AskServerAsync(string target, long start, long end, CancellationToken cancellationToken)
+    private async Task<TransportResponse> AskServerAsync(string sha256, string target, long start, long end, CancellationToken cancellationToken)
     {
         var call = new Call("file", string.Empty) { Url = target };
         call.Headers.Add(("Range", new ByteRange(start, end).Header));
@@ -129,6 +132,7 @@ public sealed partial class LanternClient
 
         if (response.Status is 200 or 206)
         {
+            Hear(sha256, Source.Server, response);
             return response;
         }
 
@@ -178,6 +182,9 @@ public sealed partial class LanternClient
 
         /// <summary>What is learnt of the mirrors.</summary>
         internal MirrorMemory Memory { get; } = sources.Memory ?? new MirrorMemory();
+
+        /// <summary>Who asked to come back later.</summary>
+        internal Later Later { get; } = client.NewLater(sources.Memory?.Time ?? TimeProvider.System);
 
         /// <summary>The grant, when the server gave one.</summary>
         internal Grant? Grant { get; set; }
@@ -239,7 +246,7 @@ public sealed partial class LanternClient
                 if (!_left.Contains(source.Url) && !Memory.Banned(source.Url))
                 {
                     all.Add(new RouteOrigin(Source.Named, source.Url, source.Load, true, (start, end, token) => client.AskSourceAsync(
-                        (request, timeout, ct) => transport.SendAsync(request, source.Spki, timeout, ct), source.Url, grant.GrantValue, start, end, token)));
+                        (request, timeout, ct) => transport.SendAsync(request, source.Spki, timeout, ct), Source.Named, expected.Sha256, source.Url, grant.GrantValue, start, end, token)));
                 }
             }
 
@@ -255,7 +262,7 @@ public sealed partial class LanternClient
                 if (!_left.Contains(address))
                 {
                     all.Add(new RouteOrigin(kind, address, null, grant is not null, (start, end, token) =>
-                        client.AskSourceAsync(transport.SendAsync, address, grant, start, end, token)));
+                        client.AskSourceAsync(transport.SendAsync, kind, expected.Sha256, address, grant, start, end, token)));
                 }
             }
 
@@ -291,19 +298,40 @@ public sealed partial class LanternClient
             }
         }
 
-        /// <summary>The origin to ask: the same while it serves, else the next one, and the server when none is left.</summary>
+        /// <summary>
+        /// The origin to ask: the same while it serves, else the next one, and the server when none is left. One that asked to
+        /// come back later is passed by until then; when all did, the first that may be asked again.
+        /// </summary>
         internal RouteOrigin Current()
         {
             var all = Origins();
-            if (all.Count == 0)
+            var free = all.FindAll(o => Later.Left(o.Url) == TimeSpan.Zero);
+            var origin = free.Find(o => o.Url == _at) ?? free.FirstOrDefault();
+            if (origin is null)
             {
-                return new RouteOrigin(Source.Server, file, null, false, (start, end, token) => client.AskServerAsync(file, start, end, token));
+                var server = new RouteOrigin(Source.Server, file, null, false, (start, end, token) => client.AskServerAsync(expected.Sha256, file, start, end, token));
+                origin = all.Prepend(server).MinBy(o => Later.Left(o.Url))!;
             }
 
-            var origin = all.Find(o => o.Url == _at) ?? all[0];
-            _at = origin.Url;
+            if (!origin.IsServer)
+            {
+                _at = origin.Url;
+            }
+
             return origin;
         }
+
+        /// <summary>Waits until an origin may be asked.</summary>
+        internal async Task PauseAsync(CancellationToken cancellationToken)
+        {
+            if (OnTrial() is null && Current() is var origin && Later.Left(origin.Url) is var left && left > TimeSpan.Zero)
+            {
+                await client.PauseAsync(expected.Sha256, origin.Kind, Later.PaceOf(origin.Url), left, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Whether a source is only passed by for now: the server is then asked for a range, not for all that is left.</summary>
+        internal bool Waiting => Origins().Exists(o => Later.Left(o.Url) > TimeSpan.Zero);
 
         /// <summary>
         /// Has the first of the grant's sources, three at most, measured before one is kept (L-19.7-20): those whose rate is
@@ -337,7 +365,7 @@ public sealed partial class LanternClient
         {
             while (_trial.TryPeek(out var address))
             {
-                if (Named().Find(o => o.Url == address) is { } origin)
+                if (Named().Find(o => o.Url == address) is { } origin && Later.Left(address) == TimeSpan.Zero)
                 {
                     return origin;
                 }
@@ -381,12 +409,23 @@ public sealed partial class LanternClient
         internal bool MayChange => _changed is not { } at || Memory.Time.GetUtcNow() - at >= ChangeEvery;
 
         /// <summary>
-        /// Says what comes after an origin that is not the server and that failed (L-19.7-9 to L-19.7-11): nothing more of
-        /// this file from it, and of any other for an hour when it gave other bytes than the server's; a 403 first asks for
-        /// another grant, once.
+        /// Says what comes after an origin that failed (L-19.7-9 to L-19.7-11): one that asks to come back later is passed by
+        /// until then, the server too, which is waited for; any other gives nothing more of this file, and of any other for an
+        /// hour when it gave other bytes than the server's; a 403 first asks for another grant, once. <c>false</c> when it was
+        /// the server: nothing comes after it, and the error is the caller's.
         /// </summary>
-        internal void Failed(RouteOrigin origin, Exception error)
+        internal bool Failed(RouteOrigin origin, Exception error)
         {
+            if (Later.Holds(origin.Url, error, origin.IsServer))
+            {
+                return true;
+            }
+
+            if (origin.IsServer)
+            {
+                return false;
+            }
+
             switch (error)
             {
                 case IntegrityException when origin.Kind == Source.Named:
@@ -395,7 +434,7 @@ public sealed partial class LanternClient
                 case UnexpectedResponseException { Status: { } status }
                     when origin.Granted && SourceRules.After(status, false) == SourceStep.NewGrant && _refused.Add(origin.Url):
                     _due = true;
-                    return;
+                    return true;
                 case SlowSourceException:
                     _changed = Memory.Time.GetUtcNow();
                     break;
@@ -404,6 +443,7 @@ public sealed partial class LanternClient
             }
 
             _left.Add(origin.Url);
+            return true;
         }
     }
 }

@@ -143,6 +143,13 @@ public sealed record ServerOptions
     /// <summary>Grants (SPEC.md § 19.3), with these options; <c>null</c> offers none: the family <c>peers</c> needs them.</summary>
     public PeersOptions? Peers { get; init; }
 
+    /// <summary>
+    /// What the server says of the files it sends slower than it could (<c>Lantern-Pace</c>, SPEC.md § 6.7); <c>null</c> says
+    /// nothing. It says, and slows nothing: holding the bytes back is the application's. Whose limit it is goes to a caller with
+    /// a token alone (L-6.7-3); a function that fails is told to <see cref="OnError"/> and costs no file.
+    /// </summary>
+    public Pacer? Pace { get; init; }
+
     /// <summary>Told of what fails in the server (a library's error), before it answers 500.</summary>
     public ErrorHook? OnError { get; init; }
 
@@ -168,6 +175,22 @@ public sealed record SourceQuery(string Sha256, long Size, string? Platform, str
 /// all go to the first.
 /// </summary>
 public delegate Task<IReadOnlyList<GrantSource>> SourceNamer(SourceQuery query, CancellationToken cancellationToken);
+
+/// <summary>Who is about to get the bytes of which file (<see cref="Pacer"/>).</summary>
+/// <param name="Sha256">The file's SHA-256, lower-case hex.</param>
+/// <param name="Size">Its size.</param>
+/// <param name="Address">The caller's network address, as the application gave it (<see cref="ServerRequest.Remote"/>).</param>
+/// <param name="Account">The caller's account, <c>null</c> for an anonymous one.</param>
+/// <param name="DeviceId">The caller's device, <c>null</c> for an anonymous one.</param>
+public sealed record PaceQuery(string Sha256, long Size, string? Address, string? Account, string? DeviceId);
+
+/// <summary>
+/// Says what slows the bytes a caller is about to get, <c>null</c> for nothing: only what is true of them (L-6.7-2), so that a
+/// limit that is not reached slows nobody. To have the client come back later instead, throw
+/// <see cref="ServerProblemException.SlowDown"/>: it waits, and does not count it as a failure (Annex B.2). Slowing the bytes and
+/// keeping some coming is better (L-6.7-5).
+/// </summary>
+public delegate Task<Pace?> Pacer(PaceQuery query, CancellationToken cancellationToken);
 
 /// <summary>How a server signs grants (SPEC.md § 19.3): the key, how long a grant lives, and the mirrors it names.</summary>
 public sealed record PeersOptions
