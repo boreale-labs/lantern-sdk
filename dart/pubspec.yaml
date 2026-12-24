@@ -14,7 +14,9 @@ environment:
   sdk: ^3.10.0
 
 dependencies:
-  # SHA-256, Ed25519 and XChaCha20-Poly1305, in pure Dart (the web too)
+  # SHA-256 and SHA-512, in pure Dart (the web too)
+  crypto: ^3.0.8
+  # XChaCha20-Poly1305, in pure Dart (the web too)
   cryptography: ^2.9.0
   # Brotli and Zstandard encoders, for the server's compressed answers
   libcompress: ^2.4.0
