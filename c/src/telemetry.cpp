@@ -29,6 +29,7 @@ template <class T> constexpr std::uint32_t bit_of(T item) noexcept
     return std::uint32_t { 1 } << static_cast<unsigned>(item);
 }
 static_assert(bit_of(TelemetrySection::play) == LANTERN_TELEMETRY_SECTION_PLAY);
+static_assert(bit_of(TelemetrySection::transfers) == LANTERN_TELEMETRY_SECTION_TRANSFERS);
 static_assert(bit_of(TelemetryUse::rankings) == LANTERN_TELEMETRY_USE_RANKINGS);
 static_assert(bit_of(TelemetryUse::history) == LANTERN_TELEMETRY_USE_HISTORY);
 static_assert(bit_of(lantern::Ranking::most_downloaded) == LANTERN_RANKING_MOST_DOWNLOADED);

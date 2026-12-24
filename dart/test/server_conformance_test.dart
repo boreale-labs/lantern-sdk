@@ -65,6 +65,8 @@ const List<String> required = [
   'compression.etag',
   'peers.handshake',
   'peers.grant',
+  'peers.sources',
+  'peers.sources-fetch',
   'deltas.index',
   'deltas.cut',
   'deltas.route',
@@ -192,13 +194,51 @@ void _check(
   }
 }
 
+/// The options of the family `peers`, with a mirror of [library] named in each
+/// grant (SPEC.md § 19.7).
+Future<PeersOptions> _mirrored(LanternLibrary library) async {
+  final (http, blobs) = await grantedBlobs(library);
+  addTearDown(() => http.close(force: true));
+  return PeersOptions(
+    seed: grantSeed,
+    sources: (q) => spread([GrantSource(url: '$blobs/${q.sha256}')], q),
+  );
+}
+
 void main() {
+  // L-19.7-1 L-22.4-1
+  test(
+    'the suite passes over fixed chunks',
+    () async {
+      final library = await demoLibrary(fixedChunks: true);
+      final running = await start(
+        library: library,
+        events: const EventOptions(),
+        peers: await _mirrored(library),
+      );
+      addTearDown(running.stop);
+      final out = await _suite([
+        running.url,
+        '--origin',
+        demoOrigin,
+        '--fetch-mirrors',
+      ]);
+      _check(out, reached: anonymousLevels);
+      expect(out, matches(RegExp(r'PASS\s+§ \S+\s+peers\.sources-fetch\s')));
+      expect(out, matches(RegExp(r'PASS\s+§ \S+\s+deltas\.cut\s')));
+    },
+    skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
   test(
     'the suite passes over the demo library, served to everyone',
     () async {
+      final library = await demoLibrary();
       final running = await start(
+        library: library,
         events: const EventOptions(),
-        peers: const PeersOptions(),
+        peers: await _mirrored(library),
       );
       addTearDown(running.stop);
       // LAN discovery: the UDP responder and the DNS-SD advertiser, answering
@@ -233,6 +273,7 @@ void main() {
         running.url,
         '--origin',
         demoOrigin,
+        '--fetch-mirrors',
         '--discover',
         '127.0.0.1',
         '--discover-port',
@@ -253,12 +294,14 @@ void main() {
   test(
     'the suite passes over a private library, with a paired device\'s token and key',
     () async {
+      final library = await demoLibrary();
       final running = await start(
+        library: library,
         pairs: true,
         backups: true,
         events: const EventOptions(),
         sync: true,
-        peers: const PeersOptions(),
+        peers: await _mirrored(library),
       );
       addTearDown(running.stop);
       final key = await SigningKey.fromSeed(
@@ -291,6 +334,7 @@ void main() {
         running.url,
         '--origin',
         demoOrigin,
+        '--fetch-mirrors',
         '--admin-writes',
         '--token',
         token.token,

@@ -4369,6 +4369,149 @@ LANTERN_API const lantern_telemetry_play_title* lantern_telemetry_play_get_title
     return wrap(&v->titles[index]);
 }
 
+LANTERN_API bool lantern_telemetry_slowed_by_get_network(const lantern_telemetry_slowed_by* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->network)
+        return false;
+    *out = *v->network;
+    return true;
+}
+
+LANTERN_API bool lantern_telemetry_slowed_by_get_limited(const lantern_telemetry_slowed_by* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->limited)
+        return false;
+    *out = *v->limited;
+    return true;
+}
+
+LANTERN_API bool lantern_telemetry_slowed_by_get_busy(const lantern_telemetry_slowed_by* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->busy)
+        return false;
+    *out = *v->busy;
+    return true;
+}
+
+LANTERN_API bool lantern_telemetry_slowed_by_get_cold(const lantern_telemetry_slowed_by* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->cold)
+        return false;
+    *out = *v->cold;
+    return true;
+}
+
+LANTERN_API bool lantern_telemetry_slowed_by_get_processing(const lantern_telemetry_slowed_by* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->processing)
+        return false;
+    *out = *v->processing;
+    return true;
+}
+
+LANTERN_API bool lantern_telemetry_slowed_by_get_storage(const lantern_telemetry_slowed_by* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->storage)
+        return false;
+    *out = *v->storage;
+    return true;
+}
+
+LANTERN_API size_t lantern_telemetry_slowed_by_get_extra_count(const lantern_telemetry_slowed_by* value)
+{
+    const auto* v = as(value);
+    return v ? v->extra.size() : 0;
+}
+
+LANTERN_API bool lantern_telemetry_slowed_by_get_extra_at(const lantern_telemetry_slowed_by* value, size_t index, lantern_str* key, lantern_str* json)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->extra.size())
+        return false;
+    if (key != nullptr)
+        *key = view(v->extra[index].first);
+    if (json != nullptr)
+        *json = view(v->extra[index].second);
+    return true;
+}
+
+LANTERN_API lantern_str lantern_telemetry_transfer_group_get_link(const lantern_telemetry_transfer_group* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->link) : empty_str();
+}
+
+LANTERN_API bool lantern_telemetry_transfer_group_get_bars(const lantern_telemetry_transfer_group* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->bars)
+        return false;
+    *out = *v->bars;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_telemetry_transfer_group_get_storage(const lantern_telemetry_transfer_group* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->storage) : empty_str();
+}
+
+LANTERN_API bool lantern_telemetry_transfer_group_get_downloads(const lantern_telemetry_transfer_group* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->downloads;
+    return true;
+}
+
+LANTERN_API bool lantern_telemetry_transfer_group_get_rate(const lantern_telemetry_transfer_group* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->rate;
+    return true;
+}
+
+LANTERN_API const lantern_telemetry_slowed_by* lantern_telemetry_transfer_group_get_slowed_by(const lantern_telemetry_transfer_group* value)
+{
+    const auto* v = as(value);
+    return v ? wrap(&v->slowed_by) : nullptr;
+}
+
+LANTERN_API lantern_str lantern_telemetry_transfers_get_first_week(const lantern_telemetry_transfers* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->first_week) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_telemetry_transfers_get_last_week(const lantern_telemetry_transfers* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->last_week) : empty_str();
+}
+
+LANTERN_API size_t lantern_telemetry_transfers_get_groups_count(const lantern_telemetry_transfers* value)
+{
+    const auto* v = as(value);
+    return v ? v->groups.size() : 0;
+}
+
+LANTERN_API const lantern_telemetry_transfer_group* lantern_telemetry_transfers_get_groups_at(const lantern_telemetry_transfers* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->groups.size())
+        return nullptr;
+    return wrap(&v->groups[index]);
+}
+
 LANTERN_API lantern_str lantern_telemetry_get_consent(const lantern_telemetry* value)
 {
     const auto* v = as(value);
@@ -4480,6 +4623,12 @@ LANTERN_API const lantern_telemetry_play* lantern_telemetry_get_play(const lante
 {
     const auto* v = as(value);
     return v && v->play ? wrap(&*v->play) : nullptr;
+}
+
+LANTERN_API const lantern_telemetry_transfers* lantern_telemetry_get_transfers(const lantern_telemetry* value)
+{
+    const auto* v = as(value);
+    return v && v->transfers ? wrap(&*v->transfers) : nullptr;
 }
 
 LANTERN_API lantern_str lantern_telemetry_entry_history_get_since(const lantern_telemetry_entry_history* value)

@@ -215,7 +215,8 @@ FileSources::Read FileSources::read() const
 
 bool FileSources::open(const Place& place) const
 {
-    return !place.left && (!place.named || (!grant_.empty() && !memory_->banned(place.url)));
+    return !place.left && place.later.left(memory_->now()).count() == 0
+        && (!place.named || (!grant_.empty() && !memory_->banned(place.url)));
 }
 
 const FileSources::Place* FileSources::find(std::string_view url) const
@@ -253,6 +254,7 @@ void FileSources::granted(std::optional<Grant> grant, std::int64_t expires, std:
             {
                 place.left    = known->left;
                 place.refused = known->refused;
+                place.later   = known->later;
             }
         }
     }
@@ -345,7 +347,18 @@ FileSources::Ask FileSources::next()
     }
     if (place == nullptr)
     {
-        ask.server = true;
+        ask.server     = true;
+        const auto now = memory_->now();
+        ask.wait       = server_.left(now);
+        ask.pace       = server_.pace;
+        for (const Place& passed : places_)
+        {
+            const auto left = passed.left ? std::chrono::milliseconds(0) : passed.later.left(now);
+            if (left.count() == 0)
+                continue;
+            ask.meanwhile = true;
+            ask.wait      = std::min(ask.wait, left);
+        }
         return ask;
     }
     const bool trial = ask.trial;
@@ -385,6 +398,14 @@ void FileSources::counted(const Ask& ask, std::uint64_t bytes)
 // A range came whole and right, `waited` spent waiting for its `bytes`.
 void FileSources::served(const Ask& ask, std::uint64_t bytes, std::chrono::nanoseconds waited, bool last)
 {
+    {
+        const std::scoped_lock lock(mutex_);
+        const auto place = std::ranges::find(places_, ask.url, &Place::url);
+        if (ask.server)
+            server_ = {};
+        else if (place != places_.end())
+            place->later = {};
+    }
     if (ask.server)
         return;
     if (bytes >= source_measure || last)
@@ -409,7 +430,7 @@ bool FileSources::may_change() const
 // L-19.7-9 to L-19.7-11: nothing more of this file from a source that failed,
 // and of any other for an hour when it gave other bytes; a 403 first asks for
 // another grant, once.
-void FileSources::failed(const Ask& ask, const Error& error, bool slow)
+void FileSources::failed(const Ask& ask, const Error& error, bool slow, const std::optional<Pace>& pace)
 {
     const bool liar = error.category() == Category::integrity;
     if (liar && ask.named)
@@ -427,7 +448,7 @@ void FileSources::failed(const Ask& ask, const Error& error, bool slow)
             place->refused = true;
             due_           = true;
         }
-        else
+        else if (!place->later.asked(error, pace, memory_->now(), source_patience))
         {
             place->left = true;
         }
@@ -436,6 +457,13 @@ void FileSources::failed(const Ask& ask, const Error& error, bool slow)
         changed_ = memory_->now();
     if (ask.trial)
         tried(ask.url);
+}
+
+bool FileSources::server_later(
+    const Error& error, const std::optional<Pace>& pace, std::chrono::seconds at_most)
+{
+    const std::scoped_lock lock(mutex_);
+    return server_.asked(error, pace, memory_->now(), at_most);
 }
 
 } // namespace lantern

@@ -147,6 +147,7 @@ class Client::SourceFeed
         return {};
     }
 
+    [[nodiscard]] const std::atomic<bool>* stop_flag() const noexcept { return stop_; }
     // Why nothing more should be read, or null.
     [[nodiscard]] const Error* stopped()
     {
@@ -382,9 +383,16 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
         const FileSources::Ask ask = file.next();
         if (ask.server && !server)
             return fail(Category::transport, "no source left to read the file from");
+        if (ask.wait.count() > 0 && watch_ != nullptr)
+        {
+            if (!wait_for({ file.target_.sha256, BytesFrom::server, ask.pace, ask.wait }, feed.stop_flag())
+                && feed.stopped() == nullptr)
+                return fail(Category::usage, "the download was stopped");
+            continue;
+        }
 
         std::uint64_t limit = ask.trial ? source_measure : source_range;
-        if (ask.server)
+        if (ask.server && !ask.meanwhile)
             limit = std::numeric_limits<std::uint64_t>::max();
         const ByteRange range  = feed.range(limit);
         const std::string text = "bytes=" + std::to_string(range.first) + '-' + std::to_string(range.last);
@@ -395,6 +403,7 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
             extra[extras++] = { "Lantern-Grant", ask.grant };
         Call call;
         call.extra = std::span(extra.data(), extras);
+        call.file  = &file.target_.sha256;
         std::optional<SpkiCheck> check;
         String url(ask.url, allocator_);
         if (ask.server)
@@ -410,6 +419,7 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
             // L-19.7-7: the grant, a User-Agent and the range, nothing else
             call.accept    = {};
             call.untrusted = true;
+            call.from      = BytesFrom::mirror;
             call.patience  = source_silence;
             call.by_ca     = ask.named;
             if (ask.spki)
@@ -440,8 +450,12 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
             continue;
         }
         if (ask.server)
-            return std::unexpected(*error);
-        file.failed(ask, *error, handler.was_slow());
+        {
+            if (watch_ == nullptr || !file.server_later(*error, last_pace_, longest_wait_))
+                return std::unexpected(*error);
+            continue;
+        }
+        file.failed(ask, *error, handler.was_slow(), last_pace_);
     }
     return {};
 }

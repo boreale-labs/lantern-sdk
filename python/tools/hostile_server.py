@@ -268,6 +268,13 @@ SCENARIOS: dict[str, Scenario] = {
             "token (L-19.7-5, L-19.7-7 to L-19.7-9, L-19.7-11).",
             awaited=True,
         ),
+        Scenario(
+            "later-for-ever",
+            "A file answered 429 with a Retry-After of 999999999 seconds and a Lantern-Pace of 300 bytes.",
+            "Read the pace as absent (L-6.7-7), and neither wait for years nor ask at once again: give the user back "
+            "the 429, with its time, after one logged request for the file.",
+            awaited=True,
+        ),
     ]
 }
 #: The grant key of the scenarios (its seed), and another one that forges (fictional, the scenarios' own).
@@ -732,6 +739,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def file(self) -> None:
         scenario = self.server.scenario
+        if scenario == "later-for-ever":
+            self.send(429, b"", Retry_After="999999999", Lantern_Pace="limited;for=60" + ";a=1" * 72)
+            return
         digest = "sha-256=:" + base64.b64encode(hashlib.sha256(FILE).digest()).decode() + ":"
         data = FILE
         if scenario == "bad-digest":

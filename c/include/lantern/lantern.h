@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 37
+#define LANTERN_C_API_VERSION 38
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -3013,7 +3013,10 @@ enum
     LANTERN_TELEMETRY_SECTION_SYSTEM   = 1,
     LANTERN_TELEMETRY_SECTION_APPS     = 2,
     LANTERN_TELEMETRY_SECTION_HOMEBREW = 4,
-    LANTERN_TELEMETRY_SECTION_PLAY     = 8
+    LANTERN_TELEMETRY_SECTION_PLAY     = 8,
+    /* What slows the console's downloads (since version 38): for a server and the entries it keeps. A
+     * lantern_telemetry_draft cannot hold it yet: leave it out of what an app asks its user for. */
+    LANTERN_TELEMETRY_SECTION_TRANSFERS = 16
 };
 enum
 {

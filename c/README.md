@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 37).
+specification's **draft 0.11** (C API version 38).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -1041,6 +1041,8 @@ options.telemetry_settings = &settings;
 - **The settings** name each use the server makes and none that it does not. `lantern_server_set_telemetry_settings()`
   changes them while it runs, and erases at once what is no longer offered. Without a use, telemetry is off, and its
   users still read and erase what is kept. Your HTTP server must take a body of `size` bytes (1 MiB by default).
+- **What slows the consoles' downloads** is the section `LANTERN_TELEMETRY_SECTION_TRANSFERS` (since version 38), asked
+  for with the others when `sections` is 0. A client of this API cannot fill it yet.
 - **Your own pages** read for one use, and get only what each user agreed to it: `lantern_server_telemetry()` the
   entries, `lantern_server_telemetry_document()` a document, `lantern_server_telemetry_history()` what changed. Call
   `lantern_server_sweep_telemetry()` once a day: it erases what is too old on a server that nobody asks.

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -286,12 +287,12 @@ class Client::Collector final : public ResponseHandler
 class Client::Retry final : public ResponseHandler
 {
   public:
-    Retry(Client& client, ResponseHandler& inner, bool hold_401, std::size_t max_body, bool untrusted)
+    Retry(Client& client, ResponseHandler& inner, bool hold_401, const Call& call)
         : client_(client)
         , inner_(inner)
         , hold_401_(hold_401)
-        , untrusted_(untrusted)
-        , max_body_(max_body)
+        , call_(call)
+        , max_body_(client.max_error_body_)
         , date_(client.allocator_)
         , deprecation_(client.allocator_)
         , sunset_(client.allocator_)
@@ -309,6 +310,12 @@ class Client::Retry final : public ResponseHandler
 
     bool on_header(std::string_view name, std::string_view value) override
     {
+        if (equal_ignoring_case(name, "Lantern-Pace"))
+        {
+            pace_ = read_pace(value);
+            if (pace_ && call_.untrusted)
+                pace_->on.reset(); // it knows no account (L-6.7-6)
+        }
         if (value.size() <= max_header_bytes)
         {
             if (equal_ignoring_case(name, "Date"))
@@ -317,7 +324,7 @@ class Client::Retry final : public ResponseHandler
                 deprecation_.assign(value);
             else if (equal_ignoring_case(name, "Sunset"))
                 sunset_.assign(value);
-            else if (!untrusted_ && status_ == 401 && equal_ignoring_case(name, "Accept-Signature"))
+            else if (!call_.untrusted && status_ == 401 && equal_ignoring_case(name, "Accept-Signature"))
                 client_.accept_signature_.assign(value);
         }
         if (!holding_)
@@ -333,7 +340,10 @@ class Client::Retry final : public ResponseHandler
     bool on_body(std::span<const std::byte> chunk) override
     {
         if (!holding_)
+        {
+            tell();
             return inner_.on_body(chunk);
+        }
         if (chunk.size() > max_body_ - std::min(max_body_, body_.size()))
             return false;
         body_.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
@@ -342,6 +352,7 @@ class Client::Retry final : public ResponseHandler
 
     [[nodiscard]] bool holding() const noexcept { return holding_; }
     [[nodiscard]] std::string_view date() const noexcept { return date_; }
+    [[nodiscard]] const std::optional<Pace>& pace() const noexcept { return pace_; }
     [[nodiscard]] std::string_view deprecation() const noexcept { return deprecation_; }
     [[nodiscard]] std::string_view sunset() const noexcept { return sunset_; }
 
@@ -389,11 +400,22 @@ class Client::Retry final : public ResponseHandler
     }
 
   private:
+    // The watch hears each answer once, as its bytes begin.
+    void tell()
+    {
+        if (told_ || call_.file == nullptr || client_.watch_ == nullptr || (status_ != 200 && status_ != 206))
+            return;
+        told_ = true;
+        client_.watch_->heard({ .file = *call_.file, .from = call_.from, .pace = pace_, .wait = {} });
+    }
+
     Client& client_;
     ResponseHandler& inner_;
     bool hold_401_;
-    // A mirror or a peer: what it says about the signature the server wants is not the server's
-    bool untrusted_;
+    // `untrusted`, a mirror or a peer: what it says about the signature the server wants is not the server's
+    const Call& call_;
+    std::optional<Pace> pace_;
+    bool told_ = false;
     std::size_t max_body_;
     std::uint16_t status_ = 0;
     bool holding_         = false;
@@ -420,6 +442,8 @@ Client::Client(Transport& transport, const ClientConfig& config)
     , platform_(config.platform, allocator_)
     , system_(config.system, allocator_)
     , system_decide_(config.system_decide)
+    , watch_(config.pace)
+    , longest_wait_(config.longest_wait)
     , accept_language_(config.accept_language, allocator_)
     , token_(allocator_)
     , base_(allocator_)
@@ -734,8 +758,9 @@ Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
 {
     const bool signed_request
         = !call.untrusted && (call.poll_signer != nullptr || (signer_ && !token_.empty() && !call.anonymous));
-    Retry first(*this, handler, signed_request, max_error_body_, call.untrusted);
+    Retry first(*this, handler, signed_request, call);
     auto sent                   = send_once(call, first);
+    last_pace_                  = first.pace();
     const std::string_view date = first.date();
     if (call.take_date && !date.empty())
         take_server_date(date);
@@ -757,8 +782,10 @@ Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
         if (call.poll_signer != nullptr)
             call.poll_signer->set_clock_offset(clock_offset_);
     }
-    Retry second(*this, handler, false, max_error_body_, call.untrusted);
-    return send_once(call, second);
+    Retry second(*this, handler, false, call);
+    sent       = send_once(call, second);
+    last_pace_ = second.pace();
+    return sent;
 }
 
 Result<Client::Response> Client::fetch(const Call& call)
@@ -830,6 +857,8 @@ Error Client::problem(std::uint16_t status, std::string_view body, std::string_v
     if (!retry_after.empty() && result.ec == std::errc {}
         && result.ptr == retry_after.data() + retry_after.size())
         error.set_retry_after(seconds);
+    else if (result.ec == std::errc::result_out_of_range)
+        error.set_retry_after(std::numeric_limits<std::uint32_t>::max());
     refine_signature_error(error);
     return error;
 }

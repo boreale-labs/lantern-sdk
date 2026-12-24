@@ -19,6 +19,7 @@
 #include <lantern/profiles.hpp>
 #include <lantern/telemetry.hpp>
 #include <lantern/telemetry_store.hpp>
+#include <lantern/transfers.hpp>
 
 #include "persist_internal.hpp"
 #include "server_internal.hpp"
@@ -40,7 +41,7 @@ constexpr std::uint64_t history_most = 730'000;
 constexpr std::array<std::string_view, 4> history_parts { "app", "system", "apps", "homebrew" };
 
 constexpr TelemetrySections every_section { TelemetrySection::system, TelemetrySection::apps,
-    TelemetrySection::homebrew, TelemetrySection::play };
+    TelemetrySection::homebrew, TelemetrySection::play, TelemetrySection::transfers };
 
 // The sections that these uses do not read (L-5.10-44).
 TelemetrySections unread(TelemetryUses uses) noexcept
@@ -126,6 +127,12 @@ Document document_of(const Telemetry& sent, TelemetrySections kept, const Alloca
         list(*sent.homebrew);
     if (sent.play && begins(TelemetrySection::play))
         write(w, *sent.play);
+    if (sent.transfers && begins(TelemetrySection::transfers))
+    {
+        TelemetryTransfers known(*sent.transfers, allocator);
+        keep_known(known);
+        write(w, known);
+    }
     w.end_object();
     return out;
 }

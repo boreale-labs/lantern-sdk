@@ -8,6 +8,7 @@
 // adapter; the TLS ones in each TLS adapter's binary (LANTERN_HOSTILE_TLS).
 #include <doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -155,7 +156,7 @@ struct Device
     Device(const Device&)            = delete;
     Device& operator=(const Device&) = delete;
 
-    explicit Device(const Scenario& s, bool pinned)
+    explicit Device(const Scenario& s, bool pinned, PaceWatch* watch = nullptr)
     {
         if (pinned)
         {
@@ -175,6 +176,7 @@ struct Device
         config.platform   = "switch";
         config.random     = &random;
         config.trust      = pinned ? &trust : nullptr;
+        config.pace       = watch;
         auto made         = Client::create(*transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
@@ -333,6 +335,28 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         REQUIRE_FALSE(done);
         CHECK(done.error().category() == Category::integrity);
         CHECK(state.received == 0); // nothing kept to resume from
+    }
+    else if (s.name == "later-for-ever")
+    {
+        // Neither years nor at once again: the 429, with its time
+        struct Watch final : PaceWatch
+        {
+            bool any = false;
+            void heard(const PaceHeard&) override { any = true; }
+        } watch;
+        Device device(s, false, &watch);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        DownloadState state;
+        Sink sink;
+        const auto later = device->download({ app.file, app.size, app.sha256 }, state, sink);
+        REQUIRE_FALSE(later);
+        CHECK(later.error().status() == 429);
+        CHECK(later.error().retry_after() == 999'999'999);
+        CHECK_FALSE(watch.any);
+        const auto log = server_log();
+        CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
+            == 1);
     }
     else if (s.name == "truncated")
     {

@@ -365,12 +365,19 @@ struct Fleet
         seed.fill(7);
         refer();
         server = [this](const Recorded& r) { return ranged(r); };
+        connect();
+    }
+
+    // Again, with a watch.
+    void connect(PaceWatch* watch = nullptr)
+    {
         ClientConfig config;
         config.origin          = origin;
         config.user_agent      = "LanternTests/0.7";
         config.platform        = "switch";
         config.accept_language = "fr";
         config.clock           = &clock;
+        config.pace            = watch;
         auto made              = Client::create(transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
@@ -378,6 +385,21 @@ struct Fleet
         REQUIRE(client->handshake());
         REQUIRE(client->set_bearer_token("lt_lea-0123456789"));
         transport.requests.clear();
+    }
+
+    // 25 chunks of 4 MiB, all zeros.
+    void grow()
+    {
+        constexpr std::size_t chunk = std::size_t { 4 } << 20U;
+        const std::string zeros(chunk, '\0');
+        const std::string entry = '[' + std::to_string(chunk) + ",\"" + hex_of(Sha256::of(zeros)) + "\"]";
+        std::string entries     = entry;
+        for (int i = 1; i < 25; ++i)
+            entries += ',' + entry;
+        file  = {};
+        size  = std::uint64_t { 25 } * chunk;
+        index = fixed_index(sha, size, chunk, entries);
+        refer();
     }
 
     void refer()
@@ -684,19 +706,10 @@ TEST_CASE("client: a mirror too slow is left for the next (Annex B.19)")
 
 TEST_CASE("client: the first sources of a large file are measured with bytes it needs (L-19.7-20, L-19.7-21)")
 {
-    // 25 chunks of 4 MiB, all zeros
     Fleet f;
+    f.grow();
     constexpr std::size_t chunk = std::size_t { 4 } << 20U;
-    const std::string zeros(chunk, '\0');
-    const std::string entry = '[' + std::to_string(chunk) + ",\"" + hex_of(Sha256::of(zeros)) + "\"]";
-    std::string entries     = entry;
-    for (int i = 1; i < 25; ++i)
-        entries += ',' + entry;
-    f.file  = {};
-    f.size  = std::uint64_t { 25 } * chunk;
-    f.index = fixed_index(f.sha, f.size, chunk, entries);
-    f.refer();
-    const auto at = [&f](int step)
+    const auto at               = [&f](int step)
     {
         return [&f, step](const Recorded& r)
         {
@@ -786,6 +799,147 @@ TEST_CASE("client: the server's own error is the only one seen, its own bytes ar
         CHECK(sink.bytes == f.file.substr(0, 65536));
     }
     CHECK_FALSE(f.client->read_chunks(file, 6, 1, sink));
+}
+
+namespace
+{
+
+// Waits by the sources' own clock.
+struct MemoryWatch final : PaceWatch
+{
+    explicit MemoryWatch(TestMemory& memory)
+        : memory_(memory)
+    {
+    }
+    std::vector<PaceHeard> said;
+    std::chrono::milliseconds waited { 0 };
+    bool goes_on = true;
+    void heard(const PaceHeard& one) override { said.push_back(one); }
+    bool pause(std::chrono::milliseconds time) override
+    {
+        waited += time;
+        memory_.at += time;
+        return goes_on;
+    }
+
+  private:
+    TestMemory& memory_;
+};
+
+Answer later(const std::string& seconds, std::uint16_t status = 429)
+{
+    Answer a;
+    a.status  = status;
+    a.headers = { { "Retry-After", seconds }, { "Lantern-Pace", "limited;on=device;for=9" } };
+    return a;
+}
+
+} // namespace
+
+TEST_CASE("client: a mirror that says later is passed by, then asked again (Annex B.2)")
+{
+    Fleet fleet;
+    fleet.grow();
+    bool busy = true;
+    fleet.name("north.example.org",
+        [&](const Recorded& r) { return std::exchange(busy, false) ? later("5", 503) : fleet.ranged(r); });
+    FileSources file(fleet.memory, fleet.target());
+    fleet.client->find_sources(file, &fleet.chunks);
+    CHECK(file.left() == 1);
+    Collect sink;
+    REQUIRE(fleet.client->read_chunks(file, 0, 1, sink));
+    CHECK(file.left() == 0); // for now
+    // The server is asked for a range meanwhile, not for all the rest
+    Collect little;
+    little.full = 1;
+    CHECK_FALSE(fleet.client->read_chunks(file, 1, 20, little));
+    CHECK(*fleet.transport.requests.back().header("Range") == "bytes=4194304-71303167");
+    fleet.memory.at += std::chrono::seconds(6);
+    CHECK(file.left() == 1);
+    REQUIRE(fleet.client->read_chunks(file, 1, 1, sink));
+    CHECK(fleet.asked()
+        == Asked { "north.example.org 0", "shelf.example.org 0", "shelf.example.org 4194304",
+            "north.example.org 4194304" });
+    CHECK(sink.bytes.size() == std::size_t { 8 } << 20U);
+}
+
+TEST_CASE("client: a mirror that says later for too long is left")
+{
+    Fleet fleet;
+    fleet.name("north.example.org", [&](const Recorded&) { return later("7200"); });
+    FileSources file(fleet.memory, fleet.target());
+    fleet.client->find_sources(file, &fleet.chunks);
+    DownloadState state;
+    Collect sink;
+    REQUIRE(fleet.client->download_with_sources(file, state, sink));
+    fleet.memory.at += std::chrono::hours(3);
+    CHECK(file.left() == 0);
+}
+
+TEST_CASE("client: the server and its mirrors all say later: a wait, told, then the file")
+{
+    Fleet fleet;
+    MemoryWatch watch(fleet.memory);
+    fleet.connect(&watch);
+    unsigned refused = 0;
+    fleet.name("north.example.org", [&](const Recorded&) { return later("40"); });
+    fleet.server = [&](const Recorded& r) { return refused++ < 2 ? later("7") : fleet.ranged(r); };
+    FileSources file(fleet.memory, fleet.target());
+    fleet.client->find_sources(file, &fleet.chunks);
+    DownloadState state;
+    Collect sink;
+    SUBCASE("it is given in the end")
+    {
+        REQUIRE(fleet.client->download_with_sources(file, state, sink));
+        CHECK(sink.bytes == fleet.file);
+        CHECK(watch.waited >= std::chrono::seconds(14));
+        CHECK(watch.waited < std::chrono::seconds(20));
+        REQUIRE_FALSE(watch.said.empty());
+        CHECK(watch.said.front().from == BytesFrom::server);
+        CHECK(watch.said.front().pace
+            == Pace { .word = PaceWord::limited, .on = PaceOn::device, .ends_in = 9 });
+        CHECK(watch.said.front().wait > std::chrono::seconds(6));
+        CHECK_FALSE(watch.said.back().pace); // the bytes, of which it says nothing
+    }
+    SUBCASE("its user stops")
+    {
+        watch.goes_on   = false;
+        const auto done = fleet.client->download_with_sources(file, state, sink);
+        REQUIRE_FALSE(done);
+        CHECK(done.error().category() == Category::usage);
+    }
+    SUBCASE("for ever: its error, once ten minutes went by")
+    {
+        fleet.server    = [&](const Recorded&) { return later("60"); };
+        const auto done = fleet.client->download_with_sources(file, state, sink);
+        REQUIRE_FALSE(done);
+        CHECK(done.error().status() == 429);
+        CHECK(watch.waited <= std::chrono::seconds(600));
+        CHECK(watch.waited > std::chrono::seconds(300));
+    }
+}
+
+TEST_CASE("client: a mirror's pace is told without whose limit it is (L-6.7-6)")
+{
+    Fleet fleet;
+    MemoryWatch watch(fleet.memory);
+    fleet.connect(&watch);
+    fleet.name("north.example.org",
+        [&](const Recorded& r)
+        {
+            Answer a = fleet.ranged(r);
+            a.headers.emplace_back("Lantern-Pace", "limited;on=account;for=60");
+            return a;
+        });
+    FileSources file(fleet.memory, fleet.target());
+    fleet.client->find_sources(file, &fleet.chunks);
+    DownloadState state;
+    Collect sink;
+    REQUIRE(fleet.client->download_with_sources(file, state, sink));
+    REQUIRE_FALSE(watch.said.empty());
+    CHECK(watch.said.front().file == fleet.sha);
+    CHECK(watch.said.front().from == BytesFrom::mirror);
+    CHECK(watch.said.front().pace == Pace { .word = PaceWord::limited, .on = {}, .ends_in = 60 });
 }
 
 TEST_CASE("client: a differential update reads its chunks from the grant's sources first")

@@ -4798,6 +4798,141 @@ bool bind(BindContext& c, TelemetryPlay& out)
     return true;
 }
 
+bool bind(BindContext& c, TelemetrySlowedBy& out)
+{
+    if (!c.begin_object("TelemetrySlowedBy"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "network")
+        {
+            if (!c.once(seen, 0, "TelemetrySlowedBy.network") || !c.u64(out.network, 1U, 9007199254740991U, "TelemetrySlowedBy.network"))
+                return false;
+        }
+        else if (key == "limited")
+        {
+            if (!c.once(seen, 1, "TelemetrySlowedBy.limited") || !c.u64(out.limited, 1U, 9007199254740991U, "TelemetrySlowedBy.limited"))
+                return false;
+        }
+        else if (key == "busy")
+        {
+            if (!c.once(seen, 2, "TelemetrySlowedBy.busy") || !c.u64(out.busy, 1U, 9007199254740991U, "TelemetrySlowedBy.busy"))
+                return false;
+        }
+        else if (key == "cold")
+        {
+            if (!c.once(seen, 3, "TelemetrySlowedBy.cold") || !c.u64(out.cold, 1U, 9007199254740991U, "TelemetrySlowedBy.cold"))
+                return false;
+        }
+        else if (key == "processing")
+        {
+            if (!c.once(seen, 4, "TelemetrySlowedBy.processing") || !c.u64(out.processing, 1U, 9007199254740991U, "TelemetrySlowedBy.processing"))
+                return false;
+        }
+        else if (key == "storage")
+        {
+            if (!c.once(seen, 5, "TelemetrySlowedBy.storage") || !c.u64(out.storage, 1U, 9007199254740991U, "TelemetrySlowedBy.storage"))
+                return false;
+        }
+        else if (!c.keep_member(out.extra, key, "TelemetrySlowedBy"))
+            return false;
+    }
+    if (c.failed())
+        return false;
+    return true;
+}
+
+bool bind(BindContext& c, TelemetryTransferGroup& out)
+{
+    if (!c.begin_object("TelemetryTransferGroup"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "link")
+        {
+            if (!c.once(seen, 0, "TelemetryTransferGroup.link") || !c.string(out.link, 4096, "TelemetryTransferGroup.link"))
+                return false;
+        }
+        else if (key == "bars")
+        {
+            if (!c.once(seen, 1, "TelemetryTransferGroup.bars") || !c.u64(out.bars, 0U, 3U, "TelemetryTransferGroup.bars"))
+                return false;
+        }
+        else if (key == "storage")
+        {
+            if (!c.once(seen, 2, "TelemetryTransferGroup.storage") || !c.string(out.storage, 4096, "TelemetryTransferGroup.storage"))
+                return false;
+        }
+        else if (key == "downloads")
+        {
+            if (!c.once(seen, 3, "TelemetryTransferGroup.downloads") || !c.u64(out.downloads, 1U, 9007199254740991U, "TelemetryTransferGroup.downloads"))
+                return false;
+        }
+        else if (key == "rate")
+        {
+            if (!c.once(seen, 4, "TelemetryTransferGroup.rate") || !c.u64(out.rate, 1U, 9007199254740991U, "TelemetryTransferGroup.rate"))
+                return false;
+        }
+        else if (key == "slowed_by")
+        {
+            if (!c.once(seen, 5, "TelemetryTransferGroup.slowed_by") || !bind(c, out.slowed_by))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 3U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryTransferGroup.downloads", "missing");
+    if ((seen & (std::uint64_t{1} << 4U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryTransferGroup.rate", "missing");
+    if ((seen & (std::uint64_t{1} << 5U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryTransferGroup.slowed_by", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, TelemetryTransfers& out)
+{
+    if (!c.begin_object("TelemetryTransfers"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "first_week")
+        {
+            if (!c.once(seen, 0, "TelemetryTransfers.first_week") || !c.string(out.first_week, 4096, "TelemetryTransfers.first_week"))
+                return false;
+        }
+        else if (key == "last_week")
+        {
+            if (!c.once(seen, 1, "TelemetryTransfers.last_week") || !c.string(out.last_week, 4096, "TelemetryTransfers.last_week"))
+                return false;
+        }
+        else if (key == "groups")
+        {
+            if (!c.once(seen, 2, "TelemetryTransfers.groups") || !c.array(out.groups, 9, "TelemetryTransfers.groups", [&](TelemetryTransferGroup& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryTransfers.first_week", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryTransfers.last_week", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryTransfers.groups", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Telemetry& out)
 {
     if (!c.begin_object("Telemetry"))
@@ -4854,6 +4989,11 @@ bool bind(BindContext& c, Telemetry& out)
         else if (key == "play")
         {
             if (!c.once(seen, 9, "Telemetry.play") || !(out.play.emplace(c.allocator()), bind(c, *out.play)))
+                return false;
+        }
+        else if (key == "transfers")
+        {
+            if (!c.once(seen, 10, "Telemetry.transfers") || !(out.transfers.emplace(c.allocator()), bind(c, *out.transfers)))
                 return false;
         }
         else if (!c.skip())
@@ -7399,6 +7539,86 @@ void write(json::Writer& w, const TelemetryPlay& value)
     w.end_object();
 }
 
+void write(json::Writer& w, const TelemetrySlowedBy& value)
+{
+    w.begin_object();
+    if (value.network)
+    {
+        w.key("network");
+        w.number(*value.network);
+    }
+    if (value.limited)
+    {
+        w.key("limited");
+        w.number(*value.limited);
+    }
+    if (value.busy)
+    {
+        w.key("busy");
+        w.number(*value.busy);
+    }
+    if (value.cold)
+    {
+        w.key("cold");
+        w.number(*value.cold);
+    }
+    if (value.processing)
+    {
+        w.key("processing");
+        w.number(*value.processing);
+    }
+    if (value.storage)
+    {
+        w.key("storage");
+        w.number(*value.storage);
+    }
+    w.end_object();
+}
+
+void write(json::Writer& w, const TelemetryTransferGroup& value)
+{
+    w.begin_object();
+    if (!value.link.empty())
+    {
+        w.key("link");
+        w.string(value.link);
+    }
+    if (value.bars)
+    {
+        w.key("bars");
+        w.number(*value.bars);
+    }
+    if (!value.storage.empty())
+    {
+        w.key("storage");
+        w.string(value.storage);
+    }
+    w.key("downloads");
+    w.number(value.downloads);
+    w.key("rate");
+    w.number(value.rate);
+    w.key("slowed_by");
+    write(w, value.slowed_by);
+    w.end_object();
+}
+
+void write(json::Writer& w, const TelemetryTransfers& value)
+{
+    w.begin_object();
+    w.key("first_week");
+    w.string(value.first_week);
+    w.key("last_week");
+    w.string(value.last_week);
+    w.key("groups");
+    w.begin_array();
+    for (const auto& item : value.groups)
+    {
+        write(w, item);
+    }
+    w.end_array();
+    w.end_object();
+}
+
 void write(json::Writer& w, const Telemetry& value)
 {
     w.begin_object();
@@ -7467,6 +7687,11 @@ void write(json::Writer& w, const Telemetry& value)
     {
         w.key("play");
         write(w, *value.play);
+    }
+    if (value.transfers)
+    {
+        w.key("transfers");
+        write(w, *value.transfers);
     }
     w.end_object();
 }

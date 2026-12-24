@@ -94,6 +94,9 @@ struct Client::Call
     std::chrono::milliseconds patience { 0 };
     // A JSON document: Accept-Encoding gzip (§ 2.1).
     bool compressible = false;
+    // The SHA-256 of the file asked for, and who is asked: the watch hears what they say of its bytes.
+    const Digest* file = nullptr;
+    BytesFrom from     = BytesFrom::server;
     // The most a 2xx answer's body may hold (0: the document limit).
     std::size_t max_body = 0;
 };

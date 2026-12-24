@@ -8,6 +8,7 @@
 library;
 
 import '../json.dart';
+import '../sources.dart' show readGrantSources;
 import '../vocabulary.dart' as vocabulary;
 
 /// Genres of a title or a homebrew (SPEC.md § 7.1).
@@ -3376,7 +3377,7 @@ final class Grant {
       size: req<int>(o, 'size', where, asInt),
       grant: req<String>(o, 'grant', where, asString),
       expires: req<String>(o, 'expires', where, asString),
-      sources: opt<List<GrantSource>>(o, 'sources', where, lenient((v, w) => asList<GrantSource>(v, w, GrantSource.fromJson))),
+      sources: opt<List<GrantSource>>(o, 'sources', where, readGrantSources),
       extra: extras(o, keys),
     );
   }
@@ -6866,6 +6867,7 @@ final class Telemetry {
   final List<TelemetryApp>? apps;
   final List<TelemetryHomebrew>? homebrew;
   final TelemetryPlay? play;
+  final TelemetryTransfers? transfers;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
   /// The optional fields that came as `null`, so that `toJson` writes them as they came.
@@ -6883,11 +6885,12 @@ final class Telemetry {
     this.apps,
     this.homebrew,
     this.play,
+    this.transfers,
     this.extra = const <String, Object?>{},
     this.nulls = const <String>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'consent', 'uses', 'history_days', 'rankings_accounts', 'refused', 'app', 'system', 'apps', 'homebrew', 'play'};
+  static const Set<String> keys = <String>{'schema', 'consent', 'uses', 'history_days', 'rankings_accounts', 'refused', 'app', 'system', 'apps', 'homebrew', 'play', 'transfers'};
 
   factory Telemetry.fromJson(Object? data, [String where = 'Telemetry']) {
     final o = asObject(data, where);
@@ -6903,6 +6906,7 @@ final class Telemetry {
       apps: opt<List<TelemetryApp>>(o, 'apps', where, (v, w) => asList<TelemetryApp>(v, w, TelemetryApp.fromJson)),
       homebrew: opt<List<TelemetryHomebrew>>(o, 'homebrew', where, (v, w) => asList<TelemetryHomebrew>(v, w, TelemetryHomebrew.fromJson)),
       play: opt<TelemetryPlay>(o, 'play', where, TelemetryPlay.fromJson),
+      transfers: opt<TelemetryTransfers>(o, 'transfers', where, TelemetryTransfers.fromJson),
       extra: extras(o, keys),
       nulls: nullKeys(o, <String>['history_days']),
     );
@@ -6948,6 +6952,10 @@ final class Telemetry {
     final f10 = play;
     if (f10 != null) {
       out['play'] = f10.toJson();
+    }
+    final f11 = transfers;
+    if (f11 != null) {
+      out['transfers'] = f11.toJson();
     }
     out.addAll(extra);
     return out;
@@ -7303,6 +7311,113 @@ final class TelemetryPlayTitles {
   }
 }
 
+/// How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day.
+///
+/// From `common.json#/$defs/telemetry_transfers`.
+final class TelemetryTransfers {
+  final String firstWeek;
+  final String lastWeek;
+  final List<TelemetryTransferGroup> groups;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const TelemetryTransfers({
+    required this.firstWeek,
+    required this.lastWeek,
+    required this.groups,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'first_week', 'last_week', 'groups'};
+
+  factory TelemetryTransfers.fromJson(Object? data, [String where = 'TelemetryTransfers']) {
+    final o = asObject(data, where);
+    return TelemetryTransfers(
+      firstWeek: req<String>(o, 'first_week', where, asString),
+      lastWeek: req<String>(o, 'last_week', where, asString),
+      groups: req<List<TelemetryTransferGroup>>(o, 'groups', where, (v, w) => asList<TelemetryTransferGroup>(v, w, TelemetryTransferGroup.fromJson)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = firstWeek;
+    out['first_week'] = f0;
+    final f1 = lastWeek;
+    out['last_week'] = f1;
+    final f2 = groups;
+    out['groups'] = [for (final e108 in f2) e108.toJson()];
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// The downloads of one link and one storage, each pair once (SPEC.md § 5.10).
+///
+/// From `common.json#/$defs/telemetry_transfer_group`.
+final class TelemetryTransferGroup {
+  final String? link;
+  final int? bars;
+  final String? storage;
+  final int downloads;
+  final int rate;
+  final Map<String, int> slowedBy;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const TelemetryTransferGroup({
+    this.link,
+    this.bars,
+    this.storage,
+    required this.downloads,
+    required this.rate,
+    required this.slowedBy,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'link', 'bars', 'storage', 'downloads', 'rate', 'slowed_by'};
+
+  factory TelemetryTransferGroup.fromJson(Object? data, [String where = 'TelemetryTransferGroup']) {
+    final o = asObject(data, where);
+    return TelemetryTransferGroup(
+      link: opt<String>(o, 'link', where, asString),
+      bars: opt<int>(o, 'bars', where, asInt),
+      storage: opt<String>(o, 'storage', where, asString),
+      downloads: req<int>(o, 'downloads', where, asInt),
+      rate: req<int>(o, 'rate', where, asInt),
+      slowedBy: req<Map<String, int>>(o, 'slowed_by', where, (v, w) => asMap<int>(v, w, asInt)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = link;
+    if (f0 != null) {
+      out['link'] = f0;
+    }
+    final f1 = bars;
+    if (f1 != null) {
+      out['bars'] = f1;
+    }
+    final f2 = storage;
+    if (f2 != null) {
+      out['storage'] = f2;
+    }
+    final f3 = downloads;
+    out['downloads'] = f3;
+    final f4 = rate;
+    out['rate'] = f4;
+    final f5 = slowedBy;
+    out['slowed_by'] = {for (final e107 in f5.entries) e107.key: e107.value};
+    out.addAll(extra);
+    return out;
+  }
+}
+
 /// GET \<base\>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).
 ///
 /// From `telemetry-entries`.
@@ -7341,13 +7456,13 @@ final class TelemetryEntries {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e112 in f1) e112.toJson()];
+    out['items'] = [for (final e114 in f1) e114.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e113? => e113, _ => null };
+    out['next'] = switch (f3) { final e115? => e115, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -7437,13 +7552,13 @@ final class TelemetryEntry {
     final f7 = deviceId;
     out['device_id'] = f7;
     final f8 = uses;
-    out['uses'] = [for (final e107 in f8) e107];
+    out['uses'] = [for (final e109 in f8) e109];
     final f9 = sections;
-    out['sections'] = [for (final e108 in f9) e108];
+    out['sections'] = [for (final e110 in f9) e110];
     final f10 = refused;
-    out['refused'] = [for (final e109 in f10) e109];
+    out['refused'] = [for (final e111 in f10) e111];
     final f11 = stopped;
-    out['stopped'] = [for (final e110 in f11) e110];
+    out['stopped'] = [for (final e112 in f11) e112];
     final f12 = history;
     if (f12 != null) {
       out['history'] = f12.toJson();
@@ -7489,7 +7604,7 @@ final class TelemetryEntryHistory {
     final f0 = since;
     out['since'] = f0;
     final f1 = days;
-    out['days'] = switch (f1) { final e111? => e111, _ => null };
+    out['days'] = switch (f1) { final e113? => e113, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -7613,11 +7728,11 @@ final class Title {
     }
     final f9 = genres;
     if (f9 != null) {
-      out['genres'] = [for (final e114 in f9) e114];
+      out['genres'] = [for (final e116 in f9) e116];
     }
     final f10 = tags;
     if (f10 != null) {
-      out['tags'] = [for (final e115 in f10) e115];
+      out['tags'] = [for (final e117 in f10) e117];
     }
     final f11 = players;
     if (f11 != null) {
@@ -7625,11 +7740,11 @@ final class Title {
     }
     final f12 = ratings;
     if (f12 != null) {
-      out['ratings'] = [for (final e116 in f12) e116.toJson()];
+      out['ratings'] = [for (final e118 in f12) e118.toJson()];
     }
     final f13 = languages;
     if (f13 != null) {
-      out['languages'] = [for (final e117 in f13) e117];
+      out['languages'] = [for (final e119 in f13) e119];
     }
     final f14 = summary;
     if (f14 != null) {
@@ -7649,7 +7764,7 @@ final class Title {
     }
     final f18 = screenshots;
     if (f18 != null) {
-      out['screenshots'] = [for (final e118 in f18) e118.toJson()];
+      out['screenshots'] = [for (final e120 in f18) e120.toJson()];
     }
     final f19 = video;
     if (f19 != null) {
@@ -7804,9 +7919,9 @@ final class TitleChanges {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e119 in f1) e119.toJson()];
+    out['titles'] = [for (final e121 in f1) e121.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e120 in f2) e120.toJson()];
+    out['removed'] = [for (final e122 in f2) e122.toJson()];
     final f3 = since;
     out['since'] = f3;
     final f4 = more;
@@ -7896,12 +8011,12 @@ final class Titles {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e121 in f1) e121.toJson()];
+    out['titles'] = [for (final e123 in f1) e123.toJson()];
     final f2 = unknown;
-    out['unknown'] = [for (final e122 in f2) e122];
+    out['unknown'] = [for (final e124 in f2) e124];
     final f3 = next;
     if (f3 != null || nulls.contains('next')) {
-      out['next'] = switch (f3) { final e123? => e123, _ => null };
+      out['next'] = switch (f3) { final e125? => e125, _ => null };
     }
     out.addAll(extra);
     return out;

@@ -614,6 +614,21 @@ def test_what_the_owner_no_longer_offers_is_erased(store: TelemetryStore) -> Non
     assert ({c["part"] for c in held.changes}, held.play) == ({"app", "system"}, {})
 
 
+def test_no_history_holds_what_slows_a_console(store: TelemetryStore) -> None:
+    """L-5.10-64: from one document to the next, it would tell the days of its downloads."""
+    desk = Shelf(store, history_days=None)
+    group = {"link": "wifi", "bars": 1, "downloads": 3, "rate": 9400000, "slowed_by": {"network": 2}}
+    slow = {"first_week": "2026-W49", "last_week": "2026-W52", "groups": [group]}
+    desk.sent(201, document(**HISTORY, transfers=slow))
+    desk.at += timedelta(days=1)
+    desk.sent(200, document(**HISTORY, transfers={**slow, "groups": [{**group, "downloads": 4}]}))
+    assert desk.entry()["telemetry"]["transfers"]["groups"][0]["downloads"] == 4
+    held = desk.records.history("lea", CONSOLE, SHELF)
+    assert held is not None
+    assert "9400000" not in json.dumps(held.to_json())
+    assert {c["part"] for c in held.changes} <= {"app", "system", "apps", "homebrew"}
+
+
 def test_the_history(store: TelemetryStore) -> None:
     """L-5.10-36 to L-5.10-38: what changed, by the day it came, and whole weeks of play."""
     desk = Shelf(store, history_days=None)
@@ -934,7 +949,7 @@ def test_the_client(kind: str) -> None:
         assert tm.minutes_played(kept, GAME, "2026-W40") == (None, False)
         c.stop_telemetry(CONSOLE, SHELF, "play")
         agreed = agreed.taking(c.telemetry_entry(CONSOLE, SHELF))
-        assert agreed.sections == ("system", "apps", "homebrew")
+        assert agreed.sections == ("system", "apps", "homebrew", "transfers")
         made = tm.document(c.plan_telemetry(agreed), APP, system=SYSTEM, play=play)
         assert made is not None
         assert (made.play, made.refused) == (None, ["play"])

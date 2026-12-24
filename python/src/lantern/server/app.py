@@ -107,6 +107,8 @@ class LanternApp(
     - `sources`: names the mirrors that serve a file to the holder of its
       grant (SPEC.md § 19.7), for the caller a SourceQuery describes; see
       lantern.server.sources. The server still serves every file itself.
+    - `pace`: says of the bytes a caller gets that the server holds them back, is busy or reads them from a slower
+      place (Lantern-Pace, SPEC.md § 6.7), for the caller a PaceQuery describes; see lantern.server.pace.
     - `sync`: a SyncStore (MemorySync is one), which offers the family sync
       (SPEC.md § 20) to the accounts with sync.read and sync.write.
     - `saves`: a SaveStore (MemorySaveStore, FileSaveStore), which offers

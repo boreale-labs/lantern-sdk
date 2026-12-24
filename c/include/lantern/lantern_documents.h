@@ -118,6 +118,9 @@ typedef struct lantern_telemetry_app lantern_telemetry_app;
 typedef struct lantern_telemetry_homebrew lantern_telemetry_homebrew;
 typedef struct lantern_telemetry_play_title lantern_telemetry_play_title;
 typedef struct lantern_telemetry_play lantern_telemetry_play;
+typedef struct lantern_telemetry_slowed_by lantern_telemetry_slowed_by;
+typedef struct lantern_telemetry_transfer_group lantern_telemetry_transfer_group;
+typedef struct lantern_telemetry_transfers lantern_telemetry_transfers;
 typedef struct lantern_telemetry lantern_telemetry;
 typedef struct lantern_telemetry_entry_history lantern_telemetry_entry_history;
 typedef struct lantern_telemetry_entry lantern_telemetry_entry;
@@ -954,6 +957,30 @@ LANTERN_API lantern_str lantern_telemetry_play_get_partial_at(const lantern_tele
 LANTERN_API size_t lantern_telemetry_play_get_titles_count(const lantern_telemetry_play* value);
 LANTERN_API const lantern_telemetry_play_title* lantern_telemetry_play_get_titles_at(const lantern_telemetry_play* value, size_t index);
 
+/* TelemetrySlowedBy: How many downloads each cause slowed: together, not more than there are. */
+LANTERN_API bool lantern_telemetry_slowed_by_get_network(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_limited(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_busy(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_cold(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_processing(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_storage(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API size_t lantern_telemetry_slowed_by_get_extra_count(const lantern_telemetry_slowed_by* value);
+LANTERN_API bool lantern_telemetry_slowed_by_get_extra_at(const lantern_telemetry_slowed_by* value, size_t index, lantern_str* key, lantern_str* json);
+
+/* TelemetryTransferGroup: The downloads of one link and one storage, each pair once. */
+LANTERN_API lantern_str lantern_telemetry_transfer_group_get_link(const lantern_telemetry_transfer_group* value);
+LANTERN_API bool lantern_telemetry_transfer_group_get_bars(const lantern_telemetry_transfer_group* value, uint64_t* out);
+LANTERN_API lantern_str lantern_telemetry_transfer_group_get_storage(const lantern_telemetry_transfer_group* value);
+LANTERN_API bool lantern_telemetry_transfer_group_get_downloads(const lantern_telemetry_transfer_group* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_transfer_group_get_rate(const lantern_telemetry_transfer_group* value, uint64_t* out);
+LANTERN_API const lantern_telemetry_slowed_by* lantern_telemetry_transfer_group_get_slowed_by(const lantern_telemetry_transfer_group* value);
+
+/* TelemetryTransfers: How fast a console downloads from this server, and what slows it. */
+LANTERN_API lantern_str lantern_telemetry_transfers_get_first_week(const lantern_telemetry_transfers* value);
+LANTERN_API lantern_str lantern_telemetry_transfers_get_last_week(const lantern_telemetry_transfers* value);
+LANTERN_API size_t lantern_telemetry_transfers_get_groups_count(const lantern_telemetry_transfers* value);
+LANTERN_API const lantern_telemetry_transfer_group* lantern_telemetry_transfers_get_groups_at(const lantern_telemetry_transfers* value, size_t index);
+
 /* Telemetry: What a console tells a server about itself. */
 LANTERN_API lantern_str lantern_telemetry_get_consent(const lantern_telemetry* value);
 LANTERN_API size_t lantern_telemetry_get_uses_count(const lantern_telemetry* value);
@@ -971,6 +998,7 @@ LANTERN_API bool lantern_telemetry_has_homebrew(const lantern_telemetry* value);
 LANTERN_API size_t lantern_telemetry_get_homebrew_count(const lantern_telemetry* value);
 LANTERN_API const lantern_telemetry_homebrew* lantern_telemetry_get_homebrew_at(const lantern_telemetry* value, size_t index);
 LANTERN_API const lantern_telemetry_play* lantern_telemetry_get_play(const lantern_telemetry* value);
+LANTERN_API const lantern_telemetry_transfers* lantern_telemetry_get_transfers(const lantern_telemetry* value);
 
 /* TelemetryEntryHistory. */
 LANTERN_API lantern_str lantern_telemetry_entry_history_get_since(const lantern_telemetry_entry_history* value);

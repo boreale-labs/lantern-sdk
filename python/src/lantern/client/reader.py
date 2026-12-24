@@ -24,8 +24,11 @@ from lantern.client.shared import Source, peer_sources
 from lantern.digest import Sha256
 from lantern.discovery import FoundPeer
 from lantern.errors import IntegrityError, ProblemError, TransportError, UnexpectedResponse
+from lantern.events import Backoff
 from lantern.grants import parse_grant
+from lantern.http import Headers
 from lantern.sources import CHANGE_SECONDS, LIAR_SECONDS, MEASURED_LIMIT, after_source, choose_source, grant_header
+from lantern.transfers import PACE_HEADER, Pace, read_pace
 
 #: What a request asks of a mirror, unless less is left; and to measure one, the bytes needed next (Annex B.19).
 RANGE = 64 << 20
@@ -35,6 +38,10 @@ MEASURE_FROM = 100_000_000
 #: A source silent for this long is left, as one slower than SLOWEST, or than half the rate it had, for as long.
 SILENCE = 10.0
 SLOWEST = 32 << 10
+#: The first wait after a 429 that says no time, in milliseconds, doubled each time (Annex B.2).
+LATER = 1000
+#: How long a client waits for its server in one go, in seconds, before it leaves its caller to decide.
+PATIENCE = 600.0
 #: A grant is asked for again this long before it expires.
 RENEW = 60.0
 
@@ -83,6 +90,51 @@ class MirrorMemory:
         return rate if self.clock() - when < LIAR_SECONDS else None
 
 
+def pace_of(headers: Mapping[str, str], *, server: bool) -> Pace | None:
+    """What a file's answer says of its pace: a mirror and a peer know no account (L-6.7-6)."""
+    pace = read_pace(headers.get(PACE_HEADER))
+    return pace if pace is None or server else pace.told_to_anyone()
+
+
+class Later:
+    """Who asked to come back later, and when (Annex B.2): a 429, or a 503 with Retry-After, is a wait and not a
+    failure. The wait is what Retry-After says, or longer: it doubles each time, with some jitter."""
+
+    def __init__(self, patience: float = PATIENCE, clock: Callable[[], float] = time.monotonic) -> None:
+        self.patience, self.clock = patience, clock
+        self._until: dict[str, float] = {}
+        self._backoff: dict[str, Backoff] = {}
+        self._pace: dict[str, Pace | None] = {}
+        self._waited: dict[str, float] = {}
+
+    def holds(self, url: str, error: LanternError, *, server: bool) -> float | None:
+        """How long to leave `url` alone, None when `error` asks for no wait. Nor for the server's own once more than
+        `patience` was asked of its client without a byte: when to come back is then the caller's to say."""
+        if not isinstance(error, ProblemError) or not (
+            error.status == 429 or (error.status == 503 and error.retry_after is not None)
+        ):
+            return None
+        wait = max(self._backoff.setdefault(url, Backoff()).next(LATER), float(error.retry_after or 0))
+        waited = self._waited.get(url, 0.0) + wait
+        if server and waited > self.patience:
+            return None
+        self._waited[url], self._until[url] = waited, self.clock() + wait
+        self._pace[url] = pace_of(Headers(error.headers), server=server)
+        return wait
+
+    def left(self, url: str) -> float:
+        """The seconds before `url` may be asked again."""
+        return max(0.0, self._until.get(url, 0.0) - self.clock()) if url in self._until else 0.0
+
+    def pace(self, url: str) -> Pace | None:
+        return self._pace.get(url)
+
+    def came(self, url: str) -> None:
+        """Bytes came from it."""
+        for kept in (self._until, self._backoff, self._pace, self._waited):
+            kept.pop(url, None)
+
+
 class Route:
     """Where one file is read, one source after another; `current()` is the one to ask now."""
 
@@ -97,11 +149,13 @@ class Route:
         peers: Sequence[FoundPeer] = (),
         pins: Mapping[str, str | None] | None = None,
         named: bool = True,
+        patience: float = PATIENCE,
     ) -> None:
         """`now` is the server's clock, by which a grant expires; `named` False leaves the grant's sources out."""
         self.file, self.memory, self.now = file, memory, now
         self._mirrors, self._peers, self._pins, self._named = list(mirrors), list(peers), pins, named
         self._left: set[str] = set()
+        self.later = Later(patience, memory.clock)
         self._refused: set[str] = set()
         self._current: str | None = None
         self._changed = float("-inf")
@@ -150,13 +204,25 @@ class Route:
         return [*self.named(), *(s for s in others if s.url not in self._left)]
 
     def current(self) -> Source:
-        """The source to ask: the same while it serves, else the next one, and the server when none is left."""
-        found = self.sources()
-        source = next((s for s in found if s.url == self._current), found[0] if found else None)
+        """The source to ask: the same while it serves, else the next one, and the server when none is left. One that
+        asked to come back later is passed by until then; when all did, the first that may be asked again."""
+        server, found = Source(self.file.file, None, {}), self.sources()
+        free = [s for s in found if not self.later.left(s.url)]
+        source = next((s for s in free if s.url == self._current), free[0] if free else None)
         if source is None:
-            return Source(self.file.file, None, {})
+            source = min([server, *found], key=lambda s: self.later.left(s.url))
+        if source.peer is None:
+            return source
         self._current = source.url
         return source
+
+    def delay(self) -> float:
+        """The seconds to wait before the next request, 0 when a source may be asked now."""
+        return 0.0 if self.trial() is not None else self.later.left(self.current().url)
+
+    def waiting(self) -> bool:
+        """Whether a source is only passed by for now: the server is then asked for a range, not for all the rest."""
+        return any(self.later.left(s.url) for s in self.sources())
 
     def measure(self) -> None:
         """Measure the first of the grant's sources, three at most, before one is kept (L-19.7-20): those whose
@@ -172,7 +238,7 @@ class Route:
         """The next source to measure, None once each was."""
         while self._trial:
             found = next((s for s in self.named() if s.url == self._trial[0]), None)
-            if found is not None:
+            if found is not None and not self.later.left(found.url):
                 return found
             self._tried()
         return None
@@ -200,9 +266,12 @@ class Route:
         return self.memory.clock() - self._changed >= CHANGE_SECONDS
 
     def failed(self, source: Source, error: LanternError) -> None:
-        """What comes after a source that failed (L-19.7-9 to L-19.7-11): nothing more of this file from it, and
-        of any other for an hour when it gave other bytes; a `403` first asks for another grant, once. Raises
+        """What comes after a source that failed (L-19.7-9 to L-19.7-11): one that asks to come back later is passed
+        by until then, the server too, which is waited for; any other gives nothing more of this file, and nothing
+        of another for an hour when it gave other bytes; a `403` first asks for another grant, once. Raises
         `error` when the server was the source: nothing comes after it."""
+        if self.later.holds(source.url, error, server=source.peer is None) is not None:
+            return
         if source.peer is None:
             raise error
         if isinstance(error, IntegrityError):
@@ -283,10 +352,11 @@ class FileReader:
 
     def next(self) -> Ask:
         """What to ask, and of which source: a chunk or 4 MiB of one that is measured, 64 MiB of a mirror, all
-        that is left of the server."""
+        that is left of the server, unless a mirror may be asked again soon."""
         trial = self.route.trial()
         source = trial or self.route.current()
-        limit = MEASURE if trial is not None else self.file.size if source.peer is None else RANGE
+        rest = source.peer is None and not self.route.waiting()
+        limit = MEASURE if trial is not None else self.file.size if rest else RANGE
         end = min(self.offset + limit, self.file.size)
         self._collector = None
         if self.pieces is not None:
@@ -324,6 +394,7 @@ class FileReader:
         for body in out:
             self.hasher.update(body)
         if out:
+            self.route.later.came(self._ask.source.url)
             self._served[self._ask.source.url] = self._ask.source
         return out
 
@@ -372,4 +443,4 @@ class FileReader:
         return False
 
 
-__all__ = ["Ask", "FileReader", "MirrorMemory", "Route", "SlowSource", "origin_of"]
+__all__ = ["PATIENCE", "Ask", "FileReader", "Later", "MirrorMemory", "Route", "SlowSource", "origin_of", "pace_of"]
