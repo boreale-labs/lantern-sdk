@@ -331,6 +331,45 @@ handshake's `peers.key` before it leaves), and plain HTTP goes only to a
 private network's address. `browse_dnssd_peers()` finds `_lantern-peer._tcp`
 with the `dnssd` extra.
 
+A server may name, in the answer to a file's grant, mirrors of its own that
+serve it to the holder of that grant (`sources`, § 19.7). After the
+handshake of a server that gives grants, `download_from()`,
+`download_delta()` and `read_checked()` ask for one and try those first, in
+the server's order; `sources=False` leaves them out:
+
+- a source whose address or `spki` is not of its form is skipped (L-19.7-5).
+  Over HTTPS the certificate of the connection is checked before the grant is
+  sent: by its `spki`, which stands in for the CA store, or by that store
+  (L-19.7-6). It gets the grant and nothing else, and no redirect is
+  followed;
+- the file is read as ranges of 64 MiB, and each chunk is checked by the
+  server's index before it is kept, when the file has one; without an index,
+  the whole file is checked at its end;
+- a mirror that lies is left at once, and for an hour for other files; one
+  that refuses, does not hold the file, stops, stays silent for 10 seconds or
+  slows down is left for this file. The next one goes on from the last chunk
+  checked, and the server comes last: nothing is raised but what the server
+  itself answers. A grant is asked for again before it expires, and once
+  after a `403`;
+- for a file of 100 MB or more with an index, the first three sources are
+  measured, each with 4 MiB the file needs anyway, and the first is kept
+  unless another is twice as fast and not under a high load (L-19.7-20,
+  L-19.7-21). `client.mirror_memory` (a `MirrorMemory`, which several
+  clients of one server may share) keeps the rates and who lied for an hour,
+  and tells nobody.
+
+An installer that takes a file as it comes (§ 22.5) uses `read_checked()`,
+which gives whole chunks, each already checked by the server's index. It
+raises `UnusableIndex` at once for a file without one, and `IntegrityError`
+at the end if the whole file is not its document's: undo what was installed,
+and make nothing final before the loop ends.
+
+```python
+for chunk in client.read_checked(app):
+    installer.write(chunk)
+installer.commit()  # the whole file was checked too
+```
+
 A peer's certificate is its own, so a client pins it per peer `uid` (§ 19.6),
 before any grant goes to it, over the connection it then uses. A peer that
 speaks HTTPS announces `spki` in its reply and its TXT record (`Peer(...,
@@ -391,14 +430,15 @@ print(client.last_delta)  # DeltaReport(used=True, reused=…, read=…, ranges=
 index = client.chunk_index(app)  # the index `app.chunks` points at, checked; chunk_index_of(sha256, size) by hash
 ```
 
-A newer file is cut into chunks by `lantern-cdc-1` (§ 22.2), and its index
+A newer file is cut into chunks by `lantern-cdc-1` (§ 22.2), or by
+`lantern-fixed-1` (§ 22.4), which finds little to share, and its index
 (`GET <base>/v1/chunks/sha256/{hex}`, or `app.chunks.url`) lists each by its
 size and SHA-256. `download_delta()` checks the index before it uses it
 (its bytes against `chunks.size` and `chunks.sha256`, its schema, its
 chunker, its file, its chunks: `UnusableIndex`, `lantern.chunks.read_index`),
 cuts each seed the same way, takes the chunks it finds there, and reads the
-others as ranges from the mirrors, the peers and then the server (§ 19),
-without a credential for the first two. Each chunk is checked by its SHA-256
+others as ranges from the grant's sources, the mirrors, the peers and then
+the server (§ 19), without a credential for any but the last. Each chunk is checked by its SHA-256
 as it comes, the whole file by the document's before `dest` exists, never
 more is written than the file's size, and never more is read of a source than
 the range asked. Whatever fails (no index, a seed that changed, a source
@@ -882,12 +922,45 @@ Draft 0.5's families, each an option of `LanternApp`:
   left;
 - grants (§ 19.3), with `grant_seed` (the server's grant key, kept): the
   handshake's `peers`, and `<base>/v1/grants/sha256/{hex}` for the files a
-  caller may read;
+  caller may read; with `sources`, the mirrors that serve them (below);
 - sync (§ 20), with `sync=MemorySync()` (or a store of the server's own,
   `SyncStore`): collections merged by § 20.4's rule, If-Match, generations,
   deletions kept 30 days, `limits.sync_items`; a device writes its own item
   of `installed` only (`d_` and 16 hex digits, the ids MemoryAccounts
   gives).
+
+### Mirrors that ask for a grant
+
+```python
+from lantern.models import GrantSource
+from lantern.server import LanternApp, SourceQuery, spread
+
+
+def sources(query: SourceQuery) -> list[GrantSource]:  # sha256, size, platform, address, account
+    held = [m for m in mirrors if query.sha256 in m.checked]  # what each mirror said it checked
+    return spread([GrantSource(url=m.url(query.sha256), spki=m.spki, load=m.load) for m in held], query)
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", grant_seed=SEED, sources=sources)
+```
+
+The server names them in a grant's answer (§ 19.7), in the order you give:
+name only a mirror that holds the file and checked it. `spread()` puts the
+least busy first, and those as busy in an order of each caller's own, so that
+a thousand devices do not all go to the same one. The toolkit leaves out an
+address or an `spki` that is not of its form, gives a private address to a
+caller of a private network alone, names 8 at most, and sends the grant
+without any when your function raises. The server goes on serving every file.
+
+`Peer(..., mirror=True)`, or `python -m lantern.peer --mirror`, is such a
+mirror: what a peer serves, to any network, up to 256 at once.
+
+So that clients check a file as it comes, give it an index by
+`lantern-fixed-1` (§ 22.4), made in the read its SHA-256 needs anyway:
+`MemoryLibrary(deltas=(…), chunker=chunks.FIXED)`,
+`chunks.index_file(path, alg=chunks.FIXED)`, or
+`hash_pending(index, roots, on_index=keep)` for a library of your own, which
+hands `keep(sha256, index_bytes)` before the hash is recorded.
 
 ### Differential updates, and browsers
 
@@ -897,8 +970,8 @@ app = LanternApp(library, uid=SERVER_UID, name="Living room shelf", cors_origins
 ```
 
 - `deltas` (§ 22): each app and package of those sizes carries `chunks`,
-  its index is cut once per SHA-256 by `lantern-cdc-1` and kept in canonical
-  JSON, `GET <base>/v1/chunks/sha256/{hex}` serves its bytes to whoever may
+  its index is cut once per SHA-256 by `lantern-cdc-1` (or the `chunker`
+  given) and kept in canonical JSON, `GET <base>/v1/chunks/sha256/{hex}` serves its bytes to whoever may
   read the file (`404` otherwise, rating caps included), and the handshake
   offers `features.deltas`. A library of the server's own sets the family
   `"deltas"` in its `families`, `chunks` on its apps (`lantern.chunks.ref()`)
@@ -1302,7 +1375,8 @@ download, a wrong `Content-Range`, extra bytes, a forged signature of a
 small-order key, signature refusals that never end, a pairing code that
 points elsewhere, a redirect; and draft 0.5's: a forged or expired grant,
 an event of 64 KiB, a mirror that serves other bytes, a static library of
-a newer schema; and messages whose image is not the one said. `tests/test_hostile.py` proves this client
+a newer schema; messages whose image is not the one said; and a grant whose
+sources lie, stop or lead elsewhere. `tests/test_hostile.py` proves this client
 refuses each one. It is shared: any language's CI starts it from the
 command line.
 

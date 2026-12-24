@@ -78,6 +78,7 @@ COVERED = {
     "public-peer",
     "upload-chunk-size",
     "message-image",
+    "sources-hostile",
 }
 
 
@@ -284,6 +285,21 @@ def test_a_mirror_of_other_bytes(hostile: HostileServer, tmp_path: Path) -> None
     paths = [(r["path"], r["authorization"]) for r in hostile.requests if r["method"] == "GET"]
     assert ("/mirror/f_frost", None) in paths  # tried, without the token (L-19.1-2)
     assert paths[-1][0] == "/api/lantern/v1/files/f_frost"  # then the server's
+    assert not (tmp_path / "frost.nsp.part").exists()
+
+
+@pytest.mark.parametrize("hostile", ["sources-hostile"], indirect=True)
+def test_sources_that_lie_or_lead_elsewhere(hostile: HostileServer, tmp_path: Path) -> None:
+    """[L-19.7-5] [L-19.7-7] [L-19.7-8] [L-19.7-9] [L-19.7-11]"""
+    with client(hostile) as c:
+        app = the_app(c)
+        got = c.download_from(app, tmp_path / "frost.nsp")
+    assert hashlib.sha256(got.read_bytes()).hexdigest() == app.sha256
+    asked = [r for r in hostile.requests if r["path"].startswith("/source/")]
+    assert [r["path"] for r in asked] == ["/source/moved", "/source/half", "/source/other"]
+    assert all(r["grant"] and r["authorization"] is None for r in asked)
+    assert not any(r["path"].startswith("/elsewhere/") for r in hostile.requests)
+    assert hostile.requests[-1]["path"] == "/api/lantern/v1/files/f_frost" and hostile.requests[-1]["grant"] is None
     assert not (tmp_path / "frost.nsp.part").exists()
 
 
