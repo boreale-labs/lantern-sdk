@@ -3413,7 +3413,7 @@ public sealed class Grant
             Size = Read.Required(data, "size", where, Read.Long),
             GrantValue = Read.Required(data, "grant", where, Read.String),
             Expires = Read.Required(data, "expires", where, Read.String),
-            Sources = Read.Lenient(data, "sources", where, Read.List(GrantSource.FromJson)),
+            Sources = SourceRules.Listed(data),
             Extra = Read.Extras(data, Keys),
         };
     }

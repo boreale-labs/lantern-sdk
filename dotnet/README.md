@@ -3,7 +3,7 @@
 [Lantern](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme) on .NET: the documents of the protocol as typed values, and (being built, a family at a time) a client and a server that mounts on ASP.NET Core.
 
 > [!NOTE]
-> **The core and most of the client, not all of it.** There: the documents of the protocol as typed classes generated from the specification's JSON Schemas (each keeps the fields it does not know, and writes them back), a validator of those schemas, the limits of SPEC.md § 13 and a JSON reader that keeps to them, canonical JSON (RFC 8785), the digests (`Repr-Digest`), error answers, rating caps and platform profiles; the device keys and signed requests (Ed25519, RFC 9421, with the strict equation of SPEC.md § 8.4); and a client that finds a server on the LAN, reads its handshake, pairs with it, keeps its token and signs what it sends, over a transport that pins the server's key; and the library's reads (apps page by page as `IAsyncEnumerable`, what is missing, titles, what changed, the shelves) with downloads that resume with a `Range` and are kept only once their size and SHA-256 are right; homebrew (device paths, manifests, the author's signature and its pinned key, where a package writes, what a device can run), cheats, requests, saves (in one request or in resumable chunks, and end-to-end encrypted backups), an app's own encrypted backups, one's own account (its devices, what they did, signing out), telemetry (once its user agreed), messages with the administrators and the administration; and the rest of the client: events (`Events`, a Server-Sent Events stream that reconnects from the last id, and `PollEventsAsync`), mirrors and peers with the grants that open them (`GrantAsync`, `DownloadViaAsync`), sync of wishes and installed titles (`Syncer`: merge, consent, generations, `If-Match`) differential downloads (`DownloadWithSeedsAsync`, § 22) and static libraries (§ 21: read from a folder or a web host, and written from a library), all of it run in CI against the specification's vectors and against the malicious test server. And the server: the `library` family (apps, what is missing, files with `Range` and `Repr-Digest`) with its titles, changes (a journal of what was added and removed, with a token to resume from), sections, homebrew (entries, packages, manifests, updates) and cheats (read, and written with the `cheats.write` scope), saves (in one request or in resumable chunks, with their limits; end-to-end encrypted ones too), the apps' own encrypted backups, requests, each account's devices and activity, messages, telemetry, and the administration (users, devices, pairings, invitations, requests, with the rating cap), events (the stream, with its heartbeat, resume and `shutdown`, and the long poll of `changes?wait=`), grants for peers, sync (`ISyncStore`) and chunk indexes, with br, zstd and gzip, written without a web framework (`LanternServer`) and mounted on ASP.NET Core by `Lantern.Server.AspNetCore` (`MapLantern`), with stores in memory or on the disk (accounts, tokens, requests, sync, events, the journal of `changes`, activity, messages and telemetry in SQLite files, saves and the apps' backups in folders), accounts and tokens kept as hashes, pairing (the code, the poll that gives the token once, an approval the application makes or its page makes, with the limits on an address), invitations, tokens bound to a device key and the signed requests that check them (§ 5.4), the datagram and DNS-SD announcement of SPEC.md § 4.1 and a demo that reaches Lantern Core +titles +homebrew +cheats without a token and, with a device's token and key, also +saves +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas in the conformance suite.
+> **The core and most of the client, not all of it.** There: the documents of the protocol as typed classes generated from the specification's JSON Schemas (each keeps the fields it does not know, and writes them back), a validator of those schemas, the limits of SPEC.md § 13 and a JSON reader that keeps to them, canonical JSON (RFC 8785), the digests (`Repr-Digest`), error answers, rating caps and platform profiles; the device keys and signed requests (Ed25519, RFC 9421, with the strict equation of SPEC.md § 8.4); and a client that finds a server on the LAN, reads its handshake, pairs with it, keeps its token and signs what it sends, over a transport that pins the server's key; and the library's reads (apps page by page as `IAsyncEnumerable`, what is missing, titles, what changed, the shelves) with downloads that resume with a `Range` and are kept only once their size and SHA-256 are right; homebrew (device paths, manifests, the author's signature and its pinned key, where a package writes, what a device can run), cheats, requests, saves (in one request or in resumable chunks, and end-to-end encrypted backups), an app's own encrypted backups, one's own account (its devices, what they did, signing out), telemetry (once its user agreed), messages with the administrators and the administration; and the rest of the client: events (`Events`, a Server-Sent Events stream that reconnects from the last id, and `PollEventsAsync`), mirrors (those a grant names included) and peers with the grants that open them (`GrantAsync`, `DownloadViaAsync`), sync of wishes and installed titles (`Syncer`: merge, consent, generations, `If-Match`) differential downloads (`DownloadWithSeedsAsync`, § 22) and static libraries (§ 21: read from a folder or a web host, and written from a library), all of it run in CI against the specification's vectors and against the malicious test server. And the server: the `library` family (apps, what is missing, files with `Range` and `Repr-Digest`) with its titles, changes (a journal of what was added and removed, with a token to resume from), sections, homebrew (entries, packages, manifests, updates) and cheats (read, and written with the `cheats.write` scope), saves (in one request or in resumable chunks, with their limits; end-to-end encrypted ones too), the apps' own encrypted backups, requests, each account's devices and activity, messages, telemetry, and the administration (users, devices, pairings, invitations, requests, with the rating cap), events (the stream, with its heartbeat, resume and `shutdown`, and the long poll of `changes?wait=`), grants for peers and the mirrors they name, sync (`ISyncStore`) and chunk indexes, with br, zstd and gzip, written without a web framework (`LanternServer`) and mounted on ASP.NET Core by `Lantern.Server.AspNetCore` (`MapLantern`), with stores in memory or on the disk (accounts, tokens, requests, sync, events, the journal of `changes`, activity, messages and telemetry in SQLite files, saves and the apps' backups in folders), accounts and tokens kept as hashes, pairing (the code, the poll that gives the token once, an approval the application makes or its page makes, with the limits on an address), invitations, tokens bound to a device key and the signed requests that check them (§ 5.4), the datagram and DNS-SD announcement of SPEC.md § 4.1 and a demo that reaches Lantern Core +titles +homebrew +cheats without a token and, with a device's token and key, also +saves +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas in the conformance suite.
 
 The packages are not on nuget.org yet. Download the `.nupkg` files from [the releases page](https://github.com/boreale-labs/lantern-sdk/releases) into a folder, and add that folder as a source:
 
@@ -80,7 +80,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.ServerRecord`, `IServerStore` | What a client keeps of a server it paired with: its `uid`, the key it pinned, the token and the device key. `MemoryServerStore`, and `FileServerStore`, a JSON file only its owner reads, which keeps the keys it does not know and never writes over a file of a newer `schema` |
 | `Lantern.SigningKey`, `Signatures` | A device's Ed25519 key (`Generate`, `FromSeed`, `Sign`, `SignRequest`), the signature base, `Ed25519Verify` (a key or an R of small order, or an S of L or more, never verifies), and what a server checks (`VerifyRequest`, `NonceCache`, `ParseAcceptSignature`) |
 | `Lantern.Spki` | A server's key (SPEC.md § 5.3): the SHA-256 of a certificate's `SubjectPublicKeyInfo`, whole and short, read with a small DER reader of its own |
-| `Lantern.LanternClient` (network) | `Events` (an `EventSubscription`: read it with `ReadAsync`, which reconnects from the last id, gives up at a refused stream and keeps a `410` resumable) and `PollEventsAsync`; `GrantAsync` (checked against the server's grant key before it is given), `DownloadViaAsync` and `DownloadAppViaAsync` (peers, then the file's mirrors, then the server, each checked by size and SHA-256 and given none of the server's credentials, in `Sources`); `Syncer(state)`, with `InfoAsync`, `PullAsync`, `PushAsync` and `DeleteAsync` (nothing leaves the device without the user's consent kept in `SyncState`); `DownloadWithSeedsAsync`, `DownloadAppWithSeedsAsync` and `DownloadPackageWithSeedsAsync` (the chunks the device already holds are reused, the others read as ranges, and the file is read whole when anything fails) |
+| `Lantern.LanternClient` (network) | `Events` (an `EventSubscription`: read it with `ReadAsync`, which reconnects from the last id, gives up at a refused stream and keeps a `410` resumable) and `PollEventsAsync`; `GrantAsync` (checked against the server's grant key before it is given), `DownloadViaAsync`, `DownloadAppViaAsync` and `DownloadPackageViaAsync` (the mirrors the grant names, then peers, then the file's own mirrors, then the server, each checked by size and SHA-256 and given none of the server's credentials, in `Sources`; [below](#mirrors-that-ask-for-a-grant)); `ReadAppCheckedAsync`, for an installer that takes a file as it comes (§ 22.5); `Syncer(state)`, with `InfoAsync`, `PullAsync`, `PushAsync` and `DeleteAsync` (nothing leaves the device without the user's consent kept in `SyncState`); `DownloadWithSeedsAsync`, `DownloadAppWithSeedsAsync` and `DownloadPackageWithSeedsAsync` (the chunks the device already holds are reused, the others read as ranges, from the same places when given `Sources`, and the file is read whole when anything fails) |
 | `Lantern.StaticLibrary`, `StaticLayout`, `FolderSource`, `HttpStaticSource` | A static library (SPEC.md § 21): a library served as files, with no server. `StaticLibrary.OpenAsync(source)` reads its handshake; `AppsAsync`, `TitlesAsync`, `TitleAsync`, `HomebrewAsync`, `HomebrewEntryAsync`, `CheatsAsync` and `CheatTextAsync` read its pages (a chain that does not run `1, 2, 3…`, a `file` that leaves the root or a newer `schema` is refused); `MissingAsync` and `HomebrewUpdatesAsync` compute what a server would answer (L-21.3-2); `DownloadAsync`, `DownloadAppAsync`, `DownloadPackageAsync` and the `…WithSeedsAsync` ones check size and SHA-256 before a sink commits. `FolderSource` (a link out of the folder is refused) and `HttpStaticSource` (no credential, no redirect, `Accept-Encoding: identity`) are the sources; `StaticLibrary.FindLibraryAsync(address, transport)` tells a server from a static library (L-21.3-3) |
 | `Lantern.Server.StaticExport`, `StaticWriter` | `ExportStaticAsync(library, folder, uid, name)` writes a `LanternLibrary` as a static library: pages, titles, homebrew with manifests, cheats, files named by their SHA-256 and chunk indexes, the handshake last; it replaces the earlier export's `lantern.json` and `v1/` and nothing else |
 | `Lantern.ServerDiscovery` | Finding servers on the LAN (SPEC.md § 4.1): the datagram (`DiscoverAsync`), a reply (`ReadReply`), a DNS-SD record (`FromTxt`, the program's own mDNS library browses `_lantern._tcp`), `DirectedBroadcast`. A hint only: trust comes from TLS and pairing |
@@ -360,6 +360,67 @@ Rankings? week = await server.RankingsAsync();   // every Monday (UTC), and for 
 - A list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get them, even where the library is public. A section that a library gives with the `kind` of a ranking is left out.
 - Turning the use off erases the lists. What a person stops is out of the next count.
 - A `SqliteTelemetry` file made before the rankings gains what they need when it is opened.
+
+### Mirrors that ask for a grant
+
+A server may name, in the answer to a file's grant, mirrors that serve it to whoever holds the grant (§ 19.7). With a `SourceTransport`, once the handshake is read, `DownloadAppViaAsync` asks for a grant and tries those first; the server is always the last source, so its own answer is the only error:
+
+```csharp
+using var mirrors = new HttpSourceTransport();
+var memory = new MirrorMemory(); // what is learnt of the mirrors, for an hour: share one between the clients of a server
+await client.HandshakeAsync();
+var from = await client.DownloadAppViaAsync(
+    app, new FileSink("frostline.nsz"), new Sources { SourceTransport = mirrors, Memory = memory }); // Source.Named, Peer, Mirror or Server
+```
+
+- The file is read as ranges of 64 MiB, and each chunk checked by the server's index (`App.Chunks`) before it is written: a mirror that fails costs one chunk, and the next one goes on from there. After a cut, the next call checks the `.part` and reads the rest. A file without an index is checked at its end, and read again without the mirrors that gave it when it is wrong.
+- A sink of your own implements `ITruncatingSink` to keep what was checked of a file cut in the middle of a chunk; one that does not is started again.
+- A mirror that lies is left at once, and for an hour for other files; one that refuses, redirects, stops, says nothing for 10 seconds or slows down is left for this file. After a `403`, another grant is asked for, once.
+- From 100 MB, the first three are measured with bytes the file needs anyway, and another than the first is kept only when it is twice as fast.
+- A mirror gets the grant and nothing else. When the server gives its `spki`, that key is what its certificate must have; otherwise the CA store decides, and nobody is asked.
+- Without a `SourceTransport` they are left out. The `…WithSeedsAsync` methods that take `Sources` and `DownloadPackageViaAsync` read from the same places.
+
+An installer that takes a file as it comes (§ 22.5) uses `ReadAppCheckedAsync`: whole chunks, each checked before it is given. What it installs becomes final only once the loop ended without an exception:
+
+```csharp
+try
+{
+    await foreach (var chunk in client.ReadAppCheckedAsync(app, sources))
+    {
+        await install.WriteAsync(chunk); // valid until the next one
+    }
+
+    await install.CommitAsync();
+}
+catch (Exception)
+{
+    await install.UndoAsync(); // IntegrityException: the whole file is not the document's
+    throw;                     // DocumentException, before any chunk: no usable index, use DownloadAppViaAsync
+}
+```
+
+On the server's side, `PeersOptions.Sources` names them:
+
+```csharp
+var server = new LanternServer(library, new ServerOptions
+{
+    Uid = uid,
+    Name = "My shelf",
+    Peers = new PeersOptions
+    {
+        Seed = seed, // a key for grants alone
+        Sources = (query, _) => Task.FromResult(LanternServer.Spread( // the least busy first, and not the same one for everybody
+            mirrors
+                .Where(m => m.Checked.Contains(query.Sha256)) // only a mirror that holds these bytes and checked them
+                .Select(m => new GrantSource { Url = $"{m.Url}/v1/blobs/sha256/{query.Sha256}", Spki = m.Spki, Load = m.Load }),
+            query)),
+    },
+});
+```
+
+The server keeps eight at most, leaves out (and tells `OnError`) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, `ServerRequest.Remote` must be the caller's address, not the proxy's. A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
+
+`MemoryLibrary.AddFixedChunkIndexAsync` gives a file an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `ChunkRules.BuildFixedIndexAsync` makes one from any `Stream`. It is enough to check what a mirror sends; for updates, `AddChunkIndexAsync` (`lantern-cdc-1`) finds far more of what a device already holds. `ChunkRules.CheckedChunksAsync` checks a stream by an index, with no network.
 
 ## Examples
 

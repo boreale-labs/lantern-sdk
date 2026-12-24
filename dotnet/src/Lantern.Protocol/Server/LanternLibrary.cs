@@ -450,7 +450,7 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
 
     /// <summary>
     /// Keeps the chunk index <paramref name="index"/> (SPEC.md § 22.1: the document as served, from
-    /// <see cref="ChunkRules.BuildChunkIndex"/>) of the file with this <paramref name="sha256"/>; the family
+    /// <see cref="ChunkRules.BuildChunkIndex"/> or <see cref="ChunkRules.BuildFixedIndexAsync"/>) of the file with this <paramref name="sha256"/>; the family
     /// <c>deltas</c> is then offered. The index is not checked: a client does.
     /// </summary>
     public void AddChunks(string sha256, ReadOnlySpan<byte> index)
@@ -469,7 +469,27 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
     /// as served is returned; an empty file has none.
     /// </summary>
     /// <exception cref="ArgumentException">An app the library does not hold, or a file no index can describe.</exception>
-    public async Task<App> AddChunkIndexAsync(string id, int? chunkerSize = null, CancellationToken cancellationToken = default)
+    public Task<App> AddChunkIndexAsync(string id, int? chunkerSize = null, CancellationToken cancellationToken = default) =>
+        AddIndexAsync(
+            id,
+            async (stream, ct) =>
+            {
+                using var memory = new MemoryStream();
+                await stream.CopyToAsync(memory, ct).ConfigureAwait(false);
+                return ChunkRules.BuildChunkIndex(memory.GetBuffer().AsSpan(0, (int)memory.Length), chunkerSize);
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// As <see cref="AddChunkIndexAsync"/>, cut as <c>lantern-fixed-1</c> cuts it (SPEC.md § 22.4): chunks of
+    /// <paramref name="chunkerSize"/>, 4 MiB unless told, the last apart, made in one read of the file whatever its size. It
+    /// serves to check a file as it comes from a mirror; a game that is updated does better with the other.
+    /// </summary>
+    /// <exception cref="ArgumentException">An app the library does not hold, or a file no index can describe.</exception>
+    public Task<App> AddFixedChunkIndexAsync(string id, int chunkerSize = ChunkRules.FixedChunkSize, CancellationToken cancellationToken = default) =>
+        AddIndexAsync(id, (stream, ct) => ChunkRules.BuildFixedIndexAsync(stream, chunkerSize, ct), cancellationToken);
+
+    private async Task<App> AddIndexAsync(string id, Func<Stream, CancellationToken, Task<(ChunkList List, byte[] Raw)>> build, CancellationToken cancellationToken)
     {
         App app;
         LibraryFile? file;
@@ -484,22 +504,21 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
             return app;
         }
 
-        byte[] data;
-        await using (var stream = file.Open(0, file.Size))
-        {
-            using var memory = new MemoryStream();
-            await stream.CopyToAsync(memory, cancellationToken).ConfigureAwait(false);
-            data = memory.ToArray();
-        }
-
+        ChunkList list;
         byte[] raw;
         try
         {
-            raw = ChunkRules.BuildChunkIndex(data, chunkerSize).Raw;
+            await using var stream = file.Open(0, file.Size);
+            (list, raw) = await build(stream, cancellationToken).ConfigureAwait(false);
         }
         catch (DocumentException error)
         {
             throw new ArgumentException(error.Message, nameof(id), error);
+        }
+
+        if (list.Sha256 != app.Sha256 || list.Size != app.Size)
+        {
+            throw new ArgumentException(Text.Format($"the file of {id} is not the one it gives the SHA-256 and the size of"), nameof(id));
         }
 
         lock (_lock)

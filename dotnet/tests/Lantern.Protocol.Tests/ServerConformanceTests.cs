@@ -3,9 +3,14 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Lantern.Demo;
 using Lantern.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Lantern.Tests;
@@ -57,6 +62,9 @@ public sealed partial class ServerConformanceTests
 
     private static readonly string[] Discovery = ["discovery.reply", "discovery.rate", "discovery.dns-sd"];
 
+    /// <summary>The checks of a server that names mirrors in its grants.</summary>
+    private static readonly string[] OfSources = ["peers.sources", "peers.sources-fetch"];
+
     private static string? Python => Environment.GetEnvironmentVariable("LANTERN_PYTHON");
 
     private static string Suite()
@@ -101,15 +109,67 @@ public sealed partial class ServerConformanceTests
         return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
     }
 
-    [Fact]
-    public async Task TheSuitePassesOverTheDemoLibraryServedToEveryone()
+    /// <summary>
+    /// A mirror that the server names in its grants (§ 19.7): it serves the library's files at <c>/blobs/sha256/{hex}</c> to
+    /// whoever holds a grant of the server, and refuses the others.
+    /// </summary>
+    private static async Task<WebApplication> BlobsAsync(MemoryLibrary library, byte[] seed)
+    {
+        var keys = new Dictionary<string, string> { [DemoLibrary.Uid] = SigningKey.FromSeed(seed).PublicKeyBase64 };
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
+        var app = builder.Build();
+        app.MapGet("/blobs/sha256/{sha}", async (string sha, HttpContext http) =>
+        {
+            var held = (await library.AppsAsync()).FirstOrDefault(a => a.Sha256 == sha);
+            if (PeerRules.VerifyGrant(http.Request.Headers["Lantern-Grant"].ToString(), keys, DateTimeOffset.UtcNow.ToUnixTimeSeconds())?.Sha256 != sha || held is null)
+            {
+                http.Response.StatusCode = 403;
+                http.Response.ContentType = "application/problem+json";
+                await http.Response.WriteAsync("""{"schema":1,"status":403,"code":"forbidden","title":"This file needs a grant"}""");
+                return;
+            }
+
+            http.Response.Headers["Repr-Digest"] = Digests.FormatDigest(sha);
+            await using var stream = (await library.FileAsync(held.File[(held.File.LastIndexOf('/') + 1)..]))!.Open(0, held.Size);
+            http.Response.ContentLength = held.Size;
+            await stream.CopyToAsync(http.Response.Body);
+        });
+        await app.StartAsync();
+        return app;
+    }
+
+    private static PeersOptions Naming(WebApplication blobs, byte[] seed) => new()
+    {
+        Seed = seed,
+        Sources = (query, _) => Task.FromResult(LanternServer.Spread([new GrantSource { Url = blobs.Urls.First() + "/blobs/sha256/" + query.Sha256 }], query)),
+    };
+
+    /// <summary>With the chunk indexes by <c>lantern-cdc-1</c> (§ 22.2), then by <c>lantern-fixed-1</c> (§ 22.4).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheSuitePassesOverTheDemoLibraryServedToEveryone(bool fixedChunks)
     {
         if (Python is null)
         {
             return; // LANTERN_PYTHON is not set
         }
 
-        await using var served = await Served.StartAsync(Served.Options() with { About = DemoAbout.About, Events = new EventOptions(), Peers = new PeersOptions() });
+        var library = DemoLibrary.Create();
+        if (fixedChunks)
+        {
+            foreach (var app in await library.AppsAsync())
+            {
+                await library.AddFixedChunkIndexAsync(app.Id);
+            }
+        }
+
+        var seed = SHA256.HashData("a grant key of the tests"u8);
+        await using var blobs = await BlobsAsync(library, seed);
+        await using var served = await Served.StartAsync(
+            Served.Options() with { About = DemoAbout.About, Events = new EventOptions(), Peers = Naming(blobs, seed) }, library);
 
         // LAN discovery: the UDP responder and the DNS-SD advertiser, answering on loopback ports the test chooses
         // (no group is joined)
@@ -128,16 +188,16 @@ public sealed partial class ServerConformanceTests
         var output = await RunAsync(
         [
             served.Url, "--origin", DemoLibrary.Origin, "--discover", "127.0.0.1", "--discover-port", responder.Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            "--dns-sd", "127.0.0.1:" + mdns.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--fetch-mirrors", "--dns-sd", "127.0.0.1:" + mdns.ToString(System.Globalization.CultureInfo.InvariantCulture),
         ]);
         Assert.Matches(Passed(), output);
         Assert.Contains("Levels reached (SPEC.md § 17, draft 0.11): " + AnonymousLevels + "\n", output, StringComparison.Ordinal);
-        foreach (var id in Required.Concat(Discovery).Append("cheats.write"))
+        foreach (var id in Required.Concat(Discovery).Concat(OfSources).Append("cheats.write"))
         {
             var lines = output.Split('\n').Where(l => Regex.IsMatch(l, @"^\w+\s+§ \S+\s+" + Regex.Escape(id) + @"\s")).ToList();
 
             // A check the suite runs more than once passes each time; one it does not run for this server is not here
-            if (Discovery.Contains(id))
+            if (Discovery.Contains(id) || OfSources.Contains(id))
             {
                 Assert.NotEmpty(lines);
             }

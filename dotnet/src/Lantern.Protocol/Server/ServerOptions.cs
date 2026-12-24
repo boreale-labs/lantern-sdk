@@ -153,7 +153,23 @@ public sealed record ServerOptions
     public Action<Span<byte>> Entropy { get; init; } = RandomNumberGenerator.Fill;
 }
 
-/// <summary>How a server signs grants (SPEC.md § 19.3): the key, and how long a grant lives.</summary>
+/// <summary>Who asks for a grant, and for which file (<see cref="SourceNamer"/>).</summary>
+/// <param name="Sha256">The file's SHA-256, lower-case hex.</param>
+/// <param name="Size">Its size.</param>
+/// <param name="Platform">The platform the caller named, <c>null</c> when it named none.</param>
+/// <param name="Address">The caller's network address, as the application gave it (<see cref="ServerRequest.Remote"/>).</param>
+/// <param name="Account">The caller's account, <c>null</c> for an anonymous one.</param>
+/// <param name="DeviceId">The caller's device, <c>null</c> for an anonymous one.</param>
+public sealed record SourceQuery(string Sha256, long Size, string? Platform, string? Address, string? Account, string? DeviceId);
+
+/// <summary>
+/// Names the mirrors that hold a file, in the order to try them (SPEC.md § 19.7). Name only one that was checked to hold
+/// these bytes (L-19.7-2), and <see cref="LanternServer.Spread"/> them, so that a thousand devices that ask at once do not
+/// all go to the first.
+/// </summary>
+public delegate Task<IReadOnlyList<GrantSource>> SourceNamer(SourceQuery query, CancellationToken cancellationToken);
+
+/// <summary>How a server signs grants (SPEC.md § 19.3): the key, how long a grant lives, and the mirrors it names.</summary>
 public sealed record PeersOptions
 {
     /// <summary>
@@ -164,4 +180,12 @@ public sealed record PeersOptions
 
     /// <summary>A grant's lifetime in seconds: 900 at most (600 by default).</summary>
     public int Lifetime { get; init; } = 600;
+
+    /// <summary>
+    /// The mirrors that hold a file (SPEC.md § 19.7), named in the answer to its grant; <c>null</c> names none. The server keeps
+    /// those a client may use (L-19.7-1), 8 at most, and names one at a private address to a caller of a private network alone
+    /// (L-19.7-4). They are a hint: the server goes on serving every file (L-19.7-3), and one that cannot be used, or this
+    /// function failing, is told to <see cref="ServerOptions.OnError"/> and costs no grant.
+    /// </summary>
+    public SourceNamer? Sources { get; init; }
 }

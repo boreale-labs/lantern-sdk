@@ -370,6 +370,27 @@ public sealed class HostileTests : IDisposable
         Assert.DoesNotContain(seen, r => r.Injected);
     }
 
+    // L-19.7-5, L-19.7-7, L-19.7-8, L-19.7-9, L-19.7-11
+    [Fact]
+    public async Task TheMirrorsOfAGrantThatMisbehaveAreLeftForTheServer()
+    {
+        var h = await Scenario("sources-hostile");
+        var client = ClientOf(h);
+        await client.HandshakeAsync();
+        var app = (await All(client.AppsAsync())).First();
+        using var mirrors = new HttpSourceTransport();
+        var sink = new MemorySink();
+        Assert.Equal(Source.Server, await client.DownloadAppViaAsync(app, sink, new Sources { SourceTransport = mirrors }));
+        Assert.True(sink.Committed);
+        Assert.Equal(app.Sha256, Digests.Sha256Hex(sink.Bytes));
+        var seen = await h.WaitForAsync(7);
+        Assert.DoesNotContain(seen, r => r.Path.StartsWith("/elsewhere/", StringComparison.Ordinal));
+        var asked = seen.Where(r => r.Path.StartsWith("/source/", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["/source/moved", "/source/half", "/source/other"], asked.Select(r => r.Path));
+        Assert.All(asked, r => Assert.True(r.Grant is not null && r.Authorization is null, r.ToString()));
+        Assert.Equal(("/api/lantern/v1/files/f_frost", null), (seen[^1].Path, seen[^1].Grant));
+    }
+
     [Fact]
     public async Task AFilePathWithAControlCharacterIsRefusedAndSmugglesNoHeader()
     {
@@ -435,7 +456,9 @@ public sealed class HostileTests : IDisposable
         Assert.NotEmpty(listed);
 
         // Those that some languages do not have yet, and that have their test here, are listed with --all
-        Assert.Contains("message-image", await ListedAsync("--all"));
+        string[] awaited = ["message-image", "sources-hostile"];
+        var all = await ListedAsync("--all");
+        Assert.All(awaited, n => Assert.Contains(n, all));
 
         // The scenarios are run by the tests above; this one only checks the names the tests mean to cover.
         string[] tested =
@@ -446,7 +469,7 @@ public sealed class HostileTests : IDisposable
             "small-order-key", "pairing-elsewhere", "pairing-interval", "oversized-event", "forged-grant", "expired-grant", "mirror-wrong-bytes",
             "mirror-url-injection", "file-url-injection", "static-newer-schema", "public-peer", "upload-chunk-size",
         ];
-        var missing = listed.Where(n => n != "message-image" && !tested.Contains(n) && !Later.ContainsKey(n)).ToList();
+        var missing = listed.Where(n => !awaited.Contains(n) && !tested.Contains(n) && !Later.ContainsKey(n)).ToList();
         Assert.True(missing.Count == 0, "a scenario without a test: " + string.Join(", ", missing));
         var gone = tested.Concat(Later.Keys).Where(n => !listed.Contains(n)).ToList();
         Assert.True(gone.Count == 0, "a scenario that the server no longer lists: " + string.Join(", ", gone));

@@ -26,13 +26,20 @@ public interface IDownloadSink
     ValueTask CommitAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>A sink that can drop the end of what it holds, so that a part whose first chunks are right is taken again from there.</summary>
+public interface ITruncatingSink : IDownloadSink
+{
+    /// <summary>Keeps the first <paramref name="size"/> bytes of what it holds.</summary>
+    ValueTask TruncateAsync(long size, CancellationToken cancellationToken = default);
+}
+
 /// <summary>What a file must be: its SHA-256 (hex) and its size.</summary>
 /// <param name="Sha256">Its SHA-256, hex.</param>
 /// <param name="Size">Its size, in bytes.</param>
 public sealed record Expected(string Sha256, long Size);
 
 /// <summary>A sink in memory.</summary>
-public sealed class MemorySink : IDownloadSink
+public sealed class MemorySink : ITruncatingSink
 {
     private readonly List<byte> _data = [];
     private readonly long _max;
@@ -89,6 +96,17 @@ public sealed class MemorySink : IDownloadSink
     }
 
     /// <inheritdoc />
+    public ValueTask TruncateAsync(long size, CancellationToken cancellationToken = default)
+    {
+        if (size < _data.Count)
+        {
+            _data.RemoveRange((int)size, _data.Count - (int)size);
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
     public ValueTask ResetAsync(CancellationToken cancellationToken = default)
     {
         _data.Clear();
@@ -108,7 +126,7 @@ public sealed class MemorySink : IDownloadSink
 /// A sink in a file: the download goes to <c>&lt;path&gt;.part</c>, which a cut connection leaves for the next try,
 /// and is renamed to <c>path</c> on commit.
 /// </summary>
-public sealed class FileSink(string path) : IDownloadSink
+public sealed class FileSink(string path) : ITruncatingSink
 {
     private readonly string _path = path ?? throw new ArgumentNullException(nameof(path));
     private readonly string _part = path + ".part";
@@ -153,6 +171,20 @@ public sealed class FileSink(string path) : IDownloadSink
             // on disk before the next chunk: a cut connection resumes from it
             await using var file = SafeFiles.AppendPart(_part);
             await file.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException error)
+        {
+            throw Fail(error);
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask TruncateAsync(long size, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            SafeFiles.TruncatePart(_part, size);
+            return ValueTask.CompletedTask;
         }
         catch (IOException error)
         {
