@@ -8,7 +8,7 @@
 //! index or whole at the end without one, and goes on from the last bytes it
 //! may keep. `Client::read_route` drives both.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use sha2::{Digest, Sha256};
 
@@ -21,6 +21,10 @@ use crate::peers::grant_contents;
 use crate::sources::{
     AfterSource, CHANGE_SECONDS, MEASURED_LIMIT, MirrorMemory, after_source, choose_source,
 };
+use crate::transfers::Pace;
+
+use super::Source;
+use super::pace::Later;
 
 /// A source slower than this, in bytes per second, is left.
 const SLOWEST: f64 = 32.0 * 1024.0;
@@ -29,7 +33,7 @@ const RENEW: f64 = 60.0;
 
 /// How a client reads from its sources (Annex B.19).
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Pace {
+pub(super) struct Reading {
     /// What a request asks of a source, unless less is left.
     pub range: u64,
     /// What it asks to measure one: bytes needed next anyway.
@@ -40,7 +44,7 @@ pub(super) struct Pace {
     pub silence: f64,
 }
 
-impl Default for Pace {
+impl Default for Reading {
     fn default() -> Self {
         Self {
             range: 64 << 20,
@@ -62,6 +66,18 @@ pub(super) enum Via {
     Mirror,
     /// The server.
     Server,
+}
+
+impl Via {
+    /// What the caller is told it is.
+    pub fn source(&self) -> Source {
+        match self {
+            Self::Named(_) => Source::Named,
+            Self::Peer(_) => Source::Peer,
+            Self::Mirror => Source::Mirror,
+            Self::Server => Source::Server,
+        }
+    }
 }
 
 /// Where a file may be read.
@@ -97,6 +113,8 @@ pub(super) struct Route<'a> {
     /// The first sources, what the server says of their load, and those still to measure.
     first: Vec<(String, Option<String>)>,
     trial: VecDeque<String>,
+    /// Those that asked to come back later (Annex B.2).
+    later: HashMap<String, Later>,
 }
 
 impl<'a> Route<'a> {
@@ -115,6 +133,7 @@ impl<'a> Route<'a> {
             changed: None,
             first: Vec::new(),
             trial: VecDeque::new(),
+            later: HashMap::new(),
         }
     }
 
@@ -173,22 +192,72 @@ impl<'a> Route<'a> {
     }
 
     /// The place to ask: the same while it serves, else the next one, and the
-    /// server when none is left.
+    /// server when none is left. One that asked to come back later is passed by
+    /// until then; when all did, the first that may be asked again.
     fn current(&mut self) -> Place {
         let mut places = self.places();
+        let same = |p: &Place| Some(&p.url) == self.current.as_ref();
+        let free = |p: &Place| self.left(&p.url) <= 0.0;
         let at = places
             .iter()
-            .position(|p| Some(&p.url) == self.current.as_ref())
-            .unwrap_or(0);
-        if places.is_empty() {
-            return Place {
-                url: self.server.clone(),
-                via: Via::Server,
-            };
+            .position(|p| same(p) && free(p))
+            .or_else(|| places.iter().position(free));
+        if let Some(at) = at {
+            let place = places.swap_remove(at);
+            self.current = Some(place.url.clone());
+            return place;
         }
-        let place = places.swap_remove(at);
-        self.current = Some(place.url.clone());
-        place
+        let server = Place {
+            url: self.server.clone(),
+            via: Via::Server,
+        };
+        places.into_iter().fold(server, |first, place| {
+            if self.left(&place.url) < self.left(&first.url) {
+                place
+            } else {
+                first
+            }
+        })
+    }
+
+    /// The seconds before `url` may be asked again.
+    fn left(&self, url: &str) -> f64 {
+        self.later
+            .get(url)
+            .map_or(0.0, |later| later.left(self.memory.now()))
+    }
+
+    /// The place to wait for before the next request, what it said of itself
+    /// and for how many seconds; `None` when one may be asked now. It may be
+    /// asked once this was called.
+    pub fn delay(&mut self) -> Option<(Source, Option<Pace>, f64)> {
+        if self.trial().is_some() {
+            return None;
+        }
+        let place = self.current();
+        let left = self.left(&place.url);
+        let later = self.later.get_mut(&place.url).filter(|_| left > 0.0)?;
+        later.over();
+        Some((place.via.source(), later.pace, left))
+    }
+
+    /// Whether a source is only passed by for now: the server is then asked for
+    /// a range, and not for all the rest.
+    fn waiting(&self) -> bool {
+        self.places().iter().any(|p| self.left(&p.url) > 0.0)
+    }
+
+    /// Whether `error` asks to come back to `place` later, which is then passed
+    /// by until that time and not left (Annex B.2): never for more than
+    /// `patience` seconds in all without a byte.
+    pub fn holds(&mut self, place: &Place, error: &Error, patience: f64, jitter: f64) -> bool {
+        let now = self.memory.now();
+        let mut later = self.later.remove(&place.url).unwrap_or_default();
+        let held = later.asked(error, now, patience, jitter).is_some();
+        if held {
+            self.later.insert(place.url.clone(), later);
+        }
+        held
     }
 
     /// Measures the first of the grant's sources, three at most, before one is
@@ -220,7 +289,7 @@ impl<'a> Route<'a> {
     fn trial(&mut self) -> Option<Place> {
         while let Some(url) = self.trial.front() {
             let found = self.named().into_iter().find(|p| p.url == *url);
-            if found.is_some() {
+            if found.is_some() && self.left(url) <= 0.0 {
                 return found;
             }
             self.tried();
@@ -326,12 +395,16 @@ enum Check {
 pub(super) struct FileReader<'a> {
     pub route: Route<'a>,
     expected: Expected<'a>,
-    pace: Pace,
+    reading: Reading,
     check: Check,
     /// The places that gave bytes kept.
     served: Vec<Place>,
+    /// Where it stops: the file's end, or a part's.
+    until: u64,
     /// Of the range asked: its length, what came of it, the seconds it was waited for.
     asked: u64,
+    /// The ranges asked for.
+    pub asks: usize,
     got: u64,
     waited: f64,
     window: (u64, f64),
@@ -349,28 +422,37 @@ impl<'a> FileReader<'a> {
         expected: Expected<'a>,
         index: Option<&ChunkList>,
         mut route: Route<'a>,
-        pace: Pace,
+        reading: Reading,
     ) -> Self {
         // Without an index, nothing would tell which of two sources lied.
-        if index.is_some() && expected.size >= pace.measure_from {
+        if index.is_some() && expected.size >= reading.measure_from {
             route.measure();
         }
         Self {
             route,
             expected,
-            pace,
+            reading,
             check: index.map_or_else(
                 || Check::Whole(Sha256::new(), 0),
                 |index| Check::Chunks(CheckedChunks::new(index)),
             ),
             served: Vec::new(),
+            until: expected.size,
             asked: 0,
+            asks: 0,
             got: 0,
             waited: 0.0,
             window: (0, 0.0),
             best: 0.0,
             slow: false,
         }
+    }
+
+    /// Reads the bytes `start` to `end`, inclusive, whose chunks are `index`'s:
+    /// what [`finish`](Self::finish) checks is then the caller's to check.
+    pub fn part(&mut self, index: &ChunkList, start: u64, end: u64) {
+        self.check = Check::Chunks(CheckedChunks::part(index, start, end));
+        self.until = end + 1;
     }
 
     /// Whether each chunk is checked before it is given.
@@ -387,7 +469,7 @@ impl<'a> FileReader<'a> {
     }
 
     pub fn finished(&self) -> bool {
-        self.offset() == self.expected.size
+        self.offset() == self.until
     }
 
     /// The clock its waits are counted with.
@@ -427,18 +509,19 @@ impl<'a> FileReader<'a> {
     }
 
     /// What to ask, and of which place: a chunk or 4 MiB of one that is
-    /// measured, 64 MiB of a source, all that is left of the server.
+    /// measured, 64 MiB of a source, all that is left of the server unless a
+    /// source may be asked again soon.
     pub fn next(&mut self) -> Ask {
         let trial = self.route.trial();
         let measured = trial.is_some();
         let place = trial.unwrap_or_else(|| self.route.current());
         let start = self.offset();
         let limit = if measured {
-            self.pace.measure
-        } else if place.via == Via::Server {
+            self.reading.measure
+        } else if place.via == Via::Server && !self.route.waiting() {
             self.expected.size
         } else {
-            self.pace.range
+            self.reading.range
         };
         let end = match &mut self.check {
             Check::Chunks(chunks) => {
@@ -448,6 +531,7 @@ impl<'a> FileReader<'a> {
             Check::Whole(..) => start.saturating_add(limit).min(self.expected.size),
         };
         self.asked = end - start;
+        self.asks += 1;
         self.got = 0;
         self.waited = 0.0;
         self.window = (0, 0.0);
@@ -481,7 +565,7 @@ impl<'a> FileReader<'a> {
             )));
         }
         let (bytes, seconds) = (self.window.0 + length, self.window.1 + waited);
-        if seconds < self.pace.silence {
+        if seconds < self.reading.silence {
             self.window = (bytes, seconds);
             return Ok(false);
         }
@@ -510,8 +594,11 @@ impl<'a> FileReader<'a> {
                 Some(std::mem::take(data).to_vec())
             }
         };
-        if body.is_some() && !self.served.contains(&ask.place) {
-            self.served.push(ask.place.clone());
+        if body.is_some() {
+            self.route.later.remove(&ask.place.url);
+            if !self.served.contains(&ask.place) {
+                self.served.push(ask.place.clone());
+            }
         }
         Ok(body)
     }
@@ -528,7 +615,8 @@ impl<'a> FileReader<'a> {
                 ask.place.url, self.got, self.asked
             )));
         }
-        if ask.place.via != Via::Server && self.got >= self.pace.measure.min(self.expected.size) {
+        if ask.place.via != Via::Server && self.got >= self.reading.measure.min(self.expected.size)
+        {
             let rate = rate_of(self.got, self.waited);
             self.route.served(&ask.place, rate);
         }
@@ -585,10 +673,11 @@ mod tests {
     use crate::chunks::{Chunker, index_file};
     use crate::digest::sha256_hex;
     use crate::peers::sign_grant;
+    use crate::problem::problem_error;
     use crate::signatures::DeviceKey;
 
     const SIZE: u64 = 65_536;
-    const PACE: Pace = Pace {
+    const READING: Reading = Reading {
         range: 4 * SIZE,
         measure: SIZE,
         measure_from: SIZE,
@@ -663,8 +752,12 @@ mod tests {
         };
         let (memory, _) = memory();
         let loads = [None, None, Some("high"), None];
-        let mut reader =
-            FileReader::new(expected, Some(&index), route(&memory, &data, &loads), PACE);
+        let mut reader = FileReader::new(
+            expected,
+            Some(&index),
+            route(&memory, &data, &loads),
+            READING,
+        );
         let rates = [1e6, 3e6, 9e6];
         for (i, rate) in rates.into_iter().enumerate() {
             let start = i as u64 * SIZE;
@@ -680,7 +773,12 @@ mod tests {
         );
         assert_eq!(serve(&mut reader, &data, 3e6), second(7 * SIZE, end));
         assert!(reader.finished() && reader.finish().unwrap());
-        let mut next = FileReader::new(expected, Some(&index), route(&memory, &data, &loads), PACE);
+        let mut next = FileReader::new(
+            expected,
+            Some(&index),
+            route(&memory, &data, &loads),
+            READING,
+        );
         assert_eq!(next.next().place.url, url(1));
     }
 
@@ -694,7 +792,7 @@ mod tests {
         };
         let (memory, _) = memory();
         let route = route(&memory, &data, &[None, None]);
-        let mut reader = FileReader::new(expected, Some(&index), route, PACE);
+        let mut reader = FileReader::new(expected, Some(&index), route, READING);
         let ask = reader.next();
         let lost = Error::Transport("lost".to_owned());
         reader.route.failed(&ask.place, lost, false).unwrap();
@@ -731,11 +829,11 @@ mod tests {
             memory.measured(&url(i), 200_000.0);
         }
         let route = route(&memory, &data, &[None, None, None]);
-        let pace = Pace {
+        let reading = Reading {
             range: 2_000_000,
-            ..PACE
+            ..READING
         };
-        let mut reader = FileReader::new(expected, None, route, pace);
+        let mut reader = FileReader::new(expected, None, route, reading);
         // 50 KB/s: above the floor, under half of what it gave.
         let slowly = |reader: &mut FileReader<'_>| {
             let ask = reader.next();
@@ -758,6 +856,42 @@ mod tests {
     }
 
     #[test]
+    // Annex B.2: passed by for the time it says, the server serving meanwhile, then asked again.
+    fn a_source_that_says_later_is_asked_again_then() {
+        let (data, index) = file();
+        let expected = Expected {
+            sha256: &index.sha256,
+            size: index.size,
+        };
+        let (memory, now) = memory();
+        let route = route(&memory, &data, &[None]);
+        let mut reader = FileReader::new(expected, Some(&index), route, READING);
+        let holds = |reader: &mut FileReader<'_>, place: &Place, seconds: &str| {
+            let later = problem_error(429, b"", Some(seconds)).into();
+            reader.route.holds(place, &later, 600.0, 0.0)
+        };
+        let ask = reader.next();
+        assert!(holds(&mut reader, &ask.place, "5"));
+        assert_eq!(reader.route.delay(), None);
+        // A range of the server's, and not all the rest.
+        let server = "https://s.example.org/f".to_owned();
+        assert_eq!(serve(&mut reader, &data, 1e6), (server, 0, 4 * SIZE - 1));
+        now.fetch_add(5_000, Ordering::SeqCst);
+        let mirror = (url(0), 4 * SIZE, 8 * SIZE - 1);
+        assert_eq!(serve(&mut reader, &data, 1e6), mirror);
+        // When all say later, the first that may be asked again is waited for.
+        let ask = reader.next();
+        assert!(holds(&mut reader, &ask.place, "9"));
+        let ask = reader.next();
+        assert_eq!(ask.place.via, Via::Server);
+        assert!(holds(&mut reader, &ask.place, "7"));
+        assert_eq!(reader.route.delay(), Some((Source::Server, None, 7.0)));
+        assert_eq!(reader.next().place.via, Via::Server);
+        // One that asks for too long in all is no longer waited for.
+        assert!(!holds(&mut reader, &ask.place, "594"));
+    }
+
+    #[test]
     fn more_bytes_than_asked_are_refused() {
         let (data, index) = file();
         let expected = Expected {
@@ -765,7 +899,7 @@ mod tests {
             size: index.size,
         };
         let (memory, _) = memory();
-        let mut reader = FileReader::new(expected, None, route(&memory, &data, &[None]), PACE);
+        let mut reader = FileReader::new(expected, None, route(&memory, &data, &[None]), READING);
         let ask = reader.next();
         let more = usize::try_from(4 * SIZE + 1).unwrap();
         assert!(matches!(

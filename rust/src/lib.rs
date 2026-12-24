@@ -44,6 +44,7 @@ pub mod static_library;
 pub mod sync;
 pub mod system;
 pub mod telemetry;
+pub mod transfers;
 pub mod transport;
 pub mod uid;
 pub mod variants;

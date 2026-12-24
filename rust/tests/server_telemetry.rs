@@ -811,6 +811,28 @@ fn what_the_owner_no_longer_offers_is_erased() {
     });
 }
 
+#[test]
+fn no_history_holds_what_slows_a_console() {
+    // L-5.10-64: from one document to the next, it would tell the days of its downloads
+    over_each_store(|store| {
+        let desk = desk_with(store, |s| s.history_days = None);
+        let slowed = |downloads: i64| {
+            let group = json!({"link": "wifi", "bars": 1, "downloads": downloads,
+                "rate": 9_400_000, "slowed_by": {"network": 2}});
+            json!({"transfers":
+                {"first_week": "2026-W49", "last_week": "2026-W52", "groups": [group]}})
+        };
+        desk.sent(201, &lasting(slowed(3), &[]));
+        desk.at(1);
+        desk.sent(200, &lasting(slowed(4), &[]));
+        let entry = desk.entry();
+        assert_eq!(entry["telemetry"]["transfers"], slowed(4)["transfers"]);
+        let held = desk.history();
+        assert!(!held.to_json().to_string().contains("9400000"));
+        assert!(held.changes.iter().all(|c| c.part != "transfers"));
+    });
+}
+
 // How long.
 
 #[test]
@@ -1170,6 +1192,7 @@ fn readings() -> Readings {
         apps: Some(Vec::new()),
         homebrew: None,
         play: Some(play),
+        transfers: None,
     }
 }
 
@@ -1184,7 +1207,7 @@ fn the_client_and_the_server_agree() {
     let (mut c, _) = client_of(&desk, Some("switch"));
     let first = c.plan_telemetry(None).unwrap();
     let ask = first.ask.as_ref().unwrap();
-    assert_eq!((ask.sections.len(), ask.uses.len()), (4, 6));
+    assert_eq!((ask.sections.len(), ask.uses.len()), (5, 6));
     assert_eq!(ask.history_days, Some(365));
     let agreed = first.answered(&SECTIONS, &USES, &Counter).unwrap();
     let plan = c.plan_telemetry(Some(&agreed)).unwrap();
@@ -1215,7 +1238,7 @@ fn the_client_and_the_server_agree() {
 
     c.stop_telemetry(CONSOLE, SHELF, Some("play")).unwrap();
     let agreed = agreed.taking(&c.telemetry_entry(CONSOLE, SHELF).unwrap());
-    assert_eq!(agreed.sections, ["system", "apps", "homebrew"]);
+    assert_eq!(agreed.sections, ["system", "apps", "homebrew", "transfers"]);
     let plan = c.plan_telemetry(Some(&agreed)).unwrap();
     assert_eq!(plan.ask, None);
     let made = made_of(&plan, &app(), readings()).unwrap().unwrap();

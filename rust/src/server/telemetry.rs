@@ -103,7 +103,7 @@ impl TelemetrySettings {
         if !self.sections.iter().all(|s| SECTIONS.contains(&s.as_str())) {
             return Err((
                 "telemetry_settings.sections",
-                "of system, apps, homebrew and play",
+                "of system, apps, homebrew, play and transfers",
             ));
         }
         if !self.uses.iter().all(|u| USES.contains(&u.as_str())) {

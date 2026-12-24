@@ -4,7 +4,8 @@ use crate::icon::{ICON_LIMIT, icon_problem};
 use crate::system::DeviceSystem;
 use crate::transport::read_body;
 
-use super::{Call, Client, DownloadSink, Error, Expected, Result, Transport, run_download};
+use super::pace::{Later, pace_of};
+use super::{Call, Client, DownloadSink, Error, Expected, Result, Source, Transport, run_download};
 
 /// An image a document of the server points to.
 pub(super) struct Picture<'a> {
@@ -23,12 +24,46 @@ impl<T: Transport> Client<T> {
     /// from what the sink holds, hashed as it arrives, and committed only once
     /// its size and SHA-256 are right.
     ///
+    /// A server that asks to come back later (`429`, or `503` with
+    /// `Retry-After`) is waited for when the client has a
+    /// [`PaceWatch`](super::PaceWatch), which hears it and may stop it.
+    ///
     /// # Errors
     ///
+    /// [`Error::Problem`] with its `retry_after` and its `pace` for a server
+    /// that asks to come back later than the client waits;
+    /// [`Error::Stopped`] for a wait the watch gave up;
     /// [`Error::Integrity`] for a file that is not what its document says (the
     /// sink is reset); [`Error::Transport`] for a cut connection (what arrived
     /// is kept for the next try); any other error of the exchange.
     pub fn download(
+        &mut self,
+        url: &str,
+        sink: &mut dyn DownloadSink,
+        expected: Expected<'_>,
+        resume: bool,
+    ) -> Result<()> {
+        let mut later = Later::default();
+        let mut held = 0;
+        loop {
+            let Err(error) = self.download_once(url, sink, expected, resume) else {
+                return Ok(());
+            };
+            let now = sink.held_size()?;
+            if now > held {
+                later = Later::default();
+                held = now;
+            }
+            // Its waits are waited for here, whatever the time.
+            let Some(wait) = later.asked(&error, 0.0, self.patience(), self.jitter()) else {
+                return Err(error);
+            };
+            self.wait_for(expected.sha256, Source::Server, later.pace, wait)?;
+        }
+    }
+
+    /// One try of [`download`](Self::download).
+    fn download_once(
         &mut self,
         url: &str,
         sink: &mut dyn DownloadSink,
@@ -53,6 +88,10 @@ impl<T: Transport> Client<T> {
                 let request = self.prepare(&call, &target)?;
                 let response = self.transport.send(&request, timeout)?;
                 self.last_spki.clone_from(&response.spki);
+                if matches!(response.status, 200 | 206) {
+                    let pace = pace_of(&response.headers, Source::Server);
+                    self.hear(expected.sha256, Source::Server, pace);
+                }
                 Ok(response)
             },
             &Self::error,

@@ -9,6 +9,7 @@ use std::fmt;
 
 use crate::generated::models::{ERROR_CODES, Problem};
 use crate::limits::{load_json, printable};
+use crate::transfers::Pace;
 
 const DETAIL_LIMIT: usize = 512;
 const PROBLEM_LIMIT: usize = 1 << 16;
@@ -84,6 +85,8 @@ pub struct ProblemError {
     pub detail: Option<String>,
     /// `Retry-After`, in seconds, when the server said.
     pub retry_after: Option<u64>,
+    /// What the server said of its pace with it (`Lantern-Pace`, SPEC.md § 6.7).
+    pub pace: Option<Pace>,
 }
 
 impl fmt::Display for ProblemError {
@@ -159,5 +162,6 @@ pub fn problem_error(status: u16, body: &[u8], retry_after: Option<&str>) -> Pro
         code,
         detail,
         retry_after: seconds(retry_after),
+        pace: None,
     }
 }

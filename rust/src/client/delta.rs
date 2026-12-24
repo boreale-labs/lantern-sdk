@@ -5,20 +5,23 @@
 use crate::chunks::{ChunkList, Piece, assemble, delta_plan, read_chunk_index};
 use crate::download::{DownloadSink, Expected, Verifier};
 use crate::error::{Error, Result};
-use crate::generated::models::{App, ChunksRef, Homebrew, Package};
+use crate::generated::models::{App, ChunksRef, Homebrew, Mirror, Package};
 use crate::homebrew::check_package;
 use crate::http::content_range;
 use crate::limits::CHUNK_INDEX;
+use crate::sources::MirrorMemory;
 use crate::transport::{Response, Transport, read_body};
 
-use super::{Call, Client, ERROR_BODY};
+use super::reader::FileReader;
+use super::sources::{IntoWriter, PeerKeys};
+use super::{Call, Client, ERROR_BODY, Sources};
 
 /// What a differential download saved (SPEC.md § 22.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeltaReport {
     /// The bytes taken from the seeds.
     pub reused: u64,
-    /// The bytes read from the server, in `ranges` requests.
+    /// The bytes read, from the server or a source, in `ranges` requests.
     pub read: u64,
     /// The range requests made.
     pub ranges: usize,
@@ -58,6 +61,16 @@ pub(super) fn check_range(
         )));
     }
     Verifier::new(expected, what).check_digest(response.headers.get("Repr-Digest"))
+}
+
+/// Whether reading the whole file would do no better: nobody is to be asked
+/// again, or not now.
+fn final_error(error: &Error) -> bool {
+    match error {
+        Error::PinMismatch { .. } | Error::InsecureTransport(_) | Error::Stopped(_) => true,
+        Error::Problem(p) => p.status == 429 || (p.status == 503 && p.retry_after.is_some()),
+        _ => false,
+    }
 }
 
 impl<T: Transport> Client<T> {
@@ -117,33 +130,13 @@ impl<T: Transport> Client<T> {
         Ok(response)
     }
 
-    /// The file's bytes `start` to `end`, inclusive, and exactly those: a
-    /// `Content-Range` that is not the one asked for, an encoding, or more or
-    /// fewer bytes, is refused (L-22.3-3).
-    fn read_range(
-        &mut self,
-        target: &str,
-        expected: Expected<'_>,
-        start: u64,
-        end: u64,
-    ) -> Result<Vec<u8>> {
-        let mut response = self.open_range(target, expected, start, end)?;
-        let bad = |why: String| Error::Integrity(format!("a range of {target}: {why}"));
-        let want = end - start + 1;
-        let limit = usize::try_from(want).unwrap_or(usize::MAX);
-        let data = read_body(&mut response.body, limit, "file")
-            .map_err(|_| bad(format!("more than the {want} bytes asked for")))?;
-        if data.len() != limit {
-            return Err(bad(format!("{} bytes for a range of {want}", data.len())));
-        }
-        Ok(data)
-    }
-
     /// Saves the file at `url` into `sink` as [`download`](Self::download)
     /// does, taking from `seeds`, the bytes the caller holds of older
     /// versions, each chunk of the file's index (`chunks`, SPEC.md § 22.3) it
-    /// finds there, and reading the others as ranges of the file. Each chunk,
-    /// and then the file, is checked before the sink commits.
+    /// finds there, and reading the others as ranges of the file, from the
+    /// server alone ([`download_via_with_seeds`](Self::download_via_with_seeds)
+    /// reads them from its mirrors too). Each chunk, and then the file, is
+    /// checked before the sink commits.
     ///
     /// The whole file is read instead (L-22.3-4), and `None` is given, when
     /// the client cannot use an index: the file has none, the server withdrew
@@ -154,7 +147,8 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// As [`download`](Self::download), when the whole file is read;
-    /// [`Error::PinMismatch`] at once.
+    /// [`Error::PinMismatch`], [`Error::Stopped`] and the answer of a server
+    /// that asks to come back later at once.
     pub fn download_with_seeds(
         &mut self,
         url: &str,
@@ -163,48 +157,72 @@ impl<T: Transport> Client<T> {
         sink: &mut dyn DownloadSink,
         seeds: &[&[u8]],
     ) -> Result<Option<DeltaReport>> {
-        let Some(chunks) = chunks.filter(|_| !seeds.is_empty()) else {
-            return self.download(url, sink, expected, true).map(|()| None);
-        };
+        let mut alone = Sources::new();
+        alone.chunks = chunks;
+        self.download_via_with_seeds(url, &[], expected, sink, &alone, seeds)
+    }
+
+    /// [`download_with_seeds`](Self::download_with_seeds), whose ranges come
+    /// from the sources [`download_via`](Self::download_via) reads and from the
+    /// server last: a source that lies, refuses, stalls or slows down is left
+    /// for the next one, from the last chunk checked. The index is the one of
+    /// [`Sources::with_chunks`]. The whole file, when it is read instead, comes
+    /// from them too.
+    ///
+    /// # Errors
+    ///
+    /// As [`download_with_seeds`](Self::download_with_seeds).
+    pub fn download_via_with_seeds(
+        &mut self,
+        url: &str,
+        mirrors: &[Mirror],
+        expected: Expected<'_>,
+        sink: &mut dyn DownloadSink,
+        sources: &Sources<'_>,
+        seeds: &[&[u8]],
+    ) -> Result<Option<DeltaReport>> {
         let withdrawn = self
             .hello()
             .is_some_and(|h| h.features.get("deltas") == Some(&0));
-        if withdrawn {
-            return self.download(url, sink, expected, true).map(|()| None);
-        }
-        match self.delta_attempt(url, chunks, expected, sink, seeds) {
-            Ok(Some(report)) => Ok(Some(report)),
-            Ok(None) => self.whole(url, sink, expected),
-            Err(e @ (Error::PinMismatch { .. } | Error::InsecureTransport(_))) => Err(e),
-            Err(_) => {
-                // A source or a chunk failed: what was written is dropped, and
-                // the file is read whole (L-22.3-4).
-                sink.reset()?;
-                self.whole(url, sink, expected)
+        let chunks = sources
+            .chunks
+            .filter(|_| !seeds.is_empty() && !withdrawn && expected.size > 0);
+        if let Some(chunks) = chunks {
+            match self.delta_attempt(url, mirrors, chunks, expected, sink, sources, seeds) {
+                Ok(Some(report)) => return Ok(Some(report)),
+                Ok(None) => {}
+                Err(e) => {
+                    // A source or a chunk failed: what was written is dropped, and
+                    // the file is read whole (L-22.3-4).
+                    sink.reset()?;
+                    if final_error(&e) {
+                        return Err(e);
+                    }
+                }
             }
+            sink.reset()?;
         }
+        self.download_via(url, mirrors, expected, sink, sources)
+            .map(|_| None)
     }
 
-    fn whole(
-        &mut self,
-        url: &str,
-        sink: &mut dyn DownloadSink,
-        expected: Expected<'_>,
-    ) -> Result<Option<DeltaReport>> {
-        sink.reset()?;
-        self.download(url, sink, expected, true).map(|()| None)
-    }
-
-    /// One attempt: `Ok(None)` when it finds nothing to reuse.
+    /// One attempt: `Ok(None)` when it finds nothing to reuse, or no index.
+    #[allow(clippy::too_many_arguments)]
     fn delta_attempt(
         &mut self,
         url: &str,
+        mirrors: &[Mirror],
         chunks: &ChunksRef,
         expected: Expected<'_>,
         sink: &mut dyn DownloadSink,
+        sources: &Sources<'_>,
         seeds: &[&[u8]],
     ) -> Result<Option<DeltaReport>> {
-        let index = self.chunk_index(chunks, expected)?;
+        let index = match self.chunk_index(chunks, expected) {
+            Ok(index) => index,
+            Err(e @ (Error::PinMismatch { .. } | Error::InsecureTransport(_))) => return Err(e),
+            Err(_) => return Ok(None),
+        };
         let plan = delta_plan(&index, seeds)?;
         let reused: u64 = plan
             .iter()
@@ -214,22 +232,28 @@ impl<T: Transport> Client<T> {
         if reused == 0 {
             return Ok(None);
         }
-        let target = self.on_origin_or_absolute(url)?;
+        let grant = self.grant_for(expected, sources)?;
+        let fresh = MirrorMemory::new();
+        let route = self.route(url, mirrors, expected, sources, grant, &fresh)?;
+        // Its ranges are too short to measure a source by.
+        let mut reader = FileReader::new(expected, None, route, sources.reading);
+        let mut keys = PeerKeys::new();
         sink.reset()?;
-        let mut report = DeltaReport {
-            reused,
-            read: 0,
-            ranges: 0,
-            size: expected.size,
-        };
+        let mut read = 0;
         assemble(
             &index,
             seeds,
             Some(&plan),
             &mut |start, end| {
-                let data = self.read_range(&target, expected, start, end)?;
-                report.ranges += 1;
-                report.read += data.len() as u64;
+                let mut data = Vec::new();
+                let mut write = |chunk: &[u8]| {
+                    data.extend_from_slice(chunk);
+                    Ok(())
+                };
+                reader.part(&index, start, end);
+                let out = &mut IntoWriter(&mut write);
+                self.read_on(&mut reader, expected, sources, &mut keys, out)?;
+                read += data.len() as u64;
                 Ok(data)
             },
             &mut |piece| sink.append(piece),
@@ -237,7 +261,12 @@ impl<T: Transport> Client<T> {
             expected.size,
         )?;
         sink.commit()?;
-        Ok(Some(report))
+        Ok(Some(DeltaReport {
+            reused,
+            read,
+            ranges: reader.asks,
+            size: expected.size,
+        }))
     }
 
     /// An app's file saved with the chunks `seeds` hold of an older version
@@ -283,6 +312,35 @@ impl<T: Transport> Client<T> {
     ) -> Result<Option<DeltaReport>> {
         device.require(app.min_system.as_ref())?;
         self.download_app_with_seeds(app, sink, seeds)
+    }
+
+    /// [`download_app_with_seeds`](Self::download_app_with_seeds), whose bytes
+    /// come from a peer or a mirror when they can (see
+    /// [`download_via_with_seeds`](Self::download_via_with_seeds)).
+    ///
+    /// # Errors
+    ///
+    /// As [`download_via_with_seeds`](Self::download_via_with_seeds);
+    /// [`Error::SystemTooOld`] before anything is read, for an app the device's
+    /// system ([`Sources::with_system`]) is too old for.
+    pub fn download_app_via_with_seeds(
+        &mut self,
+        app: &App,
+        sink: &mut dyn DownloadSink,
+        sources: &Sources<'_>,
+        seeds: &[&[u8]],
+    ) -> Result<Option<DeltaReport>> {
+        if let Some(system) = sources.system {
+            system.require(app.min_system.as_ref())?;
+        }
+        let size = u64::try_from(app.size).map_err(|_| Error::field("a negative size", "size"))?;
+        let expected = Expected {
+            sha256: &app.sha256,
+            size,
+        };
+        let mirrors = app.mirrors.clone().unwrap_or_default();
+        let sources = &sources.for_app(app);
+        self.download_via_with_seeds(&app.file, &mirrors, expected, sink, sources, seeds)
     }
 
     /// A homebrew package's file saved with the chunks `seeds` hold of an

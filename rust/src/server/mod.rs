@@ -96,6 +96,7 @@ mod library;
 pub mod mdns;
 mod message_parts;
 mod messages;
+mod pace;
 mod paging;
 mod pairing;
 mod peers;
@@ -148,6 +149,7 @@ pub use messages::{
     MemoryMessages, MessageLimits, MessageStore, NoSuchImage, Recipient, StoredImage,
     StoredMessage, Subject, Target,
 };
+pub use pace::{PaceQuery, Pacer};
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
 pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
@@ -363,6 +365,9 @@ pub struct Options {
     /// `X-Forwarded-For` address, as far as these proxies vouch for it
     /// ([`TrustedProxies`]). None by default.
     pub trusted_proxies: Vec<String>,
+    /// Says what slows the files of the library, in `Lantern-Pace` (SPEC.md
+    /// § 6.7, [`Pacer`]); `None`, the default, says nothing.
+    pub pace: Option<Pacer>,
     /// Told of what fails in the server (a library's error), before it answers 500.
     pub on_error: Option<ErrorHook>,
     /// How the server knows who calls and pairs devices (SPEC.md § 5); `None`,
@@ -460,6 +465,7 @@ impl Options {
             hsts: false,
             hsts_max_age: 31_536_000,
             trusted_proxies: Vec::new(),
+            pace: None,
             on_error: None,
             auth: None,
             saves: None,
@@ -520,6 +526,7 @@ pub struct Server {
     pub(crate) hsts: bool,
     pub(crate) hsts_age: u32,
     proxies: TrustedProxies,
+    pace: Option<Pacer>,
     on_error: Option<ErrorHook>,
     pub(crate) gate: Option<Gate>,
     saves: Option<SaveOptions>,
@@ -745,6 +752,7 @@ impl Server {
             hsts: options.hsts,
             hsts_age: options.hsts_max_age,
             proxies,
+            pace: options.pace,
             on_error: options.on_error,
             gate: options.auth.map(Gate::new),
             saves: options.saves,
@@ -1344,9 +1352,11 @@ impl Server {
         }
         let file = self.lib.file(id).map_err(|e| self.fail(request, e))?;
         let reply = self.serve_file(request, &file)?;
-        if request.method == "GET" {
-            self.note_download(request, caller, id);
+        if request.method != "GET" {
+            return Ok(reply);
         }
+        let reply = self.paced(request, caller, &file, reply)?;
+        self.note_download(request, caller, id);
         Ok(reply)
     }
 }

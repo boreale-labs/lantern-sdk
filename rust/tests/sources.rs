@@ -17,18 +17,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lantern_protocol::chunks::{ChunkEntry, ChunkList, Chunker, chunks_ref_for, index_file};
-use lantern_protocol::client::{Client, ClientOptions, Entropy, Source, SourceTransport, Sources};
+use lantern_protocol::client::{
+    Client, ClientOptions, Entropy, Heard, PaceWatch, Source, SourceTransport, Sources,
+};
 use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::download::{DownloadSink, FileSink, MemorySink};
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::generated::models::{App, Grant, GrantSource};
 use lantern_protocol::server::{
-    Library, MemoryLibrary, Options, PeersOptions, Request as Asked, Server, SourceQuery, spread,
+    Library, MemoryLibrary, Options, Pacer, PeersOptions, Problem, Request as Asked, Server,
+    SourceQuery, spread,
 };
 use lantern_protocol::signatures::DeviceKey;
 use lantern_protocol::sources::{
     AfterSource, MirrorMemory, after_source, choose_source, source_trusted, usable_sources,
 };
+use lantern_protocol::transfers::Pace;
 use lantern_protocol::transport::{Headers, Request, Response, Transport};
 use serde_json::{Value, json};
 
@@ -182,6 +186,8 @@ struct Shelf {
     data: Arc<Vec<u8>>,
     /// The index served instead of the library's.
     index: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Says what slows its file.
+    pacer: Arc<Mutex<Option<Pacer>>>,
 }
 
 fn shelf() -> Shelf {
@@ -219,6 +225,12 @@ fn shelf() -> Shelf {
     options.on_error = Some(Arc::new(move |_, message| {
         errors.lock().unwrap().push(message.to_owned());
     }));
+    let pacer: Arc<Mutex<Option<Pacer>>> = Arc::default();
+    let says = pacer.clone();
+    options.pace = Some(Arc::new(move |query| {
+        let pacer = says.lock().unwrap().clone();
+        pacer.map_or(Ok(None), |pacer| pacer(query))
+    }));
     let server = Server::new(Arc::clone(&library) as Arc<dyn Library>, options).unwrap();
     Shelf {
         server: Arc::new(server),
@@ -229,6 +241,7 @@ fn shelf() -> Shelf {
         app,
         data: Arc::new(data),
         index: Arc::default(),
+        pacer,
     }
 }
 
@@ -271,6 +284,28 @@ impl Shelf {
         Client::new(URL, self.clone(), ClientOptions::new(Arc::new(Counter))).unwrap()
     }
 
+    /// A client whose application hears what slows a file.
+    fn client_heard(&self, ears: &Arc<Ears>) -> Client<Self> {
+        let mut options = ClientOptions::new(Arc::new(Counter));
+        options.pace = Some(Arc::clone(ears) as Arc<dyn PaceWatch>);
+        Client::new(URL, self.clone(), options).unwrap()
+    }
+
+    /// Asks to come back 2 seconds later `times` times, then serves from a slower place.
+    fn says_later(&self, times: u64) {
+        let asked = AtomicU64::new(0);
+        *self.pacer.lock().unwrap() = Some(Arc::new(move |_| {
+            if asked.fetch_add(1, Ordering::SeqCst) >= times {
+                return Ok(Some(Pace::Cold));
+            }
+            let mut problem = Problem::new(429, "slow_down", "Later.");
+            for (name, value) in [("Retry-After", "2"), ("Lantern-Pace", "busy")] {
+                problem.headers.push((name.to_owned(), value.to_owned()));
+            }
+            Err(problem)
+        }));
+    }
+
     /// The app downloaded through `mirrors`.
     fn download(&self, mirrors: &Mirrors, memory: &MirrorMemory) -> Source {
         let mut sink = MemorySink::new();
@@ -300,6 +335,25 @@ impl Transport for Shelf {
             spki: None,
             body: Box::new(Cursor::new(body)),
         })
+    }
+}
+
+/// What an application heard, and the milliseconds it waited.
+#[derive(Default)]
+struct Ears {
+    heard: Mutex<Vec<(Source, Option<Pace>, Duration)>>,
+    waited: AtomicU64,
+}
+
+impl PaceWatch for Ears {
+    fn heard(&self, heard: &Heard<'_>) {
+        let said = (heard.source, heard.pace, heard.wait);
+        self.heard.lock().unwrap().push(said);
+    }
+    fn pause(&self, time: Duration) -> bool {
+        let time = u64::try_from(time.as_millis()).unwrap();
+        self.waited.fetch_add(time, Ordering::SeqCst);
+        true
     }
 }
 
@@ -403,6 +457,8 @@ struct Mirrors {
     hows: Mutex<Vec<How>>,
     data: Arc<Vec<u8>>,
     seen: Mutex<Vec<(usize, Request)>>,
+    /// The `Lantern-Pace` of their answers.
+    pace: Option<&'static str>,
 }
 
 struct Lost;
@@ -421,6 +477,7 @@ impl Mirrors {
             hows: Mutex::new(hows.to_vec()),
             data: Arc::clone(&shelf.data),
             seen: Mutex::default(),
+            pace: None,
         }
     }
 
@@ -448,6 +505,9 @@ impl SourceTransport for Mirrors {
             };
         }
         let mut headers = Headers::new();
+        if let Some(pace) = self.pace {
+            headers.set("Lantern-Pace", pace);
+        }
         let mut answer = |status, body: Box<dyn Read + Send>, range: Option<String>| {
             if let Some(range) = range {
                 headers.set("Content-Range", range);
@@ -698,6 +758,176 @@ fn a_disk_that_is_full_is_no_sources_fault() {
         .download_app_via(&shelf.app, &mut Full, &sources);
     assert!(matches!(failed, Err(Error::Io(_))), "{failed:?}");
     assert!(mirrors.ranges(1).is_empty() && shelf.asked("/files/") == 0);
+}
+
+// What slows it (SPEC.md § 6.7).
+
+#[test]
+// L-6.7-8, Annex B.2: from the last chunk checked, its pace told meanwhile.
+fn the_server_is_waited_for_when_it_says_later() {
+    for hows in [&[How::Says(404), How::Cut][..], &[]] {
+        let shelf = shelf();
+        let mirrors = Mirrors::of(&shelf, hows);
+        shelf.says_later(3);
+        let (ears, mut sink) = (Arc::new(Ears::default()), MemorySink::new());
+        let (memory, _) = memory();
+        let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+        let from = shelf
+            .client_heard(&ears)
+            .download_app_via(&shelf.app, &mut sink, &sources)
+            .unwrap();
+        assert_eq!(from, Source::Server);
+        assert!(sink.committed() && sink.bytes() == shelf.data.as_slice());
+        assert_eq!(shelf.asked("/files/"), 4);
+        assert!(ears.waited.load(Ordering::SeqCst) >= 6_000);
+        let heard = ears.heard.lock().unwrap();
+        let waits = heard.iter().filter(|(_, _, wait)| !wait.is_zero());
+        assert!(waits.clone().count() >= 6);
+        for (source, pace, _) in waits {
+            assert_eq!((*source, *pace), (Source::Server, Some(Pace::Busy)));
+        }
+        let last = (Source::Server, Some(Pace::Cold), Duration::ZERO);
+        assert_eq!(heard.last(), Some(&last));
+    }
+}
+
+#[test]
+fn a_server_that_says_later_is_an_error_without_a_watch() {
+    let shelf = shelf();
+    let mirrors = Mirrors::of(&shelf, &[How::Cut]);
+    shelf.says_later(1);
+    let (memory, _) = memory();
+    let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+    let mut sink = MemorySink::new();
+    let failed = shelf
+        .client()
+        .download_app_via(&shelf.app, &mut sink, &sources);
+    let Err(Error::Problem(problem)) = failed else {
+        panic!("{failed:?}");
+    };
+    let said = (problem.status, problem.retry_after, problem.pace);
+    assert_eq!(said, (429, Some(2), Some(Pace::Busy)));
+    // What was checked stays, for the next call.
+    assert_eq!(sink.bytes(), &shelf.data[..2 * SIZE]);
+}
+
+#[test]
+// L-6.7-6: a mirror knows no account.
+fn a_mirror_says_its_own_pace_and_no_accounts() {
+    let shelf = shelf();
+    let mut mirrors = Mirrors::of(&shelf, &[How::Good]);
+    mirrors.pace = Some("limited;on=account;for=60");
+    let (ears, mut sink) = (Arc::new(Ears::default()), MemorySink::new());
+    let (memory, _) = memory();
+    let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+    shelf
+        .client_heard(&ears)
+        .download_app_via(&shelf.app, &mut sink, &sources)
+        .unwrap();
+    let pace = Pace::Limited {
+        on: None,
+        ends_in: Some(60),
+    };
+    let wanted = (Source::Named, Some(pace), Duration::ZERO);
+    assert_eq!(*ears.heard.lock().unwrap(), [wanted]);
+}
+
+// An update (SPEC.md § 22.3) from the same sources.
+
+/// The bytes of an older version, whose chunks 2, 3 and 7 were others.
+fn older(shelf: &Shelf) -> Vec<u8> {
+    let mut old = shelf.data.to_vec();
+    for chunk in [2, 3, 7] {
+        old[chunk * SIZE] ^= 1;
+    }
+    old
+}
+
+/// The `Range` of the chunks `from` to `to`, that one left out.
+fn chunks(from: usize, to: usize) -> String {
+    format!("bytes={}-{}", from * SIZE, to * SIZE - 1)
+}
+
+#[test]
+// L-19.7-9 L-22.3-2: from the last chunk checked, and from the server when no mirror is left.
+fn an_update_reads_its_ranges_from_the_mirrors() {
+    let shelf = shelf();
+    let old = older(&shelf);
+    for (hows, asked, served) in [
+        (&[How::Good][..], vec![vec![chunks(2, 4), chunks(7, 8)]], 0),
+        (
+            &[How::LiesLate, How::Good],
+            vec![vec![chunks(2, 4)], vec![chunks(3, 4), chunks(7, 8)]],
+            0,
+        ),
+        (&[How::Says(404)], vec![vec![chunks(2, 4)]], 2),
+    ] {
+        shelf.asked.lock().unwrap().clear();
+        let mirrors = Mirrors::of(&shelf, hows);
+        let (memory, _) = memory();
+        let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+        let mut sink = MemorySink::new();
+        let report = shelf
+            .client()
+            .download_app_via_with_seeds(&shelf.app, &mut sink, &sources, &[&old])
+            .unwrap()
+            .unwrap();
+        assert!(sink.committed() && sink.bytes() == shelf.data.as_slice());
+        let read = 3 * SIZE as u64;
+        assert_eq!((report.read, report.size), (read, shelf.data.len() as u64));
+        for (i, asked) in asked.iter().enumerate() {
+            assert_eq!(mirrors.ranges(i), *asked, "{hows:?}");
+        }
+        let made: usize = asked.iter().map(Vec::len).sum();
+        assert_eq!(report.ranges, made + served, "{hows:?}");
+        assert_eq!(shelf.asked("/files/"), served, "{hows:?}");
+    }
+}
+
+#[test]
+// L-22.3-4: without a chunk to reuse, or an index, the whole file, from a mirror too.
+fn an_update_that_cannot_be_is_read_whole_from_the_mirrors() {
+    let mut shelf = shelf();
+    for index in [true, false] {
+        if !index {
+            shelf.app.chunks = None;
+        }
+        let mirrors = Mirrors::of(&shelf, &[How::Good]);
+        let (memory, _) = memory();
+        let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+        let mut sink = MemorySink::new();
+        let report = shelf
+            .client()
+            .download_app_via_with_seeds(&shelf.app, &mut sink, &sources, &[b"another game"])
+            .unwrap();
+        assert!(report.is_none() && sink.committed());
+        assert_eq!((mirrors.ranges(0).len(), shelf.asked("/files/")), (1, 0));
+    }
+}
+
+#[test]
+// Annex B.2: nobody asks for the whole of a file whose part is refused for now.
+fn an_update_waits_as_a_download_does() {
+    let shelf = shelf();
+    let old = older(&shelf);
+    shelf.says_later(1);
+    let mut sink = MemorySink::new();
+    let failed = shelf
+        .client()
+        .download_app_with_seeds(&shelf.app, &mut sink, &[&old]);
+    assert!(matches!(&failed, Err(Error::Problem(p)) if p.status == 429));
+    assert!(sink.bytes().is_empty() && shelf.asked("/files/") == 1);
+    shelf.says_later(1);
+    let ears = Arc::new(Ears::default());
+    let report = shelf
+        .client_heard(&ears)
+        .download_app_with_seeds(&shelf.app, &mut sink, &[&old])
+        .unwrap()
+        .unwrap();
+    // The real clock runs meanwhile.
+    let waited = ears.waited.load(Ordering::SeqCst);
+    assert!(sink.committed() && (1_500..=2_000).contains(&waited));
+    assert_eq!((report.read, report.ranges), (3 * SIZE as u64, 3));
 }
 
 // Installing as it reads.

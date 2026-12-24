@@ -27,6 +27,7 @@ use crate::limits::{JSON_DOCUMENT, clip, load_json, printable};
 use crate::pairing::{Pairing, check_pairing_code};
 use crate::problem::{ProblemKind, problem_error};
 use crate::signatures::DeviceKey;
+use crate::transfers::{PACE_HEADER, read_pace};
 use crate::transport::{Headers, Request, Response, Transport, read_body, token_ok};
 use crate::vocabulary::FAMILIES;
 
@@ -40,6 +41,7 @@ mod events;
 mod homebrew;
 mod library;
 mod messages;
+mod pace;
 mod pairing;
 mod reader;
 mod requests;
@@ -56,6 +58,7 @@ pub use events::{EventStream, EventsOptions, StopHandle, events_of};
 pub use homebrew::HomebrewOptions;
 pub use library::{AppsOptions, MissingOptions};
 pub use messages::AdminMessagesOptions;
+pub use pace::{Heard, PaceWatch};
 pub use saves::{SaveMeta, UploadState};
 pub use sources::{PeerTransport, Source, SourceTransport, Sources};
 pub use sync::{PushOptions, SyncPull, Syncer};
@@ -114,6 +117,15 @@ pub struct ClientOptions {
     pub entropy: Arc<dyn Entropy>,
     /// The server's base path when it is known (otherwise the handshake gives it).
     pub base: Option<String>,
+    /// Hears what a server or a mirror says that slows a file (SPEC.md § 6.7).
+    /// With one, a download waits for a server that asks to come back later
+    /// (`429`, or `503` with `Retry-After`: Annex B.2), [`longest_wait`](Self::longest_wait)
+    /// in all without a byte; without one, or past it, the call fails with the
+    /// server's error, its `retry_after` and its `pace`, since nobody could stop
+    /// the wait. A mirror that asks for it is passed by until then in both cases.
+    pub pace: Option<Arc<dyn PaceWatch>>,
+    /// The longest a download waits for its server, ten minutes by default.
+    pub longest_wait: Duration,
 }
 
 impl ClientOptions {
@@ -128,6 +140,8 @@ impl ClientOptions {
             clock: Arc::new(system_time),
             entropy,
             base: None,
+            pace: None,
+            longest_wait: Duration::from_secs(600),
         }
     }
 }
@@ -470,11 +484,9 @@ impl<T: Transport> Client<T> {
             };
         }
         if status >= 400 {
-            return Error::Problem(Box::new(problem_error(
-                status,
-                body,
-                headers.get("Retry-After"),
-            )));
+            let mut problem = problem_error(status, body, headers.get("Retry-After"));
+            problem.pace = read_pace(headers.get(PACE_HEADER));
+            return problem.into();
         }
         Error::UnexpectedResponse {
             message: format!("{what}: status {status}"),

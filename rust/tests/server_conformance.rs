@@ -25,6 +25,7 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::demo;
 use lantern_protocol::client::Entropy;
@@ -50,6 +51,7 @@ use lantern_protocol::server::{
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::telemetry::USES;
+use lantern_protocol::transfers::{Pace, PaceOn};
 use regex::Regex;
 
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller with a
@@ -98,6 +100,7 @@ const REQUIRED: &[&str] = &[
     "missing.arrays",
     "missing.includes",
     "files.whole",
+    "files.pace",
     "files.ranges",
     "files.unsatisfiable",
     "files.unknown",
@@ -233,6 +236,7 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "telemetry.stop",
     "telemetry.uses",
     "telemetry.history",
+    "telemetry.transfers",
     "telemetry.end",
     "pairing.unknown-scope",
     "sync.overview",
@@ -275,6 +279,16 @@ fn options() -> Options {
     let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
     options.base = demo::BASE.to_owned();
     options.motd = "A fictional library, for tests.".into();
+    // A cursor says when it was made, to a sixtieth of its lifetime: a page read
+    // twice would differ, and its ETag, when that time passes in between. One
+    // that never expires says nothing.
+    options.cursor_lifetime = Duration::from_secs(1 << 40);
+    options.pace = Some(Arc::new(|_| {
+        Ok(Some(Pace::Limited {
+            on: Some(PaceOn::Account),
+            ends_in: Some(3600),
+        }))
+    }));
     options.about = Some(demo::about());
     options.cors_origins = vec![demo::ORIGIN.to_owned()];
     // The grant key is one of its own, never a device's.
@@ -348,13 +362,19 @@ fn report_of(args: &[String], port: u16) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.status.success(), "the suite:\n{}", tail(&report, 60));
+    let failed: Vec<&str> = report.lines().filter(|l| l.starts_with("FAIL")).collect();
+    let failed = failed.join("\n");
+    assert!(
+        output.status.success(),
+        "the suite:\n{failed}\n{}",
+        tail(&report, 60)
+    );
     eprintln!("{}", tail(&report, 20));
     let count = Regex::new(r"(\d+) passed, (\d+) failed")
         .unwrap()
         .captures(&report)
         .unwrap_or_else(|| panic!("no count in:\n{}", tail(&report, 20)));
-    assert_eq!(&count[2], "0", "failed checks:\n{}", tail(&report, 60));
+    assert_eq!(&count[2], "0", "failed checks:\n{failed}");
     report
 }
 

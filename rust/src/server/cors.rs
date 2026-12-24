@@ -38,7 +38,7 @@ const HEADERS: &[&str] = &[
 
 const EXPOSED: &str = "Date, ETag, Content-Range, Accept-Ranges, Repr-Digest, Retry-After, \
 WWW-Authenticate, Accept-Signature, Upload-Offset, Upload-Length, Lantern-Chunk-Size, Allow, \
-Deprecation, Sunset, Link";
+Deprecation, Sunset, Link, Lantern-Pace";
 
 /// An origin as a browser writes it: a scheme, a host and a port, without a path.
 pub(crate) static ORIGIN: LazyLock<Regex> = LazyLock::new(|| {
