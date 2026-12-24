@@ -1796,6 +1796,23 @@ inline lantern_peer_reply* wrap_mutable(lantern::PeerReply* value) noexcept
     return reinterpret_cast<lantern_peer_reply*>(value);
 }
 
+inline const lantern::GrantSource* as(const lantern_grant_source* value) noexcept
+{
+    return reinterpret_cast<const lantern::GrantSource*>(value);
+}
+inline lantern::GrantSource* as_mutable(lantern_grant_source* value) noexcept
+{
+    return reinterpret_cast<lantern::GrantSource*>(value);
+}
+inline const lantern_grant_source* wrap(const lantern::GrantSource* value) noexcept
+{
+    return reinterpret_cast<const lantern_grant_source*>(value);
+}
+inline lantern_grant_source* wrap_mutable(lantern::GrantSource* value) noexcept
+{
+    return reinterpret_cast<lantern_grant_source*>(value);
+}
+
 inline const lantern::Grant* as(const lantern_grant* value) noexcept
 {
     return reinterpret_cast<const lantern::Grant*>(value);

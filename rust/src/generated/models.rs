@@ -1063,7 +1063,7 @@ pub struct ChunkIndex {
     pub extra: Map<String, Value>,
 }
 
-/// How the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it.
+/// How the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two.
 ///
 /// From `chunk-index/chunker`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1131,7 +1131,7 @@ pub struct DiscoveryRequest {
     pub extra: Map<String, Value>,
 }
 
-/// GET \<base\>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.
+/// GET \<base\>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.
 ///
 /// From `grant`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1142,6 +1142,24 @@ pub struct Grant {
     pub size: i64,
     pub grant: String,
     pub expires: String,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<GrantSource>>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+///
+/// From `common.json#/$defs/source`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantSource {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,

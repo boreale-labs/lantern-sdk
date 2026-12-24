@@ -134,6 +134,66 @@ def test_files_are_cut_and_indexed(case: dict[str, Any], tmp_path: Path) -> None
     assert [list(c) for c in index.chunks] == case["chunks"] and index.chunker_size == size
 
 
+FIXED = CHUNKS["fixed"]
+
+
+@pytest.mark.parametrize("case", FIXED["cases"], ids=lambda c: c["name"])
+def test_files_are_cut_by_the_fixed_chunker(case: dict[str, Any], tmp_path: Path) -> None:
+    """[L-22.1-1] lantern-fixed-1 (§ 22.4): the same index from memory and from the one read of a file on disk."""
+    data, size = file_of(case), case["chunker"]["size"]
+    doc, raw = chunks.build_index(data, size, chunks.FIXED)
+    assert doc["chunks"] == case["chunks"] and raw.decode() == case["index"]
+    assert (len(raw), hashlib.sha256(raw).hexdigest()) == (case["index_size"], case["index_sha256"])
+    path = tmp_path / "file"
+    path.write_bytes(data)
+    found = chunks.index_file(path, size, alg=chunks.FIXED)
+    assert found.cdc is not None and found.cdc[1] == raw and found.sha256 == case["file_sha256"]
+    index = chunks.read_index(raw, sha256=case["file_sha256"], size=case["file_size"])
+    assert index.alg == chunks.FIXED and [list(c) for c in index.chunks] == case["chunks"]
+    assert b"".join(chunks.checked(index, [data])) == data
+
+
+@pytest.mark.parametrize("case", FIXED["refused"], ids=lambda c: c["name"])
+def test_l_22_4_1_an_index_of_other_chunks_is_refused(case: dict[str, Any]) -> None:
+    """[L-22.4-1]"""
+    assert case["usable"] is False
+    ref = ChunksRef.from_json(case["chunks"])
+    with pytest.raises(chunks.UnusableIndex):
+        chunks.read_index(case["index"].encode(), sha256=case["file_sha256"], size=case["file_size"], ref=ref)
+
+
+@pytest.mark.parametrize("read", FIXED["streamed"]["reads"], ids=lambda r: r["name"])
+def test_l_22_5_what_an_installer_is_handed(read: dict[str, Any]) -> None:
+    """[L-22.5-2] [L-22.5-3] [L-22.5-4]"""
+    given = FIXED["streamed"]
+    data = bytearray(stream(given["file"]["seed"], given["file"]["size"]))
+    if read["changed_byte"] is not None:
+        data[read["changed_byte"]] ^= 1
+    index = chunks.Index(
+        given["file_sha256"],
+        len(data),
+        given["chunker"]["size"],
+        tuple((n, sha) for n, sha in read["chunks"]),
+        chunks.FIXED,
+    )
+    bodies = chunks.checked(index, [bytes(data[i : i + 5000]) for i in range(0, len(data), 5000)])
+    handed: list[bytes] = []
+    refused = False
+    try:
+        for body in bodies:
+            handed.append(body)
+    except chunks.Refused:
+        refused = True
+    assert (len(handed), not refused) == (read["handed_over"], read["final"])
+
+
+def test_the_size_of_the_fixed_chunker() -> None:
+    assert chunks.size_for(15 << 30, chunks.FIXED) == chunks.longest(chunks.FIXED, 4 << 20) == 4 << 20
+    assert chunks.size_for(100_001 * (4 << 20), chunks.FIXED) is None
+    with pytest.raises(ValueError, match="chunker"):
+        chunks.longest("lantern-other-1", 65536)
+
+
 def test_the_chunker_size_a_server_chooses() -> None:
     assert chunks.size_for(0) == chunks.size_for(1) == 65536
     assert chunks.size_for(65536 * 16384) == 65536

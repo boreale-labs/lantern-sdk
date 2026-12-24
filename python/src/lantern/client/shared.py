@@ -42,8 +42,12 @@ class Source(NamedTuple):
     url: str
     peer: bool | None
     headers: dict[str, str]
-    #: A peer over HTTPS: the fingerprint its connection must carry (SPEC.md § 19.6), checked before a byte is sent.
+    #: Over HTTPS, the fingerprint a peer's connection (SPEC.md § 19.6), or that of a grant's source (§ 19.7), must
+    #: carry, checked before a byte is sent.
     pin: str | None = None
+    #: What the server says of the load of a source its grant names, and whether it is one (SPEC.md § 19.7).
+    load: str | None = None
+    named: bool = False
 
 
 def mirror_sources(file: App | Package, mirrors: bool) -> list[Source]:
@@ -100,7 +104,8 @@ def side_request(user_agent: str, url: str, headers: dict[str, str], *, base: di
 
 def range_request(user_agent: str, url: str, headers: dict[str, str], start: int, end: int) -> Request:
     """A bare GET of the bytes `start` to `end` of the file at a mirror or a peer."""
-    return side_request(user_agent, url, headers, base=range_headers(start, end))
+    base = {k: v for k, v in range_headers(start, end).items() if k != "Accept"}  # nothing but what is needed
+    return side_request(user_agent, url, headers, base=base)
 
 
 def whole_request(user_agent: str, url: str, headers: dict[str, str]) -> Request:
@@ -126,7 +131,7 @@ class Span:
 
     def finish(self) -> None:
         if self.got != self.asked:
-            raise Refused(f"{self.url}: {self.got} of the {self.asked} bytes asked for")
+            raise UnexpectedResponse(f"{self.url}: {self.got} of the {self.asked} bytes asked for")
 
 
 def part_path(dest: str | Path) -> Path:

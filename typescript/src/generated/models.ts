@@ -1287,7 +1287,7 @@ export function readChunkIndex(value: unknown, where = "ChunkIndex"): ChunkIndex
 }
 
 /**
- * How the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it.
+ * How the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two.
  *
  * From chunk-index/chunker.
  */
@@ -1383,7 +1383,7 @@ export function readDiscoveryRequest(value: unknown, where = "DiscoveryRequest")
 }
 
 /**
- * GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.
+ * GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.
  *
  * From grant.
  */
@@ -1393,6 +1393,7 @@ export interface Grant {
   size: number;
   grant: string;
   expires: string;
+  sources?: GrantSource[];
 }
 
 export function readGrant(value: unknown, where = "Grant"): Grant {
@@ -1402,7 +1403,27 @@ export function readGrant(value: unknown, where = "Grant"): Grant {
   m.req(o, "size", where, m.int);
   m.req(o, "grant", where, m.str);
   m.req(o, "expires", where, m.str);
+  m.lenient(o, "sources", where, m.list(readGrantSource));
   return o as unknown as Grant;
+}
+
+/**
+ * A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+ *
+ * From common.json#/$defs/source.
+ */
+export interface GrantSource {
+  url: string;
+  spki?: string;
+  load?: string;
+}
+
+export function readGrantSource(value: unknown, where = "GrantSource"): GrantSource {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.opt(o, "spki", where, m.str);
+  m.opt(o, "load", where, m.str);
+  return o as unknown as GrantSource;
 }
 
 /**

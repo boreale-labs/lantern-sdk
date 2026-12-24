@@ -5,6 +5,7 @@
 #include <lantern/client.hpp>
 
 #include "client_internal.hpp"
+#include "sources_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 namespace lantern
 {
 
+using detail::check_range_answer;
 using detail::equal_ignoring_case;
 using detail::header_value;
 using detail::parse_content_range;
@@ -37,6 +39,8 @@ struct Client::RangeSource
     String grant;
     // Failed: not asked again for this file (L-19.1-3)
     bool dead = false;
+    // A source of the grant (§ 19.7): as it was given to ask
+    std::optional<FileSources::Ask> ask;
     // A peer (§ 19.6): where it is, and how its connection is trusted
     const PeerEndpoint* peer = nullptr;
     PeerTrust* trust         = nullptr;
@@ -51,6 +55,7 @@ struct Client::RangeSource
         , untrusted(other.untrusted)
         , grant(other.grant, allocator)
         , dead(other.dead)
+        , ask(other.ask)
         , peer(other.peer)
         , trust(other.trust)
     {
@@ -60,6 +65,7 @@ struct Client::RangeSource
         , untrusted(other.untrusted)
         , grant(std::move(other.grant), allocator)
         , dead(other.dead)
+        , ask(std::move(other.ask))
         , peer(other.peer)
         , trust(other.trust)
     {
@@ -123,22 +129,9 @@ class Client::RangeHandler final : public ResponseHandler
     // What the source says of the answer, against the range asked.
     bool check_headers()
     {
-        checked_ = true;
-        if (status_ == 206)
-        {
-            if (!content_range_ || content_range_->first != range_.first
-                || content_range_->last != range_.last || content_range_->total != file_size_)
-                return stop(
-                    Error::make(Category::invalid_response, "a Content-Range that is not the range asked"));
-        }
-        else if (range_.first != 0 || range_.last + 1 != file_size_)
-        {
-            // The whole file, sent for a part of it: not read (L-22.3-3)
-            return stop(Error::make(Category::invalid_response, "a source that does not honour Range"));
-        }
-        if (content_length_ && *content_length_ != range_.length())
-            return stop(Error::make(Category::invalid_response, "a Content-Length that is not the range's"));
-        return true;
+        checked_      = true;
+        const auto ok = check_range_answer(status_, content_range_, content_length_, range_, file_size_);
+        return ok ? true : stop(ok.error());
     }
 
     [[nodiscard]] bool success() const noexcept { return status_ == 200 || status_ == 206; }
@@ -228,6 +221,15 @@ Result<void> Client::fetch_range(DeltaAssembler& assembler, const ByteRange& ran
     // § 19.6: a peer is judged before the grant goes to it, over plain HTTP
     // here, over HTTPS by the transport once its handshake is done
     std::optional<PeerConnectionCheck> check;
+    std::optional<SpkiCheck> by_spki;
+    if (source.ask)
+    {
+        call.accept   = {};
+        call.by_ca    = true;
+        call.patience = source_silence;
+        if (source.ask->spki)
+            call.connection_check = &by_spki.emplace(*source.ask->spki);
+    }
     if (source.peer != nullptr)
     {
         if (!source.peer->tls)
@@ -309,19 +311,9 @@ class BufferHandler final : public ResponseHandler
 
     bool check_headers()
     {
-        checked_ = true;
-        if (status_ == 206)
-        {
-            if (!content_range_ || content_range_->first != range_.first
-                || content_range_->last != range_.last || content_range_->total != file_size_)
-                return stop(
-                    Error::make(Category::invalid_response, "a Content-Range that is not the range asked"));
-        }
-        else if (range_.first != 0 || range_.last + 1 != file_size_)
-        {
-            return stop(Error::make(Category::invalid_response, "a source that does not honour Range"));
-        }
-        return true;
+        checked_      = true;
+        const auto ok = check_range_answer(status_, content_range_, std::nullopt, range_, file_size_);
+        return ok ? true : stop(ok.error());
     }
 
     [[nodiscard]] bool success() const noexcept { return status_ == 200 || status_ == 206; }
@@ -388,7 +380,7 @@ Result<std::size_t> Client::read_range(
 }
 
 Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& range,
-    const DownloadTarget& target, Vector<RangeSource>& sources, DeltaReport& report)
+    const DownloadTarget& target, Vector<RangeSource>& sources, DeltaReport& report, FileSources* file)
 {
     ByteRange asking = range;
     std::optional<Error> last;
@@ -406,7 +398,11 @@ Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& rang
         // L-19.1-3: what failed is dropped
         source.dead = true;
         if (!done)
+        {
             last = done.error();
+            if (source.ask && file != nullptr)
+                file->failed(*source.ask, done.error(), false);
+        }
         asking = *rest;
     }
     return std::unexpected(
@@ -417,6 +413,17 @@ Result<void> Client::download_whole(
     const DownloadTarget& target, DownloadSink& sink, const DeltaOptions& options)
 {
     DownloadState state;
+    // The grant's sources, then the peers; with neither peer nor mirror after
+    // them, the server is asked there
+    if (options.sources != nullptr && options.peers.empty() && options.mirrors.empty())
+        return download_with_sources(*options.sources, state, sink);
+    if (options.sources != nullptr && options.sources->left() != 0)
+    {
+        if (auto done = read_whole(*options.sources, state, sink, nullptr, false); done)
+            return done;
+        if (auto dropped = sink.restart(); !dropped)
+            return dropped;
+    }
     std::size_t tried = 0;
     for (const DeltaPeer& peer : options.peers)
     {
@@ -464,8 +471,19 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
     if (auto started = assembler.start(); !started)
         return whole();
 
-    // Peers, then mirrors, then the server
+    // The grant's sources, peers, then mirrors, then the server
     Vector<RangeSource> sources(allocator_);
+    if (options.sources != nullptr && same_digest(options.sources->target().sha256, target.sha256))
+    {
+        for (FileSources::Ask& ask : options.sources->asks())
+        {
+            RangeSource& source = sources.emplace_back();
+            source.url          = ask.url;
+            source.untrusted    = true;
+            source.grant        = ask.grant;
+            source.ask.emplace(std::move(ask));
+        }
+    }
     std::size_t tried = 0;
     for (const DeltaPeer& peer : options.peers)
     {
@@ -506,7 +524,7 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
     DeltaReport report;
     for (const ByteRange& range : delta_ranges(*plan, options.gap, allocator_))
     {
-        if (auto read = read_range(assembler, range, target, sources, report); !read)
+        if (auto read = read_range(assembler, range, target, sources, report, options.sources); !read)
             return whole();
     }
     if (auto finished = assembler.finish(); !finished)

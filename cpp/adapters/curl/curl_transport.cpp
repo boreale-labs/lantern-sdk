@@ -306,7 +306,7 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     const std::string target(request.url);
     Transfer transfer;
     transfer.handler = &handler;
-    transfer.trust   = request.check != nullptr ? nullptr : options_.trust;
+    transfer.trust   = request.check != nullptr || request.by_ca ? nullptr : options_.trust;
     transfer.check   = request.check;
     transfer.handle  = handle;
 
@@ -319,9 +319,16 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     curl_easy_setopt(handle, CURLOPT_HEADERDATA, &transfer);
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &transfer);
-    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(options_.connect_timeout.count()));
+    auto connect_timeout = options_.connect_timeout;
+    auto stall_timeout   = options_.stall_timeout;
+    if (request.patience.count() > 0)
+    {
+        connect_timeout = std::min(connect_timeout, request.patience);
+        stall_timeout   = std::min(stall_timeout, std::chrono::ceil<std::chrono::seconds>(request.patience));
+    }
+    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(connect_timeout.count()));
     curl_easy_setopt(handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(handle, CURLOPT_LOW_SPEED_TIME, static_cast<long>(options_.stall_timeout.count()));
+    curl_easy_setopt(handle, CURLOPT_LOW_SPEED_TIME, static_cast<long>(stall_timeout.count()));
     if (!ca_file_.empty())
         curl_easy_setopt(handle, CURLOPT_CAINFO, ca_file_.c_str());
 
@@ -380,7 +387,7 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
         curl_easy_setopt(handle, CURLOPT_PREREQFUNCTION, on_connected);
         curl_easy_setopt(handle, CURLOPT_PREREQDATA, &transfer);
     }
-    else if (options_.trust != nullptr)
+    else if (transfer.trust != nullptr)
     {
         // The server's key (SPEC.md § 5.3)
         const ServerTrust::Mode mode = options_.trust->mode();

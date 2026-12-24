@@ -97,6 +97,7 @@ from lantern.server.saves import (
     SaveLimits,
     SaveStore,
 )
+from lantern.server.sources import SourceNamer, SourceQuery, answer_sources
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import (
     TELEMETRY_MOST,
@@ -161,6 +162,7 @@ class AppBase:
         stream_lifetime: float = 3600.0,
         grant_seed: bytes | None = None,
         grant_lifetime: int = 600,
+        sources: SourceNamer | None = None,
         sync: SyncStore | None = None,
         saves: SaveStore | None = None,
         save_limits: SaveLimits | None = None,
@@ -240,7 +242,9 @@ class AppBase:
         self.hub = events if isinstance(events, EventHub) else (EventHub() if events else None)
         self.heartbeat, self.event_streams, self.wait_limit = heartbeat, event_streams, wait_limit
         self.stream_probe, self.stream_lifetime = stream_probe, stream_lifetime
-        self.grant_seed, self.grant_lifetime = grant_seed, grant_lifetime
+        if sources is not None and grant_seed is None:
+            raise ValueError("sources are named in a grant's answer: give grant_seed too (SPEC.md § 19.7)")
+        self.grant_seed, self.grant_lifetime, self.sources = grant_seed, grant_lifetime, sources
         self.grant_public = ed25519.public_key(grant_seed) if grant_seed is not None else None
         self.sync = sync
         self.saves, self.save_limits = saves, save_limits or SaveLimits()
@@ -1506,6 +1510,10 @@ class AppBase:
             "grant": make_grant(self.grant_seed, self.uid, sha, size, exp),
             "expires": utc(datetime.fromtimestamp(exp, UTC)),
         }
+        if self.sources is not None:
+            named = answer_sources(self.sources, SourceQuery(sha, size, platform, request.remote, account))
+            if named:
+                doc["sources"] = [*named]
         response = json_response(request, doc)
         response.headers["Cache-Control"] = "no-store"
         return response

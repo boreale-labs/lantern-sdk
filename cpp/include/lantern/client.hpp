@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,7 @@
 #include <lantern/memory.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
+#include <lantern/sources.hpp>
 #include <lantern/sync.hpp>
 #include <lantern/system.hpp>
 #include <lantern/telemetry.hpp>
@@ -219,6 +221,9 @@ struct DeltaOptions
     // ask refuses (L-19.6-5).
     PeerTrust* peer_trust = nullptr;
     std::span<const Mirror> mirrors;
+    // § 19.7: the file's sources (Client::find_sources()), asked before any
+    // of those.
+    FileSources* sources = nullptr;
     // Chunks to read are joined into one range when at most this many bytes
     // of chunks found in a seed lie between them (Annex B.13).
     std::uint64_t gap = 16384;
@@ -600,6 +605,30 @@ class Client
     // its check is dropped, and the next source tried (L-19.1-3).
     [[nodiscard]] Result<void> download_with_mirrors(std::span<const Mirror> mirrors,
         const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    // § 19.7: finds where `file` may be read before it is: its chunk index,
+    // when the app or package gives one (`chunks`), and a grant with the
+    // mirrors its server names. Neither is needed: what the server does not
+    // give, or answers with an error, is passed by, and the file then comes
+    // from the server alone.
+    void find_sources(FileSources& file, const AppChunks* chunks);
+    // The file whole into `sink`, from `state.received` on, as download():
+    // from the sources, each chunk checked by its SHA-256 before it is
+    // written (§ 22.5), then from the server, which is asked last and alone
+    // may fail. The first sources are measured for a file of 100 MB or more
+    // (L-19.7-20). Without an index the bytes are written as they come and
+    // the whole file is checked; it starts again (restart()) when a source
+    // lied. `stop`, once true, ends it with Category::usage.
+    [[nodiscard]] Result<void> download_with_sources(
+        FileSources& file, DownloadState& state, DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
+    // The `count` chunks of the index from `first` on (FileSources::chunks_of()
+    // for a range), each written whole and checked, in their order: what an
+    // installer that reads as it installs asks (§ 22.5), from several clients
+    // and threads at once if it wants. It takes the memory of one chunk. An
+    // error is the server's, or the sink's: the chunks written before it are
+    // good. An installer that read every chunk still checks the whole file's
+    // SHA-256 before it makes anything final (L-22.5-3).
+    [[nodiscard]] Result<void> read_chunks(FileSources& file, std::size_t first, std::size_t count,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
     // § 19.4: whether a peer holds the file (HEAD), and the file from it,
     // with the grant alone; checked by `target`'s size and SHA-256.
     //
@@ -743,7 +772,15 @@ class Client
     [[nodiscard]] Result<void> fetch_range(DeltaAssembler& assembler, const ByteRange& range,
         const DownloadTarget& target, const RangeSource& source);
     [[nodiscard]] Result<void> read_range(DeltaAssembler& assembler, const ByteRange& range,
-        const DownloadTarget& target, Vector<RangeSource>& sources, DeltaReport& report);
+        const DownloadTarget& target, Vector<RangeSource>& sources, DeltaReport& report, FileSources* file);
+    class SourceFeed;
+    class SourceHandler;
+    // Asks the sources, then the server when `server`, for the bytes from
+    // `feed`'s place to `end`.
+    [[nodiscard]] Result<void> read_sources(FileSources& file, SourceFeed& feed, bool server);
+    [[nodiscard]] Result<void> read_whole(FileSources& file, DownloadState& state, DownloadSink& sink,
+        const std::atomic<bool>* stop, bool server);
+    void ask_grant(FileSources& file);
     [[nodiscard]] Result<void> download_whole(
         const DownloadTarget& target, DownloadSink& sink, const DeltaOptions& options);
 

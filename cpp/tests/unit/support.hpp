@@ -42,6 +42,7 @@ struct Recorded
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
+    bool by_ca = false; // Request::by_ca: the CA store decides (§ 19.7)
 
     [[nodiscard]] const std::string* header(std::string_view name) const
     {
@@ -88,6 +89,7 @@ class FakeTransport final : public Transport
         Recorded recorded;
         recorded.method = std::string(method_name(request.method));
         recorded.url    = std::string(request.url);
+        recorded.by_ca  = request.by_ca;
         for (const Header& header : request.headers)
             recorded.headers.emplace_back(std::string(header.name), std::string(header.value));
         recorded.body.assign(reinterpret_cast<const char*>(request.body.data()), request.body.size());

@@ -31,6 +31,7 @@ import (
 // for an array's items.
 var names = map[string]string{
 	"common#page":                             "AppsPage",
+	"common#source":                           "GrantSource",
 	"common#title/players":                    "Players",
 	"common#ratings[]":                        "Rating",
 	"common#title/video":                      "Video",
@@ -79,6 +80,7 @@ var tolerant = map[[2]string]bool{
 	{"Message", "image"}:             true,
 	{"Message", "actions"}:           true,
 	{"Message", "targets"}:           true,
+	{"Grant", "sources"}:             true,
 }
 
 type effective struct{ method, vocab, def, section, why string }

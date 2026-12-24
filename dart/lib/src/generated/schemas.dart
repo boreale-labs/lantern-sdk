@@ -1272,7 +1272,7 @@ const Map<String, String> schemas = <String, String>{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/chunk-index.json",
   "title": "A chunk index",
-  "description": "GET <base>/v1/chunks/sha256/{hex}, or a static library's v1/chunks/sha256/<hex>.json (SPEC.md § 22.1): the file whose SHA-256 and size it gives, cut into chunks by the chunker it names, each chunk its size and SHA-256, in the file's order. Written in canonical JSON (SPEC.md § 2.3), its bytes those whose size and SHA-256 the app's or package's chunks gives. A chunk is at most 4 times the chunker's size.",
+  "description": "GET <base>/v1/chunks/sha256/{hex}, or a static library's v1/chunks/sha256/<hex>.json (SPEC.md § 22.1): the file whose SHA-256 and size it gives, cut into chunks by the chunker it names, each chunk its size and SHA-256, in the file's order. Written in canonical JSON (SPEC.md § 2.3), its bytes those whose size and SHA-256 the app's or package's chunks gives. A chunk is at most 4 times the chunker's size, or that size with lantern-fixed-1.",
   "type": "object",
   "properties": {
     "schema": {
@@ -1287,7 +1287,7 @@ const Map<String, String> schemas = <String, String>{
       "description": "The file's size: its chunks' sizes add up to it."
     },
     "chunker": {
-      "description": "How the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it. A later version may add chunkers: a client that does not know one reads the file whole.",
+      "description": "How the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two. A later version may add chunkers: a client that does not know one reads the file whole.",
       "type": "object",
       "properties": {
         "alg": {
@@ -1307,7 +1307,10 @@ const Map<String, String> schemas = <String, String>{
           "if": {
             "properties": {
               "alg": {
-                "const": "lantern-cdc-1"
+                "enum": [
+                  "lantern-cdc-1",
+                  "lantern-fixed-1"
+                ]
               }
             }
           },
@@ -1575,6 +1578,258 @@ const Map<String, String> schemas = <String, String>{
               "prefixItems": [
                 {
                   "maximum": 16777216
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 65536
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 65536
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 131072
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 131072
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 262144
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 262144
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 524288
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 524288
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 1048576
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 1048576
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 2097152
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 2097152
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 4194304
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 4194304
                 }
               ]
             }
@@ -3926,6 +4181,52 @@ const Map<String, String> schemas = <String, String>{
         "$ref": "common.json#/$defs/mirror"
       }
     },
+    "source": {
+      "description": "A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it. A client skips one it cannot use and keeps the others.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^(https://[^/?#\\s]+|http://(10(\\.[0-9]{1,3}){3}|127(\\.[0-9]{1,3}){3}|\\[::1\\]|192\\.168(\\.[0-9]{1,3}){2}|172\\.(1[6-9]|2[0-9]|3[01])(\\.[0-9]{1,3}){2}|\\[[fF][cdCD][0-9a-fA-F:]*\\]|\\[[fF][eE][89abAB][0-9a-fA-F:%.a-zA-Z]*\\])(:[0-9]{1,5})?)(/[^\\s]*)?$"
+        },
+        "spki": {
+          "$ref": "common.json#/$defs/sha256"
+        },
+        "load": {
+          "description": "How busy the mirror is when the server answers; a reader takes a value it does not know as none.",
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "if": {
+        "required": [
+          "spki"
+        ]
+      },
+      "then": {
+        "properties": {
+          "url": {
+            "pattern": "^https://"
+          }
+        }
+      }
+    },
+    "sources": {
+      "description": "The mirrors that serve this file to the holder of the grant (SPEC.md § 19.7), in the order to try them, 8 at most.",
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "common.json#/$defs/source"
+      }
+    },
     "chunks_ref": {
       "description": "Where a file's chunk index is (SPEC.md § 22.1): its url (a route of the server, or a path relative to a static library's root), and the index's size and SHA-256, which a client checks before it uses it.",
       "type": "object",
@@ -6158,7 +6459,7 @@ const Map<String, String> schemas = <String, String>{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/grant.json",
   "title": "A grant",
-  "description": "GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.",
+  "description": "GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.",
   "type": "object",
   "properties": {
     "schema": {
@@ -6177,6 +6478,9 @@ const Map<String, String> schemas = <String, String>{
     },
     "expires": {
       "$ref": "common.json#/$defs/time"
+    },
+    "sources": {
+      "$ref": "common.json#/$defs/sources"
     }
   },
   "required": [

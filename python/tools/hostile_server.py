@@ -258,6 +258,16 @@ SCENARIOS: dict[str, Scenario] = {
             "another origin, and stop reading once past the size said.",
             awaited=True,
         ),
+        Scenario(
+            "sources-hostile",
+            "A grant that names five sources (SPEC.md § 19.7): plain HTTP at a public address, an `spki` in upper "
+            "case, a mirror that answers 302 (/source/moved), one whose answer stops half-way (/source/half) and one "
+            "that serves other bytes (/source/other). The server's own file is right.",
+            "Take the file from the server, without an error: skip the first two, follow no redirect (no logged "
+            "request is for /elsewhere/), keep none of the wrong bytes, and send the sources the grant alone, no "
+            "token (L-19.7-5, L-19.7-7 to L-19.7-9, L-19.7-11).",
+            awaited=True,
+        ),
     ]
 }
 #: The grant key of the scenarios (its seed), and another one that forges (fictional, the scenarios' own).
@@ -323,7 +333,16 @@ def hello(schema: int = 1) -> dict[str, Any]:
         "versions": [1],
         "platforms": ["switch"],
         "account": {"state": "active", "scopes": ["library", "saves"], "bound": True},
-        "features": {"library": 1, "homebrew": 1, "pairing": 1, "signatures": 1, "events": 1, "peers": 1, "saves": 1},
+        "features": {
+            "library": 1,
+            "homebrew": 1,
+            "pairing": 1,
+            "signatures": 1,
+            "events": 1,
+            "peers": 1,
+            "saves": 1,
+            "messages": 1,
+        },
         "auth": {"bearer_only": True, "skew": 300},
         "peers": {"key": base64.b64encode(ed25519.public_key(GRANT_SEED)).decode(), "grant_lifetime": 600},
         "limits": {"page_size": 1000, "heartbeat": 15, "event_streams": 2, "wait": 60},
@@ -519,6 +538,8 @@ class Handler(BaseHTTPRequestHandler):
             self.grant()
         elif path == f"{BASE}/v1/events":
             self.events()
+        elif path.startswith("/source/"):
+            self.source(path.rsplit("/", 1)[1])
         elif path == "/mirror/f_frost":
             self.send(200, bytes(len(FILE)), "application/octet-stream")
         elif path == f"{BASE}/v1/apps":
@@ -606,7 +627,37 @@ class Handler(BaseHTTPRequestHandler):
         seed = FORGER_SEED if scenario == "forged-grant" else GRANT_SEED
         grant = make_grant(seed, UID, FILE_SHA256, len(FILE), exp)
         expires = datetime.fromtimestamp(exp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.doc({"schema": 1, "sha256": FILE_SHA256, "size": len(FILE), "grant": grant, "expires": expires})
+        doc = {"schema": 1, "sha256": FILE_SHA256, "size": len(FILE), "grant": grant, "expires": expires}
+        if scenario == "sources-hostile":
+            host = self.headers.get("Host") or "127.0.0.1"
+            doc["sources"] = [
+                {"url": f"http://192.0.2.10/blobs/sha256/{FILE_SHA256}"},
+                {"url": f"https://{host}/source/spki", "spki": "4A" * 32},
+                *({"url": f"http://{host}/source/{name}"} for name in ("moved", "half", "other")),
+            ]
+        self.doc(doc)
+
+    def source(self, name: str) -> None:
+        """A mirror of sources-hostile: a redirect, an answer cut half-way, or other bytes than the file's."""
+        if name == "moved":
+            self.send(302, b"", Location="/elsewhere/f_frost")
+            return
+        start, end = 0, len(FILE) - 1
+        wanted = self.headers.get("Range") or ""
+        if wanted.startswith("bytes="):
+            first, _, last = wanted[6:].partition("-")
+            start, end = int(first or 0), min(int(last or end), end)
+        body = FILE[start : end + 1] if name == "half" else bytes(end - start + 1)
+        headers = {"Content_Range": f"bytes {start}-{end}/{len(FILE)}"} if wanted else {}
+        status = 206 if wanted else 200
+        if name == "half":
+            half = body[: len(body) // 2]
+            self.send(status, half, "application/octet-stream", length=str(len(body)), **headers)
+            self.close_connection = True
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            return
+        self.send(status, body, "application/octet-stream", **headers)
 
     def events(self) -> None:
         """A stream: retry, ready, then (oversized-event) one event of 64 KiB of data, then the end."""

@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from lantern import ed25519
 from lantern import homebrew as hb
+from lantern.chunks import ALG
 from lantern.models import (
     AcceptedVersion,
     Homebrew,
@@ -140,11 +141,11 @@ def delta_pair() -> tuple[bytes, bytes]:
     return old, new
 
 
-def build_library(delta: bool = False) -> MemoryLibrary:
+def build_library(delta: bool = False, chunker: str = ALG) -> MemoryLibrary:
     """The demo's library. `delta`: with the two versions of an update that share most of their bytes
     (delta_pair()), which the server cuts into chunks (SPEC.md § 22): the conformance suite and the tests of
     differential updates ask for them, the other tests count the apps without."""
-    lib = MemoryLibrary(base=BASE, deltas=(DELTAS_MIN, DELTAS_MAX))
+    lib = MemoryLibrary(base=BASE, deltas=(DELTAS_MIN, DELTAS_MAX), chunker=chunker)
     # Switch games: a base, two updates and an add-on; a second game; an Android app.
     games = [
         ("Lumen Drift", "0100AB1200010000", "0100AB1200010000", "base", 0, "1.0.0", "nsp", 5000),

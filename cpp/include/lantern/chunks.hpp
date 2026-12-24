@@ -28,6 +28,15 @@ namespace lantern
 {
 
 inline constexpr std::string_view cdc_algorithm = "lantern-cdc-1";
+// § 22.4: every chunk is `size` bytes but the last. Cheap to make, it checks a
+// file as it comes (§ 22.5), and finds little in an older version of it.
+inline constexpr std::string_view fixed_algorithm = "lantern-fixed-1";
+
+enum class Chunker : std::uint8_t
+{
+    cdc,
+    fixed,
+};
 // A chunker's size: a power of two from 64 KiB to 4 MiB (§ 22.1).
 inline constexpr std::uint64_t cdc_size_least = std::uint64_t { 1 } << 16U;
 inline constexpr std::uint64_t cdc_size_most  = std::uint64_t { 1 } << 22U;
@@ -91,7 +100,8 @@ struct ChunkIndex
     // The whole file's, as its app or package gives them.
     std::uint64_t size = 0;
     Digest sha256 {};
-    // The chunker's size (its algorithm is `lantern-cdc-1`).
+    Chunker chunker = Chunker::cdc;
+    // The chunker's size.
     std::uint64_t chunker_size = 0;
     Vector<IndexedChunk> chunks;
 
@@ -106,6 +116,7 @@ struct ChunkIndex
     ChunkIndex(const ChunkIndex& other, const allocator_type& allocator)
         : size(other.size)
         , sha256(other.sha256)
+        , chunker(other.chunker)
         , chunker_size(other.chunker_size)
         , chunks(other.chunks, allocator)
     {
@@ -113,6 +124,7 @@ struct ChunkIndex
     ChunkIndex(ChunkIndex&& other, const allocator_type& allocator)
         : size(other.size)
         , sha256(other.sha256)
+        , chunker(other.chunker)
         , chunker_size(other.chunker_size)
         , chunks(std::move(other.chunks), allocator)
     {
@@ -132,7 +144,8 @@ struct ChunkIndex
 // Absent (an empty optional) for an index of a `schema` above 1 or a chunker
 // this library does not know (§ 3.2): read the file whole. An error for one
 // that is not usable: other bytes than `ref` gives, not an index of that
-// file, chunks of another form (each 1 byte to the chunker's most, a digest
+// file, chunks of another form (each 1 byte to the chunker's most, or the
+// chunker's very size but the last for `lantern-fixed-1`, a digest
 // in lower case, 100,000 at most, their sizes adding up to the file's), a
 // member twice. Read the file whole then too.
 [[nodiscard]] Read<ChunkIndex> read_chunk_index(std::string_view raw, const AppChunks* ref,

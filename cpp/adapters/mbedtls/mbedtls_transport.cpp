@@ -114,6 +114,7 @@ struct Bio
 {
     http1::TcpSocket* socket = nullptr;
     bool timed_out           = false; // the peer went silent, rather than closed
+    std::uint32_t patience   = 0; // the request's own timeout, in milliseconds, 0 for none
 };
 
 int bio_send(void* context, const unsigned char* data, std::size_t size)
@@ -136,6 +137,8 @@ int bio_send(void* context, const unsigned char* data, std::size_t size)
 int bio_receive(void* context, unsigned char* data, std::size_t size, std::uint32_t timeout_ms)
 {
     auto& bio = *static_cast<Bio*>(context);
+    if (bio.patience != 0 && (timeout_ms == 0 || bio.patience < timeout_ms))
+        timeout_ms = bio.patience;
     pollfd wanted {};
     wanted.fd       = bio.socket->fd();
     wanted.events   = POLLIN;
@@ -222,9 +225,12 @@ struct Use
     std::string host;
     std::uint16_t port = 0;
     bool peer          = false; // its key was a ConnectionCheck's to accept, not the ServerTrust's
+    bool by_ca         = false; // the CA store's alone (a mirror's)
     std::uint32_t trust_generation = 0;
     std::optional<Digest> authorization; // the SHA-256 of the request's, never the token itself
 
+    // Whether the ServerTrust decides of its key
+    [[nodiscard]] bool trusted() const noexcept { return !peer && !by_ca; }
     bool operator==(const Use&) const = default;
 };
 
@@ -264,9 +270,10 @@ Use use_of(const UrlParts& url, const Request& request, const ServerTrust* trust
 {
     Use use;
     use.host.assign(url.host);
-    use.port = url.port;
-    use.peer = request.check != nullptr;
-    if (!use.peer && trust != nullptr)
+    use.port  = url.port;
+    use.peer  = request.check != nullptr;
+    use.by_ca = !use.peer && request.by_ca;
+    if (use.trusted() && trust != nullptr)
         use.trust_generation = trust->generation();
     for (const Header& header : request.headers)
     {
@@ -307,7 +314,8 @@ struct MbedTlsTransport::State
     }
 
     // A connection made for `use`, its key accepted.
-    Result<std::unique_ptr<Connection>> connect(Use use, ConnectionCheck* check);
+    Result<std::unique_ptr<Connection>> connect(
+        Use use, ConnectionCheck* check, std::chrono::milliseconds patience);
     // A connection kept for `use`, still open; null when there is none.
     std::unique_ptr<Connection> take(const Use& use);
     // The key a kept connection showed goes through the same decision as a new one's.
@@ -362,17 +370,20 @@ MbedTlsTransport::MbedTlsTransport(MbedTlsTransport&& other) noexcept           
 MbedTlsTransport& MbedTlsTransport::operator=(MbedTlsTransport&& other) noexcept = default;
 MbedTlsTransport::~MbedTlsTransport()                                            = default;
 
-Result<std::unique_ptr<Connection>> MbedTlsTransport::State::connect(Use use, ConnectionCheck* check)
+Result<std::unique_ptr<Connection>> MbedTlsTransport::State::connect(
+    Use use, ConnectionCheck* check, std::chrono::milliseconds patience)
 {
-    auto socket = http1::TcpSocket::connect(use.host, use.port, options.timeout, false);
+    auto socket = http1::TcpSocket::connect(use.host, use.port,
+        patience.count() > 0 ? std::min(patience, options.timeout) : options.timeout, false);
     if (!socket)
         return std::unexpected(socket.error());
     auto made                = std::make_unique<Connection>();
     made->use                = std::move(use);
     made->socket             = std::move(*socket);
     made->bio.socket         = &made->socket;
+    made->bio.patience       = static_cast<std::uint32_t>(patience.count());
     Verification& seen       = made->verification;
-    seen.trust               = check != nullptr ? nullptr : options.trust;
+    seen.trust               = made->use.trusted() ? options.trust : nullptr;
     seen.guard               = &mutex;
     seen.check               = check;
     mbedtls_ssl_context& ssl = made->session.ssl;
@@ -411,7 +422,7 @@ std::unique_ptr<Connection> MbedTlsTransport::State::take(const Use& use)
     const auto dead   = [&](const std::unique_ptr<Connection>& at)
     {
         return http1::idle_too_long(steady - at->idle_since, wall - at->idle_since_wall, options.idle_timeout)
-            || (!at->use.peer && options.trust != nullptr
+            || (at->use.trusted() && options.trust != nullptr
                 && at->use.trust_generation != options.trust->generation())
             || !at->socket.quiet();
     };
@@ -443,7 +454,7 @@ bool MbedTlsTransport::State::accepts(const Connection& connection, ConnectionCh
     const Verification& seen = connection.verification;
     if (check != nullptr)
         return check->accept(seen.spki);
-    if (options.trust == nullptr)
+    if (options.trust == nullptr || connection.use.by_ca)
         return seen.ca_verified;
     const std::scoped_lock lock(mutex);
     return options.trust->accept(seen.spki, seen.ca_verified);
@@ -453,7 +464,7 @@ void MbedTlsTransport::State::keep(std::unique_ptr<Connection> connection)
 {
     // The trust may have changed while the answer came; bytes mbedTLS holds belong to no request
     if (options.kept_connections == 0
-        || (!connection->use.peer && options.trust != nullptr
+        || (connection->use.trusted() && options.trust != nullptr
             && connection->use.trust_generation != options.trust->generation())
         || mbedtls_ssl_check_pending(&connection->session.ssl) != 0)
         return;
@@ -496,6 +507,7 @@ Result<void> MbedTlsTransport::send(const Request& request, ResponseHandler& han
                 return refused_key(request.check != nullptr);
             http1::Persistence after;
             kept->bio.timed_out = false;
+            kept->bio.patience  = static_cast<std::uint32_t>(request.patience.count());
             TlsStream stream(kept->session.ssl);
             auto exchanged = http1::exchange(stream, *url, request, handler, &after);
             // Closed by the server between two requests: once more, on a new connection. A server
@@ -509,7 +521,7 @@ Result<void> MbedTlsTransport::send(const Request& request, ResponseHandler& han
         }
     }
 
-    auto made = state.connect(std::move(use), request.check);
+    auto made = state.connect(std::move(use), request.check, request.patience);
     if (!made)
         return std::unexpected(made.error());
     http1::Persistence after;

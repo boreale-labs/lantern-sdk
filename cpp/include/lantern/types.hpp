@@ -5286,6 +5286,40 @@ struct PeerReply
     ~PeerReply()                          = default;
 };
 
+// A mirror that serves one file to the holder of a grant.
+struct GrantSource
+{
+    using allocator_type = Allocator;
+
+    String url;
+    std::optional<Digest> spki;
+    String load;
+
+    GrantSource() : GrantSource(allocator_type{}) {}
+    explicit GrantSource(const allocator_type& allocator)
+        : url(allocator),
+          load(allocator)
+    {
+    }
+    GrantSource(const GrantSource& other, const allocator_type& allocator)
+        : url(other.url, allocator),
+          spki(other.spki),
+          load(other.load, allocator)
+    {
+    }
+    GrantSource(GrantSource&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator),
+          spki(other.spki),
+          load(std::move(other.load), allocator)
+    {
+    }
+    GrantSource(const GrantSource&)            = default;
+    GrantSource(GrantSource&&) noexcept        = default;
+    GrantSource& operator=(const GrantSource&) = default;
+    GrantSource& operator=(GrantSource&&)      = default;
+    ~GrantSource()                          = default;
+};
+
 // GET <base>/v1/grants/sha256/{hex}.
 struct Grant
 {
@@ -5295,25 +5329,29 @@ struct Grant
     std::uint64_t size = 0;
     String grant;
     String expires;
+    Vector<GrantSource> sources;
 
     Grant() : Grant(allocator_type{}) {}
     explicit Grant(const allocator_type& allocator)
         : grant(allocator),
-          expires(allocator)
+          expires(allocator),
+          sources(allocator)
     {
     }
     Grant(const Grant& other, const allocator_type& allocator)
         : sha256(other.sha256),
           size(other.size),
           grant(other.grant, allocator),
-          expires(other.expires, allocator)
+          expires(other.expires, allocator),
+          sources(other.sources, allocator)
     {
     }
     Grant(Grant&& other, const allocator_type& allocator)
         : sha256(other.sha256),
           size(other.size),
           grant(std::move(other.grant), allocator),
-          expires(std::move(other.expires), allocator)
+          expires(std::move(other.expires), allocator),
+          sources(std::move(other.sources), allocator)
     {
     }
     Grant(const Grant&)            = default;
@@ -5704,6 +5742,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreateImage& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreate& out);
 [[nodiscard]] bool bind(BindContext& c, PeerReply& out);
+[[nodiscard]] bool bind(BindContext& c, GrantSource& out);
 [[nodiscard]] bool bind(BindContext& c, Grant& out);
 [[nodiscard]] bool bind(BindContext& c, SyncStateCollections& out);
 [[nodiscard]] bool bind(BindContext& c, SyncState& out);
@@ -5714,6 +5753,8 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Installed& out);
 // An app's `min_system` (§ 6.1): one that is not {version, exact} is ignored (src/lenient.cpp).
 [[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);
+// A grant's `sources` (§ 19.7): those a client cannot use are left out (src/lenient.cpp).
+[[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);
 
 // The documents, read with the `schema` rule: an empty optional for a newer schema.
 // handshake.json

@@ -123,6 +123,7 @@ typedef struct lantern_telemetry_entry_history lantern_telemetry_entry_history;
 typedef struct lantern_telemetry_entry lantern_telemetry_entry;
 typedef struct lantern_telemetry_entries lantern_telemetry_entries;
 typedef struct lantern_peer_reply lantern_peer_reply;
+typedef struct lantern_grant_source lantern_grant_source;
 typedef struct lantern_grant lantern_grant;
 typedef struct lantern_sync_state_collections lantern_sync_state_collections;
 typedef struct lantern_sync_state lantern_sync_state;
@@ -1012,11 +1013,18 @@ LANTERN_API bool lantern_peer_reply_get_slots(const lantern_peer_reply* value, u
 LANTERN_API size_t lantern_peer_reply_get_servers_count(const lantern_peer_reply* value);
 LANTERN_API lantern_str lantern_peer_reply_get_servers_at(const lantern_peer_reply* value, size_t index);
 
+/* GrantSource: A mirror that serves one file to the holder of a grant. */
+LANTERN_API lantern_str lantern_grant_source_get_url(const lantern_grant_source* value);
+LANTERN_API bool lantern_grant_source_get_spki(const lantern_grant_source* value, uint8_t out[32]);
+LANTERN_API lantern_str lantern_grant_source_get_load(const lantern_grant_source* value);
+
 /* Grant: GET <base>/v1/grants/sha256/{hex}. */
 LANTERN_API bool lantern_grant_get_sha256(const lantern_grant* value, uint8_t out[32]);
 LANTERN_API bool lantern_grant_get_size(const lantern_grant* value, uint64_t* out);
 LANTERN_API lantern_str lantern_grant_get_grant(const lantern_grant* value);
 LANTERN_API lantern_str lantern_grant_get_expires(const lantern_grant* value);
+LANTERN_API size_t lantern_grant_get_sources_count(const lantern_grant* value);
+LANTERN_API const lantern_grant_source* lantern_grant_get_sources_at(const lantern_grant* value, size_t index);
 
 /* SyncStateCollections. */
 LANTERN_API size_t lantern_sync_state_collections_get_extra_count(const lantern_sync_state_collections* value);
