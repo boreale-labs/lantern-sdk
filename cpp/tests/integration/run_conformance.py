@@ -127,7 +127,7 @@ MESSAGE_PARTS = ["messages.parts", "messages.quiet", "messages.image", "messages
 # read back, a choice stopped, the uses in effect alone, its history, what ends it.
 TELEMETRY = [
     "features.telemetry", "telemetry.limits", "telemetry.list", "telemetry.refused", "telemetry.cycle",
-    "telemetry.stop", "telemetry.uses", "telemetry.history", "telemetry.end",
+    "telemetry.stop", "telemetry.uses", "telemetry.history", "telemetry.end", "telemetry.transfers",
 ]
 # With the use `rankings` too: from how many accounts, and what is kept for it alone.
 RANKINGS = ["telemetry.rankings"]
@@ -152,6 +152,9 @@ EVENTS = [
 PEERS = ["features.peers", "peers.handshake", "peers.grant", "peers.mirrors", "peers.mirrors-fetch", "values.hex-case"]
 # The mirror that its grants name (§ 19.7), which this script runs (`{source}`): it serves the holder of a grant alone.
 SOURCES = ["peers.sources", "peers.sources-fetch"]
+# What it says of the pace of its files (§ 6.7): whose limit it is, to a token alone.
+PACE = ["files.pace"]
+LIMITED = ["--pace", "limited;on=account;for=60"]
 # Sync (§ 20), for a token with the scopes sync.read and sync.write: the overview with the device's id, items
 # merged by the rule, a date far ahead, If-Match, another generation, another device's item, malformed items.
 SYNC = [
@@ -191,10 +194,10 @@ CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+re
 
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)
 RUNS = [
-    ("anonymous", ["--source", "{source}"], False, (), BASE + ANONYMOUS + SOURCES),
-    ("token", ["--source", "{source}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+    ("anonymous", ["--source", "{source}", *LIMITED], False, (), BASE + ANONYMOUS + SOURCES + PACE),
+    ("token", ["--source", "{source}", *LIMITED], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
-     + PEERS + SOURCES + SYNC),
+     + PEERS + SOURCES + PACE + SYNC),
     ("private, with a token", ["--private", "--telemetry", "view,history"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
      + PEERS + SYNC
