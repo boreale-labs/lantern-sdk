@@ -190,7 +190,12 @@ final class _Gate {
   }
 
   _Gate(this.auth)
-    : nonces = NonceCache(keep: 2.0 * auth.skew, limit: auth.nonceLimit),
+    : nonces = NonceCache(
+        keep: 2.0 * auth.skew,
+        limit: auth.nonceLimit,
+        perKey: auth.nonceLimit ~/ 10,
+        perNetwork: auth.nonceNetworkLimit ?? auth.nonceLimit ~/ 4,
+      ),
       pairings = _Pairings(auth);
 }
 
@@ -219,6 +224,9 @@ final class _Gate {
   }
   if (auth.nonceLimit < 1) {
     return ('auth.nonce_limit', 'at least one nonce');
+  }
+  if ((auth.nonceNetworkLimit ?? 1) < 1) {
+    return ('auth.nonce_network_limit', 'at least one nonce');
   }
   final spki = auth.spki;
   if (spki != null && !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(spki)) {
@@ -271,7 +279,7 @@ String _htmlEscape(String text) => text
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 
-/// The address as the limits on pairing know it: an IPv4 address that came
+/// The address as the limits know it: an IPv4 address that came
 /// as an IPv6 one is the IPv4 address, and an IPv6 address is its /64, the
 /// network one subscriber holds whole (a caller changes address inside it for
 /// free, so a limit on the full address limits nothing).
@@ -529,6 +537,7 @@ mixin _AuthPart on _Core {
         withToken: withToken,
         withBody: request.body.isNotEmpty,
         nonces: gate.nonces,
+        network: request.remoteShared ? null : _unmap(request.remote),
         skew: gate.auth.skew,
         now: _now().toDouble(),
       );

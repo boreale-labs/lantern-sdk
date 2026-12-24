@@ -157,7 +157,9 @@ extension _PeerRoutes on LanternServer {
           deviceId: caller.deviceId,
         ),
       );
-      final near = address != null && plainHttpToPeer(address);
+      // a proxy's address says nothing of who is behind it
+      final near =
+          address != null && !request.remoteShared && plainHttpToPeer(address);
       for (final source in named) {
         if (!sourceUsable(source)) {
           _failed(

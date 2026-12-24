@@ -172,7 +172,7 @@ extension _EventRoutes on LanternServer {
     final authorization = request.headers['Authorization'];
     return authorization != null && authorization.isNotEmpty
         ? 't:${sha256Hex(utf8.encode(authorization))}'
-        : 'a:${request.remote}';
+        : 'a:${_unmap(request.remote)}';
   }
 
   /// A slot of `key`, for a stream or a waiting long poll (SPEC.md § 18.4):
