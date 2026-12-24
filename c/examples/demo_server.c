@@ -2130,6 +2130,9 @@ int main(int argc, char** argv)
     options.heartbeat              = 5;
     options.wait_limit             = 30;
     lantern_server* server         = NULL;
+    /* A cursor says when it was given, to a sixtieth of its life: a page read twice by a test would differ,
+     * and its ETag, when a minute ends in between. A hundred years, where an hour is a server's. */
+    options.cursor_lifetime = 3153600000U;
     if (lantern_server_create(&options, library, random, clock, NULL, &server, &error) != LANTERN_OK)
         return fail_with("server", &error);
     memset(stores.secret, 0, sizeof(stores.secret)); /* the server has its copy */
