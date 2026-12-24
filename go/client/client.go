@@ -71,6 +71,9 @@ type Options struct {
 	// PeerDecide asks the user what to do with a peer in a state that asks (§ 19.6). Without it,
 	// the client refuses the peer: it never chooses for its user (L-19.6-5).
 	PeerDecide PeerDecider
+	// MirrorMemory is what is learnt of the mirrors the server names (SPEC.md § 19.7): who lied, how
+	// fast each is. Clients of one server may share one; the client has its own when nil.
+	MirrorMemory *MirrorMemory
 	// System is the device's system version, dotted, in the profile's numbering ("17.0.2"). With it,
 	// an app that asks for a newer system (min_system, SPEC.md § 6.1) is checked before anything is
 	// downloaded (L-6.1-8). Without it, or with one that is not dotted, nothing is said.
@@ -100,6 +103,8 @@ type Client struct {
 	peerPins lantern.PeerPinStore
 	// peerDecide asks the user; nil means refuse.
 	peerDecide   PeerDecider
+	memory       *MirrorMemory
+	pace         pace
 	system       string
 	systemDecide SystemDecider
 	userAgent    string
@@ -180,6 +185,10 @@ func New(rawURL string, opts Options) (*Client, error) {
 	c.mirror, c.peer = newSourceClients()
 	c.peerPins, c.peerDecide = opts.PeerPins, opts.PeerDecide
 	c.system, c.systemDecide = opts.System, opts.SystemDecide
+	c.memory, c.pace = opts.MirrorMemory, usualPace
+	if c.memory == nil {
+		c.memory = &MirrorMemory{}
+	}
 	if c.peerPins == nil {
 		c.peerPins = &lantern.MemoryPeerPinStore{}
 	}

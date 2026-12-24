@@ -16,7 +16,8 @@ import (
 // Mirrors and peers (SPEC.md § 19): a server offers `peers` when it holds a grant key (Options.GrantKey). A mirror is an
 // address an app or a package names in its `mirrors` (the library's own, which names only an address that serves the
 // file's exact bytes and holds none of the server's tokens, L-19.2-2); a grant is a signed statement that a peer checks
-// without asking anyone, which GET <base>/v1/grants/sha256/{hex} gives for a file the caller may read.
+// without asking anyone, which GET <base>/v1/grants/sha256/{hex} gives for a file the caller may read, with the mirrors that take
+// it and hold the file, when Options.Sources names some (mirrors.go).
 
 const grantLifetimeMax = 900
 
@@ -25,6 +26,9 @@ func (s *Server) setupPeers(opts Options) error {
 	if opts.GrantKey == nil {
 		if opts.GrantLifetime != 0 {
 			return errors.New("lantern: GrantLifetime needs Options.GrantKey")
+		}
+		if opts.Sources != nil {
+			return errors.New("lantern: Sources needs Options.GrantKey: the mirrors it names ask for a grant")
 		}
 		return nil
 	}
@@ -38,7 +42,7 @@ func (s *Server) setupPeers(opts Options) error {
 	if s.grantLifetime < 1 || s.grantLifetime > grantLifetimeMax {
 		return errors.New("lantern: GrantLifetime is 1 to 900 seconds (SPEC.md § 19.3, L-19.3-2)")
 	}
-	s.grantKey = opts.GrantKey
+	s.grantKey, s.sources = opts.GrantKey, opts.Sources
 	return nil
 }
 
@@ -102,7 +106,8 @@ func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) *Problem {
 	if !lantern.SHA256Pattern.MatchString(sha) {
 		return NotFound("A file is named by its SHA-256, lower-case hex.")
 	}
-	size, _, found, err := s.fileFor(r.Context(), r, callerOf(r), platform, sha)
+	c := callerOf(r)
+	size, _, found, err := s.fileFor(r.Context(), r, c, platform, sha)
 	if err != nil {
 		return s.fail(r, err)
 	}
@@ -116,6 +121,6 @@ func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) *Problem {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, http.StatusOK, lantern.Grant{Schema: lantern.Schema, SHA256: sha, Size: size, Grant: grant,
-		Expires: utc(time.Unix(exp, 0))})
+		Expires: utc(time.Unix(exp, 0)), Sources: s.sourcesFor(r, c, platform, sha, size)})
 	return nil
 }
