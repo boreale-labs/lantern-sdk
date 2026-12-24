@@ -256,6 +256,22 @@ srv, err := server.New(lib, server.Options{
 
 A server may also implement these interfaces over a store of its own. Every field of what it keeps (`User`, `Device`, `Invitation`, `StoredRequest`, `UploadSession`) is exported, so it can set again what it reads; set them all, since a `Key`, an `Expires` or a `RatingCap` left out gives a device more than was approved.
 
+### Behind a reverse proxy
+
+The limits of pairing, of event streams and of remembered signatures count by address, and behind a proxy every client has the proxy's. Name it, and they count a client by its `X-Forwarded-For` address, as far as these proxies vouch for it:
+
+```go
+srv, err := server.New(lib, server.Options{
+	Accounts:       accounts,
+	TrustedProxies: []string{"10.0.0.0/8"}, // networks or addresses; none is trusted by default
+	Scheme:         "https",                // when the proxy ends TLS
+})
+```
+
+A server remembers `Options.NonceLimit` signed requests (200,000 unless told). One key may hold a tenth of them, and one network, an IPv4 address or an IPv6 /64, a quarter or `Options.NonceNetworkLimit`: past any, `429 slow_down`. Two cases have no limit by network, so that a fleet behind a proxy is never locked out: a proxy you did not name, when its address is local and it sends `X-Forwarded-For` or `Forwarded` (or speaks over a Unix socket), and a named one that does not say who its client is. A client's own header never picks its address.
+
+`Options.ClientAddr` replaces `TrustedProxies` for a proxy that says it otherwise. It must give the client's address, never the proxy's.
+
 ### Telemetry
 
 What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for it and once its user agreed, each section and each use on its own (§ 5.10). Package `lantern` holds the rules, with no input or output; the client sends nothing outside of them.
@@ -477,7 +493,7 @@ srv, err := server.New(lib, server.Options{
 })
 ```
 
-The server keeps eight at most, leaves out (and logs) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, `Options.ClientAddr` says who calls. A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
+The server keeps eight at most, leaves out (and logs) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, [name it](#behind-a-reverse-proxy). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
 
 `server.WithFixedChunks(0)` gives a `MemoryLibrary`'s files an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `lantern.BuildFixedIndex` makes one from any `io.Reader`. It is enough to check what a mirror sends; for updates, `WithChunks` (`lantern-cdc-1`) finds far more of what a device already holds. `lantern.CheckedChunks` checks a stream by an index, with no network.
 
