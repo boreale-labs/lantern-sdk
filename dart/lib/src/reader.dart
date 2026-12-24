@@ -20,6 +20,7 @@ import 'digest.dart';
 import 'download.dart';
 import 'error.dart';
 import 'generated/models.dart' show Grant, GrantSource;
+import 'later.dart';
 import 'peers.dart' show Peer, grantContents;
 import 'sources.dart';
 
@@ -29,8 +30,8 @@ const int _slowest = 32 * 1024;
 /// A grant is asked for again this many seconds before it expires.
 const double _renew = 60;
 
-/// How a client reads from its sources (Annex B.19).
-final class Pace {
+/// The numbers a client reads from its sources by (Annex B.19).
+final class Tuning {
   /// What a request asks of a source, unless less is left.
   final int range;
 
@@ -43,8 +44,8 @@ final class Pace {
   /// How long a silent source is waited for, and its rate judged over.
   final Duration silence;
 
-  /// The pace of Annex B.19 by default.
-  const Pace({
+  /// The numbers of Annex B.19 by default.
+  const Tuning({
     this.range = 64 << 20,
     this.measure = 4 << 20,
     this.measureFrom = 100000000,
@@ -52,8 +53,8 @@ final class Pace {
   });
 }
 
-/// The pace the tests set, so that they are not those of Annex B.19.
-Pace? paceForTests;
+/// The numbers the tests set, so that they are not those of Annex B.19.
+Tuning? tuningForTests;
 
 /// What a [Place] is.
 enum Via {
@@ -103,6 +104,9 @@ final class Route {
   /// What is known of the mirrors.
   final MirrorMemory memory;
 
+  /// Who asked to come back later (Annex B.2).
+  final Later later;
+
   /// The file on its server.
   final Place server;
 
@@ -124,9 +128,15 @@ final class Route {
   List<GrantSource> _first = const <GrantSource>[];
   List<String> _trial = <String>[];
 
-  /// A route to the file at [server], by [others] before it.
-  Route(String server, this._others, this.memory)
-    : server = Place(server, Via.server);
+  /// A route to the file at [server], by [others] before it. The server is
+  /// waited for, when it says later, for [patience].
+  Route(
+    String server,
+    this._others,
+    this.memory, {
+    Duration patience = Duration.zero,
+  }) : server = Place(server, Via.server),
+       later = Later(patience, () => memory.now);
 
   /// Takes a grant, whose sources now count when they are wanted ([named],
   /// L-19.7-12); `null` when the server gave none: what asks for one is then
@@ -164,18 +174,39 @@ final class Route {
   ];
 
   /// The place to ask: the same while it serves, else the next one, and the
-  /// server when none is left.
+  /// server when none is left. One that asked to come back later is passed by
+  /// until then; when all did, the first that may be asked again.
   Place current() {
     final places = _places();
-    if (places.isEmpty) {
-      return server;
+    final free = [
+      for (final p in places)
+        if (later.left(p.url) == 0) p,
+    ];
+    final place = free.isEmpty
+        ? places.fold(
+            server,
+            (a, b) => later.left(b.url) < later.left(a.url) ? b : a,
+          )
+        : free.firstWhere((p) => p.url == _current, orElse: () => free.first);
+    if (place.via != Via.server) {
+      _current = place.url;
     }
-    final place = places.firstWhere(
-      (p) => p.url == _current,
-      orElse: () => places.first,
-    );
-    _current = place.url;
     return place;
+  }
+
+  /// Whether a place is only passed by for now: the server is then asked for a
+  /// range, and not for all the rest.
+  bool get _waiting => _places().any((p) => later.left(p.url) > 0);
+
+  /// The place that is asked next, and the seconds before it may be; `null`
+  /// when one may be asked now.
+  (Place, double)? get wait {
+    if (trial() != null) {
+      return null;
+    }
+    final place = current();
+    final left = later.left(place.url);
+    return left > 0 ? (place, left) : null;
   }
 
   /// Measures the first of the grant's sources, three at most, before one is
@@ -202,7 +233,7 @@ final class Route {
   Place? trial() {
     while (_trial.isNotEmpty) {
       for (final place in named()) {
-        if (place.url == _trial.first) {
+        if (place.url == _trial.first && later.left(place.url) == 0) {
           return place;
         }
       }
@@ -248,13 +279,19 @@ final class Route {
   }
 
   /// What comes after a [place] that failed with [error] (L-19.7-9 to
-  /// L-19.7-11): nothing more of this file from it, and of any other for an
-  /// hour when it gave other bytes; a `403` first asks for another grant, once.
+  /// L-19.7-11): one that asks to come back later is passed by until then, the
+  /// server too, which is waited for; of any other, nothing more of this file,
+  /// nor of another for an hour when it gave other bytes; a `403` first asks for
+  /// another grant, once.
   ///
   /// Throws [error] again when the server was the place: nothing comes after
   /// it.
   void failed(Place place, Exception error, {bool slow = false}) {
-    if (place.via == Via.server) {
+    final last = place.via == Via.server;
+    if (later.holds(place.url, error, server: last) != null) {
+      return;
+    }
+    if (last) {
       throw error;
     }
     if (error is IntegrityException) {
@@ -291,7 +328,7 @@ final class FileReader {
   /// Where it reads.
   final Route route;
   final Expected _expected;
-  final Pace _pace;
+  final Tuning _tuning;
 
   /// The offset after its last byte.
   final int _end;
@@ -316,7 +353,7 @@ final class FileReader {
   double _best = 0;
   bool _slow = false;
 
-  FileReader._(this._expected, this._again, this._end, this.route, this._pace)
+  FileReader._(this._expected, this._again, this._end, this.route, this._tuning)
     : _chunks = _again?.call();
 
   /// The whole file.
@@ -324,10 +361,10 @@ final class FileReader {
     Expected expected,
     ChunkList? index,
     Route route, [
-    Pace pace = const Pace(),
+    Tuning tuning = const Tuning(),
   ]) {
     // Without an index, nothing would tell which of two sources lied.
-    if (index != null && expected.size >= pace.measureFrom) {
+    if (index != null && expected.size >= tuning.measureFrom) {
       route.measure();
     }
     return FileReader._(
@@ -335,7 +372,7 @@ final class FileReader {
       index == null ? null : () => CheckedChunks(index),
       expected.size,
       route,
-      pace,
+      tuning,
     );
   }
 
@@ -347,13 +384,13 @@ final class FileReader {
     int start,
     int end,
     Route route, [
-    Pace pace = const Pace(),
+    Tuning tuning = const Tuning(),
   ]) : this._(
          expected,
          () => CheckedChunks.part(index, start, end),
          end,
          route,
-         pace,
+         tuning,
        );
 
   /// Whether each chunk is checked before it is given.
@@ -401,15 +438,15 @@ final class FileReader {
 
   /// What to ask, and of which place: 4 MiB of one that is measured, 64 MiB of
   /// a source, to the end of the last chunk they hold, and all that is left of
-  /// the server.
+  /// the server, unless a source may be asked again soon.
   Ask next() {
     final trial = route.trial();
     final place = trial ?? route.current();
     final limit = trial != null
-        ? _pace.measure
-        : place.via == Via.server
+        ? _tuning.measure
+        : place.via == Via.server && !route._waiting
         ? _end
-        : _pace.range;
+        : _tuning.range;
     final start = offset;
     final chunks = _chunks;
     final int end;
@@ -447,7 +484,7 @@ final class FileReader {
     }
     _windowBytes += length;
     _windowSeconds += waited;
-    if (_windowSeconds * 1e6 < _pace.silence.inMicroseconds) {
+    if (_windowSeconds * 1e6 < _tuning.silence.inMicroseconds) {
       return false;
     }
     final rate = _rateOf(_windowBytes, _windowSeconds);
@@ -471,15 +508,20 @@ final class FileReader {
     if (chunks != null) {
       final taken = chunks.take(data, at);
       if (taken.$1 != null) {
-        _served.add(ask.place);
+        _gave(ask.place);
       }
       return taken;
     }
     final rest = Uint8List.sublistView(data, at);
     _whole.add(rest);
     _size += rest.length;
-    _served.add(ask.place);
+    _gave(ask.place);
     return (rest, data.length);
+  }
+
+  void _gave(Place place) {
+    _served.add(place);
+    route.later.came(place.url);
   }
 
   /// The range is over.
@@ -492,7 +534,7 @@ final class FileReader {
       );
     }
     if (ask.place.via != Via.server &&
-        _got >= min(_pace.measure, _expected.size)) {
+        _got >= min(_tuning.measure, _expected.size)) {
       route.served(ask.place, _rateOf(_got, _waited));
     }
   }

@@ -756,6 +756,35 @@ void main() {
       expect(again.history?.since, '2026-12-23');
     });
 
+    test('no history holds what slows a console (L-5.10-64)', () async {
+      final desk = await _Desk.open(_uses(telemetryUses, historyDays: null));
+      Map<String, Object?> slow(int downloads) => _document({
+        ..._history,
+        'transfers': {
+          'first_week': '2026-W49',
+          'last_week': '2026-W52',
+          'groups': [
+            {
+              'link': 'wifi',
+              'bars': 1,
+              'downloads': downloads,
+              'rate': 9400000,
+              'slowed_by': {'network': 2},
+            },
+          ],
+        },
+      });
+      await desk.sent(201, slow(3));
+      await desk.sent(200, slow(4));
+      final kept = (await desk.entry()).telemetry!.transfers!;
+      expect(kept.groups.single.downloads, 4);
+      final held = (await desk.records.history(_lea))!;
+      expect(held.changes, isNotEmpty);
+      final text = jsonEncode(held);
+      expect(text, isNot(contains('9400000')));
+      expect(text, isNot(contains('transfers')));
+    });
+
     test(
       'of any length, where the server sets none (L-5.10-35, L-5.10-36)',
       () async {
