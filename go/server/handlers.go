@@ -436,8 +436,15 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) *Problem {
 		return s.fail(r, err)
 	}
 	if r.Method == http.MethodGet {
+		if p := s.sayPace(w, r, file); p != nil {
+			return p
+		}
 		// noted as the answer begins, so that a client that has read the file finds it in its activity
 		w = &noting{ResponseWriter: w, note: func() { s.noteDownload(r, id) }}
 	}
-	return s.serveFile(w, r, file)
+	p := s.serveFile(w, r, file)
+	if p != nil { // none of its bytes go
+		w.Header().Del(lantern.PaceHeader)
+	}
+	return p
 }

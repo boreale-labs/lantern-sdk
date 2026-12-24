@@ -43,6 +43,9 @@ func (c *Client) chunkIndex(ctx context.Context, ref *lantern.ChunksRef) ([]byte
 func (r *route) readRange(ctx context.Context, chunks []lantern.ChunkEntry, start, end int64) ([]byte, error) {
 	data := make([]byte, 0, end-start+1)
 	for done := 0; done < len(chunks); {
+		if err := r.wait(ctx); err != nil {
+			return nil, err
+		}
 		if r.needsGrant() {
 			r.renew(ctx)
 		}
@@ -196,6 +199,9 @@ func (c *Client) deltaDownload(ctx context.Context, app *lantern.App, path strin
 		os.Remove(part)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if asksForLater(err) != nil {
+			return nil, err // of the server, longer than the client waits: it would say so of the whole file too
 		}
 		var perr *lantern.ProblemError
 		if errors.Is(err, lantern.ErrChunkRefused) || errors.Is(err, lantern.ErrTransport) || errors.Is(err, lantern.ErrUnexpectedResponse) || errors.As(err, &perr) {

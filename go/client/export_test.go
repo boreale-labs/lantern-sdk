@@ -22,6 +22,12 @@ func (c *Client) HurryForTest(rng, measure, measureFrom int64, silence time.Dura
 	c.pace.rng, c.pace.measure, c.pace.measureFrom, c.pace.silence = rng, measure, measureFrom, silence
 }
 
+// SleepForTest replaces how the client lets time pass in a wait.
+func (c *Client) SleepForTest(sleep func(context.Context, time.Duration) error) { c.sleep = sleep }
+
+// RealSleepForTest is the one it uses.
+var RealSleepForTest = sleep
+
 // SetClockForTest replaces the clock of what is learnt.
 func (m *MirrorMemory) SetClockForTest(now func() time.Time) { m.now = now }
 

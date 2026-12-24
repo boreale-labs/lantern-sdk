@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	lantern "github.com/boreale-labs/lantern-sdk/go"
 )
 
 // Browsers (SPEC.md § 2.5): what a preflight may ask for, and what a page may read of an answer.
@@ -25,7 +27,7 @@ var corsHeaders = []string{
 var corsExposed = strings.Join([]string{
 	"Date", "ETag", "Content-Range", "Accept-Ranges", "Repr-Digest", "Retry-After", "WWW-Authenticate",
 	"Accept-Signature", "Upload-Offset", "Upload-Length", "Lantern-Chunk-Size", "Allow", "Deprecation",
-	"Sunset", "Link",
+	"Sunset", "Link", lantern.PaceHeader,
 }, ", ")
 
 // regexpOrigin is an origin as a browser writes it: a scheme, a host and a port, without a path.

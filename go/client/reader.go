@@ -121,6 +121,7 @@ func (r *route) pull(ctx context.Context, o *origin, start, end int64, k *collec
 	if err := checkRange(resp, start, end, r.app.Size, r.app.SHA256); err != nil {
 		return err
 	}
+	r.c.hear(r.app.SHA256, o.kind, resp.Header)
 	for asked := end - start + 1; w.got < asked; {
 		if w.slow {
 			return errSlow
@@ -134,6 +135,7 @@ func (r *route) pull(ctx context.Context, o *origin, start, end int64, k *collec
 				return err
 			}
 			if chunk != nil {
+				delete(r.later, o.url)
 				if err := keep(chunk); err != nil {
 					return &keepError{err}
 				}
@@ -236,12 +238,12 @@ func (f *fileReader) resume(part string) int64 {
 }
 
 // ask is what to ask next, and of which origin: a chunk or 4 MiB of a source that is measured, 64 MiB of a mirror, all
-// that is left of the server.
+// that is left of the server unless a source may be asked again soon.
 func (f *fileReader) ask() (o *origin, start, end int64, k *collector) {
 	limit := f.r.c.pace.measure
 	if o = f.r.onTrial(); o == nil {
 		o, limit = f.r.current(), f.r.c.pace.rng
-		if o.server() {
+		if o.server() && !f.r.waiting() {
 			limit = f.r.app.Size
 		}
 	}
@@ -265,6 +267,9 @@ func (f *fileReader) ask() (o *origin, start, end int64, k *collector) {
 func (f *fileReader) read(ctx context.Context, keep func([]byte) error, restart func() error) error {
 	for {
 		for f.hash.Size() < f.r.app.Size {
+			if err := f.r.wait(ctx); err != nil {
+				return err
+			}
 			if f.r.needsGrant() {
 				f.r.renew(ctx)
 			}
