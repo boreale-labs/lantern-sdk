@@ -130,6 +130,7 @@ export {
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";
 export { type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
+export { type Caller, TrustedProxies } from "./proxies.ts";
 export {
   countRankings,
   FEWEST_APPS,

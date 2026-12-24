@@ -52,6 +52,8 @@ export class ServerRequest {
   readonly scheme: string;
   readonly target: string;
   readonly remote: string;
+  /** Whether `remote` is known to be a proxy's address, which many clients share (proxies.ts). */
+  readonly remoteShared: boolean;
 
   constructor(init: {
     method: string;
@@ -62,6 +64,7 @@ export class ServerRequest {
     scheme?: string;
     target?: string;
     remote?: string;
+    remoteShared?: boolean;
   }) {
     this.method = init.method.toUpperCase();
     this.path = init.path;
@@ -71,13 +74,20 @@ export class ServerRequest {
     this.scheme = init.scheme ?? "https";
     this.target = init.target ?? "";
     this.remote = init.remote ?? "";
+    this.remoteShared = init.remoteShared ?? false;
   }
 
   /** A request from a target as sent (`/api/lantern/v1/apps?page_size=5`). */
   static fromTarget(
     method: string,
     target: string,
-    init: { headers?: Headers | Record<string, string>; body?: Uint8Array; scheme?: string; remote?: string } = {},
+    init: {
+      headers?: Headers | Record<string, string>;
+      body?: Uint8Array;
+      scheme?: string;
+      remote?: string;
+      remoteShared?: boolean;
+    } = {},
   ): ServerRequest {
     const q = target.indexOf("?");
     const rawPath = q < 0 ? target : target.slice(0, q);
