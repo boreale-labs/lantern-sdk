@@ -3,7 +3,7 @@
  * (https://lantern.boreale.dev/), for a browser and Node. This entry holds
  * nothing of Node's: the client over fetch(), the documents and their checks,
  * signatures, pinning, profiles and homebrew rules, events, grants, the mirrors they name
- * and peers, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
+ * and peers, what slows a download, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
  * adds the Node transport that pins keys, files and discovery;
  * `lantern-protocol/server`, the server toolkit.
  */
@@ -117,6 +117,8 @@ export {
   rankingOf,
   type TelemetrySections,
 } from "./telemetry.ts";
+export type { Heard, Pace } from "./transfers.ts";
+export * as transfers from "./transfers.ts";
 export * as variants from "./variants.ts";
 export {
   type InstallDecision,

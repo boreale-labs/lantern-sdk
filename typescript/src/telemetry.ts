@@ -22,14 +22,19 @@ import type {
   TelemetryHomebrew,
   TelemetryPlay,
   TelemetrySystem,
+  TelemetryTransfers,
 } from "./generated/models.ts";
+import { CAUSES, LINKS, STORAGES, WEEKS as TRANSFER_WEEKS } from "./transfers.ts";
 import { CORE_ID, HOMEBREW_ID, WORD } from "./vocabulary.ts";
+import { dayAt, weekOf, weekOfUtc } from "./weeks.ts";
+
+export { weekOf, weekOfUtc };
 
 /**
  * The sections and the uses this library knows, in the specification's order: a client neither sends nor agrees to
  * another (L-5.10-4).
  */
-export const SECTIONS = ["system", "apps", "homebrew", "play"] as const;
+export const SECTIONS = ["system", "apps", "homebrew", "play", "transfers"] as const;
 export const USES = ["view", "statistics", "messages", "rankings", "downloads", "history"] as const;
 /** One of these at least: `downloads` and `history` only add to them. */
 export const MAIN_USES = ["view", "statistics", "messages", "rankings"] as const;
@@ -73,28 +78,6 @@ export function rankingOf(section: Section): (typeof RANKINGS)[number] | undefin
 }
 
 // Weeks.
-
-/** Midnight, in UTC, of a day of the calendar; `month` from 1. */
-function dayAt(year: number, month: number, day: number): Date {
-  const at = new Date(0);
-  at.setUTCFullYear(year, month - 1, day); // not Date.UTC(), which reads 0 to 99 as 1900 to 1999
-  return at;
-}
-
-/** The ISO 8601 week of a day in UTC. */
-export function weekOfUtc(day: Date): string {
-  // The week is that of its Thursday, and so is its year.
-  const thursday = dayAt(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate());
-  thursday.setUTCDate(thursday.getUTCDate() + 4 - (thursday.getUTCDay() || 7));
-  const year = thursday.getUTCFullYear();
-  const week = Math.floor((thursday.getTime() - dayAt(year, 1, 1).getTime()) / DAY_MS / 7) + 1;
-  return `${String(year).padStart(4, "0")}-W${String(week).padStart(2, "0")}`;
-}
-
-/** The ISO 8601 week of a day, `2026-W52`, in this device's own time zone: `weekOf(new Date())` is the current one. */
-export function weekOf(day: Date): string {
-  return weekOfUtc(dayAt(day.getFullYear(), day.getMonth() + 1, day.getDate()));
-}
 
 /** The Monday of a week such as `2026-W52`, as a day (`2026-12-21`); undefined when there is no such week. */
 export function weekStart(week: unknown): string | undefined {
@@ -265,7 +248,53 @@ function readPlay(value: unknown, where: string): Doc {
   return { ...out, titles };
 }
 
-const READERS = { system: readSystem, apps: readApps, homebrew: readHomebrew, play: readPlay } as const;
+/**
+ * A cause this library does not know is left out, with a group of a link or a storage it does not know, and the rest is
+ * taken (L-5.10-63).
+ */
+function readTransfers(value: unknown, where: string): Doc {
+  const out = fields(value, where, { first_week: isWeek, last_week: isWeek, groups: isList });
+  const [first, last] = [weekStart(out["first_week"]) ?? "", weekStart(out["last_week"]) ?? ""];
+  const long = Date.parse(last) - Date.parse(first);
+  if (!(long >= 0 && long < TRANSFER_WEEKS * 7 * DAY_MS))
+    throw new DocumentError(`covers 1 to ${TRANSFER_WEEKS} weeks, first_week to last_week`, where);
+  const known = (words: readonly string[], word: unknown): boolean =>
+    word === undefined || words.includes(word as string);
+  const groups: Doc[] = [];
+  for (const [i, g] of list(out["groups"], `${where}.groups`).entries()) {
+    const at = `${where}.groups[${i}]`;
+    const group = fields(
+      g,
+      at,
+      { downloads: positive, rate: positive, slowed_by: isObject },
+      { link: matches(WORD), storage: matches(WORD), bars: upTo(3) },
+    );
+    if (!known(LINKS, group["link"]) || !known(STORAGES, group["storage"])) continue;
+    if (group["bars"] !== undefined && group["link"] !== "wifi")
+      throw new DocumentError("bars goes with the link wifi alone", at);
+    const slowed = Object.entries(group["slowed_by"] as Doc);
+    if (!slowed.every(([cause, n]) => WORD.test(cause) && positive(n)))
+      throw new DocumentError("a number of downloads, 1 or more, by cause", `${at}.slowed_by`);
+    const causes = slowed.filter(([cause]) => known(CAUSES, cause)) as [string, number][];
+    if (causes.reduce((sum, [, n]) => sum + n, 0) > (group["downloads"] as number))
+      throw new DocumentError("more downloads than the group has", `${at}.slowed_by`);
+    groups.push({ ...group, slowed_by: Object.fromEntries(causes) });
+  }
+  once(
+    groups.map((g) => `${g["link"]} ${g["storage"]}`),
+    `${where}.groups`,
+    "a link and storage",
+  );
+  return { ...out, groups };
+}
+
+const READERS = {
+  system: readSystem,
+  apps: readApps,
+  homebrew: readHomebrew,
+  play: readPlay,
+  transfers: readTransfers,
+} as const;
 
 /**
  * What a telemetry document says, checked as a server must (L-5.10-20) and without what SPEC.md § 5.10 does not define
@@ -577,6 +606,8 @@ export interface TelemetrySections {
   apps?: readonly TelemetryApp[] | undefined;
   homebrew?: readonly TelemetryHomebrew[] | undefined;
   play?: TelemetryPlay | undefined;
+  /** What slows the downloads: transfers.section(). */
+  transfers?: TelemetryTransfers | undefined;
 }
 
 /**

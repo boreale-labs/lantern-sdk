@@ -4,6 +4,7 @@ import type { DeltaOptions, RangeReader } from "./client_common.ts";
 import { ClientSources } from "./client_sources.ts";
 import { type DeltaReport, deltaDownload } from "./delta.ts";
 import type { DownloadSink } from "./download.ts";
+import { isLater } from "./later.ts";
 
 /** Differential updates (SPEC.md § 22). */
 export abstract class ClientDeltas extends ClientSources {
@@ -16,7 +17,8 @@ export abstract class ClientDeltas extends ClientSources {
    * SHA-256 as it comes (a source that fails is left for the next one, which is asked for the rest alone), then the whole file by its own, before it is committed. Nothing more than the file's size is
    * written nor more than each range asked for read. On any failure (no index, an index or a chunk that does not
    * check, a source that cannot give ranges) or when no chunk is found in the seeds, the file is read whole by
-   * downloadFile(), as without the family (L-22.3-4). `onDelta` is told what a delta download saved.
+   * downloadFile(), as without the family (L-22.3-4), unless the server asks to come back later than the client waits,
+   * or `onPace` stopped it: that error is thrown. `onDelta` is told what a delta download saved.
    *
    * What the sink holds of a download cut before (a `FileSink`'s `.part`, or the `.seed` of a resume cut in turn)
    * counts as one more seed: the chunks already there are taken from it, not read again, each still checked by
@@ -42,6 +44,7 @@ export abstract class ClientDeltas extends ClientSources {
       let reader: RangeReader | undefined;
       let index: ChunkList | undefined;
       let report: DeltaReport | undefined;
+      let ended: { error: unknown } | undefined; // reading the whole file would do no better
       try {
         report = await deltaDownload({
           file,
@@ -58,12 +61,18 @@ export abstract class ClientDeltas extends ClientSources {
           },
           readRange: async (start, end) => {
             reader ??= await this.rangeReader(file, index as ChunkList, rest);
-            return reader.read(start, end);
+            try {
+              return await reader.read(start, end);
+            } catch (error) {
+              if (this.stopped(error) || isLater(error)) ended = { error };
+              throw error;
+            }
           },
         });
       } finally {
         await reader?.close();
       }
+      if (ended !== undefined) throw ended.error;
       if (report !== undefined) {
         onDelta?.(report);
         return;

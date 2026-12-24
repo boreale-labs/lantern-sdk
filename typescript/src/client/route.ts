@@ -10,12 +10,14 @@ import { LanternError } from "../base.ts";
 import { toHex } from "../bytes.ts";
 import { ChunkCollector, type ChunkList, ChunkRefused } from "../chunks.ts";
 import { digestSha256 } from "../digest.ts";
-import { IntegrityError, TransportError, UnexpectedResponse } from "../errors.ts";
+import { IntegrityError, problemError, TransportError, UnexpectedResponse } from "../errors.ts";
 import type { Grant, GrantSource } from "../generated/models.ts";
 import { origin as originOf } from "../http.ts";
 import type { GrantPayload, Peer } from "../peers.ts";
 import type { Hasher, HasherFactory } from "../sha256.ts";
 import { afterSource, chooseSource, SOURCES_MEASURED } from "../sources.ts";
+import type { Heard, Pace } from "../transfers.ts";
+import { Later, paceOf } from "./later.ts";
 import type { TransportResponse } from "./transport.ts";
 
 /** Seconds a mirror that lied is left for other files too (L-19.7-10), and a rate is remembered. */
@@ -24,7 +26,7 @@ const REMEMBERED = 3600;
 const CHANGE = 60;
 
 /** What Annex B.19 advises to a client that reads from mirrors: bytes, seconds, and bytes per second. */
-export interface Pace {
+export interface Reading {
   /** What a request asks of a mirror, unless less is left. */
   range: number;
   /** What is asked of one that is measured. */
@@ -39,7 +41,7 @@ export interface Pace {
   renew: number;
 }
 
-export const PACE: Readonly<Pace> = {
+export const READING: Readonly<Reading> = {
   range: 64 << 20,
   measure: 4 << 20,
   measureFrom: 100_000_000,
@@ -135,7 +137,7 @@ export interface Origin {
 /** What a route asks of its client. */
 export interface RouteHost {
   file: { sha256: string; size: number };
-  pace: Pace;
+  reading: Reading;
   memory: MirrorMemory;
   /** The server's time, Unix seconds. */
   now(): number;
@@ -150,6 +152,14 @@ export interface RouteHost {
   /** Whether the sources the grant names are read. */
   named: boolean;
   failure(failure: SourceFailure): void;
+  /** The seconds the server is waited for when it asks to come back later (Annex B.2). */
+  patience: number;
+  /** Tells the app what an origin says of itself; what it throws stops the download. */
+  hear(heard: Heard): void;
+  /** Waits `seconds`, as `source` asked, and tells the app of it. */
+  pause(sha256: string, source: OriginKind, pace: Pace | undefined, seconds: number): Promise<void>;
+  /** Whether an error is the app's own, which stops the download. */
+  stopped(error: unknown): boolean;
 }
 
 /** A source that sends too slowly to go on with (Annex B.19). */
@@ -158,6 +168,8 @@ class TooSlow extends TransportError {}
 /** Says where to read one file. It is of one download. */
 export class Route {
   readonly host: RouteHost;
+  /** Who asked to come back later (Annex B.2). */
+  readonly later: Later;
   /** The origins passed by, and why. */
   readonly passed: { url: string; error: unknown }[] = [];
   /** Why the server gave no grant when it was last asked. */
@@ -175,6 +187,7 @@ export class Route {
 
   constructor(host: RouteHost) {
     this.host = host;
+    this.later = new Later(host.patience, host.memory.clock);
   }
 
   get peers(): readonly Peer[] {
@@ -197,7 +210,7 @@ export class Route {
         throw new IntegrityError(`grant: a file of ${grant.size} bytes, the document says ${this.host.file.size}`);
       this.#grant = grant;
       const left = grant.payload.exp - this.host.now();
-      this.#renewAt = grant.payload.exp - Math.min(this.host.pace.renew, left / 4);
+      this.#renewAt = grant.payload.exp - Math.min(this.host.reading.renew, left / 4);
     } catch (e) {
       if (!(e instanceof LanternError)) throw e;
       this.refusal = e;
@@ -243,13 +256,31 @@ export class Route {
     return [...this.sources(), ...others.filter((o) => !this.#left.has(o.url))];
   }
 
-  /** The origin to ask: the same while it serves, else the next one, and the server when none is left. */
+  /**
+   * The origin to ask: the same while it serves, else the next one, and the server when none is left. One that asked to
+   * come back later is passed by until then; when all did, the first that may be asked again.
+   */
   current(): Origin {
     const all = this.#before();
-    const o = all.find((a) => a.url === this.#at) ?? all[0];
-    if (o === undefined) return this.host.server;
-    this.#at = o.url;
+    const free = all.filter((o) => this.later.left(o.url) === 0);
+    const soonest = (a: Origin, b: Origin): Origin => (this.later.left(b.url) < this.later.left(a.url) ? b : a);
+    const o = free.find((a) => a.url === this.#at) ?? free[0] ?? all.reduce(soonest, this.host.server);
+    if (o.kind !== "server") this.#at = o.url;
     return o;
+  }
+
+  /** Whether an origin is only passed by for now: the server is then asked for a range, not for all the rest. */
+  waiting(): boolean {
+    return this.#before().some((o) => this.later.left(o.url) > 0);
+  }
+
+  /** Before each request: another grant when one is due, and the wait that everyone asked for. */
+  async ready(): Promise<void> {
+    if (this.needsGrant()) await this.renew();
+    if (this.onTrial() !== undefined) return;
+    const o = this.current();
+    const wait = this.later.left(o.url);
+    if (wait > 0) await this.host.pause(this.host.file.sha256, o.kind, this.later.pace(o.url), wait);
   }
 
   /**
@@ -268,7 +299,7 @@ export class Route {
   onTrial(): Origin | undefined {
     while (this.#trial.length > 0) {
       const o = this.sources().find((s) => s.url === this.#trial[0]);
-      if (o !== undefined) return o;
+      if (o !== undefined && this.later.left(o.url) === 0) return o;
       this.#tried();
     }
     return undefined;
@@ -300,11 +331,14 @@ export class Route {
   }
 
   /**
-   * What comes after an origin that failed (L-19.7-9 to L-19.7-11): nothing more of this file from it, and of any
-   * other for an hour when it gave other bytes than the server's; a 403 first asks for another grant, once. Throws
-   * `error` again when the server was the one: nothing comes after it.
+   * What comes after an origin that failed (L-19.7-9 to L-19.7-11): one that asks to come back later is passed by until
+   * then, the server too, which is waited for; any other gives nothing more of this file, and nothing of another for an
+   * hour when it gave other bytes than the server's; a 403 first asks for another grant, once. Throws `error` again
+   * when the server was the one, as nothing comes after it, or when the app stopped the download.
    */
   async failed(o: Origin, error: unknown, offset: number): Promise<void> {
+    if (this.host.stopped(error)) throw error;
+    if (this.later.holds(o.url, error, o.kind === "server") !== undefined) return;
     if (o.kind === "server" || !(error instanceof LanternError)) throw error;
     const lied = error instanceof IntegrityError;
     const status = error instanceof UnexpectedResponse ? error.status : undefined;
@@ -337,9 +371,9 @@ export class Route {
     chunks: readonly (readonly [number, string])[] | undefined,
     hash: HasherFactory,
   ): AsyncGenerator<Uint8Array, void, undefined> {
-    const { file, pace, memory } = this.host;
+    const { file, reading, memory } = this.host;
     const watch = new Watch(this, o);
-    const wait = o.kind === "server" ? undefined : pace.silence; // the server's own timeout is its transport's
+    const wait = o.kind === "server" ? undefined : reading.silence; // the server's own timeout is its transport's
     const asked = end - start + 1;
     let since = memory.clock();
     // A peer's first connection may ask the user (§ 19.6): that wait is not the peer's.
@@ -348,7 +382,11 @@ export class Route {
     if (o.kind === "peer") since = memory.clock();
     const body = response.body()[Symbol.asyncIterator]();
     try {
+      if (o.kind !== "server" && (response.status === 429 || response.status === 503))
+        throw problemError(response.status, new Uint8Array(), response.headers);
       checkRange(o.url, response, start, end, file);
+      const pace = paceOf(response.headers, o.kind === "server");
+      this.host.hear({ sha256: file.sha256, source: o.kind, pace, wait: 0 });
       const collector = chunks === undefined ? undefined : new ChunkCollector(chunks, { hash });
       for (;;) {
         const next = await patient(body.next(), wait);
@@ -410,22 +448,22 @@ class Watch {
   }
 
   count(n: number, waited: number): void {
-    const { pace } = this.#route.host;
+    const { reading } = this.#route.host;
     this.got += n;
     this.#waited += waited;
     this.#window.got += n;
     this.#window.waited += waited;
-    if (this.#from.kind === "server" || this.#window.waited < pace.silence) return;
+    if (this.#from.kind === "server" || this.#window.waited < reading.silence) return;
     const rate = this.#window.got / this.#window.waited;
     this.#window = { got: 0, waited: 0 };
-    this.slow = rate < pace.slowest || (rate < this.#best / 2 && this.#route.mayChange());
+    this.slow = rate < reading.slowest || (rate < this.#best / 2 && this.#route.mayChange());
     this.#best = Math.max(this.#best, rate);
   }
 
   /** Records the rate of an origin that gave all it was asked for, when that was enough to tell. */
   done(): void {
-    const { pace, file } = this.#route.host;
-    if (this.#from.kind === "server" || this.got < Math.min(pace.measure, file.size)) return;
+    const { reading, file } = this.#route.host;
+    if (this.#from.kind === "server" || this.got < Math.min(reading.measure, file.size)) return;
     this.#route.served(this.#from, this.got / Math.max(this.#waited, 1e-6));
   }
 }
@@ -482,7 +520,7 @@ export class FileReader {
     this.#factory = hash;
     this.#hash = hash();
     // Without an index, nothing would tell which of two sources lied.
-    if (index !== undefined && route.host.file.size >= route.host.pace.measureFrom) route.measure();
+    if (index !== undefined && route.host.file.size >= route.host.reading.measureFrom) route.measure();
   }
 
   /** The bytes given. */
@@ -511,13 +549,14 @@ export class FileReader {
 
   /**
    * What to ask next, and of which origin: a chunk or 4 MiB of a source that is measured, 64 MiB of a mirror, all that
-   * is left of the server.
+   * is left of the server, unless a mirror may be asked again soon.
    */
   #ask(): { o: Origin; start: number; end: number; chunks: [number, string][] | undefined } {
-    const { pace, file } = this.#route.host;
+    const { reading, file } = this.#route.host;
     const trial = this.#route.onTrial();
     const o = trial ?? this.#route.current();
-    const limit = trial !== undefined ? pace.measure : o.kind === "server" ? file.size : pace.range;
+    const rest = o.kind === "server" && !this.#route.waiting();
+    const limit = trial !== undefined ? reading.measure : rest ? file.size : reading.range;
     const start = this.done;
     if (this.#index === undefined) return { o, start, end: Math.min(start + limit, file.size) - 1, chunks: undefined };
     let end = start;
@@ -537,7 +576,7 @@ export class FileReader {
     const { file } = this.#route.host;
     for (;;) {
       while (this.done < file.size) {
-        if (this.#route.needsGrant()) await this.#route.renew();
+        await this.#route.ready();
         const { o, start, end, chunks } = this.#ask();
         const pieces = this.#route.pull(o, start, end, chunks, this.#factory);
         try {
@@ -551,6 +590,7 @@ export class FileReader {
             }
             if (next.done) break;
             this.#keep(next.value);
+            this.#route.later.came(o.url);
             this.#from.set(o.url, o);
             this.last = o;
             yield next.value;

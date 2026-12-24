@@ -349,6 +349,26 @@ agreed = agreed?.without("play");
 - What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and
   keeping telemetry out of its own backups.
 
+The section `transfers` says how fast the console downloads from this server and what slows it, without a game, a
+network or a day. The app measures its downloads; `transfers` picks the cause of each and makes the section:
+
+```ts
+import { telemetry, transfers } from "lantern-protocol";
+
+const done: transfers.Download = {
+  bytes: 4_200_000_000, // what this server and its mirrors gave, never a peer (`source` in onPace says which)
+  seconds: 512, // without the pauses, the console's sleep and the waits the server asked for
+  spent: { limited: 430, storage: 60 }, // by transfers.CAUSES; waiting for bytes is `network` when no pace was said
+  week: transfers.weekOf(new Date()),
+  link: "wifi",
+  bars: 2,
+  storage: "card",
+};
+transfers.slowedBy(done); // "limited": 70 % of the time or more
+if (transfers.counts(done)) kept.downloads.push(done); // 200 MB and 60 s at least; four weeks of them, on the device
+telemetry.document(plan, app, { transfers: transfers.section(kept.downloads, new Date()) });
+```
+
 ### Events
 
 ```ts
@@ -457,6 +477,8 @@ await client.downloadAppTo(app, "frostline.nsz", { onSource: (from) => console.l
   (the node transport checks it before it sends a byte; `fetch()` cannot, and leaves that mirror out); otherwise the CA
   store decides, and nobody is asked.
 - `{ named: false }` leaves them out. `downloadWithSeeds()` and `downloadPackage()` read from the same places.
+- One that answers `429`, or `503` with `Retry-After`, asks to come back later, which is no failure (Annex B.2): it is
+  passed by until then and asked again, the server serving meanwhile, and `onSourceFailure` hears nothing of it.
 - Each one left is told to `onSourceFailure`; without it, a mirror that lied goes to `console.warn`, the others to
   `console.debug`. A sink of your own may have `truncate(size)`, to keep what was right of a cut download.
 
@@ -679,6 +701,29 @@ consoleCheck(pack, "switch2", stated); // again, after it
 
 `preferVariant(variants, "switch2")` puts first the variants of an app made for this console. On the server,
 `makePackage()` gives the console the file states, and `addAppFile({ consoles })` an app's.
+
+### What slows a download
+
+A server or a mirror may say with a file's bytes that it holds them back, is busy or reads them from a slower place
+(`Lantern-Pace`, § 6.7), and a server may ask to come back later (`429`, or `503` with `Retry-After`). Both go to
+`onPace`:
+
+```ts
+const client = new NodeLanternClient(url, {
+  onPace: ({ source, pace, wait }) => {
+    if (cancelled) throw new Cancelled(); // stops the download with this error
+    if (wait > 0)
+      screen.later(wait); // once a second during a wait
+    else screen.pace = pace; // { word: "limited", on: "account", endsIn: 3600 }, "busy", "cold", or undefined
+  },
+});
+```
+
+- It is a hint for people: show it only once your app saw that the download waits for the network.
+- With `onPace`, a download waits for its server, the time it says or longer, and goes on from there. When the server
+  asks for more than `patience` seconds (600) without having given a byte, its error is thrown, with its `retryAfter`,
+  for your app to say when to try again.
+- Without `onPace`, nobody could stop that wait: the error is thrown at once.
 
 ### Differential updates
 
@@ -1161,6 +1206,8 @@ await app.telemetry.sweep(); // once a day
   document sent later under an agreement that ended gets `410`. A device's sign-out erases what it sent last, an
   account's deletion everything, and the owner's withdrawing of a use or a section what was kept for it.
   `SqliteTelemetryStore` overwrites what it erases, in its file and in its journal: keep the file out of your backups.
+- The section `transfers` (what slows a console's downloads) is asked for with the others unless `sections` leaves it out,
+  and no history holds it (L-5.10-64).
 - What is older than `days` goes when something is read or sent, and at `sweep()`.
 - Nothing of a document is logged, or said in an error. An entry past `entries` (64) for one account gets `413`, and none
   is dropped.
@@ -1248,6 +1295,28 @@ new LanternApp(library, {
 The first one named is the default: to have a mirror used, name it first, or alone. The server keeps eight at most,
 leaves out (and tells `onError`) an address or an `spki` that is not one, and names a private address to a caller of a
 private network alone. A function that fails costs no grant.
+
+### Saying what slows a file
+
+```ts
+import { LanternApp } from "lantern-protocol/server";
+
+new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Fleet shelf",
+  pace: (q) => {
+    // sha256, size, address, account, device: only what is true of these bytes, a limit not reached slows nobody
+    if (limits.slows(q.account)) return { word: "limited", on: "account", endsIn: limits.secondsLeft(q.account) };
+    return downloads.many() ? { word: "busy" } : undefined;
+  },
+});
+```
+
+The toolkit sends it as `Lantern-Pace` (§ 6.7) with the bytes of a file, never with a `HEAD`, shows it to the pages of
+`corsOrigins`, and tells whose limit it is to a caller with a token alone. It holds nothing back: the limit is your
+server's. Slow the bytes rather than refuse them; to have a client come back later all the same, throw
+`new HttpProblem(429, "slow_down", "Later.", { headers: { "Retry-After": "30" } })` in the function. One that fails in
+another way is told to `onError`, and costs no file.
 
 ### What the server says of itself
 
