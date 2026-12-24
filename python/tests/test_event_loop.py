@@ -186,7 +186,8 @@ def test_a_stream_wakes_at_the_event_of_another_process(tmp_path: Path, monkeypa
         async def run() -> bytes:
             stream = body.astream(asyncio.to_thread)
             assert b"event: ready" in await anext(stream)
-            threading.Timer(0.2, lambda: other.emit("save", {"b": 2}, str)).start()
+            # well after WATCH: a stream that waits in one go is still told
+            threading.Timer(0.6, lambda: other.emit("save", {"b": 2}, str)).start()
             found = await asyncio.wait_for(anext(stream), 5)
             await stream.aclose()
             return found
