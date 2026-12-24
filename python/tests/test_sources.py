@@ -280,6 +280,7 @@ class Setup:
 
 @pytest.fixture
 def setup(monkeypatch: pytest.MonkeyPatch) -> Iterator[Setup]:
+    pytest.importorskip("werkzeug")  # serve("flask") runs on it
     monkeypatch.setattr(reader, "RANGE", 4 * SIZE)
     monkeypatch.setattr(reader, "MEASURE", SIZE)
     # Chunks of 64 KiB, so that a small file has several.
