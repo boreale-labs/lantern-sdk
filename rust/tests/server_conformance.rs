@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use common::demo;
 use lantern_protocol::client::Entropy;
+use lantern_protocol::generated::models::GrantSource;
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::mdns::Responder;
 use lantern_protocol::server::rankings::period_of;
@@ -43,7 +44,7 @@ use lantern_protocol::server::{
     AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, MemoryAccounts,
     MemoryAppBackups, MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens,
     MessageParts, MessageStore, Options, PeersOptions, SaveOptions, Server, TelemetrySettings,
-    TelemetryStore, TokenRecord, Tokens, token_hash,
+    TelemetryStore, TokenRecord, Tokens, spread, token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
@@ -139,6 +140,7 @@ const REQUIRED: &[&str] = &[
     "cheats.text",
     "peers.handshake",
     "peers.grant",
+    "peers.sources",
     "deltas.index",
     "deltas.cut",
     "deltas.route",
@@ -278,7 +280,12 @@ fn options() -> Options {
     // The grant key is one of its own, never a device's.
     let mut seed = [0u8; 32];
     Counter.fill(&mut seed);
-    options.peers = Some(PeersOptions::new(DeviceKey::from_seed(seed)));
+    options.peers = Some(
+        PeersOptions::new(DeviceKey::from_seed(seed)).with_sources(Arc::new(|query| {
+            let url = format!("https://north.example.org/{}", query.sha256);
+            Ok(spread(vec![GrantSource::new(url)], query))
+        })),
+    );
     options
 }
 

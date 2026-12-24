@@ -38,6 +38,7 @@ pub mod ratings;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod signatures;
+pub mod sources;
 pub mod spki;
 pub mod static_library;
 pub mod sync;

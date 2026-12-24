@@ -330,6 +330,42 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   you asked an older peer for), and a reply whose `uid` is not a UUID is
   passed by.
 
+- **The mirrors a grant names** (SPEC.md § 19.7): a server may name, in the
+  answer to a file's grant, mirrors that serve it to the holder of that grant
+  (`Grant::sources`). `Sources::with_grant_sources` has `download_via` and
+  `download_app_via` try them first, in the server's order, then the peers, the
+  public mirrors and the server:
+
+  ```rust
+  let mirrors = HttpMirrors::default();          // http_transport, feature `http`
+  let memory = MirrorMemory::new();              // one per server, kept while the app runs
+  let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+  client.download_app_via(&app, &mut FileSink::new("frostline.nsz"), &sources)?;
+  ```
+
+  Nothing is taken on a mirror's word. It gets the grant and nothing else, over
+  a connection checked first: by the `spki` the server gave, else by the CA
+  store, and nobody is asked (L-19.7-6, L-19.7-18). The file is read as ranges
+  of 64 MiB; with the server's chunk index (the app's `chunks`,
+  `Sources::with_chunks` for another file) each chunk is checked before it is
+  kept, so that a source that lies, refuses, redirects, is silent for 10
+  seconds or slows down costs the chunk it was sending, and the next one goes on
+  from there. Without an index the file is checked at its end, and read again
+  without who gave it when it is wrong. The server's own failure is the only
+  error; what was checked by then stays in the sink for the next call.
+  `MirrorMemory` leaves a mirror that lied alone for an hour (L-19.7-10) and
+  keeps how fast each one was: for a file of 100 MB or more with an index, the
+  first three are measured with 4 MiB each of the file itself (L-19.7-20).
+  `sources` has what a client decides, checked against `vectors/sources.json`
+  (`usable_sources`, `source_trusted`, `after_source`, `choose_source`); a
+  transport of your own implements `SourceTransport`.
+
+- **Installing as it reads** (SPEC.md § 22.5): `Client::read_app_checked` (and
+  `read_checked`) hands an installer the file a chunk at a time, from the same
+  sources, each chunk held whole and checked by the server's index first. It
+  refuses a file without an index before it reads a byte, and only its `Ok`
+  makes the installation final: the whole file was checked too (L-22.5-3).
+
 - **Pinning peers** (SPEC.md § 19.6): a peer's certificate is its own, so the
   client pins it per peer `uid`, as it pins its server's. A peer that speaks
   HTTPS announces `spki` in its reply and DNS-SD record (`Peer::spki`), and
@@ -377,8 +413,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `format_sync_time`).
 
 - **Differential updates** (SPEC.md § 22, feature `deltas`): `chunks` is the
-  chunker `lantern-cdc-1` (`cut_file`, `gear`, `chunk_bounds`), a file's chunk
-  index (`build_chunk_index`, `chunks_ref_for`, `chunk_size_for`), the checks a
+  chunkers `lantern-cdc-1` (`cut_file`, `gear`, `chunk_bounds`) and
+  `lantern-fixed-1` (`Chunker::Fixed`, § 22.4), a file's chunk
+  index (`build_chunk_index`, `chunks_ref_for`, `chunk_size_for`, and
+  `index_file`, which hashes and cuts a file in one read), the checks a
   client makes before it uses one (`read_chunk_index`: bytes of the size and
   SHA-256 `chunks` gives, `schema` 1, a chunker it knows, its file's `sha256` and
   `size`, chunks of 1 byte to the chunker's most, 100,000 at most, their sizes
@@ -727,7 +765,16 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     `GET <base>/v1/grants/sha256/{hex}`: a grant, `peers.lifetime` seconds
     long (300 by default, 900 at most), for an app or a homebrew package the
     caller may read (its platform, its rating cap), `404` for any other file.
-    The library names its mirrors itself, in `mirrors`.
+    The library names its public mirrors itself, in `mirrors`; those that ask
+    for a grant (§ 19.7) are named by `PeersOptions::with_sources`, a function
+    asked for each grant (`SourceQuery`: the file, its size, the platform, the
+    caller's address and account). Name only a mirror that holds the file and
+    checked it (L-19.7-2), and go on serving the file: a mirror is a hint.
+    `spread` puts those that would do as well in an order that differs from one
+    caller to the next, the least busy first (L-19.7-19). An address or an
+    `spki` that is not one is left out, a private address is named to callers of
+    a private network alone (L-19.7-4), 8 at most, and a function that fails
+    costs no grant (`Options::on_error` is told).
   - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,
     scopes `sync.read` and `sync.write`): `wishes` and `installed`, read by
     pages and since a revision (`410` when the deletions that far back are
@@ -744,7 +791,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     bytes `chunks` gives the size and SHA-256 of, cached for good. A
     `MemoryLibrary` that is asked for `with_deltas` cuts each file as it takes
     it (`lantern-cdc-1`, at the size given or the one the file's length
-    suits; none for a file shorter than a chunk), sets the app's or package's
+    suits, or `lantern-fixed-1` of 4 MiB `with_chunker(Chunker::Fixed)`, for
+    files that mirrors serve and no update shares; none for a file shorter than a chunk), sets the app's or package's
     `chunks` and drops the index with the app. The handshake's `deltas` is
     the index's `schema`.
   - **The generator of static libraries** (`server::static_export`; SPEC.md
