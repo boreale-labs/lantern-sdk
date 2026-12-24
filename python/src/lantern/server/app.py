@@ -100,6 +100,9 @@ class LanternApp(
       § 19.3), which offers the family peers: grants for the files of the
       library, valid `grant_lifetime` seconds. Keep it, and keep it for
       grants alone: peers know its public key from the handshake.
+    - `sources`: names the mirrors that serve a file to the holder of its
+      grant (SPEC.md § 19.7), for the caller a SourceQuery describes; see
+      lantern.server.sources. The server still serves every file itself.
     - `sync`: a SyncStore (MemorySync is one), which offers the family sync
       (SPEC.md § 20) to the accounts with sync.read and sync.write.
     - `saves`: a SaveStore (MemorySaveStore, FileSaveStore), which offers

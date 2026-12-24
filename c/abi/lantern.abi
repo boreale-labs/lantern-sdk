@@ -196,7 +196,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 36
+define LANTERN_C_API_VERSION: 37
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -668,7 +668,12 @@ function lantern_grant_get_expires: lantern_str lantern_grant_get_expires(const 
 function lantern_grant_get_grant: lantern_str lantern_grant_get_grant(const lantern_grant*value)
 function lantern_grant_get_sha256: bool lantern_grant_get_sha256(const lantern_grant*value, uint8_t out[32])
 function lantern_grant_get_size: bool lantern_grant_get_size(const lantern_grant*value, uint64_t*out)
+function lantern_grant_get_sources_at: const lantern_grant_source*lantern_grant_get_sources_at(const lantern_grant*value, size_t index)
+function lantern_grant_get_sources_count: size_t lantern_grant_get_sources_count(const lantern_grant*value)
 function lantern_grant_key_of: lantern_status lantern_grant_key_of(const lantern_handshake*handshake, uint8_t out[32], lantern_error*error)
+function lantern_grant_source_get_load: lantern_str lantern_grant_source_get_load(const lantern_grant_source*value)
+function lantern_grant_source_get_spki: bool lantern_grant_source_get_spki(const lantern_grant_source*value, uint8_t out[32])
+function lantern_grant_source_get_url: lantern_str lantern_grant_source_get_url(const lantern_grant_source*value)
 function lantern_handshake_account_get_bound: bool lantern_handshake_account_get_bound(const lantern_handshake_account*value, bool*out)
 function lantern_handshake_account_get_name: lantern_str lantern_handshake_account_get_name(const lantern_handshake_account*value)
 function lantern_handshake_account_get_rating_cap: const lantern_rating_cap*lantern_handshake_account_get_rating_cap(const lantern_handshake_account*value)
@@ -1725,6 +1730,7 @@ opaque lantern_event_stream_state
 opaque lantern_file_sink
 opaque lantern_found_library
 opaque lantern_grant
+opaque lantern_grant_source
 opaque lantern_handshake
 opaque lantern_handshake_account
 opaque lantern_handshake_auth

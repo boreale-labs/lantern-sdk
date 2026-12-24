@@ -4716,6 +4716,27 @@ LANTERN_API lantern_str lantern_peer_reply_get_servers_at(const lantern_peer_rep
     return view(v->servers[index]);
 }
 
+LANTERN_API lantern_str lantern_grant_source_get_url(const lantern_grant_source* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->url) : empty_str();
+}
+
+LANTERN_API bool lantern_grant_source_get_spki(const lantern_grant_source* value, uint8_t out[32])
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->spki)
+        return false;
+    copy_digest(*v->spki, out);
+    return true;
+}
+
+LANTERN_API lantern_str lantern_grant_source_get_load(const lantern_grant_source* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->load) : empty_str();
+}
+
 LANTERN_API bool lantern_grant_get_sha256(const lantern_grant* value, uint8_t out[32])
 {
     const auto* v = as(value);
@@ -4744,6 +4765,20 @@ LANTERN_API lantern_str lantern_grant_get_expires(const lantern_grant* value)
 {
     const auto* v = as(value);
     return v ? view(v->expires) : empty_str();
+}
+
+LANTERN_API size_t lantern_grant_get_sources_count(const lantern_grant* value)
+{
+    const auto* v = as(value);
+    return v ? v->sources.size() : 0;
+}
+
+LANTERN_API const lantern_grant_source* lantern_grant_get_sources_at(const lantern_grant* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->sources.size())
+        return nullptr;
+    return wrap(&v->sources[index]);
 }
 
 LANTERN_API size_t lantern_sync_state_collections_get_extra_count(const lantern_sync_state_collections* value)

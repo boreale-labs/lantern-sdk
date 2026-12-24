@@ -11,6 +11,7 @@ from typing import Any, ClassVar, TypeAlias
 
 from lantern import _model as _m
 from lantern._base import JSONObject, JSONValue
+from lantern.sources import usable_sources
 from lantern.vocabulary import ASSETS, KINDS
 
 #: Genres of a title or a homebrew (SPEC.md § 7.1).
@@ -2241,7 +2242,7 @@ class ChunkIndex:
 
 @dataclass(kw_only=True, slots=True)
 class ChunkIndexChunker:
-    """How the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it.
+    """How the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two.
 
     From chunk-index/chunker.
     """
@@ -2405,7 +2406,7 @@ class DiscoveryRequest:
 
 @dataclass(kw_only=True, slots=True)
 class Grant:
-    """GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.
+    """GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.
 
     From grant.
     """
@@ -2415,9 +2416,10 @@ class Grant:
     size: int
     grant: str
     expires: str
+    sources: list[GrantSource] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "sha256", "size", "grant", "expires"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "sha256", "size", "grant", "expires", "sources"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Grant") -> Grant:
@@ -2428,6 +2430,7 @@ class Grant:
             size=_m.req(o, "size", where, _m.as_int),
             grant=_m.req(o, "grant", where, _m.as_str),
             expires=_m.req(o, "expires", where, _m.as_str),
+            sources=_m.opt(o, "sources", where, lambda v, w: [GrantSource.from_json(x, w) for x in usable_sources(v)]),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2438,6 +2441,43 @@ class Grant:
         out["size"] = self.size
         out["grant"] = self.grant
         out["expires"] = self.expires
+        if self.sources is not None:
+            out["sources"] = _m.json_list(x.to_json() for x in self.sources)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class GrantSource:
+    """A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+
+    From common.json#/$defs/source.
+    """
+
+    url: str
+    spki: str | None = None
+    load: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"url", "spki", "load"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "GrantSource") -> GrantSource:
+        o = _m.obj(data, where)
+        return cls(
+            url=_m.req(o, "url", where, _m.as_str),
+            spki=_m.opt(o, "spki", where, _m.as_str),
+            load=_m.opt(o, "load", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["url"] = self.url
+        if self.spki is not None:
+            out["spki"] = self.spki
+        if self.load is not None:
+            out["load"] = self.load
         out.update(self.extra)
         return out
 
@@ -5843,6 +5883,7 @@ __all__ = [
     "GENRES",
     "GPU_NAMES",
     "Grant",
+    "GrantSource",
     "Handshake",
     "HandshakeAuth",
     "HandshakePeers",

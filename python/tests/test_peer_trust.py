@@ -339,7 +339,7 @@ def test_the_connection_must_carry_the_key_that_was_decided(
     found = FoundPeer("127.0.0.1", peer.port, "/lantern", True, peer.uid, "Noor", 2, (UID,), spki)
     try:
         with _client(url, peer_pins=pins) as c:
-            [source] = c._sources(target, False, [found], None)
+            [source] = c._route(target, sources=False, mirrors=False, peers=[found], platform=None).sources()
             assert source.pin == spki
             transport = c._side_transport(True, source.pin)
             assert transport.pin == spki  # type: ignore[attr-defined]

@@ -121,6 +121,7 @@ DOCUMENTS = [
 NAMED = {
     "app": "App",
     "page": "AppsPage",
+    "source": "GrantSource",
     "image": "Image",
     "title": "Title",
     "homebrew": "Homebrew",
@@ -195,7 +196,8 @@ RAW_VALUES = {"EventData"}
 # Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
 # `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1), a
 # server is shown without what it says of itself (§ 4.2), and a message without a subject of a later kind (§ 5.9,
-# L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list; min_system has its own reader (src/lenient.cpp).
+# L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list; min_system and a grant's sources
+# (each read or skipped alone: § 19.7) have their own readers (src/lenient.cpp).
 IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject",
            "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets",
            "MessageBlock.runs", "MessageBlock.items", "MessageAction.platform", "MessageAction.title_id",
@@ -532,6 +534,9 @@ def bind_strict(field, target, where, depth=0):
             return f"bind_lenient(c, {target})"
         return f"({target}.emplace(c.allocator()), bind(c, *{target}))"
     if kind == "array":
+        if where == "Grant.sources":
+            # SPEC.md § 19.7, L-19.7-5: a source that is not of its form is skipped, the others and the grant kept
+            return f"bind_lenient(c, {target})"
         if field.present and depth == 0 and target.startswith("out."):
             plain = Field(field.json_name, "array", True, element=field.info["element"], max=field.info["max"])
             return f"({target}.emplace(c.allocator()), {bind_call(plain, '*' + target, where, depth)})"
@@ -788,6 +793,8 @@ def generate():
         header.append(f"[[nodiscard]] bool bind(BindContext& c, {name}& out);")
     header.append("// An app's `min_system` (§ 6.1): one that is not {version, exact} is ignored (src/lenient.cpp).")
     header.append("[[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);")
+    header.append("// A grant's `sources` (§ 19.7): those a client cannot use are left out (src/lenient.cpp).")
+    header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);")
     header.append("")
     header.append("// The documents, read with the `schema` rule: an empty optional for a newer schema.")
     writes = []

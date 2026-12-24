@@ -36,6 +36,7 @@ OUT = PACKAGE / "src" / "lantern" / "_generated"
 # "common#<def>" for a definition, then "/<property>" and "[]" for an array's items.
 NAMES = {
     "common#page": "AppsPage",
+    "common#source": "GrantSource",
     "common#title/players": "Players",
     "common#ratings[]": "Rating",
     "common#title/video": "Video",
@@ -86,6 +87,13 @@ IGNORED = {
     ("Message", "image"),
     ("Message", "actions"),
     ("Message", "targets"),
+    ("Grant", "sources"),
+}
+# Fields a hand-written reader takes item by item: a grant's sources, of which those a client cannot use are left out
+# and the others kept (SPEC.md § 19.7, L-19.7-5). The other generators ignore the field when an item is wrong, until
+# their library reads sources.
+OWN_READERS = {
+    ("Grant", "sources"): "lambda v, w: [GrantSource.from_json(x, w) for x in usable_sources(v)]",
 }
 # Fields of an open vocabulary, read through a property that maps what the
 # reader does not know to the value the specification says.
@@ -318,6 +326,7 @@ class Generator:
             "",
             "from lantern import _model as _m",
             "from lantern._base import JSONObject, JSONValue",
+            "from lantern.sources import usable_sources",
             "from lantern.vocabulary import ASSETS, KINDS",
             "",
         ]
@@ -385,7 +394,8 @@ class Generator:
         ]
         for f in model.fields:
             fn = "req" if f.required else "opt"
-            reader = f"_m.ignoring({f.type.reader})" if (model.name, f.key) in IGNORED else f.type.reader
+            own = OWN_READERS.get((model.name, f.key))
+            reader = own or (f"_m.ignoring({f.type.reader})" if (model.name, f.key) in IGNORED else f.type.reader)
             out.append(f'            {f.attr}=_m.{fn}(o, "{f.key}", where, {reader}),')
         out.append("            extra=_m.extras(o, cls.KEYS),")
         if nullables:

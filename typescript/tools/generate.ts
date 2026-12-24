@@ -34,6 +34,7 @@ const OUT = join(PACKAGE, "src", "generated");
 // "common#<def>" for a definition, then "/<property>" and "[]" for an array's items.
 const NAMES: Record<string, string> = {
   "common#page": "AppsPage",
+  "common#source": "GrantSource",
   "common#title/players": "Players",
   "common#ratings[]": "Rating",
   "common#title/video": "Video",
@@ -79,6 +80,7 @@ const IGNORED = new Set([
   "Message.image",
   "Message.actions",
   "Message.targets",
+  "Grant.sources",
 ]);
 // The vocabularies the schemas enumerate, by where they are.
 const VOCABULARIES: Record<string, [string, string[], string]> = {

@@ -103,6 +103,7 @@ from lantern.client.delta import (
     range_headers,
 )
 from lantern.client.download import Verifier
+from lantern.client.reader import SILENCE, FileReader, MirrorMemory, Route
 from lantern.client.shared import (
     SOURCE_FAILURES,
     Source,
@@ -115,7 +116,6 @@ from lantern.client.shared import (
     next_offset,
     opened_upload,
     part_path,
-    peer_sources,
     peers_to_ask,
     range_request,
     read_peer_spki,
@@ -201,6 +201,7 @@ class AsyncLanternClient:
         accept_language: str | None = None,
         base: str | None = None,
         timeout: float = 30.0,
+        mirror_memory: MirrorMemory | None = None,
     ) -> None:
         if token is not None and credentials is not None:
             raise ValueError("token or credentials, not both")
@@ -232,6 +233,8 @@ class AsyncLanternClient:
         #: connection cannot be trusted (an async or a sync callable; none: refuse, L-19.6-5).
         self.peer_pins: PeerPins = peer_pins if peer_pins is not None else MemoryPeerPins()
         self.peer_chooser = peer_chooser
+        #: What was learnt of the mirrors its grants name (SPEC.md § 19.7): who lied, how fast each is.
+        self.mirror_memory = mirror_memory or MirrorMemory()
         self._pinned_transports: dict[str, AsyncTransport] = {}
         self.timeout = timeout
         self.last_upload: str | None = None
@@ -266,14 +269,15 @@ class AsyncLanternClient:
 
     def _side_transport(self, peer: bool, pin: str | None = None) -> AsyncTransport:
         """The transport of mirrors (certificates checked) or of peers (a console's own key: nothing but a
-        grant goes there, SPEC.md § 19.4), the app's or one made on first use. A peer over HTTPS gets one that
-        trusts only the certificate carrying `pin` (§ 19.6), unless the app gave a `peer_transport`."""
+        grant goes there, SPEC.md § 19.4), the app's or one made on first use. With a `pin`, one that trusts
+        only the certificate carrying it: a peer over HTTPS (§ 19.6), unless the app gave a `peer_transport`, and
+        a grant's source whose server gave an `spki` (§ 19.7, L-19.7-6), whatever the app gave."""
         given = self._peer_transport if peer else self._mirror_transport
-        if given is not None:
+        if given is not None and (peer or pin is None):
             return given
         from lantern.client.httpx_transport import AsyncHttpxTransport
 
-        if peer and pin is not None:
+        if pin is not None:
             if pin not in self._pinned_transports:
                 self._pinned_transports[pin] = AsyncHttpxTransport(pin=pin)
                 self._own_side_transports.append(self._pinned_transports[pin])
@@ -1354,21 +1358,31 @@ class AsyncLanternClient:
             return target
         raise LanternError(f"{url}: the download could not be resumed")
 
-    async def _sources(
-        self, file: App | Package, mirrors: bool, peers: Sequence[FoundPeer], platform: str | None
-    ) -> list[Source]:
-        """LanternClient._sources(), awaited: (url, from a peer, headers) of the mirrors, then the peers."""
-        sources = mirror_sources(file, mirrors)
+    async def _grant_or_none(self, file: App | Package, platform: str | None) -> Grant | None:
+        try:
+            return await self.grant(file.sha256, file.size, platform=platform)
+        except (LanternError, ValueError):
+            return None
+
+    async def _route(
+        self, file: App | Package, *, sources: bool, mirrors: bool, peers: Sequence[FoundPeer], platform: str | None
+    ) -> Route:
+        """LanternClient._route(), awaited: the grant's sources, the mirrors, the peers, the server last."""
         vetted = await self.vet_peers(peers_to_ask(self.core.hello, peers))
-        if vetted:
-            if self.core.hello is None:
-                await self.handshake()
-            try:
-                grant = await self.grant(file.sha256, file.size, platform=platform)
-            except (LanternError, ValueError):
-                grant = None
-            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.url: v.spki for v in vetted})
-        return sources
+        if vetted and self.core.hello is None:
+            await self.handshake()
+        hello = self.core.hello
+        wanted = vetted or (sources and hello is not None and hello.peers is not None)
+        return Route(
+            file,
+            memory=self.mirror_memory,
+            now=self.core.now,
+            grant=await self._grant_or_none(file, platform) if wanted else None,
+            mirrors=mirror_sources(file, mirrors),
+            peers=[v.peer for v in vetted],
+            pins={v.peer.url: v.spki for v in vetted},
+            named=sources,
+        )
 
     async def vet_peers(self, peers: Sequence[FoundPeer]) -> list[VettedPeer]:
         """LanternClient.vet_peers(), awaited: the peers a grant may go to (SPEC.md § 19.6). Certificates are
@@ -1403,6 +1417,7 @@ class AsyncLanternClient:
         progress: Progress | None = None,
         system: str | None = None,
         on_system: OnSystem | None = None,
+        sources: bool = True,
     ) -> Path:
         """LanternClient.download_from(), awaited: an app's or a package's file from its mirrors and from
         peers first, then from the server (SPEC.md § 19), checked by the size and SHA-256 of the server's
@@ -1410,9 +1425,19 @@ class AsyncLanternClient:
         left for the next (L-19.1-3). No token, signature or cookie goes to a mirror or a peer; a peer gets
         a grant, asked for once (L-19.1-2). Plain HTTP only to a private network's address (L-19.2-1,
         L-19.4-6); at most 2 peers are tried (L-19.5-2). `system` and `on_system` (a function or a coroutine
-        function) say before anything is read that the device is below the app's `min_system` (L-6.1-8, L-6.1-9)."""
+        function) say before anything is read that the device is below the app's `min_system` (L-6.1-8, L-6.1-9).
+        With `sources`, the mirrors the file's grant names come first (§ 19.7), read as ranges, each chunk checked
+        by the server's index, and left for the next one, then for the server, without anything raised."""
         await self._check_system(file, system, on_system)
-        for source in await self._sources(file, mirrors, peers, platform):
+        route = await self._route(file, sources=sources, mirrors=mirrors, peers=peers, platform=platform)
+        if file.size and route.named():
+            try:
+                return await self._download_route(file, dest, route, platform, progress)
+            except IntegrityError:  # its index does not agree with its document: the whole file, L-22.3-4
+                return await self.download(
+                    file.file, dest, sha256=file.sha256, size=file.size, resume=False, progress=progress
+                )
+        for source in route.sources():
             try:
                 return await self._download_source(
                     source.url,
@@ -1426,6 +1451,78 @@ class AsyncLanternClient:
             except SOURCE_FAILURES:
                 continue
         return await self.download(file.file, dest, sha256=file.sha256, size=file.size, resume=False, progress=progress)
+
+    async def read_checked(
+        self,
+        file: App | Package,
+        *,
+        mirrors: bool = True,
+        peers: Sequence[FoundPeer] = (),
+        platform: str | None = None,
+        sources: bool = True,
+    ) -> AsyncGenerator[bytes]:
+        """LanternClient.read_checked(), awaited: a file a chunk at a time for an installer (SPEC.md § 22.5),
+        each checked by the server's index before it is given; IntegrityError at the end when the whole is not
+        the document's (L-22.5-1 to L-22.5-4)."""
+        index = await self.chunk_index(file)
+        route = await self._route(file, sources=sources, mirrors=mirrors, peers=peers, platform=platform)
+        async with aclosing(self._read_route(FileReader(file, index, route), platform)) as bodies:
+            async for body in bodies:
+                if body is not None:
+                    yield body
+
+    async def _read_route(self, reader: FileReader, platform: str | None) -> AsyncGenerator[bytes | None]:
+        """LanternClient._read_route(), awaited."""
+        file, route = reader.file, reader.route
+        while True:
+            while not reader.finished:
+                if route.needs_grant():
+                    route.granted(await self._grant_or_none(file, platform))
+                source, start, end = reader.next()
+                try:
+                    async with aclosing(self._range(file=file, source=source, start=start, end=end)) as blocks:
+                        async for data in blocks:
+                            for body in reader.feed(data):
+                                yield body
+                            reader.mark()
+                    reader.ended()
+                except SOURCE_FAILURES as e:
+                    reader.failed(e)
+            if reader.finish():
+                return
+            yield None
+
+    async def _download_route(
+        self, file: App | Package, dest: str | Path, route: Route, platform: str | None, progress: Progress | None
+    ) -> Path:
+        """LanternClient._download_route(), awaited."""
+        try:
+            index = await self.chunk_index(file) if file.chunks is not None else None
+        except (LanternError, ValueError):
+            index = None
+        reader, part = FileReader(file, index, route), part_path(dest)
+        kept = await asyncio.to_thread(reader.resume, part)
+        f = await asyncio.to_thread(_open, part, "ab" if kept else "wb")
+        try:
+            try:
+                await asyncio.to_thread(f.truncate, kept)
+                async with aclosing(self._read_route(reader, platform)) as bodies:
+                    async for body in bodies:
+                        if body is None:
+                            f.seek(0)
+                            await asyncio.to_thread(f.truncate)
+                            continue
+                        await asyncio.to_thread(f.write, body)
+                        if progress is not None:
+                            progress(reader.offset, file.size)
+            finally:
+                await asyncio.to_thread(f.close)
+        except BaseException as e:
+            if index is None or isinstance(e, IntegrityError):
+                await asyncio.to_thread(part.unlink, missing_ok=True)
+            raise
+        await asyncio.to_thread(_files.commit_part, part, dest)
+        return Path(dest)
 
     async def _check_system(self, file: App | Package, system: str | None, on_system: OnSystem | None) -> None:
         """What a client does about `min_system` before it downloads (SPEC.md § 6.1, L-6.1-8, L-6.1-9)."""
@@ -1466,6 +1563,7 @@ class AsyncLanternClient:
         progress: Progress | None = None,
         system: str | None = None,
         on_system: OnSystem | None = None,
+        sources: bool = True,
     ) -> Path:
         """LanternClient.download_delta(), awaited: an app's or a package's file put together from `seeds`
         (bytes, or the paths of files) and the ranges of the file they lack (SPEC.md § 22.3), each chunk and
@@ -1491,11 +1589,14 @@ class AsyncLanternClient:
                     platform=platform,
                     progress=progress,
                     report=report,
+                    named=sources,
                 )
             except (LanternError, ValueError, OSError) as e:
                 await asyncio.to_thread(part.unlink, missing_ok=True)
                 self.last_delta = delta_failure(e)
-        return await self.download_from(file, dest, mirrors=mirrors, peers=peers, platform=platform, progress=progress)
+        return await self.download_from(
+            file, dest, mirrors=mirrors, peers=peers, platform=platform, progress=progress, sources=sources
+        )
 
     async def _delta(
         self,
@@ -1509,6 +1610,7 @@ class AsyncLanternClient:
         platform: str | None,
         progress: Progress | None,
         report: DeltaReport,
+        named: bool,
     ) -> Path:
         index = await self.chunk_index(file)
         left = await asyncio.to_thread(claim_leftover, dest)
@@ -1519,13 +1621,13 @@ class AsyncLanternClient:
             assembly.report = report
             if not assembly.shares:
                 raise NothingShared("no chunk of the seeds is in the file")
-            sources = [*await self._sources(file, mirrors, peers, platform), Source(file.file, None, {})]
+            route = await self._route(file, sources=named, mirrors=mirrors, peers=peers, platform=platform)
             f = await asyncio.to_thread(_open, part, "wb")
             try:
                 for read, group in assembly.groups:
                     if read:
                         await self._read_group(
-                            file=file, assembly=assembly, group=group, sources=sources, out=f, progress=progress
+                            assembly=assembly, group=group, route=route, out=f, platform=platform, progress=progress
                         )
                         continue
                     for piece in group:
@@ -1546,30 +1648,23 @@ class AsyncLanternClient:
     async def _read_group(
         self,
         *,
-        file: App | Package,
         assembly: Assembly,
         group: list[Piece],
-        sources: list[Source],
+        route: Route,
         out: BinaryIO,
+        platform: str | None,
         progress: Progress | None,
     ) -> None:
         """LanternClient._read_group(), awaited."""
-        done = 0
-        last: LanternError | None = None
-        for source in sources:
-            rest = group[done:]
+        done, file = 0, route.file
+        while done < len(group):
+            if route.needs_grant():
+                route.granted(await self._grant_or_none(file, platform))
+            source, rest = route.current(), group[done:]
             collector = Collector(rest)
             start, end = group_window(rest)
             try:
-                chunks = self._range(
-                    file=file,
-                    url=source.url,
-                    from_peer=source.peer,
-                    pin=source.pin,
-                    headers=source.headers,
-                    start=start,
-                    end=end,
-                )
+                chunks = self._range(file=file, source=source, start=start, end=end)
                 async with aclosing(chunks):
                     async for data in chunks:
                         for piece, body in collector.feed(data):
@@ -1580,32 +1675,21 @@ class AsyncLanternClient:
                                 progress(assembly.hasher.size, file.size)
                 collector.finish()
                 assembly.report.ranges += 1
-                return
             except SOURCE_FAILURES as e:
-                last = e
-        raise last or UnexpectedResponse("no source for a range")
+                route.failed(source, e)
 
-    async def _range(
-        self,
-        *,
-        file: App | Package,
-        url: str,
-        from_peer: bool | None,
-        pin: str | None = None,
-        headers: dict[str, str],
-        start: int,
-        end: int,
-    ) -> AsyncGenerator[bytes]:
-        """LanternClient._range(): the bytes `start` to `end` of the file at `url` as they arrive, 206 of
-        exactly that range, no more (L-22.3-3). `from_peer` None: the server, with the client's credentials."""
-        if from_peer is None:
+    async def _range(self, *, file: App | Package, source: Source, start: int, end: int) -> AsyncGenerator[bytes]:
+        """LanternClient._range(): the bytes `start` to `end` of the file at `source` as they arrive, 206 of
+        exactly that range, no more (L-22.3-3). The server alone gets the client's credentials."""
+        url, timeout = source.url, self.timeout
+        if source.peer is None:
             request = self.core.prepare("GET", self.core.url(url), headers=range_headers(start, end))
             transport = self.transport
         else:
-            request = range_request(self.core.user_agent, url, headers, start, end)
-            transport = self._side_transport(from_peer, pin)
+            request = range_request(self.core.user_agent, url, source.headers, start, end)
+            transport, timeout = self._side_transport(source.peer, source.pin), min(timeout, SILENCE)
         span = Span(url, start, end)
-        async with await transport.send(request, timeout=self.timeout) as response:
+        async with await transport.send(request, timeout=timeout) as response:
             if response.status >= 400:
                 raise self.core.error(url, response.status, response.headers, await _error_body(response))
             check_range(

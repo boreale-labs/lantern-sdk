@@ -5918,6 +5918,39 @@ bool bind(BindContext& c, PeerReply& out)
     return true;
 }
 
+bool bind(BindContext& c, GrantSource& out)
+{
+    if (!c.begin_object("GrantSource"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "url")
+        {
+            if (!c.once(seen, 0, "GrantSource.url") || !c.string(out.url, 4096, "GrantSource.url"))
+                return false;
+        }
+        else if (key == "spki")
+        {
+            if (!c.once(seen, 1, "GrantSource.spki") || !c.digest(out.spki, "GrantSource.spki"))
+                return false;
+        }
+        else if (key == "load")
+        {
+            if (!c.once(seen, 2, "GrantSource.load") || !c.string(out.load, 4096, "GrantSource.load"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "GrantSource.url", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Grant& out)
 {
     if (!c.begin_object("Grant"))
@@ -5944,6 +5977,11 @@ bool bind(BindContext& c, Grant& out)
         else if (key == "expires")
         {
             if (!c.once(seen, 3, "Grant.expires") || !c.string(out.expires, 4096, "Grant.expires"))
+                return false;
+        }
+        else if (key == "sources")
+        {
+            if (!c.once(seen, 4, "Grant.sources") || !bind_lenient(c, out.sources))
                 return false;
         }
         else if (!c.skip())

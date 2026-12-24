@@ -1066,7 +1066,7 @@ func (m *ChunkIndex) UnmarshalJSON(data []byte) error { return model.Decode(data
 // MarshalJSON writes ChunkIndex with the fields it kept.
 func (m ChunkIndex) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// ChunkIndexChunker is how the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it.
+// ChunkIndexChunker is how the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two.
 //
 // From chunk-index/chunker.
 type ChunkIndexChunker struct {
@@ -1144,15 +1144,16 @@ func (m *DiscoveryRequest) UnmarshalJSON(data []byte) error { return model.Decod
 // MarshalJSON writes DiscoveryRequest with the fields it kept.
 func (m DiscoveryRequest) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// Grant is GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.
+// Grant is GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.
 //
 // From grant.
 type Grant struct {
-	Schema  int64  `json:"schema" lantern:"required"`
-	SHA256  string `json:"sha256" lantern:"required"`
-	Size    int64  `json:"size" lantern:"required"`
-	Grant   string `json:"grant" lantern:"required"`
-	Expires string `json:"expires" lantern:"required"`
+	Schema  int64         `json:"schema" lantern:"required"`
+	SHA256  string        `json:"sha256" lantern:"required"`
+	Size    int64         `json:"size" lantern:"required"`
+	Grant   string        `json:"grant" lantern:"required"`
+	Expires string        `json:"expires" lantern:"required"`
+	Sources []GrantSource `json:"sources" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1162,6 +1163,23 @@ func (m *Grant) UnmarshalJSON(data []byte) error { return model.Decode(data, m) 
 
 // MarshalJSON writes Grant with the fields it kept.
 func (m Grant) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// GrantSource is A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+//
+// From common.json#/$defs/source.
+type GrantSource struct {
+	URL  string  `json:"url" lantern:"required"`
+	SPKI *string `json:"spki"`
+	Load *string `json:"load"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads GrantSource, keeping the fields it does not know.
+func (m *GrantSource) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes GrantSource with the fields it kept.
+func (m GrantSource) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Handshake is GET /.well-known/lantern and GET <base>/v1/ (SPEC.md § 4.2).
 //

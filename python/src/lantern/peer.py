@@ -4,7 +4,7 @@ holders of a grant of its server.
 
     python -m lantern.peer --folder DIR --server https://shelf.example.org/ \\
         [--token T --key-file FILE] [--pin SPKI] [--host 192.168.1.20] [--port 47116] \\
-        [--slots 2] [--name NAME] [--discovery] [--dns-sd] [--tls-cert C --tls-key K]
+        [--slots 2] [--name NAME] [--mirror] [--discovery] [--dns-sd] [--tls-cert C --tls-key K]
 
 It reads its server's handshake (the server's uid, and `peers.key`, the key
 its grants verify by) and its listings of apps and homebrew, as the client
@@ -23,7 +23,9 @@ from one address (L-19.4-4); problems as § 12 says, without
 WWW-Authenticate (L-19.4-5). It answers its own networks only (L-19.4-3):
 loopback and § 19.2's private ones. With --discovery it answers the
 discovery datagram that asks for peers (§ 19.5); with --dns-sd it
-advertises `_lantern-peer._tcp` (the `dnssd` extra).
+advertises `_lantern-peer._tcp` (the `dnssd` extra). With --mirror it is
+instead a mirror its server names in its grants (§ 19.7): the same files,
+to whoever holds a grant, on any network.
 
 Plain HTTP only on a loopback or private address (§ 19.4); give
 --tls-cert and --tls-key elsewhere. It is off unless its user turns it on:
@@ -63,6 +65,8 @@ from lantern.uid import check_uid, new_uid
 BASE = "/lantern"
 PEER_PORT = 47116
 SLOTS = 2
+#: What a mirror may serve at once.
+MIRROR_SLOTS = 256
 #: Requests per address, per second (SPEC.md § 19.4: a few).
 RATE = (10, 1.0)
 _PATH = re.compile(r"/v1/blobs/sha256/([0-9a-f]{64})")
@@ -146,8 +150,11 @@ class Peer(ThreadingHTTPServer):
         uid: str | None = None,
         quiet: bool = True,
         rate: tuple[int, float] = RATE,
+        mirror: bool = False,
     ) -> None:
-        host = address[0]
+        """`mirror`: serve as a mirror its server names in its grants (SPEC.md § 19.7) instead of a peer of the LAN:
+        whoever holds a grant is answered, on any network, and `slots` may be up to MIRROR_SLOTS. Behind a reverse
+        proxy every request comes from one address: raise `rate` with it."""
         if tls is not None and (spki is None or not SHA256_HEX.match(spki)):
             raise ValueError(
                 "a peer that speaks HTTPS gives `spki`, the SHA-256 of its certificate's key (SPEC.md § 19.5)"
@@ -157,8 +164,9 @@ class Peer(ThreadingHTTPServer):
         host = address[0]
         if tls is None and host not in ("0.0.0.0", "::") and not is_private(host):  # noqa: S104 - its networks
             raise ValueError("plain HTTP only on a loopback or private address: give a TLS context")
-        if not 1 <= slots <= 8:
-            raise ValueError("slots is 1 to 8 (SPEC.md § 19.5)")
+        if not 1 <= slots <= (MIRROR_SLOTS if mirror else 8):
+            raise ValueError(f"slots is 1 to 8 (SPEC.md § 19.5), to {MIRROR_SLOTS} for a mirror")
+        self.mirror = mirror
         if ":" in host:
             self.address_family = socket.AF_INET6
         super().__init__(address, _Handler)
@@ -186,7 +194,7 @@ class Peer(ThreadingHTTPServer):
 
     def answer(self, request: ServerRequest) -> ServerResponse:
         """The answer to a request; ProblemError for a refusal."""
-        if not is_private(request.remote):
+        if not self.mirror and not is_private(request.remote):
             raise ProblemError(403, "forbidden", "A peer answers its own networks only.")
         wait = self.limiter.hit(request.remote)
         if wait:
@@ -241,7 +249,9 @@ class Peer(ThreadingHTTPServer):
 
     def reply(self, data: bytes, address: str, limiter: Limiter) -> bytes | None:
         """The reply to a discovery datagram (SPEC.md § 19.5): only to one that asks for peers, from this
-        device's networks; None otherwise."""
+        device's networks; None otherwise, and from a mirror, which its server names."""
+        if self.mirror:
+            return None
         if len(data) > DATAGRAM or not is_private(address):
             return None
         try:
@@ -386,10 +396,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pin", help="the SHA-256 of the server's key, pinned at pairing (SPEC.md § 5.3)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=PEER_PORT)
-    p.add_argument("--slots", type=int, default=SLOTS, help="downloads at once, 1 to 8")
+    p.add_argument("--slots", type=int, default=SLOTS, help="downloads at once, 1 to 8 (256 with --mirror)")
     p.add_argument("--name", default=(socket.gethostname()[:64] or "Lantern peer"))
     p.add_argument("--tls-cert")
     p.add_argument("--tls-key")
+    p.add_argument(
+        "--mirror",
+        action="store_true",
+        help="serve any network, as a mirror the server names in its grants (SPEC.md § 19.7)",
+    )
     p.add_argument("--discovery", action="store_true", help="answer discovery datagrams that ask for peers")
     p.add_argument("--discovery-port", type=int, default=PORT)
     p.add_argument(
@@ -400,8 +415,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dns-sd", action="store_true", help="advertise _lantern-peer._tcp (the dnssd extra)")
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
-    if not 1 <= args.slots <= 8:
-        p.error("--slots is 1 to 8")
+    if not 1 <= args.slots <= (MIRROR_SLOTS if args.mirror else 8):
+        p.error(f"--slots is 1 to 8, to {MIRROR_SLOTS} with --mirror")
+    if args.mirror and (args.discovery or args.dns_sd):
+        p.error("a mirror is named by its server, not found on the network: no --discovery nor --dns-sd")
     key = DeviceKey.from_b64(Path(args.key_file).read_text(encoding="ascii").strip()) if args.key_file else None
     with LanternClient(args.server, user_agent="LanternPythonPeer/1.0", token=args.token, key=key, pin=args.pin) as c:
         uid, grant, wanted = server_files(c)
@@ -430,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
             tls=tls,
             spki=spki,
             quiet=args.quiet,
+            mirror=args.mirror,
         )
     except ValueError as e:
         p.error(str(e))
