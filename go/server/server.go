@@ -105,6 +105,10 @@ type Options struct {
 	// twice: past it, a signed request answers 429 `slow_down`. Default 200 000, about 330 a second
 	// sustained with the default Skew, at some 250 bytes each. One device holds a tenth of it at most.
 	NonceLimit int
+	// NonceNetworkLimit is how many of them one network holds (an IPv4 address, an IPv6 /64), a quarter of NonceLimit by
+	// default. Raise it where many devices come by one address; behind a proxy, name it instead (TrustedProxies). An
+	// address known to be a proxy's has no such limit.
+	NonceNetworkLimit int
 	// Verify is the server's approval page (SPEC.md § 5.2): a path on its origin (the default, /pair)
 	// or an absolute URL. The server answers a path itself with a page that shows the code and the
 	// fingerprint and approves nothing; Approval replaces it.
@@ -124,7 +128,12 @@ type Options struct {
 	// Scheme is the scheme of the origin when TLS ends before the server ("https"), for the
 	// addresses a signature covers and the approval page's; by default https over TLS, else http.
 	Scheme string
-	// ClientAddr names the address a request's limits (pairing) count against; by default its peer's.
+	// TrustedProxies are the networks of the reverse proxies in front of the server ("10.0.0.0/8", "192.0.2.7"): the
+	// limits by address (pairing, event streams, remembered signatures) then count a client by its X-Forwarded-For
+	// address, as far as these proxies vouch for it. None by default: a client's own header never picks its address.
+	TrustedProxies []string
+	// ClientAddr names the address a request's limits count against, in place of TrustedProxies, for a proxy that says
+	// it otherwise: the client's, never the proxy's, which would hold all its clients to one network's share.
 	ClientAddr func(*http.Request) string
 	// CheatWrites lets a token with the scope `cheats.write` write cheat sets (SPEC.md § 10), when the Library
 	// implements CheatWriter; without it, POST, PUT and DELETE answer 405.
@@ -187,7 +196,7 @@ type Options struct {
 	GrantLifetime int
 	// Sources names, in the answer to a grant, the mirrors that hold the file and take the grant (SPEC.md § 19.7): a
 	// client reads there first, checks what it reads, and comes back to this server when they fail. It needs GrantKey.
-	// One at a private address is given to a caller of a private network alone: behind a proxy, set ClientAddr.
+	// One at a private address is given to a caller of a private network alone: behind a proxy, name it in TrustedProxies.
 	Sources SourceNamer
 	// Sync is where the server keeps its accounts' sync data (SPEC.md § 20), offered with the scopes `sync.read` and
 	// `sync.write` when Accounts is set.
@@ -230,6 +239,7 @@ type Server struct {
 	fingerprint  string
 	schemeName   string
 	addrOf       func(*http.Request) string
+	proxies      trustedProxies
 	desk         *PairingDesk
 	nonces       *nonces
 	pairLimit    *limiter

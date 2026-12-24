@@ -24,7 +24,8 @@ type SourceQuery struct {
 	Size   int64
 	// Platform is the one the caller named, empty when it named none.
 	Platform string
-	// Address is the caller's network address, as the server sees it, or as Options.ClientAddr names it.
+	// Address is the caller's network address, as the server sees it, behind the proxies Options.TrustedProxies names,
+	// or as Options.ClientAddr says.
 	Address string
 	// Account and DeviceID are the caller's, empty for an anonymous one.
 	Account, DeviceID string
@@ -75,13 +76,14 @@ func (s *Server) sourcesFor(r *http.Request, c *caller, platform, sha string, si
 	if s.sources == nil {
 		return nil
 	}
-	q := SourceQuery{SHA256: sha, Size: size, Platform: platform, Address: s.callerAddr(r), Account: c.name, DeviceID: c.deviceID}
+	address, shared := s.callerAddr(r)
+	q := SourceQuery{SHA256: sha, Size: size, Platform: platform, Address: address, Account: c.name, DeviceID: c.deviceID}
 	named, err := s.nameSources(r.Context(), q)
 	if err != nil {
 		slog.Error("lantern: the sources of a grant could not be named", "error", err)
 		return nil
 	}
-	near := lantern.PlainHTTPToPeer(q.Address)
+	near := !shared && lantern.PlainHTTPToPeer(address) // a proxy's address says nothing of who is behind it
 	var out lantern.GrantSources
 	for _, source := range named {
 		if !lantern.SourceUsable(source) {

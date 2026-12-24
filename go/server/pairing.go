@@ -456,25 +456,19 @@ func (s *Server) verifyURL(r *http.Request) (string, *Problem) {
 // clientAddr is the address a request counts against: its caller's. An IPv4-mapped IPv6 address counts as its IPv4 one
 // and any other IPv6 address as its /64, since a network hands a host a whole /64 and a limit per full address is one a
 // client walks around.
-func (s *Server) clientAddr(r *http.Request) string { return limiterKey(s.callerAddr(r)) }
+func (s *Server) clientAddr(r *http.Request) string {
+	address, _ := s.callerAddr(r)
+	return limiterKey(address)
+}
 
-// callerAddr is the network address of a request's caller: its peer's, or what the application names. An IPv4-mapped
-// IPv6 address is given as its IPv4 one.
-func (s *Server) callerAddr(r *http.Request) string {
-	var host string
-	if s.addrOf != nil {
-		host = s.addrOf(r)
-	} else {
-		host = r.RemoteAddr
-		if i := strings.LastIndex(host, ":"); i >= 0 {
-			host = host[:i]
-		}
-		host = strings.Trim(host, "[]")
+// signatureNetwork is the network a request's signature counts against: "", which has no limit, for an address that
+// many clients share, so that a fleet behind a proxy is never held to one network's share.
+func (s *Server) signatureNetwork(r *http.Request) string {
+	address, shared := s.callerAddr(r)
+	if shared {
+		return ""
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.WithZone("").Unmap().String()
-	}
-	return host
+	return limiterKey(address)
 }
 
 // limiterKey is host as a limit counts it; what is no IP address is kept as it is.
