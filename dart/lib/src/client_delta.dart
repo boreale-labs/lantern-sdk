@@ -82,31 +82,6 @@ extension ClientDeltas on Client {
     return response;
   }
 
-  /// The file's bytes [start] to [end], inclusive, and exactly those: a
-  /// `Content-Range` that is not the one asked for, an encoding, or more or
-  /// fewer bytes, is refused (L-22.3-3).
-  Future<Uint8List> _readRange(
-    String target,
-    Expected expected,
-    int start,
-    int end,
-  ) async {
-    final want = end - start + 1;
-    final response = await _openRange(target, expected, start, end);
-    IntegrityException bad(String why) =>
-        IntegrityException('a range of $target: $why');
-    final Uint8List data;
-    try {
-      data = await readBody(response.body, want, 'file');
-    } on DocumentException {
-      throw bad('more than the $want bytes asked for');
-    }
-    if (data.length != want) {
-      throw bad('${data.length} bytes for a range of $want');
-    }
-    return data;
-  }
-
   /// Saves the file at [url] into [sink] as [download] does, taking from
   /// [seeds], the bytes the caller holds of older versions, each chunk of the
   /// file's index ([chunks], SPEC.md § 22.3) it finds there, and reading the
@@ -116,7 +91,9 @@ extension ClientDeltas on Client {
   /// The whole file is read instead (L-22.3-4), and `null` is returned, when
   /// the client cannot use an index: the file has none, the server withdrew
   /// the family, the index is not usable, no chunk was found in the seeds, or
-  /// a range or a chunk failed. Nothing of a failed attempt stays in the sink.
+  /// a range or a chunk failed. Nothing of a failed attempt stays in the sink. A
+  /// server that asks to come back later than the client waits is asked for
+  /// nothing more: its error is thrown.
   ///
   /// With [sources], what the seeds lack, or the whole file, is read where
   /// [ClientSources.downloadVia] reads: the mirrors the server names in the
@@ -133,20 +110,13 @@ extension ClientDeltas on Client {
     List<Uint8List> seeds, {
     Sources? sources,
     List<Mirror> mirrors = const <Mirror>[],
-  }) async {
+  }) => _told(() async {
     Future<DeltaReport?> whole() async {
       if (sources == null) {
-        await download(url, sink, expected, resume: false);
+        await _download(url, sink, expected, resume: false);
       } else {
         await sink.reset();
-        await downloadVia(
-          url,
-          mirrors,
-          expected,
-          sink,
-          sources,
-          chunks: chunks,
-        );
+        await _downloadVia(url, mirrors, expected, sink, sources, chunks);
       }
       return null;
     }
@@ -177,15 +147,19 @@ extension ClientDeltas on Client {
       rethrow;
     } on InsecureTransportException {
       rethrow;
-    } on Object {
+    } on Object catch (error) {
       // A source or a chunk failed: what was written is dropped, and the file
-      // is read whole (L-22.3-4).
+      // is read whole (L-22.3-4), unless that would do no better
+      if (error is _Stopped || isLater(error)) {
+        await sink.reset();
+        rethrow;
+      }
     }
     await sink.reset();
     return whole();
-  }
+  });
 
-  /// One attempt: `null` when it finds nothing to reuse.
+  /// One attempt: `null` when it finds nothing to reuse, or no index.
   Future<DeltaReport?> _deltaAttempt(
     String url,
     ChunksRef chunks,
@@ -195,7 +169,12 @@ extension ClientDeltas on Client {
     Sources? sources,
     List<Mirror> mirrors,
   ) async {
-    final index = await _chunkIndex(chunks, expected);
+    final ChunkList index;
+    try {
+      index = await _chunkIndex(chunks, expected);
+    } on ProblemException {
+      return null;
+    }
     final plan = deltaPlan(index, seeds);
     final reused = plan
         .where((p) => p.piece.fromSeed)
@@ -203,16 +182,13 @@ extension ClientDeltas on Client {
     if (reused == 0) {
       return null;
     }
-    final target = _join(url, 'download');
-    final reading = sources == null
-        ? null
-        : _reading(
-            url,
-            mirrors,
-            expected,
-            sources,
-            await _grantFor(expected, sources),
-          );
+    final reading = _reading(
+      url,
+      mirrors,
+      expected,
+      sources ?? const Sources(),
+      sources == null ? null : await _grantFor(expected, sources),
+    );
     await sink.reset();
     var read = 0;
     var ranges = 0;
@@ -221,9 +197,7 @@ extension ClientDeltas on Client {
       seeds,
       plan,
       (start, end) async {
-        final data = reading == null
-            ? await _readRange(target, expected, start, end)
-            : await _readPart(reading, index, start, end);
+        final data = await _readPart(reading, index, start, end);
         ranges++;
         read += data.length;
         return data;
@@ -257,7 +231,7 @@ extension ClientDeltas on Client {
       start,
       end + 1,
       reading.route,
-      reading.pace,
+      reading.tuning,
     );
     await reading.read(reader, (chunk) async => data.add(chunk));
     return data.takeBytes();

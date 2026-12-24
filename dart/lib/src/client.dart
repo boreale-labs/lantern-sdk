@@ -24,6 +24,7 @@ import 'generated/models.dart';
 import 'homebrew.dart';
 import 'http.dart';
 import 'icon.dart';
+import 'later.dart';
 import 'limits.dart';
 import 'messages.dart';
 import 'pairing.dart';
@@ -36,6 +37,7 @@ import 'sources.dart';
 import 'sync.dart';
 import 'system.dart';
 import 'telemetry.dart';
+import 'transfers.dart';
 import 'transport.dart';
 import 'vocabulary.dart' show coreId, families, isHomebrewId;
 
@@ -45,6 +47,7 @@ part 'client_app_backups.dart';
 part 'client_delta.dart';
 part 'client_encrypted.dart';
 part 'client_events.dart';
+part 'client_pace.dart';
 part 'client_pairing.dart';
 part 'client_route.dart';
 part 'client_saves.dart';
@@ -131,6 +134,20 @@ final class ClientOptions {
   /// it).
   final String? base;
 
+  /// Hears what a server or a mirror says that slows a file (SPEC.md § 6.7), as
+  /// the bytes of each request begin, and once a second during a wait it asked
+  /// for. Throwing stops the download with that error.
+  ///
+  /// With it, a download waits for a server that asks to come back later
+  /// (`429`, or `503` with `Retry-After`: Annex B.2); without it the server's
+  /// error is thrown at once, with its `retryAfter`, since nobody could stop the
+  /// wait. A mirror that asks for it is passed by until then in both cases.
+  final void Function(Heard heard)? onPace;
+
+  /// How long a download waits for its server in all, without a byte, before its
+  /// error is thrown: ten minutes by default.
+  final Duration patience;
+
   /// Options; every one has a default.
   const ClientOptions({
     this.platform,
@@ -140,6 +157,8 @@ final class ClientOptions {
     this.clock = systemTime,
     this.entropy = secureEntropy,
     this.base,
+    this.onPace,
+    this.patience = const Duration(minutes: 10),
   });
 }
 
@@ -504,7 +523,12 @@ final class Client {
       );
     }
     if (status >= 400) {
-      return problemError(status, body, headers['Retry-After']);
+      return problemError(
+        status,
+        body,
+        headers['Retry-After'],
+        headers[paceHeader],
+      );
     }
     return UnexpectedResponseException('$what: status $status', status);
   }
@@ -825,12 +849,41 @@ final class Client {
   /// Throws an [IntegrityException] for a file that is not what its document
   /// says (the sink is reset); a [TransportException] for a cut connection
   /// (what arrived is kept for the next try); any other error of the exchange.
+  /// A server that asks to come back later is waited for first, with a
+  /// [ClientOptions.onPace].
   Future<void> download(
     String url,
     DownloadSink sink,
     Expected expected, {
     bool resume = true,
-  }) {
+  }) => _told(() => _download(url, sink, expected, resume: resume));
+
+  Future<void> _download(
+    String url,
+    DownloadSink sink,
+    Expected expected, {
+    bool resume = true,
+  }) async {
+    final later = Later(_patience, () => 0);
+    while (true) {
+      try {
+        return await _downloadOnce(url, sink, expected, resume);
+      } on ProblemException catch (error) {
+        final wait = later.holds(url, error, server: true);
+        if (wait == null) {
+          rethrow;
+        }
+        await _pause(expected.sha256, Source.server, error.pace, wait);
+      }
+    }
+  }
+
+  Future<void> _downloadOnce(
+    String url,
+    DownloadSink sink,
+    Expected expected,
+    bool resume,
+  ) {
     final target = _join(url, 'download');
     return runDownload(
       url,
@@ -854,6 +907,7 @@ final class Client {
       },
       _error,
       needDigest: onOrigin(target, _server),
+      opened: (response) => _begins(expected.sha256, Source.server, response),
     );
   }
 

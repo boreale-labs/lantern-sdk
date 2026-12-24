@@ -39,6 +39,7 @@ const List<String> required = [
   'auth.unknown-token',
   'apps.list',
   'files.range',
+  'files.pace',
   'cors.preflight',
   'changes.token',
   'changes.bad-token',
@@ -148,6 +149,7 @@ const List<String> requiredWithWrite = [
   'telemetry.stop',
   'telemetry.uses',
   'telemetry.history',
+  'telemetry.transfers',
   'telemetry.end',
 ];
 
@@ -205,6 +207,10 @@ Future<PeersOptions> _mirrored(LanternLibrary library) async {
   );
 }
 
+/// Told without `on` to a caller who has no account.
+Pace _limited(PaceQuery _) =>
+    const Pace.limited(on: PaceOn.account, endsIn: Duration(hours: 1));
+
 void main() {
   // L-19.7-1 L-22.4-1
   test(
@@ -215,6 +221,7 @@ void main() {
         library: library,
         events: const EventOptions(),
         peers: await _mirrored(library),
+        pace: _limited,
       );
       addTearDown(running.stop);
       final out = await _suite([
@@ -239,6 +246,7 @@ void main() {
         library: library,
         events: const EventOptions(),
         peers: await _mirrored(library),
+        pace: _limited,
       );
       addTearDown(running.stop);
       // LAN discovery: the UDP responder and the DNS-SD advertiser, answering
@@ -302,6 +310,7 @@ void main() {
         events: const EventOptions(),
         sync: true,
         peers: await _mirrored(library),
+        pace: _limited,
       );
       addTearDown(running.stop);
       final key = await SigningKey.fromSeed(

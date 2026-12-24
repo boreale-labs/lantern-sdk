@@ -183,6 +183,36 @@ void main() {
       expect(seen.last.path, '/api/lantern/v1/files/f_frost');
     });
 
+    test('later-for-ever: the app is told, and nobody waits', () async {
+      final h = await scenario('later-for-ever');
+      for (final onPace in [null, (Heard _) => fail('the client waits')]) {
+        final transport = IoTransport();
+        addTearDown(() => transport.close(force: true));
+        final client = Client(
+          h.url,
+          transport,
+          ClientOptions(platform: 'switch', onPace: onPace),
+        )..setToken(h.token);
+        final app = (await client.apps()).items.first;
+        final dest = '${scratch.path}/later.nsp';
+        final before = h.requests.length;
+        await expectLater(
+          client.downloadApp(app, FileSink(dest)),
+          throwsA(
+            isA<ProblemException>()
+                .having((e) => e.kind, 'kind', ProblemKind.slowDown)
+                .having((e) => e.retryAfter, 'retryAfter', 999999999)
+                .having((e) => e.pace, 'pace', isNull),
+          ),
+          reason: h.expect,
+        );
+        expect(File(dest).existsSync(), isFalse);
+        expect(File('$dest.part').existsSync(), isFalse);
+        final seen = (await h.waitFor(before + 1)).skip(before);
+        expect(seen.where((r) => r.path.contains('/files/')), hasLength(1));
+      }
+    });
+
     test('wrong-content-range: refused, and nothing is installed', () async {
       final (client, h, app) = await firstApp('wrong-content-range');
       final dest = '${scratch.path}/range.nsp';

@@ -191,6 +191,10 @@ extension ClientSources on Client {
   /// a client may not read are passed by), [expected] its size and SHA-256
   /// from the server's document.
   ///
+  /// A mirror the grant names that asks to come back later (`429`, or `503` with
+  /// `Retry-After`: Annex B.2) is passed by until then, and asked again; the
+  /// server is waited for with a [ClientOptions.onPace].
+  ///
   /// Throws as [download], when the server's turn comes; a
   /// [PinMismatchException] at once, whatever the source.
   Future<Source> downloadVia(
@@ -200,7 +204,17 @@ extension ClientSources on Client {
     DownloadSink sink,
     Sources sources, {
     ChunksRef? chunks,
-  }) async {
+  }) =>
+      _told(() => _downloadVia(url, mirrors, expected, sink, sources, chunks));
+
+  Future<Source> _downloadVia(
+    String url,
+    List<Mirror> mirrors,
+    Expected expected,
+    DownloadSink sink,
+    Sources sources,
+    ChunksRef? chunks,
+  ) async {
     var tried = false;
     final grant = await _grantFor(expected, sources);
     final named = sources.sourceTransport == null ? null : grant?.sources;
@@ -233,7 +247,14 @@ extension ClientSources on Client {
           }
           tried = true;
           final extra = Headers()..set(grantHeader, grant.grant);
-          if (await _readSource(peerTransport, target, extra, sink, expected)) {
+          if (await _readSource(
+            Source.peer,
+            peerTransport,
+            target,
+            extra,
+            sink,
+            expected,
+          )) {
             return Source.peer;
           }
         }
@@ -244,6 +265,7 @@ extension ClientSources on Client {
       for (final address in usableMirrors(mirrors)) {
         tried = true;
         if (await _readSource(
+          Source.mirror,
           mirrorTransport,
           address,
           Headers(),
@@ -255,14 +277,14 @@ extension ClientSources on Client {
       }
     }
     try {
-      await download(url, sink, expected);
+      await _download(url, sink, expected);
     } on IntegrityException {
       if (!tried) {
         rethrow;
       }
       // What a source left half done was not the file's: the sink is clean
       // now, and the server gives the whole.
-      await download(url, sink, expected);
+      await _download(url, sink, expected);
     }
     return Source.server;
   }
@@ -339,6 +361,7 @@ extension ClientSources on Client {
   /// server's credentials goes, a redirect is not followed, and the answer is
   /// checked as the server's is. Whether it gave the file.
   Future<bool> _readSource(
+    Source source,
     Transport transport,
     String target,
     Headers extra,
@@ -369,8 +392,11 @@ extension ClientSources on Client {
         },
         _sourceFailure,
         needDigest: false,
+        opened: (response) => _begins(expected.sha256, source, response),
       );
       return true;
+    } on _Stopped {
+      rethrow;
     } on Exception {
       return false;
     }

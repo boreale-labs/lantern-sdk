@@ -899,7 +899,7 @@ void main() {
   group('cursors do not outlive their time', () {
     test('and an old one is gone', () async {
       var now = 1793345400;
-      running = await start(clock: () => now);
+      running = await start(clock: () => now, cursorLifetime: 3600);
       addTearDown(running.stop);
       final first = await raw(running, 'GET', '$api/apps?page_size=2');
       final cursor = Uri.encodeQueryComponent(first.json['next']! as String);

@@ -77,7 +77,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     `null` for a document of a newer `schema` (absent, never written back);
   - error answers (SPEC.md § 12): `problemError` reads a status, a body and a
     `Retry-After` into a `ProblemException` with its `ProblemKind`; a code this
-    library does not know is read by its status;
+    library does not know is read by its status; a `Lantern-Pace` (§ 6.7) given
+    to it is kept too (`pace`);
   - the limits of SPEC.md § 13 (`package:lantern_protocol/limits.dart`):
     `loadJson` reads a document within them, as I-JSON (no name given twice, no
     integer beyond 2^53 - 1, no lone surrogate, nested 16 deep at most);
@@ -225,6 +226,28 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   keeps, `stopAllTelemetry` erases it for every console, and `weekOf` and
   `minutesPlayed` count the weeks of play. The screen, forgetting the agreement
   at sign-out and keeping telemetry out of backups are the app's.
+
+  The section `transfers` says how fast the console downloads from this server
+  and what slows it, without a game, a network or a day. The app measures its
+  downloads; the library picks the cause of each and makes the section:
+
+  ```dart
+  final done = Download(
+    bytes: 4200000000, // what this server and its mirrors gave, never a peer (`Heard.source` says which)
+    lasted: const Duration(seconds: 512), // without the pauses, the console's sleep and the waits the server asked for
+    spent: const { // waiting for bytes is `SlowCause.of(pace)`: `network` when no pace was said
+      SlowCause.limited: Duration(seconds: 430),
+      SlowCause.storage: Duration(seconds: 60),
+    },
+    week: weekOf(DateTime.now()),
+    link: TransferLink.wifi,
+    bars: 2,
+    storage: TransferStorage.card,
+  );
+  done.slowedBy; // SlowCause.limited: 70 % of the time or more
+  if (done.counts) downloads.add(done); // 200 MB and 60 s at least; four weeks of them, on the device
+  plan.document(app, transfers: transfersSection(downloads, DateTime.now()));
+  ```
 - **Rankings** (SPEC.md § 5.10, § 6.5): `rankings` puts games in lists that every
   user of the server sees. The screen of the agreement says so, and that a game
   needs `ask.rankingsAccounts` accounts to be in one, the server owner's own
@@ -303,6 +326,32 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   Asking the user before the first one and before a restore, and keeping tokens
   and keys out of it, are the app's; a console paired before must be paired again
   to hold the scope.
+- **What slows a download** (SPEC.md § 6.7, Annex B.2): a server or a mirror may
+  say with a file's bytes that it holds them back, is busy or reads them from a
+  slower place (`Lantern-Pace`), and a server may ask to come back later (`429`,
+  or `503` with `Retry-After`). Both go to `ClientOptions.onPace`:
+
+  ```dart
+  final client = Client(url, transport, ClientOptions(
+    onPace: (heard) {
+      if (cancelled) throw const Cancelled(); // stops the download with this error
+      if (heard.wait > Duration.zero) {
+        screen.later(heard.wait); // once a second during a wait
+      } else {
+        screen.pace = heard.pace; // its word, whose limit it is, when it ends; or null
+      }
+    },
+  ));
+  ```
+
+  - It is a hint for people: show it only once your app saw that the download
+    waits for the network.
+  - With `onPace`, a download waits for its server, the time it says or longer,
+    and goes on from there. When the server asks for more than
+    `ClientOptions.patience` (10 minutes) without having given a byte, its
+    `ProblemException` is thrown, with its `retryAfter`, for your app to say when
+    to try again.
+  - Without `onPace`, nobody could stop that wait: the error is thrown at once.
 - **Mirrors that ask for a grant** (SPEC.md § 19.7): a server may name, in the
   answer to a file's grant, mirrors that serve it to whoever holds the grant.
   With `Sources.sourceTransport`, `downloadAppVia` tries those first; the server
@@ -328,6 +377,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   - A mirror that lies is left at once, and for an hour for other files; one that
     refuses, redirects, stops, says nothing for 10 seconds or slows down is left
     for this file. After a `403`, another grant is asked for, once.
+  - One that answers `429`, or `503` with `Retry-After`, asks to come back later,
+    which is no failure (Annex B.2): it is passed by until then and asked again,
+    the server serving meanwhile.
   - From 100 MB, the first three are measured with bytes the file needs anyway,
     and another than the first is kept only when it is twice as fast.
   - A mirror gets the grant and nothing else. When the server gives its `spki`,
@@ -536,6 +588,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `keepRankings`, and the number each user was told with
   `StoredTelemetry.rankingsAccounts`.
 
+  The section `transfers` (what slows a console's downloads) is asked for with the
+  others unless `TelemetrySettings.sections` leaves it out, and no history holds
+  it (L-5.10-64).
+
   Nothing of a document is said in an error. An expired token, or one your
   `Tokens` no longer lists, is a device gone: what it sent is erased, so its list
   must not come back empty when it only failed.
@@ -629,6 +685,28 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   A function that throws costs no
   grant. This library has no mirror program; `python -m lantern.peer --mirror` is
   one.
+- **Saying what slows a file** (SPEC.md § 6.7), with `ServerOptions.pace`:
+
+  ```dart
+  ServerOptions(
+    // …
+    pace: (q) { // sha256, size, address, account, deviceId
+      // only what is true of these bytes: a limit not reached slows nobody
+      if (limits.slows(q.account)) {
+        return Pace.limited(on: PaceOn.account, endsIn: limits.left(q.account));
+      }
+      return downloads.many ? const Pace.busy() : null;
+    },
+  )
+  ```
+
+  The server sends it as `Lantern-Pace` with the bytes of a file, never with a
+  `HEAD`, shows it to the pages of `corsOrigins`, and tells whose limit it is to a
+  caller with a token alone. It holds nothing back: the limit is your
+  application's. Slow the bytes rather than refuse them; to have a client come
+  back later all the same, throw a `ServerProblem(429, 'slow_down', 'Later.')`
+  with a `Retry-After` in its `headers`. A function that throws anything else is
+  told to `onError`, and costs no file.
 - **Behind a reverse proxy.** The limits of pairing, of event streams and of
   remembered signatures count by address, and behind a proxy every client has
   the proxy's. Name it, and they count a client by its `X-Forwarded-For`

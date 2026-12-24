@@ -14,6 +14,7 @@ import 'dart:typed_data';
 import 'error.dart';
 import 'generated/models.dart' show Problem, errorCodes;
 import 'limits.dart';
+import 'transfers.dart' show Pace;
 
 const int _detailLimit = 512;
 const int _problemLimit = 1 << 16;
@@ -102,6 +103,9 @@ final class ProblemException extends LanternException {
   /// `Retry-After`, in seconds, when the server said.
   final int? retryAfter;
 
+  /// `Lantern-Pace`, when the server said what slows it (SPEC.md § 6.7).
+  final Pace? pace;
+
   /// An error answer.
   const ProblemException({
     required this.status,
@@ -110,6 +114,7 @@ final class ProblemException extends LanternException {
     this.code,
     this.detail,
     this.retryAfter,
+    this.pace,
   });
 
   @override
@@ -153,11 +158,12 @@ ProblemKind _kindOf(int status, String? code) => switch ((status, code)) {
 
 /// The error for an answer: its kind by status, its problem document when the
 /// body is one (an unreadable body still gives the status). [retryAfter] is
-/// the value of the `Retry-After` header.
+/// the value of the `Retry-After` header, [pace] that of `Lantern-Pace`.
 ProblemException problemError(
   int status,
   List<int> body, [
   String? retryAfter,
+  String? pace,
 ]) {
   Problem? problem;
   try {
@@ -180,5 +186,6 @@ ProblemException problemError(
     code: code,
     detail: text == null || text.isEmpty ? null : printable(text, _detailLimit),
     retryAfter: _seconds(retryAfter),
+    pace: Pace.parse(pace),
   );
 }

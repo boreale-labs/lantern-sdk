@@ -15,7 +15,11 @@ import 'package:test/test.dart';
 
 const int piece = 65536;
 
-const Pace pace = Pace(range: 4 * piece, measure: piece, measureFrom: piece);
+const Tuning tuning = Tuning(
+  range: 4 * piece,
+  measure: piece,
+  measureFrom: piece,
+);
 
 final Uint8List data = Uint8List.fromList([
   for (var i = 0; i < 10 * piece + 123; i++) i % 251,
@@ -171,7 +175,7 @@ void main() {
       expected,
       index,
       await route(memory, loads),
-      pace,
+      tuning,
     );
     for (final (i, rate) in [1e6, 3e6, 9e6].indexed) {
       expect(serve(reader, rate), (url(i), i * piece, (i + 1) * piece - 1));
@@ -181,7 +185,12 @@ void main() {
     expect(serve(reader, 3e6), (url(1), 3 * piece, 7 * piece - 1));
     expect(serve(reader, 3e6), (url(1), 7 * piece, data.length - 1));
     expect(reader.finished && reader.finish(), isTrue);
-    final next = FileReader(expected, index, await route(memory, loads), pace);
+    final next = FileReader(
+      expected,
+      index,
+      await route(memory, loads),
+      tuning,
+    );
     expect(next.next().place.url, url(1));
   });
 
@@ -190,7 +199,7 @@ void main() {
       expected,
       index,
       await route(MirrorMemory(), [null, null]),
-      pace,
+      tuning,
     );
     final ask = reader.next();
     reader.route.failed(ask.place, const TransportException('lost'));
@@ -223,7 +232,7 @@ void main() {
       Expected(sha256: expected.sha256, size: size),
       null,
       await route(memory, [null, null, null]),
-      Pace(range: size, measure: piece, measureFrom: piece),
+      Tuning(range: size, measure: piece, measureFrom: piece),
     );
     // 50 KB/s: above the floor, under half of what it gave.
     (Place, bool) slowly() {
@@ -253,7 +262,7 @@ void main() {
       expected,
       null,
       await route(MirrorMemory(), [null]),
-      pace,
+      tuning,
     );
     final ask = reader.next();
     expect(

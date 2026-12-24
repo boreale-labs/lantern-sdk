@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:lantern_protocol/io.dart';
 import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:lantern_protocol/server.dart';
+import 'package:lantern_protocol/src/later.dart';
 import 'package:lantern_protocol/src/reader.dart';
 import 'package:test/test.dart';
 
@@ -29,11 +30,14 @@ final Uint8List file = blob('a file that mirrors hold', 10 * piece + 123);
 
 /// A mirror that answers as its behaviour says: `good`, `lies`, `lies late`, a
 /// status, `cut`, `stalls`, `drips`, `redirect`, `whole`, `forbidden once`,
-/// `gone later`.
+/// `later once`, `gone later`.
 final class Mirrored {
   final HttpServer http;
   final Uint8List data;
   String how;
+
+  /// Its `Lantern-Pace`.
+  String? pace;
   final List<Map<String, String>> seen = [];
   final Completer<void> _stop = Completer<void>();
 
@@ -73,11 +77,15 @@ final class Mirrored {
     final how = switch (this.how) {
       'forbidden once' when n == 1 => '403',
       'gone later' when n > 1 => '404',
+      'later once' when n == 1 => '429',
       final other => other,
     };
     final answer = request.response..bufferOutput = false;
     if (int.tryParse(how) case final int status) {
       answer.statusCode = status;
+      if (status == 429) {
+        answer.headers.set('Retry-After', '5');
+      }
       return answer.close();
     }
     if (how == 'redirect') {
@@ -101,6 +109,9 @@ final class Mirrored {
     answer.statusCode = how == 'whole' ? 200 : 206;
     if (how != 'whole') {
       answer.headers.set('Content-Range', 'bytes $start-$end/${data.length}');
+    }
+    if (pace case final pace?) {
+      answer.headers.set(paceHeader, pace);
     }
     answer.contentLength = body.length;
     switch (how) {
@@ -178,23 +189,35 @@ void main() {
   late int grants;
   late IoSourceTransport transport;
   late double later;
+  late Pace? Function(PaceQuery query) said;
+  late String address;
 
-  Client newClient(String url) {
+  Client newClient(
+    String url, {
+    void Function(Heard)? onPace,
+    Duration patience = const Duration(minutes: 10),
+  }) {
     final http = IoTransport();
     addTearDown(() => http.close(force: true));
     return Client(
       url,
       way = Watching(http),
-      ClientOptions(platform: 'switch', clock: () => systemTime() + later),
+      ClientOptions(
+        platform: 'switch',
+        clock: () => systemTime() + later,
+        onPace: onPace,
+        patience: patience,
+      ),
     );
   }
 
   setUp(() async {
-    paceForTests = const Pace(range: 4 * piece, measure: piece);
-    addTearDown(() => paceForTests = null);
+    tuningForTests = const Tuning(range: 4 * piece, measure: piece);
+    addTearDown(() => tuningForTests = null);
     named = [];
     grants = 0;
     later = 0;
+    said = (_) => null;
     shelf = MemoryLibrary(demoBase);
     final added = shelf.addAppBytes(
       const App(
@@ -216,6 +239,7 @@ void main() {
     app = await shelf.addChunkIndex(added.id, chunkerSize: piece, fixed: true);
     final running = await start(
       library: shelf,
+      pace: (query) => said(query),
       peers: PeersOptions(
         lifetime: 300,
         sources: (_) {
@@ -225,7 +249,7 @@ void main() {
       ),
     );
     addTearDown(running.stop);
-    client = newClient(running.url);
+    client = newClient(address = running.url);
     transport = IoSourceTransport();
     addTearDown(() => transport.close(force: true));
   });
@@ -286,7 +310,7 @@ void main() {
     'gone later': 4 * piece,
   };
   for (final how in [
-    'lies', 'lies late', '404', '429', '503', '500', 'cut', //
+    'lies', 'lies late', '404', '503', '500', 'cut', //
     'redirect', 'whole', 'gone later',
   ]) {
     test('one that answers "$how" is left for the next', () async {
@@ -353,7 +377,7 @@ void main() {
   // L-19.7-11
   for (final (how, from) in [('stalls', 2 * piece), ('drips', 0)]) {
     test('one that $how is left', () async {
-      paceForTests = const Pace(
+      tuningForTests = const Tuning(
         range: 4 * piece,
         measure: piece,
         silence: Duration(milliseconds: 400),
@@ -369,7 +393,7 @@ void main() {
 
   // L-19.7-20
   test('the first three are measured with bytes needed anyway', () async {
-    paceForTests = const Pace(
+    tuningForTests = const Tuning(
       range: 4 * piece,
       measure: piece,
       measureFrom: piece,
@@ -568,6 +592,165 @@ void main() {
     expect(way.reads, 0);
   });
 
+  /// Notes the waits in place of waiting.
+  List<double> waits() {
+    final noted = <double>[];
+    sleepForTests = (time) async => noted.add(time.inMicroseconds / 1e6);
+    addTearDown(() => sleepForTests = null);
+    return noted;
+  }
+
+  // Annex B.2
+  test('one that says later is passed by, then asked again', () async {
+    final m = await mirror('later once');
+    var now = 0.0;
+    final heard = <(Source, Duration)>[];
+    client = newClient(
+      address,
+      onPace: (h) {
+        heard.add((h.source, h.wait));
+        now += 3; // as long as each request takes
+      },
+    );
+    expect(await download(MirrorMemory(clock: () => now)), Source.named);
+    expect(heard, [
+      (Source.server, Duration.zero),
+      (Source.server, Duration.zero),
+      (Source.named, Duration.zero),
+    ]);
+    expect((m.seen.length, way.reads), (2, 2));
+  });
+
+  /// Has the server say later to its first [times] requests for the file; gives
+  /// how many it got.
+  int Function() saysLater(int times) {
+    var asked = 0;
+    said = (_) {
+      if (++asked > times) {
+        return const Pace.cold();
+      }
+      throw ServerProblem(429, 'slow_down', 'Later.')
+        ..headers.addAll([('Retry-After', '2'), (paceHeader, 'busy')]);
+    };
+    return () => asked;
+  }
+
+  final isLaterError = isA<ProblemException>()
+      .having((e) => e.status, 'status', 429)
+      .having((e) => e.retryAfter, 'retryAfter', 2)
+      .having((e) => e.pace, 'pace', const Pace.busy());
+
+  for (final mirrored in [true, false]) {
+    final where = mirrored ? ', its mirror gone' : '';
+
+    // Annex B.2
+    test('a server that says later is waited for$where', () async {
+      if (mirrored) {
+        await mirror('404');
+      }
+      final asked = saysLater(3);
+      final noted = waits();
+      final heard = <Heard>[];
+      client = newClient(address, onPace: heard.add);
+      expect(await download(), Source.server);
+      expect(asked(), 4);
+      expect(noted.fold(0.0, (a, b) => a + b), inInclusiveRange(6, 12));
+      final told = heard.where((h) => h.wait > Duration.zero).toList();
+      expect(told, hasLength(noted.length));
+      for (final h in told) {
+        expect((h.source, h.pace), (Source.server, const Pace.busy()));
+      }
+      final last = heard.last;
+      expect(
+        (last.sha256, last.source, last.pace, last.wait),
+        (app.sha256, Source.server, const Pace.cold(), Duration.zero),
+      );
+    });
+
+    test('a client that nobody can stop does not wait$where', () async {
+      if (mirrored) {
+        await mirror('404');
+      }
+      final asked = saysLater(1);
+      final noted = waits();
+      await expectLater(download(), throwsA(isLaterError));
+      expect(asked(), 1);
+      expect(noted, isEmpty);
+    });
+
+    test('nor one whose patience is over$where', () async {
+      if (mirrored) {
+        await mirror('404');
+      }
+      final asked = saysLater(9);
+      waits();
+      client = newClient(
+        address,
+        onPace: (_) {},
+        patience: const Duration(seconds: 5),
+      );
+      await expectLater(download(), throwsA(isLaterError));
+      expect(asked(), 3);
+    });
+  }
+
+  for (final stop in <Object>[
+    StateError('stopped'),
+    const IntegrityException('of the app'),
+    const TransportException('of the app'),
+  ]) {
+    test('what onPace throws (${stop.runtimeType}) ends it at once', () async {
+      final mirrors = [await mirror('good'), await mirror('good')];
+      client = newClient(address, onPace: (_) => throw stop);
+      final its = throwsA(same(stop));
+      await expectLater(download(), its);
+      await expectLater(
+        client.readAppChecked(app, sources(), (_) async {}),
+        its,
+      );
+      await expectLater(
+        client.downloadAppWithSeeds(app, MemorySink(), [
+          Uint8List.fromList(file)..[0] ^= 1,
+        ], sources: sources()),
+        its,
+      );
+      expect([for (final m in mirrors) m.seen.length], [3, 0]);
+      expect(way.reads, 0);
+      await expectLater(client.downloadApp(app, MemorySink()), its);
+      expect(way.reads, 1);
+    });
+  }
+
+  test('an update whose server says later is not read whole', () async {
+    final older = Uint8List.fromList(file)..[0] ^= 1;
+    final asked = saysLater(9);
+    await expectLater(
+      client.downloadAppWithSeeds(app, MemorySink(), [older]),
+      throwsA(isLaterError),
+    );
+    expect(asked(), 1);
+    saysLater(2);
+    waits();
+    client = newClient(address, onPace: (_) {});
+    final sink = MemorySink();
+    final report = await client.downloadAppWithSeeds(app, sink, [older]);
+    expect(report?.read, piece);
+    expect(sink.bytes, file);
+  });
+
+  // L-6.7-6 L-6.7-8
+  test('each answer says it again, and a mirror knows no account', () async {
+    (await mirror('good')).pace = 'limited;on=account;for=60';
+    final heard = <Heard>[];
+    client = newClient(address, onPace: heard.add);
+    await download();
+    expect(heard, hasLength(3));
+    for (final h in heard) {
+      expect(h.source, Source.named);
+      expect(h.pace, const Pace.limited(endsIn: Duration(minutes: 1)));
+    }
+  });
+
   test('a package comes from the sources too', () async {
     final m = await mirror('good');
     const path = '/switch/org.example.paperlamp/org.example.paperlamp.nro';
@@ -604,7 +787,7 @@ void main() {
   test(
     'sources-hostile: each is left, the file comes from the server',
     () async {
-      paceForTests = null;
+      tuningForTests = null;
       final h = await Hostile.start('sources-hostile');
       addTearDown(h.stop);
       final reader = newClient(h.url)..setToken(h.token);

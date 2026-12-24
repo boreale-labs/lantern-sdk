@@ -55,6 +55,8 @@ export 'src/server/server.dart'
         ErrorHook,
         LanternServer,
         MessageCounts,
+        PaceQuery,
+        Pacer,
         PeersOptions,
         PendingPairing,
         ServerOptions,
@@ -65,3 +67,4 @@ export 'src/server/server.dart'
         wellKnown;
 export 'src/server/sync.dart';
 export 'src/server/telemetry.dart';
+export 'src/transfers.dart' show Pace, PaceOn, PaceWord, paceHeader;
