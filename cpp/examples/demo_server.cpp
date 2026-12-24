@@ -397,7 +397,10 @@ int main(int argc, char** argv)
     options.events     = true;
     options.heartbeat  = 5;
     options.wait_limit = 30;
-    auto server        = lantern::Server::create(library, options, random, clock);
+    // A cursor says when it was given, to a sixtieth of its life: a page read twice by a test would differ,
+    // and its ETag, when a minute ends in between. A hundred years, where an hour is a server's.
+    options.cursor_lifetime = 3'153'600'000U;
+    auto server             = lantern::Server::create(library, options, random, clock);
     if (!server)
         return report(server.error());
 
