@@ -100,6 +100,7 @@ mod paging;
 mod pairing;
 mod peers;
 mod problem;
+mod proxies;
 pub mod rankings;
 mod requests;
 mod respond;
@@ -150,6 +151,7 @@ pub use messages::{
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
 pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
+pub use proxies::{CallerAddress, TrustedProxies};
 pub use rankings::Rankings;
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
 pub use saves::{MemorySaves, SAVE_SCHEME, SaveLimits, SaveOptions, SaveStore, UploadSession};
@@ -209,8 +211,10 @@ pub struct Request {
     pub body: Vec<u8>,
     /// Whether the request came over TLS: an answer then carries `Strict-Transport-Security`.
     pub secure: bool,
-    /// The address the request came from, when the listener knows it: the key of
-    /// the limits on pairing (SPEC.md § 5.2). `None` puts every caller in one.
+    /// The address the connection came from, when the listener knows it: the key
+    /// of the limits on pairing (SPEC.md § 5.2) and on remembered signatures
+    /// (§ 5.4), unless it is a proxy's ([`Options::trusted_proxies`]). `None`
+    /// puts every caller in one for pairing.
     pub remote: Option<IpAddr>,
 }
 
@@ -354,6 +358,11 @@ pub struct Options {
     pub hsts: bool,
     /// Its `max-age` in seconds (31536000 by default, six months at least).
     pub hsts_max_age: u32,
+    /// The networks of the reverse proxies in front of the server
+    /// (`10.0.0.0/8`): the limits by address then count a client by its
+    /// `X-Forwarded-For` address, as far as these proxies vouch for it
+    /// ([`TrustedProxies`]). None by default.
+    pub trusted_proxies: Vec<String>,
     /// Told of what fails in the server (a library's error), before it answers 500.
     pub on_error: Option<ErrorHook>,
     /// How the server knows who calls and pairs devices (SPEC.md § 5); `None`,
@@ -450,6 +459,7 @@ impl Options {
             cors_origins: Vec::new(),
             hsts: false,
             hsts_max_age: 31_536_000,
+            trusted_proxies: Vec::new(),
             on_error: None,
             auth: None,
             saves: None,
@@ -509,6 +519,7 @@ pub struct Server {
     pub(crate) origins: HashSet<String>,
     pub(crate) hsts: bool,
     pub(crate) hsts_age: u32,
+    proxies: TrustedProxies,
     on_error: Option<ErrorHook>,
     pub(crate) gate: Option<Gate>,
     saves: Option<SaveOptions>,
@@ -664,6 +675,7 @@ impl Server {
             sorted.dedup();
             fixed = Some(sorted);
         }
+        let proxies = TrustedProxies::new(&options.trusted_proxies)?;
         let mut origins = HashSet::new();
         for origin in &options.cors_origins {
             if origin != "*" && !cors::ORIGIN.is_match(origin) {
@@ -732,6 +744,7 @@ impl Server {
             origins,
             hsts: options.hsts,
             hsts_age: options.hsts_max_age,
+            proxies,
             on_error: options.on_error,
             gate: options.auth.map(Gate::new),
             saves: options.saves,

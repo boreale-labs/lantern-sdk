@@ -26,8 +26,8 @@ use lantern_protocol::generated::models::{Handshake, PairingCode, PairingToken};
 use lantern_protocol::server::Discovery;
 use lantern_protocol::server::mdns::{Destination, Responder};
 use lantern_protocol::server::{
-    AccountInfo, Auth, MemoryAccounts, MemoryTokens, Options, Reply, Request, Server, Tokens,
-    token_hash,
+    AccountInfo, Auth, MemoryAccounts, MemoryTokens, Options, Reply, Request, Server, TokenRecord,
+    Tokens, token_hash,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
@@ -995,6 +995,7 @@ fn options_of_auth_that_break_the_specification_are_refused() {
         |a| a.pair_path = "pair".to_owned(),
         |a| a.token_lifetime = Some(Duration::ZERO),
         |a| a.nonce_limit = 0,
+        |a| a.nonce_network_limit = Some(0),
     ] {
         let accounts = Arc::new(MemoryAccounts::new());
         let mut auth = Auth::new(accounts, Arc::new(MemoryTokens::new()), Arc::new(Counter));
@@ -1039,6 +1040,115 @@ fn a_full_nonce_cache_answers_429_and_forgets_none() {
     // Its window passes, and the cache takes new nonces again
     r.advance(2 * 300 + 1); // twice the default skew
     assert_eq!(r.get_signed(target, &token, &device).status, 200);
+}
+
+/// The answers to one signed request of each of 12 devices, on a server that remembers 40
+/// signatures: 10 for one network unless `limit` says, 4 for one device.
+fn fleet(
+    proxies: &[&str],
+    limit: Option<usize>,
+    from: impl Fn(u8) -> String,
+    header: impl Fn(u8) -> Option<(&'static str, String)>,
+) -> Vec<u16> {
+    let accounts = Arc::new(MemoryAccounts::new());
+    accounts.insert(AccountInfo::new("lea", &["library"]));
+    let mut auth = Auth::new(accounts, Arc::new(MemoryTokens::new()), Arc::new(Counter));
+    auth.nonce_limit = 40;
+    auth.nonce_network_limit = limit;
+    let tokens = Arc::clone(&auth.tokens);
+    let mut options = Options::new(demo::UID, "Fleet", &Counter);
+    options.auth = Some(auth);
+    options.clock = Arc::new(|| NOW);
+    options.trusted_proxies = proxies.iter().map(|&p| p.to_owned()).collect();
+    let server = Server::new(Arc::new(demo::library(Arc::new(Counter)).unwrap()), options).unwrap();
+    (1..=12)
+        .map(|i| {
+            let key = DeviceKey::from_seed([i; 32]);
+            let token = format!("et_{i:040}");
+            let mut record = TokenRecord::new(
+                &format!("d_{i}"),
+                "lea",
+                "Console",
+                vec!["library".to_owned()],
+                NOW,
+            );
+            record.key = Some(key.public_key().to_vec());
+            tokens.insert(&token_hash(&token), record).unwrap();
+            let authorization = format!("Bearer {token}");
+            let path = "/.well-known/lantern";
+            let signed = key
+                .sign_request(
+                    "GET",
+                    &format!("https://{HOST}{path}"),
+                    Some(&authorization),
+                    &[],
+                    u64::try_from(NOW).unwrap(),
+                    &nonce(),
+                )
+                .unwrap();
+            let mut headers = Headers::new();
+            headers.set("Host", HOST);
+            headers.set("Authorization", authorization);
+            headers.set("Signature-Input", signed.signature_input);
+            headers.set("Signature", signed.signature);
+            if let Some((name, value)) = header(i) {
+                headers.set(name, value);
+            }
+            server
+                .handle(&Request {
+                    method: "GET".to_owned(),
+                    path: path.to_owned(),
+                    query: String::new(),
+                    headers,
+                    body: Vec::new(),
+                    secure: true,
+                    remote: Some(from(i).parse().unwrap()),
+                })
+                .status
+        })
+        .collect()
+}
+
+fn refused(statuses: &[u16]) -> usize {
+    assert!(
+        statuses.iter().all(|s| [200, 429].contains(s)),
+        "{statuses:?}"
+    );
+    statuses.iter().filter(|s| **s == 429).count()
+}
+
+#[test]
+fn one_network_holds_a_quarter_of_the_signatures() {
+    let one = |_| "198.51.100.1".to_owned();
+    assert_eq!(refused(&fleet(&[], None, one, |_| None)), 2);
+    assert_eq!(refused(&fleet(&[], Some(40), one, |_| None)), 0);
+    let same = |i| format!("2001:db8:0:1::{i}");
+    assert_eq!(refused(&fleet(&[], None, same, |_| None)), 2);
+    let others = |i| format!("2001:db8:0:{i}::1");
+    assert_eq!(refused(&fleet(&[], None, others, |_| None)), 0);
+}
+
+#[test]
+fn a_fleet_behind_a_proxy_is_not_held_to_one_networks_share() {
+    let proxy = |_| "172.17.0.1".to_owned();
+    let forwarded = |i| Some(("X-Forwarded-For", format!("198.51.100.{i}")));
+    let named = ["172.17.0.0/16"];
+    assert_eq!(refused(&fleet(&named, None, proxy, forwarded)), 0);
+    assert_eq!(refused(&fleet(&named, None, proxy, |_| None)), 0);
+    assert_eq!(refused(&fleet(&[], None, proxy, forwarded)), 0);
+    // One client of a named proxy is held to it, and so is one that writes the header itself.
+    let same = |i| Some(("X-Forwarded-For", format!("203.0.113.{i}, 198.51.100.1")));
+    assert_eq!(refused(&fleet(&named, None, proxy, same)), 2);
+    let outside = |_| "198.51.100.1".to_owned();
+    assert_eq!(refused(&fleet(&[], None, outside, forwarded)), 2);
+}
+
+#[test]
+fn a_trusted_proxy_that_is_not_an_address_is_refused() {
+    let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
+    options.trusted_proxies = vec!["proxy".to_owned()];
+    let made = Server::new(Arc::new(demo::library(Arc::new(Counter)).unwrap()), options);
+    assert!(made.is_err());
 }
 
 /// A transport that hands the client's requests to the server, in memory.

@@ -44,6 +44,7 @@ fn check(request: &Value, key: &DeviceKey, cache: &mut NonceCache, now: f64) -> 
             with_token: headers.authorization.is_some(),
             with_body: !request["body"].as_str().unwrap().is_empty(),
             nonces: cache,
+            network: None,
             skew: 300,
             now,
         },
@@ -245,4 +246,23 @@ fn fresh_nonces(count: usize) -> Vec<String> {
             new_nonce(random)
         })
         .collect()
+}
+
+#[test]
+fn one_network_is_refused_past_its_share_whatever_its_keys() {
+    let mut cache = NonceCache::new(10.0, 100).with_network_limit(3);
+    let (near, far) = ("192.0.2.1".parse().ok(), "192.0.2.2".parse().ok());
+    for key in ["a", "b", "c"] {
+        assert_eq!(cache.take_from(key, "1", 0.0, near), Take::Taken);
+    }
+    assert_eq!(cache.take_from("d", "1", 0.0, near), Take::Full);
+    // A replay is still told as one, from elsewhere too.
+    assert_eq!(cache.take_from("a", "1", 0.0, near), Take::Replayed);
+    assert_eq!(cache.take_from("a", "1", 0.0, far), Take::Replayed);
+    assert_eq!(cache.take_from("d", "1", 0.0, far), Take::Taken);
+    // No network known: no such share.
+    assert_eq!(cache.take("e", "1", 0.0), Take::Taken);
+    // The share frees with the nonces.
+    assert_eq!(cache.take_from("d", "2", 11.0, near), Take::Taken);
+    assert_eq!(cache.len(), 1);
 }
