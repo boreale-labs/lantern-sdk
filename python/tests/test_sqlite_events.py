@@ -12,7 +12,7 @@ import pytest
 from lantern._base import JSONObject
 from lantern._generated.models import Rating
 from lantern.server import LanternApp, MemoryLibrary
-from lantern.server.events import EventHub, LibraryChange
+from lantern.server.events import EventHub, LibraryChange, NewEvent
 from lantern.server.sqlite_events import SqliteEventHub
 from lantern.uid import new_uid
 from test_account_messages import ALL, Shelf
@@ -51,6 +51,20 @@ def test_the_oldest_are_forgotten(hub: EventHub) -> None:
         hub.emit("sync", {"n": n}, token, scope="sync.read")
     assert hub.seq == 5 and hub.floor == 2
     assert [e.seq for e in hub.after(0)] == [3, 4, 5]
+
+
+def test_many_events_are_recorded_in_one_go(hub: EventHub) -> None:
+    hub.emit("sync", {"n": 0}, token, scope="sync.read")
+    turn = hub.turn
+    assert hub.emit_all([], token) == [] and hub.turn == turn
+    said = hub.emit_all(
+        [NewEvent("request", {"n": n}, "requests", f"u{n}", "switch", "0100") for n in (1, 2, 3)], token
+    )
+    assert hub.turn == turn + 1  # the streams are woken once
+    assert [(e.seq, e.id, e.user) for e in said] == [(2, "t2", "u1"), (3, "t3", "u2"), (4, "t4", "u3")]
+    assert hub.after(0) == said and (hub.seq, hub.floor) == (4, 1)
+    hub.emit_all([NewEvent("sync", {"n": n}) for n in range(5)], token)  # more than it keeps
+    assert [e.seq for e in hub.after(0)] == [7, 8, 9] and hub.floor == 6
 
 
 def test_wait_returns_at_the_timeout_and_at_an_event(hub: EventHub) -> None:

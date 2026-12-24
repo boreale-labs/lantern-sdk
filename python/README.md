@@ -1146,6 +1146,7 @@ app = LanternApp(
     requests=MemoryRequests(),  # or a RequestStore of the server's own
 )
 app.answer_request(request_id, "done")  # or "declined": the account's devices get the event
+said = app.answer_requests(request_ids, "declined", "Not this year")  # many at once: .answered, .final, .missing
 ```
 
 - save backups (§ 9), with `saves`, to the accounts with the scope `saves`:
@@ -1170,7 +1171,15 @@ app.answer_request(request_id, "done")  # or "declined": the account's devices g
   `200`), withdrawn by its account, `done` when an app of its title
   arrives in a MemoryLibrary, `done` or `declined` by `answer_request()`
   (the draft 0.5 has no route for it: the server's own pages call it), and
-  the event `request` on each change; `all_requests()` lists everyone's;
+  the event `request` on each change; `all_requests()` lists everyone's.
+  `answer_requests()` decides many in one write, all or none, then sends
+  their events in one go: 1,000 answers take some 20 ms, whatever the
+  number kept. A request decided already stays as it was and gets no
+  event, so the same call can be made again. Every answer goes through it,
+  `answer_request()`'s too: override that one to add to what an answer
+  does. A `RequestStore` of the server's own has the single write once it
+  has `decide()` (a `RequestDecider`); a subclass of `SqliteRequests` that
+  overrides `set_status()` overrides `decide()` as well;
 - cheat sets written (§ 10), on a library that writes them (a
   `CheatWriter`, as MemoryLibrary is), to the accounts with `cheats.write`:
   `POST` (`409` for a set of the same platform, title, build and source),

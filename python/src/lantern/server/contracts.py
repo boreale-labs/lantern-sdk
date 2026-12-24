@@ -36,7 +36,7 @@ from lantern.server.library import ChangeLog
 from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject, Target
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
-from lantern.server.title_requests import RequestStore, StoredRequest
+from lantern.server.title_requests import RequestDecider, RequestStore, StoredRequest
 
 S = TypeVar("S")
 
@@ -255,6 +255,28 @@ def a_request_changes_status(store: RequestStore) -> None:
     assert store.set_status("r_missing", "done") is None
 
 
+def many_requests_are_decided_at_once(store: RequestStore) -> None:
+    """For a store that is a RequestDecider; one that is not has nothing to show here."""
+    if not isinstance(store, RequestDecider):
+        return
+    for rid, user in (("r_1", "lea"), ("r_2", "ada"), ("r_3", "lea")):
+        store.add(_request(rid, user, f"01000000000{rid[-1]}0000"))
+    store.set_status("r_2", "declined", reason="not for sale", updated="2026-11-07T10:00:00Z")
+    asked = ["r_3", "r_missing", "r_2", "r_1", "r_3"]
+    decided, final = store.decide(asked, "done", updated="2026-11-08T10:00:00Z")
+    assert [(r.id, r.status, r.updated) for r in decided] == [
+        ("r_3", "done", "2026-11-08T10:00:00Z"),
+        ("r_1", "done", "2026-11-08T10:00:00Z"),
+    ]
+    assert [(r.id, r.status, r.reason) for r in final] == [("r_2", "declined", "not for sale")]
+    kept = {r.id: r for r in store.requests()}
+    assert kept == {r.id: r for r in (*decided, *final)}
+    decided, final = store.decide(asked, "declined", reason="too late", updated="2026-11-09T10:00:00Z")
+    assert decided == [] and [r.id for r in final] == ["r_3", "r_2", "r_1"]
+    assert {r.id: r for r in store.requests()} == kept
+    assert store.decide([], "done") == ([], [])
+
+
 def a_request_is_removed_by_its_owner_only(store: RequestStore) -> None:
     store.add(_request("r_1", "lea"))
     assert store.remove("ada", "r_1") is None and len(store.requests()) == 1
@@ -275,6 +297,7 @@ def forgetting_an_account(store: RequestStore) -> None:
 REQUESTS_CONTRACT: tuple[Callable[[RequestStore], None], ...] = (
     requests_are_kept_per_account,
     a_request_changes_status,
+    many_requests_are_decided_at_once,
     a_request_is_removed_by_its_owner_only,
     forgetting_an_account,
 )

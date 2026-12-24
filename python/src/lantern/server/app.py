@@ -117,7 +117,7 @@ class LanternApp(
       as they come (§ 9.4), which the server never decrypts.
     - `requests`: a RequestStore (MemoryRequests), which offers requests
       (SPEC.md § 11) to the accounts with the scope requests;
-      `answer_request()` decides one: done or declined.
+      `answer_request()` decides one, `answer_requests()` many at once: done or declined.
     - `motd`: a line for the users of the server, and `about`: what it says of itself (a ServerAbout, SPEC.md
       § 4.2), its icon served without a token. Both are given in `language`, or in the best the caller accepts of
       those they have when they are given by language (`{"en": …, "fr": …}`).

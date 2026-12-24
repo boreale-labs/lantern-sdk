@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -68,7 +67,7 @@ from lantern.server.app_common import (
     check_content_digest,
 )
 from lantern.server.deprecation import Deprecated, check_deprecated, mark_deprecated
-from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, Recorded, once
+from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, NewEvent, Recorded, once
 from lantern.server.files import file_response
 from lantern.server.http import (
     BODY_LIMIT,
@@ -107,7 +106,7 @@ from lantern.server.telemetry import (
     TelemetrySettings,
     TelemetryStore,
 )
-from lantern.server.title_requests import RequestStore, StoredRequest
+from lantern.server.title_requests import RequestAnswers, RequestDecider, RequestStore, StoredRequest
 from lantern.spki import short as spki_short
 from lantern.telemetry import RANKINGS
 from lantern.text import caseless
@@ -1264,20 +1263,17 @@ class AppBase:
         """Sends an event of the server's own (a request done, a backup kept: SPEC.md § 18.2) to the streams
         that may see it: of its scope, of `user`'s account, of `platform`, within their rating cap for
         `title_id`. None when the server offers no events, or has no account `user` any more."""
-        if self.hub is None:
-            return None
+        found = self.emit_all([NewEvent(event, data, EVENT_SCOPES.get(event), user, platform, title_id)])
+        return found[0] if found else None
+
+    def emit_all(self, events: Sequence[NewEvent]) -> list[Recorded]:
+        """`emit()` for many events at once: recorded in order in one go, and the streams woken once. Those of an
+        account that is gone are left out."""
+        if self.hub is None or not events:
+            return []
         with self._underway.work():
-            if user is not None and not self._remains(user):
-                return None
-            return self.hub.emit(
-                event,
-                data,
-                self._token_at,
-                scope=EVENT_SCOPES.get(event),
-                user=user,
-                platform=platform,
-                title_id=title_id,
-            )
+            there = {user: self._remains(user) for user in {e.user for e in events if e.user is not None}}
+            return self.hub.emit_all([e for e in events if e.user is None or there[e.user]], self._token_at)
 
     def library_changed(self, changes: Sequence[LibraryChange]) -> None:
         """The library changed (MemoryLibrary says so by itself): the event `library`, each caller told only
@@ -1592,9 +1588,7 @@ class AppBase:
                 if r.status == "open" and (r.platform, r.title_id) == (change.platform, change.title_id)
             ]
         if waiting and any((a.platform, a.title_id) == (change.platform, change.title_id) for a in self.library.apps()):
-            for r in waiting:
-                with contextlib.suppress(ProblemError):  # decided by an admin meanwhile: final (L-11-3)
-                    self.answer_request(r.id, "done")
+            self.answer_requests([r.id for r in waiting], "done")  # one decided meanwhile stays so (L-11-3)
 
     def _admin_page(
         self, request: ServerRequest, docs: list[JSONObject], scope: str, key: Callable[[JSONObject], SortKey]
@@ -1607,29 +1601,53 @@ class AppBase:
         assert self.requests is not None
         return self.requests
 
-    def _request_event(self, r: StoredRequest, *, deleted: bool = False) -> None:
+    @staticmethod
+    def _request_news(r: StoredRequest, *, deleted: bool = False) -> NewEvent:
         """The event `request` (SPEC.md § 18.2): the account's devices of its platform learn of it."""
         data: JSONObject = {"schema": SCHEMA, "id": r.id, "platform": r.platform, "title_id": r.title_id}
         if deleted:
             data["deleted"] = True
         else:
             data["status"] = r.status
-        self.emit("request", data, user=r.user, platform=r.platform, title_id=r.title_id)
+        return NewEvent("request", data, EVENT_SCOPES["request"], r.user, r.platform, r.title_id)
+
+    def _request_event(self, r: StoredRequest, *, deleted: bool = False) -> None:
+        self.emit_all([self._request_news(r, deleted=deleted)])
 
     def answer_request(self, request_id: str, status: str, reason: str | None = None) -> StoredRequest | None:
         """Decides an open request: `done`, or `declined` with a `reason` for its requester (SPEC.md § 11).
         `done` and `declined` are final (L-11-3): a request no longer open raises ProblemError 409 `conflict`.
-        The account's devices and the admins' get its event (§ 18.2). None when there is none."""
+        The account's devices and the admins' get its event (§ 18.2). None when there is none.
+        It is `answer_requests()` of one: a server that adds to what an answer does overrides that one."""
+        said = self.answer_requests([request_id], status, reason)
+        if said.final:
+            raise ProblemError(409, "conflict", f"The request is {said.final[0].status}: it is final.")
+        return said.answered[0] if said.answered else None
+
+    def answer_requests(self, request_ids: Iterable[str], status: str, reason: str | None = None) -> RequestAnswers:
+        """Decides many requests at once, as `answer_request()` does one: in one write of the store, all or none
+        (a RequestDecider), then the event of each, in one go. Those no longer open are left as they are and get no
+        event, so the same call made again changes nothing. Every answer goes through here, those of the
+        administration's route and of a title that arrives in the library too."""
         if status not in ("done", "declined"):
             raise ValueError("status is done or declined")
-        store = self._request_store()
-        with self._requests_lock:
-            before = next((r for r in store.requests() if r.id == request_id), None)
-            if before is None:
-                return None
-            if before.status != "open":
-                raise ProblemError(409, "conflict", f"The request is {before.status}: it is final.")
-            after = store.set_status(request_id, status, reason=reason, updated=utc())
-        if after is not None:
-            self._request_event(after)
-        return after
+        asked = list(dict.fromkeys(request_ids))
+        if not asked:
+            return RequestAnswers([], [], [])
+        store, now = self._request_store(), utc()
+        answered: list[StoredRequest] = []
+        try:
+            with self._requests_lock:
+                if isinstance(store, RequestDecider):
+                    answered, final = store.decide(asked, status, reason=reason, updated=now)
+                else:
+                    kept = {r.id: r for r in store.requests()}
+                    before = [kept[rid] for rid in asked if rid in kept]
+                    final = [r for r in before if r.status != "open"]
+                    for r in before:
+                        if r.status == "open" and (after := store.set_status(r.id, status, reason=reason, updated=now)):
+                            answered.append(after)
+        finally:  # a store without decide() may fail halfway: those it did decide are told
+            self.emit_all([self._request_news(r) for r in answered])
+        known = {r.id for r in (*answered, *final)}
+        return RequestAnswers(answered, final, [rid for rid in asked if rid not in known])
