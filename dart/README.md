@@ -93,11 +93,16 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `SigningKey` (from a seed the caller drew; `signRequest` gives
   `Content-Digest`, `Signature-Input` and `Signature`), `verifyRequest` for a
   server (the refusals of § 5.4 in their order, with a `NonceCache`),
-  `targetUri`, `acceptSignature`. Ed25519 is the pure-Dart one of `cryptography`
-  behind the strict equation of § 8.4: keys and points of small order,
-  non-canonical encodings and an `S` not reduced are refused, as the vectors
-  `signatures` and `ed25519-refused` check. The operations answer with a `Future`;
-  nothing draws random bytes or reads a clock.
+  `targetUri`, `acceptSignature`. Ed25519 is the library's own, in pure Dart, the
+  same on the VM and on the web, with the strict equation of § 8.4: keys and
+  points of small order, non-canonical encodings and an `S` not reduced are
+  refused, as the vectors `signatures` and `ed25519-refused` check. Compiled, a
+  signature takes about 0.1 ms and a check 0.2 ms; the 1,024 keys used last stay
+  decoded. The operations answer with a `Future`; nothing draws random bytes or
+  reads a clock. The code is this library's and no outside expert has audited it.
+  Signing takes no branch and no table index from the secret key, but Dart promises
+  no constant time, least of all in JavaScript: a device where someone hostile
+  can time each signature finely should not hold a key.
 - **The client** (`Client`, SPEC.md § 4 to § 7), over a `Transport` it is
   given: the handshake (`handshake`, `offers`), the library (`apps`, `allApps`,
   `missing`, `changes`, `sections`), titles (`title`, `titles`, `titleChanges`)
@@ -357,8 +362,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   browser also applies CORS: a server answering a page of another origin must
   allow it and expose the headers the client reads (`Repr-Digest`,
   `Content-Range`, `Retry-After`, `Date`). The signing key is asynchronous
-  (`SigningKey`): WebCrypto where the page is a secure context, pure Dart
-  elsewhere. `IoTransport` and `dart:io` are not for the web.
+  (`SigningKey`), in pure Dart on the web too. `IoTransport` and `dart:io` are not for the web.
 - **The server** (`package:lantern_protocol/server.dart`, not for the web): a
   `LanternServer` over a `LanternLibrary` the application implements
   (`MemoryLibrary` holds apps and their bytes for demos, tests and small
@@ -591,7 +595,7 @@ the `cryptography` package, and are skipped without it:
 `--coverage-path=lantern.lcov` to see what they cover; CI writes it in the
 summary of its newest SDK's tests.
 
-Dart 3.10 or newer. Three runtime dependencies, all pure Dart: [`cryptography`](https://pub.dev/packages/cryptography) (the SHA-256 and ed25519, and the encrypted saves later), [`unorm_dart`](https://pub.dev/packages/unorm_dart) (Unicode normalization, for the paths of a manifest) and [`shelf`](https://pub.dev/packages/shelf) (only `shelf.dart` uses it); `lints` and `test` for development.
+Dart 3.10 or newer. Its cryptography comes from two packages, both pure Dart: [`crypto`](https://pub.dev/packages/crypto) (SHA-256 and SHA-512, by the Dart team) and [`cryptography`](https://pub.dev/packages/cryptography) (XChaCha20-Poly1305, for the encrypted saves). The other runtime dependencies are [`unorm_dart`](https://pub.dev/packages/unorm_dart) (Unicode normalization, for the paths of a manifest), [`shelf`](https://pub.dev/packages/shelf) (only `shelf.dart` uses it), [`libcompress`](https://pub.dev/packages/libcompress) (the server's compressed answers) and [`web`](https://pub.dev/packages/web) (`web.dart`); `lints` and `test` for development.
 
 ## Licence
 

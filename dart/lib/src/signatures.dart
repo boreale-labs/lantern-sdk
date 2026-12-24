@@ -18,19 +18,16 @@
 /// A client signs with [SigningKey.signRequest]; a server checks with
 /// [verifyRequest], which refuses with the code § 5.4 gives, in its order. The
 /// library draws no random bytes and reads no clock: the caller gives the seed,
-/// the nonce's bytes and the time. Ed25519 is the pure-Dart one of
-/// `package:cryptography`, so it runs on the VM and on the web; its operations
-/// answer with a [Future].
+/// the nonce's bytes and the time. Ed25519 is in pure Dart (`ed25519.dart`), so
+/// it runs on the VM and on the web; its operations answer with a [Future].
 library;
 
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:cryptography/cryptography.dart' as crypto;
-import 'package:cryptography/dart.dart';
-
 import 'bytes.dart';
 import 'digest.dart';
+import 'ed25519.dart';
 import 'error.dart';
 import 'limits.dart' show clip;
 
@@ -85,81 +82,9 @@ String newNonce(List<int> random) {
   return toBase64Url(random);
 }
 
-// The eight points of small order, in their canonical encodings, and the
-// order of the base point's group.
-final List<String> _smallOrder = [
-  '0100000000000000000000000000000000000000000000000000000000000000',
-  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
-  '0000000000000000000000000000000000000000000000000000000000000000',
-  '0000000000000000000000000000000000000000000000000000000000000080',
-  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
-  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85',
-  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
-  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa',
-];
-final BigInt _l =
-    (BigInt.one << 252) +
-    BigInt.parse('27742317777372353535851937790883648493');
-final BigInt _p = (BigInt.one << 255) - BigInt.from(19);
-
-BigInt _littleEndian(List<int> bytes) {
-  var out = BigInt.zero;
-  for (var i = bytes.length - 1; i >= 0; i--) {
-    out = (out << 8) | BigInt.from(bytes[i]);
-  }
-  return out;
-}
-
-/// Whether [point] (32 bytes) is an encoding the strict equation refuses: of
-/// small order, or not canonical (`y` not below the field's prime; the sign
-/// bit set on `x = 0`).
-bool _refusedPoint(List<int> point) {
-  final hex = toHex(point);
-  if (_smallOrder.contains(hex)) {
-    return true;
-  }
-  final y = _littleEndian(point) & ((BigInt.one << 255) - BigInt.one);
-  return y >= _p;
-}
-
-/// [base] to the power [exponent] modulo [_p], by squaring: `BigInt.modPow`
-/// and `modInverse` give wrong answers for some large operands on Dart 3.10.
-BigInt _powP(BigInt base, BigInt exponent) {
-  var out = BigInt.one;
-  var square = base % _p;
-  var rest = exponent;
-  while (rest > BigInt.zero) {
-    if (rest.isOdd) {
-      out = (out * square) % _p;
-    }
-    square = (square * square) % _p;
-    rest >>= 1;
-  }
-  return out;
-}
-
-/// The inverse of [value] modulo [_p] (Fermat).
-BigInt _invP(BigInt value) => _powP(value, _p - BigInt.two);
-
-final BigInt _d = (-BigInt.from(121665) * _invP(BigInt.from(121666))) % _p;
-
 /// Whether [key] (32 bytes) may be a device's public key (SPEC.md § 5.4): a
 /// canonical encoding of a point on the curve that is not of small order.
-bool acceptableDeviceKey(List<int> key) {
-  if (key.length != 32 || _refusedPoint(key)) {
-    return false;
-  }
-  final y = _littleEndian(key) & ((BigInt.one << 255) - BigInt.one);
-  final y2 = (y * y) % _p;
-  final u = (y2 - BigInt.one) % _p;
-  final v = (_d * y2 + BigInt.one) % _p;
-  if (v == BigInt.zero) {
-    return false;
-  }
-  // x² = u / v must be a square in the field (Euler's criterion)
-  final w = (u * _invP(v)) % _p;
-  return w == BigInt.zero || _powP(w, (_p - BigInt.one) >> 1) == BigInt.one;
-}
+bool acceptableDeviceKey(List<int> key) => Ed25519PublicKey.of(key) != null;
 
 /// Whether [signature] is a valid Ed25519 signature of [message] by
 /// [publicKey], by the strict equation: a key or an `R` of small order, a
@@ -169,31 +94,7 @@ Future<bool> ed25519Verify(
   List<int> publicKey,
   List<int> message,
   List<int> signature,
-) async {
-  if (publicKey.length != 32 || signature.length != 64) {
-    return false;
-  }
-  final r = signature.sublist(0, 32);
-  final s = _littleEndian(signature.sublist(32));
-  if (s >= _l || _refusedPoint(publicKey) || _refusedPoint(r)) {
-    return false;
-  }
-  try {
-    return await DartEd25519().verify(
-      message,
-      signature: crypto.Signature(
-        signature,
-        publicKey: crypto.SimplePublicKey(
-          publicKey,
-          type: crypto.KeyPairType.ed25519,
-        ),
-      ),
-    );
-  } on Object {
-    // A point that is not on the curve, and the like: it does not verify
-    return false;
-  }
-}
+) async => Ed25519PublicKey.of(publicKey)?.verify(message, signature) ?? false;
 
 /// The headers a signed request adds.
 final class SignedHeaders {
@@ -225,16 +126,15 @@ final class SignedHeaders {
 /// kept with the token, never sent anywhere.
 final class SigningKey {
   final Uint8List _seed;
-  final crypto.SimpleKeyPair _pair;
+  final Ed25519SecretKey _secret;
 
   /// The public key's 32 bytes.
-  final Uint8List publicKey;
+  Uint8List get publicKey => _secret.publicKey;
 
   /// The `keyid`.
   final String keyid;
 
-  SigningKey._(this._seed, this._pair, this.publicKey)
-    : keyid = keyId(publicKey);
+  SigningKey._(this._seed, this._secret) : keyid = keyId(_secret.publicKey);
 
   /// A key from its 32-byte secret seed, which the caller drew.
   static Future<SigningKey> fromSeed(List<int> seed) async {
@@ -242,9 +142,7 @@ final class SigningKey {
       throw const DocumentException('a device key is its 32-byte seed', 'seed');
     }
     final bytes = Uint8List.fromList(seed);
-    final pair = await DartEd25519().newKeyPairFromSeed(bytes);
-    final public = Uint8List.fromList((await pair.extractPublicKey()).bytes);
-    return SigningKey._(bytes, pair, public);
+    return SigningKey._(bytes, Ed25519SecretKey(bytes));
   }
 
   /// A key from its seed in base64 (as a server record keeps it).
@@ -276,10 +174,7 @@ final class SigningKey {
   };
 
   /// The signature of [message], 64 bytes.
-  Future<Uint8List> sign(List<int> message) async {
-    final signature = await DartEd25519().sign(message, keyPair: _pair);
-    return Uint8List.fromList(signature.bytes);
-  }
+  Future<Uint8List> sign(List<int> message) async => _secret.sign(message);
 
   /// Signs a request (SPEC.md § 5.4). [url] is absolute; [authorization] is the
   /// Authorization header when the request has one (it is then covered);
