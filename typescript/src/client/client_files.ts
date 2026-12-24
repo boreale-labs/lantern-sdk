@@ -3,6 +3,7 @@ import type { Hasher } from "../sha256.ts";
 import { ClientBase } from "./client_base.ts";
 import { type DownloadOptions, ERROR_BODY } from "./client_common.ts";
 import { type DownloadSink, MemorySink, Verifier } from "./download.ts";
+import { Later, paceOf } from "./later.ts";
 import { readBody } from "./transport.ts";
 
 /** Files (SPEC.md § 6.6). */
@@ -21,8 +22,23 @@ export abstract class ClientFiles extends ClientBase {
    * holds, hashed as it arrives, and committed only once its size and SHA-256
    * are right. A file that is not throws IntegrityError, and the sink is reset;
    * a cut connection throws TransportError and keeps what arrived for the next try.
+   * A server that asks to come back later (429, or 503 with Retry-After: Annex B.2) is waited for when the client has
+   * an `onPace`, for `patience` seconds.
    */
   async download(url: string, sink: DownloadSink, options: DownloadOptions): Promise<void> {
+    const later = new Later(this.patience, () => performance.now() / 1000);
+    for (;;) {
+      try {
+        return await this.#download(url, sink, options);
+      } catch (e) {
+        const wait = this.stopped(e) ? undefined : later.holds(url, e, true);
+        if (wait === undefined) throw e;
+        await this.pause(options.sha256, "server", later.pace(url), wait);
+      }
+    }
+  }
+
+  async #download(url: string, sink: DownloadSink, options: DownloadOptions): Promise<void> {
     const verifier = new Verifier(options.sha256, options.size, url);
     const resume = options.resume ?? true;
     for (let tries = 0; tries < 3; tries++) {
@@ -63,6 +79,7 @@ export abstract class ClientFiles extends ClientBase {
           throw this.error(url, response.status, response.headers, body);
         }
         const start = verifier.start(response.status, response.headers, offset);
+        this.hear({ sha256: options.sha256, source: "server", pace: paceOf(response.headers, true), wait: 0 });
         if (start === 0 && offset > 0) {
           await sink.reset();
           hasher = this.hash();

@@ -18,6 +18,7 @@ import { checkMinSystem } from "../system.ts";
 import type { DownloadOptions, SourceOptions } from "./client_common.ts";
 import { ClientEvents } from "./client_events.ts";
 import { type DownloadSink, Verifier } from "./download.ts";
+import { paceOf } from "./later.ts";
 import type { Transport, TransportRequest } from "./transport.ts";
 
 /** Grants, mirrors and peers (SPEC.md § 19). */
@@ -193,7 +194,7 @@ export abstract class ClientPeers extends ClientEvents {
     sink: DownloadSink,
     file: { sha256: string; size: number },
     options: {
-      verify: boolean;
+      kind: "peer" | "mirror";
       peer?: Peer;
       headers?: Record<string, string>;
       progress?: DownloadOptions["progress"];
@@ -203,7 +204,7 @@ export abstract class ClientPeers extends ClientEvents {
     await sink.reset();
     const transport = await (options.peer !== undefined
       ? this.openPeer(options.peer)
-      : Promise.resolve(this.elsewhere({ verify: options.verify })));
+      : Promise.resolve(this.elsewhere({ verify: true })));
     try {
       const response = await transport.send(this.elsewhereRequest("GET", url, options.headers), {
         timeout: this.timeout,
@@ -211,6 +212,7 @@ export abstract class ClientPeers extends ClientEvents {
       try {
         if (response.status !== 200) throw new UnexpectedResponse(`${url}: status ${response.status}`, response.status);
         verifier.start(200, response.headers, 0);
+        this.hear({ sha256: file.sha256, source: options.kind, pace: paceOf(response.headers, false), wait: 0 });
         const hasher = this.hash();
         for await (const chunk of response.body()) {
           verifier.feed(hasher, chunk);

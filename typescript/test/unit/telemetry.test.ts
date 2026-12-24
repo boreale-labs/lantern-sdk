@@ -534,6 +534,21 @@ for (const [kind, make] of stores) {
       assert.equal((await desk.call("lea", "GET")).status, 404);
     });
 
+    test("no history holds what slows a console (L-5.10-64)", async () => {
+      const desk = await Desk.open(store());
+      const group = { link: "wifi", bars: 1, downloads: 3, rate: 9400000, slowed_by: { network: 2 } };
+      const slow = (downloads: number) => ({
+        ...HISTORY,
+        transfers: { first_week: "2026-W49", last_week: "2026-W52", groups: [{ ...group, downloads }] },
+      });
+      await desk.sent(201, document(slow(3)));
+      await desk.sent(200, document(slow(4)));
+      const kept = (await desk.entry())["telemetry"] as Telemetry;
+      assert.equal(kept.transfers?.groups[0]?.downloads, 4);
+      const held = JSON.stringify(await desk.store.history(LEA));
+      assert.ok(held !== undefined && !held.includes("9400000") && !held.includes("transfers"), held);
+    });
+
     test("what the owner no longer offers is erased, not what was stopped (L-5.10-42, L-5.10-30)", async () => {
       const desk = await Desk.open(store());
       await desk.sent(201, document({ uses: ["view", "messages", "history"], history_days: null }));
@@ -1001,7 +1016,7 @@ describe("the client's telemetry", () => {
         assert.deepEqual(tm.minutesPlayed(document_, GAME, "2026-W40"), { minutes: undefined, whole: false });
         await c.stopTelemetry(CONSOLE, SHELF, "play");
         agreed = agreed.taking(await c.telemetryEntry(CONSOLE, SHELF));
-        assert.deepEqual(agreed.sections, ["system", "apps", "homebrew"]);
+        assert.deepEqual(agreed.sections, ["system", "apps", "homebrew", "transfers"]);
         made = await make({ system: SYSTEM, play });
         assert.deepEqual([made.play, made.refused], [undefined, ["play"]]);
         await c.sendTelemetry(CONSOLE, SHELF, made, agreed);

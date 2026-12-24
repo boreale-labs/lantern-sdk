@@ -74,6 +74,7 @@ import {
   messageLimits,
   type StoredMessage,
 } from "./messages.ts";
+import type { Pacer } from "./pace.ts";
 import { Cursors, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 import { approvalPage, Limiter, limiterKey, PairingDesk, slowDown } from "./pairing.ts";
 import {
@@ -170,6 +171,7 @@ export abstract class AppBase {
   protected readonly grantKey: Promise<ed25519.KeyPair> | undefined;
   /** Names the mirrors of a grant's answer (SPEC.md § 19.7). */
   protected readonly sourceNamer: SourceNamer | undefined;
+  protected readonly pacer: Pacer | undefined;
   protected readonly open = new Map<string, number>();
   onError: (error: unknown) => void;
 
@@ -262,6 +264,7 @@ export abstract class AppBase {
         : undefined;
     this.grantKey?.catch(() => undefined);
     this.sourceNamer = options.peers?.sources;
+    this.pacer = options.pace;
     this.saveStore = options.saves === true ? new MemorySaveStore() : options.saves;
     this.saveSize = options.saveSize ?? 1 << 30;
     this.saveBody = options.saveBody ?? Math.min(4 << 20, this.saveSize);

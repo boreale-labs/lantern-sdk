@@ -128,6 +128,7 @@ export {
   sameContent,
   type Target,
 } from "./messages.ts";
+export type { PaceQuery, Pacer } from "./pace.ts";
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";
 export { type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
