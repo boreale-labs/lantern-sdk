@@ -408,14 +408,14 @@ pub enum Take {
 /// The nonces taken, per key, kept `keep` seconds (twice `auth.skew` at
 /// least, SPEC.md § 5.4): a nonce is never taken twice within them. Bounded:
 /// the expired go first, and past `limit` live ones a new nonce is refused
-/// ([`Take::Full`]), never one evicted before its time. One key holds three
-/// quarters of `limit` at most.
+/// ([`Take::Full`]), never one evicted before its time. One key holds a
+/// tenth of `limit` at most.
 #[derive(Debug)]
 pub struct NonceCache {
     keep: f64,
     limit: usize,
-    /// Live nonces one key may hold: three quarters of `limit`, so that a
-    /// device that signs without end cannot leave the others a 429.
+    /// Live nonces one key may hold: a tenth of `limit`, so that a device that
+    /// signs without end is refused alone.
     per_key: usize,
     held: HashMap<String, usize>,
     seen: HashSet<String>,
@@ -438,7 +438,7 @@ impl NonceCache {
         Self {
             keep,
             limit: limit.max(1),
-            per_key: (limit.max(1) * 3).div_ceil(4),
+            per_key: (limit / 10).max(1),
             held: HashMap::new(),
             seen: HashSet::new(),
             order: VecDeque::new(),
