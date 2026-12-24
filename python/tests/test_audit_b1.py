@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from demo import make_lantern
 from lantern import pinning, store
 from lantern import signatures as sig
 from lantern.errors import _seconds
@@ -221,6 +222,17 @@ def test_one_network_cannot_fill_the_nonce_cache() -> None:
     cache = sig.NonceCache(keep=100, limit=100, clock=lambda: 0.0)
     assert 0 < _fill(cache, 100, key=lambda i: f"{i:043d}", group="2001:db8:0:1::") < 100
     assert cache.take("z" * 43, "n", group="2001:db8:0:2::")
+
+
+def test_the_nonce_limits_of_a_server_are_its_own_to_set() -> None:
+    """Many devices behind one address: the network's part is raised, up to the whole."""
+    app = make_lantern(nonce_limit=100, nonce_network_limit=100)
+    assert _fill(app.nonces, 200, key=lambda i: f"{i:043d}", group="192.0.2.1") == 100
+    assert _fill(make_lantern(nonce_limit=100).nonces, 200, key=lambda i: f"{i:043d}", group="192.0.2.1") == 25
+    with pytest.raises(ValueError, match="nonce_limit"):
+        make_lantern(nonce_limit=0)
+    with pytest.raises(ValueError, match="nonce_limit"):
+        make_lantern(nonce_network_limit=0)
 
 
 def test_the_quotas_free_with_the_nonces() -> None:

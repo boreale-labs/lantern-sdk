@@ -70,7 +70,11 @@ class LanternApp(
       LanternApp pairs devices and issues, checks and revokes their tokens
       (features pairing, signatures and admin). `bound_only`: issue and take
       only tokens bound to a device key (SPEC.md § 5.4). `skew`: auth.skew,
-      60 to 900 seconds. `verify`: the server's approval page (a path on its
+      60 to 900 seconds. `nonce_limit`: how many signed requests are remembered
+      over twice the skew, so that none is taken twice (past it, 429); one
+      device holds a tenth of it at most, and one network `nonce_network_limit`,
+      a quarter unless told: raise it, or name the proxies, where many devices
+      come by one address. `verify`: the server's approval page (a path on its
       origin, or an absolute URL), `/pair` by default. `spki`: the SHA-256 of
       the server's TLS key, which invitation links carry when no CA vouches
       for it (§ 5.5). `token_lifetime`: seconds a new token lives (none: until

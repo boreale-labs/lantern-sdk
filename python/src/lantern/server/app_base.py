@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import re
 import secrets
@@ -67,13 +68,14 @@ from lantern.server.app_common import (
     check_content_digest,
 )
 from lantern.server.deprecation import Deprecated, check_deprecated, mark_deprecated
-from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, Recorded
+from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, Recorded, once
 from lantern.server.files import file_response
 from lantern.server.http import (
     BODY_LIMIT,
     ProblemError,
     ServerRequest,
     ServerResponse,
+    WaitingResponse,
     bad_request,
     html_response,
     json_bytes_response,
@@ -145,6 +147,8 @@ class AppBase:
         accounts: Accounts | None = None,
         bound_only: bool = False,
         skew: int = sig.SKEW,
+        nonce_limit: int = 200_000,
+        nonce_network_limit: int | None = None,
         verify: str = "/pair",
         spki: str | None = None,
         token_lifetime: float | None = None,
@@ -186,6 +190,8 @@ class AppBase:
             raise ValueError("hsts_max_age is 15552000 seconds (six months) or more (SPEC.md § 2, L-2-11)")
         if not sig.SKEW_RANGE[0] <= skew <= sig.SKEW_RANGE[1]:
             raise ValueError("skew is 60 to 900 seconds (SPEC.md § 5.4)")
+        if nonce_limit < 1 or (nonce_network_limit is not None and nonce_network_limit < 1):
+            raise ValueError("nonce_limit and nonce_network_limit are 1 or more")
         if accounts is not None and authenticate is not None:
             raise ValueError("accounts or authenticate, not both")
         if not base.startswith("/"):
@@ -227,7 +233,7 @@ class AppBase:
         self.accounts, self.bound_only, self.skew = accounts, bound_only, skew
         self.verify, self.spki, self.scheme = verify, spki, scheme
         self.pair_page = pair_page
-        self.nonces = sig.NonceCache(2 * skew)
+        self.nonces = sig.NonceCache(2 * skew, nonce_limit, group_share=nonce_network_limit)
         self.desk = (
             PairingDesk(accounts, lifetime=token_lifetime, announce=self._announce_pairing, paired=self._device_paired)
             if accounts is not None
@@ -316,11 +322,15 @@ class AppBase:
 
     def handle(self, request: ServerRequest) -> ServerResponse:
         """The answer to `request`: never raises (a failure of the server answers 500 `internal`)."""
+        if request.method == "OPTIONS" and self.cors_route(request.path):
+            return self._answered(request, lambda: self.preflight(request))
+        return self._answered(request, lambda: self.route(request))
+
+    def _answered(self, request: ServerRequest, work: Callable[[], ServerResponse]) -> ServerResponse:
         try:
-            if request.method == "OPTIONS" and self.cors_route(request.path):
-                response = self.preflight(request)
-            else:
-                response = self.route(request)
+            response = work()
+            if isinstance(response, WaitingResponse):  # not an answer yet: what every answer gets comes with it
+                return dataclasses.replace(response, again=functools.partial(self._answered, request, response.again))
         except ProblemError as e:
             response = problem_response(request, e)
         except Exception as e:  # noqa: BLE001 - any failure of the server answers 500 (SPEC.md § 12)
@@ -1372,35 +1382,62 @@ class AppBase:
         key = "p:" + self._stream_key(request)
         if not hub.take_stream(key, self.event_streams):
             raise slow_down(self.heartbeat, f"At most {self.event_streams} event streams at once (SPEC.md § 18.4).")
-        try:
-            while True:
-                examined = hub.seq
-                found: list[JSONValue] = []
-                for e in hub.after(start):
-                    if e.seq > examined:
-                        break
-                    data = self.visible(account, platform, e)
-                    if data is not None and e.event not in ("ready", "shutdown"):
-                        found.append({"id": e.id, "event": e.event, "data": data})
-                left = deadline - time.monotonic()
-                if found or left <= 0 or hub.stopping.is_set():
+        release = once(lambda: hub.release_stream(key))
+
+        def look(account: Account) -> tuple[int, list[JSONValue], float]:
+            """The last event examined, those of this caller, and the seconds left to wait for one."""
+            examined = hub.seq
+            found: list[JSONValue] = []
+            for e in hub.after(start):
+                if e.seq > examined:
                     break
-                hub.wait(examined, min(left, 1.0))
-                account = self.account(request)  # its token may no longer hold: told nothing of what came since
-                self.allow(account, "events")
-        finally:
-            hub.release_stream(key)
-        added, removed = self._app_changes(account, since, platform)
-        doc: JSONObject = {
-            "schema": SCHEMA,
-            "added": added,
-            "removed": removed,
-            "since": self._token_at(examined),
-            "events": found,
-        }
-        response = json_response(request, doc)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+                data = self.visible(account, platform, e)
+                if data is not None and e.event not in ("ready", "shutdown"):
+                    found.append({"id": e.id, "event": e.event, "data": data})
+            left = 0.0 if found or hub.stopping.is_set() else deadline - time.monotonic()
+            return examined, found, min(left, 1.0)
+
+        def still() -> Account:
+            account = self.account(request)  # its token may no longer hold: told nothing of what came since
+            self.allow(account, "events")
+            return account
+
+        def answer(account: Account | None) -> ServerResponse:
+            waiting = False
+            try:
+                while True:
+                    if account is None:
+                        account = still()
+                    turn = hub.turn
+                    examined, found, left = look(account)
+                    if left <= 0:
+                        break
+                    if request.waits:
+                        waiting = True
+                        return WaitingResponse(
+                            200,
+                            wait=functools.partial(hub.changed_since, turn, left),
+                            again=functools.partial(answer, None),
+                            release=release,
+                        )
+                    hub.wait(examined, left)
+                    account = None
+            finally:
+                if not waiting:
+                    release()
+            added, removed = self._app_changes(account, since, platform)
+            doc: JSONObject = {
+                "schema": SCHEMA,
+                "added": added,
+                "removed": removed,
+                "since": self._token_at(examined),
+                "events": found,
+            }
+            response = json_response(request, doc)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return answer(account)
 
     def h_events(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         assert self.hub is not None
