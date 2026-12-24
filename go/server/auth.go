@@ -35,7 +35,7 @@ func (s *Server) setupAccounts(opts Options) error {
 		return errors.New(`lantern: Scheme is "http" or "https"`)
 	}
 	if opts.Accounts == nil {
-		if opts.BoundOnly || opts.Skew != 0 || opts.Verify != "" || opts.Approval != nil || opts.SPKI != "" ||
+		if opts.BoundOnly || opts.Skew != 0 || opts.NonceLimit != 0 || opts.Verify != "" || opts.Approval != nil || opts.SPKI != "" ||
 			opts.PairInterval != 0 || opts.PairExpires != 0 || opts.TokenLifetime != 0 {
 			return errors.New("lantern: tokens, pairing and signatures need Options.Accounts")
 		}
@@ -50,7 +50,14 @@ func (s *Server) setupAccounts(opts Options) error {
 		return errors.New("lantern: Skew is 60 to 900 seconds (SPEC.md § 5.4)")
 	}
 	s.skew = time.Duration(skew) * time.Second
-	s.nonces = newNonces(s.skew)
+	if opts.NonceLimit < 0 {
+		return errors.New("lantern: NonceLimit is 1 or more, or 0 for the default")
+	}
+	limit := opts.NonceLimit
+	if limit == 0 {
+		limit = defaultNonceLimit
+	}
+	s.nonces = newNonces(s.skew, limit)
 	s.verify = opts.Verify
 	if s.verify == "" {
 		s.verify = "/pair"
