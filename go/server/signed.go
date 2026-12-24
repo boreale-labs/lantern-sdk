@@ -35,8 +35,8 @@ type nonces struct {
 	mu    sync.Mutex
 	keep  time.Duration
 	limit int
-	// perKey is what one key may hold of the limit: three quarters of it, so that a device that signs
-	// without end cannot leave the others a 429
+	// perKey is what one key may hold of the limit: a tenth of it, so that a device that signs without
+	// end cannot leave the others a 429
 	perKey int
 	held   map[string]int
 	seen   map[[2]string]time.Time
@@ -53,7 +53,7 @@ type nonceEntry struct {
 const defaultNonceLimit = 200000
 
 func newNonces(skew time.Duration, limit int) *nonces {
-	return &nonces{keep: 2 * skew, limit: limit, perKey: max(1, limit-limit/4), held: map[string]int{}, seen: map[[2]string]time.Time{}}
+	return &nonces{keep: 2 * skew, limit: limit, perKey: max(1, limit/10), held: map[string]int{}, seen: map[[2]string]time.Time{}}
 }
 
 type nonceTake int

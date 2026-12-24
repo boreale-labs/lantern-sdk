@@ -41,7 +41,7 @@ func TestNoncesAreBoundedAndRefuseRatherThanEvict(t *testing.T) {
 }
 
 func TestOneKeyCannotFillTheNoncesForTheOthers(t *testing.T) {
-	n := newNonces(5*time.Second, 8) // of which one key holds 6
+	n := newNonces(5*time.Second, 60) // of which one key holds 6
 	now := time.Unix(1000, 0)
 	for i := 0; i < 6; i++ {
 		if n.take("noisy", fmt.Sprintf("n%d", i), now) != nonceTaken {

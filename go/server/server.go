@@ -103,8 +103,7 @@ type Options struct {
 	Skew int
 	// NonceLimit is how many signed requests the server remembers over twice Skew, so that none is taken
 	// twice: past it, a signed request answers 429 `slow_down`. Default 200 000, about 330 a second
-	// sustained with the default Skew, at some 250 bytes each. One device holds three quarters of it at
-	// most.
+	// sustained with the default Skew, at some 250 bytes each. One device holds a tenth of it at most.
 	NonceLimit int
 	// Verify is the server's approval page (SPEC.md § 5.2): a path on its origin (the default, /pair)
 	// or an absolute URL. The server answers a path itself with a page that shows the code and the

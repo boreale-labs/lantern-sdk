@@ -687,7 +687,7 @@ func TestClientPairsWithServer(t *testing.T) {
 }
 
 func TestAFullNonceCacheAnswers429AndForgetsNone(t *testing.T) {
-	f, _, clk := private(t, server.Options{NonceLimit: 2}) // the poll that pairs is signed too
+	f, _, clk := private(t, server.Options{NonceLimit: 20}) // two for one key, and the poll that pairs is signed too
 	token, key := paired(t, f, clk, "library")
 	path := "/api/lantern/v1/apps"
 	if r := f.signed(key, token, "GET", path, nil, 0, "nonce-first-0000000000"); r.StatusCode != 200 {
