@@ -216,8 +216,11 @@ Result<void> Client::fetch_range(DeltaAssembler& assembler, const ByteRange& ran
     call.method    = Method::get;
     call.url       = source.url;
     call.untrusted = source.untrusted;
-    call.accept    = "*/*";
-    call.extra     = std::span(extra.data(), extras);
+    call.file      = &target.sha256;
+    if (source.untrusted)
+        call.from = source.peer != nullptr ? BytesFrom::peer : BytesFrom::mirror;
+    call.accept = "*/*";
+    call.extra  = std::span(extra.data(), extras);
     // § 19.6: a peer is judged before the grant goes to it, over plain HTTP
     // here, over HTTPS by the transport once its handshake is done
     std::optional<PeerConnectionCheck> check;
@@ -364,6 +367,7 @@ Result<std::size_t> Client::read_range(
     call.url        = *url;
     call.accept     = "*/*";
     call.extra      = std::span(extra.data(), extra.size());
+    call.file       = &target.sha256;
     const auto sent = exchange(call, handler);
     if (handler.error())
         return std::unexpected(*handler.error());
@@ -401,7 +405,7 @@ Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& rang
         {
             last = done.error();
             if (source.ask && file != nullptr)
-                file->failed(*source.ask, done.error(), false);
+                file->failed(*source.ask, done.error(), false, last_pace_);
         }
         asking = *rest;
     }

@@ -66,6 +66,7 @@ from lantern.server.messages import (
     Subject,
     Target,
 )
+from lantern.server.pace import Pace, PaceQuery, Pacer
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page
 from lantern.server.rankings import Rankings
@@ -129,6 +130,9 @@ __all__ = [
     "MessageLimits",
     "MessageParts",
     "MessageStore",
+    "Pace",
+    "PaceQuery",
+    "Pacer",
     "PairingDesk",
     "Pending",
     "ProblemError",

@@ -6,7 +6,8 @@
 // connection its `spki` or the CA store vouches for; each chunk is checked
 // before it is handed on (§ 22.5); and the server is always the last source,
 // so that a mirror that lies, stalls or lost the file costs time, never an
-// error.
+// error. One that asks to come back later (429, or 503 with Retry-After) is
+// passed by until then, ten minutes at most, and tried again.
 //
 // What a client decides is here, without a network: which sources it may try,
 // what it does of an answer, which one it takes when it measures several
@@ -32,6 +33,7 @@
 #include <lantern/download.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/sha256.hpp>
+#include <lantern/transfers.hpp>
 #include <lantern/types.hpp>
 
 namespace lantern
@@ -213,7 +215,13 @@ class FileSources
     void served(const Ask& ask, std::uint64_t bytes, std::chrono::nanoseconds waited, bool last);
     void counted(const Ask& ask, std::uint64_t bytes);
     [[nodiscard]] bool may_change() const;
-    void failed(const Ask& ask, const Error& error, bool slow);
+    // `pace` is what it said of itself with the error. One that asks to come
+    // back later is passed by until then (Annex B.2), and is not a failure.
+    void failed(
+        const Ask& ask, const Error& error, bool slow, const std::optional<Pace>& pace = std::nullopt);
+    // The server asked for it: false when `at_most` is too short to wait.
+    [[nodiscard]] bool server_later(
+        const Error& error, const std::optional<Pace>& pace, std::chrono::seconds at_most);
     // The places that may be tried now, in their order (the lock held).
     [[nodiscard]] bool open(const Place& place) const;
     [[nodiscard]] const Place* find(std::string_view url) const;
@@ -234,6 +242,7 @@ class FileSources
     Vector<Trial> trials_;
     String current_;
     std::optional<SourceMemory::Time> changed_;
+    detail::Later server_;
     Read read_;
 };
 

@@ -58,7 +58,8 @@ struct Sent
     std::string homebrew = {};
     std::string play
         = R"({"first_week":"2026-W51","last_week":"2026-W52","partial":["2026-W52"],"titles":[{"title_id":"0100AA0000010000","weeks":{"2026-W51":340,"2026-W52":20}}]})";
-    int schema = 1;
+    std::string transfers = {};
+    int schema            = 1;
 
     [[nodiscard]] std::string text() const
     {
@@ -74,6 +75,7 @@ struct Sent
         add("apps", apps);
         add("homebrew", homebrew);
         add("play", play);
+        add("transfers", transfers);
         return out + "}";
     }
 };
@@ -349,7 +351,8 @@ TEST_CASE("telemetry server: the documents of the specification's vectors (L-5.1
         const Reply back      = desk.entry();
         const json::Value* is = back.find("telemetry");
         REQUIRE(is != nullptr);
-        for (const std::string_view part : { "consent", "app", "system", "apps", "homebrew", "play" })
+        for (const std::string_view part :
+            { "consent", "app", "system", "apps", "homebrew", "play", "transfers" })
         {
             const json::Value* want = ranked && part == "system" ? nullptr : kept->find(part);
             const json::Value* got  = is->find(part);
@@ -763,6 +766,35 @@ TEST_CASE(
         CHECK_FALSE(desk.everything().contains("\"before\""));
         CHECK(history_of(desk.send(with_history())) == R"({"since":"2026-12-23","days":365})");
     }
+}
+
+TEST_CASE(
+    "telemetry server: what slows downloads is kept without the words it does not know, and in no history "
+    "(L-5.10-63, L-5.10-64)")
+{
+    TelemetrySettings settings;
+    settings.uses = { TelemetryUse::view, TelemetryUse::history };
+    Desk desk(false, settings);
+    Sent document      = with_history();
+    const auto section = [](int rate)
+    {
+        return R"({"first_week":"2026-W49","last_week":"2026-W52","groups":[{"link":"wifi","storage":"card","bars":2,"downloads":7,"rate":)"
+            + std::to_string(rate)
+            + R"(,"slowed_by":{"storage":4,"weather":2}},{"link":"satellite","downloads":1,"rate":9,"slowed_by":{}}]})";
+    };
+    document.transfers = section(5'800'000);
+    REQUIRE(desk.send(document).status() == 201);
+    CHECK(raw(desk.entry().find("telemetry")->find("transfers"))
+        == R"({"first_week":"2026-W49","last_week":"2026-W52","groups":[{"link":"wifi","bars":2,"storage":"card","downloads":7,"rate":5800000,"slowed_by":{"storage":4}}]})");
+    desk.clock.now += 86'400;
+    document.transfers = section(2'000'000);
+    REQUIRE(desk.send(document).status() < 300);
+    REQUIRE(desk.has_history());
+    String kept;
+    write_telemetry_history(desk.history(), kept);
+    CHECK(kept.find("transfers") == String::npos);
+    document.transfers = R"({"first_week":"2026-W47","last_week":"2026-W52","groups":[]})"; // six weeks
+    CHECK(desk.send(document).status() == 400);
 }
 
 TEST_CASE("telemetry server: a homebrew is told by its id or its name, in the history too")

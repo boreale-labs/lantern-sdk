@@ -4924,10 +4924,11 @@ class Telemetry:
     apps: list[TelemetryApp] | None = None
     homebrew: list[TelemetryHomebrew] | None = None
     play: TelemetryPlay | None = None
+    transfers: TelemetryTransfers | None = None
     extra: JSONObject = field(default_factory=dict)
     nulls: frozenset[str] = frozenset()
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "consent", "uses", "history_days", "rankings_accounts", "refused", "app", "system", "apps", "homebrew", "play"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "consent", "uses", "history_days", "rankings_accounts", "refused", "app", "system", "apps", "homebrew", "play", "transfers"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Telemetry") -> Telemetry:
@@ -4944,6 +4945,7 @@ class Telemetry:
             apps=_m.opt(o, "apps", where, lambda v, w: _m.as_list(v, w, TelemetryApp.from_json)),
             homebrew=_m.opt(o, "homebrew", where, lambda v, w: _m.as_list(v, w, TelemetryHomebrew.from_json)),
             play=_m.opt(o, "play", where, TelemetryPlay.from_json),
+            transfers=_m.opt(o, "transfers", where, TelemetryTransfers.from_json),
             extra=_m.extras(o, cls.KEYS),
             nulls=_m.nulls(o, ("history_days",)),
         )
@@ -4969,6 +4971,8 @@ class Telemetry:
             out["homebrew"] = _m.json_list(x.to_json() for x in self.homebrew)
         if self.play is not None:
             out["play"] = self.play.to_json()
+        if self.transfers is not None:
+            out["transfers"] = self.transfers.to_json()
         out.update(self.extra)
         return out
 
@@ -5226,6 +5230,84 @@ class TelemetryPlayTitles:
         out: JSONObject = {}
         out["title_id"] = self.title_id
         out["weeks"] = _m.json_map(self.weeks)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryTransfers:
+    """How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day.
+
+    From common.json#/$defs/telemetry_transfers.
+    """
+
+    first_week: str
+    last_week: str
+    groups: list[TelemetryTransferGroup]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"first_week", "last_week", "groups"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryTransfers") -> TelemetryTransfers:
+        o = _m.obj(data, where)
+        return cls(
+            first_week=_m.req(o, "first_week", where, _m.as_str),
+            last_week=_m.req(o, "last_week", where, _m.as_str),
+            groups=_m.req(o, "groups", where, lambda v, w: _m.as_list(v, w, TelemetryTransferGroup.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["first_week"] = self.first_week
+        out["last_week"] = self.last_week
+        out["groups"] = _m.json_list(x.to_json() for x in self.groups)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryTransferGroup:
+    """The downloads of one link and one storage, each pair once (SPEC.md § 5.10).
+
+    From common.json#/$defs/telemetry_transfer_group.
+    """
+
+    link: str | None = None
+    bars: int | None = None
+    storage: str | None = None
+    downloads: int
+    rate: int
+    slowed_by: dict[str, int]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"link", "bars", "storage", "downloads", "rate", "slowed_by"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryTransferGroup") -> TelemetryTransferGroup:
+        o = _m.obj(data, where)
+        return cls(
+            link=_m.opt(o, "link", where, _m.as_str),
+            bars=_m.opt(o, "bars", where, _m.as_int),
+            storage=_m.opt(o, "storage", where, _m.as_str),
+            downloads=_m.req(o, "downloads", where, _m.as_int),
+            rate=_m.req(o, "rate", where, _m.as_int),
+            slowed_by=_m.req(o, "slowed_by", where, lambda v, w: _m.as_map(v, w, _m.as_int)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.link is not None:
+            out["link"] = self.link
+        if self.bars is not None:
+            out["bars"] = self.bars
+        if self.storage is not None:
+            out["storage"] = self.storage
+        out["downloads"] = self.downloads
+        out["rate"] = self.rate
+        out["slowed_by"] = _m.json_map(self.slowed_by)
         out.update(self.extra)
         return out
 
@@ -5962,6 +6044,8 @@ __all__ = [
     "TelemetryPlayTitles",
     "TelemetrySystem",
     "TelemetrySystemCustom",
+    "TelemetryTransferGroup",
+    "TelemetryTransfers",
     "Title",
     "TitleChanges",
     "TitleRequest",

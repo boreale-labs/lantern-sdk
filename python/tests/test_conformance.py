@@ -45,6 +45,7 @@ from lantern import chunks, ed25519, static
 from lantern.homebrew import packages_of
 from lantern.models import GrantSource, Title
 from lantern.peer import Peer
+from lantern.server import Pace
 from lantern.server.discovery import DiscoveryResponder
 from lantern.server.files import FileRef
 from lantern.server.http import content_coding
@@ -85,6 +86,7 @@ REQUIRED = [
     "missing.malformed",
     "files.whole",
     "files.ranges",
+    "files.pace",
     "files.unsatisfiable",
     "files.unknown",
     "changes.token",
@@ -289,7 +291,13 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
         url = f"http://127.0.0.1:{mirror.port}/mirror/v1/blobs/sha256/{query.sha256}"
         return [GrantSource(url=url, load="low")]
 
-    app = make_lantern(lib, accounts=demo_accounts(), cors_origins=[DEMO_ORIGIN], sources=sources)
+    app = make_lantern(
+        lib,
+        accounts=demo_accounts(),
+        cors_origins=[DEMO_ORIGIN],
+        sources=sources,
+        pace=lambda _: Pace("limited", "account", 3600),  # told without `on` to a caller who has no account
+    )
     peer = demo_peer(lib)
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     peer_port = free_udp()

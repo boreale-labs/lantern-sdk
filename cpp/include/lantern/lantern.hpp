@@ -54,6 +54,7 @@
 #include <lantern/telemetry.hpp>
 #include <lantern/telemetry_store.hpp>
 #include <lantern/tls.hpp>
+#include <lantern/transfers.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>
 #include <lantern/url.hpp>

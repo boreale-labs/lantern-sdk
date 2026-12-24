@@ -140,7 +140,11 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   payload, strict Ed25519); peers found by the discovery datagram; and
   `PeerGate`, a peer's side without networking of its own (below).
   The mirrors a server names in a grant (§ 19.7, `sources.hpp`), measured,
-  left when they lie or slow down, each chunk checked as it comes (§ 22.5).
+  left when they lie or slow down, passed by while they ask to come back
+  later, each chunk checked as it comes (§ 22.5).
+- **What slows a download** (`transfers.hpp`): what a server says of itself
+  (`Lantern-Pace`, § 6.7), the waits it asks for, and the section `transfers`
+  of telemetry (§ 5.10) made from what the app measured ([below](#what-slows-a-download)).
 - **Sync** (§ 20, `sync.hpp`): wishes and what a console has installed,
   read and written only once the app set the user's consent (`installed`
   by name), the account's `generation` kept so that data deleted is never
@@ -1443,7 +1447,9 @@ client->download_with_sources(file, state, sink);     // whole, resumed from `st
 - A source that gives other bytes is left at once, and for an hour for every
   file (`SourceMemory`); one that refuses, stops, sends nothing for 10
   seconds or slows down is left for this file. The next goes on from the last
-  chunk checked. A `403` asks for a new grant once, and a grant is renewed a
+  chunk checked. One that asks to come back later (`429`, or `503` with
+  `Retry-After`) is passed by until then, ten minutes at most, while the
+  next one serves, and is asked again. A `403` asks for a new grant once, and a grant is renewed a
   minute before it expires.
 - For a file of 100 MB or more with an index, the first three are measured
   with 4 MiB each that the file needs anyway, and the first is kept unless
@@ -1463,6 +1469,59 @@ chunk was read (L-22.5-3). `DeltaOptions::sources` gives the same sources to a
 differential update, `FileSources::add_mirrors()` tries the document's public
 mirrors after them, and `FileSources::read()` says how much came from where.
 Peers are not among them: `download_from_peer()` stays the app's to call.
+
+### What slows a download
+
+`ClientConfig::pace` hears what the server and its mirrors say of their own
+pace (§ 6.7) as the bytes of each request begin. With it, a download also
+waits for a server that asks to come back later (`429`, or `503` with
+`Retry-After`: Annex B.2), the time it says or longer, `longest_wait` in all
+without a byte (ten minutes). Without it, or past that, the call fails with
+`status()` and `retry_after()`, since nobody could cancel the wait.
+
+```cpp
+struct Watch final : lantern::PaceWatch                  // on the thread that downloads
+{
+    void heard(const lantern::PaceHeard& said) override
+    {
+        if (said.wait.count() > 0)
+            screen.later(said.wait);                     // once a second while it waits
+        else if (said.from != lantern::BytesFrom::peer)
+            screen.pace = said.pace;                     // limited, busy, cold; nothing when it says nothing
+    }
+    bool pause(std::chrono::milliseconds time) override  // 200 ms at most; false gives the download up
+    {
+        std::this_thread::sleep_for(time);
+        return !cancelled;
+    }
+};
+```
+
+It is a hint for people: show it only once the app saw for itself that it waits
+for the network, and not its own work or the storage.
+
+An app that measures its downloads has the cause of each, for its own advice,
+and the section `transfers` of telemetry, for a user who agreed to it:
+
+```cpp
+lantern::MeasuredDownload done;
+done.bytes  = received;                                  // from this server and its mirrors, never from a peer
+done.lasted = lasted;                                    // without the pauses, the sleep and the waits asked for
+done.spent_on(lantern::slow_cause_of(screen.pace)) = waiting_for_bytes;
+done.spent_on(lantern::SlowCause::processing)      = decrypting;
+done.spent_on(lantern::SlowCause::storage)         = writing;
+done.link    = lantern::TransferLink::wifi;
+done.bars    = 2;
+done.storage = lantern::TransferStorage::card;
+done.week    = lantern::iso_monday(today);               // the console's own time zone
+if (lantern::slowed_by(done) == lantern::SlowCause::storage)
+    advise_another_card();                               // 70 % of the time or more
+if (lantern::counts(done))                               // 200 MB and 60 s at least
+    keep(done);                                          // four weeks of them, on the device
+
+if (plan->send->sections.contains(lantern::TelemetrySection::transfers))
+    document.transfers = lantern::transfers_section(kept, today, &memory);
+```
 
 ## The device's system (`min_system`)
 
@@ -1718,8 +1777,9 @@ if (done)
   an adapter later. The server writes them (see above).
 - **The server's side of § 19.7**: `lantern::Server` names no source in the
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
-- **Annex B's retries** (backoff with jitter, `Retry-After` as a floor):
-  the errors carry what they need, the app retries.
+- **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
+  made for a file alone; elsewhere the errors carry what they need, the app retries.
+- **The server's side of § 6.7**: `lantern::Server` does not say `Lantern-Pace`.
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 

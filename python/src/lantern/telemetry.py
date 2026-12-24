@@ -28,13 +28,16 @@ from lantern._generated.models import (
     TelemetryHomebrew,
     TelemetryPlay,
     TelemetrySystem,
+    TelemetryTransfers,
 )
 from lantern.errors import NewerSchema
+from lantern.transfers import CAUSES, LINKS, STORAGES, week_of
+from lantern.transfers import WEEKS as TRANSFER_WEEKS
 from lantern.vocabulary import HOMEBREW_ID, WORD
 
 #: The sections and the uses this library knows, in the specification's order: a client neither sends nor agrees to
 #: another (L-5.10-4).
-SECTIONS = ("system", "apps", "homebrew", "play")
+SECTIONS = ("system", "apps", "homebrew", "play", "transfers")
 USES = ("view", "statistics", "messages", "rankings", "downloads", "history")
 #: One of these at least: `downloads` and `history` only add to them.
 MAIN_USES = ("view", "statistics", "messages", "rankings")
@@ -57,12 +60,6 @@ _INT_LIMIT = (1 << 53) - 1
 
 
 # Weeks.
-
-
-def week_of(day: date) -> str:
-    """The ISO 8601 week of a day, `2026-W52`: give the day in the console's own time zone."""
-    year, week, _ = day.isocalendar()
-    return f"{year:04}-W{week:02}"
 
 
 def week_start(week: object) -> date | None:
@@ -256,11 +253,50 @@ def _read_play(value: JSONValue, where: str) -> JSONValue:
     return out
 
 
+def _read_transfers(value: JSONValue, where: str) -> JSONValue:
+    """A cause this library does not know is left out, with a group of a link or a storage it does not know, and the
+    rest is taken (L-5.10-63)."""
+    out = _fields(value, where, {"first_week": _is_week, "last_week": _is_week, "groups": _is_list}, {})
+    first, last = week_start(out["first_week"]), week_start(out["last_week"])
+    assert first is not None
+    assert last is not None
+    if not timedelta(0) <= last - first < timedelta(weeks=TRANSFER_WEEKS):
+        raise DocumentError(f"covers 1 to {TRANSFER_WEEKS} weeks, first_week to last_week", where)
+    groups: list[JSONObject] = []
+    for i, g in enumerate(_list(out["groups"], f"{where}.groups")):
+        at = f"{where}.groups[{i}]"
+        group = _fields(
+            g,
+            at,
+            {"downloads": _positive, "rate": _positive, "slowed_by": _is_object},
+            {"link": _matches(WORD), "storage": _matches(WORD), "bars": lambda v: _integer(v, 3)},
+        )
+        if group.get("link", LINKS[0]) not in LINKS or group.get("storage", STORAGES[0]) not in STORAGES:
+            continue
+        if "bars" in group and group.get("link") != "wifi":
+            raise DocumentError("bars goes with the link wifi alone", at)
+        slowed = group["slowed_by"]
+        assert isinstance(slowed, dict)
+        if not all(WORD.match(cause) and _positive(n) for cause, n in slowed.items()):
+            raise DocumentError("a number of downloads, 1 or more, by cause", f"{at}.slowed_by")
+        known = {cause: n for cause, n in slowed.items() if cause in CAUSES and isinstance(n, int)}
+        downloads = group["downloads"]
+        assert isinstance(downloads, int)
+        if sum(known.values()) > downloads:
+            raise DocumentError("more downloads than the group has", f"{at}.slowed_by")
+        group["slowed_by"] = {**known}
+        groups.append(group)
+    _once((f"{g.get('link')} {g.get('storage')}" for g in groups), f"{where}.groups", "a link and storage")
+    out["groups"] = [*groups]
+    return out
+
+
 _READERS: Mapping[str, Callable[[JSONValue, str], JSONValue]] = {
     "system": _read_system,
     "apps": _read_apps,
     "homebrew": _read_homebrew,
     "play": _read_play,
+    "transfers": _read_transfers,
 }
 
 
@@ -534,6 +570,7 @@ def document(
     apps: Sequence[TelemetryApp] | None = None,
     homebrew: Sequence[TelemetryHomebrew] | None = None,
     play: TelemetryPlay | None = None,
+    transfers: TelemetryTransfers | None = None,
 ) -> Telemetry | None:
     """The document to send, of what `planned` lets leave and of nothing else: a section given that its user did not
     agree to, or that the server does not want, is left out. None when nothing may be sent. A section that the app
@@ -557,6 +594,7 @@ def document(
         apps=[*apps] if apps is not None and "apps" in send.sections else None,
         homebrew=[*homebrew] if homebrew is not None and "homebrew" in send.sections else None,
         play=play if "play" in send.sections else None,
+        transfers=transfers if "transfers" in send.sections else None,
         nulls=frozenset({"history_days"} if history and send.history_days is None else ()),
     )
     return Telemetry.from_json({"schema": SCHEMA, **read(made.to_json())}, "telemetry")

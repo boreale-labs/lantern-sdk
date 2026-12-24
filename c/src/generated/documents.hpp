@@ -1711,6 +1711,57 @@ inline lantern_telemetry_play* wrap_mutable(lantern::TelemetryPlay* value) noexc
     return reinterpret_cast<lantern_telemetry_play*>(value);
 }
 
+inline const lantern::TelemetrySlowedBy* as(const lantern_telemetry_slowed_by* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetrySlowedBy*>(value);
+}
+inline lantern::TelemetrySlowedBy* as_mutable(lantern_telemetry_slowed_by* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetrySlowedBy*>(value);
+}
+inline const lantern_telemetry_slowed_by* wrap(const lantern::TelemetrySlowedBy* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_slowed_by*>(value);
+}
+inline lantern_telemetry_slowed_by* wrap_mutable(lantern::TelemetrySlowedBy* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_slowed_by*>(value);
+}
+
+inline const lantern::TelemetryTransferGroup* as(const lantern_telemetry_transfer_group* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryTransferGroup*>(value);
+}
+inline lantern::TelemetryTransferGroup* as_mutable(lantern_telemetry_transfer_group* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryTransferGroup*>(value);
+}
+inline const lantern_telemetry_transfer_group* wrap(const lantern::TelemetryTransferGroup* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_transfer_group*>(value);
+}
+inline lantern_telemetry_transfer_group* wrap_mutable(lantern::TelemetryTransferGroup* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_transfer_group*>(value);
+}
+
+inline const lantern::TelemetryTransfers* as(const lantern_telemetry_transfers* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryTransfers*>(value);
+}
+inline lantern::TelemetryTransfers* as_mutable(lantern_telemetry_transfers* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryTransfers*>(value);
+}
+inline const lantern_telemetry_transfers* wrap(const lantern::TelemetryTransfers* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_transfers*>(value);
+}
+inline lantern_telemetry_transfers* wrap_mutable(lantern::TelemetryTransfers* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_transfers*>(value);
+}
+
 inline const lantern::Telemetry* as(const lantern_telemetry* value) noexcept
 {
     return reinterpret_cast<const lantern::Telemetry*>(value);

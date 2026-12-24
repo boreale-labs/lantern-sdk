@@ -2323,6 +2323,8 @@ pub struct Telemetry {
     pub homebrew: Option<Vec<TelemetryHomebrew>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<TelemetryPlay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfers: Option<TelemetryTransfers>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2439,6 +2441,40 @@ pub struct TelemetryPlay {
 pub struct TelemetryPlayTitles {
     pub title_id: String,
     pub weeks: BTreeMap<String, i64>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day.
+///
+/// From `common.json#/$defs/telemetry_transfers`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryTransfers {
+    pub first_week: String,
+    pub last_week: String,
+    pub groups: Vec<TelemetryTransferGroup>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The downloads of one link and one storage, each pair once (SPEC.md § 5.10).
+///
+/// From `common.json#/$defs/telemetry_transfer_group`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryTransferGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bars: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<String>,
+    pub downloads: i64,
+    pub rate: i64,
+    pub slowed_by: BTreeMap<String, i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,

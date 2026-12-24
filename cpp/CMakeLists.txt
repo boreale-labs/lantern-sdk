@@ -144,6 +144,7 @@ add_library(lantern
     src/telemetry.cpp
     src/telemetry_store.cpp
     src/tls.cpp
+    src/transfers.cpp
     src/url.cpp
     src/writes.cpp
     $<TARGET_OBJECTS:lantern_monocypher>)

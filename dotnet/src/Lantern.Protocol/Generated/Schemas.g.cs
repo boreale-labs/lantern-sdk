@@ -4374,7 +4374,7 @@ internal static class GeneratedSchemas
       "pattern": "^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$"
     },
     "telemetry_section": {
-      "description": "A section of telemetry (SPEC.md § 5.10): system, apps, homebrew or play. A later version adds some: a client sends none that it does not know.",
+      "description": "A section of telemetry (SPEC.md § 5.10): system, apps, homebrew, play or transfers. A later version adds some: a client sends none that it does not know.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
@@ -4590,6 +4590,132 @@ internal static class GeneratedSchemas
         "titles"
       ]
     },
+    "telemetry_transfer_group": {
+      "description": "The downloads of one link and one storage, each pair once (SPEC.md § 5.10).",
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": "string",
+          "enum": [
+            "wifi",
+            "wired"
+          ],
+          "description": "Absent when it is not known, or changed."
+        },
+        "bars": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "The signal, with wifi only: the median."
+        },
+        "storage": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "card"
+          ],
+          "description": "Absent when it is not known, or changed."
+        },
+        "downloads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "rate": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The median of the downloads' rates, in bytes per second, of two significant digits."
+        },
+        "slowed_by": {
+          "type": "object",
+          "description": "How many downloads each cause slowed: together, not more than there are. A server leaves out one it does not know.",
+          "properties": {
+            "network": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "limited": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "busy": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "cold": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "processing": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "storage": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "required": [
+        "downloads",
+        "rate",
+        "slowed_by"
+      ],
+      "if": {
+        "required": [
+          "bars"
+        ]
+      },
+      "then": {
+        "required": [
+          "link"
+        ],
+        "properties": {
+          "link": {
+            "const": "wifi"
+          }
+        }
+      }
+    },
+    "telemetry_transfers": {
+      "description": "How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day. A server leaves out the groups and the causes whose words it does not know.",
+      "type": "object",
+      "properties": {
+        "first_week": {
+          "$ref": "common.json#/$defs/week"
+        },
+        "last_week": {
+          "$ref": "common.json#/$defs/week"
+        },
+        "groups": {
+          "type": "array",
+          "maxItems": 9,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_transfer_group"
+          }
+        },
+        "network": false,
+        "titles": false
+      },
+      "required": [
+        "first_week",
+        "last_week",
+        "groups"
+      ]
+    },
     "telemetry": {
       "description": "What a console tells a server about itself (SPEC.md § 5.10), once its user agreed.",
       "type": "object",
@@ -4640,6 +4766,9 @@ internal static class GeneratedSchemas
         },
         "play": {
           "$ref": "common.json#/$defs/telemetry_play"
+        },
+        "transfers": {
+          "$ref": "common.json#/$defs/telemetry_transfers"
         }
       },
       "required": [
@@ -4759,6 +4888,25 @@ internal static class GeneratedSchemas
           "then": {
             "properties": {
               "play": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "refused": {
+                "contains": {
+                  "const": "transfers"
+                }
+              }
+            },
+            "required": [
+              "refused"
+            ]
+          },
+          "then": {
+            "properties": {
+              "transfers": false
             }
           }
         }
