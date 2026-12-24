@@ -207,6 +207,27 @@ Result<void> Client::download(const DownloadTarget& target, DownloadState& state
 Result<void> Client::transfer(
     const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
 {
+    detail::Later later;
+    for (;;)
+    {
+        const std::uint64_t before = state.received;
+        auto done                  = transfer_once(base, target, state, sink);
+        if (done || base.untrusted || watch_ == nullptr)
+            return done;
+        if (state.received != before)
+            later = {};
+        const auto now = std::chrono::steady_clock::now();
+        later.until.reset(); // that wait is over
+        if (!later.asked(done.error(), last_pace_, now, longest_wait_))
+            return done;
+        if (!wait_for({ target.sha256, base.from, last_pace_, later.left(now) }))
+            return fail(Category::usage, "the download was stopped");
+    }
+}
+
+Result<void> Client::transfer_once(
+    const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
+{
     if (state.received > target.size)
         return fail(Category::usage, "a download state past the file's size");
 
@@ -251,6 +272,7 @@ Result<void> Client::transfer(
     DownloadHandler handler(target, state, sink, max_error_body_, allocator_);
     Call call       = base;
     call.method     = Method::get;
+    call.file       = &target.sha256;
     call.accept     = base.untrusted ? std::string_view("*/*") : base.accept;
     call.extra      = std::span(extra.data(), extras);
     const auto sent = exchange(call, handler);

@@ -131,6 +131,7 @@ CORS_EXPOSED = (
     "Deprecation",
     "Sunset",
     "Link",
+    "Lantern-Pace",
 )
 CORS_MAX_AGE = 600
 #: What an address names by a SHA-256 never changes (SPEC.md § 14, L-14-5).

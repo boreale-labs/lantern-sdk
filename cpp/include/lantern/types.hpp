@@ -4262,6 +4262,130 @@ struct TelemetryPlay
     ~TelemetryPlay()                          = default;
 };
 
+// How many downloads each cause slowed: together, not more than there are.
+struct TelemetrySlowedBy
+{
+    using allocator_type = Allocator;
+
+    std::optional<std::uint64_t> network;
+    std::optional<std::uint64_t> limited;
+    std::optional<std::uint64_t> busy;
+    std::optional<std::uint64_t> cold;
+    std::optional<std::uint64_t> processing;
+    std::optional<std::uint64_t> storage;
+    Vector<std::pair<String, String>> extra;
+
+    TelemetrySlowedBy() : TelemetrySlowedBy(allocator_type{}) {}
+    explicit TelemetrySlowedBy(const allocator_type& allocator)
+        : extra(allocator)
+    {
+    }
+    TelemetrySlowedBy(const TelemetrySlowedBy& other, const allocator_type& allocator)
+        : network(other.network),
+          limited(other.limited),
+          busy(other.busy),
+          cold(other.cold),
+          processing(other.processing),
+          storage(other.storage),
+          extra(other.extra, allocator)
+    {
+    }
+    TelemetrySlowedBy(TelemetrySlowedBy&& other, const allocator_type& allocator)
+        : network(other.network),
+          limited(other.limited),
+          busy(other.busy),
+          cold(other.cold),
+          processing(other.processing),
+          storage(other.storage),
+          extra(std::move(other.extra), allocator)
+    {
+    }
+    TelemetrySlowedBy(const TelemetrySlowedBy&)            = default;
+    TelemetrySlowedBy(TelemetrySlowedBy&&) noexcept        = default;
+    TelemetrySlowedBy& operator=(const TelemetrySlowedBy&) = default;
+    TelemetrySlowedBy& operator=(TelemetrySlowedBy&&)      = default;
+    ~TelemetrySlowedBy()                          = default;
+};
+
+// The downloads of one link and one storage, each pair once.
+struct TelemetryTransferGroup
+{
+    using allocator_type = Allocator;
+
+    String link;
+    std::optional<std::uint64_t> bars;
+    String storage;
+    std::uint64_t downloads = 0;
+    std::uint64_t rate = 0;
+    TelemetrySlowedBy slowed_by;
+
+    TelemetryTransferGroup() : TelemetryTransferGroup(allocator_type{}) {}
+    explicit TelemetryTransferGroup(const allocator_type& allocator)
+        : link(allocator),
+          storage(allocator),
+          slowed_by(allocator)
+    {
+    }
+    TelemetryTransferGroup(const TelemetryTransferGroup& other, const allocator_type& allocator)
+        : link(other.link, allocator),
+          bars(other.bars),
+          storage(other.storage, allocator),
+          downloads(other.downloads),
+          rate(other.rate),
+          slowed_by(other.slowed_by, allocator)
+    {
+    }
+    TelemetryTransferGroup(TelemetryTransferGroup&& other, const allocator_type& allocator)
+        : link(std::move(other.link), allocator),
+          bars(other.bars),
+          storage(std::move(other.storage), allocator),
+          downloads(other.downloads),
+          rate(other.rate),
+          slowed_by(std::move(other.slowed_by), allocator)
+    {
+    }
+    TelemetryTransferGroup(const TelemetryTransferGroup&)            = default;
+    TelemetryTransferGroup(TelemetryTransferGroup&&) noexcept        = default;
+    TelemetryTransferGroup& operator=(const TelemetryTransferGroup&) = default;
+    TelemetryTransferGroup& operator=(TelemetryTransferGroup&&)      = default;
+    ~TelemetryTransferGroup()                          = default;
+};
+
+// How fast a console downloads from this server, and what slows it.
+struct TelemetryTransfers
+{
+    using allocator_type = Allocator;
+
+    String first_week;
+    String last_week;
+    Vector<TelemetryTransferGroup> groups;
+
+    TelemetryTransfers() : TelemetryTransfers(allocator_type{}) {}
+    explicit TelemetryTransfers(const allocator_type& allocator)
+        : first_week(allocator),
+          last_week(allocator),
+          groups(allocator)
+    {
+    }
+    TelemetryTransfers(const TelemetryTransfers& other, const allocator_type& allocator)
+        : first_week(other.first_week, allocator),
+          last_week(other.last_week, allocator),
+          groups(other.groups, allocator)
+    {
+    }
+    TelemetryTransfers(TelemetryTransfers&& other, const allocator_type& allocator)
+        : first_week(std::move(other.first_week), allocator),
+          last_week(std::move(other.last_week), allocator),
+          groups(std::move(other.groups), allocator)
+    {
+    }
+    TelemetryTransfers(const TelemetryTransfers&)            = default;
+    TelemetryTransfers(TelemetryTransfers&&) noexcept        = default;
+    TelemetryTransfers& operator=(const TelemetryTransfers&) = default;
+    TelemetryTransfers& operator=(TelemetryTransfers&&)      = default;
+    ~TelemetryTransfers()                          = default;
+};
+
 // What a console tells a server about itself.
 struct Telemetry
 {
@@ -4277,6 +4401,7 @@ struct Telemetry
     std::optional<Vector<TelemetryApp>> apps;
     std::optional<Vector<TelemetryHomebrew>> homebrew;
     std::optional<TelemetryPlay> play;
+    std::optional<TelemetryTransfers> transfers;
 
     Telemetry() : Telemetry(allocator_type{}) {}
     explicit Telemetry(const allocator_type& allocator)
@@ -4296,7 +4421,8 @@ struct Telemetry
           system(with_allocator(other.system, allocator)),
           apps(with_allocator(other.apps, allocator)),
           homebrew(with_allocator(other.homebrew, allocator)),
-          play(with_allocator(other.play, allocator))
+          play(with_allocator(other.play, allocator)),
+          transfers(with_allocator(other.transfers, allocator))
     {
     }
     Telemetry(Telemetry&& other, const allocator_type& allocator)
@@ -4309,7 +4435,8 @@ struct Telemetry
           system(with_allocator(std::move(other.system), allocator)),
           apps(with_allocator(std::move(other.apps), allocator)),
           homebrew(with_allocator(std::move(other.homebrew), allocator)),
-          play(with_allocator(std::move(other.play), allocator))
+          play(with_allocator(std::move(other.play), allocator)),
+          transfers(with_allocator(std::move(other.transfers), allocator))
     {
     }
     Telemetry(const Telemetry&)            = default;
@@ -5715,6 +5842,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, TelemetryHomebrew& out);
 [[nodiscard]] bool bind(BindContext& c, TelemetryPlayTitle& out);
 [[nodiscard]] bool bind(BindContext& c, TelemetryPlay& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetrySlowedBy& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryTransferGroup& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryTransfers& out);
 [[nodiscard]] bool bind(BindContext& c, Telemetry& out);
 [[nodiscard]] bool bind(BindContext& c, TelemetryEntryHistory& out);
 [[nodiscard]] bool bind(BindContext& c, TelemetryEntry& out);
@@ -5885,6 +6015,9 @@ void write(json::Writer& w, const TelemetryApp& value);
 void write(json::Writer& w, const TelemetryHomebrew& value);
 void write(json::Writer& w, const TelemetryPlayTitle& value);
 void write(json::Writer& w, const TelemetryPlay& value);
+void write(json::Writer& w, const TelemetrySlowedBy& value);
+void write(json::Writer& w, const TelemetryTransferGroup& value);
+void write(json::Writer& w, const TelemetryTransfers& value);
 void write(json::Writer& w, const Telemetry& value);
 void write(json::Writer& w, const SyncItem& value);
 void write(json::Writer& w, const SyncWrite& value);

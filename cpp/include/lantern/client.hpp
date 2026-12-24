@@ -34,6 +34,7 @@
 #include <lantern/system.hpp>
 #include <lantern/telemetry.hpp>
 #include <lantern/tls.hpp>
+#include <lantern/transfers.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>
 #include <lantern/url.hpp>
@@ -107,6 +108,14 @@ struct ClientConfig
     // Told of it (system.hpp); without one, an exact version is refused
     // (Category::refused) and a floor goes on (L-6.1-9).
     SystemDecider* system_decide = nullptr;
+    // Hears what a server or a mirror says that slows a file (transfers.hpp,
+    // § 6.7). With one, a download waits for a server that asks to come back
+    // later (429, or 503 with Retry-After: Annex B.2), `longest_wait` in all
+    // without a byte; without one, or past it, the call fails with its status
+    // and Error::retry_after(), since nobody could cancel the wait. A mirror
+    // that asks for it is passed by until then in both cases.
+    PaceWatch* pace = nullptr;
+    std::chrono::seconds longest_wait { 600 };
 };
 
 // § 5.2: how a device asks to pair.
@@ -767,6 +776,10 @@ class Client
     [[nodiscard]] Result<void> sync_generation_seen(std::string_view generation);
     [[nodiscard]] Result<void> transfer(
         const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    [[nodiscard]] Result<void> transfer_once(
+        const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    // Waits as `said` asks, the watch told of it; false once the app gives up.
+    [[nodiscard]] bool wait_for(PaceHeard said, const std::atomic<bool>* stop = nullptr);
     struct RangeSource;
     class RangeHandler;
     [[nodiscard]] Result<void> fetch_range(DeltaAssembler& assembler, const ByteRange& range,
@@ -803,6 +816,9 @@ class Client
     String system_;
     SystemDecider* system_decide_ = nullptr;
     unsigned system_depth_        = 0;
+    PaceWatch* watch_             = nullptr;
+    std::chrono::seconds longest_wait_ { 0 };
+    std::optional<Pace> last_pace_; // of the last answer
     String accept_language_;
     void wipe_token() noexcept; // overwrites the token before it is dropped
     String token_;

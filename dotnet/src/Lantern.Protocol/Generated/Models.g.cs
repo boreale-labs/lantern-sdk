@@ -7081,13 +7081,15 @@ public sealed class Telemetry
 
     public TelemetryPlay? Play { get; init; }
 
+    public TelemetryTransfers? Transfers { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
     /// <summary>The optional fields that came as <c>null</c>, so that <c>ToJson</c> writes them as they came.</summary>
     public IReadOnlySet<string> Nulls { get; init; } = Read.NoNulls;
 
-    private static readonly HashSet<string> Keys = ["schema", "consent", "uses", "history_days", "rankings_accounts", "refused", "app", "system", "apps", "homebrew", "play"];
+    private static readonly HashSet<string> Keys = ["schema", "consent", "uses", "history_days", "rankings_accounts", "refused", "app", "system", "apps", "homebrew", "play", "transfers"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Telemetry FromJson(JsonElement data, string where = "Telemetry")
@@ -7106,6 +7108,7 @@ public sealed class Telemetry
             Apps = Read.Optional(data, "apps", where, Read.List(TelemetryApp.FromJson)),
             Homebrew = Read.Optional(data, "homebrew", where, Read.List(TelemetryHomebrew.FromJson)),
             Play = Read.Optional(data, "play", where, TelemetryPlay.FromJson),
+            Transfers = Read.Optional(data, "transfers", where, TelemetryTransfers.FromJson),
             Extra = Read.Extras(data, Keys),
             Nulls = Read.NullKeys(data, ["history_days"]),
         };
@@ -7160,6 +7163,11 @@ public sealed class Telemetry
         if (Play is { } f10)
         {
             o["play"] = f10.ToJson();
+        }
+
+        if (Transfers is { } f11)
+        {
+            o["transfers"] = f11.ToJson();
         }
 
         foreach (var (key, value) in Extra)
@@ -7544,6 +7552,116 @@ public sealed class TelemetryPlayTitles
     }
 }
 
+/// <summary>How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day. From `common.json#/$defs/telemetry_transfers`.</summary>
+public sealed class TelemetryTransfers
+{
+    public required string FirstWeek { get; init; }
+
+    public required string LastWeek { get; init; }
+
+    public required IReadOnlyList<TelemetryTransferGroup> Groups { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["first_week", "last_week", "groups"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static TelemetryTransfers FromJson(JsonElement data, string where = "TelemetryTransfers")
+    {
+        Read.Object(data, where);
+        return new TelemetryTransfers
+        {
+            FirstWeek = Read.Required(data, "first_week", where, Read.String),
+            LastWeek = Read.Required(data, "last_week", where, Read.String),
+            Groups = Read.Required(data, "groups", where, Read.List(TelemetryTransferGroup.FromJson)),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["first_week"] = JsonValue.Create(FirstWeek);
+        o["last_week"] = JsonValue.Create(LastWeek);
+        o["groups"] = Write.List(Groups, e108 => e108.ToJson());
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>The downloads of one link and one storage, each pair once (SPEC.md § 5.10). From `common.json#/$defs/telemetry_transfer_group`.</summary>
+public sealed class TelemetryTransferGroup
+{
+    public string? Link { get; init; }
+
+    public long? Bars { get; init; }
+
+    public string? Storage { get; init; }
+
+    public required long Downloads { get; init; }
+
+    public required long Rate { get; init; }
+
+    public required IReadOnlyDictionary<string, long> SlowedBy { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["link", "bars", "storage", "downloads", "rate", "slowed_by"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static TelemetryTransferGroup FromJson(JsonElement data, string where = "TelemetryTransferGroup")
+    {
+        Read.Object(data, where);
+        return new TelemetryTransferGroup
+        {
+            Link = Read.Optional(data, "link", where, Read.String),
+            Bars = Read.OptionalValue(data, "bars", where, Read.Long),
+            Storage = Read.Optional(data, "storage", where, Read.String),
+            Downloads = Read.Required(data, "downloads", where, Read.Long),
+            Rate = Read.Required(data, "rate", where, Read.Long),
+            SlowedBy = Read.Required(data, "slowed_by", where, Read.Map(Read.Long)),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        if (Link is { } f0)
+        {
+            o["link"] = JsonValue.Create(f0);
+        }
+
+        if (Bars is { } f1)
+        {
+            o["bars"] = JsonValue.Create(f1);
+        }
+
+        if (Storage is { } f2)
+        {
+            o["storage"] = JsonValue.Create(f2);
+        }
+
+        o["downloads"] = JsonValue.Create(Downloads);
+        o["rate"] = JsonValue.Create(Rate);
+        o["slowed_by"] = Write.Map(SlowedBy, e107 => JsonValue.Create(e107));
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
 /// <summary>GET &lt;base&gt;/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10). From `telemetry-entries`.</summary>
 public sealed class TelemetryEntries
 {
@@ -7579,13 +7697,13 @@ public sealed class TelemetryEntries
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e112 => e112.ToJson());
+        o["items"] = Write.List(Items, e114 => e114.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
         }
 
-        o["next"] = (Next is { } e113 ? JsonValue.Create(e113) : null);
+        o["next"] = (Next is { } e115 ? JsonValue.Create(e115) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -7671,10 +7789,10 @@ public sealed class TelemetryEntry
         o["size"] = JsonValue.Create(Size);
         o["device"] = JsonValue.Create(Device);
         o["device_id"] = JsonValue.Create(DeviceId);
-        o["uses"] = Write.List(Uses, e107 => JsonValue.Create(e107));
-        o["sections"] = Write.List(Sections, e108 => JsonValue.Create(e108));
-        o["refused"] = Write.List(Refused, e109 => JsonValue.Create(e109));
-        o["stopped"] = Write.List(Stopped, e110 => JsonValue.Create(e110));
+        o["uses"] = Write.List(Uses, e109 => JsonValue.Create(e109));
+        o["sections"] = Write.List(Sections, e110 => JsonValue.Create(e110));
+        o["refused"] = Write.List(Refused, e111 => JsonValue.Create(e111));
+        o["stopped"] = Write.List(Stopped, e112 => JsonValue.Create(e112));
         if (History is { } f12)
         {
             o["history"] = f12.ToJson();
@@ -7723,7 +7841,7 @@ public sealed class TelemetryEntryHistory
     {
         var o = new JsonObject();
         o["since"] = JsonValue.Create(Since);
-        o["days"] = (Days is { } e111 ? JsonValue.Create(e111) : null);
+        o["days"] = (Days is { } e113 ? JsonValue.Create(e113) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -7853,12 +7971,12 @@ public sealed class Title
 
         if (Genres is { } f9)
         {
-            o["genres"] = Write.List(f9, e114 => JsonValue.Create(e114));
+            o["genres"] = Write.List(f9, e116 => JsonValue.Create(e116));
         }
 
         if (Tags is { } f10)
         {
-            o["tags"] = Write.List(f10, e115 => JsonValue.Create(e115));
+            o["tags"] = Write.List(f10, e117 => JsonValue.Create(e117));
         }
 
         if (Players is { } f11)
@@ -7868,12 +7986,12 @@ public sealed class Title
 
         if (Ratings is { } f12)
         {
-            o["ratings"] = Write.List(f12, e116 => e116.ToJson());
+            o["ratings"] = Write.List(f12, e118 => e118.ToJson());
         }
 
         if (Languages is { } f13)
         {
-            o["languages"] = Write.List(f13, e117 => JsonValue.Create(e117));
+            o["languages"] = Write.List(f13, e119 => JsonValue.Create(e119));
         }
 
         if (Summary is { } f14)
@@ -7898,7 +8016,7 @@ public sealed class Title
 
         if (Screenshots is { } f18)
         {
-            o["screenshots"] = Write.List(f18, e118 => e118.ToJson());
+            o["screenshots"] = Write.List(f18, e120 => e120.ToJson());
         }
 
         if (Video is { } f19)
@@ -8063,8 +8181,8 @@ public sealed class TitleChanges
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(Titles, e119 => e119.ToJson());
-        o["removed"] = Write.List(Removed, e120 => e120.ToJson());
+        o["titles"] = Write.List(Titles, e121 => e121.ToJson());
+        o["removed"] = Write.List(Removed, e122 => e122.ToJson());
         o["since"] = JsonValue.Create(Since);
         o["more"] = JsonValue.Create(More);
         foreach (var (key, value) in Extra)
@@ -8154,8 +8272,8 @@ public sealed class Titles
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(TitlesValue, e121 => e121.ToJson());
-        o["unknown"] = Write.List(Unknown, e122 => JsonValue.Create(e122));
+        o["titles"] = Write.List(TitlesValue, e123 => e123.ToJson());
+        o["unknown"] = Write.List(Unknown, e124 => JsonValue.Create(e124));
         if (Next is { } f3)
         {
             o["next"] = JsonValue.Create(f3);

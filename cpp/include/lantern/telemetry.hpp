@@ -51,6 +51,7 @@ enum class TelemetrySection : std::uint8_t
     apps,
     homebrew,
     play,
+    transfers, // how fast the console downloads from this server, and what slows it (transfers.hpp)
 };
 
 enum class TelemetryUse : std::uint8_t
@@ -64,7 +65,7 @@ enum class TelemetryUse : std::uint8_t
 };
 
 inline constexpr std::array telemetry_sections { TelemetrySection::system, TelemetrySection::apps,
-    TelemetrySection::homebrew, TelemetrySection::play };
+    TelemetrySection::homebrew, TelemetrySection::play, TelemetrySection::transfers };
 inline constexpr std::array telemetry_uses { TelemetryUse::view, TelemetryUse::statistics,
     TelemetryUse::messages, TelemetryUse::rankings, TelemetryUse::downloads, TelemetryUse::history };
 
@@ -136,7 +137,7 @@ inline constexpr TelemetryUses telemetry_main_uses { TelemetryUse::view, Telemet
     if (uses.common(telemetry_main_uses) == TelemetryUses { TelemetryUse::rankings })
         return { TelemetrySection::apps, TelemetrySection::play };
     return { TelemetrySection::system, TelemetrySection::apps, TelemetrySection::homebrew,
-        TelemetrySection::play };
+        TelemetrySection::play, TelemetrySection::transfers };
 }
 
 // The days a history is kept: 0 when there is none, nothing for no limit, which the screen says so

@@ -26,9 +26,12 @@ from lantern.errors import IntegrityError, NotFound, TransportError
 from lantern.grants import make_grant
 from lantern.peer import MIRROR_SLOTS, Peer
 from lantern.server.files import FileRef
+from lantern.server.http import ProblemError
 from lantern.server.library import Account, MemoryLibrary
+from lantern.server.pace import PaceQuery
 from lantern.server.sources import SourceQuery, spread
 from lantern.sources import after_source, choose_source, source_trusted, usable_sources
+from lantern.transfers import Heard, Pace
 
 VECTORS = json.loads((SPEC / "vectors" / "sources.json").read_text(encoding="utf-8"))
 SHA = "3a7bd3e2b4c1f0a9e8d7c6b5a4938271605f4e3d2c1b0a9f8e7d6c5b4a392817"
@@ -185,7 +188,7 @@ def test_l_19_7_13_a_mirror_serves_any_network_with_a_grant() -> None:
 
 class Mirror(ThreadingHTTPServer):
     """A mirror that answers as `behaviour` says: "good", "lies", "lies late", a status, "cut", "stalls",
-    "drips", "redirect", "whole"."""
+    "drips", "redirect", "whole", "later once"."""
 
     daemon_threads = True
 
@@ -196,6 +199,7 @@ class Mirror(ThreadingHTTPServer):
             self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
         self.url = f"{'https' if tls else 'http'}://127.0.0.1:{self.server_address[1]}/blobs"
         self.stop = threading.Event()
+        self.pace: str | None = None
         threading.Thread(target=self.serve_forever, args=(0.02,), daemon=True).start()
 
     @property
@@ -219,6 +223,8 @@ class _MirrorHandler(BaseHTTPRequestHandler):
         how = mirror.behaviour
         if how == "forbidden once":
             how = 403 if len(mirror.requests) == 1 else "good"
+        if how == "later once":
+            how = 429 if len(mirror.requests) == 1 else "good"
         if how == "gone later":
             how = 404 if len(mirror.requests) > 1 else "good"
         self.close_connection = True
@@ -226,6 +232,8 @@ class _MirrorHandler(BaseHTTPRequestHandler):
             self.send_response(302 if how == "redirect" else int(how))
             if how == "redirect":
                 self.send_header("Location", mirror.url + "/elsewhere")
+            if how == 429:
+                self.send_header("Retry-After", "5")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -240,6 +248,8 @@ class _MirrorHandler(BaseHTTPRequestHandler):
             self.send_response(206)
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
         self.send_header("Content-Length", str(len(body)))
+        if mirror.pace:
+            self.send_header("Lantern-Pace", mirror.pace)
         self.end_headers()
         if how == "cut":
             self.wfile.write(body[: 2 * SIZE + 7])
@@ -266,6 +276,10 @@ class Setup:
         self.grants = 0
         self.url = ""
         self.seed = GRANT_SEED
+        self.pace: Callable[[PaceQuery], Pace | None] = lambda _: None
+
+    def ask_pace(self, query: PaceQuery) -> Pace | None:
+        return self.pace(query)
 
     def name(self, query: SourceQuery) -> list[GrantSource]:
         self.grants += 1
@@ -287,7 +301,7 @@ def setup(monkeypatch: pytest.MonkeyPatch) -> Iterator[Setup]:
     monkeypatch.setattr(chunks, "FIXED_SIZE", SIZE)
     monkeypatch.setattr("lantern.server.library._CUT", {})
     made = Setup(*_library())
-    with serve("flask", make_lantern(made.library, sources=made.name)) as url:
+    with serve("flask", make_lantern(made.library, sources=made.name, pace=made.ask_pace)) as url:
         made.url = url
         yield made
     for mirror in made.mirrors:
@@ -306,6 +320,13 @@ def download(request: pytest.FixtureRequest, setup: Setup, tmp_path: Path) -> Do
     def run(memory: MirrorMemory | None = None, **options: Any) -> Path:
         file, dest = options.pop("file", setup.app), tmp_path / "got.nsp"
         given: dict[str, Any] = {"platform": "switch", "token": DEMO_TOKEN, "key": DEMO_KEY, "mirror_memory": memory}
+        waits: list[float] = options.pop("waits", [])
+        given["on_pace"] = options.pop("on_pace", None)
+
+        async def sleep(seconds: float) -> None:
+            waits.append(seconds)
+
+        given["sleep"] = waits.append if request.param == "sync" else sleep
         if request.param == "sync":
             with LanternClient(setup.url, **given) as c:
                 c.handshake()
@@ -352,6 +373,53 @@ def test_l_19_7_11_the_server_is_the_last_source(how: str | int, setup: Setup, d
     bad = [setup.mirror(how), setup.mirror(how)]
     assert download().read_bytes() == DATA
     assert all(1 <= len(b.requests) <= 2 for b in bad)
+
+
+def test_a_mirror_that_says_later_is_asked_again_then(setup: Setup, download: Download) -> None:
+    """Annex B.2: passed by for the time it says, the server serving meanwhile, then asked again."""
+    mirror = setup.mirror("later once")
+    now, heard = [0.0], list[Heard]()
+
+    def on_pace(h: Heard) -> None:
+        heard.append(h)
+        now[0] += 3  # as long as each request takes
+
+    assert download(MirrorMemory(lambda: now[0]), on_pace=on_pace).read_bytes() == DATA
+    assert [h.source for h in heard] == ["server", "server", "mirror"]
+    assert len(mirror.requests) == 2
+    assert not any(h.wait for h in heard)  # the server served: nobody waited
+
+
+@pytest.mark.parametrize("mirrored", [True, False])
+def test_the_server_is_waited_for_when_it_says_later(setup: Setup, download: Download, mirrored: bool) -> None:
+    """Annex B.2: from the last chunk checked, and its pace is told meanwhile."""
+    if mirrored:
+        setup.mirror(404)
+    asked: list[PaceQuery] = []
+    heard: list[Heard] = []
+    waits: list[float] = []
+
+    def pace(query: PaceQuery) -> Pace | None:
+        asked.append(query)
+        if len(asked) < 4:
+            said = {"Retry-After": "2", "Lantern-Pace": Pace("busy").header()}
+            raise ProblemError(429, "slow_down", headers=said)
+        return Pace("cold")
+
+    setup.pace = pace
+    assert download(on_pace=heard.append, waits=waits).read_bytes() == DATA
+    assert len(asked) == 4
+    assert sum(waits) >= 6
+    assert {h.pace for h in heard if h.wait} == {Pace("busy")}
+    assert heard[-1] == Heard(setup.app.sha256, "server", Pace("cold"))
+
+
+def test_l_6_7_6_a_mirror_knows_no_account(setup: Setup, download: Download) -> None:
+    """[L-6.7-6]"""
+    setup.mirror("good").pace = "limited;on=account;for=60"
+    heard: list[Heard] = []
+    download(on_pace=heard.append)
+    assert {(h.source, h.pace) for h in heard} == {("mirror", Pace("limited", None, 60))}
 
 
 def test_l_19_7_10_a_liar_is_left_for_an_hour_and_a_404_is_not(setup: Setup, download: Download) -> None:

@@ -22,6 +22,8 @@ inline constexpr std::uint64_t source_measured_from = 100'000'000;
 // or than half the rate it had, for as long.
 inline constexpr std::chrono::seconds source_silence { 10 };
 inline constexpr std::uint64_t source_slowest = std::uint64_t { 32 } << 10U;
+// The most a source that asks to come back later is waited for, without a byte.
+inline constexpr std::chrono::seconds source_patience { 600 };
 // A grant is asked for again this many seconds before it expires.
 inline constexpr std::int64_t grant_renewal = 60;
 
@@ -38,6 +40,11 @@ struct FileSources::Ask
     bool trial  = false;
     // The rate it had, 0 when not known
     std::uint64_t rate = 0;
+    // The server, while a source is passed by: not for all the rest of the file
+    bool meanwhile = false;
+    // The server, which asked to come back later: the time to wait, and what it said
+    std::chrono::milliseconds wait { 0 };
+    std::optional<Pace> pace;
 
     explicit Ask(const allocator_type& allocator = {})
         : url(allocator)
@@ -52,6 +59,9 @@ struct FileSources::Ask
         , named(other.named)
         , trial(other.trial)
         , rate(other.rate)
+        , meanwhile(other.meanwhile)
+        , wait(other.wait)
+        , pace(other.pace)
     {
     }
     Ask(Ask&& other, const allocator_type& allocator)
@@ -62,6 +72,9 @@ struct FileSources::Ask
         , named(other.named)
         , trial(other.trial)
         , rate(other.rate)
+        , meanwhile(other.meanwhile)
+        , wait(other.wait)
+        , pace(other.pace)
     {
     }
     Ask(const Ask&)            = default;
@@ -82,6 +95,7 @@ struct FileSources::Place
     bool named   = false;
     bool left    = false; // it failed: nothing more of this file from it
     bool refused = false; // it answered 403 once: a new grant was asked for
+    detail::Later later; // passed by until then
 
     explicit Place(const allocator_type& allocator = {})
         : url(allocator)
@@ -95,6 +109,7 @@ struct FileSources::Place
         , named(other.named)
         , left(other.left)
         , refused(other.refused)
+        , later(other.later)
     {
     }
     Place(Place&& other, const allocator_type& allocator)
@@ -104,6 +119,7 @@ struct FileSources::Place
         , named(other.named)
         , left(other.left)
         , refused(other.refused)
+        , later(other.later)
     {
     }
     Place(const Place&)            = default;

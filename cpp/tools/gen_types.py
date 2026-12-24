@@ -166,6 +166,8 @@ NAMED = {
     "telemetry_app": "TelemetryApp",
     "telemetry_homebrew": "TelemetryHomebrew",
     "telemetry_play": "TelemetryPlay",
+    "telemetry_transfers": "TelemetryTransfers",
+    "telemetry_transfer_group": "TelemetryTransferGroup",
 }
 
 # Inline objects whose place-made name reads badly.
@@ -183,6 +185,7 @@ RENAME = {
     "AccountActivityItem": "ActivityItem",
     "AdminMessageRecipientsItem": "MessageRecipient",
     "AdminMessageRecipientsItemAnswer": "MessageRecipientAnswer",
+    "TelemetryTransferGroupSlowedBy": "TelemetrySlowedBy",
 }
 
 # common.json's $defs that are no document of their own, but a value the

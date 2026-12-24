@@ -31,6 +31,9 @@ from lantern.spki import CertificateError, spki_sha256
 # A source that fails with one of these is left for the next (L-19.1-3, L-22.3-4).
 SOURCE_FAILURES = (IntegrityError, TransportError, UnexpectedResponse, DocumentError, ProblemError)
 
+#: What an app is told a source is, by its `peer`.
+SOURCES: dict[bool | None, str] = {None: "server", False: "mirror", True: "peer"}
+
 MAX_MIRRORS = 8
 MAX_PEERS = 2
 

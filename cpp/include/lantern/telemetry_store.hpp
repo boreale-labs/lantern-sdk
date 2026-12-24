@@ -31,7 +31,7 @@ struct TelemetrySettings
     // TelemetryUse::rankings makes the lists below, that every account sees (§ 6.5): it needs `apps` or
     // `play` among the sections, and a store that keeps them.
     TelemetrySections sections { TelemetrySection::system, TelemetrySection::apps, TelemetrySection::homebrew,
-        TelemetrySection::play };
+        TelemetrySection::play, TelemetrySection::transfers };
     TelemetryUses uses;
     // `limits.telemetry_size`, 64 KiB to 4 MiB: an adapter must take a body of that size, buffered or
     // streamed.

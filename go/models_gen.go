@@ -2332,6 +2332,7 @@ type Telemetry struct {
 	Apps             []TelemetryApp      `json:"apps"`
 	Homebrew         []TelemetryHomebrew `json:"homebrew"`
 	Play             *TelemetryPlay      `json:"play"`
+	Transfers        *TelemetryTransfers `json:"transfers"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 	// Nulls holds the optional fields that were given as null, so that they are written back as null.
@@ -2466,6 +2467,43 @@ func (m *TelemetryPlayTitles) UnmarshalJSON(data []byte) error { return model.De
 
 // MarshalJSON writes TelemetryPlayTitles with the fields it kept.
 func (m TelemetryPlayTitles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryTransfers is how fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day.
+//
+// From common.json#/$defs/telemetry_transfers.
+type TelemetryTransfers struct {
+	FirstWeek string                   `json:"first_week" lantern:"required"`
+	LastWeek  string                   `json:"last_week" lantern:"required"`
+	Groups    []TelemetryTransferGroup `json:"groups" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryTransfers, keeping the fields it does not know.
+func (m *TelemetryTransfers) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryTransfers with the fields it kept.
+func (m TelemetryTransfers) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryTransferGroup is the downloads of one link and one storage, each pair once (SPEC.md § 5.10).
+//
+// From common.json#/$defs/telemetry_transfer_group.
+type TelemetryTransferGroup struct {
+	Link      *string          `json:"link"`
+	Bars      *int64           `json:"bars"`
+	Storage   *string          `json:"storage"`
+	Downloads int64            `json:"downloads" lantern:"required"`
+	Rate      int64            `json:"rate" lantern:"required"`
+	SlowedBy  map[string]int64 `json:"slowed_by" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryTransferGroup, keeping the fields it does not know.
+func (m *TelemetryTransferGroup) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryTransferGroup with the fields it kept.
+func (m TelemetryTransferGroup) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // TelemetryEntries is GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).
 //

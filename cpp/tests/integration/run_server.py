@@ -117,7 +117,7 @@ def hostile_runs(script, command, env, tls, tmp):
         return json.loads(found.stdout)
 
     # Those every library tests, and those only some do yet that hostile_tests.cpp answers
-    asked = {scenario["name"] for scenario in names()} | {"message-image", "sources-hostile"}
+    asked = {scenario["name"] for scenario in names()} | {"message-image", "sources-hostile", "later-for-ever"}
     worst = 0
     for scenario in names("--all"):
         if scenario["name"] not in asked:

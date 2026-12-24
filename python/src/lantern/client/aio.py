@@ -103,9 +103,10 @@ from lantern.client.delta import (
     range_headers,
 )
 from lantern.client.download import Verifier
-from lantern.client.reader import SILENCE, FileReader, MirrorMemory, Route
+from lantern.client.reader import PATIENCE, SILENCE, FileReader, Later, MirrorMemory, Route, pace_of
 from lantern.client.shared import (
     SOURCE_FAILURES,
+    SOURCES,
     Source,
     Span,
     delta_failure,
@@ -139,6 +140,7 @@ from lantern.errors import (
     DocumentError,
     Gone,
     IntegrityError,
+    ProblemError,
     SlowDown,
     TransportError,
     UnexpectedResponse,
@@ -161,6 +163,7 @@ from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
 from lantern.system import NO_CALLBACK, OnSystem, check_min_system, ensure_system
 from lantern.telemetry import Agreement, Plan, plan_of
+from lantern.transfers import Heard, OnPace, Pace
 
 T = TypeVar("T")
 I = TypeVar("I")  # noqa: E741
@@ -202,6 +205,9 @@ class AsyncLanternClient:
         base: str | None = None,
         timeout: float = 30.0,
         mirror_memory: MirrorMemory | None = None,
+        on_pace: OnPace | None = None,
+        patience: float = PATIENCE,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if token is not None and credentials is not None:
             raise ValueError("token or credentials, not both")
@@ -235,6 +241,10 @@ class AsyncLanternClient:
         self.peer_chooser = peer_chooser
         #: What was learnt of the mirrors its grants name (SPEC.md § 19.7): who lied, how fast each is.
         self.mirror_memory = mirror_memory or MirrorMemory()
+        #: Hears what a server or a mirror says that slows a file (SPEC.md § 6.7), and each second of a wait it asked
+        #: for: raising there stops the download. A wait of more than `patience` seconds in all, without a byte, is
+        #: not waited for: the server's error is raised, with its `retry_after`.
+        self.on_pace, self.patience, self.sleep = on_pace, patience, sleep
         self._pinned_transports: dict[str, AsyncTransport] = {}
         self.timeout = timeout
         self.last_upload: str | None = None
@@ -1306,6 +1316,31 @@ class AsyncLanternClient:
         progress: Progress | None = None,
     ) -> Path:
         """LanternClient.download(), awaited; the file is written from a worker thread."""
+        later = Later(self.patience)
+        while True:
+            try:
+                return await self._download(url, dest, sha256=sha256, size=size, resume=resume, progress=progress)
+            except ProblemError as e:
+                wait = later.holds(url, e, server=True)
+                if wait is None:
+                    raise
+            await self._pause(sha256, Source(url, None, {}), later, wait)
+
+    async def _pause(self, sha256: str, source: Source, later: Later, seconds: float) -> None:
+        """Waits as `source` asked, `on_pace` told of it every second."""
+        while seconds > 0:
+            self._heard(sha256, source, later.pace(source.url), seconds)
+            step = min(seconds, 1.0) if self.on_pace is not None else seconds
+            await self.sleep(step)
+            seconds -= step
+
+    def _heard(self, sha256: str, source: Source, pace: Pace | None, wait: float = 0.0) -> None:
+        if self.on_pace is not None:
+            self.on_pace(Heard(sha256, SOURCES[source.peer], pace, wait))
+
+    async def _download(
+        self, url: str, dest: str | Path, *, sha256: str, size: int, resume: bool, progress: Progress | None
+    ) -> Path:
         verifier = Verifier(sha256, size, url)
         target = Path(dest)
         part = part_path(target)
@@ -1332,6 +1367,7 @@ class AsyncLanternClient:
                     continue
                 if response.status not in (200, 206):
                     raise self.core.error(url, response.status, response.headers, await _error_body(response))
+                self._heard(sha256, Source(url, None, {}), pace_of(response.headers, server=True))
                 start = verifier.start(response.status, response.headers, offset)
                 if start == 0:
                     hasher = Sha256()
@@ -1382,6 +1418,7 @@ class AsyncLanternClient:
             peers=[v.peer for v in vetted],
             pins={v.peer.url: v.spki for v in vetted},
             named=sources,
+            patience=self.patience,
         )
 
     async def vet_peers(self, peers: Sequence[FoundPeer]) -> list[VettedPeer]:
@@ -1440,9 +1477,8 @@ class AsyncLanternClient:
         for source in route.sources():
             try:
                 return await self._download_source(
-                    source.url,
+                    source,
                     transport=self._side_transport(bool(source.peer), source.pin),
-                    headers=source.headers,
                     sha256=file.sha256,
                     size=file.size,
                     dest=dest,
@@ -1478,6 +1514,8 @@ class AsyncLanternClient:
             while not reader.finished:
                 if route.needs_grant():
                     route.granted(await self._grant_or_none(file, platform))
+                if wait := route.delay():
+                    await self._pause(file.sha256, route.current(), route.later, wait)
                 source, start, end = reader.next()
                 try:
                     async with aclosing(self._range(file=file, source=source, start=start, end=end)) as blocks:
@@ -1660,6 +1698,8 @@ class AsyncLanternClient:
         while done < len(group):
             if route.needs_grant():
                 route.granted(await self._grant_or_none(file, platform))
+            if wait := route.delay():
+                await self._pause(file.sha256, route.current(), route.later, wait)
             source, rest = route.current(), group[done:]
             collector = Collector(rest)
             start, end = group_window(rest)
@@ -1671,6 +1711,7 @@ class AsyncLanternClient:
                             await asyncio.to_thread(out.write, assembly.take(piece, body))
                             assembly.report.read += piece.length
                             done += 1
+                            route.later.came(source.url)
                             if progress is not None:
                                 progress(assembly.hasher.size, file.size)
                 collector.finish()
@@ -1692,6 +1733,7 @@ class AsyncLanternClient:
         async with await transport.send(request, timeout=timeout) as response:
             if response.status >= 400:
                 raise self.core.error(url, response.status, response.headers, await _error_body(response))
+            self._heard(file.sha256, source, pace_of(response.headers, server=source.peer is None))
             check_range(
                 response.status,
                 response.headers,
@@ -1708,10 +1750,9 @@ class AsyncLanternClient:
 
     async def _download_source(
         self,
-        url: str,
+        source: Source,
         *,
         transport: AsyncTransport,
-        headers: dict[str, str],
         sha256: str,
         size: int,
         dest: str | Path,
@@ -1719,7 +1760,8 @@ class AsyncLanternClient:
     ) -> Path:
         """One mirror's or peer's file: a bare request (no credential, no signature), checked as it arrives,
         kept only once whole and right."""
-        request = whole_request(self.core.user_agent, url, headers)
+        url = source.url
+        request = whole_request(self.core.user_agent, url, source.headers)
         verifier = Verifier(sha256, size, url)
         target = Path(dest)
         part = part_path(target)
@@ -1727,6 +1769,7 @@ class AsyncLanternClient:
         async with await transport.send(request, timeout=self.timeout) as response:
             if response.status != 200:
                 raise self.core.error(url, response.status, response.headers, await _error_body(response))
+            self._heard(sha256, source, pace_of(response.headers, server=False))
             verifier.start(response.status, response.headers, 0)
             f = await asyncio.to_thread(_open, part, "wb")
             try:

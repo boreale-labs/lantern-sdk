@@ -18,6 +18,7 @@ from lantern.discovery import FoundPeer
 from lantern.models import App
 from lantern.signatures import DeviceKey
 from lantern.static import StaticLibrary
+from lantern.transfers import read_pace
 
 AGENT = "LanternHostileTest/1.0"
 KEY = DeviceKey(bytes(range(32)))  # a fictional device's
@@ -68,6 +69,7 @@ COVERED = {
     "pairing-elsewhere",
     "pairing-interval",
     "redirect",
+    "later-for-ever",
     "forged-grant",
     "expired-grant",
     "oversized-event",
@@ -164,6 +166,17 @@ def test_a_download_that_is_not_its_document(hostile: HostileServer, tmp_path: P
         with pytest.raises(lantern.IntegrityError):
             c.fetch(app.file, sha256=app.sha256, size=app.size)
     assert not dest.exists() and not (tmp_path / "frost.nsp.part").exists()
+
+
+@pytest.mark.parametrize("hostile", ["later-for-ever"], indirect=True)
+def test_a_wait_of_years(hostile: HostileServer, tmp_path: Path) -> None:
+    with client(hostile) as c:
+        app = the_app(c)
+        with pytest.raises(lantern.SlowDown) as e:
+            c.download_from(app, tmp_path / "frost.nsp")
+    assert e.value.retry_after == 999999999
+    assert read_pace(e.value.headers["Lantern-Pace"]) is None
+    assert sum("/files/" in r["path"] for r in hostile.requests) == 1
 
 
 @pytest.mark.parametrize("hostile", ["truncated"], indirect=True)

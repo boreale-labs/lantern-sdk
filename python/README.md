@@ -358,6 +358,29 @@ the server's order; `sources=False` leaves them out:
   clients of one server may share) keeps the rates and who lied for an hour,
   and tells nobody.
 
+A server or a mirror that answers `429`, or `503` with `Retry-After`, asks to come back later, which is no failure
+(Annex B.2): a mirror is passed by until then and asked again, the server serving meanwhile, and the server itself is
+waited for, the time it says or longer. When it asks for more than `patience` seconds (600) without having given a
+byte, its error is raised, with its `retry_after`, for your app to say when to try again.
+
+What a server says of its own pace (`Lantern-Pace`, § 6.7), and those waits, go to `on_pace`:
+
+```python
+from lantern.transfers import Heard
+
+
+def heard(h: Heard) -> None:  # sha256, source ("server", "mirror", "peer"), pace, wait
+    if h.wait:
+        screen.later(h.wait)  # called each second of a wait; raise here to stop it
+    else:
+        screen.pace = h.pace  # Pace("limited", on="account", ends_in=3600), "busy", "cold", or None
+
+
+client = LanternClient(url, on_pace=heard)
+```
+
+It is a hint for people: show it only once your app saw that the download waits for the network.
+
 An installer that takes a file as it comes (§ 22.5) uses `read_checked()`,
 which gives whole chunks, each already checked by the server's index. It
 raises `UnusableIndex` at once for a file without one, and `IntegrityError`
@@ -654,6 +677,27 @@ agreed = agreed.without("play")
   `telemetry_entry(console, homebrew)` give back what the server keeps.
 - What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and
   keeping telemetry out of its own backups.
+
+The section `transfers` says how fast the console downloads from this server and what slows it, without a game, a
+network or a day. The app measures its downloads; `lantern.transfers` picks the cause of each and makes the section:
+
+```python
+from lantern import transfers
+
+done = transfers.Download(
+    bytes=4_200_000_000,  # what this server and its mirrors gave, never a peer (Heard.source says which)
+    seconds=512,  # without the pauses, the console's sleep and the waits the server asked for
+    spent={"limited": 430, "storage": 60},  # by transfers.CAUSES; waiting for bytes is "network" when no pace was said
+    week=transfers.week_of(date.today()),
+    link="wifi",
+    bars=2,
+    storage="card",
+)
+done.slowed_by()  # "limited": 70 % of the time or more
+if done.counts():  # 200 MB and 60 s at least
+    kept.downloads.append(done)  # four weeks of them, on the device
+telemetry.document(plan, client_app, transfers=transfers.section(kept.downloads, date.today()))
+```
 
 ### Static libraries
 
@@ -966,6 +1010,26 @@ So that clients check a file as it comes, give it an index by
 `hash_pending(index, roots, on_index=keep)` for a library of your own, which
 hands `keep(sha256, index_bytes)` before the hash is recorded.
 
+### Saying what slows a file
+
+```python
+from lantern.server import LanternApp, Pace, PaceQuery
+
+
+def pace(query: PaceQuery) -> Pace | None:  # sha256, size, address, account
+    if limits.slows(query.account):  # only what is true of these bytes: a limit not reached slows nobody
+        return Pace("limited", on="account", ends_in=limits.seconds_left(query.account))
+    return Pace("busy") if downloads.many() else None
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", pace=pace)
+```
+
+The toolkit sends it as `Lantern-Pace` (§ 6.7) with the bytes of a file, never with a `HEAD`, shows it to the pages of
+`cors_origins`, and tells whose limit it is to a caller with a token alone. It holds nothing back: the limit is your
+server's. Slow the bytes rather than refuse them; to have a client come back later all the same, raise
+`ProblemError(429, "slow_down", headers={"Retry-After": "30"})` in the function.
+
 ### Differential updates, and browsers
 
 ```python
@@ -1190,6 +1254,8 @@ What consoles say of themselves (§ 5.10), for the accounts that agreed:
 - a document is kept only for the uses and the sections both announced and agreed to; one entry by account, console
   and app, the last document in place of the one before. The server's own pages read it with `use=`, which gives
   nothing to a use that is not in effect;
+- the section `transfers` (what slows a console's downloads) is asked for with the others unless `sections=` leaves it
+  out, and no history holds it (L-5.10-64);
 - `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the
   shorter of the owner's days and the days its user agreed to (`None`: no limit); `StoredTelemetry.history_size` says
   what it weighs;
@@ -1380,7 +1446,8 @@ small-order key, signature refusals that never end, a pairing code that
 points elsewhere, a redirect; and draft 0.5's: a forged or expired grant,
 an event of 64 KiB, a mirror that serves other bytes, a static library of
 a newer schema; messages whose image is not the one said; and a grant whose
-sources lie, stop or lead elsewhere. `tests/test_hostile.py` proves this client
+sources lie, stop or lead elsewhere; and a file to come back for in
+thirty years. `tests/test_hostile.py` proves this client
 refuses each one. It is shared: any language's CI starts it from the
 command line.
 

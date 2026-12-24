@@ -11,9 +11,11 @@
 #include <lantern/encoding.hpp>
 #include <lantern/json.hpp>
 #include <lantern/profiles.hpp>
+#include <lantern/transfers.hpp>
 
 #include "client_internal.hpp"
 #include "text_internal.hpp"
+#include "transfers_internal.hpp"
 
 namespace lantern
 {
@@ -22,7 +24,7 @@ namespace
 {
 
 constexpr std::array<std::string_view, telemetry_sections.size()> section_words { "system", "apps",
-    "homebrew", "play" };
+    "homebrew", "play", "transfers" };
 constexpr std::array<std::string_view, telemetry_uses.size()> use_words { "view", "statistics", "messages",
     "rankings", "downloads", "history" };
 constexpr std::array<std::string_view, ranking_kinds.size()> ranking_words { "most-played", "rising",
@@ -140,6 +142,8 @@ TelemetrySections sections_of(const Telemetry& document) noexcept
         out.insert(TelemetrySection::homebrew);
     if (document.play)
         out.insert(TelemetrySection::play);
+    if (document.transfers)
+        out.insert(TelemetrySection::transfers);
     return out;
 }
 
@@ -153,6 +157,8 @@ void keep_sections(Telemetry& document, TelemetrySections kept) noexcept
         document.homebrew.reset();
     if (!kept.contains(TelemetrySection::play))
         document.play.reset();
+    if (!kept.contains(TelemetrySection::transfers))
+        document.transfers.reset();
 }
 
 std::string_view system_problem(const TelemetrySystem& system)
@@ -238,6 +244,49 @@ std::string_view play_problem(const TelemetryPlay& play)
     for (const TelemetryPlayTitle& title : play.titles)
         names.push_back(title.title_id);
     return all_once(names) ? std::string_view {} : "a game of play twice";
+}
+
+bool counted(std::uint64_t number) noexcept
+{
+    return number != 0 && number <= integer_limit;
+}
+
+std::string_view transfers_problem(const TelemetryTransfers& transfers)
+{
+    const auto first = iso_week_start(transfers.first_week);
+    const auto last  = iso_week_start(transfers.last_week);
+    if (!first || !last || *last < *first || *last - *first >= std::chrono::weeks(transfer_weeks))
+        return "transfers covers 1 to 4 weeks, first_week to last_week";
+    for (auto group = transfers.groups.begin(); group != transfers.groups.end(); ++group)
+    {
+        if (!counted(group->downloads) || !counted(group->rate)
+            || (!group->link.empty() && !is_word(group->link))
+            || (!group->storage.empty() && !is_word(group->storage)) || group->bars.value_or(0) > 3)
+            return "a group of transfers has downloads and a rate, and perhaps a link, bars and a storage";
+        if (!detail::known_group(*group))
+            continue; // of a later version: left out, not refused (L-5.10-63)
+        if (group->bars && group->link != "wifi")
+            return "bars goes with the link wifi alone";
+        std::uint64_t slowed = 0;
+        for (const auto member : detail::slowed_members)
+        {
+            const std::optional<std::uint64_t>& number = group->slowed_by.*member;
+            if (number && !counted(*number))
+                return "slowed_by gives a number of downloads, 1 or more, by cause";
+            if (number.value_or(0) > group->downloads - slowed)
+                return "slowed_by counts more downloads than the group has";
+            slowed += number.value_or(0);
+        }
+        for (const auto& [cause, number] : group->slowed_by.extra)
+        {
+            if (!is_word(cause) || !counted(detail::parse_u64(number).value_or(0)))
+                return "slowed_by gives a number of downloads, 1 or more, by cause";
+        }
+        if (std::any_of(transfers.groups.begin(), group, [&](const TelemetryTransferGroup& other)
+                { return other.link == group->link && other.storage == group->storage; }))
+            return "transfers has a group of one link and storage twice";
+    }
+    return {};
 }
 
 // The agreement's file.
@@ -659,6 +708,8 @@ std::string_view telemetry_problem(const Telemetry& document)
         problem = homebrew_problem(*document.homebrew);
     if (problem.empty() && document.play)
         problem = play_problem(*document.play);
+    if (problem.empty() && document.transfers)
+        problem = transfers_problem(*document.transfers);
     return problem;
 }
 

@@ -101,9 +101,10 @@ from lantern.client.delta import (
     range_headers,
 )
 from lantern.client.download import Verifier
-from lantern.client.reader import SILENCE, FileReader, MirrorMemory, Route
+from lantern.client.reader import PATIENCE, SILENCE, FileReader, Later, MirrorMemory, Route, pace_of
 from lantern.client.shared import (
     SOURCE_FAILURES,
+    SOURCES,
     Source,
     Span,
     delta_failure,
@@ -131,6 +132,7 @@ from lantern.errors import (
     DocumentError,
     Gone,
     IntegrityError,
+    ProblemError,
     SlowDown,
     TransportError,
     UnexpectedResponse,
@@ -144,6 +146,7 @@ from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
 from lantern.system import NO_CALLBACK, OnSystem, check_min_system, ensure_system
 from lantern.telemetry import Agreement, Plan, plan_of
+from lantern.transfers import Heard, OnPace, Pace
 
 T = TypeVar("T")
 I = TypeVar("I")  # noqa: E741
@@ -197,6 +200,9 @@ class LanternClient:
         peer_pins: PeerPins | None = None,
         peer_chooser: PeerChooser | None = None,
         mirror_memory: MirrorMemory | None = None,
+        on_pace: OnPace | None = None,
+        patience: float = PATIENCE,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if token is not None and credentials is not None:
             raise ValueError("token or credentials, not both")
@@ -237,6 +243,10 @@ class LanternClient:
         self.peer_chooser = peer_chooser
         #: What was learnt of the mirrors its grants name (SPEC.md § 19.7): who lied, how fast each is.
         self.mirror_memory = mirror_memory or MirrorMemory()
+        #: Hears what a server or a mirror says that slows a file (SPEC.md § 6.7), and each second of a wait it asked
+        #: for: raising there stops the download. A wait of more than `patience` seconds in all, without a byte, is
+        #: not waited for: the server's error is raised, with its `retry_after`.
+        self.on_pace, self.patience, self.sleep = on_pace, patience, sleep
         self._pinned_transports: dict[str, Transport] = {}
         self._custom_peer_transport = peer_transport is not None
 
@@ -511,6 +521,7 @@ class LanternClient:
             peers=[v.peer for v in vetted],
             pins={v.peer.url: v.spki for v in vetted},
             named=sources,
+            patience=self.patience,
         )
 
     def download_from(
@@ -554,9 +565,8 @@ class LanternClient:
         for source in route.sources():
             try:
                 return self._download_source(
-                    source.url,
+                    source,
                     transport=self._side_transport(bool(source.peer), source.pin),
-                    headers=source.headers,
                     sha256=file.sha256,
                     size=file.size,
                     dest=dest,
@@ -594,6 +604,8 @@ class LanternClient:
             while not reader.finished:
                 if route.needs_grant():
                     route.granted(self._grant_or_none(file, platform))
+                if wait := route.delay():
+                    self._pause(file.sha256, route.current(), route.later, wait)
                 source, start, end = reader.next()
                 try:
                     with closing(self._range(file=file, source=source, start=start, end=end)) as blocks:
@@ -778,6 +790,8 @@ class LanternClient:
         while done < len(group):
             if route.needs_grant():
                 route.granted(self._grant_or_none(file, platform))
+            if wait := route.delay():
+                self._pause(file.sha256, route.current(), route.later, wait)
             source, rest = route.current(), group[done:]
             collector = Collector(rest)
             start, end = group_window(rest)
@@ -787,6 +801,7 @@ class LanternClient:
                         out.write(assembly.take(piece, body))
                         assembly.report.read += piece.length
                         done += 1
+                        route.later.came(source.url)
                         if progress is not None:
                             progress(assembly.hasher.size, file.size)
                 collector.finish()
@@ -810,6 +825,7 @@ class LanternClient:
         with transport.send(request, timeout=timeout) as response:
             if response.status >= 400:
                 raise self.core.error(url, response.status, response.headers, _error_body(response))
+            self._heard(file.sha256, source, pace_of(response.headers, server=source.peer is None))
             check_range(
                 response.status,
                 response.headers,
@@ -826,10 +842,9 @@ class LanternClient:
 
     def _download_source(
         self,
-        url: str,
+        source: Source,
         *,
         transport: Transport,
-        headers: dict[str, str],
         sha256: str,
         size: int,
         dest: str | Path,
@@ -837,7 +852,8 @@ class LanternClient:
     ) -> Path:
         """One mirror's or peer's file: a bare request (no credential, no signature), checked as it arrives,
         kept only once whole and right."""
-        request = whole_request(self.core.user_agent, url, headers)
+        url = source.url
+        request = whole_request(self.core.user_agent, url, source.headers)
         verifier = Verifier(sha256, size, url)
         target = Path(dest)
         part = part_path(target)
@@ -845,6 +861,7 @@ class LanternClient:
         with transport.send(request, timeout=self.timeout) as response:
             if response.status != 200:
                 raise self.core.error(url, response.status, response.headers, _error_body(response))
+            self._heard(sha256, source, pace_of(response.headers, server=False))
             verifier.start(response.status, response.headers, 0)
             try:
                 with _files.open_part(part, resume=False) as f:
@@ -1842,6 +1859,31 @@ class LanternClient:
         renamed to `dest` only once its size and SHA-256 are right. A file
         that is not raises IntegrityError, and its part is deleted; a cut
         connection raises TransportError and keeps the part for the next try."""
+        later = Later(self.patience)
+        while True:
+            try:
+                return self._download(url, dest, sha256=sha256, size=size, resume=resume, progress=progress)
+            except ProblemError as e:
+                wait = later.holds(url, e, server=True)
+                if wait is None:
+                    raise
+            self._pause(sha256, Source(url, None, {}), later, wait)
+
+    def _pause(self, sha256: str, source: Source, later: Later, seconds: float) -> None:
+        """Waits as `source` asked, `on_pace` told of it every second."""
+        while seconds > 0:
+            self._heard(sha256, source, later.pace(source.url), seconds)
+            step = min(seconds, 1.0) if self.on_pace is not None else seconds
+            self.sleep(step)
+            seconds -= step
+
+    def _heard(self, sha256: str, source: Source, pace: Pace | None, wait: float = 0.0) -> None:
+        if self.on_pace is not None:
+            self.on_pace(Heard(sha256, SOURCES[source.peer], pace, wait))
+
+    def _download(
+        self, url: str, dest: str | Path, *, sha256: str, size: int, resume: bool, progress: Progress | None
+    ) -> Path:
         verifier = Verifier(sha256, size, url)
         target = Path(dest)
         part = part_path(target)
@@ -1868,6 +1910,7 @@ class LanternClient:
                     continue
                 if response.status not in (200, 206):
                     raise self.core.error(url, response.status, response.headers, _error_body(response))
+                self._heard(sha256, Source(url, None, {}), pace_of(response.headers, server=True))
                 start = verifier.start(response.status, response.headers, offset)
                 if start == 0:
                     hasher = Sha256()

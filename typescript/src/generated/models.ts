@@ -2780,6 +2780,7 @@ export interface Telemetry {
   apps?: TelemetryApp[];
   homebrew?: TelemetryHomebrew[];
   play?: TelemetryPlay;
+  transfers?: TelemetryTransfers;
 }
 
 export function readTelemetry(value: unknown, where = "Telemetry"): Telemetry {
@@ -2795,6 +2796,7 @@ export function readTelemetry(value: unknown, where = "Telemetry"): Telemetry {
   m.opt(o, "apps", where, m.list(readTelemetryApp));
   m.opt(o, "homebrew", where, m.list(readTelemetryHomebrew));
   m.opt(o, "play", where, readTelemetryPlay);
+  m.opt(o, "transfers", where, readTelemetryTransfers);
   return o as unknown as Telemetry;
 }
 
@@ -2937,6 +2939,50 @@ export function readTelemetryPlayTitles(value: unknown, where = "TelemetryPlayTi
   m.req(o, "title_id", where, m.str);
   m.req(o, "weeks", where, m.map(m.int));
   return o as unknown as TelemetryPlayTitles;
+}
+
+/**
+ * How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day.
+ *
+ * From common.json#/$defs/telemetry_transfers.
+ */
+export interface TelemetryTransfers {
+  first_week: string;
+  last_week: string;
+  groups: TelemetryTransferGroup[];
+}
+
+export function readTelemetryTransfers(value: unknown, where = "TelemetryTransfers"): TelemetryTransfers {
+  const o = m.obj(value, where);
+  m.req(o, "first_week", where, m.str);
+  m.req(o, "last_week", where, m.str);
+  m.req(o, "groups", where, m.list(readTelemetryTransferGroup));
+  return o as unknown as TelemetryTransfers;
+}
+
+/**
+ * The downloads of one link and one storage, each pair once (SPEC.md § 5.10).
+ *
+ * From common.json#/$defs/telemetry_transfer_group.
+ */
+export interface TelemetryTransferGroup {
+  link?: string;
+  bars?: number;
+  storage?: string;
+  downloads: number;
+  rate: number;
+  slowed_by: Record<string, number>;
+}
+
+export function readTelemetryTransferGroup(value: unknown, where = "TelemetryTransferGroup"): TelemetryTransferGroup {
+  const o = m.obj(value, where);
+  m.opt(o, "link", where, m.str);
+  m.opt(o, "bars", where, m.int);
+  m.opt(o, "storage", where, m.str);
+  m.req(o, "downloads", where, m.int);
+  m.req(o, "rate", where, m.int);
+  m.req(o, "slowed_by", where, m.map(m.int));
+  return o as unknown as TelemetryTransferGroup;
 }
 
 /**

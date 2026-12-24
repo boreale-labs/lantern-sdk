@@ -29,7 +29,7 @@
 #define HISTORY LANTERN_TELEMETRY_USE_HISTORY
 #define ALL_SECTIONS                                                                                         \
     (LANTERN_TELEMETRY_SECTION_SYSTEM | LANTERN_TELEMETRY_SECTION_APPS | LANTERN_TELEMETRY_SECTION_HOMEBREW  \
-        | LANTERN_TELEMETRY_SECTION_PLAY)
+        | LANTERN_TELEMETRY_SECTION_PLAY | LANTERN_TELEMETRY_SECTION_TRANSFERS)
 
 static const char* const games[]
     = { "0100AA0000010000", "0100AA0000020000", "0100AA0000030000", "0100AA0000040000" };
@@ -875,7 +875,7 @@ static void settings_that_say_what_they_may_not(void)
     bad[1].size           = 100;
     bad[2].days           = 29;
     bad[3].uses           = 64;
-    bad[4].sections       = 16;
+    bad[4].sections       = 32;
     bad[5].rankings       = 16;
     bad[6].unranked_count = 1;
     bad[7].days           = 367;

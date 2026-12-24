@@ -90,6 +90,7 @@ from lantern.server.http import (
 from lantern.server.library import Account, Authenticate, CheatWriter, ChunkSource, Library, SectionSource
 from lantern.server.message_parts import MessageParts
 from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
+from lantern.server.pace import PaceQuery, Pacer, pace_header
 from lantern.server.paging import Cursors, Sealer, SinceTokens, SortKey, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page, slow_down
 from lantern.server.rankings import FEWEST_APPS, MOST_APPS, TITLES, Download, Game, Rankings
@@ -110,6 +111,7 @@ from lantern.server.title_requests import RequestStore, StoredRequest
 from lantern.spki import short as spki_short
 from lantern.telemetry import RANKINGS
 from lantern.text import caseless
+from lantern.transfers import PACE_HEADER
 from lantern.uid import check_uid
 from lantern.vocabulary import (
     CORE_ID,
@@ -163,6 +165,7 @@ class AppBase:
         grant_seed: bytes | None = None,
         grant_lifetime: int = 600,
         sources: SourceNamer | None = None,
+        pace: Pacer | None = None,
         sync: SyncStore | None = None,
         saves: SaveStore | None = None,
         save_limits: SaveLimits | None = None,
@@ -245,6 +248,7 @@ class AppBase:
         if sources is not None and grant_seed is None:
             raise ValueError("sources are named in a grant's answer: give grant_seed too (SPEC.md § 19.7)")
         self.grant_seed, self.grant_lifetime, self.sources = grant_seed, grant_lifetime, sources
+        self.pace = pace
         self.grant_public = ed25519.public_key(grant_seed) if grant_seed is not None else None
         self.sync = sync
         self.saves, self.save_limits = saves, save_limits or SaveLimits()
@@ -1193,6 +1197,11 @@ class AppBase:
             raise not_found("No such file; read the app again.")
         response = file_response(request, file)
         if request.method == "GET":
+            if self.pace is not None:
+                query = PaceQuery(file.sha256, file.size, request.remote, account)
+                said = pace_header(self.pace, query, known=account.state != "anonymous")
+                if said is not None:
+                    response.headers[PACE_HEADER] = said
             self._note_download(account, args[0])
         return response
 
