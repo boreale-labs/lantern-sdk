@@ -15,10 +15,10 @@
 // and `requests` (Options.Saves, Options.EncryptedSaves, Options.Requests), `app_backups` (Options.AppBackups, once
 // Options.AppBackupsMode turns it on) and `admin` with invitations (an
 // Accounts that implements AccountAdmin), `events` (Options.Events: the stream and the long poll), `peers`
-// (Options.GrantKey: grants and the mirrors of an app), `account` (an Accounts that implements DeviceKeeper, with
+// (Options.GrantKey: grants, the mirrors of an app, and those Options.Sources names in a grant), `account` (an Accounts that implements DeviceKeeper, with
 // Options.Activity), `messages` (Options.Messages), `telemetry` (Options.Telemetry, once
 // Options.TelemetrySettings names a use), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
-// and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks), the rating caps that hide what a
+// and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks or WithFixedChunks), the rating caps that hide what a
 // token's cap hides (SPEC.md § 5.6), and, with Options.Accounts, who may read it:
 //
 //   - without Accounts, everyone, anonymously: the scope `library` for all, no token, no pairing. A
@@ -185,6 +185,10 @@ type Options struct {
 	// (default 300).
 	GrantKey      ed25519.PrivateKey
 	GrantLifetime int
+	// Sources names, in the answer to a grant, the mirrors that hold the file and take the grant (SPEC.md § 19.7): a
+	// client reads there first, checks what it reads, and comes back to this server when they fail. It needs GrantKey.
+	// One at a private address is given to a caller of a private network alone: behind a proxy, set ClientAddr.
+	Sources SourceNamer
 	// Sync is where the server keeps its accounts' sync data (SPEC.md § 20), offered with the scopes `sync.read` and
 	// `sync.write` when Accounts is set.
 	Sync SyncStore
@@ -265,6 +269,7 @@ type Server struct {
 	events        *hub
 	grantKey      ed25519.PrivateKey
 	grantLifetime int
+	sources       SourceNamer
 	sync          SyncStore
 }
 

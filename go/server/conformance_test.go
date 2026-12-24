@@ -51,7 +51,7 @@ var required = []string{
 	"routes.paths", "routes.head", "routes.content-type", "routes.query-twice", "routes.query-lenient",
 	"values.i-json-refused", "schema.refused.library", "errors.unknown-route", "errors.problem", "errors.never-200",
 	"discovery.reply", "discovery.rate", "discovery.dns-sd", "platforms.web", "budget.cold-start",
-	"peers.handshake", "peers.grant", "peers.mirrors", "peers.mirrors-fetch", "values.hex-case", "deltas.index",
+	"peers.handshake", "peers.grant", "peers.mirrors", "peers.mirrors-fetch", "peers.sources", "peers.sources-fetch", "values.hex-case", "deltas.index",
 	"cache.immutable", "deltas.cut", "deltas.route", "deltas.update",
 }
 
@@ -108,6 +108,12 @@ var pairingChecks = []string{
 	"pairing.unknown", "pairing.key", "pairing.rate-limit", "handshake.auth", "signatures.unsigned",
 	"signatures.invalid", "signatures.stale", "signatures.replayed", "signatures.digest",
 	"signatures.accept-signature",
+}
+
+// The chunk indexes by lantern-fixed-1 (SPEC.md § 22.4).
+func TestConformanceOfFixedChunks(t *testing.T) {
+	runSuiteAfter(t, server.Options{CORSOrigins: []string{demo.Origin}}, false, anonymousLevels, required, nil,
+		func(*server.MemoryAccounts) {}, server.WithFixedChunks(0))
 }
 
 // A private server: the library for a device whose token is bound to its key only, and pairing for everyone. The
@@ -221,7 +227,7 @@ func runSuite(t *testing.T, opts server.Options, withAccounts bool, levels strin
 }
 
 // runSuiteAfter is runSuite once ready has run, with the accounts.
-func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels string, expected []string, extra []string, ready func(*server.MemoryAccounts)) {
+func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels string, expected []string, extra []string, ready func(*server.MemoryAccounts), libraryOptions ...server.MemoryOption) {
 	t.Helper()
 	python := testutil.Python(t, "conformance suite")
 	suite := filepath.Join(testutil.SpecDir(t), "conformance", "run.py")
@@ -236,9 +242,15 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 	}
 	mirrorServer := httptest.NewServer(mirrorMux)
 	defer mirrorServer.Close()
-	lib, err := demo.LibraryWith(mirror.URL(mirrorServer.URL))
+	lib, err := demo.LibraryWith(mirror.URL(mirrorServer.URL), libraryOptions...)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// a mirror that asks for a grant (SPEC.md § 19.7), named in the answer to each
+	blobs := httptest.NewServer(demo.Blobs(lib, demo.UID))
+	defer blobs.Close()
+	opts.Sources = func(_ context.Context, q server.SourceQuery) ([]lantern.GrantSource, error) {
+		return server.Spread([]lantern.GrantSource{{URL: blobs.URL + "/blobs/sha256/" + q.SHA256}}, q), nil
 	}
 	opts.UID, opts.Name, opts.Base, opts.Motd = demo.UID, "Demo shelf", demo.Base, "A fictional library, for tests."
 	telemetry, settings := opts.Telemetry, opts.TelemetrySettings

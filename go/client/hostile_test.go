@@ -549,6 +549,41 @@ func TestReferenceHostileMirror(t *testing.T) {
 	}
 }
 
+// L-19.7-5, L-19.7-7, L-19.7-8, L-19.7-9, L-19.7-11
+func TestReferenceHostileSources(t *testing.T) {
+	covers("sources-hostile")
+	c, h := hostileClient(t, "sources-hostile")
+	ctx := ctx30(t)
+	if _, err := c.Handshake(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app := firstApp(t, ctx, c)
+	path := filepath.Join(t.TempDir(), "frost.nsp")
+	from, err := c.DownloadVia(ctx, app, path, client.Sources{}, nil)
+	if err != nil || from != "server" || sha256Of(t, path) != app.SHA256 || exists(path+".part") {
+		t.Fatalf("%q %v: %s", from, err, h.Expect)
+	}
+	var asked []string
+	var last seen
+	for _, last = range h.waitFor(t, 7) {
+		if strings.HasPrefix(last.Path, "/elsewhere/") {
+			t.Error("a redirect was followed")
+		}
+		if strings.HasPrefix(last.Path, "/source/") {
+			asked = append(asked, last.Path)
+			if last.Grant == nil || last.Authorization != nil {
+				t.Errorf("%s: grant %v, authorization %v", last.Path, last.Grant, last.Authorization)
+			}
+		}
+	}
+	if !slices.Equal(asked, []string{"/source/moved", "/source/half", "/source/other"}) {
+		t.Errorf("asked %q", asked)
+	}
+	if last.Path != "/api/lantern/v1/files/f_frost" || last.Grant != nil {
+		t.Errorf("the last request: %+v", last)
+	}
+}
+
 func TestReferenceHostileMirrorURL(t *testing.T) {
 	covers("mirror-url-injection")
 	c, h := hostileClient(t, "mirror-url-injection")

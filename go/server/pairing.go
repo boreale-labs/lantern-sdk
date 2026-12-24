@@ -453,10 +453,14 @@ func (s *Server) verifyURL(r *http.Request) (string, *Problem) {
 	return s.scheme(r) + "://" + strings.ToLower(host) + s.verify, nil
 }
 
-// clientAddr is the address a request counts against: its peer, or what the application names. An IPv4-mapped IPv6
-// address counts as its IPv4 one and any other IPv6 address as its /64, since a network hands a host a whole /64 and
-// a limit per full address is one a client walks around.
-func (s *Server) clientAddr(r *http.Request) string {
+// clientAddr is the address a request counts against: its caller's. An IPv4-mapped IPv6 address counts as its IPv4 one
+// and any other IPv6 address as its /64, since a network hands a host a whole /64 and a limit per full address is one a
+// client walks around.
+func (s *Server) clientAddr(r *http.Request) string { return limiterKey(s.callerAddr(r)) }
+
+// callerAddr is the network address of a request's caller: its peer's, or what the application names. An IPv4-mapped
+// IPv6 address is given as its IPv4 one.
+func (s *Server) callerAddr(r *http.Request) string {
 	var host string
 	if s.addrOf != nil {
 		host = s.addrOf(r)
@@ -467,7 +471,10 @@ func (s *Server) clientAddr(r *http.Request) string {
 		}
 		host = strings.Trim(host, "[]")
 	}
-	return limiterKey(host)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.WithZone("").Unmap().String()
+	}
+	return host
 }
 
 // limiterKey is host as a limit counts it; what is no IP address is kept as it is.
