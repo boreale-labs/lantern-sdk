@@ -656,7 +656,7 @@ TEST_CASE("signatures: a nonce is taken once per key, for twice the window")
 TEST_CASE("signatures: the nonces kept are bounded, and a full memory refuses rather than forgets")
 {
     Fixture f;
-    f.options.nonce_limit = 3;
+    f.options.nonce_limit = 30; // a device holds 3 at most
     f.remake();
     for (int n = 1; n <= 3; ++n)
         CHECK(f.get_signed("/api/lantern/v1/apps", n).status == 200);
@@ -672,7 +672,7 @@ TEST_CASE("signatures: the nonces kept are bounded, and a full memory refuses ra
 TEST_CASE("signatures: one device cannot fill the nonce memory for the others")
 {
     Fixture f;
-    f.options.nonce_limit = 8;
+    f.options.nonce_limit = 60;
     f.remake();
     // A second bound device, of another key
     const DeviceKey other                   = key_of("a second device key");
@@ -686,18 +686,21 @@ TEST_CASE("signatures: one device cannot fill the nonce memory for the others")
         sign(call, key, token, f.clock.now, nonce_n(nonce));
         return send(*f.server, call);
     };
-    // The first fills what one key may hold (three quarters of the memory)...
+    // The first fills what one key may hold (a tenth of the memory)...
     for (int n = 1; n <= 6; ++n)
         CHECK(signed_get(f.key, Fixture::lea_bound, n).status == 200);
     problem_of(signed_get(f.key, Fixture::lea_bound, 7), 429, "slow_down");
     // ...and the other still has its room
     CHECK(signed_get(other, second_bound, 1).status == 200);
     CHECK(signed_get(other, second_bound, 2).status == 200);
-    // The memory as a whole is still bounded
-    problem_of(signed_get(other, second_bound, 3), 429, "slow_down");
     // The count follows the memory: nonces out of their window free the room
     f.clock.now += 601;
     CHECK(signed_get(f.key, Fixture::lea_bound, 7).status == 200);
+    // The memory as a whole is bounded too
+    f.options.nonce_limit = 1;
+    f.remake();
+    CHECK(signed_get(f.key, Fixture::lea_bound, 8).status == 200);
+    problem_of(signed_get(other, second_bound, 8), 429, "slow_down");
 }
 
 TEST_CASE("signatures: a body is signed with its Content-Digest, and a body that differs is a 422")

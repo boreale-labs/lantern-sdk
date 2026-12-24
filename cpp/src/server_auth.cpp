@@ -146,9 +146,9 @@ NonceResult take_nonce(
     {
         if (runtime.nonces.size() >= state.nonce_limit)
             return NonceResult::full;
-        // One key holds three quarters of the memory at most, so that a device that signs without end
-        // cannot leave the others a 429 (the memory as a whole stays bounded, and nothing live is dropped)
-        const std::uint64_t share = (std::uint64_t { state.nonce_limit } * 3 + 3) / 4;
+        // One key holds a tenth of the memory at most, so that a device that signs without end is
+        // refused alone (the memory as a whole stays bounded, and nothing live is dropped)
+        const std::uint32_t share = std::max<std::uint32_t>(state.nonce_limit / 10, 1);
         std::uint32_t& held       = runtime.nonce_counts[String(keyid, state.allocator)];
         if (held >= share)
             return NonceResult::full;

@@ -464,7 +464,7 @@ server->approve_pairing(typed_code, "lea");              // the scopes asked for
   with `Accept-Signature`; a body that does not match its `Content-Digest` is a
   `422 digest_mismatch`. The window (`options.skew`, 300 s) and the replay
   memory (a nonce is kept per key for twice the window, in `options.nonce_limit`
-  entries, three quarters of them at most for one key; full, the server answers
+  entries, a tenth of them at most for one key; full, the server answers
   `429` rather than forget) are read from the
   `Clock` given to `Server::create()`. A pairing made with a key polls with
   requests signed by it. `options.bound_only` refuses tokens without a key.
