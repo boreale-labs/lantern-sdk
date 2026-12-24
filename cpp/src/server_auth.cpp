@@ -488,8 +488,8 @@ String plain_address(std::string_view remote, const Allocator& allocator)
 
 String limiter_key(std::string_view remote, const Allocator& allocator)
 {
-    const String plain = plain_address(remote, allocator);
-    const auto bytes   = ipv6_bytes(plain);
+    String plain     = plain_address(remote, allocator);
+    const auto bytes = ipv6_bytes(plain);
     if (!bytes)
         return plain;
     const auto& b = *bytes;
