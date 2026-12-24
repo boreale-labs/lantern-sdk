@@ -924,6 +924,17 @@ Give `remote`: without it every caller has the same address and shares the
 limits of pairing (a `LanternWarning` says so once; outside Node, on the console). Limits count an IPv6
 address by its /64.
 
+Behind a reverse proxy, name it: `nodeHandler(app, { trustedProxies:
+["10.0.0.0/8"] })`, and the same for `listen()` and `fetchHandler()` (whose
+`remote` then gives the connection's address). The limits of pairing, of event
+streams and of remembered signatures then count a client by its
+`X-Forwarded-For` address, as far as these proxies vouch for it. By default
+none is trusted: every client shares the proxy's allowance, and a client's own
+header never picks its address. Two cases have no limit of signatures by
+network: a proxy you did not name, when its address is local and it sends
+`X-Forwarded-For` or `Forwarded`, and a named one that does not say who its
+client is.
+
 What `LanternApp` serves, with `accounts`:
 
 - pairing (§ 5.2): codes of the unambiguous alphabet that expire within 10
@@ -933,8 +944,9 @@ What `LanternApp` serves, with `accounts`:
 - signed requests (§ 5.4): every request of a bound token is checked
   (components, parameters, the token's key, the window `skew`, a replay
   cache of nonces kept twice the window, `nonceLimit` of them, 200,000
-  unless told (some 200 bytes each), of which one key may hold a tenth: past
-  either, `429 slow_down`), then its body against its `Content-Digest`; a
+  unless told (some 200 bytes each), of which one key may hold a tenth and one
+  network, an IPv6 /64 or an IPv4 address, a quarter or `nonceNetworkLimit`:
+  past any, `429 slow_down`), then its body against its `Content-Digest`; a
   refusal carries `Accept-Signature`;
 - the approval: the server's own page at `verify` (`pairPage`, which signs
   the user in and calls `app.desk.approve()`); without it, a page that shows

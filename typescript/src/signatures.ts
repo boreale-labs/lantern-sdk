@@ -252,47 +252,61 @@ export class NonceCacheFull extends Error {
  * SPEC.md § 5.4): a nonce is never taken twice within them. Bounded: the
  * expired go first, and past `limit` live ones, or `perKey` of one key's, a
  * new nonce is refused (NonceCacheFull), never one evicted before its time.
- * The quota per key keeps one device from filling the cache for all the others.
+ * The quota per key keeps one device from filling the cache for all the others,
+ * and `perNetwork` one network, whatever the number of its keys.
  */
 export class NonceCache {
   readonly keep: number;
   readonly limit: number;
   readonly clock: () => number;
   readonly perKey: number;
+  readonly perNetwork: number;
   #count = new Map<string, number>();
+  #countOfNetwork = new Map<string, number>();
   // Oldest first: every nonce is kept as long as another, so the order of
   // insertion is the order of expiry and the expired are at the front.
-  #seen = new Map<string, number>();
+  #seen = new Map<string, { until: number; network: string | undefined }>();
 
   constructor(
     keep: number = 2 * SKEW,
     limit = 200_000,
     clock: () => number = () => performance.now() / 1000,
     perKey: number = limit,
+    perNetwork: number = limit,
   ) {
     this.keep = keep;
     this.limit = limit;
     this.clock = clock;
     this.perKey = perKey;
+    this.perNetwork = perNetwork;
   }
 
-  /** True the first time; false when it was taken within the window. Throws NonceCacheFull when `limit` nonces are still live. */
-  take(keyId: string, nonce: string): boolean {
+  static #release(counts: Map<string, number>, owner: string): void {
+    const left = (counts.get(owner) ?? 1) - 1;
+    if (left > 0) counts.set(owner, left);
+    else counts.delete(owner);
+  }
+
+  /**
+   * True the first time; false when it was taken within the window. Throws NonceCacheFull when `limit` nonces are
+   * still live, or when this key, or the `network` it comes from, holds its share of them.
+   */
+  take(keyId: string, nonce: string, network?: string): boolean {
     const now = this.clock();
-    for (const [k, until] of this.#seen) {
-      if (until > now) break;
+    for (const [k, kept] of this.#seen) {
+      if (kept.until > now) break;
       this.#seen.delete(k);
-      const owner = k.slice(0, k.indexOf(" "));
-      const left = (this.#count.get(owner) ?? 1) - 1;
-      if (left > 0) this.#count.set(owner, left);
-      else this.#count.delete(owner);
+      NonceCache.#release(this.#count, k.slice(0, k.indexOf(" ")));
+      if (kept.network !== undefined) NonceCache.#release(this.#countOfNetwork, kept.network);
     }
     const entry = `${keyId} ${nonce}`;
     if (this.#seen.has(entry)) return false;
     const mine = this.#count.get(keyId) ?? 0;
-    if (this.#seen.size >= this.limit || mine >= this.perKey) throw new NonceCacheFull();
+    const near = network === undefined ? 0 : (this.#countOfNetwork.get(network) ?? 0);
+    if (this.#seen.size >= this.limit || mine >= this.perKey || near >= this.perNetwork) throw new NonceCacheFull();
     this.#count.set(keyId, mine + 1);
-    this.#seen.set(entry, now + this.keep);
+    if (network !== undefined) this.#countOfNetwork.set(network, near + 1);
+    this.#seen.set(entry, { until: now + this.keep, network });
     return true;
   }
 
@@ -312,6 +326,8 @@ export interface VerifyOptions {
   withToken: boolean;
   withBody: boolean;
   nonces: NonceCache;
+  /** The network the request comes from, for its share of `nonces`; none when it is not known, or a proxy's. */
+  network?: string;
   skew?: number;
   /** The server's clock, Unix seconds. */
   now?: number;
@@ -382,7 +398,7 @@ export async function verifyRequest(
     );
   }
   const nonce = m[3] ?? "";
-  if (!options.nonces.take(kid, nonce)) {
+  if (!options.nonces.take(kid, nonce, options.network)) {
     throw new Refused("signature_replayed", "This nonce was taken already: a new one for each request.");
   }
   return { keyid: kid, created, nonce };
