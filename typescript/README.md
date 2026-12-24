@@ -932,8 +932,10 @@ What `LanternApp` serves, with `accounts`:
   refused; `boundOnly` refuses tokens without a key (`key_required`);
 - signed requests (§ 5.4): every request of a bound token is checked
   (components, parameters, the token's key, the window `skew`, a replay
-  cache of nonces kept twice the window), then its body against its
-  `Content-Digest`; a refusal carries `Accept-Signature`;
+  cache of nonces kept twice the window, `nonceLimit` of them, 200,000
+  unless told (some 200 bytes each), of which one key may hold a tenth: past
+  either, `429 slow_down`), then its body against its `Content-Digest`; a
+  refusal carries `Accept-Signature`;
 - the approval: the server's own page at `verify` (`pairPage`, which signs
   the user in and calls `app.desk.approve()`); without it, a page that shows
   the code and the server's fingerprint and approves nothing, approval then

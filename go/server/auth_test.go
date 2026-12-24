@@ -478,6 +478,8 @@ func TestAccountOptions(t *testing.T) {
 		"pairing without accounts":    {PairInterval: 5},
 		"skew too short":              {Accounts: accounts, Skew: 59},
 		"skew too long":               {Accounts: accounts, Skew: 901},
+		"nonce limit":                 {Accounts: accounts, NonceLimit: -1},
+		"nonces without accounts":     {NonceLimit: 1000},
 		"interval":                    {Accounts: accounts, PairInterval: 61},
 		"expires":                     {Accounts: accounts, PairExpires: 601},
 		"verify a query":              {Accounts: accounts, Verify: "/pair?x"},
@@ -685,13 +687,12 @@ func TestClientPairsWithServer(t *testing.T) {
 }
 
 func TestAFullNonceCacheAnswers429AndForgetsNone(t *testing.T) {
-	f, _, clk := private(t, server.Options{})
+	f, _, clk := private(t, server.Options{NonceLimit: 20}) // two for one key, and the poll that pairs is signed too
 	token, key := paired(t, f, clk, "library")
 	path := "/api/lantern/v1/apps"
 	if r := f.signed(key, token, "GET", path, nil, 0, "nonce-first-0000000000"); r.StatusCode != 200 {
 		t.Fatalf("%d %s", r.StatusCode, r.body)
 	}
-	server.SetNonceLimit(f.s, 1) // as if the cache were full of live nonces
 	refused := f.signed(key, token, "GET", path, nil, 0, "nonce-second-000000000")
 	refused.problem(t, 429, "slow_down")
 	if refused.Header.Get("Retry-After") == "" {

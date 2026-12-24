@@ -380,9 +380,11 @@ pub struct Auth {
     /// Failed attempts at a code one address may make: `(count, seconds)`
     /// (10 in ten minutes by default).
     pub pair_attempts: (usize, i64),
-    /// How many live nonces the server keeps (200 000 by default, at least 1):
-    /// past it a new nonce is refused with a 429 `slow_down`, never one
-    /// forgotten before its time (SPEC.md § 5.4).
+    /// How many live nonces the server keeps (200 000 by default, at least 1),
+    /// one device a tenth of them at most: past it a new nonce is refused with a
+    /// 429 `slow_down`, never one forgotten before its time (SPEC.md § 5.4).
+    /// Each signed request takes one for twice `skew`: a server of many devices
+    /// raises it.
     pub nonce_limit: usize,
     /// Who signs in on the approval page; `None`, the default, leaves the page
     /// without a form (it approves nothing).

@@ -101,6 +101,10 @@ type Options struct {
 	// Skew is how many seconds a signature's `created` may differ from the server's clock: 60 to 900,
 	// default 300 (`auth.skew`).
 	Skew int
+	// NonceLimit is how many signed requests the server remembers over twice Skew, so that none is taken
+	// twice: past it, a signed request answers 429 `slow_down`. Default 200 000, about 330 a second
+	// sustained with the default Skew, at some 250 bytes each. One device holds a tenth of it at most.
+	NonceLimit int
 	// Verify is the server's approval page (SPEC.md § 5.2): a path on its origin (the default, /pair)
 	// or an absolute URL. The server answers a path itself with a page that shows the code and the
 	// fingerprint and approves nothing; Approval replaces it.

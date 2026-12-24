@@ -34,7 +34,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"],
 ruzstd = { version = "0.9", default-features = false, features = ["std"], optional = true }
 brotli = { version = "9", default-features = false, features = ["std", "safe"], optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
-tokio = { version = "1", default-features = false, features = ["rt", "net"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
 
@@ -86,6 +86,10 @@ required-features = ["http"]
 
 [[test]]
 name = "server_conformance"
+required-features = ["axum"]
+
+[[test]]
+name = "server_waits"
 required-features = ["axum"]
 
 [[test]]
