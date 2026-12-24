@@ -250,7 +250,7 @@ pub enum Body {
     Bytes(Vec<u8>),
     /// A body that is not over until the reader says so, and that may wait for its
     /// bytes: a stream of events (SPEC.md § 18.1). It has no length; whatever sends it
-    /// reads it on a thread that may wait. When the caller is gone, it calls `close` (and
+    /// reads it on a thread that may wait (the `axum_adapter` waits without one). When the caller is gone, it calls `close` (and
     /// drops the reader once it can): the stream frees what it held, such as its slot of
     /// [`EventOptions::streams`], and its reader ends.
     Stream {
@@ -827,19 +827,26 @@ impl Server {
         if request.method == "OPTIONS" && self.cors_route(&request.path) {
             return self.preflight(request);
         }
-        match self.route(request) {
+        match self.route(request, None) {
             Ok(reply) => reply,
             Err(problem) => problem_reply(request, &problem),
         }
     }
 
-    fn route(&self, request: &Request) -> std::result::Result<Reply, Problem> {
+    /// The answer of the route of `request`. With `events`, the stream and the long poll of
+    /// events are answered by it, and not by their handlers, which hold the thread; it is told
+    /// whether the request is a long poll.
+    fn route<T: From<Reply>>(
+        &self,
+        request: &Request,
+        events: Option<EventsHandler<T>>,
+    ) -> std::result::Result<T, Problem> {
         let path = request.path.as_str();
         let not_found = || Problem::not_found("No such route on this server.");
         if let Some(gate) = &self.gate
             && path == gate.auth.pair_path
         {
-            return Ok(self.handle_pair_page(request));
+            return Ok(self.handle_pair_page(request).into());
         }
         let v1 = format!("{}/v1", self.base);
         if path == WELL_KNOWN || path == v1 || path == format!("{v1}/") {
@@ -849,7 +856,7 @@ impl Server {
             }
             query(request)?;
             self.device_used(request, &caller);
-            return self.handle_handshake(request, &caller);
+            return self.handle_handshake(request, &caller).map(T::from);
         }
         let rest = path.strip_prefix(&format!("{v1}/")).ok_or_else(not_found)?;
         let segments: Vec<String> = rest
@@ -866,7 +873,7 @@ impl Server {
             if request.method != "GET" && request.method != "HEAD" {
                 return Err(Problem::method_not_allowed(&["GET", "HEAD"]));
             }
-            return self.handle_server_icon(request, name);
+            return self.handle_server_icon(request, name).map(T::from);
         }
         if self.gate.is_some() {
             // Pairing is for whoever reaches the server (SPEC.md § 4.2): it takes no token.
@@ -875,13 +882,13 @@ impl Server {
                     if request.method != "POST" {
                         return Err(Problem::method_not_allowed(&["POST"]));
                     }
-                    return self.handle_pair_start(request);
+                    return self.handle_pair_start(request).map(T::from);
                 }
                 ["pairing", poll] if !poll.is_empty() => {
                     if request.method != "GET" {
                         return Err(Problem::method_not_allowed(&["GET"]));
                     }
-                    return self.handle_pair_poll(request, poll);
+                    return self.handle_pair_poll(request, poll).map(T::from);
                 }
                 _ => {}
             }
@@ -927,7 +934,10 @@ impl Server {
             return Err(Problem::method_not_allowed(&allowed));
         };
         self.admit(&caller, family)?;
-        handler(self, request, &caller, &segments)
+        if let Some(events) = events.filter(|_| *family == "events") {
+            return events(self, request, &caller, long_poll);
+        }
+        handler(self, request, &caller, &segments).map(T::from)
     }
 
     /// The platforms the server has something for (SPEC.md § 4.2): those of its
@@ -1325,6 +1335,9 @@ impl Server {
         Ok(reply)
     }
 }
+
+/// What answers the stream of events (`false`) and the long poll (`true`).
+type EventsHandler<T> = fn(&Server, &Request, &Caller, bool) -> std::result::Result<T, Problem>;
 
 /// A route's handler: the server, the request, who calls, and the path's segments after `v1`.
 type Handler = fn(&Server, &Request, &Caller, &[&str]) -> std::result::Result<Reply, Problem>;

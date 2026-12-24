@@ -431,7 +431,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   problem+json for every error, `Date` on every answer, and `Discovery`, the
   answer to LAN discovery (only to a local address, five a second at most).
   With the feature `axum`, `server::axum_adapter::router` gives a `Router` to
-  serve or to nest, files read in blocks on tokio's blocking threads.
+  serve or to nest, files read in blocks on tokio's blocking threads. A
+  stream of events or a long poll holds no thread while it waits: thousands
+  may be open at once. The runtime needs its timers (`enable_all`, as
+  `#[tokio::main]` does).
   `examples/demo.rs` serves a fictional library; the specification's
   conformance suite runs against it in CI, in the tests and as a program
   (`tests/server_conformance.rs`, `Lantern Core +titles +homebrew +cheats`).
@@ -706,7 +709,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 
   - **Events** (`Options::events`, `EventOptions`; SPEC.md § 18): the stream
     at `<base>/v1/events` (`Body::Stream`: a reader that waits, read by a
-    thread of its own, which `axum_adapter` does; `retry`, `ready`, `id`s that
+    thread of its own; `axum_adapter` waits in the event loop instead; `retry`, `ready`, `id`s that
     are tokens of `changes`, as those of `changes` start a stream, `Last-Event-ID` or `?since=`, a heartbeat, an end
     at the lifetime or when the token is revoked or the account frozen) and
     the long poll (`changes?since=&wait=`). `library` events come from the

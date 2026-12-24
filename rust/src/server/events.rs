@@ -4,8 +4,10 @@
 //! The server keeps the last [`EventOptions::keep`] events in an
 //! [`EventStore`], in memory unless told otherwise. A
 //! stream is a [`Body::Stream`] that blocks, on the thread that reads it, until
-//! there is something to write; an adapter reads it on a thread of its own
-//! (the [`axum_adapter`](super::axum_adapter) does).
+//! there is something to write; an adapter reads it on a thread of its own.
+//! The [`axum_adapter`](super::axum_adapter) holds no thread while a stream or a
+//! long poll has nothing to say: it waits in the event loop, and takes a thread to
+//! look at what came.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
@@ -227,18 +229,18 @@ struct HubState {
 }
 
 /// A long poll's slot, free again however the poll ends.
-struct PollSlot<'a> {
-    hub: &'a Hub,
+struct PollSlot {
+    hub: Arc<Hub>,
     key: String,
 }
 
-impl Drop for PollSlot<'_> {
+impl Drop for PollSlot {
     fn drop(&mut self) {
         self.hub.release(&self.key);
     }
 }
 
-/// What `wait_for` found.
+/// What a look at the hub found, or what ends a wait.
 enum Wait {
     Events(Vec<Arc<StoredEvent>>),
     Closed,
@@ -252,6 +254,25 @@ enum Wait {
     Failed(StoreError),
 }
 
+/// Nothing to say yet: look again once the hub is past `version`, at `until` at the latest.
+#[derive(Clone, Copy)]
+pub(super) struct Pause {
+    version: u64,
+    pub(super) until: Instant,
+}
+
+/// What a stream or a long poll gives, without waiting.
+pub(super) enum Step<T> {
+    Done(T),
+    Wait(Pause),
+}
+
+impl From<Reply> for Step<Reply> {
+    fn from(reply: Reply) -> Self {
+        Self::Done(reply)
+    }
+}
+
 /// Gives the events to the store, and wakes the streams and the long polls.
 pub(super) struct Hub {
     pub(super) opts: EventOptions,
@@ -263,6 +284,9 @@ pub(super) struct Hub {
     waiting: Mutex<VecDeque<Waiting>>,
     state: Mutex<HubState>,
     changed: Condvar,
+    /// The same as `changed`, for those that wait without a thread.
+    #[cfg(feature = "axum")]
+    told: tokio::sync::Notify,
     on_error: Option<ErrorHook>,
 }
 
@@ -279,6 +303,8 @@ impl Hub {
             waiting: Mutex::default(),
             state: Mutex::default(),
             changed: Condvar::new(),
+            #[cfg(feature = "axum")]
+            told: tokio::sync::Notify::new(),
             on_error,
         }
     }
@@ -294,6 +320,15 @@ impl Hub {
         change(&mut state);
         drop(state);
         self.changed.notify_all();
+        #[cfg(feature = "axum")]
+        self.told.notify_waiters();
+    }
+
+    /// Ends at the next change after this call, even one that comes before it is awaited: take
+    /// it before the look that may find nothing.
+    #[cfg(feature = "axum")]
+    pub(super) fn told(&self) -> tokio::sync::futures::Notified<'_> {
+        self.told.notified()
     }
 
     /// The token that is the id of the event `seq` (L-18.1-1): the journal's epoch and
@@ -350,47 +385,55 @@ impl Hub {
         self.store.forget(user)
     }
 
-    /// The events after `seq`, once there are some, or what ends the wait first: the
-    /// server stopping, `closed` (nobody reads any more), a wake after the `wakes` seen, or
-    /// `until`.
-    fn wait_for(&self, seq: u64, until: Instant, closed: &AtomicBool, wakes: &mut u64) -> Wait {
+    /// The events after `seq` when there are some, or what ends the wait: the server
+    /// stopping, `closed` (nobody reads any more), a wake after the `wakes` seen, or `until`.
+    /// It never waits.
+    fn look(&self, seq: u64, until: Instant, closed: &AtomicBool, wakes: &mut u64) -> Step<Wait> {
         loop {
             let version = {
                 let state = self.lock();
                 if closed.load(Ordering::SeqCst) {
-                    return Wait::Closed;
+                    return Step::Done(Wait::Closed);
                 }
                 if *wakes != state.wakes {
                     *wakes = state.wakes;
-                    return Wait::Woken;
+                    return Step::Done(Wait::Woken);
                 }
                 state.version
             };
             // What happened before the server stopped is told first.
             match self.settle().and_then(|()| self.store.after(seq)) {
-                Err(error) => return Wait::Failed(error),
-                Ok(None) => return Wait::Gone,
-                Ok(Some(found)) if !found.is_empty() => return Wait::Events(found),
+                Err(error) => return Step::Done(Wait::Failed(error)),
+                Ok(None) => return Step::Done(Wait::Gone),
+                Ok(Some(found)) if !found.is_empty() => return Step::Done(Wait::Events(found)),
                 Ok(Some(_)) => {}
             }
             let state = self.lock();
-            if closed.load(Ordering::SeqCst) {
-                return Wait::Closed;
-            }
             if state.version != version {
                 continue;
             }
             if state.stopping {
-                return Wait::Stopping;
+                return Step::Done(Wait::Stopping);
             }
+            drop(state);
             let now = Instant::now();
             if now >= until {
-                return Wait::Timeout;
+                return Step::Done(Wait::Timeout);
             }
-            let mut left = until - now;
-            if self.store.shared() {
-                left = left.min(self.opts.poll);
-            }
+            let until = if self.store.shared() {
+                until.min(now + self.opts.poll)
+            } else {
+                until
+            };
+            return Step::Wait(Pause { version, until });
+        }
+    }
+
+    /// Holds the thread until there may be something to say, or `closed`.
+    fn wait(&self, pause: Pause, closed: &AtomicBool) {
+        let state = self.lock();
+        let left = pause.until.saturating_duration_since(Instant::now());
+        if state.version == pause.version && !closed.load(Ordering::SeqCst) {
             drop(
                 self.changed
                     .wait_timeout(state, left)
@@ -422,9 +465,9 @@ impl Hub {
     }
 
     /// A slot held for the length of a long poll, as many as a stream's.
-    fn hold<'a>(&'a self, key: &str) -> Option<PollSlot<'a>> {
+    fn hold(self: &Arc<Self>, key: &str) -> Option<PollSlot> {
         self.take(key).then(|| PollSlot {
-            hub: self,
+            hub: Arc::clone(self),
             key: key.to_owned(),
         })
     }
@@ -729,20 +772,26 @@ impl EventStream {
         }
     }
 
-    fn advance(&mut self) {
+    /// Reads what there is to write into `pending`, or ends the stream (`done`), or says how
+    /// long there is nothing.
+    fn advance(&mut self) -> Step<()> {
         if !self.started {
             self.started = true;
             let mut out =
                 format!("retry: {}\n\n", u64::from(self.hub.opts.retry) * 1000).into_bytes();
             out.extend(sse(&self.last_id, "ready", &document(&[])));
             self.pending = out;
-            return;
+            return Step::Done(());
         }
         let until = self.beat_at.min(self.ends_at);
-        match self
+        let found = match self
             .hub
-            .wait_for(self.last, until, &self.slot.closed, &mut self.wakes)
+            .look(self.last, until, &self.slot.closed, &mut self.wakes)
         {
+            Step::Done(found) => found,
+            Step::Wait(pause) => return Step::Wait(pause),
+        };
+        match found {
             // A client whose events are gone connects again, and is answered 410.
             Wait::Closed | Wait::Gone => self.done = true,
             Wait::Failed(error) => {
@@ -762,7 +811,7 @@ impl EventStream {
             Wait::Timeout => {
                 if Instant::now() >= self.ends_at || !self.holds() {
                     self.done = true;
-                    return;
+                    return Step::Done(());
                 }
                 self.pending = b": heartbeat\n\n".to_vec();
                 self.beat_at = Instant::now() + self.beat;
@@ -770,7 +819,7 @@ impl EventStream {
             Wait::Events(found) => {
                 if !self.holds() {
                     self.done = true;
-                    return;
+                    return Step::Done(());
                 }
                 let mut hiding = Hiding::new(&self.lib, self.seer.cap.clone());
                 let mut out = Vec::new();
@@ -789,6 +838,27 @@ impl EventStream {
                 }
             }
         }
+        Step::Done(())
+    }
+
+    /// What the stream writes now, `None` at its end, or how long it has nothing to write: it
+    /// reads the stores, and never waits for an event.
+    #[cfg(feature = "axum")]
+    pub(super) fn step(&mut self) -> Step<Option<Vec<u8>>> {
+        while self.pending.is_empty() {
+            if self.done {
+                return Step::Done(None);
+            }
+            if let Step::Wait(pause) = self.advance() {
+                return Step::Wait(pause);
+            }
+        }
+        Step::Done(Some(std::mem::take(&mut self.pending)))
+    }
+
+    #[cfg(feature = "axum")]
+    pub(super) fn hub(&self) -> Arc<Hub> {
+        Arc::clone(&self.hub)
     }
 }
 
@@ -798,7 +868,9 @@ impl Read for EventStream {
             if self.done {
                 return Ok(0);
             }
-            self.advance();
+            if let Step::Wait(pause) = self.advance() {
+                self.hub.wait(pause, &self.slot.closed);
+            }
         }
         let count = buf.len().min(self.pending.len());
         for (slot, byte) in buf.iter_mut().zip(self.pending.drain(..count)) {
@@ -811,6 +883,25 @@ impl Read for EventStream {
 impl Drop for EventStream {
     fn drop(&mut self) {
         self.slot.free();
+    }
+}
+
+/// A long poll that has its slot, and what it has read so far.
+pub(super) struct LongPoll {
+    slot: PollSlot,
+    caller: Caller,
+    alive: Option<Alive>,
+    platform: Option<String>,
+    since: String,
+    until: Instant,
+    examined: u64,
+    wakes: u64,
+}
+
+impl LongPoll {
+    #[cfg(feature = "axum")]
+    pub(super) fn hub(&self) -> Arc<Hub> {
+        Arc::clone(&self.slot.hub)
     }
 }
 
@@ -978,12 +1069,30 @@ impl Server {
         })
     }
 
-    /// `GET <base>/v1/events` (SPEC.md § 18.1): a stream of Server-Sent Events.
+    /// `GET <base>/v1/events` (SPEC.md § 18.1): a stream of Server-Sent Events, read by a
+    /// thread that waits.
     pub(super) fn handle_events(
         &self,
         request: &Request,
         caller: &Caller,
     ) -> Result<Reply, Problem> {
+        let (mut reply, stream) = self.open_events(request, caller)?;
+        if request.method != "HEAD" {
+            let slot = Arc::clone(&stream.slot);
+            reply.body = Body::Stream {
+                reader: Box::new(stream),
+                close: Arc::new(move || slot.close()),
+            };
+        }
+        Ok(reply)
+    }
+
+    /// The answer to `GET <base>/v1/events` without its body, and the stream that is its body.
+    pub(super) fn open_events(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<(Reply, EventStream), Problem> {
         let hub = self.hub()?;
         let q = query(request)?;
         let platform = platform_of(request, &q, false)?;
@@ -1017,7 +1126,6 @@ impl Server {
             held: AtomicBool::new(true),
             closed: AtomicBool::new(false),
         });
-        let close = Arc::clone(&slot);
         let stream = EventStream {
             hub: Arc::clone(hub),
             lib: Arc::clone(&self.lib),
@@ -1042,29 +1150,37 @@ impl Server {
         // The end of a stream is the end of its connection.
         headers.set("Connection", "close");
         headers.set("Vary", "Authorization, Lantern-Platform");
-        Ok(Reply {
+        let reply = Reply {
             status: 200,
             headers,
-            body: if request.method == "HEAD" {
-                Body::Empty
-            } else {
-                Body::Stream {
-                    reader: Box::new(stream),
-                    close: Arc::new(move || close.close()),
-                }
-            },
-        })
+            body: Body::Empty,
+        };
+        Ok((reply, stream))
     }
 
     /// `GET <base>/v1/changes?since=&wait=` (SPEC.md § 18.3): the changes, and the events
     /// after `since` that the stream would send this caller, once there is one or `wait`
-    /// seconds have passed.
-    #[allow(clippy::too_many_lines)]
+    /// seconds have passed. It holds the thread meanwhile.
     pub(super) fn handle_long_poll(
         &self,
         request: &Request,
         caller: &Caller,
     ) -> Result<Reply, Problem> {
+        let mut poll = self.open_long_poll(request, caller)?;
+        loop {
+            match self.step_long_poll(request, &mut poll)? {
+                Step::Done(reply) => return Ok(reply),
+                Step::Wait(pause) => poll.slot.hub.wait(pause, &AtomicBool::new(false)),
+            }
+        }
+    }
+
+    /// Reads what a long poll asks for, and takes its slot.
+    pub(super) fn open_long_poll(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<LongPoll, Problem> {
         let hub = self.hub()?;
         let q = query(request)?;
         let wait = q.get("wait").map(String::as_str).unwrap_or_default();
@@ -1080,11 +1196,11 @@ impl Server {
             ));
         };
         let platform = platform_of(request, &q, false)?;
-        let mut wakes = hub.lock().wakes;
-        let (start, _) = self.event_start(request, Some(since))?;
+        let wakes = hub.lock().wakes;
+        let (examined, _) = self.event_start(request, Some(since))?;
         // A waiting poll holds a slot like a stream does, as many as a stream's (SPEC.md § 18.4),
         // counted apart.
-        let Some(_slot) = hub.hold(&format!("p:{}", Self::stream_key(request))) else {
+        let Some(slot) = hub.hold(&format!("p:{}", Self::stream_key(request))) else {
             return Err(slow_down(
                 i64::from(hub.opts.heartbeat),
                 &format!(
@@ -1093,20 +1209,39 @@ impl Server {
                 ),
             ));
         };
-        let mut caller = caller.clone();
-        let until = Instant::now() + Duration::from_secs(seconds.min(u64::from(hub.opts.wait)));
-        let mut examined = start;
+        Ok(LongPoll {
+            slot,
+            caller: caller.clone(),
+            alive: self.alive(request, caller),
+            platform,
+            since: since.to_owned(),
+            until: Instant::now() + Duration::from_secs(seconds.min(u64::from(hub.opts.wait))),
+            examined,
+            wakes,
+        })
+    }
+
+    /// The answer of a long poll, or how long there is none: it reads the stores, and never
+    /// waits for an event.
+    pub(super) fn step_long_poll(
+        &self,
+        request: &Request,
+        poll: &mut LongPoll,
+    ) -> Result<Step<Reply>, Problem> {
+        let hub = Arc::clone(&poll.slot.hub);
         let mut found: Vec<Event> = Vec::new();
         let never = AtomicBool::new(false);
-        let alive = self.alive(request, &caller);
         while found.is_empty() {
-            let waited = hub.wait_for(examined, until, &never, &mut wakes);
+            let waited = match hub.look(poll.examined, poll.until, &never, &mut poll.wakes) {
+                Step::Done(waited) => waited,
+                Step::Wait(pause) => return Ok(Step::Wait(pause)),
+            };
             // The token may be revoked since, its account frozen, or deleted and made again.
-            match alive.as_ref().map(Alive::check) {
+            match poll.alive.as_ref().map(Alive::check) {
                 None => {}
                 Some(Ok(now)) => {
-                    (caller.scopes, caller.rating_cap) = (now.scopes, now.cap);
-                    Self::allow_events(&caller)?;
+                    (poll.caller.scopes, poll.caller.rating_cap) = (now.scopes, now.cap);
+                    Self::allow_events(&poll.caller)?;
                 }
                 Some(Err(Refused::Token(problem))) => return Err(problem),
                 Some(Err(Refused::Store(error))) => return Err(self.store_error(request, &error)),
@@ -1118,11 +1253,11 @@ impl Server {
                 Wait::Gone => return Err(events_gone()),
                 Wait::Failed(error) => return Err(self.store_error(request, &error)),
             };
-            let seer = Seer::of(&caller);
+            let seer = Seer::of(&poll.caller);
             let mut hiding = Hiding::new(&self.lib, seer.cap.clone());
             for event in events {
-                examined = event.seq;
-                if let Some(data) = can_see(&seer, platform.as_deref(), &mut hiding, &event)
+                poll.examined = event.seq;
+                if let Some(data) = can_see(&seer, poll.platform.as_deref(), &mut hiding, &event)
                     && let Ok(event) = serde_json::from_value::<Event>(
                         json!({"id": event.id, "event": event.event, "data": data}),
                     )
@@ -1131,23 +1266,35 @@ impl Server {
                 }
             }
         }
+        self.long_poll_reply(request, poll, found).map(Step::Done)
+    }
+
+    /// The document a long poll answers: the events `found`, and what the library's journal
+    /// says since.
+    fn long_poll_reply(
+        &self,
+        request: &Request,
+        poll: &LongPoll,
+        found: Vec<Event>,
+    ) -> Result<Reply, Problem> {
+        let caller = &poll.caller;
         let (epoch, position) = self.journal_point();
         let mut added: Vec<App> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
         if let Some(journal) = self.lib.journal()
-            && Self::allow(&caller, "library").is_ok()
+            && Self::allow(caller, "library").is_ok()
         {
             let after = self.since.position(
                 "s",
-                since,
+                &poll.since,
                 &journal.epoch(),
                 journal.oldest(),
                 journal.position(),
             )?;
             let (apps, gone) = journal
-                .app_changes(after, platform.as_deref())
+                .app_changes(after, poll.platform.as_deref())
                 .map_err(|e| self.fail(request, e))?;
-            let hider = self.hider(request, &caller)?;
+            let hider = self.hider(request, caller)?;
             added = apps
                 .into_iter()
                 .filter(|a| a.platform != "web" && !hider.hides(&a.platform, &a.title_id))
@@ -1159,7 +1306,7 @@ impl Server {
             schema: SCHEMA,
             added,
             removed,
-            since: hub.id(&epoch, position, examined),
+            since: poll.slot.hub.id(&epoch, position, poll.examined),
             events: Some(found),
             ..Changes::default()
         };

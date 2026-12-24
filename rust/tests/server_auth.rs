@@ -1007,7 +1007,7 @@ fn options_of_auth_that_break_the_specification_are_refused() {
 
 #[test]
 fn a_full_nonce_cache_answers_429_and_forgets_none() {
-    let r = rig_with(|a| a.nonce_limit = 6);
+    let r = rig_with(|a| a.nonce_limit = 60); // a device holds 6 at most
     let device = key();
     let token = r.token_for(&device);
     let target = "/api/lantern/v1/apps";
