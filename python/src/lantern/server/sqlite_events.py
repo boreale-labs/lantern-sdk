@@ -116,7 +116,8 @@ class SqliteEventHub(EventHub):
         self._open_streams()
         self._closing = threading.Event()
         self._watcher: threading.Thread | None = None
-        self._watched = 0.0
+        self._waiting = 0  # the waits in event loops, now
+        self._watched = 0.0  # when the last of them began or ended
 
     def _meta(self, key: str) -> int:
         with self._file.lock:
@@ -190,13 +191,19 @@ class SqliteEventHub(EventHub):
         self._file.empty_log()
 
     async def changed_since(self, turn: int, timeout: float) -> None:
-        self._watch()
-        await super().changed_since(turn, timeout)
+        try:
+            self._watch()
+            await super().changed_since(turn, timeout)
+        finally:
+            with self.changed:
+                self._waiting -= 1
+                self._watched = time.monotonic()
 
     def _watch(self) -> None:
         """One thread reads the file for every stream and long poll that waits in an event loop, and wakes them at
         what another process wrote. It ends when none has waited for a while."""
         with self.changed:
+            self._waiting += 1
             self._watched = time.monotonic()
             if (self._watcher is None or not self._watcher.is_alive()) and not self._closing.is_set():
                 self._watcher = threading.Thread(target=self._follow, name="lantern-events", daemon=True)
@@ -206,7 +213,7 @@ class SqliteEventHub(EventHub):
         last = -1  # the first look always wakes: what came before it is not known
         while not self._closing.wait(self.poll):
             with self.changed:
-                if time.monotonic() - self._watched > WATCH:
+                if not self._waiting and time.monotonic() - self._watched > WATCH:
                     self._watcher = None
                     return
             try:
