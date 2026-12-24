@@ -503,6 +503,29 @@ func TestReferenceHostileEvents(t *testing.T) {
 	}
 }
 
+// Nobody waits for thirty years: the application is told, and nothing is written. L-6.7-7
+func TestReferenceHostileLaterForEver(t *testing.T) {
+	covers("later-for-ever")
+	c, h := hostileClient(t, "later-for-ever")
+	ctx := ctx30(t)
+	app := firstApp(t, ctx, c)
+	path := filepath.Join(t.TempDir(), "frost.nsp")
+	_, err := c.DownloadVia(ctx, app, path, client.Sources{}, nil)
+	var p *lantern.ProblemError
+	if !errors.As(err, &p) || p.Status != 429 || p.RetryAfter != 999_999_999 || p.Pace != nil || exists(path) || exists(path+".part") {
+		t.Fatalf("%v: %s", err, h.Expect)
+	}
+	files := 0
+	for _, r := range h.waitFor(t, 2) {
+		if strings.Contains(r.Path, "/files/") {
+			files++
+		}
+	}
+	if files != 1 {
+		t.Errorf("asked %d times for the file", files)
+	}
+}
+
 func TestReferenceHostileGrants(t *testing.T) {
 	covers("forged-grant", "expired-grant")
 	for _, scenario := range []string{"forged-grant", "expired-grant"} {

@@ -32,7 +32,7 @@ import (
 // TelemetryRankedSections are all that the use `rankings` reads (L-5.10-44), RankingKinds the `kind` of a section that
 // is a ranking (SPEC.md § 6.5).
 var (
-	TelemetrySections = []string{"system", "apps", "homebrew", "play"}
+	TelemetrySections = []string{"system", "apps", "homebrew", "play", "transfers"}
 	TelemetryUses     = []string{"view", "statistics", "messages", "rankings", "downloads", "history"}
 	TelemetryMainUses = []string{"view", "statistics", "messages", "rankings"}
 
@@ -363,8 +363,64 @@ func readTelemetryPlay(value any, where string) (any, error) {
 	return out, once(titles, "title_id", where+".titles")
 }
 
+// readTelemetryTransfers leaves out a cause this library does not know, and a group of a link or a storage it does not
+// know, and takes the rest (L-5.10-63).
+func readTelemetryTransfers(value any, where string) (any, error) {
+	out, err := members(value, where, member{"first_week", true, isWeek}, member{"last_week", true, isWeek}, member{"groups", true, isList})
+	if err != nil {
+		return nil, err
+	}
+	from, _ := WeekStart(out["first_week"].(string))
+	to, _ := WeekStart(out["last_week"].(string))
+	if to.Before(from) || !to.Before(from.AddDate(0, 0, 7*TransferWeeks)) {
+		return nil, &DocumentError{Where: where, Reason: fmt.Sprintf("covers 1 to %d weeks, first_week to last_week", TransferWeeks)}
+	}
+	isWord := matching(WordPattern.MatchString)
+	isBars := func(v any) bool { return integerUpTo(v, 3) }
+	where += ".groups"
+	groups, seen := []any{}, map[[2]any]bool{}
+	for i, item := range out["groups"].([]any) {
+		at := fmt.Sprintf("%s[%d]", where, i)
+		group, err := members(item, at, member{"link", false, isWord}, member{"bars", false, isBars}, member{"storage", false, isWord},
+			member{"downloads", true, isPositive}, member{"rate", true, isPositive}, member{"slowed_by", true, isObject})
+		if err != nil {
+			return nil, err
+		}
+		link, linked := group["link"].(string)
+		storage, stored := group["storage"].(string)
+		if linked && !slices.Contains(TransferLinks, link) || stored && !slices.Contains(TransferStorages, storage) {
+			continue
+		}
+		if _, present := group["bars"]; present && link != "wifi" {
+			return nil, &DocumentError{Where: at, Reason: "bars goes with the link wifi alone"}
+		}
+		causes, slowed := map[string]any{}, int64(0)
+		for cause, n := range group["slowed_by"].(map[string]any) {
+			if !WordPattern.MatchString(cause) || !isPositive(n) {
+				return nil, &DocumentError{Where: at + ".slowed_by", Reason: "a number of downloads, 1 or more, by cause"}
+			}
+			if slices.Contains(SlowCauses, cause) {
+				count, _ := integerOf(n)
+				causes[cause], slowed = n, slowed+count // six numbers of 53 bits at most
+			}
+		}
+		if downloads, _ := integerOf(group["downloads"]); slowed > downloads {
+			return nil, &DocumentError{Where: at + ".slowed_by", Reason: "more downloads than the group has"}
+		}
+		if of := [2]any{group["link"], group["storage"]}; seen[of] {
+			return nil, &DocumentError{Where: where, Reason: "one link and storage twice"}
+		}
+		seen[[2]any{group["link"], group["storage"]}] = true
+		group["slowed_by"] = causes
+		groups = append(groups, group)
+	}
+	out["groups"] = groups
+	return out, nil
+}
+
 var telemetryReaders = map[string]func(value any, where string) (any, error){
 	"system": readTelemetrySystem, "apps": readTelemetryApps, "homebrew": readTelemetryHomebrew, "play": readTelemetryPlay,
+	"transfers": readTelemetryTransfers,
 }
 
 // ReadTelemetry is what a telemetry document says, checked as a server must (L-5.10-20) and without what SPEC.md
@@ -719,6 +775,8 @@ type TelemetryContent struct {
 	Apps     []TelemetryApp
 	Homebrew []TelemetryHomebrew
 	Play     *TelemetryPlay
+	// Transfers is what slowed the downloads: TransfersOf makes it.
+	Transfers *TelemetryTransfers
 }
 
 // Document is the document to send, of what the plan lets leave and of nothing else: a section of content that its
@@ -756,6 +814,8 @@ func (p TelemetryPlan) Document(app ClientApp, content TelemetryContent) (*Telem
 			made.Homebrew = content.Homebrew
 		case "play":
 			made.Play = content.Play
+		case "transfers":
+			made.Transfers = content.Transfers
 		}
 	}
 	return p.Check(&made)

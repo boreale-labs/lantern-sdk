@@ -66,8 +66,8 @@ const DetailLimit = 512
 
 // ProblemError is a server's error answer (SPEC.md § 12): its Status, its Code when this library
 // knows it ("" otherwise: act on the status), Detail for people (bounded, without control
-// characters), and RetryAfter in seconds when the server said (0 otherwise). Problem keeps the
-// document as the server sent it. A server's answer is the kind of its status (ErrNotFound for
+// characters), and RetryAfter in seconds when the server said (0 otherwise), and Pace, what it
+// said of its own pace with a file (SPEC.md § 6.7; nil otherwise). Problem keeps the document as the server sent it. A server's answer is the kind of its status (ErrNotFound for
 // 404, ErrGone for 410…), whatever its code, as SPEC.md § 12 asks:
 //
 //	var p *lantern.ProblemError
@@ -78,6 +78,7 @@ type ProblemError struct {
 	Code       string
 	Detail     string
 	RetryAfter int
+	Pace       *Pace
 	Problem    *Problem
 	Headers    map[string]string
 	Kind       error
@@ -132,7 +133,7 @@ var signatureKinds = map[string]error{
 // NewProblemError is the error for an error answer: its kind by status, its problem document when
 // the body is one (an unreadable body still gives the status).
 func NewProblemError(status int, body []byte, headers map[string]string) *ProblemError {
-	e := &ProblemError{Status: status, Headers: headers}
+	e := &ProblemError{Status: status, Headers: headers, Pace: ReadPace(header(headers, PaceHeader))}
 	if doc, err := LoadJSON(body, LoadOptions{Limit: 1 << 16, Where: "problem"}); err == nil {
 		var p Problem
 		if b, err := Canonical(doc); err == nil && p.UnmarshalJSON(b) == nil {

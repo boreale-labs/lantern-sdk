@@ -170,12 +170,14 @@ type route struct {
 	first []string // the sources measured, their loads, and those still to measure
 	loads []string
 	trial []string
+
+	later map[string]*later // the origins that asked to come back later (Annex B.2)
 }
 
 // routeOf is the way to an app's file: it asks the server for a grant, once, when there are peers, or when the
 // handshake says that the server gives grants and src does not leave their sources out.
 func (c *Client) routeOf(ctx context.Context, app *lantern.App, src Sources) *route {
-	r := &route{c: c, app: app, memory: c.memory, named: !src.SkipNamed, left: map[string]bool{}, refused: map[string]bool{}, pinned: map[string]*http.Client{}}
+	r := &route{c: c, app: app, memory: c.memory, named: !src.SkipNamed, left: map[string]bool{}, refused: map[string]bool{}, pinned: map[string]*http.Client{}, later: map[string]*later{}}
 	for i := range src.Peers {
 		r.peers = append(r.peers, c.access(&src.Peers[i]))
 	}
@@ -288,16 +290,65 @@ func (r *route) fromTheServer() *origin {
 	}}
 }
 
-// current is the origin to ask: the same while it serves, else the next one, and the server when none is left.
+// current is the origin to ask: the same while it serves, else the next one, and the server when none is left. One that
+// asked to come back later is passed by until then; when all did, it is the first that may be asked again.
 func (r *route) current() *origin {
 	all := r.origins()
-	if len(all) == 0 {
-		return r.fromTheServer()
+	free := slices.DeleteFunc(slices.Clone(all), func(o *origin) bool { return r.leftOf(o.url) > 0 })
+	if len(free) > 0 {
+		i := slices.IndexFunc(free, func(o *origin) bool { return o.url == r.at })
+		o := free[max(i, 0)]
+		r.at = o.url
+		return o
 	}
-	i := slices.IndexFunc(all, func(o *origin) bool { return o.url == r.at })
-	o := all[max(i, 0)]
-	r.at = o.url
-	return o
+	first := r.fromTheServer()
+	for _, o := range all {
+		if r.leftOf(o.url) < r.leftOf(first.url) {
+			first = o
+		}
+	}
+	return first
+}
+
+// leftOf is the time before an origin may be asked again.
+func (r *route) leftOf(address string) time.Duration { return r.later[address].left(r.memory.clock()) }
+
+// waiting is whether a source is only passed by for now: the server is then asked for a range, not for all the rest.
+func (r *route) waiting() bool {
+	return slices.ContainsFunc(r.origins(), func(o *origin) bool { return r.leftOf(o.url) > 0 })
+}
+
+// wait waits for the origin to ask next, when each one asked to come back later; ctx's error when it ends first.
+func (r *route) wait(ctx context.Context) error {
+	if r.onTrial() != nil {
+		return nil
+	}
+	o := r.current()
+	left := r.leftOf(o.url)
+	if left <= 0 {
+		return nil
+	}
+	l := r.later[o.url]
+	l.until = time.Time{}
+	return r.c.waitFor(ctx, r.app.SHA256, o.kind, l.pace, left)
+}
+
+// holds is whether err asks to come back to o later, which is then passed by until that time and not left (Annex B.2):
+// never for more than ten minutes in all without a byte, or Options.LongestWait for the server, which is waited for.
+func (r *route) holds(o *origin, err error) bool {
+	l := r.later[o.url]
+	if l == nil {
+		l = &later{}
+	}
+	patience := longestWait
+	if o.server() {
+		patience = r.c.longestWait
+	}
+	_, held := l.asked(err, r.memory.clock(), patience)
+	if held {
+		r.later[o.url] = l
+	}
+	return held
 }
 
 // measure has the first of the grant's sources, three at most, measured before one is kept (L-19.7-20): those whose
@@ -323,7 +374,7 @@ func (r *route) measure() {
 func (r *route) onTrial() *origin {
 	for len(r.trial) > 0 {
 		all := r.sources()
-		if i := slices.IndexFunc(all, func(o *origin) bool { return o.url == r.trial[0] }); i >= 0 {
+		if i := slices.IndexFunc(all, func(o *origin) bool { return o.url == r.trial[0] }); i >= 0 && r.leftOf(r.trial[0]) <= 0 {
 			return all[i]
 		}
 		r.tried()
@@ -364,10 +415,14 @@ func (r *route) mayChange() bool {
 	return r.changed.IsZero() || r.memory.clock().Sub(r.changed) >= changeEvery
 }
 
-// failed says what comes after an origin that failed (L-19.7-9 to L-19.7-11): nothing more of this file from it, and
+// failed says what comes after an origin that failed (L-19.7-9 to L-19.7-11): one that asks to come back later is
+// passed by until then, the server too, which is waited for; any other gives nothing more of this file, and nothing
 // of any other for an hour when it gave other bytes than the server's; a 403 first asks for another grant, once. It
 // gives err back when the server was the one: nothing comes after it.
 func (r *route) failed(o *origin, err error) error {
+	if r.holds(o, err) {
+		return nil
+	}
 	if o.server() {
 		return err
 	}

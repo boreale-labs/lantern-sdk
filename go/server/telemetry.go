@@ -720,6 +720,8 @@ type keptSections struct {
 	Apps     []lantern.TelemetryApp      `json:"apps"`
 	Homebrew []lantern.TelemetryHomebrew `json:"homebrew"`
 	Play     *lantern.TelemetryPlay      `json:"play"`
+	// Transfers is in no history: from one document to the next, it would tell the days of its downloads (L-5.10-64).
+	Transfers *lantern.TelemetryTransfers `json:"transfers"`
 }
 
 func (t *TelemetryRecords) sectionsLocked(ctx context.Context, key TelemetryKey) (kept keptSections, err error) {
@@ -743,10 +745,10 @@ func (t *TelemetryRecords) entry(ctx context.Context, key TelemetryKey, use stri
 		return nil, nil, err
 	}
 	if use == "rankings" {
-		kept.System, kept.Homebrew = nil, nil
+		kept.System, kept.Homebrew, kept.Transfers = nil, nil, nil
 	}
 	document := &lantern.Telemetry{Schema: ptr(int64(lantern.Schema)), Consent: e.Consent, Uses: orEmpty(e.Uses), Refused: orEmpty(e.Refused),
-		App: kept.App, System: kept.System, Apps: kept.Apps, Homebrew: kept.Homebrew, Play: kept.Play}
+		App: kept.App, System: kept.System, Apps: kept.Apps, Homebrew: kept.Homebrew, Play: kept.Play, Transfers: kept.Transfers}
 	if e.Since != "" {
 		if e.HistoryDays == lantern.NoLimit {
 			document.Nulls = map[string]bool{"history_days": true}
