@@ -10,6 +10,7 @@ import type { PeerPins } from "../pinning.ts";
 import type { HasherFactory } from "../sha256.ts";
 import type { DeviceKey } from "../signatures.ts";
 import type { SystemCheck } from "../system.ts";
+import type { Heard } from "../transfers.ts";
 import { WORDS_MAX } from "../variants.ts";
 import { FAMILIES, isPlatform } from "../vocabulary.ts";
 import type { DeltaReport } from "./delta.ts";
@@ -96,6 +97,17 @@ export interface ClientOptions {
    * gave other bytes than the server's, console.debug for the others.
    */
   onSourceFailure?: (failure: SourceFailure) => void;
+  /**
+   * Hears what a server or a mirror says that slows a file (SPEC.md § 6.7), as the bytes of each request begin, and once
+   * a second during a wait the server asked for. Throwing stops the download with that error.
+   *
+   * With it, a download waits for a server that asks to come back later (429, or 503 with Retry-After: Annex B.2);
+   * without it the server's error is thrown at once, with its `retryAfter`, since nobody could stop the wait. A mirror
+   * that asks for it is passed by until then in both cases.
+   */
+  onPace?: (heard: Heard) => void;
+  /** The seconds a download waits for its server in all, without a byte, before its error is thrown (600). */
+  patience?: number;
 }
 
 /** What a client tells its user about a peer in a state that asks (SPEC.md § 19.6, L-19.6-3). */

@@ -31,8 +31,10 @@ import {
   PinMismatch,
   SignatureExpired,
   SignatureReplayed,
+  SlowDown,
   StaticLibrary,
   TransportError,
+  transfers,
   UnexpectedResponse,
 } from "../../src/index.ts";
 import { NodeLanternClient, NodeTransport } from "../../src/node/index.ts";
@@ -203,6 +205,31 @@ describe("the malicious test server", () => {
       assert.equal(createHash("sha256").update(readFileSync(dest)).digest("hex"), app.sha256);
       assert.equal(requestsOf(server.log).at(-1)?.path, "/api/lantern/v1/files/f_frost");
       await c.close();
+    });
+  });
+
+  when("later-for-ever", "nobody waits for thirty years: the app is told, and nothing is written", async () => {
+    await scenario("later-for-ever", async (server) => {
+      for (const onPace of [undefined, () => assert.fail("the client waits")]) {
+        const dest = join(folder, "later.nsp");
+        const c = client(server, onPace !== undefined ? { onPace } : {});
+        const app = (await c.apps()).items[0];
+        assert.ok(app);
+        const before = requestsOf(server.log).length;
+        await assert.rejects(c.downloadAppTo(app, dest), (e: unknown) => {
+          assert.ok(e instanceof SlowDown);
+          assert.equal(e.retryAfter, 999999999);
+          assert.equal(transfers.readPace(e.headers.get("Lantern-Pace")), undefined);
+          return true;
+        });
+        assert.ok(!existsSync(dest) && !existsSync(`${dest}.part`));
+        await c.close();
+        await until(() => requestsOf(server.log).length > before);
+        const files = requestsOf(server.log)
+          .slice(before)
+          .filter((r) => r.path.includes("/files/"));
+        assert.equal(files.length, 1);
+      }
     });
   });
 

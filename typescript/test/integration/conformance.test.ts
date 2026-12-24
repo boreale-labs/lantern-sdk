@@ -90,6 +90,7 @@ const REQUIRED = [
   "missing.arrays",
   "missing.includes",
   "files.whole",
+  "files.pace",
   "files.ranges",
   "files.unsatisfiable",
   "files.unknown",
@@ -220,6 +221,7 @@ const WITH_TOKEN = [
   "telemetry.stop",
   "telemetry.uses",
   "telemetry.history",
+  "telemetry.transfers",
   "telemetry.end",
   // Draft 0.5.
   "e2e.upload",
@@ -350,13 +352,16 @@ async function suite(
   }
 }
 
+/** Told without `on` to a caller who has no account. */
+const pace = () => ({ word: "limited", on: "account", endsIn: 3600 }) as const;
+
 for (const adapter of ["node:http", "fetchHandler"]) {
   describe(`the conformance suite against the demo, through ${adapter}`, () => {
     for (const token of [false, true]) {
       test(token ? "with a token bound to its key" : "anonymously", async () => {
         let mirror: string | undefined;
         const sources = (q: SourceQuery) => (mirror === undefined ? [] : [{ url: peers.blobUrl(mirror, q.sha256) }]);
-        const app = await makeLantern({ peers: { seed: GRANT_SEED, sources } }, { deltas: true, variants: true });
+        const app = await makeLantern({ peers: { seed: GRANT_SEED, sources }, pace }, { deltas: true, variants: true });
         const served = adapter === "node:http" ? await listen(app) : await overFetch(app);
         const peer = token ? await demoPeer(app) : undefined;
         mirror = peer?.mirror;

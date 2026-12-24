@@ -543,6 +543,9 @@ export async function makeLantern(
     ...(options.appBackupsMode === undefined ? { appBackupsMode: "open" as const } : {}),
     ...(options.telemetry === undefined ? { telemetry: true, telemetrySettings: { uses: USES } } : {}),
     corsOrigins: [DEMO_ORIGIN],
+    // A cursor says when it was made, to a sixtieth of its lifetime: a page the conformance suite reads twice would
+    // differ, and its ETag, when that time passes in between. One that lasts for ever says nothing.
+    cursorLifetime: 2 ** 40,
     ...options,
   });
 }

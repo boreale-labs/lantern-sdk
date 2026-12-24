@@ -19,6 +19,7 @@ import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerRespo
 import type { Account, Authenticate } from "./library.ts";
 import type { MessageParts } from "./message_parts.ts";
 import type { MessageLimits, MessageStore } from "./messages.ts";
+import type { Pacer } from "./pace.ts";
 import type { RequestStore } from "./requests.ts";
 import type { SaveStore } from "./saves.ts";
 import type { SourceNamer } from "./sources.ts";
@@ -86,6 +87,7 @@ export const CORS_EXPOSED = [
   "Deprecation",
   "Sunset",
   "Link",
+  "Lantern-Pace",
 ].join(", ");
 export const CORS_MAX_AGE = 600;
 /** How long an invitation may live (SPEC.md § 5.5), and how many may wait at once. */
@@ -465,6 +467,11 @@ export interface LanternAppOptions {
    * mirrors that serve the file to its holder (§ 19.7).
    */
   peers?: { seed?: Uint8Array; lifetime?: number; sources?: SourceNamer };
+  /**
+   * Says of the bytes a caller gets that the server holds them back, is busy or reads them from a slower place
+   * (Lantern-Pace, SPEC.md § 6.7).
+   */
+  pace?: Pacer;
   /** Sync (SPEC.md § 20): where it is kept (true: MemorySyncStore), and limits.sync_items (10,000). */
   sync?: SyncStore | true;
   syncItems?: number;
