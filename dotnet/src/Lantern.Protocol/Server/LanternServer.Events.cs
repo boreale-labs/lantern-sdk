@@ -259,7 +259,7 @@ public sealed partial class LanternServer
         var authorization = request.Headers["Authorization"];
         return !string.IsNullOrEmpty(authorization)
             ? "t:" + Digests.Sha256Hex(Encoding.UTF8.GetBytes(authorization))
-            : "a:" + request.Remote;
+            : "a:" + Unmap(request.Remote);
     }
 
     /// <summary>

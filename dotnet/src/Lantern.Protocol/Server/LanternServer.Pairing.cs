@@ -269,7 +269,7 @@ public sealed partial class LanternServer
     }
 
     /// <summary>
-    /// The address as the limits on pairing know it: an IPv4 address that came as an IPv6 one is the IPv4 address, and
+    /// The address as the limits know it: an IPv4 address that came as an IPv6 one is the IPv4 address, and
     /// an IPv6 address is its /64 (a host owns a whole /64, so the limits count it once, as the Rust server does).
     /// </summary>
     internal static string? Unmap(string? address)
