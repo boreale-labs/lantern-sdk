@@ -611,14 +611,17 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         Vector<Header> headers(allocator_);
         headers.reserve(4 + call.extra.size());
         headers.push_back({ "User-Agent", user_agent_ });
-        headers.push_back({ "Accept", call.accept });
+        if (!call.accept.empty())
+            headers.push_back({ "Accept", call.accept });
         for (const Header& header : call.extra)
             headers.push_back(header);
         Request request;
-        request.method  = call.method;
-        request.url     = call.url;
-        request.headers = headers;
-        request.check   = call.connection_check;
+        request.method   = call.method;
+        request.url      = call.url;
+        request.headers  = headers;
+        request.check    = call.connection_check;
+        request.by_ca    = call.by_ca;
+        request.patience = call.patience;
         return transport_->send(request, handler);
     }
     if (auto scheme = check_scheme(*target); !scheme)

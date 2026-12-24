@@ -139,6 +139,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   and checked on a peer's side as § 19.3 writes them (the canonical
   payload, strict Ed25519); peers found by the discovery datagram; and
   `PeerGate`, a peer's side without networking of its own (below).
+  The mirrors a server names in a grant (§ 19.7, `sources.hpp`), measured,
+  left when they lie or slow down, each chunk checked as it comes (§ 22.5).
 - **Sync** (§ 20, `sync.hpp`): wishes and what a console has installed,
   read and written only once the app set the user's consent (`installed`
   by name), the account's `generation` kept so that data deleted is never
@@ -1106,6 +1108,13 @@ older than TLS 1.2. `Lantern::curl` sets `CURLOPT_SSLVERSION` to
 `MBEDTLS_SSL_VERSION_TLS1_2` as the configuration's minimum; each reports it
 as `minimum_tls()`. A transport of the app's own must do the same.
 
+**What a request may ask of the transport**: `Request::check` (a peer's or a
+mirror's key, § 19.6, § 19.7), `Request::by_ca` (the CA store decides, not the
+`ServerTrust`) and `Request::patience` (a silence after which to give up, when
+it is shorter than the transport's own). Both adapters do all three; a
+transport of the app's own that ignored `by_ca` would refuse such a mirror
+while the server's key is pinned.
+
 **The hybrid post-quantum exchange** (SPEC.md § 2, L-2-12, a SHOULD): the
 adapters set no list of key-exchange groups, so what they offer is what the TLS
 library offers. `Lantern::curl` negotiates `X25519MLKEM768` when libcurl is
@@ -1410,6 +1419,51 @@ or kept: `PeerEndpoint::uid` is empty, it is always asked about (*unpinnable*
 over HTTPS, *unprotected* over plain HTTP), `peer_choices(false)` offers
 *trust once* and *refuse* only, and a `pin` answer is a refusal.
 
+### The mirrors a grant names
+
+A server may name, in the answer to a file's grant, mirrors that serve it to
+the holder of that grant (§ 19.7, `sources.hpp`). Nothing is taken on their
+word, and the server is asked last, so a mirror that lies, stalls or lost the
+file costs time, never an error:
+
+```cpp
+lantern::SourceMemory memory;                         // one per server, for as long as the app runs
+lantern::FileSources file(memory, {app.file, app.size, app.sha256});
+client->find_sources(file, app.chunks ? &*app.chunks : nullptr);   // the index and the grant, if the server has them
+client->download_with_sources(file, state, sink);     // whole, resumed from `state` like download()
+```
+
+- A source gets the grant, the range and the `User-Agent`. Over HTTPS the
+  certificate is checked on that very connection first: by its `spki`, or by
+  the CA store (`Request::by_ca`: never by the pin of the server's key). No
+  redirect is followed, nobody is asked.
+- With the server's index (`lantern-cdc-1`, or `lantern-fixed-1` of § 22.4),
+  each chunk is checked before the sink sees it. Without one the whole file
+  is, at its end, and it is read again (`restart()`) if a source lied.
+- A source that gives other bytes is left at once, and for an hour for every
+  file (`SourceMemory`); one that refuses, stops, sends nothing for 10
+  seconds or slows down is left for this file. The next goes on from the last
+  chunk checked. A `403` asks for a new grant once, and a grant is renewed a
+  minute before it expires.
+- For a file of 100 MB or more with an index, the first three are measured
+  with 4 MiB each that the file needs anyway, and the first is kept unless
+  another is twice as fast and not under a high load.
+
+An installer that reads as it installs (§ 22.5) asks for chunks, from as many
+clients and threads as it has connections; they share the `FileSources` and
+what each learns:
+
+```cpp
+const auto wanted = file.chunks_of({first_byte, last_byte});      // {0, 0} without an index
+client->read_chunks(file, wanted.first, wanted.count, sink, &stop);  // whole chunks, checked, in order
+```
+
+Make nothing final before the whole file's SHA-256 is checked too, when every
+chunk was read (L-22.5-3). `DeltaOptions::sources` gives the same sources to a
+differential update, `FileSources::add_mirrors()` tries the document's public
+mirrors after them, and `FileSources::read()` says how much came from where.
+Peers are not among them: `download_from_peer()` stays the app's to call.
+
 ## The device's system (`min_system`)
 
 An app's `min_system` (§ 6.1, `{version, exact}`) is said before it is
@@ -1497,7 +1551,7 @@ fails.
 
 ```cpp
 std::vector<lantern::Seed> seeds { lantern::Seed(older_package) };   // bytes the app holds
-lantern::DeltaOptions options;                                        // peers, mirrors, the gap between ranges
+lantern::DeltaOptions options;                                        // sources, peers, mirrors, the gap between ranges
 auto report = client.download_with_seeds({ app.file, app.size, app.sha256 }, *app.chunks, seeds, sink, options);
 // report->from_seeds, report->from_ranges, report->whole_file (read whole after a failure)
 ```
@@ -1662,6 +1716,8 @@ if (done)
   (`lantern/inflate.hpp`, no dependency, the limits of § 13 applying once
   decompressed); it does not read `zstd` or `br`, which a platform brings by
   an adapter later. The server writes them (see above).
+- **The server's side of § 19.7**: `lantern::Server` names no source in the
+  grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor):
   the errors carry what they need, the app retries.
 - The rest of the server core (see [Server core](#server-core)): peers,

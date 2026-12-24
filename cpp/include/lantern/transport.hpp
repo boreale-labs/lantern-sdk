@@ -11,6 +11,7 @@
 // the body's framing (Content-Length).
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -98,6 +99,12 @@ struct Request
     // its key on every connection, a kept one included; it still offers
     // nothing older than TLS 1.2. Ignored for plain HTTP.
     ConnectionCheck* check = nullptr;
+    // A mirror's connection (§ 19.7, L-19.7-6): the CA store and the name decide,
+    // not the ServerTrust, whose pin is the server's own. Ignored with `check`.
+    bool by_ca = false;
+    // Give up once no byte came for this long, when it is shorter than the
+    // transport's own timeout; 0 leaves that one alone.
+    std::chrono::milliseconds patience { 0 };
 };
 
 class ResponseHandler

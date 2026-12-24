@@ -134,6 +134,8 @@ add_library(lantern
     src/server_telemetry.cpp
     src/sha256.cpp
     src/sharing.cpp
+    src/sourced_reads.cpp
+    src/sources.cpp
     src/static_export.cpp
     src/static_library.cpp
     src/sync.cpp

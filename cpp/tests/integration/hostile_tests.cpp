@@ -474,6 +474,33 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         CHECK(streamed.error().category() == Category::limit);
         CHECK(seen.events <= 1);
     }
+    else if (s.name == "sources-hostile")
+    {
+        // The grant's sources skipped, refused or dropped, the file from the server, and no error seen
+        Device device(s, false);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        SourceMemory memory;
+        FileSources file(memory, { app.file, app.size, app.sha256 });
+        device->find_sources(file, nullptr);
+        CHECK(file.left() == 3); // plain HTTP at a public address, and an spki in upper case: skipped
+        DownloadState state;
+        Sink sink;
+        REQUIRE(device->download_with_sources(file, state, sink));
+        CHECK(sink.bytes.size() == app.size);
+        std::vector<std::string> sources;
+        for (const Logged& entry : server_log())
+        {
+            CHECK_FALSE(entry.path.starts_with("/elsewhere/")); // no redirect followed
+            if (!entry.path.starts_with("/source/"))
+                continue;
+            sources.push_back(entry.path);
+            CHECK(entry.authorization.empty());
+            CHECK(entry.grant);
+        }
+        CHECK(sources == std::vector<std::string> { "/source/moved", "/source/half", "/source/other" });
+        token_only_here(s);
+    }
     else if (s.name == "mirror-wrong-bytes")
     {
         // The mirror's bytes refused, the file from the server, no token to the mirror

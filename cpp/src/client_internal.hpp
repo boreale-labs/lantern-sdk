@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -87,6 +88,10 @@ struct Client::Call
     // A peer's HTTPS connection (§ 19.6): its key goes to the check before
     // anything but the TLS handshake is sent.
     ConnectionCheck* connection_check = nullptr;
+    // A grant's source without `spki`: the CA store decides (L-19.7-6).
+    bool by_ca = false;
+    // Give up after this long without a byte (0: the transport's own time).
+    std::chrono::milliseconds patience { 0 };
     // A JSON document: Accept-Encoding gzip (§ 2.1).
     bool compressible = false;
     // The most a 2xx answer's body may hold (0: the document limit).
@@ -236,6 +241,27 @@ inline std::optional<ContentRange> parse_content_range(std::string_view value) n
     if (!first || !last || !total || *first > *last || *last >= *total)
         return std::nullopt;
     return ContentRange { *first, *last, *total };
+}
+
+// What a source says of its answer, against the `range` asked of a file of
+// `size` bytes (L-22.3-3): 206 of that very range, or 200 when it is the
+// whole file.
+inline Result<void> check_range_answer(std::uint16_t status, const std::optional<ContentRange>& shown,
+    std::optional<std::uint64_t> length, const ByteRange& range, std::uint64_t size)
+{
+    if (status == 206)
+    {
+        if (!shown || shown->first != range.first || shown->last != range.last || shown->total != size)
+            return fail(Category::invalid_response, "a Content-Range that is not the range asked");
+    }
+    else if (range.first != 0 || range.last + 1 != size)
+    {
+        // The whole file, sent for a part of it: not read
+        return fail(Category::invalid_response, "a source that does not honour Range");
+    }
+    if (length && *length != range.length())
+        return fail(Category::invalid_response, "a Content-Length that is not the range's");
+    return {};
 }
 
 inline std::span<const std::byte> bytes_of(std::string_view text) noexcept

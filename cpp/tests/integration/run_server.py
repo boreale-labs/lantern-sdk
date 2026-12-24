@@ -111,9 +111,17 @@ def wait_for_port(port, process, seconds=60):
 def hostile_runs(script, command, env, tls, tmp):
     """Each scenario of the malicious server, served alone, the test binary run against it: the worst exit."""
     python = sys.executable
-    listed = subprocess.run([python, script, "--list"], capture_output=True, text=True, check=True, timeout=60)
+    def names(*options):
+        found = subprocess.run([python, script, "--list", *options], capture_output=True, text=True, check=True,
+                               timeout=60)
+        return json.loads(found.stdout)
+
+    # Those every library tests, and those only some do yet that hostile_tests.cpp answers
+    asked = {scenario["name"] for scenario in names()} | {"message-image", "sources-hostile"}
     worst = 0
-    for scenario in json.loads(listed.stdout):
+    for scenario in names("--all"):
+        if scenario["name"] not in asked:
+            continue
         if bool(scenario.get("tls")) != tls:
             continue
         name = scenario["name"]

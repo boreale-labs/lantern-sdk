@@ -333,7 +333,7 @@ def hello(schema: int = 1) -> dict[str, Any]:
         "versions": [1],
         "platforms": ["switch"],
         "account": {"state": "active", "scopes": ["library", "saves"], "bound": True},
-        "features": {"library": 1, "homebrew": 1, "pairing": 1, "signatures": 1, "events": 1, "peers": 1, "saves": 1},
+        "features": {"library": 1, "homebrew": 1, "pairing": 1, "signatures": 1, "events": 1, "peers": 1, "saves": 1, "messages": 1},
         "auth": {"bearer_only": True, "skew": 300},
         "peers": {"key": base64.b64encode(ed25519.public_key(GRANT_SEED)).decode(), "grant_lifetime": 600},
         "limits": {"page_size": 1000, "heartbeat": 15, "event_streams": 2, "wait": 60},

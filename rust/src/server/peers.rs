@@ -149,6 +149,7 @@ impl Server {
                 size,
                 grant,
                 expires: format_rfc3339(exp),
+                sources: None,
                 extra: Map::new(),
             },
         )?;

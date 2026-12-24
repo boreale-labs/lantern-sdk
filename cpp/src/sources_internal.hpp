@@ -1,0 +1,169 @@
+// What reading from a file's sources shares between sources.cpp, which decides,
+// and sourced_reads.cpp, which asks. Not installed.
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+
+#include <lantern/sources.hpp>
+#include <lantern/transport.hpp>
+
+namespace lantern
+{
+
+// Annex B.19: what a request asks of a mirror, unless less is left; what it
+// asks to measure one; the least file it measures them for.
+inline constexpr std::uint64_t source_range         = std::uint64_t { 64 } << 20U;
+inline constexpr std::uint64_t source_measure       = std::uint64_t { 4 } << 20U;
+inline constexpr std::uint64_t source_measured_from = 100'000'000;
+// A source silent for this long is left, as one slower than `source_slowest`,
+// or than half the rate it had, for as long.
+inline constexpr std::chrono::seconds source_silence { 10 };
+inline constexpr std::uint64_t source_slowest = std::uint64_t { 32 } << 10U;
+// A grant is asked for again this many seconds before it expires.
+inline constexpr std::int64_t grant_renewal = 60;
+
+// Who is asked for the next bytes.
+struct FileSources::Ask
+{
+    using allocator_type = Allocator;
+
+    String url;
+    String grant;
+    std::optional<Digest> spki;
+    bool server = false;
+    bool named  = false; // by a grant, not a public mirror of the document
+    bool trial  = false;
+    // The rate it had, 0 when not known
+    std::uint64_t rate = 0;
+
+    explicit Ask(const allocator_type& allocator = {})
+        : url(allocator)
+        , grant(allocator)
+    {
+    }
+    Ask(const Ask& other, const allocator_type& allocator)
+        : url(other.url, allocator)
+        , grant(other.grant, allocator)
+        , spki(other.spki)
+        , server(other.server)
+        , named(other.named)
+        , trial(other.trial)
+        , rate(other.rate)
+    {
+    }
+    Ask(Ask&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator)
+        , grant(std::move(other.grant), allocator)
+        , spki(other.spki)
+        , server(other.server)
+        , named(other.named)
+        , trial(other.trial)
+        , rate(other.rate)
+    {
+    }
+    Ask(const Ask&)            = default;
+    Ask(Ask&&) noexcept        = default;
+    Ask& operator=(const Ask&) = default;
+    Ask& operator=(Ask&&)      = default;
+    ~Ask()                     = default;
+};
+
+// A source or a public mirror, and whether it may still be asked.
+struct FileSources::Place
+{
+    using allocator_type = Allocator;
+
+    String url;
+    String load;
+    std::optional<Digest> spki;
+    bool named   = false;
+    bool left    = false; // it failed: nothing more of this file from it
+    bool refused = false; // it answered 403 once: a new grant was asked for
+
+    explicit Place(const allocator_type& allocator = {})
+        : url(allocator)
+        , load(allocator)
+    {
+    }
+    Place(const Place& other, const allocator_type& allocator)
+        : url(other.url, allocator)
+        , load(other.load, allocator)
+        , spki(other.spki)
+        , named(other.named)
+        , left(other.left)
+        , refused(other.refused)
+    {
+    }
+    Place(Place&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator)
+        , load(std::move(other.load), allocator)
+        , spki(other.spki)
+        , named(other.named)
+        , left(other.left)
+        , refused(other.refused)
+    {
+    }
+    Place(const Place&)            = default;
+    Place(Place&&) noexcept        = default;
+    Place& operator=(const Place&) = default;
+    Place& operator=(Place&&)      = default;
+    ~Place()                       = default;
+};
+
+// One of the first sources, while they are measured (L-19.7-20).
+struct FileSources::Trial
+{
+    using allocator_type = Allocator;
+
+    String url;
+    String load;
+    bool asked = false;
+    bool done  = false;
+
+    explicit Trial(const allocator_type& allocator = {})
+        : url(allocator)
+        , load(allocator)
+    {
+    }
+    Trial(const Trial& other, const allocator_type& allocator)
+        : url(other.url, allocator)
+        , load(other.load, allocator)
+        , asked(other.asked)
+        , done(other.done)
+    {
+    }
+    Trial(Trial&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator)
+        , load(std::move(other.load), allocator)
+        , asked(other.asked)
+        , done(other.done)
+    {
+    }
+    Trial(const Trial&)            = default;
+    Trial(Trial&&) noexcept        = default;
+    Trial& operator=(const Trial&) = default;
+    Trial& operator=(Trial&&)      = default;
+    ~Trial()                       = default;
+};
+
+// L-19.7-6: a source's `spki`, on the very connection the grant then takes.
+class SpkiCheck final : public ConnectionCheck
+{
+  public:
+    explicit SpkiCheck(const Digest& spki) noexcept
+        : spki_(spki)
+    {
+    }
+    [[nodiscard]] bool accept(std::span<const std::uint8_t> spki_der) override
+    {
+        return same_digest(Sha256::of(std::as_bytes(spki_der)), spki_);
+    }
+
+  private:
+    Digest spki_;
+};
+
+} // namespace lantern

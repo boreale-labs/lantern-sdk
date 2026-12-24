@@ -45,6 +45,7 @@
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
 #include <lantern/sha256.hpp>
+#include <lantern/sources.hpp>
 #include <lantern/static_export.hpp>
 #include <lantern/static_library.hpp>
 #include <lantern/sync.hpp>

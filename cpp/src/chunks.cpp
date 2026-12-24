@@ -61,7 +61,7 @@ struct ReadIndex
     std::optional<std::uint64_t> size;
     std::optional<Digest> sha256;
     bool has_chunker = false;
-    bool known_alg   = false;
+    std::optional<Chunker> alg; // nothing for one this library does not know
     std::optional<std::uint64_t> chunker_size;
     bool has_chunks = false;
     // A chunk not of the form, or too many of them
@@ -173,7 +173,10 @@ bool read_chunker(json::Reader& reader, ReadIndex& out) noexcept
             const json::Event event = reader.next();
             if (event == json::Event::error)
                 return false;
-            out.known_alg = event == json::Event::string && reader.text() == cdc_algorithm;
+            if (event == json::Event::string && reader.text() == cdc_algorithm)
+                out.alg = Chunker::cdc;
+            else if (event == json::Event::string && reader.text() == fixed_algorithm)
+                out.alg = Chunker::fixed;
             if (event != json::Event::string && !reader.skip())
                 return false;
         }
@@ -360,7 +363,7 @@ Read<ChunkIndex> read_chunk_index(
     if (*found.schema != 1)
         return fail(Category::invalid_response, "a chunk index of schema 0");
     // A chunker this library does not know: the file is read whole
-    if (!found.has_chunker || !found.known_alg || !found.chunker_size || !is_cdc_size(*found.chunker_size))
+    if (!found.has_chunker || !found.alg || !found.chunker_size || !is_cdc_size(*found.chunker_size))
         return std::optional<ChunkIndex> {};
     if (!found.sha256 || !found.size || !same_digest(*found.sha256, sha256) || *found.size != size)
         return fail(Category::integrity, "the chunk index of another file");
@@ -372,6 +375,11 @@ Read<ChunkIndex> read_chunk_index(
     std::uint64_t total = 0;
     for (const IndexedChunk& chunk : found.chunks)
     {
+        if (*found.alg == Chunker::fixed
+            && (chunk.length > *found.chunker_size
+                || (chunk.length != *found.chunker_size && &chunk != &found.chunks.back())))
+            return fail(
+                Category::invalid_response, "a chunk that is not of the chunker's size (SPEC.md 22.4)");
         if (chunk.length > bounds->max)
             return fail(Category::invalid_response, "a chunk above the chunker's most (SPEC.md 22.3)");
         total += chunk.length;
@@ -382,6 +390,7 @@ Read<ChunkIndex> read_chunk_index(
     ChunkIndex index(allocator);
     index.size         = size;
     index.sha256       = sha256;
+    index.chunker      = *found.alg;
     index.chunker_size = *found.chunker_size;
     index.chunks       = std::move(found.chunks);
     return index;
@@ -423,7 +432,9 @@ Result<DeltaPlan> plan_delta(const ChunkIndex& index, std::span<const Seed> seed
         std::size_t at  = 0;
         while (at < seed.size())
         {
-            const std::size_t length = cdc_next(seed.subspan(at), *bounds);
+            const std::size_t length = index.chunker == Chunker::fixed
+                ? static_cast<std::size_t>(std::min<std::uint64_t>(index.chunker_size, seed.size() - at))
+                : cdc_next(seed.subspan(at), *bounds);
             SeedChunk chunk;
             chunk.sha256 = Sha256::of(seed.subspan(at, length));
             chunk.length = static_cast<std::uint32_t>(length);

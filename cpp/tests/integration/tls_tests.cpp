@@ -324,3 +324,38 @@ TEST_CASE(
         CHECK(sent.error().category() == Category::refused);
     }
 }
+
+TEST_CASE("tls: a mirror's connection asks the CA store, not the server's pin (SPEC.md 19.7, L-19.7-6)")
+{
+    posix::SystemRandom random;
+    // The server's own key pinned: a mirror that shows it is not vouched for by that
+    ServerTrust trust;
+    trust.pin(server_spki());
+    const std::string target = env("LANTERN_TEST_TLS") + "/";
+    const auto ask           = [&](Transport& transport, bool by_ca)
+    {
+        StatusHandler handler;
+        Request request;
+        request.url      = target;
+        request.by_ca    = by_ca;
+        request.patience = std::chrono::seconds(10);
+        const auto sent  = transport.send(request, handler);
+        CHECK(sent.has_value() == (handler.status != 0));
+        return sent.has_value();
+    };
+    const auto nobody = test::make_tls_transport(&trust, {}, random);
+    REQUIRE(nobody);
+    CHECK(ask(*nobody, false)); // the server
+    CHECK_FALSE(ask(*nobody, true)); // a mirror at the same address, over a connection of its own
+    CHECK(ask(*nobody, false));
+
+    // Vouched for by a CA, and another key than the server's
+    Digest other = server_spki();
+    other[0] ^= 0x80U;
+    trust.pin(other);
+    const auto vouched = test::make_tls_transport(&trust, "tls-cert.pem", random);
+    REQUIRE(vouched);
+    CHECK_FALSE(ask(*vouched, false));
+    if (test::tls_checks_ip_names())
+        CHECK(ask(*vouched, true));
+}
