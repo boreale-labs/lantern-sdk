@@ -107,7 +107,11 @@ func (c *Client) openSource(ctx context.Context, hc *http.Client, target, what s
 	if err != nil {
 		return nil, err
 	}
-	return c.newFile(resp, size, sha, offset, prefix, false)
+	f, err := c.newFile(resp, size, sha, offset, prefix, false)
+	if err == nil {
+		c.hear(sha, what, resp.Header)
+	}
+	return f, err
 }
 
 // askSource asks a mirror or a peer for the bytes start to end of a file: a source that says nothing for ten seconds,
@@ -121,6 +125,7 @@ func (c *Client) askSource(ctx context.Context, hc *http.Client, target, what st
 type sourceStatusError struct {
 	what   string
 	status int
+	answer *lantern.ProblemError // what its headers say
 }
 
 func (e *sourceStatusError) Error() string {
@@ -162,7 +167,7 @@ func (c *Client) sourceStream(ctx context.Context, hc *http.Client, target, what
 	if resp.StatusCode >= 300 {
 		resp.Body.Close()
 		cancel()
-		return nil, &sourceStatusError{what, resp.StatusCode}
+		return nil, &sourceStatusError{what, resp.StatusCode, lantern.NewProblemError(resp.StatusCode, nil, flat(resp.Header))}
 	}
 	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
 	if silence > 0 {
@@ -258,7 +263,8 @@ type Sources struct {
 // seconds or slows down is left for the next one, then for the server, from the last chunk checked:
 // the only error is what the server itself answers. A file of 100 MB or more with an index is read
 // from the fastest of the first three when it is twice as fast as the first, measured with bytes it
-// needs anyway. What was learnt of the mirrors is kept in Options.MirrorMemory.
+// needs anyway. One that asks to come back later (429, or 503 with Retry-After) is passed by until then, and asked
+// again; the server is waited for (Options.LongestWait). What was learnt of the mirrors is kept in Options.MirrorMemory.
 func (c *Client) DownloadVia(ctx context.Context, app *lantern.App, path string, src Sources, progress func(done, total int64)) (string, error) {
 	if err := c.checkSystem(ctx, app); err != nil {
 		return "", err

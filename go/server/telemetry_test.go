@@ -634,6 +634,26 @@ func changesOf(t *testing.T, h *server.TelemetryHistory, day string) string {
 	return string(raw)
 }
 
+// L-5.10-64: from one document to the next, it would tell the days of its downloads.
+func TestTelemetryNoHistoryHoldsWhatSlowsAConsole(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store server.TelemetryStore) {
+		d := newHousehold(t, store, server.TelemetrySettings{Uses: lantern.TelemetryUses, HistoryDays: noLimit})
+		slowed := func(downloads int) map[string]any {
+			return withHistory(map[string]any{"transfers": map[string]any{"first_week": "2026-W49", "last_week": "2026-W52", "groups": []any{
+				map[string]any{"link": "wifi", "bars": 1, "downloads": downloads, "rate": 9_400_000, "slowed_by": map[string]any{"network": 2}}}}})
+		}
+		d.sent("et_lea", oneEntry, slowed(3), 201)
+		d.clk.advance(24 * time.Hour)
+		d.sent("et_lea", oneEntry, slowed(4), 200)
+		if kept := d.entry(oneEntry).Telemetry.Transfers; kept == nil || len(kept.Groups) != 1 || kept.Groups[0].Downloads != 4 || *kept.Groups[0].Bars != 1 {
+			t.Errorf("%+v", kept)
+		}
+		if raw, err := store.History(context.Background(), keyOf(theConsole)); err != nil || strings.Contains(string(raw), "9400000") || strings.Contains(string(raw), "transfers") {
+			t.Errorf("%s %v", raw, err)
+		}
+	})
+}
+
 // What changed, by the day it came, and whole weeks of play. L-5.10-36, L-5.10-37, L-5.10-38, L-5.10-39
 func TestTelemetryHistory(t *testing.T) {
 	onBothStores(t, func(t *testing.T, store server.TelemetryStore) {
@@ -846,7 +866,7 @@ func TestTelemetryClient(t *testing.T) {
 		kept, err = c.TelemetryEntry(ctx, theConsole, theShelf)
 		must(err)
 		agreed = agreed.Taking(kept)
-		d.equal("agreed", agreed.Accepted.Sections, "system", "apps", "homebrew")
+		d.equal("agreed", agreed.Accepted.Sections, "system", "apps", "homebrew", "transfers")
 		if document := made(); document.Play != nil || !slices.Equal(document.Refused, []string{"play"}) {
 			t.Errorf("%+v", document)
 		}

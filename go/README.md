@@ -341,6 +341,7 @@ err = srv.Telemetry().Sweep(ctx)                                                
 ```
 
 - A document is kept only for the uses and the sections both announced and agreed to; one entry by account, console and app, the last document in place of the one before. The server's own pages read it with a use, which gives nothing to one that is not in effect; without a use (`""`) is for the account itself.
+- The section `transfers` ([what slows a console's downloads](#what-slows-a-download)) is asked for with the others unless `Sections` leaves it out, and no history holds it (L-5.10-64).
 - `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the shorter of the owner's days and the days its user agreed to; `StoredTelemetry.HistorySize` says what it weighs.
 - Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent last, an account's deletion, and the owner's withdrawing of a use or a section. The SQLite store overwrites what it erases, in its file and in its journal.
 - What is older than `Days` goes when something is read or sent, and at `Sweep`. An entry past `Entries` for one account gets `413`, and none is dropped. Nothing of a document is logged, or said in an error.
@@ -459,6 +460,7 @@ from, err := c.DownloadVia(ctx, app, "frostline.nsz", client.Sources{}, progress
 
 - The file is read as ranges of 64 MiB, and each chunk checked by the server's index (`App.Chunks`) before it is written: a mirror that fails costs one chunk, and the next one goes on from there. After a cut, the next call checks the `.part` and reads the rest. A file without an index is checked at its end, and read again without the mirrors that gave it when it is wrong.
 - A mirror that lies is left at once, and for an hour for other files; one that refuses, redirects, stops, says nothing for 10 seconds or slows down is left for this file. After a `403`, another grant is asked for, once.
+- One that asks to come back later (`429`, or `503` with `Retry-After`) is passed by until then, while the next one serves, and is asked again (Annex B.2). The server itself is waited for: [below](#what-slows-a-download).
 - From 100 MB, the first three are measured with bytes the file needs anyway, and another than the first is kept only when it is twice as fast.
 - A mirror gets the grant and nothing else. When the server gives its `spki`, that key is what its certificate must have; otherwise the CA store decides, and nobody is asked.
 - `Sources{SkipNamed: true}` leaves them out. `DownloadWithSeedsVia` and `DownloadPackageVia` read from the same places.
@@ -496,6 +498,61 @@ srv, err := server.New(lib, server.Options{
 The server keeps eight at most, leaves out (and logs) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, [name it](#behind-a-reverse-proxy). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
 
 `server.WithFixedChunks(0)` gives a `MemoryLibrary`'s files an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `lantern.BuildFixedIndex` makes one from any `io.Reader`. It is enough to check what a mirror sends; for updates, `WithChunks` (`lantern-cdc-1`) finds far more of what a device already holds. `lantern.CheckedChunks` checks a stream by an index, with no network.
+
+### What slows a download
+
+A server or a mirror may say, with the bytes of a file, that it slows them (`Lantern-Pace`, § 6.7), or ask to come back later (`429`, or `503` with `Retry-After`), which is no failure (Annex B.2). Every download waits for its server, the time it says or longer, until its `ctx` ends; `OnPace` hears both:
+
+```go
+c, _ := client.New(address, client.Options{
+	OnPace: func(h client.Heard) { // on the goroutine that downloads
+		if h.Wait > 0 {
+			screen.Later(h.Wait) // once a second while it waits
+		} else if h.Source != "peer" {
+			screen.Pace(h.Pace) // Word: limited, busy or cold; nil when it says nothing
+		}
+	},
+	LongestWait: 5 * time.Minute, // in all, without a byte: ten minutes by default, not at all when negative
+})
+```
+
+Past `LongestWait`, the server's error is given at once: a `*lantern.ProblemError` with its `RetryAfter` and its `Pace`, for your app to say when to try again. A pace is a hint for people: show it only once your app saw for itself that it waits for the network, and not its own work or the storage.
+
+An app that measures its downloads has the cause of each, for its own advice, and the section `transfers` of [telemetry](#telemetry), for a user who agreed to it (§ 5.10): how fast the console downloads from this server and what slows it, without a game, a network or a day.
+
+```go
+done := lantern.Download{
+	Bytes:  received, // from this server and its mirrors, never from a peer
+	Lasted: lasted,   // without the pauses, the sleep and the waits asked for
+	Week:   lantern.WeekOf(time.Now()), // in the console's own time zone
+	Link:   "wifi", Bars: &bars, Storage: "card",
+}
+done.Spend(pace.SlowCause(), waitingForBytes) // the word the server said then, else the network
+done.Spend(lantern.SlowProcessing, decrypting)
+done.Spend(lantern.SlowStorage, writing)
+if done.SlowedBy() == lantern.SlowStorage { // 70 % of the time or more
+	adviseAnotherCard()
+}
+if done.Counts() { // 200 MB and a minute at least
+	kept = append(kept, done) // four weeks of them, on the device
+}
+content.Transfers = lantern.TransfersOf(kept, time.Now()) // then TelemetryPlan.Document
+```
+
+On the server's side, `Options.Pace` is asked for each file, and says what is true of these bytes, or nothing:
+
+```go
+srv, err := server.New(lib, server.Options{
+	Pace: func(ctx context.Context, q server.PaceQuery) (*lantern.Pace, error) { // SHA256, Size, Address, Account, DeviceID
+		if limits.Slows(q.Account) { // a limit that is not reached slows nobody
+			return &lantern.Pace{Word: lantern.PaceLimited, On: lantern.PaceOnAccount, EndsIn: limits.SecondsLeft(q.Account)}, nil
+		}
+		return nil, nil
+	},
+})
+```
+
+It goes with the bytes of a file, never with a `HEAD`, is shown to the pages of `CORSOrigins`, and tells whose limit it is to a caller with a token alone (L-6.7-3). It holds nothing back: the limit is your server's. Slow the bytes rather than refuse them; to have a client come back later all the same, return `server.NewProblem(429, "slow_down", …)` with a `Retry-After` in its `Header`.
 
 ### Which console a package is for
 

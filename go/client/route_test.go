@@ -33,10 +33,11 @@ const piece = 65536 // the chunks of the tests' file
 var sourced = demo.Blob("a file that mirrors hold", 10*piece+123)
 
 // misbehaving is a mirror that answers as its behaviour says: "good", "lies", "lies late", a status, "cut", "stalls",
-// "drips", "redirect", "whole", "forbidden once", "gone later".
+// "drips", "redirect", "whole", "forbidden once", "later once", "gone later".
 type misbehaving struct {
 	*httptest.Server
 	data []byte
+	pace string // the Lantern-Pace of its answers
 
 	mu       sync.Mutex
 	how      string
@@ -71,10 +72,18 @@ func (m *misbehaving) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case how == "forbidden once" && n == 1:
 		how = "403"
+	case how == "later once" && n == 1:
+		how = "429"
 	case how == "gone later" && n > 1:
 		how = "404"
 	}
+	if m.pace != "" {
+		w.Header().Set("Lantern-Pace", m.pace)
+	}
 	if status, err := strconv.Atoi(how); err == nil {
+		if status == 429 {
+			w.Header().Set("Retry-After", "5")
+		}
 		w.WriteHeader(status)
 		return
 	}
@@ -142,6 +151,7 @@ type mirrored struct {
 	whole  int  // the requests for the file that the server had
 	gone   bool // the server has lost the file
 	index  []byte
+	pacer  server.Pacer
 }
 
 func newMirrored(t *testing.T) *mirrored {
@@ -153,6 +163,14 @@ func newMirrored(t *testing.T) *mirrored {
 	}
 	k.app = &app
 	s, err := server.New(k.lib, server.Options{UID: demo.UID, Name: "Demo shelf", GrantKey: demo.GrantKey(),
+		Pace: func(ctx context.Context, q server.PaceQuery) (*lantern.Pace, error) {
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			if k.pacer == nil {
+				return nil, nil
+			}
+			return k.pacer(ctx, q)
+		},
 		Sources: func(context.Context, server.SourceQuery) ([]lantern.GrantSource, error) {
 			k.mu.Lock()
 			defer k.mu.Unlock()

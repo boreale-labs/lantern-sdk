@@ -50,7 +50,8 @@ internal sealed class Served : IAsyncDisposable
     };
 
     public static async Task<Served> StartAsync(
-        ServerOptions? options = null, MemoryLibrary? library = null, Func<HttpContext, RequestDelegate, Task>? before = null)
+        ServerOptions? options = null, MemoryLibrary? library = null, Func<HttpContext, RequestDelegate, Task>? before = null,
+        string[]? trustedProxies = null, bool? secure = null)
     {
         library ??= DemoLibrary.Create();
         var server = new LanternServer(library, options ?? Options());
@@ -69,7 +70,7 @@ internal sealed class Served : IAsyncDisposable
             app.UseRouting();
         }
 
-        app.MapLantern(server);
+        app.MapLantern(server, trustedProxies, secure);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
         return new Served(app, server, library, address.Replace("[::]", "127.0.0.1", StringComparison.Ordinal) + "/");

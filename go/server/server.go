@@ -198,6 +198,8 @@ type Options struct {
 	// client reads there first, checks what it reads, and comes back to this server when they fail. It needs GrantKey.
 	// One at a private address is given to a caller of a private network alone: behind a proxy, name it in TrustedProxies.
 	Sources SourceNamer
+	// Pace says what slows the files of the library, in Lantern-Pace (SPEC.md § 6.7); nothing is said without it.
+	Pace Pacer
 	// Sync is where the server keeps its accounts' sync data (SPEC.md § 20), offered with the scopes `sync.read` and
 	// `sync.write` when Accounts is set.
 	Sync SyncStore
@@ -280,6 +282,7 @@ type Server struct {
 	grantKey      ed25519.PrivateKey
 	grantLifetime int
 	sources       SourceNamer
+	pace          Pacer
 	sync          SyncStore
 }
 
@@ -296,7 +299,7 @@ func New(lib Library, opts Options) (*Server, error) {
 	}
 	s := &Server{lib: lib, uid: opts.UID, name: lantern.Clip(opts.Name, lantern.MaxName), base: opts.Base, motd: localized{opts.Motd, opts.MotdIn},
 		language: opts.Language, limit: opts.PageLimit, size: opts.DefaultPageSize, hsts: opts.HSTS, hstsAge: opts.HSTSMaxAge,
-		onError: opts.OnError, software: [2]string{opts.SoftwareName, opts.SoftwareVersion}}
+		onError: opts.OnError, pace: opts.Pace, software: [2]string{opts.SoftwareName, opts.SoftwareVersion}}
 	if s.base == "" {
 		s.base = "/api/lantern"
 	}

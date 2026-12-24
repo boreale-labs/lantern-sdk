@@ -119,7 +119,11 @@ func (c *Client) OpenFile(ctx context.Context, app *lantern.App, offset int64, p
 	if err != nil {
 		return nil, err
 	}
-	return c.newFile(resp, app.Size, app.SHA256, offset, prefix, true)
+	f, err := c.newFile(resp, app.Size, app.SHA256, offset, prefix, true)
+	if err == nil {
+		c.hear(app.SHA256, fromServer, resp.Header)
+	}
+	return f, err
 }
 
 // newFile checks an answer's headers before a byte is given (see OpenFile) and makes the File that
@@ -235,6 +239,9 @@ func (f *File) Close() error { return f.body.Close() }
 //
 // Before it reads anything it checks the app's min_system against Options.System (SPEC.md § 6.1):
 // lantern.ErrSystemTooOld when the app is not downloaded.
+//
+// A server that asks to come back later (429, or 503 with Retry-After: Annex B.2) is waited for, Options.LongestWait at
+// most without a byte, and Options.OnPace hears it.
 func (c *Client) Download(ctx context.Context, app *lantern.App, path string, progress func(done, total int64)) error {
 	if err := c.checkSystem(ctx, app); err != nil {
 		return err
@@ -244,9 +251,26 @@ func (c *Client) Download(ctx context.Context, app *lantern.App, path string, pr
 
 // downloadAll is Download without the system check, for the callers that did it.
 func (c *Client) downloadAll(ctx context.Context, app *lantern.App, path string, progress func(done, total int64)) error {
-	return download(ctx, app.Size, app.SHA256, path, progress, func(offset int64, prefix *lantern.Sha256) (*File, error) {
-		return c.OpenFile(ctx, app, offset, prefix)
-	})
+	var waits later
+	var held int64
+	for {
+		err := download(ctx, app.Size, app.SHA256, path, progress, func(offset int64, prefix *lantern.Sha256) (*File, error) {
+			return c.OpenFile(ctx, app, offset, prefix)
+		})
+		if err == nil {
+			return nil
+		}
+		if st, serr := os.Stat(path + ".part"); serr == nil && st.Size() > held { // bytes came since
+			waits, held = later{}, st.Size()
+		}
+		wait, ok := waits.asked(err, time.Time{}, c.longestWait)
+		if !ok {
+			return err
+		}
+		if err := c.waitFor(ctx, app.SHA256, fromServer, waits.pace, wait); err != nil {
+			return err
+		}
+	}
 }
 
 // download saves a file of size bytes and SHA-256 sha at path, the way Download says, from the

@@ -83,6 +83,15 @@ type Options struct {
 	// lantern.ErrSystemTooOld). Without it, a floor (exact false) goes on and an exact version is
 	// refused (L-6.1-9: never on a floor alone).
 	SystemDecide SystemDecider
+	// OnPace hears what slows the files the client reads (SPEC.md § 6.7), on the goroutine that reads them: what the
+	// server or a mirror says of itself as the bytes of each request begin, and once a second the time left of a wait
+	// it asked for. It is a hint for people: show it only once the application saw for itself that it waits for the
+	// network.
+	OnPace func(Heard)
+	// LongestWait is how long a download waits, in all and without a byte, for a server that asks to come back later
+	// (429, or 503 with Retry-After: Annex B.2): ten minutes when 0, not at all when negative. Past it the server's
+	// error is given at once, with its RetryAfter; ctx ends a wait before.
+	LongestWait time.Duration
 }
 
 // Deprecation is a route or schema a server said is going away (SPEC.md § 3.4).
@@ -107,6 +116,9 @@ type Client struct {
 	pace         pace
 	system       string
 	systemDecide SystemDecider
+	onPace       func(Heard)
+	longestWait  time.Duration
+	sleep        func(context.Context, time.Duration) error
 	userAgent    string
 	platform     string
 	language     string
@@ -186,6 +198,10 @@ func New(rawURL string, opts Options) (*Client, error) {
 	c.peerPins, c.peerDecide = opts.PeerPins, opts.PeerDecide
 	c.system, c.systemDecide = opts.System, opts.SystemDecide
 	c.memory, c.pace = opts.MirrorMemory, usualPace
+	c.onPace, c.longestWait, c.sleep = opts.OnPace, opts.LongestWait, sleep
+	if c.longestWait == 0 {
+		c.longestWait = longestWait
+	}
 	if c.memory == nil {
 		c.memory = &MirrorMemory{}
 	}

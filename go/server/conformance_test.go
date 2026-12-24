@@ -41,7 +41,7 @@ var required = []string{
 	"apps.pages.release", "apps.sha256", "apps.platforms", "apps.page-size", "apps.bad-cursor", "apps.filters",
 	"apps.etag", "apps.search", "apps.empty", "apps.format", "apps.consoles", "platforms.filter", "platforms.query", "platforms.unknown",
 	"platforms.bad-name", "missing.no-platform", "missing.installed", "missing.up-to-date", "missing.base",
-	"missing.malformed", "missing.formats", "missing.satisfies", "missing.arrays", "missing.includes", "files.whole",
+	"missing.malformed", "missing.formats", "missing.satisfies", "missing.arrays", "missing.includes", "files.whole", "files.pace",
 	"files.ranges", "files.unsatisfiable", "files.unknown", "files.if-range", "compression.etag", "compression.files",
 	"caching.not-modified", "cors.preflight", "cors.max-age", "cors.responses", "cors.other-origin", "cors.credentials",
 	"changes.token", "changes.bad-token", "titles.known", "titles.unknown", "titles.bulk", "titles.bulk-limit",
@@ -93,7 +93,7 @@ var accountChecks = []string{
 // telemetryChecks are the checks of the telemetry of a server that makes every use of it.
 var telemetryChecks = []string{
 	"telemetry.limits", "telemetry.list", "telemetry.refused", "telemetry.cycle", "telemetry.uses", "telemetry.stop",
-	"telemetry.end", "telemetry.history", "telemetry.erase", "telemetry.rankings",
+	"telemetry.end", "telemetry.history", "telemetry.erase", "telemetry.rankings", "telemetry.transfers",
 }
 
 // appBackupChecks are the checks of the apps' own backups, on a server that takes new ones.
@@ -253,6 +253,12 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 		return server.Spread([]lantern.GrantSource{{URL: blobs.URL + "/blobs/sha256/" + q.SHA256}}, q), nil
 	}
 	opts.UID, opts.Name, opts.Base, opts.Motd = demo.UID, "Demo shelf", demo.Base, "A fictional library, for tests."
+	// A cursor says when it was made, to a sixtieth of its lifetime: a page read twice would differ, and its ETag, when
+	// that time passes in between. One that lasts a century says it once in a while.
+	opts.CursorLifetime = 100 * 365 * 24 * time.Hour
+	opts.Pace = func(context.Context, server.PaceQuery) (*lantern.Pace, error) {
+		return &lantern.Pace{Word: lantern.PaceLimited, On: lantern.PaceOnAccount, EndsIn: 3600}, nil
+	}
 	telemetry, settings := opts.Telemetry, opts.TelemetrySettings
 	backups, mode := opts.AppBackups, opts.AppBackupsMode
 	demo.Serve(&opts, withAccounts)
