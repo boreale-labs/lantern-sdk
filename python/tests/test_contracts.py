@@ -41,6 +41,7 @@ from lantern.server.contracts import (
 from lantern.server.file_index import IndexStore, SqliteIndex
 from lantern.server.library import ChangeLog, MemoryJournal
 from lantern.server.messages import MessageStore
+from lantern.server.sqlite_requests import SqliteRequests
 from lantern.server.sync import MemorySync, SyncStore
 from lantern.server.telemetry import TelemetryStore
 from lantern.server.title_requests import RequestStore, StoredRequest
@@ -54,6 +55,12 @@ def test_memory_accounts(check: Callable[[Accounts], None]) -> None:
 @pytest.mark.parametrize("check", REQUESTS_CONTRACT, ids=lambda c: c.__name__)
 def test_memory_requests(check: Callable[[RequestStore], None]) -> None:
     check(MemoryRequests())
+
+
+@pytest.mark.parametrize("check", REQUESTS_CONTRACT, ids=lambda c: c.__name__)
+def test_sqlite_requests(check: Callable[[RequestStore], None], tmp_path: Path) -> None:
+    with SqliteRequests(tmp_path / "requests.db") as store:
+        check(store)
 
 
 def test_run_contract_runs_every_check_on_a_fresh_store() -> None:

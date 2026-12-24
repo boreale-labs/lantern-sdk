@@ -3,7 +3,7 @@ kept in memory (or in a SQLite file shared by the processes of a server: `lanter
 which streams and long polls read; and a stream's body, as
 an adapter sends it.
 
-`EventHub.emit()` records an event with who may see it: the scope it needs,
+`EventHub.emit()` (`emit_all()` for many at once) records an event with who may see it: the scope it needs,
 and the account, platform and title it is about (LanternApp applies the
 caller's scopes, platform and rating cap, § 18.2). Each event's id is a token
 of /v1/changes (`token_of`), so that `Last-Event-ID` and `changes?since=`
@@ -76,6 +76,32 @@ class Recorded:
     changes: Sequence[LibraryChange] = field(default_factory=tuple)
 
 
+@dataclass(frozen=True)
+class NewEvent:
+    """An event to record: what `EventHub.emit()` takes, for `emit_all()`."""
+
+    event: str
+    data: JSONObject
+    scope: str | None = None
+    user: str | None = None
+    platform: str | None = None
+    title_id: str | None = None
+    changes: Sequence[LibraryChange] = ()
+
+    def at(self, seq: int, token: str) -> Recorded:
+        return Recorded(
+            seq,
+            token,
+            self.event,
+            self.data,
+            self.scope,
+            self.user,
+            self.platform,
+            self.title_id,
+            tuple(self.changes),
+        )
+
+
 def once(release: Callable[[], None]) -> Callable[[], None]:
     """`release`, called the first time only, whoever calls it."""
     lock, left = threading.Lock(), [release]
@@ -140,16 +166,20 @@ class EventHub:
         changes: Sequence[LibraryChange] = (),
     ) -> Recorded:
         """Records an event, and wakes the streams and long polls. `token_of(seq)` gives its id."""
+        return self.emit_all([NewEvent(event, data, scope, user, platform, title_id, changes)], token_of)[0]
+
+    def emit_all(self, events: Sequence[NewEvent], token_of: Callable[[int], str]) -> list[Recorded]:
+        """Records many events, in order, and wakes the streams and long polls once."""
+        if not events:
+            return []
         with self.changed:
-            self._seq += 1
-            found = Recorded(
-                self._seq, token_of(self._seq), event, data, scope, user, platform, title_id, tuple(changes)
-            )
-            self._events.append(found)
+            found = [e.at(seq, token_of(seq)) for seq, e in enumerate(events, self._seq + 1)]
+            self._seq = found[-1].seq
+            self._events.extend(found)
             while len(self._events) > self.keep:
                 self._floor = self._events.popleft().seq
             self._wake()
-            return found
+        return found
 
     def after(self, seq: int) -> list[Recorded]:
         found: list[Recorded] = []
@@ -363,4 +393,4 @@ class EventStreamBody:
         return b""
 
 
-__all__ = ["EVENT_SCOPES", "EventHub", "EventStreamBody", "LibraryChange", "Recorded", "once", "sse"]
+__all__ = ["EVENT_SCOPES", "EventHub", "EventStreamBody", "LibraryChange", "NewEvent", "Recorded", "once", "sse"]

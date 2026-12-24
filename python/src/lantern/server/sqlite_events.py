@@ -31,7 +31,7 @@ from collections.abc import Callable, Sequence
 from lantern._base import JSONObject
 from lantern._generated.models import Rating
 from lantern.server._sqlite import SqliteFile, StoreSchemaError
-from lantern.server.events import EventHub, LibraryChange, Recorded, without_account
+from lantern.server.events import EventHub, LibraryChange, NewEvent, Recorded, without_account
 
 __all__ = ["SCHEMA", "EventsSchemaError", "SqliteEventHub"]
 
@@ -97,8 +97,8 @@ def _library_changes(text: str) -> tuple[LibraryChange, ...]:
 
 
 class SqliteEventHub(EventHub):
-    """The same hub as `EventHub` (`epoch`, `seq`, `floor`, `emit`, `after`, `wait`, the streams' slots), in a SQLite
-    file the processes of a server share."""
+    """The same hub as `EventHub` (`epoch`, `seq`, `floor`, `emit`, `emit_all`, `after`, `wait`, the streams' slots),
+    in a SQLite file the processes of a server share."""
 
     def __init__(self, path: str | os.PathLike[str], keep: int = 10000, poll: float = 0.2) -> None:
         if keep < 1:
@@ -130,35 +130,30 @@ class SqliteEventHub(EventHub):
     def floor(self) -> int:
         return self._meta("floor")
 
-    def emit(
-        self,
-        event: str,
-        data: JSONObject,
-        token_of: Callable[[int], str],
-        *,
-        scope: str | None = None,
-        user: str | None = None,
-        platform: str | None = None,
-        title_id: str | None = None,
-        changes: Sequence[LibraryChange] = (),
-    ) -> Recorded:
+    def emit_all(self, events: Sequence[NewEvent], token_of: Callable[[int], str]) -> list[Recorded]:
+        if not events:
+            return []
         with self._file.transaction() as db:
-            seq = int(db.execute("SELECT value FROM meta WHERE key = 'seq'").fetchone()[0]) + 1
-            found = Recorded(seq, token_of(seq), event, data, scope, user, platform, title_id, tuple(changes))
-            db.execute(
+            last = int(db.execute("SELECT value FROM meta WHERE key = 'seq'").fetchone()[0])
+            found = [e.at(seq, token_of(seq)) for seq, e in enumerate(events, last + 1)]
+            db.executemany(
                 "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    seq,
-                    found.id,
-                    event,
-                    _compact(data),
-                    scope,
-                    user,
-                    platform,
-                    title_id,
-                    _changes(changes),
-                ),
+                [
+                    (
+                        e.seq,
+                        e.id,
+                        e.event,
+                        _compact(e.data),
+                        e.scope,
+                        e.user,
+                        e.platform,
+                        e.title_id,
+                        _changes(e.changes),
+                    )
+                    for e in found
+                ],
             )
+            seq = found[-1].seq
             db.execute("UPDATE meta SET value = ? WHERE key = 'seq'", (str(seq),))
             if seq > self.keep:
                 cut = seq - self.keep

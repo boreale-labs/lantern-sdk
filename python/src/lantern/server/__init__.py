@@ -89,7 +89,13 @@ from lantern.server.telemetry import (
     TelemetrySettings,
     TelemetryStore,
 )
-from lantern.server.title_requests import MemoryRequests, RequestStore, StoredRequest
+from lantern.server.title_requests import (
+    MemoryRequests,
+    RequestAnswers,
+    RequestDecider,
+    RequestStore,
+    StoredRequest,
+)
 
 __all__ = [
     "DELTAS_MAX",
@@ -138,6 +144,8 @@ __all__ = [
     "ProblemError",
     "Rankings",
     "Recipient",
+    "RequestAnswers",
+    "RequestDecider",
     "RequestStore",
     "SaveLimits",
     "SaveStore",
