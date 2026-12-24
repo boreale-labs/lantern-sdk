@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -48,7 +49,8 @@ internal sealed class Served : IAsyncDisposable
         CorsOrigins = [DemoLibrary.Origin],
     };
 
-    public static async Task<Served> StartAsync(ServerOptions? options = null, MemoryLibrary? library = null)
+    public static async Task<Served> StartAsync(
+        ServerOptions? options = null, MemoryLibrary? library = null, Func<HttpContext, RequestDelegate, Task>? before = null)
     {
         library ??= DemoLibrary.Create();
         var server = new LanternServer(library, options ?? Options());
@@ -60,6 +62,13 @@ internal sealed class Served : IAsyncDisposable
             kestrel.Listen(IPAddress.Loopback, 0);
         });
         var app = builder.Build();
+        if (before is not null)
+        {
+            // Routing is asked for by name, or it would run before what a test puts in front of the server
+            app.Use(next => context => before(context, next));
+            app.UseRouting();
+        }
+
         app.MapLantern(server);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();

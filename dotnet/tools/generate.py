@@ -334,6 +334,10 @@ class CSharpGenerator(py.Generator):  # type: ignore[misc]
             "        {",
         ]
         for f, name in params:
+            if (model.name, f.key) == ("Grant", "sources"):
+                # SPEC.md § 19.7, L-19.7-5: a source that cannot be used is skipped, and the others kept
+                out.append(f"            {name} = SourceRules.Listed(data),")
+                continue
             if f.required:
                 fn = "Read.Required"
             elif (model.name, f.key) in py.IGNORED:

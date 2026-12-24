@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+
 namespace Lantern.Server;
 
 /// <summary>Grants (SPEC.md § 19.3) and chunk indexes (SPEC.md § 22).</summary>
@@ -67,10 +71,80 @@ public sealed partial class LanternServer
             Size = size,
             GrantValue = PeerRules.SignGrant(_grantKey!, Uid, sha, size, exp),
             Expires = ServerTime.FormatRfc3339(exp),
+            Sources = await SourcesAsync(request, caller, sha, size, ct).ConfigureAwait(false),
         }.ToJson());
         reply.Headers.Set("Cache-Control", "no-store");
         reply.Headers.Remove("ETag");
         return reply;
+    }
+
+    /// <summary>
+    /// Mirrors that would do as well for this caller, the least busy first and those as busy in an order that differs from one
+    /// caller, and one file, to the next (L-19.7-19); a device that asks again goes back to its own.
+    /// </summary>
+    public static IReadOnlyList<GrantSource> Spread(IEnumerable<GrantSource> sources, SourceQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentNullException.ThrowIfNull(query);
+        static int Busy(string? load) => load switch
+        {
+            SourceRules.LoadLow => 0,
+            SourceRules.LoadHigh => 2,
+            _ => 1,
+        };
+        return
+        [
+            .. sources
+                .OrderBy(s => Busy(s.Load))
+                .ThenBy(s => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(query.Address + "\n" + query.Sha256 + "\n" + s.Url))), StringComparer.Ordinal),
+        ];
+    }
+
+    // The `sources` of a grant's answer, null for none: a mirror is a hint, so what fails here costs no grant.
+    private async Task<IReadOnlyList<GrantSource>?> SourcesAsync(ServerRequest request, Caller caller, string sha, long size, CancellationToken ct)
+    {
+        if (_sources is null)
+        {
+            return null;
+        }
+
+        // Not Unmap, which keeps the /64 of an IPv6 address: it is the caller's own that is private or not
+        var address = IPAddress.TryParse(request.Remote, out var ip) && ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : request.Remote;
+        IReadOnlyList<GrantSource> named;
+        try
+        {
+            named = await _sources(new SourceQuery(sha, size, PlatformOf(request, Query(request), required: false), address, caller.Name, caller.DeviceId), ct).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
+#pragma warning disable CA1031 // the application's function: whatever it throws
+        {
+            _onError?.Invoke(request, error);
+            return null;
+        }
+#pragma warning restore CA1031
+
+        var near = address is not null && PeerRules.PlainHttpToPeer(address);
+        var kept = new List<GrantSource>();
+        foreach (var source in named)
+        {
+            if (!SourceRules.Usable(source))
+            {
+                _onError?.Invoke(request, new DocumentException("sources", Text.Format($"\"{Text.Clip(source.Url, 200)}\": a mirror whose address or spki is not one is not named")));
+                continue;
+            }
+
+            if (near || !PeerRules.PlainHttpToPeer(Origins.OriginOf(source.Url).Host))
+            {
+                kept.Add(source);
+            }
+
+            if (kept.Count == SourceRules.SourcesLimit)
+            {
+                break;
+            }
+        }
+
+        return kept.Count == 0 ? null : kept;
     }
 
     /// <summary><c>GET &lt;base&gt;/v1/chunks/sha256/{sha}</c> (SPEC.md § 22.1): the chunk index of a file the caller may read, as the library keeps it.</summary>

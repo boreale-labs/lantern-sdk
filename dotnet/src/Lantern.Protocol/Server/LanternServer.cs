@@ -87,6 +87,7 @@ public sealed partial class LanternServer
     private readonly bool _hsts;
     private readonly int _hstsAge;
     private readonly ErrorHook? _onError;
+    private readonly SourceNamer? _sources;
     private readonly Func<long> _clock;
     private readonly Sealer _forms;
     private readonly Gate? _gate;
@@ -338,6 +339,7 @@ public sealed partial class LanternServer
 
             _grantKey = SigningKey.FromSeed(seed);
             _grantLifetime = grants.Lifetime;
+            _sources = grants.Sources;
         }
 
         if (options.Events is { } events)
