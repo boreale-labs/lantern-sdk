@@ -30,7 +30,7 @@ public sealed partial class ServerConformanceTests
 
     private static readonly string[] Required =
     [
-        "handshake.well-known", "handshake.v1", "handshake.platforms", "handshake.about", "auth.unknown-token", "apps.list", "files.range", "cors.preflight",
+        "handshake.well-known", "handshake.v1", "handshake.platforms", "handshake.about", "auth.unknown-token", "apps.list", "files.range", "files.pace", "cors.preflight",
         "changes.token", "changes.bad-token", "titles.known", "titles.unknown", "titles.bulk", "titles.bulk-limit", "titles.images", "titles.changes",
         "titles.bad-token", "homebrew.entries", "homebrew.pages", "homebrew.filters", "homebrew.packages", "homebrew.manifests", "homebrew.updates",
         "homebrew.updates-platform", "homebrew.unknown", "cheats.sets", "cheats.text", "cheats.unknown", "schema.refused.homebrew",
@@ -64,6 +64,9 @@ public sealed partial class ServerConformanceTests
 
     /// <summary>The checks of a server that names mirrors in its grants.</summary>
     private static readonly string[] OfSources = ["peers.sources", "peers.sources-fetch"];
+
+    /// <summary>Told without <c>on</c> to a caller who has no account.</summary>
+    private static readonly Pacer Limited = (_, _) => Task.FromResult<Pace?>(new Pace("limited", "account", 3600));
 
     private static string? Python => Environment.GetEnvironmentVariable("LANTERN_PYTHON");
 
@@ -169,7 +172,7 @@ public sealed partial class ServerConformanceTests
         var seed = SHA256.HashData("a grant key of the tests"u8);
         await using var blobs = await BlobsAsync(library, seed);
         await using var served = await Served.StartAsync(
-            Served.Options() with { About = DemoAbout.About, Events = new EventOptions(), Peers = Naming(blobs, seed) }, library);
+            Served.Options() with { About = DemoAbout.About, Events = new EventOptions(), Peers = Naming(blobs, seed), Pace = Limited }, library);
 
         // LAN discovery: the UDP responder and the DNS-SD advertiser, answering on loopback ports the test chooses
         // (no group is joined)
@@ -234,6 +237,7 @@ public sealed partial class ServerConformanceTests
             About = DemoAbout.About,
             Events = new EventOptions { Store = stores.Events },
             Peers = new PeersOptions(),
+            Pace = Limited,
         }, DemoLibrary.Create(journal: stores.Journal));
         var key = SigningKey.FromSeed([.. Enumerable.Range(0, 32).Select(i => (byte)(7 * i + 1))]);
         using var transport = new HttpTransport();

@@ -267,7 +267,7 @@ public sealed partial class LanternClient
         }
 
         // What to ask next, and of which origin: a chunk or 4 MiB of a source that is measured, 64 MiB of a mirror, all that is
-        // left of the server.
+        // left of the server, unless a mirror may be asked again soon.
         private RangeReader Ask()
         {
             var origin = _route.OnTrial();
@@ -275,7 +275,7 @@ public sealed partial class LanternClient
             if (origin is null)
             {
                 origin = _route.Current();
-                limit = origin.IsServer ? _route.Expected.Size : _route.Pace.Range;
+                limit = origin.IsServer && !_route.Waiting ? _route.Expected.Size : _route.Pace.Range;
             }
 
             var start = _hash.Size;
@@ -326,6 +326,7 @@ public sealed partial class LanternClient
                         await _route.RenewAsync(cancellationToken).ConfigureAwait(false);
                     }
 
+                    await _route.PauseAsync(cancellationToken).ConfigureAwait(false);
                     _range = Ask();
                 }
 
@@ -336,17 +337,20 @@ public sealed partial class LanternClient
                         var part = new FilePart(bytes, _hash.Size);
                         _hash.Write(bytes.Span);
                         _next++;
+                        _route.Later.Came(_range.Origin.Url);
                         _from[_range.Origin.Url] = _range.Origin;
                         Last = _range.Origin.Kind;
                         return part;
                     }
                 }
-                catch (Exception error) when (!_range.Origin.IsServer && !cancellationToken.IsCancellationRequested)
-#pragma warning disable CA1031 // a source that fails is left, and the next one goes on from the last chunk checked
+                catch (Exception error) when (!cancellationToken.IsCancellationRequested)
                 {
-                    _route.Failed(_range.Origin, error);
+                    // A source that fails is left, and the next one goes on from the last chunk checked
+                    if (!_route.Failed(_range.Origin, error))
+                    {
+                        throw;
+                    }
                 }
-#pragma warning restore CA1031
 
                 _range.Dispose();
                 _range = null;

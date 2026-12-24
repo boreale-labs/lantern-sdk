@@ -39,6 +39,7 @@ public sealed partial class LanternClient
                 await route.RenewAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            await route.PauseAsync(cancellationToken).ConfigureAwait(false);
             var origin = route.Current();
             using var range = new RangeReader(route, origin, start + got, end, chunks[done..]);
             try
@@ -48,14 +49,17 @@ public sealed partial class LanternClient
                     chunk.CopyTo(data.AsMemory(got));
                     got += chunk.Length;
                     done++;
+                    route.Later.Came(origin.Url);
                 }
             }
-            catch (Exception error) when (!origin.IsServer && !cancellationToken.IsCancellationRequested)
-#pragma warning disable CA1031 // a source that fails is left, and the next one goes on from the last chunk checked
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
             {
-                route.Failed(origin, error);
+                // A source that fails is left, and the next one goes on from the last chunk checked
+                if (!route.Failed(origin, error))
+                {
+                    throw;
+                }
             }
-#pragma warning restore CA1031
         }
 
         return data;
@@ -130,12 +134,30 @@ public sealed partial class LanternClient
             return await WholeAsync().ConfigureAwait(false);
         }
 
+        ChunkList index;
         try
         {
-            if (await DeltaAttemptAsync(url, mirrors, chunks, expected, sink, seeds, sources, cancellationToken).ConfigureAwait(false) is { } report)
+            index = await IndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException))
+#pragma warning disable CA1031 // no index a client can use: the file is read whole (L-22.3-4)
+        {
+            return await WholeAsync().ConfigureAwait(false);
+        }
+#pragma warning restore CA1031
+
+        try
+        {
+            if (await DeltaAttemptAsync(url, mirrors, index, expected, sink, seeds, sources, cancellationToken).ConfigureAwait(false) is { } report)
             {
                 return report;
             }
+        }
+        catch (ProblemException error) when (Later.Asked(error))
+        {
+            // Asked again at once, the server would only say so again
+            await sink.ResetAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
         }
         catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException))
 #pragma warning disable CA1031 // a source or a chunk failed: what was written is dropped, and the file is read whole (L-22.3-4)
@@ -150,14 +172,13 @@ public sealed partial class LanternClient
     private async Task<DeltaReport?> DeltaAttemptAsync(
         string url,
         IReadOnlyList<Mirror> mirrors,
-        ChunksRef chunks,
+        ChunkList index,
         Expected expected,
         IDownloadSink sink,
         IReadOnlyList<byte[]> seeds,
         Sources sources,
         CancellationToken cancellationToken)
     {
-        var index = await IndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
         var plan = ChunkRules.DeltaPlan(index, seeds);
         var reused = plan.Where(p => p.Piece.FromSeed).Sum(p => (long)p.Length);
         if (reused == 0)

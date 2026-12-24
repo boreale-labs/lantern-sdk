@@ -37,6 +37,19 @@ public sealed record ClientOptions
 
     /// <summary>The server's base path when it is known (otherwise the handshake gives it).</summary>
     public string? Base { get; init; }
+
+    /// <summary>
+    /// Told of what slows a file (SPEC.md § 6.7): what the server or a mirror says of itself as the bytes of each request
+    /// begin, and every second of a wait it asked for.
+    /// </summary>
+    public IProgress<PaceHeard>? OnPace { get; init; }
+
+    /// <summary>
+    /// How long a download waits, in all and without a byte, for a server that asks to come back later (429, or 503 with
+    /// <c>Retry-After</c>: Annex B.2), ten minutes by default. Past that its error is thrown at once, with its
+    /// <see cref="ProblemException.RetryAfter"/>; <see cref="TimeSpan.Zero"/> waits for nothing. Cancelling the call ends a wait.
+    /// </summary>
+    public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(10);
 }
 
 /// <summary>
@@ -372,7 +385,7 @@ public sealed partial class LanternClient
         }
 
         return status >= 400
-            ? ProblemException.From(status, body, headers["Retry-After"])
+            ? ProblemException.From(status, body, headers["Retry-After"], headers[Transfers.PaceHeader])
             : new UnexpectedResponseException(Text.Format($"{what}: status {status}"), status);
     }
 

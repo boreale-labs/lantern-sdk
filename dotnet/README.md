@@ -69,6 +69,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.LanternClient` (account and messages) | `AccountAsync`, `AccountDevicesAsync`, `UpdateCurrentDeviceAsync`, `SignOutAsync`, `AccountActivityAsync` and `EraseActivityAsync` (SPEC.md § 5.8); `NewClientId`, `SendMessageAsync`, `MessagesAsync`, `MarkMessagesReadAsync`, `RemoveMessageAsync`, `AnswerMessageAsync`, `MessageImageAsync`, `ShareViewsAsync`, `SaySeenAsync`, and for an administrator `AdminMessagesAsync`, `SendAdminMessageAsync`, `KeepMessageImageAsync` and `AdminMessageRecipientsAsync` (§ 5.9); `All…Async` reads every page. `ServerIconAsync` gives the server's icon once checked, or `null` |
 | `Lantern.LanternClient` (an app's own backups) | What a homebrew holds of its user, always encrypted (SPEC.md § 9.5, below): `AppBackupsOpenAsync`, `SendAppBackupAsync`, `AppBackupsAsync`, `AllAppBackupsAsync`, `OpenAppBackupAsync`, `DeleteAppBackupAsync`, `DeleteAppBackupsAsync` |
 | `Lantern.RichMessages`, `Abilities`, `MessageButton`, `TextBlock` | What a message of the server holds beyond its text (SPEC.md § 5.9, below), without input or output: `Abilities.Show` says what to show of it, `ReadRich` and `PlainRich` read its blocks, `MessageButton.Read` a button, `LinkHost` the host of a link, `CheckImage` its image before anything decodes it |
+| `Lantern.Transfers`, `Pace`, `PaceHeard`, `MeasuredDownload` | What slows a download (SPEC.md § 6.7, § 5.10, [below](#what-slows-a-download)): `ReadPace` reads a `Lantern-Pace`, `Section` makes the telemetry section `transfers` |
 | `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
@@ -232,7 +233,7 @@ AppBackups = new AppBackupOptions(new FileAppBackups("app-backups")) { Mode = Ap
 
 ### Telemetry
 
-What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for it and once its user agreed, each section and each use on its own (SPEC.md § 5.10). `TelemetryRules`, `TelemetryAgreement` and `TelemetryPlan` hold the rules, with no input or output; the client sends nothing outside of them.
+What a console says of itself (its system, its installed apps, its homebrew, its play time, how fast it downloads), to a server that asks for it and once its user agreed, each section and each use on its own (SPEC.md § 5.10). `TelemetryRules`, `TelemetryAgreement` and `TelemetryPlan` hold the rules, with no input or output; the client sends nothing outside of them.
 
 ```csharp
 const string App = "org.example.shelf";   // the app's own homebrew id
@@ -280,6 +281,7 @@ agreed = agreed?.Without("play");
 - `Document` leaves out what was not agreed to, says what was refused, and throws a `DocumentException` for what a server would not take. A section left `null` is not known, which is not the same as an empty one; `TelemetryRules.MinutesPlayed` keeps the two apart when reading.
 - All of it asks for the scope `account`, sending included: ask for it when pairing. `TelemetryAsync`, `AllTelemetryAsync` and `TelemetryEntryAsync` give back what the server keeps.
 - With the use `rankings` alone, only the installed apps and the play time leave. The lists come back in `SectionsAsync`: `TelemetryRules.RankingOf(section)` says which one a section is, for an app that shows it under its own words, and `null` for any other shelf.
+- The section `transfers` is [what slows a console's downloads](#what-slows-a-download): a server asks for it with the others unless `TelemetrySettings.Sections` leaves it out, and no history holds it (L-5.10-64).
 - What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and keeping telemetry out of its own backups.
 
 On the server:
@@ -377,6 +379,7 @@ var from = await client.DownloadAppViaAsync(
 - A sink of your own implements `ITruncatingSink` to keep what was checked of a file cut in the middle of a chunk; one that does not is started again.
 - A mirror that lies is left at once, and for an hour for other files; one that refuses, redirects, stops, says nothing for 10 seconds or slows down is left for this file. After a `403`, another grant is asked for, once.
 - From 100 MB, the first three are measured with bytes the file needs anyway, and another than the first is kept only when it is twice as fast.
+- One that asks to come back later (`429`, or `503` with `Retry-After`) is passed by until then, while the next one serves, and is asked again (Annex B.2).
 - A mirror gets the grant and nothing else. When the server gives its `spki`, that key is what its certificate must have; otherwise the CA store decides, and nobody is asked.
 - Without a `SourceTransport` they are left out. The `…WithSeedsAsync` methods that take `Sources` and `DownloadPackageViaAsync` read from the same places.
 
@@ -421,6 +424,68 @@ var server = new LanternServer(library, new ServerOptions
 The server keeps eight at most, leaves out (and tells `OnError`) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, [name it](#behind-a-reverse-proxy). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
 
 `MemoryLibrary.AddFixedChunkIndexAsync` gives a file an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `ChunkRules.BuildFixedIndexAsync` makes one from any `Stream`. It is enough to check what a mirror sends; for updates, `AddChunkIndexAsync` (`lantern-cdc-1`) finds far more of what a device already holds. `ChunkRules.CheckedChunksAsync` checks a stream by an index, with no network.
+
+### What slows a download
+
+A server that asks to come back later (`429`, or `503` with `Retry-After`) has not failed: a download waits the time it says or longer (Annex B.2), ten minutes in all without a byte unless `ClientOptions.Patience` says otherwise. Past that its `ProblemException` comes at once, with `RetryAfter`, for your application to say when to try again. Cancelling the call ends a wait.
+
+`ClientOptions.OnPace` hears those waits, and what the server and its mirrors say of their own pace (`Lantern-Pace`, § 6.7):
+
+```csharp
+var client = new LanternClient(url, transport, new ClientOptions
+{
+    OnPace = new Progress<PaceHeard>(heard =>
+    {
+        if (heard.Wait > TimeSpan.Zero)
+        {
+            screen.Later(heard.Wait); // every second of a wait
+        }
+        else
+        {
+            screen.Pace = heard.Pace; // new Pace("limited", "account", 3600), "busy", "cold"; null when it says nothing
+        }
+    }),
+});
+```
+
+It is a hint for people: show it only once your application saw for itself that the download waits for the network, and not for its own work or the storage.
+
+An application that measures its downloads has the cause of each, for its own advice, and the section `transfers` of telemetry, for a user who agreed to it. It says how fast the console downloads and what slows it, without a game, a network or a day:
+
+```csharp
+var done = new MeasuredDownload
+{
+    Bytes = 4_200_000_000,               // what this server and its mirrors gave, never a peer (PaceHeard.Source says which)
+    Lasted = TimeSpan.FromSeconds(512),  // without the pauses, the console's sleep and the waits the server asked for
+    Spent = new Dictionary<string, TimeSpan> // by Transfers.Causes; waiting for bytes is "network" when no pace was said
+    {
+        ["limited"] = TimeSpan.FromSeconds(430),
+        ["storage"] = TimeSpan.FromSeconds(60),
+    },
+    Week = TelemetryRules.WeekOf(today), // the console's own time zone
+    Link = "wifi",
+    Bars = 2,
+    Storage = "card",
+};
+string? cause = done.SlowedBy;           // "limited": 70 % of the time or more
+if (done.Counts)                         // 200 MB and 60 s at least
+{
+    kept.Add(done);                      // four weeks of them, on the device
+}
+
+var content = new TelemetryContent { Transfers = Transfers.Section(kept, today) }; // for TelemetryPlan.Document
+```
+
+On the server's side, `ServerOptions.Pace` says what is true of the bytes a caller is about to get, or nothing:
+
+```csharp
+Pace = (query, _) => Task.FromResult( // the file's SHA-256 and size, the caller's address, account and device
+    limits.Slows(query.Account) ? new Pace("limited", "account", limits.SecondsLeft(query.Account))
+    : downloads.Many ? new Pace("busy")
+    : null),
+```
+
+The header goes with the bytes of a file, never with a `HEAD`, is shown to the pages of `CorsOrigins`, and names whose limit it is to a caller with a token alone. It holds nothing back: the limit is your server's. Slow the bytes rather than refuse them; to have a client come back later all the same, throw `ServerProblemException.SlowDown(30, "…")` in the function. A function that fails is told to `OnError` and costs no file.
 
 ### Behind a reverse proxy
 

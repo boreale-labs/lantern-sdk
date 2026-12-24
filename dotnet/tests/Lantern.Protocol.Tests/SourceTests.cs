@@ -202,7 +202,11 @@ public sealed class SourceTests
     {
         public DateTimeOffset Now { get; set; } = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
 
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
         public override DateTimeOffset GetUtcNow() => Now;
+
+        public override long GetTimestamp() => Now.UtcTicks;
     }
 
     // L-19.7-22: half the rate it had for 10 seconds; not again before a minute.

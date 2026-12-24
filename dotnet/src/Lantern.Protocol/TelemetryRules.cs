@@ -37,7 +37,7 @@ public static partial class TelemetryRules
     private const string Form = "not of the form of SPEC.md § 5.10";
 
     /// <summary>The sections this library knows, in the specification's order: a client neither sends nor agrees to another (L-5.10-4).</summary>
-    public static IReadOnlyList<string> Sections { get; } = ["system", "apps", "homebrew", "play"];
+    public static IReadOnlyList<string> Sections { get; } = ["system", "apps", "homebrew", "play", "transfers"];
 
     /// <summary>The uses this library knows, in the specification's order.</summary>
     public static IReadOnlyList<string> Uses { get; } = ["view", "statistics", "messages", "rankings", "downloads", "history"];
@@ -285,7 +285,8 @@ public static partial class TelemetryRules
                 "system" => ReadSystem(value, where),
                 "apps" => ReadApps(value, where),
                 "homebrew" => ReadHomebrew(value, where),
-                _ => ReadPlay(value, where),
+                "play" => ReadPlay(value, where),
+                _ => ReadTransfers(value, where),
             };
         }
 
@@ -375,6 +376,80 @@ public static partial class TelemetryRules
         }));
         return kept;
     }
+
+    // A cause this library does not know is left out, with a group of a link or a storage it does not know, and the rest is
+    // taken (L-5.10-63).
+    private static JsonObject ReadTransfers(JsonElement value, string where)
+    {
+        var given = Members(value, where, new("first_week", IsWeek), new("last_week", IsWeek), new("groups", IsList));
+        if (WeekStart(given["last_week"].GetString()!)!.Value.DayNumber - WeekStart(given["first_week"].GetString()!)!.Value.DayNumber is < 0 or >= 7 * Transfers.Weeks)
+        {
+            throw new DocumentException(where, Text.Format($"covers 1 to {Transfers.Weeks} weeks, first_week to last_week"));
+        }
+
+        var groups = new JsonArray();
+        var seen = new HashSet<(string?, string?)>();
+        var count = 0;
+        foreach (var item in given["groups"].EnumerateArray())
+        {
+            var at = Text.Format($"{where}.groups[{count++}]");
+            var group = Members(
+                item,
+                at,
+                new("link", Vocabulary.WordPattern(), false),
+                new("bars", v => Count(v) <= 3, false),
+                new("storage", Vocabulary.WordPattern(), false),
+                new("downloads", IsPositive),
+                new("rate", IsPositive),
+                new("slowed_by", IsObject));
+            string? link = Said(group, "link"), storage = Said(group, "storage");
+            if ((link is not null && !Transfers.Links.Contains(link)) || (storage is not null && !Transfers.Storages.Contains(storage)))
+            {
+                continue;
+            }
+
+            if (group.ContainsKey("bars") && link != "wifi")
+            {
+                throw new DocumentException(at, "bars goes with the link wifi alone");
+            }
+
+            var slowed = new JsonObject();
+            var most = (Int128)Count(group["downloads"])!.Value;
+            foreach (var cause in group["slowed_by"].EnumerateObject())
+            {
+                if (!Vocabulary.WordPattern().IsMatch(cause.Name) || !IsPositive(cause.Value))
+                {
+                    throw new DocumentException(at + ".slowed_by", "a number of downloads, 1 or more, by cause");
+                }
+
+                if (Transfers.Causes.Contains(cause.Name))
+                {
+                    most -= Count(cause.Value)!.Value;
+                    slowed[cause.Name] = Count(cause.Value);
+                }
+            }
+
+            if (most < 0)
+            {
+                throw new DocumentException(at + ".slowed_by", "more downloads than the group has");
+            }
+
+            if (!seen.Add((link, storage)))
+            {
+                throw new DocumentException(where + ".groups", "one link and storage twice");
+            }
+
+            var kept = Kept(group, "slowed_by");
+            kept["slowed_by"] = slowed;
+            groups.Add((JsonNode)kept);
+        }
+
+        var read = Kept(given, "groups");
+        read["groups"] = groups;
+        return read;
+    }
+
+    private static string? Said(Dictionary<string, JsonElement> fields, string key) => fields.TryGetValue(key, out var value) ? value.GetString() : null;
 
     // The fields.
 

@@ -86,8 +86,9 @@ public sealed partial class LanternClient
         return chosen;
     }
 
-    private static UnexpectedResponseException SourceFailure(string what, int status) =>
-        new(
+    // A 429 or a 503 of a mirror may say when to come back, which is all that is read of it.
+    private static LanternException SourceFailure(string what, int status, Headers headers) =>
+        status is 429 or 503 ? Error(what, status, headers, []) : new UnexpectedResponseException(
             status is >= 300 and < 400
                 ? Text.Format($"{what}: a redirect ({status}), which Lantern never sends")
                 : Text.Format($"{what}: status {status}"),
@@ -212,7 +213,8 @@ public sealed partial class LanternClient
     /// file is read as ranges of 64 MiB: each chunk is checked by the server's index before it is kept, when the file has one,
     /// and what an interrupted call left in the sink is taken again. A source that lies, refuses, stalls for ten seconds or
     /// slows down is left for the next one, then for the server, from the last chunk checked: the only error is what the
-    /// server itself answers. A file of 100 MB or more with an index is read from the fastest of the first three when it is
+    /// server itself answers. One that asks to come back later (429, or 503 with <c>Retry-After</c>) is passed by until then;
+    /// the server is waited for, <see cref="ClientOptions.Patience"/> at most. A file of 100 MB or more with an index is read from the fastest of the first three when it is
     /// twice as fast as the first, measured with bytes the file needs anyway.
     /// </remarks>
     /// <param name="url">The file's route on the server.</param>
@@ -264,7 +266,7 @@ public sealed partial class LanternClient
 
                 tried = true;
                 var extra = new Headers().Set(PeerRules.GrantHeader, grant.GrantValue);
-                if (await ReadSourceAsync(peerTransport, target, extra, sink, expected, cancellationToken).ConfigureAwait(false))
+                if (await ReadSourceAsync(Source.Peer, peerTransport, target, extra, sink, expected, cancellationToken).ConfigureAwait(false))
                 {
                     return Source.Peer;
                 }
@@ -276,7 +278,7 @@ public sealed partial class LanternClient
             foreach (var address in route.Mirrors)
             {
                 tried = true;
-                if (await ReadSourceAsync(mirrorTransport, address, new Headers(), sink, expected, cancellationToken).ConfigureAwait(false))
+                if (await ReadSourceAsync(Source.Mirror, mirrorTransport, address, new Headers(), sink, expected, cancellationToken).ConfigureAwait(false))
                 {
                     return Source.Mirror;
                 }
@@ -298,7 +300,7 @@ public sealed partial class LanternClient
 
     // One read of a file at an address that is not the server's: none of the server's credentials goes, a redirect is
     // not followed, and the answer is checked as the server's is. Whether it gave the file.
-    private async Task<bool> ReadSourceAsync(ITransport transport, string target, Headers extra, IDownloadSink sink, Expected expected, CancellationToken cancellationToken)
+    private async Task<bool> ReadSourceAsync(Source kind, ITransport transport, string target, Headers extra, IDownloadSink sink, Expected expected, CancellationToken cancellationToken)
     {
         try
         {
@@ -308,7 +310,7 @@ public sealed partial class LanternClient
                 expected,
                 true,
                 false,
-                (offset, token) =>
+                async (offset, token) =>
                 {
                     var headers = new Headers()
                         .Set("User-Agent", _options.UserAgent)
@@ -324,9 +326,11 @@ public sealed partial class LanternClient
                         headers.Set(name, value);
                     }
 
-                    return transport.SendAsync(new TransportRequest("GET", target, headers), _options.Timeout, token);
+                    var response = await transport.SendAsync(new TransportRequest("GET", target, headers), _options.Timeout, token).ConfigureAwait(false);
+                    Hear(expected.Sha256, kind, response);
+                    return response;
                 },
-                (what, status, _, _) => SourceFailure(what, status),
+                (what, status, given, _) => SourceFailure(what, status, given),
                 cancellationToken).ConfigureAwait(false);
             return true;
         }

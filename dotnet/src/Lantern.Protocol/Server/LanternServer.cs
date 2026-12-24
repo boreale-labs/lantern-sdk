@@ -88,6 +88,7 @@ public sealed partial class LanternServer
     private readonly int _hstsAge;
     private readonly ErrorHook? _onError;
     private readonly SourceNamer? _sources;
+    private readonly Pacer? _pace;
     private readonly Func<long> _clock;
     private readonly Sealer _forms;
     private readonly Gate? _gate;
@@ -316,6 +317,7 @@ public sealed partial class LanternServer
         _hsts = options.Hsts;
         _hstsAge = options.HstsMaxAge;
         _onError = options.OnError;
+        _pace = options.Pace;
         _forms = new Sealer(secret);
         _gate = options.Auth is null ? null : new Gate(options.Auth);
         _telemetry = options is { Telemetry: { } telemetry, Auth: { } known }

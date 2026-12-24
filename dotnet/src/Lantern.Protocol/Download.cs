@@ -228,6 +228,10 @@ public sealed partial class LanternClient
     /// <paramref name="resume"/>, hashed as it arrives, and kept only once its size and SHA-256 are right
     /// (SPEC.md § 6.6). <paramref name="url"/> is the document's <c>file</c> (on the server's origin, or absolute).
     /// </summary>
+    /// <remarks>
+    /// A server that asks to come back later is waited for (Annex B.2), <see cref="ClientOptions.Patience"/> at most, which
+    /// <see cref="ClientOptions.OnPace"/> is told of.
+    /// </remarks>
     /// <exception cref="IntegrityException">The file is not what its document says (the sink is reset).</exception>
     /// <exception cref="TransportException">The connection was cut: what arrived is kept for the next try.</exception>
     /// <exception cref="InsecureTransportException">Plain HTTP to an address that is not a loopback one.</exception>
@@ -243,7 +247,26 @@ public sealed partial class LanternClient
         ArgumentNullException.ThrowIfNull(expected);
         var target = Join(url, "download");
         var needDigest = Origins.OnOrigin(target, _server);
-        await RunDownloadAsync(
+        var later = NewLater(TimeProvider.System);
+        while (true)
+        {
+            try
+            {
+                await ReadWholeAsync().ConfigureAwait(false);
+                return;
+            }
+            catch (ProblemException error) when (Later.Asked(error))
+            {
+                if (!later.Holds(target, error, server: true))
+                {
+                    throw;
+                }
+            }
+
+            await PauseAsync(expected.Sha256, Source.Server, later.PaceOf(target), later.Left(target), cancellationToken).ConfigureAwait(false);
+        }
+
+        Task ReadWholeAsync() => RunDownloadAsync(
             url,
             sink,
             expected,
@@ -265,10 +288,11 @@ public sealed partial class LanternClient
                     _lastSpki = response.Spki;
                 }
 
+                Hear(expected.Sha256, Source.Server, response);
                 return response;
             },
             Error,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
     }
 
     /// <summary>

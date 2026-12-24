@@ -164,6 +164,9 @@ public sealed record TelemetryContent
 
     /// <summary>The minutes by game and by week, all the users of the console together.</summary>
     public TelemetryPlay? Play { get; init; }
+
+    /// <summary>How fast the console downloads from this server and what slows it: <see cref="Lantern.Transfers.Section"/> makes it.</summary>
+    public TelemetryTransfers? Transfers { get; init; }
 }
 
 /// <summary>What to ask the user of telemetry, and what may leave: <see cref="TelemetryRules.PlanOf"/> makes it.</summary>
@@ -264,6 +267,7 @@ public sealed class TelemetryPlan
             Apps = Agreed("apps", content.Apps),
             Homebrew = Agreed("homebrew", content.Homebrew),
             Play = Agreed("play", content.Play),
+            Transfers = Agreed("transfers", content.Transfers),
         });
     }
 
