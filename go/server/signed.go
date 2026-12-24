@@ -28,7 +28,7 @@ var (
 	signatureValue = regexp.MustCompile(`^lantern=:([A-Za-z0-9+/]{86}==):$`)
 )
 
-// nonces are the nonces taken, per key, for twice the window: none is taken twice within it (L-5.4-9).
+// nonces are the nonces taken, per key and per network, for twice the window: none is taken twice within it (L-5.4-9).
 // Bounded: the expired go first, and past limit live ones a new nonce is refused, never one evicted
 // before its time.
 type nonces struct {
@@ -39,21 +39,26 @@ type nonces struct {
 	// end cannot leave the others a 429
 	perKey int
 	held   map[string]int
-	seen   map[[2]string]time.Time
-	order  []nonceEntry // oldest first: every nonce is kept as long as another, so the expired are at the front
-	head   int
+	// perNetwork is what one network may hold of it, whatever the number of its keys: a quarter unless told
+	perNetwork int
+	heldBy     map[string]int
+	seen       map[[2]string]time.Time
+	order      []nonceEntry // oldest first: every nonce is kept as long as another, so the expired are at the front
+	head       int
 }
 
 type nonceEntry struct {
-	key   [2]string
-	until time.Time
+	key     [2]string
+	network string // "" when it is not known
+	until   time.Time
 }
 
 // defaultNonceLimit is Options.NonceLimit unless told.
 const defaultNonceLimit = 200000
 
 func newNonces(skew time.Duration, limit int) *nonces {
-	return &nonces{keep: 2 * skew, limit: limit, perKey: max(1, limit/10), held: map[string]int{}, seen: map[[2]string]time.Time{}}
+	return &nonces{keep: 2 * skew, limit: limit, perKey: max(1, limit/10), held: map[string]int{},
+		perNetwork: max(1, limit/4), heldBy: map[string]int{}, seen: map[[2]string]time.Time{}}
 }
 
 type nonceTake int
@@ -61,19 +66,26 @@ type nonceTake int
 const (
 	nonceTaken    nonceTake = iota // the first time
 	nonceReplayed                  // taken within the window already
-	nonceFull                      // limit live nonces are kept: this one is not taken, the caller says 429
+	nonceFull                      // limit live nonces are kept, or its key's or its network's share: this one is not taken, the caller says 429
 )
 
-func (n *nonces) take(keyID, nonce string, now time.Time) nonceTake {
+// giveBack counts one less for owner.
+func giveBack(held map[string]int, owner string) {
+	if held[owner] <= 1 {
+		delete(held, owner)
+	} else {
+		held[owner]--
+	}
+}
+
+// take takes the nonce of a key, for a request that came from network, "" when that is not known or is many clients'.
+func (n *nonces) take(keyID, nonce, network string, now time.Time) nonceTake {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for n.head < len(n.order) && !n.order[n.head].until.After(now) {
 		delete(n.seen, n.order[n.head].key)
-		if owner := n.order[n.head].key[0]; n.held[owner] <= 1 {
-			delete(n.held, owner)
-		} else {
-			n.held[owner]--
-		}
+		giveBack(n.held, n.order[n.head].key[0])
+		giveBack(n.heldBy, n.order[n.head].network)
 		n.order[n.head] = nonceEntry{}
 		n.head++
 	}
@@ -85,13 +97,16 @@ func (n *nonces) take(keyID, nonce string, now time.Time) nonceTake {
 	if _, ok := n.seen[key]; ok {
 		return nonceReplayed
 	}
-	if len(n.seen) >= n.limit || n.held[keyID] >= n.perKey {
+	if len(n.seen) >= n.limit || n.held[keyID] >= n.perKey || network != "" && n.heldBy[network] >= n.perNetwork {
 		return nonceFull
 	}
 	n.held[keyID]++
+	if network != "" {
+		n.heldBy[network]++
+	}
 	until := now.Add(n.keep)
 	n.seen[key] = until
-	n.order = append(n.order, nonceEntry{key, until})
+	n.order = append(n.order, nonceEntry{key, network, until})
 	return nonceTaken
 }
 
@@ -239,7 +254,7 @@ func (s *Server) verifySignature(r *http.Request, public []byte, withToken bool)
 		return refuse("signature_expired", "created is "+strconv.FormatInt(diff, 10)+" s from this server's clock; take its Date, and sign within "+
 			strconv.FormatInt(int64(s.skew/time.Second), 10)+" s of it.")
 	}
-	switch s.nonces.take(keyID, strings.Clone(in[3]), now) { // a copy: what is kept does not hold the whole header
+	switch s.nonces.take(keyID, strings.Clone(in[3]), s.signatureNetwork(r), now) { // a copy: what is kept does not hold the whole header
 	case nonceReplayed:
 		return refuse("signature_replayed", "This nonce was taken already: a new one for each request.")
 	case nonceFull:

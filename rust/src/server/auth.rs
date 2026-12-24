@@ -386,6 +386,12 @@ pub struct Auth {
     /// Each signed request takes one for twice `skew`: a server of many devices
     /// raises it.
     pub nonce_limit: usize,
+    /// How many of them one network holds (an IPv4 address, an IPv6 /64):
+    /// `None`, the default, is a quarter of `nonce_limit`. Raise it where many
+    /// devices come by one address; behind a proxy, name it instead
+    /// ([`Options::trusted_proxies`](super::Options::trusted_proxies)). An
+    /// address known to be a proxy's has no such limit.
+    pub nonce_network_limit: Option<usize>,
     /// Who signs in on the approval page; `None`, the default, leaves the page
     /// without a form (it approves nothing).
     pub approver: Option<Arc<dyn Approver>>,
@@ -430,6 +436,7 @@ impl Auth {
             pair_rate: (30, 60),
             pair_attempts: (10, 600),
             nonce_limit: 200_000,
+            nonce_network_limit: None,
             approver: None,
             admin: None,
             spki: None,
@@ -458,6 +465,9 @@ impl Auth {
         }
         if self.nonce_limit == 0 {
             return Err(("auth.nonce_limit", "at least one nonce"));
+        }
+        if self.nonce_network_limit == Some(0) {
+            return Err(("auth.nonce_network_limit", "at least one nonce"));
         }
         if self.pair_attempts.1 < 1 {
             return Err(("auth.pair_attempts", "a count and a window above zero"));
@@ -541,8 +551,12 @@ impl Gate {
     pub(crate) fn new(auth: Auth) -> Self {
         #[allow(clippy::cast_precision_loss)]
         let keep = 2.0 * auth.skew as f64;
+        let mut nonces = NonceCache::new(keep, auth.nonce_limit);
+        if let Some(limit) = auth.nonce_network_limit {
+            nonces = nonces.with_network_limit(limit);
+        }
         Self {
-            nonces: Mutex::new(NonceCache::new(keep, auth.nonce_limit)),
+            nonces: Mutex::new(nonces),
             pairings: super::pairing::Pairings::new(&auth),
             auth,
         }
@@ -716,6 +730,12 @@ impl Server {
             signature_input: request.headers.get("Signature-Input"),
             signature: request.headers.get("Signature"),
         };
+        // A proxy's address is many clients': no share is counted for it.
+        let from = self.address_of(request);
+        let network = from
+            .remote
+            .filter(|_| !from.shared)
+            .map(super::pairing::limiter_key);
         let mut nonces = gate.nonces.lock().unwrap_or_else(PoisonError::into_inner);
         #[allow(clippy::cast_precision_loss)]
         let now = self.now() as f64;
@@ -728,6 +748,7 @@ impl Server {
                 with_token,
                 with_body: !request.body.is_empty(),
                 nonces: &mut nonces,
+                network,
                 skew: gate.auth.skew,
                 now,
             },

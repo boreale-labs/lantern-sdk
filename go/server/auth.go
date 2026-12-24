@@ -34,8 +34,15 @@ func (s *Server) setupAccounts(opts Options) error {
 	if opts.Scheme != "" && opts.Scheme != "http" && opts.Scheme != "https" {
 		return errors.New(`lantern: Scheme is "http" or "https"`)
 	}
+	var err error
+	if s.proxies, err = trustedProxiesOf(opts.TrustedProxies); err != nil {
+		return err
+	}
+	if len(s.proxies) > 0 && opts.ClientAddr != nil {
+		return errors.New("lantern: ClientAddr or TrustedProxies, not both")
+	}
 	if opts.Accounts == nil {
-		if opts.BoundOnly || opts.Skew != 0 || opts.NonceLimit != 0 || opts.Verify != "" || opts.Approval != nil || opts.SPKI != "" ||
+		if opts.BoundOnly || opts.Skew != 0 || opts.NonceLimit != 0 || opts.NonceNetworkLimit != 0 || opts.Verify != "" || opts.Approval != nil || opts.SPKI != "" ||
 			opts.PairInterval != 0 || opts.PairExpires != 0 || opts.TokenLifetime != 0 {
 			return errors.New("lantern: tokens, pairing and signatures need Options.Accounts")
 		}
@@ -57,7 +64,13 @@ func (s *Server) setupAccounts(opts Options) error {
 	if limit == 0 {
 		limit = defaultNonceLimit
 	}
+	if opts.NonceNetworkLimit < 0 {
+		return errors.New("lantern: NonceNetworkLimit is 1 or more, or 0 for the default")
+	}
 	s.nonces = newNonces(s.skew, limit)
+	if opts.NonceNetworkLimit > 0 {
+		s.nonces.perNetwork = opts.NonceNetworkLimit
+	}
 	s.verify = opts.Verify
 	if s.verify == "" {
 		s.verify = "/pair"

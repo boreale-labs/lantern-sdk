@@ -507,10 +507,21 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     frozen account is a 403 `account_frozen` with every feature at 0 but
     `pairing` and `signatures`; a token never holds a scope its account lost.
     `Request::remote` (the address; `axum_adapter` reads it when the router is
-    served with `into_make_service_with_connect_info`) keys the limits.
+    served with `into_make_service_with_connect_info`) keys the limits, an
+    IPv6 address by its /64. Of the signed requests remembered against a replay
+    (`Auth::nonce_limit`, 200,000), one device holds a tenth and one network a
+    quarter, or `Auth::nonce_network_limit`: past any, `429 slow_down`.
     Tested without a network (`tests/server_auth.rs`, the Rust client pairing
     with a key and reading signed included) and by the conformance suite with
     the token and the key of a device the test pairs and approves.
+  - **Behind a reverse proxy**, name it in `Options::trusted_proxies`
+    (`10.0.0.0/8`): the limits of pairing, of event streams and of remembered
+    signatures then count a client by its `X-Forwarded-For` address, as far as
+    these proxies vouch for it. By default none is trusted: every client shares
+    the proxy's allowance, and a client's own header never picks its address.
+    Two cases have no limit of signatures by network: a proxy you did not name,
+    when its address is local and it sends `X-Forwarded-For` or `Forwarded`,
+    and a named one that does not say who its client is.
   - **The other families of the library** (`server::Library`'s optional
     methods, each a default that offers nothing): `titles` (one, many up to
     the limit, `titles/changes` and `media/{name}` kept a year), `changes`

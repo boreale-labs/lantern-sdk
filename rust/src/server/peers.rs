@@ -174,7 +174,7 @@ impl Server {
                 sha256: sha256.to_owned(),
                 size: u64::try_from(size).unwrap_or(0),
                 platform,
-                address: request.remote,
+                address: self.address_of(request).remote,
                 account: caller.name.clone(),
             };
             self.sources_of(request, namer, &query)
