@@ -49,8 +49,11 @@ type nonceEntry struct {
 	until time.Time
 }
 
-func newNonces(skew time.Duration) *nonces {
-	return &nonces{keep: 2 * skew, limit: 200000, perKey: 150000, held: map[string]int{}, seen: map[[2]string]time.Time{}}
+// defaultNonceLimit is Options.NonceLimit unless told.
+const defaultNonceLimit = 200000
+
+func newNonces(skew time.Duration, limit int) *nonces {
+	return &nonces{keep: 2 * skew, limit: limit, perKey: max(1, limit-limit/4), held: map[string]int{}, seen: map[[2]string]time.Time{}}
 }
 
 type nonceTake int
@@ -236,7 +239,7 @@ func (s *Server) verifySignature(r *http.Request, public []byte, withToken bool)
 		return refuse("signature_expired", "created is "+strconv.FormatInt(diff, 10)+" s from this server's clock; take its Date, and sign within "+
 			strconv.FormatInt(int64(s.skew/time.Second), 10)+" s of it.")
 	}
-	switch s.nonces.take(in[4], in[3], now) {
+	switch s.nonces.take(keyID, strings.Clone(in[3]), now) { // a copy: what is kept does not hold the whole header
 	case nonceReplayed:
 		return refuse("signature_replayed", "This nonce was taken already: a new one for each request.")
 	case nonceFull:
