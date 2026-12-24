@@ -681,6 +681,9 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     if (options.grant_seed && (options.grant_lifetime < 1 || options.grant_lifetime > 900))
         return fail(Category::usage, "grant_lifetime is 1 to 900 seconds (SPEC.md 19.3)");
 
+    if (options.sources != nullptr && !options.grant_seed)
+        return fail(Category::usage, "sources need grant_seed: a mirror asks for a grant (SPEC.md 19.7)");
+
     if (options.events
         && (options.heartbeat < 5 || options.heartbeat > 60 || options.event_streams < 1
             || options.wait_limit < 30 || options.wait_limit > 300 || options.events_kept < 1
@@ -751,6 +754,7 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         state->grant_seed     = *options.grant_seed;
         state->grant_public   = ed25519_public_key(*options.grant_seed);
         state->grant_lifetime = options.grant_lifetime;
+        state->sources        = options.sources;
     }
     state->deltas = options.deltas;
     state->admin  = options.accounts != nullptr && options.admin && options.accounts->administers();

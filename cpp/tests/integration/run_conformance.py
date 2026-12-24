@@ -15,7 +15,7 @@ pairing and invitation checks leave their address rate limited for a while):
   a token on the library, and for telemetry to show it and to keep its history alone (`--telemetry view,history`);
 - with the same token against a demo that keeps no encrypted save (`--no-encrypted-saves`), which must refuse one
   (L-9.4-5), nor any app's own backup (`--app-backups off`) or telemetry (`--telemetry off`), families it must then
-  not offer (L-9.5-1, L-5.10-1);
+  not offer (L-9.5-1, L-5.10-1), and whose chunk indexes are cut by lantern-fixed-1 (`--fixed-chunks`, § 22.4);
 - with the same token against a demo closed to new backups of an app (`--app-backups closed`), which must refuse one
   and still list those it has (L-9.5-22), and that asks for telemetry for `statistics` and
   `rankings`, from one account, whose console sent what it plays before the suite starts;
@@ -28,7 +28,7 @@ which the demo prints as its URL), runs `run.py URL --origin ORIGIN`, and stops
 the demo. It fails when a check fails, when a check of the families the demo
 serves (the library with its titles, changes and sections, homebrew, cheats, saves with the encrypted ones, the
 apps' own backups, requests, the account, messages, telemetry, administration with its invitations and rating caps, events with their long poll,
-grants for peers, sync, pairing, signatures) is not a pass, when an unexpected
+grants for peers and the mirrors they name, sync, pairing, signatures) is not a pass, when an unexpected
 warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests,
 +account, +messages, +admin, +events, +peers and +sync (+app_backups and +telemetry where the demo takes them) are not among the levels reached (without one the suite cannot
 check signed requests, nor the saves, which need the scope `saves`, and says so).
@@ -40,13 +40,18 @@ import argparse
 import base64
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 ORIGIN = "https://app.example.org"
 # The demo console's token and the phrase its device key is made from: the
@@ -145,6 +150,8 @@ EVENTS = [
 # token, which --fetch-mirrors reads. The peer (§ 19.4) is a console's program, not a server's: its checks need
 # --peer and are left out.
 PEERS = ["features.peers", "peers.handshake", "peers.grant", "peers.mirrors", "peers.mirrors-fetch", "values.hex-case"]
+# The mirror that its grants name (§ 19.7), which this script runs (`{source}`): it serves the holder of a grant alone.
+SOURCES = ["peers.sources", "peers.sources-fetch"]
 # Sync (§ 20), for a token with the scopes sync.read and sync.write: the overview with the device's id, items
 # merged by the rule, a date far ahead, If-Match, another generation, another device's item, malformed items.
 SYNC = [
@@ -184,15 +191,15 @@ CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+re
 
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)
 RUNS = [
-    ("anonymous", [], False, (), BASE + ANONYMOUS),
-    ("token", [], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+    ("anonymous", ["--source", "{source}"], False, (), BASE + ANONYMOUS + SOURCES),
+    ("token", ["--source", "{source}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
-     + PEERS + SYNC),
+     + PEERS + SOURCES + SYNC),
     ("private, with a token", ["--private", "--telemetry", "view,history"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
      + PEERS + SYNC
      + PRIVATE),
-    ("without encrypted saves, app backups nor telemetry", ["--no-encrypted-saves", "--app-backups", "off", "--telemetry", "off"], True,
+    ("without encrypted saves, app backups nor telemetry", ["--no-encrypted-saves", "--app-backups", "off", "--telemetry", "off", "--fixed-chunks"], True,
      CORE_LEVELS,
      BASE + WITH_TOKEN + SAVES + NO_ENCRYPTED + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + ADMIN + EVENTS
      + PEERS + SYNC),
@@ -210,12 +217,60 @@ RUNS = [
 ]
 
 
-def play(args, url, seed):
-    """Sends, as the demo's console, that it plays three games of the demo's library: what a ranking needs."""
+class Mirror(ThreadingHTTPServer):
+    """A mirror that the demo names in its grants (§ 19.7): it holds the files of the demo's apps, and gives one to the
+    holder of a grant for it alone (L-19.7-13)."""
+
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), MirrorHandler)
+        self.client, self.files, self.keys = importlib.import_module("lantern_client"), {}, {}
+        self.url = f"http://127.0.0.1:{self.server_port}/blobs"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def copy(self, server):
+        def read(path):
+            with urlopen(server.rstrip("/") + path, timeout=10) as reply:
+                return reply.read()
+        hello = json.loads(read("/.well-known/lantern"))
+        self.keys = {hello["uid"]: base64.b64decode(hello["peers"]["key"])}
+        for app in json.loads(read("/api/lantern/v1/apps?page_size=500"))["items"]:
+            data = read(app["file"])
+            if hashlib.sha256(data).hexdigest() == app["sha256"]:
+                self.files[app["sha256"]] = data
+
+
+class MirrorHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        sha256 = self.path.removeprefix("/blobs/")
+        grant = self.server.client.read_grant(self.headers.get("Lantern-Grant"), self.server.keys, time.time())
+        if grant is None or grant["sha256"] != sha256:
+            self.send_error(403)
+        elif sha256 not in self.server.files:
+            self.send_error(404)
+        else:
+            digest = base64.b64encode(bytes.fromhex(sha256)).decode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(self.server.files[sha256])))
+            self.send_header("Repr-Digest", f"sha-256=:{digest}:")
+            self.end_headers()
+            self.wfile.write(self.server.files[sha256])
+
+    def log_message(self, *args):
+        pass
+
+
+def suite_module(args):
     folder = os.path.dirname(os.path.abspath(args.suite))
     if folder not in sys.path:
         sys.path.insert(0, folder)
-    suite = importlib.import_module("run")
+    return importlib.import_module("run")
+
+
+def play(args, url, seed):
+    """Sends, as the demo's console, that it plays three games of the demo's library: what a ranking needs."""
+    suite = suite_module(args)
     today = datetime.now(timezone.utc).date()
     weeks = ["{}-W{:02}".format(*(today - timedelta(weeks=n)).isocalendar()) for n in range(9, 0, -1)]
     titles = [{"title_id": title, "weeks": {weeks[-1]: 60}}
@@ -232,13 +287,19 @@ def play(args, url, seed):
 
 
 def run_once(args, key_file, name, flags, token, levels_needed, required):
+    suite_module(args)  # its folder is on the path from now on
+    mirror = Mirror() if "--source" in flags else None
     flags = [flag.replace("{state}", args.state) for flag in flags]
+    if mirror:
+        flags = [flag.replace("{source}", mirror.url) for flag in flags]
     demo = subprocess.Popen([args.demo, "0"] + flags, stdout=subprocess.PIPE, text=True)
     try:
         url = demo.stdout.readline().strip()
         if not url.startswith("http://127.0.0.1:"):
             print(f"the demo server did not say where it listens: {url!r}", file=sys.stderr)
             return False
+        if mirror:
+            mirror.copy(url)
         if "--rankings-accounts" in flags and not play(args, url, hashlib.sha256(KEY_PHRASE.encode()).digest()):
             return False
         command = [sys.executable, args.suite, url, "--origin", args.origin, "--fetch-mirrors"]
@@ -250,6 +311,9 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
     finally:
         demo.terminate()
         demo.wait(timeout=10)
+        if mirror:
+            mirror.shutdown()
+            mirror.server_close()
     print(f"== {name}")
     print(run.stdout)
     print(run.stderr, file=sys.stderr)

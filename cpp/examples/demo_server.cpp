@@ -5,6 +5,7 @@
 //                         [--app-backups open|closed|off] [--telemetry USES]
 //                         [--rankings-accounts N] [--state DIR]
 //                         [--discovery-port N] [--dnssd-port N] [--mdns]
+//                         [--source URL] [--fixed-chunks]
 //     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
 //
 // It serves the library (Lantern Core: the handshake, the apps, what a
@@ -31,8 +32,9 @@
 // `--state DIR` keeps the accounts, their activity,
 // their telemetry, their messages and their apps' backups, the requests, the sync data, the journal of events
 // and the secret of the cursors in files of DIR, so that a restart finds them (persist.hpp): the demo
-// accounts are made the first time only. Plain HTTP on 127.0.0.1; it prints its URL and serves until it is
-// stopped. No port, or 0: a free one.
+// accounts are made the first time only. `--source URL` names in each grant a mirror that serves the files to
+// its holder at URL/<sha256> (§ 19.7); `--fixed-chunks` cuts the indexes by lantern-fixed-1 (§ 22.4). Plain
+// HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a free one.
 //
 // It announces itself (announce.hpp) when asked: `--discovery-port N` answers the datagram of § 4.1 on UDP N
 // (47115 is the protocol's), `--dnssd-port N` answers DNS-SD questions on UDP N, on loopback, advertising
@@ -73,6 +75,24 @@ extern "C" void on_signal(int /*signal*/)
     stop.store(true);
 }
 
+// One mirror, said to hold every file: a server names only those it checked (L-19.7-2).
+class OneMirror final : public lantern::SourceNamer
+{
+  public:
+    std::string url;
+
+    lantern::Result<lantern::Vector<lantern::GrantSource>> sources(
+        const lantern::SourceQuery& query, const lantern::Allocator& allocator) override
+    {
+        const auto file = lantern::to_hex(query.sha256);
+        std::array<lantern::GrantSource, 1> mirrors;
+        mirrors[0].url.assign(url);
+        mirrors[0].url.push_back('/');
+        mirrors[0].url.append(file.data(), file.size());
+        return lantern::spread(mirrors, query, allocator);
+    }
+};
+
 int report(const lantern::Error& error)
 {
     std::fprintf(
@@ -88,6 +108,8 @@ int main(int argc, char** argv)
     bool is_private = false;
     bool encrypted  = true;
     std::string state_dir;
+    OneMirror sources;
+    auto chunker          = lantern::Chunker::cdc;
     long discovery_port   = -1;
     long dnssd_port       = -1;
     bool mdns             = false;
@@ -117,6 +139,16 @@ int main(int argc, char** argv)
         if (flag == "--mdns")
         {
             mdns = true;
+            continue;
+        }
+        if (flag == "--source" && i + 1 < argc)
+        {
+            sources.url = argv[++i];
+            continue;
+        }
+        if (flag == "--fixed-chunks")
+        {
+            chunker = lantern::Chunker::fixed;
             continue;
         }
         if (std::string_view(argv[i]) == "--state" && i + 1 < argc)
@@ -184,7 +216,7 @@ int main(int argc, char** argv)
             std::fprintf(stderr,
                 "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] "
                 "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR] "
-                "[--discovery-port N] [--dnssd-port N] [--mdns]\n");
+                "[--discovery-port N] [--dnssd-port N] [--mdns] [--source URL] [--fixed-chunks]\n");
             return 2;
         }
         port = static_cast<unsigned>(n);
@@ -223,7 +255,7 @@ int main(int argc, char** argv)
     }
 
     lantern::MemoryLibrary library(lantern::demo::base);
-    if (auto filled = lantern::demo::fill(library, mirror_url); !filled)
+    if (auto filled = lantern::demo::fill(library, mirror_url, chunker); !filled)
         return report(filled.error());
 
     // Where the server keeps what must outlive a restart: nowhere, or the files of --state
@@ -331,6 +363,7 @@ int main(int argc, char** argv)
     options.secret                               = secret;
     options.event_log                            = event_log.get();
     options.grant_seed                           = lantern::demo::grant_seed();
+    options.sources                              = sources.url.empty() ? nullptr : &sources;
     options.encrypted_saves                      = encrypted;
     options.deltas                               = true;
     // Events: a line on a stream every 5 seconds at least, which keeps the conformance run short

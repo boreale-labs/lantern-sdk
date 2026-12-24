@@ -414,6 +414,7 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     std::array<std::uint8_t, 32> grant_seed {};
     std::array<std::uint8_t, 32> grant_public {};
     std::uint32_t grant_lifetime = 0;
+    SourceNamer* sources         = nullptr; // the mirrors a grant names (§ 19.7)
     // Differential updates (§ 22): the chunk indexes are served.
     bool deltas = false;
     // The administration API (§ 5.7) and the invitations (§ 5.5): the account store keeps what they need.
@@ -1092,6 +1093,8 @@ void settle_if_pending(const ServerState& state);
 // epoch, floor and events are then those of the log.
 [[nodiscard]] Result<void> open_event_log(ServerState& state, RandomSource& random);
 void record_pairing_event(const ServerState& state, const PendingPairing& pairing);
+// The address as text, an IPv4-mapped IPv6 one as its IPv4 address.
+[[nodiscard]] String plain_address(std::string_view remote, const Allocator& allocator);
 // The address a limit counts: an IPv4-mapped IPv6 address as its IPv4 one, any other IPv6 address as its /64
 // (a network hands a host a whole /64, so a count per full address is one a client walks around), an IPv4
 // address as it is. Text that is not an address is its own key.

@@ -523,14 +523,18 @@ inline Result<void> fill_cheats(MemoryLibrary& library)
 // Adds the demo's apps, titles, sections, homebrew and cheat sets to `library`, and a journal of
 // its changes; false, and the reason, if one is refused.
 // `mirror`: where the android app's bytes are also served (§ 19.2), by another server that asks for no
-// credential; empty: an address that no one serves, which is enough to be announced.
-inline Result<void> fill(MemoryLibrary& library, std::string_view mirror_url = {})
+// credential; empty: an address that no one serves, which is enough to be announced. `chunker`: the
+// indexes'.
+inline Result<void> fill(
+    MemoryLibrary& library, std::string_view mirror_url = {}, Chunker chunker = Chunker::cdc)
 {
     if (auto kept = library.keep_journal(); !kept)
         return kept;
     // Files of 128 KiB or more carry a chunk index (§ 22): the two updates of Lumen Drift below
     ChunkingOptions chunking;
     chunking.min_file_size = std::uint64_t { 128 } << 10U;
+    chunking.chunker       = chunker;
+    chunking.chunker_size  = chunker == Chunker::fixed ? cdc_size_least : 0;
     if (auto offered = library.offer_deltas(chunking); !offered)
         return offered;
     std::vector<App> listed;

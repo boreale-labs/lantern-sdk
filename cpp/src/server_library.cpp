@@ -383,6 +383,42 @@ Result<PackageSignature> check_package(
     return verify_package_signature(entry, package);
 }
 
+// The index of a file as `options` ask for it; nothing for a file too large for any chunker.
+Result<std::optional<ChunkIndex>> index_of(std::span<const std::byte> content, const Digest& sha256,
+    const ChunkingOptions& options, const Allocator& allocator)
+{
+    if (options.chunker == Chunker::fixed)
+    {
+        const std::uint64_t size = options.chunker_size != 0 ? options.chunker_size : cdc_size_most;
+        if (content.size() > size * chunks_limit)
+            return std::optional<ChunkIndex> {};
+        FixedIndexer indexer(size, allocator);
+        indexer.update(content);
+        auto index = indexer.finish();
+        if (!index)
+            return std::unexpected(index.error());
+        return std::optional<ChunkIndex>(std::move(*index));
+    }
+    const std::optional<std::uint64_t> size = options.chunker_size != 0
+        ? std::optional<std::uint64_t>(options.chunker_size)
+        : cdc_size_for(content.size());
+    if (!size)
+        return std::optional<ChunkIndex> {};
+    const auto cuts = cdc_cut(content, *size, allocator);
+    if (!cuts)
+        return std::unexpected(cuts.error());
+    ChunkIndex index(allocator);
+    index.size         = content.size();
+    index.sha256       = sha256;
+    index.chunker_size = *size;
+    index.chunks.reserve(cuts->size());
+    for (const Cut& cut : *cuts)
+        index.chunks.push_back({ cut.length,
+            Sha256::of(content.subspan(
+                static_cast<std::size_t>(cut.offset), static_cast<std::size_t>(cut.length))) });
+    return std::optional<ChunkIndex>(std::move(index));
+}
+
 } // namespace
 
 MemoryLibrary::MemoryLibrary(std::string_view base, const Allocator& allocator)
@@ -1133,45 +1169,13 @@ Result<std::optional<AppChunks>> MemoryLibrary::chunks_of(
     }
     if (kept == nullptr)
     {
-        const std::optional<std::uint64_t> size = deltas_.chunker_size != 0
-            ? std::optional<std::uint64_t>(deltas_.chunker_size)
-            : cdc_size_for(content.size());
+        const auto index = index_of(content, sha256, deltas_, allocator_);
+        if (!index)
+            return std::unexpected(index.error());
         // A file too large for any chunker gets no index
-        if (!size)
+        if (!*index)
             return std::optional<AppChunks> {};
-        const auto cuts = cdc_cut(content, *size, allocator_);
-        if (!cuts)
-            return std::unexpected(cuts.error());
-        // Canonical JSON (§ 2.3): the names in order, no space
-        String text(allocator_);
-        json::Writer w(text);
-        w.begin_object();
-        w.key("chunker");
-        w.begin_object();
-        w.key("alg");
-        w.string(cdc_algorithm);
-        w.key("size");
-        w.number(*size);
-        w.end_object();
-        w.key("chunks");
-        w.begin_array();
-        for (const Cut& cut : *cuts)
-        {
-            const auto chunk_hex = to_hex(Sha256::of(
-                content.subspan(static_cast<std::size_t>(cut.offset), static_cast<std::size_t>(cut.length))));
-            w.begin_array();
-            w.number(static_cast<std::uint64_t>(cut.length));
-            w.string(std::string_view(chunk_hex.data(), chunk_hex.size()));
-            w.end_array();
-        }
-        w.end_array();
-        w.key("schema");
-        w.number(known_schema);
-        w.key("sha256");
-        w.string(name);
-        w.key("size");
-        w.number(static_cast<std::uint64_t>(content.size()));
-        w.end_object();
+        const String text = write_chunk_index(**index, allocator_);
         Stored stored;
         stored.name   = String(name, allocator_);
         stored.sha256 = Sha256::of(std::string_view(text));

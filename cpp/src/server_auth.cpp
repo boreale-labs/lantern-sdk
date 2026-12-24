@@ -470,25 +470,30 @@ std::optional<std::array<std::uint8_t, 16>> ipv6_bytes(std::string_view text)
 
 } // namespace
 
-String limiter_key(std::string_view remote, const Allocator& allocator)
+String plain_address(std::string_view remote, const Allocator& allocator)
 {
     const auto bytes = ipv6_bytes(remote);
-    if (!bytes)
+    if (!bytes || !std::all_of(bytes->begin(), bytes->begin() + 10, [](std::uint8_t v) { return v == 0; })
+        || (*bytes)[10] != 0xFF || (*bytes)[11] != 0xFF)
         return String(remote, allocator);
-    const auto& b     = *bytes;
-    const bool mapped = std::all_of(b.begin(), b.begin() + 10, [](std::uint8_t v) { return v == 0; })
-        && b[10] == 0xFF && b[11] == 0xFF;
-    String key(allocator);
-    if (mapped)
+    String address(allocator);
+    for (std::size_t i = 12; i < 16; ++i)
     {
-        for (std::size_t i = 12; i < 16; ++i)
-        {
-            if (i != 12)
-                key.push_back('.');
-            key.append(std::to_string(b[i]));
-        }
-        return key;
+        if (i != 12)
+            address.push_back('.');
+        address.append(std::to_string((*bytes)[i]));
     }
+    return address;
+}
+
+String limiter_key(std::string_view remote, const Allocator& allocator)
+{
+    String plain     = plain_address(remote, allocator);
+    const auto bytes = ipv6_bytes(plain);
+    if (!bytes)
+        return plain;
+    const auto& b = *bytes;
+    String key(allocator);
     // The /64: the first four groups, in full, so that two writings of one network are one key
     constexpr std::string_view digits = "0123456789abcdef";
     for (std::size_t i = 0; i < 8; ++i)

@@ -151,6 +151,31 @@ struct ChunkIndex
 [[nodiscard]] Read<ChunkIndex> read_chunk_index(std::string_view raw, const AppChunks* ref,
     const Digest& sha256, std::uint64_t size, Allocator allocator = {});
 
+// The index as a server gives it: canonical JSON (§ 2.3), so that the same
+// chunks are always the same bytes.
+[[nodiscard]] String write_chunk_index(const ChunkIndex& index, Allocator allocator = {});
+
+// Makes a file's index by `lantern-fixed-1` (§ 22.4) in the read that gives
+// its SHA-256: feed it the file's bytes in order, in pieces of any size.
+class FixedIndexer
+{
+  public:
+    // `size`: the chunks', a power of two from 65,536 to 4,194,304.
+    explicit FixedIndexer(std::uint64_t size = cdc_size_most, Allocator allocator = {});
+
+    void update(std::span<const std::byte> bytes);
+    // The index, with the file's size and SHA-256. An error (Category::usage)
+    // for a size that is not one, or for a file of more than 100,000 chunks.
+    // The object is done with afterwards.
+    [[nodiscard]] Result<ChunkIndex> finish();
+
+  private:
+    ChunkIndex index_;
+    Sha256 file_;
+    Sha256 chunk_;
+    bool usable_ = true;
+};
+
 // Bytes the client holds of an older version of the file.
 using Seed = std::span<const std::byte>;
 

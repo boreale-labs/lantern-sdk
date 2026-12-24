@@ -778,8 +778,31 @@ peers themselves (§ 19.4, `PeerGate`) are consoles, and mirrors (§ 19.2) are t
 server of the same files, with no token, on another port) for the android app, and the conformance
 run reads it (`--fetch-mirrors`).
 
+**Mirrors a grant names** (§ 19.7; `options.sources`, a `SourceNamer` of `mirrors.hpp`, which needs `grant_seed`).
+Mirrors that hold a file and ask for a grant can serve it in the server's place:
+
+```cpp
+class Mirrors final : public lantern::SourceNamer
+{
+    lantern::Result<lantern::Vector<lantern::GrantSource>> sources(
+        const lantern::SourceQuery& query, const lantern::Allocator& allocator) override
+    {
+        // Those that were checked to hold these bytes, and no other (L-19.7-2)
+        return lantern::spread(mirrors_with(query.sha256), query, allocator);
+    }
+};
+```
+
+It is called for each grant, with the file, the platform, the address and the account of who asks, and answers from what
+it already knows. `spread()` puts the least busy first (`GrantSource::load`: `low`, `medium`, `high`), and those as
+busy in an order that differs from one caller to the next, so that a thousand consoles that ask at once do not all go to
+the same one. The server names eight at most, leaves out (and tells `left_out()`) an address or an `spki` that a client
+could not use, and names a private address to a caller of a private network alone: `ServerRequest::remote` must be the
+caller's address. An error costs no grant, which goes without sources. The server goes on serving every file itself.
+This library has no mirror program; `python -m lantern.peer --mirror` is one.
+
 **Deltas** (§ 22; `options.deltas`). The server's side of the family is the **chunk index**:
-`MemoryLibrary::offer_deltas({.chunker_size, .min_file_size})` (call it before adding) gives
+`MemoryLibrary::offer_deltas({.chunker_size, .min_file_size, .chunker})` (call it before adding) gives
 `chunks` (`url`, `size`, `sha256`) to each app and homebrew package whose file is at least
 `min_file_size` bytes (1 MiB by default), cut once by `lantern-cdc-1` with the library's own
 chunker (`chunks.hpp`: `chunker_size` 0 chooses the smallest that keeps its chunks about 16,384
@@ -789,7 +812,10 @@ a caller who reads the library) and `GET <base>/v1/chunks/sha256/{hex}`, for the
 `library`, answers with the index of a file the caller may read (its platform, its rating cap),
 `immutable` for a year and with `Range` like any file, and `404` for any other, upper case hex
 and a file without `chunks` included. The chunks themselves are ranges of the file. Another
-`Library` gives its own indexes with `Library::chunk_index()`. `unit/server_deltas_tests.cpp`
+`Library` gives its own indexes with `Library::chunk_index()`: `FixedIndexer` makes one by `lantern-fixed-1` (§ 22.4,
+`Chunker::fixed` for a `MemoryLibrary`), chunks of 4 MiB unless told, in the read that gives a file its SHA-256, and
+`write_chunk_index()` writes it. It is enough to check what a mirror sends; for updates, `lantern-cdc-1` finds far more of
+what a device already holds. `unit/server_deltas_tests.cpp`
 plays `vectors/chunks.json` against the library.
 
 **Sync** (§ 20; `options.sync`, a `SyncStore`, which needs accounts; `limits.sync_items` is the
@@ -877,7 +903,7 @@ python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --origin https://app.e
 own: anonymously, with the console's token and its device key (and
 `--admin-writes`: the suite makes an account of its own and deletes it), with
 the token against `--private --telemetry view,history`, with the token against
-`--no-encrypted-saves --app-backups off --telemetry off`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, and twice with it against `--state` (on an empty folder, then on
+`--no-encrypted-saves --app-backups off --telemetry off --fixed-chunks`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, and twice with it against `--state` (on an empty folder, then on
 the folder the first left: a restart). No check fails; the two warnings are plain HTTP on
 loopback and JSON that is not compressed; with the token the run reaches
 **Lantern Core**, +titles, +homebrew, +saves, +cheats (a set written, replaced
@@ -887,7 +913,7 @@ event; blocks, buttons, displays, the level `quiet`, an image, an answer to choo
 that hides what is above it, devices revoked, an invitation redeemed, requests
 decided, an account deleted), +events (the stream and its resuming, the
 heartbeat, the streams a token holds, a revoked device's stream ended, the
-long poll), +peers (the grant key, grants that verify, the mirrors announced and their bytes; the checks of a peer program
+long poll), +peers (the grant key, grants that verify, the mirrors announced and those a grant names, and their bytes; the checks of a peer program
 need `--peer` and are left out), +sync (the overview, the merge rule, a date far ahead,
 If-Match, another generation, another device's item, malformed items), +deltas (the demo's two updates of one game carry chunk indexes: their bytes, their cut
 again, the route, a newer version put together from the older), +encrypted_saves (except without it, where a backup with an
