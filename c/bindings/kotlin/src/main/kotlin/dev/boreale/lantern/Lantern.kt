@@ -5,13 +5,26 @@
 // API follows the same pattern, one native function per C call. This file has
 // the handshake with the server's icon, a page of apps with the console each is
 // for, the account and the messages; Messages.kt what a message holds beyond its
-// text, Saves.kt the encrypted saves, Sections.kt the lists of games, and
-// Telemetry.kt the telemetry. The CI compiles them and runs their tests
+// text, Saves.kt the encrypted saves, Sections.kt the lists of games, Sources.kt
+// the downloads, from the server and its mirrors, and Telemetry.kt the
+// telemetry. The CI compiles them and runs their tests
 // (c/bindings/kotlin/src/test) against the library.
 package dev.boreale.lantern
 
-/** What the server answered: its status, its header lines as name, value, name, value…, its body. */
-class HttpResponse(val status: Int, val headers: Array<String>, val body: ByteArray)
+import java.io.InputStream
+
+/**
+ * What the server answered: its status, its header lines as name, value, name,
+ * value…, its body. A file's bytes are better given as a `stream`, read piece by
+ * piece after `body` (empty then) and closed by the library: one that throws is
+ * a connection that was cut.
+ */
+class HttpResponse @JvmOverloads constructor(
+    val status: Int,
+    val headers: Array<String>,
+    val body: ByteArray,
+    val stream: InputStream? = null,
+)
 
 /**
  * The app's HTTP stack. Called on the thread that called the client, which
@@ -49,6 +62,8 @@ data class App(
     val name: String,
     val versionCode: Long,
     val console: ConsoleCheck = ConsoleCheck.UNSAID,
+    /** Its file, for `Client.openFile()`. */
+    val file: AppFile? = null,
 )
 
 /** A page of apps; pass `next` as the next query's cursor, "" on the last page. */
@@ -73,9 +88,19 @@ data class AppsQuery(
 /** The account this device is of (SPEC.md 5.8); `unread` is null when the server does not count them. */
 data class Account(val name: String, val state: String, val device: String, val unread: Long?, val scopes: List<String>)
 
-/** A lantern_client: one thread at a time; close it when done. */
-class Client(origin: String, userAgent: String, platform: String?, transport: Transport) : AutoCloseable {
-    private var handle: Long = Native.clientCreate(origin, userAgent, platform, transport)
+/**
+ * A lantern_client: one thread at a time; close it when done. `mirrors` asks the
+ * mirrors that a grant names (SPEC.md 19.7); without it every file comes from the
+ * server.
+ */
+class Client(
+    origin: String,
+    userAgent: String,
+    platform: String?,
+    transport: Transport,
+    mirrors: MirrorTransport? = null,
+) : AutoCloseable {
+    private var handle: Long = Native.clientCreate(origin, userAgent, platform, transport, mirrors)
 
     /** The native client, for the functions of the other files. */
     internal fun open(): Long {
@@ -93,17 +118,21 @@ class Client(origin: String, userAgent: String, platform: String?, transport: Tr
     /** GET /apps (SPEC.md 6.2): one page, after handshake(); null for a document of a newer schema. */
     fun apps(query: AppsQuery = AppsQuery()): AppsPage? {
         check(handle != 0L) { "closed" }
-        val fields = Native.clientApps(
-            handle, query.platform, query.type, query.titleId, query.q, query.sort, query.pageSize, query.cursor,
-            query.console,
-        ) ?: return null
-        val items = (1 until fields.size step 5).map {
+        val fields = Fields(
+            Native.clientApps(
+                handle, query.platform, query.type, query.titleId, query.q, query.sort, query.pageSize, query.cursor,
+                query.console,
+            ) ?: return null,
+        )
+        val next = fields.text()
+        val items = fields.rest {
             App(
-                fields[it], fields[it + 1], fields[it + 2], fields[it + 3].toLong(),
-                ConsoleCheck.entries.getOrElse(fields[it + 4].toInt()) { ConsoleCheck.UNSAID },
+                text(), text(), text(), long(),
+                ConsoleCheck.entries.getOrElse(int()) { ConsoleCheck.UNSAID },
+                appFile(),
             )
         }
-        return AppsPage(items, fields[0])
+        return AppsPage(items, next)
     }
 
     /**
@@ -202,12 +231,14 @@ internal object Native {
 
     external fun version(): Int
     external fun shortForm(sha256: ByteArray): String
-    external fun clientCreate(origin: String, userAgent: String, platform: String?, transport: Transport): Long
+    external fun clientCreate(
+        origin: String, userAgent: String, platform: String?, transport: Transport, mirrors: MirrorTransport?,
+    ): Long
     external fun clientHandshake(handle: Long): Array<String>?
     external fun clientApps(
         handle: Long, platform: String?, type: String?, titleId: String?, q: String?, sort: String?,
         pageSize: Int, cursor: String?, console: String?,
-    ): Array<String>?
+    ): ArrayList<ByteArray>?
     external fun clientServerIcon(handle: Long): ByteArray?
     external fun clientSetToken(handle: Long, token: String)
 
@@ -236,6 +267,24 @@ internal object Native {
     external fun clientUploadSave(handle: Long, titleId: String, sealed: ByteArray): ArrayList<ByteArray>?
     external fun clientOpenSave(handle: Long, id: String, key: ByteArray): ByteArray
     external fun clientSections(handle: Long): ArrayList<ByteArray>?
+    external fun checkAccepts(check: Long, certificate: ByteArray): Boolean
+    external fun sourceMemoryCreate(): Long
+    external fun sourceMemoryFree(handle: Long)
+    external fun clientOpenFile(
+        handle: Long, memory: Long, places: Array<ByteArray?>, size: Long, chunksSize: Long,
+        mirrors: Array<ByteArray?>, resume: ByteArray?,
+    ): Long
+    external fun fileFree(handle: Long)
+    external fun fileCancel(handle: Long)
+    external fun fileChunkCount(handle: Long): Int
+    external fun fileOffsetOf(handle: Long, chunk: Int): Long
+    external fun fileChunksOf(handle: Long, firstByte: Long, lastByte: Long): IntArray?
+    external fun fileSourcesLeft(handle: Long): Int
+    external fun fileRead(handle: Long): LongArray
+    external fun fileReceived(handle: Long): Long
+    external fun fileSaveState(handle: Long): ByteArray?
+    external fun clientDownload(handle: Long, file: Long, sink: DownloadSink)
+    external fun clientReadChunks(handle: Long, file: Long, first: Int, count: Int, sink: DownloadSink)
     external fun newConsoleId(): String
     external fun isoWeek(year: Int, month: Int, day: Int): String?
     external fun clientPlanTelemetry(handle: Long, agreement: ByteArray?): ArrayList<ByteArray>?

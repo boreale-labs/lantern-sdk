@@ -197,7 +197,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 38
+define LANTERN_C_API_VERSION: 39
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -368,6 +368,8 @@ function lantern_app_backups_get_next: lantern_str lantern_app_backups_get_next(
 function lantern_app_backups_get_total: bool lantern_app_backups_get_total(const lantern_app_backups*value, uint64_t*out)
 function lantern_app_changes_sink_added: lantern_status lantern_app_changes_sink_added(lantern_app_changes_sink*sink, const lantern_app_entry*app)
 function lantern_app_changes_sink_removed: lantern_status lantern_app_changes_sink_removed(lantern_app_changes_sink*sink, const char*id)
+function lantern_app_chunks_create: lantern_status lantern_app_chunks_create(const char*url, uint64_t size, const uint8_t sha256[32], const lantern_allocator*allocator, lantern_app_chunks**out, lantern_error*error)
+function lantern_app_chunks_free: void lantern_app_chunks_free(lantern_app_chunks*chunks)
 function lantern_app_chunks_get_sha256: bool lantern_app_chunks_get_sha256(const lantern_app_chunks*value, uint8_t out[32])
 function lantern_app_chunks_get_size: bool lantern_app_chunks_get_size(const lantern_app_chunks*value, uint64_t*out)
 function lantern_app_chunks_get_url: lantern_str lantern_app_chunks_get_url(const lantern_app_chunks*value)
@@ -507,9 +509,11 @@ function lantern_client_download_save: lantern_status lantern_client_download_sa
 function lantern_client_download_with_index: lantern_status lantern_client_download_with_index(lantern_client*client, const lantern_download_target*target, const lantern_chunk_index*index, const lantern_seed*seeds, size_t seed_count, lantern_download_sink*sink, const lantern_delta_options*options, lantern_delta_report*report, lantern_error*error)
 function lantern_client_download_with_mirrors: lantern_status lantern_client_download_with_mirrors(lantern_client*client, const lantern_mirror*const*mirrors, size_t mirror_count, const lantern_download_target*target, lantern_download_state*state, lantern_download_sink*sink, lantern_error*error)
 function lantern_client_download_with_seeds: lantern_status lantern_client_download_with_seeds(lantern_client*client, const lantern_download_target*target, const lantern_app_chunks*chunks, const lantern_seed*seeds, size_t seed_count, lantern_download_sink*sink, const lantern_delta_options*options, lantern_delta_report*report, lantern_error*error)
+function lantern_client_download_with_sources: lantern_status lantern_client_download_with_sources(lantern_client*client, lantern_file_sources*file, lantern_download_state*state, lantern_download_sink*sink, const lantern_stop*stop, lantern_error*error)
 function lantern_client_erase_activity: lantern_status lantern_client_erase_activity(lantern_client*client, lantern_error*error)
 function lantern_client_event_silence_limit: uint32_t lantern_client_event_silence_limit(const lantern_client*client)
 function lantern_client_events: lantern_status lantern_client_events(lantern_client*client, lantern_event_stream_state*state, const lantern_event_callbacks*callbacks, const char*platform, lantern_error*error)
+function lantern_client_find_sources: lantern_status lantern_client_find_sources(lantern_client*client, lantern_file_sources*file, const lantern_app_chunks*chunks, lantern_error*error)
 function lantern_client_forget: lantern_status lantern_client_forget(lantern_client*client, lantern_credential_store*store, lantern_error*error)
 function lantern_client_free: void lantern_client_free(lantern_client*client)
 function lantern_client_get_sync_consent: void lantern_client_get_sync_consent(const lantern_client*client, lantern_sync_consent*out)
@@ -532,6 +536,7 @@ function lantern_client_peer_holds: lantern_status lantern_client_peer_holds(lan
 function lantern_client_peer_holds_with_trust: lantern_status lantern_client_peer_holds_with_trust(lantern_client*client, const lantern_peer_endpoint*peer, const lantern_peer_identity*identity, const lantern_grant*grant, lantern_peer_trust*trust, bool*holds, lantern_error*error)
 function lantern_client_plan_telemetry: lantern_status lantern_client_plan_telemetry(lantern_client*client, const lantern_telemetry_agreement*agreed, lantern_telemetry_plan**out, lantern_error*error)
 function lantern_client_poll_pairing: lantern_status lantern_client_poll_pairing(lantern_client*client, lantern_pairing*pairing, lantern_credential_store*store, lantern_poll_state*state, lantern_error*error)
+function lantern_client_read_chunks: lantern_status lantern_client_read_chunks(lantern_client*client, lantern_file_sources*file, size_t first, size_t count, lantern_download_sink*sink, const lantern_stop*stop, lantern_error*error)
 function lantern_client_remove_message: lantern_status lantern_client_remove_message(lantern_client*client, const char*id, lantern_error*error)
 function lantern_client_replace_cheat_set: lantern_status lantern_client_replace_cheat_set(lantern_client*client, const char*id, const lantern_cheat_write*set, lantern_error*error)
 function lantern_client_request_title: lantern_status lantern_client_request_title(lantern_client*client, const lantern_request_create*request, lantern_title_request**out, lantern_error*error)
@@ -654,6 +659,14 @@ function lantern_event_stream_state_retry_ms: uint32_t lantern_event_stream_stat
 function lantern_event_stream_state_set_last_id: bool lantern_event_stream_state_set_last_id(lantern_event_stream_state*state, const char*id)
 function lantern_export_static_library: lantern_status lantern_export_static_library(lantern_library*library, lantern_static_sink*sink, const lantern_static_export_options*options, const lantern_allocator*allocator, lantern_static_export_summary**out, lantern_error*error)
 function lantern_file_sink_set: lantern_status lantern_file_sink_set(lantern_file_sink*sink, const lantern_file_info*info, const lantern_file_reader_callbacks*reader)
+function lantern_file_sources_add_mirrors: lantern_status lantern_file_sources_add_mirrors(lantern_file_sources*file, const char*const*urls, size_t count, lantern_error*error)
+function lantern_file_sources_chunks_of: bool lantern_file_sources_chunks_of(const lantern_file_sources*file, uint64_t first_byte, uint64_t last_byte, size_t*first, size_t*count)
+function lantern_file_sources_create: lantern_status lantern_file_sources_create(lantern_source_memory*memory, const lantern_download_target*target, const lantern_allocator*allocator, lantern_file_sources**out, lantern_error*error)
+function lantern_file_sources_free: void lantern_file_sources_free(lantern_file_sources*file)
+function lantern_file_sources_index: const lantern_chunk_index*lantern_file_sources_index(const lantern_file_sources*file)
+function lantern_file_sources_left: size_t lantern_file_sources_left(const lantern_file_sources*file)
+function lantern_file_sources_offset_of: uint64_t lantern_file_sources_offset_of(const lantern_file_sources*file, size_t number)
+function lantern_file_sources_read: void lantern_file_sources_read(const lantern_file_sources*file, uint64_t*from_sources, uint64_t*from_server)
 function lantern_files_to_remove: lantern_status lantern_files_to_remove(const lantern_package*old_package, const lantern_package*new_package, const lantern_allocator*allocator, lantern_strings**out, lantern_error*error)
 function lantern_find_library: lantern_status lantern_find_library(lantern_transport*transport, const char*address, const char*user_agent, const lantern_limits*limits, const lantern_allocator*allocator, lantern_found_library**out, lantern_error*error)
 function lantern_find_telemetry_section: uint32_t lantern_find_telemetry_section(const char*word)
@@ -1370,6 +1383,8 @@ function lantern_signature_base: lantern_status lantern_signature_base(const lan
 function lantern_signature_get_alg: lantern_str lantern_signature_get_alg(const lantern_signature*value)
 function lantern_signature_get_public_key: lantern_str lantern_signature_get_public_key(const lantern_signature*value)
 function lantern_signature_get_value: lantern_str lantern_signature_get_value(const lantern_signature*value)
+function lantern_source_memory_create: lantern_status lantern_source_memory_create(const lantern_allocator*allocator, lantern_source_memory**out, lantern_error*error)
+function lantern_source_memory_free: void lantern_source_memory_free(lantern_source_memory*memory)
 function lantern_spec_draft: const char*lantern_spec_draft(void)
 function lantern_spki_sha256: lantern_status lantern_spki_sha256(const uint8_t*certificate_der, size_t size, uint8_t out[32], lantern_error*error)
 function lantern_spki_sha256_pem: lantern_status lantern_spki_sha256_pem(const char*pem, uint8_t out[32], lantern_error*error)
@@ -1402,6 +1417,10 @@ function lantern_static_library_titles: lantern_status lantern_static_library_ti
 function lantern_static_sink_create: lantern_status lantern_static_sink_create(const lantern_static_sink_callbacks*callbacks, const lantern_allocator*allocator, lantern_static_sink**out, lantern_error*error)
 function lantern_static_sink_free: void lantern_static_sink_free(lantern_static_sink*sink)
 function lantern_status_name: const char*lantern_status_name(lantern_status status)
+function lantern_stop_create: lantern_status lantern_stop_create(const lantern_allocator*allocator, lantern_stop**out, lantern_error*error)
+function lantern_stop_free: void lantern_stop_free(lantern_stop*stop)
+function lantern_stop_is_set: bool lantern_stop_is_set(const lantern_stop*stop)
+function lantern_stop_set: void lantern_stop_set(lantern_stop*stop, bool stopped)
 function lantern_store_get_id: lantern_str lantern_store_get_id(const lantern_store*value)
 function lantern_store_get_store: lantern_str lantern_store_get_store(const lantern_store*value)
 function lantern_store_get_url: lantern_str lantern_store_get_url(const lantern_store*value)
@@ -1748,6 +1767,7 @@ opaque lantern_event
 opaque lantern_event_log
 opaque lantern_event_stream_state
 opaque lantern_file_sink
+opaque lantern_file_sources
 opaque lantern_found_library
 opaque lantern_grant
 opaque lantern_grant_source
@@ -1851,11 +1871,13 @@ opaque lantern_server_icon
 opaque lantern_server_response
 opaque lantern_shutdown_event
 opaque lantern_signature
+opaque lantern_source_memory
 opaque lantern_static_export_summary
 opaque lantern_static_files
 opaque lantern_static_handshake_sink
 opaque lantern_static_library
 opaque lantern_static_sink
+opaque lantern_stop
 opaque lantern_store
 opaque lantern_string
 opaque lantern_strings
@@ -1938,7 +1960,7 @@ struct lantern_credentials: size_t struct_size; lantern_str token; bool has_key;
 struct lantern_curl_options: size_t struct_size; lantern_trust*trust; const char*ca_file; uint32_t connect_timeout_ms; uint32_t stall_timeout_s
 struct lantern_data_probe_callbacks: size_t struct_size; void*user; lantern_status(*size)(void*user, lantern_str path, uint64_t*size, bool*present); lantern_status(*sha256)(void*user, lantern_str path, uint8_t out[32]); void(*release)(void*user)
 struct lantern_datagram: size_t size; char address[64]; uint16_t port
-struct lantern_delta_options: size_t struct_size; const lantern_delta_peer*peers; size_t peer_count; const lantern_mirror*const*mirrors; size_t mirror_count; bool has_gap; uint64_t gap; lantern_peer_trust*peer_trust; const lantern_peer_identity*const*peer_identities
+struct lantern_delta_options: size_t struct_size; const lantern_delta_peer*peers; size_t peer_count; const lantern_mirror*const*mirrors; size_t mirror_count; bool has_gap; uint64_t gap; lantern_peer_trust*peer_trust; const lantern_peer_identity*const*peer_identities; lantern_file_sources*sources
 struct lantern_delta_peer: size_t struct_size; const lantern_peer_endpoint*endpoint; const lantern_grant*grant
 struct lantern_delta_report: size_t struct_size; uint64_t from_seeds; uint64_t from_ranges; uint32_t requests; bool whole_file
 struct lantern_dependency_entry: const char*id; uint64_t min_build
@@ -2011,7 +2033,7 @@ struct lantern_ranking_title: lantern_ranking ranking; const char*title; const l
 struct lantern_rating_cap_input: size_t struct_size; bool has_age; uint64_t age; const char*system; const char*rating; const char*unrated
 struct lantern_rating_entry: const char*system; const char*rating
 struct lantern_recipient_info: size_t struct_size; const char*user; bool views; bool has_seen; int64_t seen; const char*choice; int64_t answered
-struct lantern_request: size_t struct_size; lantern_method method; lantern_str method_name; lantern_str url; const lantern_header*headers; size_t header_count; const uint8_t*body; size_t body_size; lantern_connection_check*check
+struct lantern_request: size_t struct_size; lantern_method method; lantern_str method_name; lantern_str url; const lantern_header*headers; size_t header_count; const uint8_t*body; size_t body_size; lantern_connection_check*check; bool by_ca; uint32_t patience_ms
 struct lantern_request_callbacks: size_t struct_size; void*user; lantern_status(*requests)(void*user, lantern_str account, lantern_request_sink*sink, lantern_error*error); lantern_status(*request)(void*user, lantern_str id, lantern_request_sink*sink, lantern_error*error); lantern_status(*add)(void*user, const lantern_request_info*request, lantern_error*error); lantern_status(*set_status)(void*user, lantern_str id, lantern_str status, lantern_str reason, int64_t updated, bool*found, lantern_error*error); lantern_status(*remove)(void*user, lantern_str account, lantern_str id, lantern_request_sink*sink, lantern_error*error); lantern_status(*forget)(void*user, lantern_str account, lantern_error*error); void(*release)(void*user)
 struct lantern_request_create: size_t struct_size; const char*platform; const char*title_id
 struct lantern_request_info: size_t struct_size; const char*id; const char*user; const char*platform; const char*title_id; const char*name; const char*status; int64_t created; int64_t updated; const char*reason
@@ -2063,7 +2085,7 @@ struct lantern_text_choice: const char*id; const char*label
 struct lantern_text_item: const lantern_text_run*runs; size_t run_count
 struct lantern_text_run: const char*text; bool bold
 struct lantern_title_entry: size_t struct_size; const char*platform; const char*title_id; const char*language; const char*name; const char*publisher; const char*developer; const char*release; const char*updated; const char*const*genres; size_t genre_count; const char*const*tags; size_t tag_count; bool has_players; bool has_players_min; uint64_t players_min; bool has_players_max; uint64_t players_max; bool has_players_online; bool players_online; bool has_players_online_max; uint64_t players_online_max; const lantern_rating_entry*ratings; size_t rating_count; const char*const*languages; size_t language_count; const char*summary; const char*description; const lantern_image_entry*icon; const lantern_image_entry*banner; const lantern_image_entry*screenshots; size_t screenshot_count; const char*video_url; bool video_external; const char*atlas
-struct lantern_transport_callbacks: size_t struct_size; void*user; lantern_status(*send)(void*user, const lantern_request*request, lantern_response*response, lantern_error*error); void(*release)(void*user); bool checks_peers
+struct lantern_transport_callbacks: size_t struct_size; void*user; lantern_status(*send)(void*user, const lantern_request*request, lantern_response*response, lantern_error*error); void(*release)(void*user); bool checks_peers; bool judges_mirrors
 struct lantern_udp_callbacks: size_t struct_size; void*user; lantern_status(*send_to)(void*user, const char*address, uint16_t port, const uint8_t*bytes, size_t size); lantern_status(*receive)(void*user, uint8_t*buffer, size_t capacity, uint32_t timeout_ms, lantern_datagram*out, bool*received); void(*release)(void*user); bool(*is_ipv6)(void*user)
 struct lantern_upload_callbacks: size_t struct_size; void*user; lantern_status(*read)(void*user, uint64_t offset, uint8_t*out, size_t size); void(*release)(void*user)
 struct lantern_upload_head: size_t struct_size; uint64_t offset; bool has_length; uint64_t length; bool has_chunk_size; uint64_t chunk_size

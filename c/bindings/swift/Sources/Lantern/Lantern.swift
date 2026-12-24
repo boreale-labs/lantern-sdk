@@ -4,7 +4,8 @@
 // API follows the same pattern. This file has the handshake with the server's
 // icon, a page of apps with the console each is for, the account and the
 // messages; Messages.swift what a message holds beyond its text, Saves.swift the
-// encrypted saves, Sections.swift the lists of games, and Telemetry.swift the
+// encrypted saves, Sections.swift the lists of games, Sources.swift the
+// downloads, from the server and its mirrors, and Telemetry.swift the
 // telemetry. The CI builds the package and runs its tests.
 import CLantern
 import Foundation
@@ -71,11 +72,15 @@ public struct HTTPResponse {
     public var status: Int
     public var headers: [(String, String)]
     public var body: Data
+    /// A file's bytes are better given piece by piece, after `body` (empty then): called until it answers nil.
+    /// One that throws is a connection that was cut.
+    public var next: (() throws -> Data?)?
 
-    public init(status: Int, headers: [(String, String)], body: Data) {
+    public init(status: Int, headers: [(String, String)], body: Data, next: (() throws -> Data?)? = nil) {
         self.status = status
         self.headers = headers
         self.body = body
+        self.next = next
     }
 }
 
@@ -86,12 +91,24 @@ public protocol Transport: AnyObject {
     func send(method: String, url: String, headers: [(String, String)], body: Data) throws -> HTTPResponse
 }
 
-/// The C callbacks' `user`: the Swift transport.
+/// The C callbacks' `user`: the Swift transports.
 final class TransportBox {
     let transport: Transport
+    let mirrors: MirrorTransport?
 
-    init(_ transport: Transport) {
+    init(_ transport: Transport, _ mirrors: MirrorTransport?) {
         self.transport = transport
+        self.mirrors = mirrors
+    }
+
+    private func answer(_ r: lantern_request, _ headers: [(String, String)]) throws -> HTTPResponse {
+        if let mirrors, r.by_ca || r.check != nil {
+            let request = MirrorRequest(url: string(r.url), headers: headers, patience: r.patience_ms, check: r.check)
+            defer { request.forget() }
+            return try mirrors.send(request)
+        }
+        let body = r.body_size == 0 ? Data() : Data(bytes: r.body, count: r.body_size)
+        return try transport.send(method: string(r.method_name), url: string(r.url), headers: headers, body: body)
     }
 
     func send(_ request: UnsafePointer<lantern_request>, _ response: OpaquePointer,
@@ -101,29 +118,35 @@ final class TransportBox {
         for i in 0..<r.header_count {
             headers.append((string(r.headers[i].name), string(r.headers[i].value)))
         }
-        let body = r.body_size == 0 ? Data() : Data(bytes: r.body, count: r.body_size)
-        let answer: HTTPResponse
         do {
-            answer = try transport.send(method: string(r.method_name), url: string(r.url), headers: headers, body: body)
+            try give(try answer(r, headers), response)
         } catch {
             lantern_error_set(failure, lantern_status(LANTERN_ERROR_TRANSPORT), "\(error)")
             return lantern_status(LANTERN_ERROR_TRANSPORT)
         }
+        return lantern_status(LANTERN_OK)
+    }
+
+    /// Until the client wants no more of it.
+    private func give(_ answer: HTTPResponse, _ response: OpaquePointer) throws {
         if !lantern_response_status(response, UInt16(clamping: answer.status)) {
-            return lantern_status(LANTERN_OK)
+            return
         }
         for (name, value) in answer.headers {
             let goOn = name.withCString { n in
                 value.withCString { v in lantern_response_header(response, n, strlen(n), v, strlen(v)) }
             }
             if !goOn {
-                return lantern_status(LANTERN_OK)
+                return
             }
         }
-        _ = answer.body.withUnsafeBytes { raw in
-            lantern_response_body(response, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        var piece: Data? = answer.body
+        while let bytes = piece {
+            let goOn = bytes.withUnsafeBytes { raw in
+                lantern_response_body(response, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+            }
+            piece = goOn ? try answer.next?() : nil
         }
-        return lantern_status(LANTERN_OK)
     }
 }
 
@@ -151,6 +174,8 @@ public struct App: Equatable {
     public let name: String
     public let versionCode: UInt64
     public var console = ConsoleCheck.unsaid
+    /// Its file, for `Client.open(_:memory:resume:)`.
+    public var file: AppFile?
 }
 
 /// A page of apps; pass `next` as the next query's cursor, nil on the last page.
@@ -196,7 +221,8 @@ func withCStrings<R>(_ strings: [String?], _ body: ([UnsafePointer<CChar>?]) -> 
     return go(strings[...], [])
 }
 
-/// A lantern_client: one thread at a time.
+/// A lantern_client: one thread at a time. `mirrors` asks the mirrors that a grant names (SPEC.md 19.7); without
+/// it every file comes from the server.
 public final class Client {
     private let box: TransportBox
     private var transport: OpaquePointer?
@@ -204,8 +230,9 @@ public final class Client {
     private(set) var random: OpaquePointer?
     private(set) var client: OpaquePointer?
 
-    public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport) throws {
-        box = TransportBox(transport)
+    public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport,
+                mirrors: MirrorTransport? = nil) throws {
+        box = TransportBox(transport, mirrors)
         var callbacks = lantern_transport_callbacks()
         callbacks.struct_size = MemoryLayout<lantern_transport_callbacks>.size
         callbacks.user = Unmanaged.passUnretained(box).toOpaque()
@@ -213,6 +240,9 @@ public final class Client {
             let box = Unmanaged<TransportBox>.fromOpaque(user!).takeUnretainedValue()
             return box.send(request!, response!, error)
         }
+        // Without a MirrorTransport no mirror is asked: files come from the server
+        callbacks.checks_peers = mirrors != nil
+        callbacks.judges_mirrors = mirrors != nil
         var error = newError()
         try check(lantern_transport_create(&callbacks, nil, &self.transport, &error), error)
         try check(lantern_random_create_system(nil, &random, &error), error)
@@ -290,7 +320,7 @@ public final class Client {
                              name: string(lantern_app_get_name(app)), versionCode: code,
                              console: ConsoleCheck(rawValue: withCStrings([query.console]) { mine in
                                  lantern_app_console_check(app, mine[0], nil)
-                             }) ?? .unsaid))
+                             }) ?? .unsaid, file: AppFile(app)))
         }
         let next = string(lantern_apps_page_get_next(page))
         return AppsPage(items: items, next: next.isEmpty ? nil : next)
