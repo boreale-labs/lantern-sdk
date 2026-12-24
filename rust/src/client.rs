@@ -41,6 +41,7 @@ mod homebrew;
 mod library;
 mod messages;
 mod pairing;
+mod reader;
 mod requests;
 mod saves;
 mod sources;
@@ -56,7 +57,7 @@ pub use homebrew::HomebrewOptions;
 pub use library::{AppsOptions, MissingOptions};
 pub use messages::AdminMessagesOptions;
 pub use saves::{SaveMeta, UploadState};
-pub use sources::{PeerTransport, Source, Sources};
+pub use sources::{PeerTransport, Source, SourceTransport, Sources};
 pub use sync::{PushOptions, SyncPull, Syncer};
 
 const ERROR_BODY: usize = 1 << 16;

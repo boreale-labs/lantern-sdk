@@ -1,5 +1,7 @@
 //! Mirrors and peers (SPEC.md § 19): a file read from somewhere nearer than
-//! the server, checked as if the server had served it.
+//! the server, checked as if the server had served it. The mirrors a server
+//! names in a grant (§ 19.7) come first, read as ranges whose chunks are
+//! checked by the server's index as they come (§ 22.5).
 //!
 //! Mirrors and peers are untrusted: nothing they say (a size, a header, a
 //! redirect) decides anything, the bytes are checked against the server's
@@ -14,20 +16,27 @@
 //! client, which pins the server's key. An
 //! [`HttpTransport`](crate::http_transport::HttpTransport) made with
 //! `verify: true` and no pin is right for mirrors,
-//! [`HttpPeers`](crate::http_transport::HttpPeers) for peers.
+//! [`HttpPeers`](crate::http_transport::HttpPeers) for peers,
+//! [`HttpMirrors`](crate::http_transport::HttpMirrors) for the mirrors of a
+//! grant.
+
+use std::collections::HashMap;
 
 use crate::download::{DownloadSink, Expected, run_download};
 use crate::error::{Error, Result};
-use crate::generated::models::{App, Grant, Mirror};
+use crate::generated::models::{App, ChunksRef, Grant, Mirror};
 use crate::peer_trust::{PeerAsker, PeerDecision, PeerPins, decide_peer};
 use crate::peers::{
     GRANT_HEADER, GRANT_LIFETIME_LIMIT, GRANT_LIMIT, Peer, blob_url, grant_key, lower_hex,
     plain_http_to_peer, usable_mirrors, verify_grant,
 };
+use crate::sources::MirrorMemory;
 use crate::system::DeviceSystem;
 use crate::transport::{Headers, Request, Response, Transport};
 use std::time::Duration;
 
+use super::delta::check_range;
+use super::reader::{Ask, FileReader, Pace, Place, Route, Via};
 use super::{Call, Client, document};
 
 /// The seconds a grant may live beyond `peers.grant_lifetime` before it is
@@ -42,6 +51,8 @@ pub enum Source {
     Peer,
     /// One of the file's mirrors (§ 19.2).
     Mirror,
+    /// A mirror the server named in the file's grant (§ 19.7).
+    Named,
     /// The server.
     Server,
 }
@@ -72,6 +83,22 @@ pub trait PeerTransport: Send + Sync {
     fn send(&self, request: &Request, timeout: Duration, key: Option<&str>) -> Result<Response>;
 }
 
+/// How the mirrors a grant names are reached (SPEC.md § 19.7).
+pub trait SourceTransport: Send + Sync {
+    /// Sends `request` to a mirror. Over HTTPS, the certificate of the very
+    /// connection is checked before a byte of the request is written
+    /// (L-19.7-6): with `spki`, its key must have that fingerprint, whatever
+    /// its names, its dates and the CA store say; without, the CA store must
+    /// vouch for it ([`crate::sources::source_trusted`]). Nobody is asked
+    /// (L-19.7-18), no redirect is followed (L-19.7-8), and nothing is added
+    /// to the request but what HTTP needs (L-19.7-7).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Transport`] or [`Error::PinMismatch`]: the next source is tried.
+    fn send(&self, request: &Request, timeout: Duration, spki: Option<&str>) -> Result<Response>;
+}
+
 /// Where [`Client::download_via`] looks for a file before it asks the server.
 #[derive(Clone, Copy, Default)]
 pub struct Sources<'a> {
@@ -81,6 +108,9 @@ pub struct Sources<'a> {
     peer_asker: Option<&'a dyn PeerAsker>,
     mirror_transport: Option<&'a dyn Transport>,
     system: Option<DeviceSystem<'a>>,
+    named: Option<(&'a dyn SourceTransport, &'a MirrorMemory)>,
+    chunks: Option<&'a ChunksRef>,
+    pub(super) pace: Pace,
 }
 
 impl std::fmt::Debug for Sources<'_> {
@@ -88,6 +118,7 @@ impl std::fmt::Debug for Sources<'_> {
         f.debug_struct("Sources")
             .field("peers", &self.peers.len())
             .field("mirrors", &self.mirror_transport.is_some())
+            .field("named", &self.named.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -142,6 +173,79 @@ impl<'a> Sources<'a> {
         self.mirror_transport = Some(transport);
         self
     }
+
+    /// With the app's own index.
+    fn for_app(mut self, app: &'a App) -> Self {
+        self.chunks = app.chunks.as_ref().or(self.chunks);
+        self
+    }
+
+    /// The mirrors the server names in the file's grant (SPEC.md § 19.7) are
+    /// tried before any other, in its order, through `transport`. `memory`
+    /// keeps, for an hour, which one lied and how fast each was: one per
+    /// server, for as long as the application runs.
+    #[must_use]
+    pub fn with_grant_sources(
+        mut self,
+        transport: &'a dyn SourceTransport,
+        memory: &'a MirrorMemory,
+    ) -> Self {
+        self.named = Some((transport, memory));
+        self
+    }
+
+    /// The file's chunk index (the `chunks` of its app or package, SPEC.md
+    /// § 22.1): with it, what the grant's mirrors give is checked chunk by
+    /// chunk, and not at the end alone. [`Client::download_app_via`] and
+    /// [`Client::read_app_checked`] give the app's themselves.
+    #[must_use]
+    pub fn with_chunks(mut self, chunks: &'a ChunksRef) -> Self {
+        self.chunks = Some(chunks);
+        self
+    }
+}
+
+/// Where the bytes a [`FileReader`] checked go.
+trait Keep {
+    /// Keeps the file's next bytes.
+    fn keep(&mut self, body: &[u8]) -> Result<()>;
+    /// Throws away all that was kept.
+    fn restart(&mut self) -> Result<()>;
+}
+
+struct IntoSink<'a>(&'a mut dyn DownloadSink);
+
+impl Keep for IntoSink<'_> {
+    fn keep(&mut self, body: &[u8]) -> Result<()> {
+        self.0.append(body)
+    }
+    fn restart(&mut self) -> Result<()> {
+        self.0.reset()
+    }
+}
+
+struct IntoWriter<'a>(&'a mut dyn FnMut(&[u8]) -> Result<()>);
+
+impl Keep for IntoWriter<'_> {
+    fn keep(&mut self, body: &[u8]) -> Result<()> {
+        (self.0)(body)
+    }
+    fn restart(&mut self) -> Result<()> {
+        // Only a file without an index starts again, and it is never given.
+        Err(Error::Integrity("the file starts again".to_owned()))
+    }
+}
+
+/// Why a range stopped.
+enum Stop {
+    /// What takes the bytes failed: no other source would do better.
+    Here(Error),
+    /// The source failed, or was too slow.
+    There(Error, bool),
+}
+
+fn there(error: Error) -> Stop {
+    Stop::There(error, false)
 }
 
 fn source_failure(what: &str, status: u16, _headers: &Headers, _body: &[u8]) -> Error {
@@ -234,6 +338,7 @@ impl<T: Transport> Client<T> {
         }
         let size = u64::try_from(app.size).map_err(|_| Error::field("a negative size", "size"))?;
         let mirrors = app.mirrors.clone().unwrap_or_default();
+        let sources = &sources.for_app(app);
         self.download_via(
             &app.file,
             &mirrors,
@@ -246,11 +351,84 @@ impl<T: Transport> Client<T> {
         )
     }
 
+    /// An app's file, a chunk at a time, for an installer that takes it as it
+    /// comes (see [`read_checked`](Self::read_checked)).
+    ///
+    /// # Errors
+    ///
+    /// As [`read_checked`](Self::read_checked); [`Error::SystemTooOld`] before
+    /// anything is read, for an app the device's system is too old for.
+    pub fn read_app_checked(
+        &mut self,
+        app: &App,
+        sources: &Sources<'_>,
+        write: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<Source> {
+        if let Some(system) = sources.system {
+            system.require(app.min_system.as_ref())?;
+        }
+        let size = u64::try_from(app.size).map_err(|_| Error::field("a negative size", "size"))?;
+        let mirrors = app.mirrors.clone().unwrap_or_default();
+        self.read_checked(
+            &app.file,
+            &mirrors,
+            Expected {
+                sha256: &app.sha256,
+                size,
+            },
+            &sources.for_app(app),
+            write,
+        )
+    }
+
+    /// A file of the library, a chunk at a time, for an installer that takes
+    /// it as it comes (SPEC.md § 22.5): from the sources
+    /// [`download_via`](Self::download_via) reads and the server last, each
+    /// chunk held whole and checked by the server's index
+    /// ([`Sources::with_chunks`]) before `write` gets it (L-22.5-1, L-22.5-2);
+    /// one that fails is taken from the next source (L-22.5-4). Nothing is
+    /// final before this returns `Ok`: only then was the whole file checked
+    /// too (L-22.5-3).
+    ///
+    /// # Errors
+    ///
+    /// Before anything is read, [`Error::Document`] for a file without an
+    /// index, or with one a client cannot use, and any error of reading it.
+    /// Then those of the server and of `write`; and [`Error::Integrity`] at the
+    /// end when the whole file is not its document's: undo what was installed.
+    pub fn read_checked(
+        &mut self,
+        url: &str,
+        mirrors: &[Mirror],
+        expected: Expected<'_>,
+        sources: &Sources<'_>,
+        write: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<Source> {
+        let chunks = sources
+            .chunks
+            .ok_or_else(|| Error::field("a file without a chunk index", "chunks"))?;
+        let index = self.chunk_index(chunks, expected)?;
+        let grant = self.grant_for(expected, sources)?;
+        let fresh = MirrorMemory::new();
+        let route = self.route(url, mirrors, expected, sources, grant, &fresh)?;
+        let mut reader = FileReader::new(expected, Some(&index), route, sources.pace);
+        self.read_route(&mut reader, expected, sources, &mut IntoWriter(write))
+    }
+
     /// A file of the library (an app's, a homebrew package's) saved into `sink`
     /// from a peer or a mirror when it can, and from the server when none gives
     /// it (L-19.1-3): a source that fails, or whose bytes fail the check, is
     /// passed by. A copy a source left half done is resumed from the next one.
-    /// It gives the source the file came from.
+    /// It gives the source the file came from, or its end.
+    ///
+    /// With [`Sources::with_grant_sources`], and a server that names mirrors in
+    /// the file's grant (SPEC.md § 19.7), those come first. The file is then
+    /// read as ranges, each chunk checked by the server's index before it is
+    /// kept, when [`Sources::with_chunks`] gives one, and what an interrupted
+    /// call left in `sink` is taken again as far as it is right. A source that
+    /// lies, refuses, stalls or slows down is left for the next one, then for
+    /// the server, from the last chunk checked (L-19.7-9 to L-19.7-11): only
+    /// what the server itself answers is an error.
     ///
     /// `url` is the file's route on the server, `mirrors` its own mirrors
     /// (those a client may not read are passed by), `expected` its size and
@@ -268,51 +446,51 @@ impl<T: Transport> Client<T> {
         sink: &mut dyn DownloadSink,
         sources: &Sources<'_>,
     ) -> Result<Source> {
+        let grant = self.grant_for(expected, sources)?;
+        if expected.size > 0
+            && let (Some((_, memory)), Some(granted)) = (sources.named, &grant)
+            && granted
+                .sources
+                .iter()
+                .flatten()
+                .any(|s| !memory.banned(&s.url))
+        {
+            return self.download_route(url, mirrors, expected, sink, sources, grant);
+        }
         let mut tried = false;
-        if let (Some(transport), Some(pins), false) = (
-            sources.peer_transport,
-            sources.peer_pins,
-            sources.peers.is_empty(),
-        ) {
-            match self.grant(expected.sha256) {
-                Ok(grant) if u64::try_from(grant.size) == Ok(expected.size) => {
-                    // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not.
-                    for peer in sources
-                        .peers
-                        .iter()
-                        .filter(|p| plain_http_to_peer(&p.address.to_string()))
-                    {
-                        let Ok(target) = blob_url(&peer.url, expected.sha256) else {
-                            continue;
-                        };
-                        // The key is decided before the grant leaves (L-19.6-1),
-                        // and the request then goes over that very key.
-                        let Ok(presented) = transport.presented_key(peer, self.options.timeout)
-                        else {
-                            continue;
-                        };
-                        let key =
-                            match decide_peer(peer, presented.as_deref(), pins, sources.peer_asker)
-                            {
-                                PeerDecision::Use(key) => key,
-                                PeerDecision::Skip => continue,
-                            };
-                        tried = true;
-                        let mut extra = Headers::new();
-                        extra.set(GRANT_HEADER, grant.grant.clone());
-                        let send = |request: &Request, timeout: Duration| {
-                            transport.send(request, timeout, key.as_deref())
-                        };
-                        if self
-                            .read_source(&send, &target, &extra, sink, expected)
-                            .is_ok()
-                        {
-                            return Ok(Source::Peer);
-                        }
-                    }
+        if let (Some(transport), Some(pins), Some(grant)) =
+            (sources.peer_transport, sources.peer_pins, grant)
+        {
+            // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not.
+            for peer in sources
+                .peers
+                .iter()
+                .filter(|p| plain_http_to_peer(&p.address.to_string()))
+            {
+                let Ok(target) = blob_url(&peer.url, expected.sha256) else {
+                    continue;
+                };
+                // The key is decided before the grant leaves (L-19.6-1),
+                // and the request then goes over that very key.
+                let Ok(presented) = transport.presented_key(peer, self.options.timeout) else {
+                    continue;
+                };
+                let key = match decide_peer(peer, presented.as_deref(), pins, sources.peer_asker) {
+                    PeerDecision::Use(key) => key,
+                    PeerDecision::Skip => continue,
+                };
+                tried = true;
+                let mut extra = Headers::new();
+                extra.set(GRANT_HEADER, grant.grant.clone());
+                let send = |request: &Request, timeout: Duration| {
+                    transport.send(request, timeout, key.as_deref())
+                };
+                if self
+                    .read_source(&send, &target, &extra, sink, expected)
+                    .is_ok()
+                {
+                    return Ok(Source::Peer);
                 }
-                Err(e @ Error::PinMismatch { .. }) => return Err(e),
-                _ => {}
             }
         }
         if let Some(transport) = sources.mirror_transport {
@@ -334,6 +512,259 @@ impl<T: Transport> Client<T> {
             result = self.download(url, sink, expected, true);
         }
         result.map(|()| Source::Server)
+    }
+
+    /// The grant of a file, when a source of the caller's needs one, asked of
+    /// the server once; `None` when the server gives none.
+    fn grant_for(
+        &mut self,
+        expected: Expected<'_>,
+        sources: &Sources<'_>,
+    ) -> Result<Option<Grant>> {
+        let mut wanted = !sources.peers.is_empty() && sources.peer_transport.is_some();
+        if !wanted && sources.named.is_some() {
+            if self.hello.is_none() {
+                self.handshake()?;
+            }
+            wanted = self.hello.as_ref().is_some_and(|h| h.peers.is_some());
+        }
+        if !wanted {
+            return Ok(None);
+        }
+        match self.grant(expected.sha256) {
+            Ok(grant) if u64::try_from(grant.size) == Ok(expected.size) => Ok(Some(grant)),
+            Err(e @ Error::PinMismatch { .. }) => Err(e),
+            _ => Ok(None),
+        }
+    }
+
+    /// Where the file is read: the sources its grant names, the peers, its
+    /// mirrors, and the server last.
+    fn route<'a>(
+        &self,
+        url: &str,
+        mirrors: &[Mirror],
+        expected: Expected<'_>,
+        sources: &Sources<'a>,
+        grant: Option<Grant>,
+        fresh: &'a MirrorMemory,
+    ) -> Result<Route<'a>> {
+        let mut others = Vec::new();
+        if sources.peer_transport.is_some() && sources.peer_pins.is_some() {
+            // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not.
+            for (rank, peer) in sources.peers.iter().enumerate() {
+                if plain_http_to_peer(&peer.address.to_string())
+                    && let Ok(url) = blob_url(&peer.url, expected.sha256)
+                {
+                    others.push(Place {
+                        url,
+                        via: Via::Peer(rank),
+                    });
+                }
+            }
+        }
+        if sources.mirror_transport.is_some() {
+            others.extend(usable_mirrors(mirrors).into_iter().map(|url| Place {
+                url,
+                via: Via::Mirror,
+            }));
+        }
+        let memory = sources.named.map_or(fresh, |(_, memory)| memory);
+        let mut route = Route::new(self.on_origin_or_absolute(url)?, others, memory);
+        route.granted(grant, sources.named.is_some(), self.now());
+        Ok(route)
+    }
+
+    /// The file by the sources its grant names, then the others. What was
+    /// checked chunk by chunk stays in `sink` for the next call when the server
+    /// fails too, the rest is dropped.
+    fn download_route(
+        &mut self,
+        url: &str,
+        mirrors: &[Mirror],
+        expected: Expected<'_>,
+        sink: &mut dyn DownloadSink,
+        sources: &Sources<'_>,
+        grant: Option<Grant>,
+    ) -> Result<Source> {
+        let index = sources
+            .chunks
+            .and_then(|chunks| self.chunk_index(chunks, expected).ok());
+        let fresh = MirrorMemory::new();
+        let route = self.route(url, mirrors, expected, sources, grant, &fresh)?;
+        let mut reader = FileReader::new(expected, index.as_ref(), route, sources.pace);
+        reader.resume(sink)?;
+        match self.read_route(&mut reader, expected, sources, &mut IntoSink(sink)) {
+            Ok(from) => {
+                sink.commit()?;
+                Ok(from)
+            }
+            Err(Error::Integrity(_)) => {
+                // The index does not agree with its document: the whole file (L-22.3-4).
+                sink.reset()?;
+                self.download(url, sink, expected, true)
+                    .map(|()| Source::Server)
+            }
+            Err(e) => {
+                if !reader.by_chunks() {
+                    sink.reset()?;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Reads the file to its end, and gives the source of its last bytes.
+    fn read_route(
+        &mut self,
+        reader: &mut FileReader<'_>,
+        expected: Expected<'_>,
+        sources: &Sources<'_>,
+        out: &mut dyn Keep,
+    ) -> Result<Source> {
+        let mut from = Source::Server;
+        // The key each peer was let in with, asked of the user once.
+        let mut keys = HashMap::new();
+        loop {
+            while !reader.finished() {
+                if reader.route.needs_grant(self.now()) {
+                    let grant = self
+                        .grant(expected.sha256)
+                        .ok()
+                        .filter(|g| u64::try_from(g.size) == Ok(expected.size));
+                    let now = self.now();
+                    reader.route.granted(grant, sources.named.is_some(), now);
+                }
+                let ask = reader.next();
+                match self.read_ask(reader, &ask, expected, sources, &mut keys, out) {
+                    Ok(()) => {
+                        from = match ask.place.via {
+                            Via::Named(_) => Source::Named,
+                            Via::Peer(_) => Source::Peer,
+                            Via::Mirror => Source::Mirror,
+                            Via::Server => Source::Server,
+                        }
+                    }
+                    Err(Stop::Here(e)) => return Err(e),
+                    Err(Stop::There(e, slow)) => reader.route.failed(&ask.place, e, slow)?,
+                }
+            }
+            if reader.finish()? {
+                return Ok(from);
+            }
+            out.restart()?;
+        }
+    }
+
+    /// One range of one source, checked and kept as it comes.
+    fn read_ask(
+        &mut self,
+        reader: &mut FileReader<'_>,
+        ask: &Ask,
+        expected: Expected<'_>,
+        sources: &Sources<'_>,
+        keys: &mut HashMap<usize, Option<String>>,
+        out: &mut dyn Keep,
+    ) -> std::result::Result<(), Stop> {
+        let mut began = reader.now();
+        let mut response = if ask.place.via == Via::Server {
+            self.open_range(&ask.place.url, expected, ask.start, ask.end)
+        } else {
+            self.ask_source(ask, reader.route.grant(), expected, sources, keys)
+        }
+        .map_err(there)?;
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let n = response.body.read(&mut buffer).map_err(|e| {
+                there(Error::Transport(format!(
+                    "{}: the connection failed: {e}",
+                    ask.place.url
+                )))
+            })?;
+            if n == 0 {
+                break;
+            }
+            let waited = reader.now() - began;
+            if reader.came(ask, n, waited).map_err(there)? {
+                let slow = Error::Transport(format!("{}: too slow", ask.place.url));
+                return Err(Stop::There(slow, true));
+            }
+            let mut data = buffer.get(..n).unwrap_or(&[]);
+            while !data.is_empty() {
+                if let Some(body) = reader.take(ask, &mut data).map_err(there)? {
+                    out.keep(&body).map_err(Stop::Here)?;
+                }
+            }
+            // What is done with the bytes is not the source's time.
+            began = reader.now();
+        }
+        reader.ended(ask).map_err(there)
+    }
+
+    /// The answer of a source for a range of the file, checked but for its
+    /// body. It is sent what it needs and nothing else: no token, no
+    /// signature, no language (L-19.1-2, L-19.7-7).
+    fn ask_source(
+        &self,
+        ask: &Ask,
+        grant: Option<&str>,
+        expected: Expected<'_>,
+        sources: &Sources<'_>,
+        keys: &mut HashMap<usize, Option<String>>,
+    ) -> Result<Response> {
+        let url = &ask.place.url;
+        let silence = Duration::try_from_secs_f64(sources.pace.silence).unwrap_or_default();
+        let timeout = self.options.timeout.min(silence);
+        let mut headers = Headers::new();
+        headers.set("User-Agent", self.options.user_agent.clone());
+        headers.set("Accept-Encoding", "identity");
+        headers.set("Range", format!("bytes={}-{}", ask.start, ask.end));
+        if ask.place.via != Via::Mirror
+            && let Some(grant) = grant
+        {
+            headers.set(GRANT_HEADER, grant);
+        }
+        let request = Request {
+            method: "GET".to_owned(),
+            url: url.clone(),
+            headers,
+            body: Vec::new(),
+        };
+        let unreachable = || Error::Transport(format!("{url}: no way to reach it"));
+        let response = match &ask.place.via {
+            Via::Named(spki) => {
+                let (transport, _) = sources.named.ok_or_else(unreachable)?;
+                transport.send(&request, timeout, spki.as_deref())?
+            }
+            Via::Peer(rank) => {
+                let transport = sources.peer_transport.ok_or_else(unreachable)?;
+                let key = if let Some(key) = keys.get(rank) {
+                    key.clone()
+                } else {
+                    // The key is decided before the grant leaves (L-19.6-1).
+                    let peer = sources.peers.get(*rank).ok_or_else(unreachable)?;
+                    let pins = sources.peer_pins.ok_or_else(unreachable)?;
+                    let presented = transport.presented_key(peer, timeout)?;
+                    match decide_peer(peer, presented.as_deref(), pins, sources.peer_asker) {
+                        PeerDecision::Use(key) => {
+                            keys.insert(*rank, key.clone());
+                            key
+                        }
+                        PeerDecision::Skip => return Err(unreachable()),
+                    }
+                };
+                transport.send(&request, timeout, key.as_deref())?
+            }
+            Via::Mirror | Via::Server => sources
+                .mirror_transport
+                .ok_or_else(unreachable)?
+                .send(&request, timeout)?,
+        };
+        if response.status != 200 && response.status != 206 {
+            return Err(source_failure(url, response.status, &response.headers, &[]));
+        }
+        check_range(url, &response, (ask.start, ask.end), expected)?;
+        Ok(response)
     }
 
     /// One read of a file at an address that is not the server's: none of the

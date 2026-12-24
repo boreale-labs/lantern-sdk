@@ -2,14 +2,14 @@
 //! client holds of an older version and the ranges of the new one it lacks,
 //! each chunk and then the whole file checked before anything is kept.
 
-use crate::chunks::{Piece, assemble, delta_plan, read_chunk_index};
-use crate::download::{DownloadSink, Expected};
+use crate::chunks::{ChunkList, Piece, assemble, delta_plan, read_chunk_index};
+use crate::download::{DownloadSink, Expected, Verifier};
 use crate::error::{Error, Result};
 use crate::generated::models::{App, ChunksRef, Homebrew, Package};
 use crate::homebrew::check_package;
 use crate::http::content_range;
 use crate::limits::CHUNK_INDEX;
-use crate::transport::{Transport, read_body};
+use crate::transport::{Response, Transport, read_body};
 
 use super::{Call, Client, ERROR_BODY};
 
@@ -24,6 +24,40 @@ pub struct DeltaReport {
     pub ranges: usize,
     /// The file's size.
     pub size: u64,
+}
+
+/// An answer to a request for the bytes `start` to `end` of the file at
+/// `what`: `206` of exactly those, or `200` when they are the whole file
+/// (RFC 9110 § 14.2), whose `Repr-Digest`, when sent, is the document's. A
+/// source that sends the whole file for a part of it is not read further
+/// (L-22.3-3).
+pub(super) fn check_range(
+    what: &str,
+    response: &Response,
+    (start, end): (u64, u64),
+    expected: Expected<'_>,
+) -> Result<()> {
+    let bad = |why: String| Error::UnexpectedResponse {
+        message: format!("a range of {what}: {why}"),
+        status: Some(response.status),
+    };
+    let whole = response.status == 200 && start == 0 && end + 1 == expected.size;
+    if response.status != 206 && !whole {
+        return Err(bad(format!("status {}, not 206", response.status)));
+    }
+    if let Some(encoding) = response.headers.get("Content-Encoding")
+        && !encoding.eq_ignore_ascii_case("identity")
+    {
+        return Err(bad(format!("served with Content-Encoding {encoding:?}")));
+    }
+    let given = response.headers.get("Content-Range").unwrap_or("");
+    if !whole && content_range(given) != Some((start, end, expected.size)) {
+        return Err(bad(format!(
+            "Content-Range {given:?} is not bytes {start}-{end}/{}",
+            expected.size
+        )));
+    }
+    Verifier::new(expected, what).check_digest(response.headers.get("Repr-Digest"))
 }
 
 impl<T: Transport> Client<T> {
@@ -43,44 +77,59 @@ impl<T: Transport> Client<T> {
         Ok(reply.body)
     }
 
-    /// The file's bytes `start` to `end`, inclusive, and exactly those: a
-    /// `Content-Range` that is not the one asked for, an encoding, or more or
-    /// fewer bytes, is refused (L-22.3-3).
-    fn read_range(&mut self, target: &str, size: u64, start: u64, end: u64) -> Result<Vec<u8>> {
-        let want = end - start + 1;
+    /// The index `chunks` names, checked (L-22.3-1).
+    pub(super) fn chunk_index(
+        &mut self,
+        chunks: &ChunksRef,
+        expected: Expected<'_>,
+    ) -> Result<ChunkList> {
+        let raw = self.chunk_index_bytes(chunks)?;
+        read_chunk_index(&raw, chunks, expected.sha256, expected.size)
+    }
+
+    /// The answer of the server for the file's bytes `start` to `end`,
+    /// inclusive, checked but for its body.
+    pub(super) fn open_range(
+        &mut self,
+        target: &str,
+        expected: Expected<'_>,
+        start: u64,
+        end: u64,
+    ) -> Result<Response> {
         let mut call = Call::get("file", "");
         call.url = Some(target.to_owned());
         call.statuses = &[];
         call.headers.push(("Range", format!("bytes={start}-{end}")));
         call.headers.push(("Accept", "*/*".to_owned()));
         let request = self.prepare(&call, target)?;
-        let timeout = self.options.timeout;
-        let mut response = self.transport.send(&request, timeout)?;
+        let mut response = self.transport.send(&request, self.options.timeout)?;
         self.last_spki.clone_from(&response.spki);
+        if response.status >= 300 {
+            let body = read_body(&mut response.body, ERROR_BODY, "file").unwrap_or_default();
+            return Err(Self::error(
+                "file",
+                response.status,
+                &response.headers,
+                &body,
+            ));
+        }
+        check_range(target, &response, (start, end), expected)?;
+        Ok(response)
+    }
+
+    /// The file's bytes `start` to `end`, inclusive, and exactly those: a
+    /// `Content-Range` that is not the one asked for, an encoding, or more or
+    /// fewer bytes, is refused (L-22.3-3).
+    fn read_range(
+        &mut self,
+        target: &str,
+        expected: Expected<'_>,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<u8>> {
+        let mut response = self.open_range(target, expected, start, end)?;
         let bad = |why: String| Error::Integrity(format!("a range of {target}: {why}"));
-        if response.status != 206 {
-            if response.status >= 300 {
-                let body = read_body(&mut response.body, ERROR_BODY, "file").unwrap_or_default();
-                return Err(Self::error(
-                    "file",
-                    response.status,
-                    &response.headers,
-                    &body,
-                ));
-            }
-            return Err(bad(format!("status {}, not 206", response.status)));
-        }
-        if let Some(encoding) = response.headers.get("Content-Encoding")
-            && !encoding.eq_ignore_ascii_case("identity")
-        {
-            return Err(bad(format!("served with Content-Encoding {encoding:?}")));
-        }
-        let given = response.headers.get("Content-Range").unwrap_or("");
-        if content_range(given) != Some((start, end, size)) {
-            return Err(bad(format!(
-                "Content-Range {given:?} is not bytes {start}-{end}/{size}"
-            )));
-        }
+        let want = end - start + 1;
         let limit = usize::try_from(want).unwrap_or(usize::MAX);
         let data = read_body(&mut response.body, limit, "file")
             .map_err(|_| bad(format!("more than the {want} bytes asked for")))?;
@@ -155,8 +204,7 @@ impl<T: Transport> Client<T> {
         sink: &mut dyn DownloadSink,
         seeds: &[&[u8]],
     ) -> Result<Option<DeltaReport>> {
-        let raw = self.chunk_index_bytes(chunks)?;
-        let index = read_chunk_index(&raw, chunks, expected.sha256, expected.size)?;
+        let index = self.chunk_index(chunks, expected)?;
         let plan = delta_plan(&index, seeds)?;
         let reused: u64 = plan
             .iter()
@@ -179,7 +227,7 @@ impl<T: Transport> Client<T> {
             seeds,
             Some(&plan),
             &mut |start, end| {
-                let data = self.read_range(&target, expected.size, start, end)?;
+                let data = self.read_range(&target, expected, start, end)?;
                 report.ranges += 1;
                 report.read += data.len() as u64;
                 Ok(data)

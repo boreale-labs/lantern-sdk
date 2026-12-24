@@ -34,10 +34,11 @@ use lantern_protocol::download::FileSink;
 use lantern_protocol::error::Error;
 use lantern_protocol::generated::models::{App, Homebrew};
 use lantern_protocol::homebrew::{plan_install, signature_ok};
-use lantern_protocol::http_transport::{HttpOptions, HttpTransport};
+use lantern_protocol::http_transport::{HttpMirrors, HttpOptions, HttpTransport};
 use lantern_protocol::peers::Peer;
 use lantern_protocol::problem::ProblemKind;
 use lantern_protocol::signatures::DeviceKey;
+use lantern_protocol::sources::MirrorMemory;
 use lantern_protocol::static_library::{FolderSource, StaticLibrary, TransportSource};
 use serde::Deserialize;
 
@@ -242,6 +243,7 @@ fn case(name: &str) -> Option<fn(&str)> {
         "static-newer-schema" => static_newer_schema,
         "upload-chunk-size" => upload_chunk_size,
         "message-image" => message_image,
+        "sources-hostile" => sources_hostile,
         _ => return None,
     })
 }
@@ -557,6 +559,35 @@ fn mirror_wrong_bytes(name: &str) {
         .unwrap_or_else(|e| panic!("{e}: {}", h.expect()));
     assert_eq!(from, Source::Server, "{}", h.expect());
     assert_eq!(sha256_of(&dest), app.sha256);
+}
+
+fn sources_hostile(name: &str) {
+    let h = Hostile::start(name);
+    let mut c = h.client();
+    let app = first_app(&mut c);
+    let dest = dir(name).join("frost.nsp");
+    let (mirrors, memory) = (HttpMirrors::default(), MirrorMemory::new());
+    let from = c
+        .download_app_via(
+            &app,
+            &mut FileSink::new(&dest),
+            &Sources::new().with_grant_sources(&mirrors, &memory),
+        )
+        .unwrap_or_else(|e| panic!("{e}: {}", h.expect()));
+    assert_eq!(from, Source::Server, "{}", h.expect());
+    assert_eq!(sha256_of(&dest), app.sha256);
+    let got = h.wait_for(1);
+    let asked: Vec<&Seen> = got
+        .iter()
+        .filter(|r| r.path.starts_with("/source/"))
+        .collect();
+    let paths: Vec<&str> = asked.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/source/moved", "/source/half", "/source/other"]);
+    for r in asked {
+        assert!(r.grant.is_some() && r.authorization.is_none(), "{r:?}");
+    }
+    assert!(!got.iter().any(|r| r.path.starts_with("/elsewhere/")));
+    assert_eq!(got.last().unwrap().path, app.file, "{got:?}");
 }
 
 fn mirror_url_injection(name: &str) {
