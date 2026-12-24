@@ -123,7 +123,8 @@ public sealed partial class LanternServer
         }
 #pragma warning restore CA1031
 
-        var near = address is not null && PeerRules.PlainHttpToPeer(address);
+        // A proxy's address says nothing of who is behind it
+        var near = address is not null && !request.RemoteShared && PeerRules.PlainHttpToPeer(address);
         var kept = new List<GrantSource>();
         foreach (var source in named)
         {

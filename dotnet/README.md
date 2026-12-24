@@ -93,7 +93,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `LanternServer` (telemetry) | `ServerOptions.Telemetry` (`ITelemetryStore`, `MemoryTelemetry`) and `TelemetrySettings` keep what the accounts' consoles say, for the uses the server's owner names; `LanternServer.Telemetry` (`TelemetryRecords`) reads it by use, changes the settings and erases (below); `RankingsAsync` gives the week's rankings of the server's games, which are sections for its accounts |
 | `Lantern.Server.ServerAbout`, `ServerText` | What the server says of itself (SPEC.md § 4.2, `ServerOptions.About`): who provides it, a text in one or several languages, a square icon, a website, the page of the accounts; checked when the server is made |
 | `Lantern.Server.DiscoveryResponder`, `DnssdAdvertiser` | The server's announcement (SPEC.md § 4.1): the UDP datagram on port 47115 (it answers local addresses only, and not more than five a second), and the DNS-SD records of `_lantern._tcp` (probe, announce, conflict, goodbye) written to the wire by hand |
-| `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent |
+| `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent; `trustedProxies` and `secure` are for a server [behind a reverse proxy](#behind-a-reverse-proxy) |
 | `Lantern.Server.Sqlite` | What a server holds, kept in SQLite files that survive a restart: `SqliteAccounts` (the accounts, their devices and the invitations) for `ServerAuth`, `SqliteRequests` for `ServerOptions.Requests`, `SqliteSync` for `ServerOptions.Sync`, `SqliteEvents` for `EventOptions.Store`, `SqliteJournal` for the changes of a library, `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages`, `SqliteTelemetry` for `ServerOptions.Telemetry` (below) |
 
 ```csharp
@@ -418,9 +418,22 @@ var server = new LanternServer(library, new ServerOptions
 });
 ```
 
-The server keeps eight at most, leaves out (and tells `OnError`) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, `ServerRequest.Remote` must be the caller's address, not the proxy's. A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
+The server keeps eight at most, leaves out (and tells `OnError`) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, [name it](#behind-a-reverse-proxy). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
 
 `MemoryLibrary.AddFixedChunkIndexAsync` gives a file an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `ChunkRules.BuildFixedIndexAsync` makes one from any `Stream`. It is enough to check what a mirror sends; for updates, `AddChunkIndexAsync` (`lantern-cdc-1`) finds far more of what a device already holds. `ChunkRules.CheckedChunksAsync` checks a stream by an index, with no network.
+
+### Behind a reverse proxy
+
+A server remembers `ServerAuth.NonceLimit` signed requests (200,000 unless told): one key may hold a tenth of them, and one network, an IPv4 address or an IPv6 /64, a quarter or `ServerAuth.NonceNetworkLimit`; past any, `429 slow_down`. The limits of pairing and of event streams count by address too, and behind a proxy every client has the proxy's. Name it, and they count a client by its `X-Forwarded-For` address, as far as these proxies vouch for it:
+
+```csharp
+app.MapLantern(
+    server,
+    trustedProxies: ["10.0.0.0/8"], // networks or addresses; none is trusted by default
+    secure: true);                  // when the proxy ends TLS
+```
+
+An application that already calls `UseForwardedHeaders` needs neither. Two cases have no limit by network, so that a fleet behind a proxy is never locked out: a proxy you did not name, when its address is local and it sends `X-Forwarded-For` or `Forwarded` (or speaks over a Unix socket), and a named one that does not say who its client is. A client's own header never picks its address. What mounts `LanternServer` in another way gives `ServerRequest.Remote` and `RemoteShared` itself, with `TrustedProxies.Caller`.
 
 ## Examples
 

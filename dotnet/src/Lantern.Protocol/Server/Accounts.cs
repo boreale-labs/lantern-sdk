@@ -516,6 +516,13 @@ public sealed class ServerAuth
     /// </summary>
     public int NonceLimit { get; init; } = 200000;
 
+    /// <summary>
+    /// How many of them one network holds (an IPv4 address, an IPv6 /64): a quarter of <see cref="NonceLimit"/> when
+    /// <c>null</c>. Raise it where many devices come by one address; behind a proxy, name it instead
+    /// (<see cref="TrustedProxies"/>). An address known to be a proxy's has no such limit.
+    /// </summary>
+    public int? NonceNetworkLimit { get; init; }
+
     /// <summary>Who may approve on the pairing page; <c>null</c> has the application approve by <see cref="LanternServer.ApprovePairingAsync"/>.</summary>
     public IApprover? Approver { get; init; }
 
