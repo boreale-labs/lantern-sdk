@@ -549,7 +549,7 @@ impl Server {
                 "This server binds every token to a device key: send one (key: {alg: ed25519, public_key}, SPEC.md § 5.4).",
             ));
         }
-        let from = request.remote.map(limiter_key);
+        let from = self.address_of(request).remote.map(limiter_key);
         let now = self.now();
         let mut table = gate.pairings.lock();
         table.purge(now);
@@ -850,7 +850,7 @@ fieldset{{margin:1rem 0}}button{{font:inherit;margin-right:.5rem}}</style>\
         let found = if typed(code).is_empty() {
             None
         } else {
-            Some(self.pairing_by_code(code, request.remote)?)
+            Some(self.pairing_by_code(code, self.address_of(request).remote)?)
         };
         let account = self.pair_account(gate, request)?;
         let mut body = String::new();

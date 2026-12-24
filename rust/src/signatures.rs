@@ -19,6 +19,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::hash::Hash;
+use std::net::IpAddr;
 use std::sync::LazyLock;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -409,7 +411,8 @@ pub enum Take {
 /// least, SPEC.md § 5.4): a nonce is never taken twice within them. Bounded:
 /// the expired go first, and past `limit` live ones a new nonce is refused
 /// ([`Take::Full`]), never one evicted before its time. One key holds a
-/// tenth of `limit` at most.
+/// tenth of `limit` at most, and one network a quarter, whatever the number of
+/// its keys.
 #[derive(Debug)]
 pub struct NonceCache {
     keep: f64,
@@ -418,10 +421,32 @@ pub struct NonceCache {
     /// signs without end is refused alone.
     per_key: usize,
     held: HashMap<String, usize>,
+    /// The same for one network: a quarter of `limit` unless told.
+    per_network: usize,
+    held_by_network: HashMap<IpAddr, usize>,
     seen: HashSet<String>,
     /// Oldest first: every nonce is kept as long as another, so the order of
     /// insertion is the order of expiry and the expired are at the front.
-    order: VecDeque<(f64, String, String)>,
+    order: VecDeque<Kept>,
+}
+
+/// A live nonce: until when, whose, and from which network.
+#[derive(Debug)]
+struct Kept {
+    until: f64,
+    owner: String,
+    entry: String,
+    network: Option<IpAddr>,
+}
+
+/// One nonce less for `owner`.
+fn release<K: Eq + Hash>(held: &mut HashMap<K, usize>, owner: &K) {
+    if let Some(count) = held.get_mut(owner) {
+        *count -= 1;
+        if *count == 0 {
+            held.remove(owner);
+        }
+    }
 }
 
 impl Default for NonceCache {
@@ -440,24 +465,41 @@ impl NonceCache {
             limit: limit.max(1),
             per_key: (limit / 10).max(1),
             held: HashMap::new(),
+            per_network: (limit / 4).max(1),
+            held_by_network: HashMap::new(),
             seen: HashSet::new(),
             order: VecDeque::new(),
         }
     }
 
-    /// Takes a nonce. `now` is the server's clock, in seconds.
+    /// The same, where one network holds `limit` nonces at most.
+    #[must_use]
+    pub fn with_network_limit(mut self, limit: usize) -> Self {
+        self.per_network = limit.max(1);
+        self
+    }
+
+    /// Takes a nonce of no network known, which has no network's share. `now`
+    /// is the server's clock, in seconds.
     pub fn take(&mut self, key_id: &str, nonce: &str, now: f64) -> Take {
-        while let Some((until, _, _)) = self.order.front() {
-            if *until > now {
-                break;
-            }
-            if let Some((_, owner, entry)) = self.order.pop_front() {
-                self.seen.remove(&entry);
-                if let Some(count) = self.held.get_mut(&owner) {
-                    *count -= 1;
-                    if *count == 0 {
-                        self.held.remove(&owner);
-                    }
+        self.take_from(key_id, nonce, now, None)
+    }
+
+    /// Takes a nonce that comes from `network`: an IPv4 address, or the first
+    /// address of an IPv6 /64.
+    pub fn take_from(
+        &mut self,
+        key_id: &str,
+        nonce: &str,
+        now: f64,
+        network: Option<IpAddr>,
+    ) -> Take {
+        while self.order.front().is_some_and(|kept| kept.until <= now) {
+            if let Some(kept) = self.order.pop_front() {
+                self.seen.remove(&kept.entry);
+                release(&mut self.held, &kept.owner);
+                if let Some(network) = kept.network {
+                    release(&mut self.held_by_network, &network);
                 }
             }
         }
@@ -467,13 +509,23 @@ impl NonceCache {
         }
         if self.seen.len() >= self.limit
             || self.held.get(key_id).copied().unwrap_or(0) >= self.per_key
+            || network
+                .and_then(|network| self.held_by_network.get(&network))
+                .is_some_and(|held| *held >= self.per_network)
         {
             return Take::Full;
         }
         *self.held.entry(key_id.to_owned()).or_insert(0) += 1;
         self.seen.insert(entry.clone());
-        self.order
-            .push_back((now + self.keep, key_id.to_owned(), entry));
+        if let Some(network) = network {
+            *self.held_by_network.entry(network).or_insert(0) += 1;
+        }
+        self.order.push_back(Kept {
+            until: now + self.keep,
+            owner: key_id.to_owned(),
+            entry,
+            network,
+        });
         Take::Taken
     }
 
@@ -510,6 +562,9 @@ pub struct VerifyOptions<'a> {
     pub with_body: bool,
     /// The nonces taken.
     pub nonces: &'a mut NonceCache,
+    /// The network the request comes from, for its share of `nonces`
+    /// ([`NonceCache::take_from`]); `None` when it is not known, or a proxy's.
+    pub network: Option<IpAddr>,
     /// `auth.skew`, seconds ([`SKEW`] when the server announces none).
     pub skew: u64,
     /// The server's clock, Unix seconds.
@@ -641,7 +696,10 @@ pub fn verify_request(
         ));
     }
     let nonce = group(&m, 3);
-    match options.nonces.take(&kid, &nonce, options.now) {
+    match options
+        .nonces
+        .take_from(&kid, &nonce, options.now, options.network)
+    {
         Take::Taken => {}
         Take::Replayed => {
             return Err(refuse(

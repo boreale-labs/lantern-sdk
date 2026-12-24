@@ -1038,7 +1038,7 @@ impl Server {
     }
 
     /// What a stream's slot is counted against: the token, or an anonymous caller's address.
-    fn stream_key(request: &Request) -> String {
+    fn stream_key(&self, request: &Request) -> String {
         match request.headers.get("Authorization") {
             Some(header) if !header.trim().is_empty() => {
                 // The token alone: `Bearer T`, `bearer T` and `Bearer  T` are one caller (the
@@ -1051,7 +1051,10 @@ impl Server {
             }
             _ => format!(
                 "a:{}",
-                request.remote.map(|ip| ip.to_string()).unwrap_or_default()
+                self.address_of(request)
+                    .remote
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_default()
             ),
         }
     }
@@ -1105,7 +1108,7 @@ impl Server {
         });
         let wakes = hub.lock().wakes;
         let (last, ready) = self.event_start(request, since.as_deref())?;
-        let key = Self::stream_key(request);
+        let key = self.stream_key(request);
         if !hub.take(&key) {
             return Err(slow_down(
                 i64::from(hub.opts.heartbeat),
@@ -1200,7 +1203,7 @@ impl Server {
         let (examined, _) = self.event_start(request, Some(since))?;
         // A waiting poll holds a slot like a stream does, as many as a stream's (SPEC.md § 18.4),
         // counted apart.
-        let Some(slot) = hub.hold(&format!("p:{}", Self::stream_key(request))) else {
+        let Some(slot) = hub.hold(&format!("p:{}", self.stream_key(request))) else {
             return Err(slow_down(
                 i64::from(hub.opts.heartbeat),
                 &format!(

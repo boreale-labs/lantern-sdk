@@ -27,7 +27,7 @@ pub struct SourceQuery {
     /// The caller's platform, when it named one.
     pub platform: Option<String>,
     /// The caller's network address, as the server sees it
-    /// ([`Request::remote`]).
+    /// ([`Request::remote`], or what a trusted proxy says of it).
     pub address: Option<IpAddr>,
     /// The name of the caller's account; `None` without a token.
     pub account: Option<String>,
