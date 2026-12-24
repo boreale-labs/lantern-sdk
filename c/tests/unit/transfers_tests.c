@@ -88,13 +88,20 @@ static const lantern_telemetry_transfers* transfers_of(const lantern_telemetry_d
     return lantern_telemetry_get_transfers(lantern_telemetry_draft_document(draft));
 }
 
+static bool same_causes(const lantern_telemetry_slowed_by* got, const uint64_t* want)
+{
+    uint64_t counts[LANTERN_SLOW_CAUSES] = { 0 };
+    lantern_telemetry_slowed_by_get_network(got, &counts[LANTERN_SLOW_NETWORK]);
+    lantern_telemetry_slowed_by_get_limited(got, &counts[LANTERN_SLOW_LIMITED]);
+    lantern_telemetry_slowed_by_get_busy(got, &counts[LANTERN_SLOW_BUSY]);
+    lantern_telemetry_slowed_by_get_cold(got, &counts[LANTERN_SLOW_COLD]);
+    lantern_telemetry_slowed_by_get_processing(got, &counts[LANTERN_SLOW_PROCESSING]);
+    lantern_telemetry_slowed_by_get_storage(got, &counts[LANTERN_SLOW_STORAGE]);
+    return memcmp(counts, want, sizeof(counts)) == 0;
+}
+
 static bool same_group(const lantern_telemetry_transfer_group* got, const transfer_group* want)
 {
-    typedef bool (*count_of)(const lantern_telemetry_slowed_by*, uint64_t*);
-    static const count_of counts[LANTERN_SLOW_CAUSES]
-        = { lantern_telemetry_slowed_by_get_network, lantern_telemetry_slowed_by_get_limited,
-              lantern_telemetry_slowed_by_get_busy, lantern_telemetry_slowed_by_get_cold,
-              lantern_telemetry_slowed_by_get_processing, lantern_telemetry_slowed_by_get_storage };
     const lantern_str link    = lantern_telemetry_transfer_group_get_link(got);
     const lantern_str storage = lantern_telemetry_transfer_group_get_storage(got);
     uint64_t number           = 0;
@@ -103,13 +110,7 @@ static bool same_group(const lantern_telemetry_transfer_group* got, const transf
         && (want->bars < 0 || number == (uint64_t)want->bars);
     same = lantern_telemetry_transfer_group_get_downloads(got, &number) && number == want->downloads && same;
     same = lantern_telemetry_transfer_group_get_rate(got, &number) && number == want->rate && same;
-    for (size_t i = 0; i < LANTERN_SLOW_CAUSES; ++i)
-    {
-        number = 0;
-        counts[i](lantern_telemetry_transfer_group_get_slowed_by(got), &number);
-        same = number == want->slowed_by[i] && same;
-    }
-    return same;
+    return same_causes(lantern_telemetry_transfer_group_get_slowed_by(got), want->slowed_by) && same;
 }
 
 /* L-5.10-60, L-5.10-61 and L-5.10-62 */
