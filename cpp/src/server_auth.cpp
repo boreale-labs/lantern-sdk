@@ -128,8 +128,10 @@ void forget_nonces(detail::AuthRuntime& runtime, std::int64_t now)
     const auto later = [](const auto& a, const auto& b) { return a.until > b.until; };
     const auto leave = [](auto& counts, auto* count)
     {
-        if (count != nullptr && --count->second == 0)
-            counts.erase(counts.find(count->first));
+        if (count == nullptr || --count->second != 0)
+            return;
+        if (const auto found = counts.find(count->first); found != counts.end())
+            counts.erase(found);
     };
     while (!runtime.nonce_ends.empty() && runtime.nonce_ends.front().until <= now)
     {
@@ -138,7 +140,8 @@ void forget_nonces(detail::AuthRuntime& runtime, std::int64_t now)
         runtime.nonce_ends.pop_back();
         leave(runtime.nonce_counts, over.of_key);
         leave(runtime.nonce_networks, over.of_network);
-        runtime.nonces.erase(runtime.nonces.find(*over.nonce));
+        if (const auto found = runtime.nonces.find(*over.nonce); found != runtime.nonces.end())
+            runtime.nonces.erase(found);
     }
 }
 
