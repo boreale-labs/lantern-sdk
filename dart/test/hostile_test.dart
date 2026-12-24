@@ -28,6 +28,7 @@ const Map<String, String> later = {
   'mirror-url-injection': 'hostile_events_test.dart',
   'file-url-injection': 'hostile_events_test.dart',
   'public-peer': 'hostile_events_test.dart',
+  'sources-hostile': 'route_test.dart',
   'static-newer-schema': 'hostile_static_test.dart',
 };
 
@@ -375,9 +376,11 @@ void main() {
       // those still awaited in some languages, when they have their test here
       final known = listed.map((s) => s.name).toSet();
       listed.addAll(
-        (await list(
-          '--all',
-        )).where((s) => covered.contains(s.name) && !known.contains(s.name)),
+        (await list('--all')).where(
+          (s) =>
+              (covered.contains(s.name) || later.containsKey(s.name)) &&
+              !known.contains(s.name),
+        ),
       );
       expect(listed.map((s) => s.name), contains('message-image'));
       // the tests above ran first (they run in the order of the source)

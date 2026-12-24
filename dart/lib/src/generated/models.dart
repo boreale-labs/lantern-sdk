@@ -8,6 +8,7 @@
 library;
 
 import '../json.dart';
+import '../sources.dart' show readGrantSources;
 import '../vocabulary.dart' as vocabulary;
 
 /// Genres of a title or a homebrew (SPEC.md § 7.1).
@@ -3376,7 +3377,7 @@ final class Grant {
       size: req<int>(o, 'size', where, asInt),
       grant: req<String>(o, 'grant', where, asString),
       expires: req<String>(o, 'expires', where, asString),
-      sources: opt<List<GrantSource>>(o, 'sources', where, lenient((v, w) => asList<GrantSource>(v, w, GrantSource.fromJson))),
+      sources: opt<List<GrantSource>>(o, 'sources', where, readGrantSources),
       extra: extras(o, keys),
     );
   }

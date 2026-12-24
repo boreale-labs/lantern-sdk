@@ -38,8 +38,16 @@ abstract interface class DownloadSink {
   Future<void> commit();
 }
 
+/// A sink that can drop its end: what a source left of a file, some of it
+/// wrong, is then read on from the last bytes that are right, and not again
+/// from the start (SPEC.md § 19.7).
+abstract interface class TruncatingSink implements DownloadSink {
+  /// Keeps the first [size] bytes it holds, and drops the others.
+  Future<void> truncate(int size);
+}
+
 /// A sink in memory.
-final class MemorySink implements DownloadSink {
+final class MemorySink implements TruncatingSink {
   final BytesBuilder _data = BytesBuilder(copy: false);
   bool _done = false;
 
@@ -65,6 +73,12 @@ final class MemorySink implements DownloadSink {
   Future<void> reset() async {
     _data.clear();
     _done = false;
+  }
+
+  @override
+  Future<void> truncate(int size) async {
+    final kept = _data.takeBytes();
+    _data.add(Uint8List.sublistView(kept, 0, size));
   }
 
   @override

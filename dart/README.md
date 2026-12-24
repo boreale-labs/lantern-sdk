@@ -303,6 +303,54 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   Asking the user before the first one and before a restore, and keeping tokens
   and keys out of it, are the app's; a console paired before must be paired again
   to hold the scope.
+- **Mirrors that ask for a grant** (SPEC.md § 19.7): a server may name, in the
+  answer to a file's grant, mirrors that serve it to whoever holds the grant.
+  With `Sources.sourceTransport`, `downloadAppVia` tries those first; the server
+  is always the last source, so its own answer is the only error:
+
+  ```dart
+  final mirrors = IoSourceTransport();  // one for the application (io.dart)
+  final memory = MirrorMemory();        // one per server: what is learnt of them, for an hour
+  final from = await client.downloadAppVia(
+    app,
+    FileSink('frostline.nsz'),
+    Sources(sourceTransport: mirrors, memory: memory),
+  ); // Source.named, peer, mirror or server
+  ```
+
+  - The file is read as ranges of 64 MiB, and each chunk checked by the server's
+    index (the app's `chunks`) before it is written: a mirror that fails costs
+    one chunk, and the next one goes on from there. After a cut, the next call
+    checks what the sink holds and reads the rest (a sink of your own says it can
+    drop its end with `TruncatingSink`; another one starts again). A file without
+    an index is checked at its end, and read again without the mirrors that gave
+    it when it is wrong.
+  - A mirror that lies is left at once, and for an hour for other files; one that
+    refuses, redirects, stops, says nothing for 10 seconds or slows down is left
+    for this file. After a `403`, another grant is asked for, once.
+  - From 100 MB, the first three are measured with bytes the file needs anyway,
+    and another than the first is kept only when it is twice as fast.
+  - A mirror gets the grant and nothing else. When the server gives its `spki`,
+    that key is what its certificate must have; otherwise the CA store decides,
+    and nobody is asked. A browser cannot check an `spki`: on the web, implement
+    `SourceTransport` and refuse a mirror that has one.
+  - `downloadPackageVia`, and the `sources` of `downloadAppWithSeeds` and
+    `downloadPackageWithSeeds`, read from the same places.
+
+  An installer that takes a file as it comes (§ 22.5) uses `readAppChecked`:
+  whole chunks, each checked before it is given. What it installs becomes final
+  only once the call is done:
+
+  ```dart
+  try {
+    await client.readAppChecked(app, sources, install.write);
+    await install.commit();
+  } on DocumentException {
+    // before any chunk: no index to check by, use downloadAppVia
+  } on LanternException {
+    await install.undo(); // IntegrityException: the whole file is not the document's
+  }
+  ```
 - **Static libraries** (SPEC.md § 21): `StaticLibrary.open` reads one from a
   `TransportSource` (a web host) or a `FolderSource` (`io.dart`); `findLibrary`
   tells a server from a static library at an address. A newer `schema` is a
@@ -546,7 +594,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `peers` (§ 19: the signed grants, from a seed or a key it draws), `sync`
   (§ 20: the collections of an account, merged item by item, over a `SyncStore`
   that `MemorySyncStore` implements) and `deltas` (§ 22: the chunk indexes a
-  `MemoryLibrary` cuts with `addChunkIndex`). Answers are coded in br, zstd or
+  `MemoryLibrary` cuts with `addChunkIndex`; `fixed: true` cuts by
+  `lantern-fixed-1` (§ 22.4), in one read of the file, which is enough to check
+  what a mirror sends, while `lantern-cdc-1` finds far more of what a device
+  already holds). Answers are coded in br, zstd or
   gzip, the client's choice. `server_io.dart` also has the two answers of
   discovery (§ 4.1): `DiscoveryResponder` (UDP 47115, local addresses only, ten
   replies a second at most to an address) and `DnssdAdvertiser`
@@ -556,6 +607,24 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   conformance suite passes against the demo at every level, anonymous and
   paired, with discovery asked for. A stream that the client closed is noticed at
   the next heartbeat when it runs over `shelf`.
+  `PeersOptions.sources` names the mirrors of a grant (§ 19.7):
+
+  ```dart
+  PeersOptions(
+    seed: seed, // for grants alone
+    sources: (q) => spread([ // the least busy first, and not the same one for everybody
+      for (final m in mirrors)
+        if (m.checked.contains(q.sha256)) // only one that holds these bytes and checked them
+          GrantSource(url: '${m.url}/v1/blobs/sha256/${q.sha256}', spki: m.spki, load: m.load),
+    ], q),
+  )
+  ```
+
+  The server keeps eight at most, leaves out an address or an `spki` that is not
+  one (`onError` is told), and names a private address to a caller of a private
+  network alone, by `ServerRequest.remote`. A function that throws costs no
+  grant. This library has no mirror program; `python -m lantern.peer --mirror` is
+  one.
 - **The errors** are all a `LanternException` (`DocumentException`,
   `ProblemException`, `PinMismatchException`…); nothing else is thrown on
   purpose.

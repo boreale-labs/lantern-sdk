@@ -57,6 +57,9 @@ OBJECT = "Map<String, Object?>"
 # (SPEC.md § 6.1, vectors/min-system.json), and so for the others: the Python generator's list.
 LENIENT = py.IGNORED
 
+# The fields read by a function of the library's own: its name, and the library it is in.
+OWN = {("Grant", "sources"): ("readGrantSources", "../sources.dart")}
+
 
 def w(t: Any, v: str) -> str:
     """The expression that writes `v`, a value of type `t`, as JSON."""
@@ -200,6 +203,7 @@ class DartGenerator(py.Generator):  # type: ignore[misc]
             "library;",
             "",
             "import '../json.dart';",
+            *(f"import '{path}' show {name};" for name, path in OWN.values()),
             "import '../vocabulary.dart' as vocabulary;",
             "",
         ]
@@ -278,7 +282,8 @@ class DartGenerator(py.Generator):  # type: ignore[misc]
         out += [f"  factory {model.name}.fromJson(Object? data, [String where = {quote(model.name)}]) {{", "    final o = asObject(data, where);", f"    return {model.name}("]
         for f, name in params:
             fn = "req" if f.required else "opt"
-            reader = f"lenient({f.type.reader})" if (model.name, f.key) in LENIENT else f.type.reader
+            own = OWN.get((model.name, f.key))
+            reader = own[0] if own else f"lenient({f.type.reader})" if (model.name, f.key) in LENIENT else f.type.reader
             out.append(f"      {name}: {fn}<{f.type.annotation}>(o, {quote(f.key)}, where, {reader}),")
         out.append("      extra: extras(o, keys),")
         if nullables:

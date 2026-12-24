@@ -7,6 +7,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:lantern_protocol/lantern_protocol.dart';
@@ -287,6 +288,55 @@ void main() {
         reason: '${testCase['name']}',
       );
     }
+  });
+
+  // L-22.4-1
+  test('the fixed chunker cuts and refuses as the vectors say', () async {
+    final fixed = obj(vectors()['fixed']);
+    for (final raw in arr(fixed['cases'])) {
+      final testCase = obj(raw);
+      final name = '${testCase['name']}';
+      final data = fileOf(testCase, original());
+      final size = obj(testCase['chunker'])['size']! as int;
+      // In parts that end anywhere
+      final (list, index) = await buildFixedIndex(
+        Stream.fromIterable([
+          for (var at = 0; at < data.length; at += 99991)
+            data.sublist(at, min(at + 99991, data.length)),
+        ]),
+        size,
+      );
+      expect(utf8.decode(index), testCase['index'], reason: name);
+      expect(list.sha256, testCase['file_sha256'], reason: name);
+      final reference = chunksRefFor('v1/chunks/x', index);
+      expect(reference.sha256, testCase['index_sha256'], reason: name);
+      final read = readChunkIndex(index, reference, list.sha256, data.length);
+      expect(read.alg, fixedChunkerAlgorithm);
+      expect(read.chunks, list.chunks, reason: name);
+      // A client cuts what it holds as the index was cut
+      expect(
+        deltaPlan(read, [data]).every((p) => p.piece.fromSeed),
+        isTrue,
+        reason: name,
+      );
+    }
+    for (final raw in arr(fixed['refused'])) {
+      final testCase = obj(raw);
+      expect(
+        () => readChunkIndex(
+          Uint8List.fromList(utf8.encode(testCase['index']! as String)),
+          ChunksRef.fromJson(testCase['chunks']),
+          testCase['file_sha256']! as String,
+          testCase['file_size']! as int,
+        ),
+        throwsA(isA<DocumentException>()),
+        reason: '${testCase['name']}',
+      );
+    }
+    await expectLater(
+      buildFixedIndex(const Stream.empty(), 65537),
+      throwsA(isA<DocumentException>()),
+    );
   });
 
   test('reads an index with a field it does not know, and not a newer one', () {

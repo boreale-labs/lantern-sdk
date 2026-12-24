@@ -8,10 +8,10 @@ final class DeltaReport {
   /// The bytes taken from the seeds.
   final int reused;
 
-  /// The bytes read from the server, in [ranges] requests.
+  /// The bytes read, in [ranges] ranges.
   final int read;
 
-  /// The range requests made.
+  /// The ranges read.
   final int ranges;
 
   /// The file's size.
@@ -41,47 +41,60 @@ extension ClientDeltas on Client {
     return reply.body;
   }
 
-  /// The file's bytes [start] to [end], inclusive, and exactly those: a
-  /// `Content-Range` that is not the one asked for, an encoding, or more or
-  /// fewer bytes, is refused (L-22.3-3).
-  Future<Uint8List> _readRange(
+  /// The index [chunks] names, checked (L-22.3-1).
+  Future<ChunkList> _chunkIndex(ChunksRef chunks, Expected expected) async =>
+      readChunkIndex(
+        await _chunkIndexBytes(chunks),
+        chunks,
+        expected.sha256,
+        expected.size,
+      );
+
+  /// The answer of the server for the file's bytes [start] to [end],
+  /// inclusive, checked but for its body.
+  Future<Response> _openRange(
     String target,
-    int size,
+    Expected expected,
     int start,
     int end,
   ) async {
-    final want = end - start + 1;
     final call = _Call('file', '')
       ..url = target
       ..headers.addAll([('Range', 'bytes=$start-$end'), ('Accept', '*/*')]);
     final request = await _prepare(call, target);
     final response = await transport.send(request, timeout: _options.timeout);
     _lastSpki = response.spki;
+    if (response.status >= 300) {
+      Uint8List body;
+      try {
+        body = await readBody(response.body, _errorBody, 'file');
+      } on LanternException {
+        body = Uint8List(0);
+      }
+      throw Client._error('file', response.status, response.headers, body);
+    }
+    try {
+      _checkRange(target, response, expected, start, end);
+    } on LanternException {
+      _drop(response);
+      rethrow;
+    }
+    return response;
+  }
+
+  /// The file's bytes [start] to [end], inclusive, and exactly those: a
+  /// `Content-Range` that is not the one asked for, an encoding, or more or
+  /// fewer bytes, is refused (L-22.3-3).
+  Future<Uint8List> _readRange(
+    String target,
+    Expected expected,
+    int start,
+    int end,
+  ) async {
+    final want = end - start + 1;
+    final response = await _openRange(target, expected, start, end);
     IntegrityException bad(String why) =>
         IntegrityException('a range of $target: $why');
-    if (response.status != 206) {
-      if (response.status >= 300) {
-        Uint8List body;
-        try {
-          body = await readBody(response.body, _errorBody, 'file');
-        } on LanternException {
-          body = Uint8List(0);
-        }
-        throw Client._error('file', response.status, response.headers, body);
-      }
-      await _discard(response);
-      throw bad('status ${response.status}, not 206');
-    }
-    final encoding = response.headers['Content-Encoding'];
-    if (encoding != null && encoding.toLowerCase() != 'identity') {
-      await _discard(response);
-      throw bad('served with Content-Encoding "$encoding"');
-    }
-    final given = response.headers['Content-Range'] ?? '';
-    if (contentRange(given) != (start, end, size)) {
-      await _discard(response);
-      throw bad('Content-Range "$given" is not bytes $start-$end/$size');
-    }
     final Uint8List data;
     try {
       data = await readBody(response.body, want, 'file');
@@ -105,6 +118,11 @@ extension ClientDeltas on Client {
   /// the family, the index is not usable, no chunk was found in the seeds, or
   /// a range or a chunk failed. Nothing of a failed attempt stays in the sink.
   ///
+  /// With [sources], what the seeds lack, or the whole file, is read where
+  /// [ClientSources.downloadVia] reads: the mirrors the server names in the
+  /// file's grant (§ 19.7), the peers, the file's [mirrors], and last the
+  /// server. A source that fails a range is left for this file.
+  ///
   /// Throws as [download] does, when the whole file is read; a
   /// [PinMismatchException] or an [InsecureTransportException] at once.
   Future<DeltaReport?> downloadWithSeeds(
@@ -112,21 +130,46 @@ extension ClientDeltas on Client {
     ChunksRef? chunks,
     Expected expected,
     DownloadSink sink,
-    List<Uint8List> seeds,
-  ) async {
-    if (chunks == null || seeds.isEmpty) {
-      await download(url, sink, expected, resume: false);
+    List<Uint8List> seeds, {
+    Sources? sources,
+    List<Mirror> mirrors = const <Mirror>[],
+  }) async {
+    Future<DeltaReport?> whole() async {
+      if (sources == null) {
+        await download(url, sink, expected, resume: false);
+      } else {
+        await sink.reset();
+        await downloadVia(
+          url,
+          mirrors,
+          expected,
+          sink,
+          sources,
+          chunks: chunks,
+        );
+      }
       return null;
+    }
+
+    if (chunks == null || seeds.isEmpty) {
+      return whole();
     }
     if (_hello == null) {
       await handshake();
     }
     if (_hello?.features['deltas'] == 0) {
-      await download(url, sink, expected, resume: false);
-      return null;
+      return whole();
     }
     try {
-      final report = await _deltaAttempt(url, chunks, expected, sink, seeds);
+      final report = await _deltaAttempt(
+        url,
+        chunks,
+        expected,
+        sink,
+        seeds,
+        sources,
+        mirrors,
+      );
       if (report != null) {
         return report;
       }
@@ -139,8 +182,7 @@ extension ClientDeltas on Client {
       // is read whole (L-22.3-4).
     }
     await sink.reset();
-    await download(url, sink, expected, resume: false);
-    return null;
+    return whole();
   }
 
   /// One attempt: `null` when it finds nothing to reuse.
@@ -150,9 +192,10 @@ extension ClientDeltas on Client {
     Expected expected,
     DownloadSink sink,
     List<Uint8List> seeds,
+    Sources? sources,
+    List<Mirror> mirrors,
   ) async {
-    final raw = await _chunkIndexBytes(chunks);
-    final index = readChunkIndex(raw, chunks, expected.sha256, expected.size);
+    final index = await _chunkIndex(chunks, expected);
     final plan = deltaPlan(index, seeds);
     final reused = plan
         .where((p) => p.piece.fromSeed)
@@ -161,6 +204,15 @@ extension ClientDeltas on Client {
       return null;
     }
     final target = _join(url, 'download');
+    final reading = sources == null
+        ? null
+        : _reading(
+            url,
+            mirrors,
+            expected,
+            sources,
+            await _grantFor(expected, sources),
+          );
     await sink.reset();
     var read = 0;
     var ranges = 0;
@@ -169,7 +221,9 @@ extension ClientDeltas on Client {
       seeds,
       plan,
       (start, end) async {
-        final data = await _readRange(target, expected.size, start, end);
+        final data = reading == null
+            ? await _readRange(target, expected, start, end)
+            : await _readPart(reading, index, start, end);
         ranges++;
         read += data.length;
         return data;
@@ -187,6 +241,28 @@ extension ClientDeltas on Client {
     );
   }
 
+  /// The file's bytes [start] to [end], inclusive, by a route: each chunk is
+  /// checked as it comes, and a source that fails is left for the next one,
+  /// which is asked for the rest alone.
+  Future<Uint8List> _readPart(
+    _Reading reading,
+    ChunkList index,
+    int start,
+    int end,
+  ) async {
+    final data = BytesBuilder(copy: false);
+    final reader = FileReader.part(
+      reading.expected,
+      index,
+      start,
+      end + 1,
+      reading.route,
+      reading.pace,
+    );
+    await reading.read(reader, (chunk) async => data.add(chunk));
+    return data.takeBytes();
+  }
+
   /// An app's file saved with the chunks [seeds] hold of an older version (see
   /// [downloadWithSeeds]). The system is checked before the chunk index is
   /// read, as [downloadApp] does.
@@ -197,12 +273,14 @@ extension ClientDeltas on Client {
   /// (L-6.1-8) and [onSystem] is told, with both versions; it answers `false`
   /// to stop. With none, a floor goes on and an exact version is refused
   /// (L-6.1-9). Throws a [SystemTooOldException] for an app not downloaded.
+  /// [sources]: where to read from before the server.
   Future<DeltaReport?> downloadAppWithSeeds(
     App app,
     DownloadSink sink,
     List<Uint8List> seeds, {
     String? system,
     SystemAsk? onSystem,
+    Sources? sources,
   }) async {
     await checkSystemBeforeDownload(app.minSystem, system, onSystem);
     if (app.size < 0) {
@@ -214,12 +292,14 @@ extension ClientDeltas on Client {
       Expected(sha256: app.sha256, size: app.size),
       sink,
       seeds,
+      sources: sources,
+      mirrors: app.mirrors ?? const <Mirror>[],
     );
   }
 
   /// A homebrew package's file saved with the chunks [seeds] hold of an older
   /// version, after the checks of [checkPackage] (manifest, signature) and
-  /// before a byte is written.
+  /// before a byte is written. [sources]: where to read from before the server.
   ///
   /// Throws a [DocumentException] or an [IntegrityException] from the
   /// package's checks, then as [downloadWithSeeds].
@@ -227,8 +307,9 @@ extension ClientDeltas on Client {
     Homebrew entry,
     Package package,
     DownloadSink sink,
-    List<Uint8List> seeds,
-  ) async {
+    List<Uint8List> seeds, {
+    Sources? sources,
+  }) async {
     await checkPackage(entry, package);
     if (package.size < 0) {
       throw const DocumentException('a negative size', 'size');
@@ -239,6 +320,8 @@ extension ClientDeltas on Client {
       Expected(sha256: package.sha256, size: package.size),
       sink,
       seeds,
+      sources: sources,
+      mirrors: package.mirrors ?? const <Mirror>[],
     );
   }
 }

@@ -96,6 +96,7 @@ typedef Seen = ({
   String method,
   String path,
   String? authorization,
+  String? grant,
   bool injected,
 });
 
@@ -135,6 +136,8 @@ final class Hostile extends Served {
           authorization:
               (jsonDecode(line) as Map<Object?, Object?>)['authorization']
                   as String?,
+          grant:
+              (jsonDecode(line) as Map<Object?, Object?>)['grant'] as String?,
           injected:
               (jsonDecode(line) as Map<Object?, Object?>)['injected'] == true,
         ),

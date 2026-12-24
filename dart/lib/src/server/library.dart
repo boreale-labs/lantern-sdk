@@ -9,7 +9,13 @@ import 'dart:convert' show utf8;
 import 'dart:io' as io;
 import 'dart:typed_data';
 
-import '../chunks.dart' show buildChunkIndex, chunksRefFor;
+import '../chunks.dart'
+    show
+        ChunkList,
+        buildChunkIndex,
+        buildFixedIndex,
+        chunksRefFor,
+        fixedChunkSize;
 import '../client.dart' show Entropy, secureEntropy;
 import '../consoles.dart' show consoleName;
 import '../digest.dart' show Sha256Sink, sha256Hex;
@@ -484,12 +490,19 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
   Future<Uint8List?> chunks(String sha256) async => _chunks[sha256];
 
   /// Writes the chunk index (SPEC.md § 22.1) of the app with [id]: the file is
-  /// cut as `lantern-cdc-1` cuts it (by [chunkerSize], one of the chunker's,
+  /// cut as `lantern-cdc-1` cuts it, or, when [fixed], as `lantern-fixed-1`
+  /// does (§ 22.4: read once and never held whole, chunks of 4 MiB by default,
+  /// for a file whose versions share nothing) (by [chunkerSize], one of the chunker's,
   /// else the smallest that keeps its chunks about 16,384), the app gives its
   /// `chunks`, and the family `deltas` is offered. The app as served is
   /// returned; an empty file has none. Throws an [ArgumentError] for an app the
-  /// library does not hold, or a file no index can describe.
-  Future<App> addChunkIndex(String id, {int? chunkerSize}) async {
+  /// library does not hold, a file no index can describe, or one that is not
+  /// what its app says.
+  Future<App> addChunkIndex(
+    String id, {
+    int? chunkerSize,
+    bool fixed = false,
+  }) async {
     final at = _apps.indexWhere((a) => a.id == id);
     if (at < 0) {
       throw ArgumentError('no app $id');
@@ -499,16 +512,29 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     if (file == null || file.size == 0) {
       return app;
     }
-    final data = BytesBuilder(copy: false);
-    await for (final chunk in file.open(0, file.size)) {
-      data.add(chunk);
-    }
-    final bytes = data.takeBytes();
+    final ChunkList list;
     final Uint8List raw;
     try {
-      raw = buildChunkIndex(Uint8List.fromList(bytes), chunkerSize).$2;
+      if (fixed) {
+        (list, raw) = await buildFixedIndex(
+          file.open(0, file.size),
+          chunkerSize ?? fixedChunkSize,
+        );
+      } else {
+        final data = BytesBuilder(copy: false);
+        await for (final chunk in file.open(0, file.size)) {
+          data.add(chunk);
+        }
+        (list, raw) = buildChunkIndex(
+          Uint8List.fromList(data.takeBytes()),
+          chunkerSize,
+        );
+      }
     } on DocumentException catch (error) {
       throw ArgumentError(error.message);
+    }
+    if (list.sha256 != app.sha256) {
+      throw ArgumentError('the file of $id is not the one its app names');
     }
     _chunks[app.sha256] = raw;
     final indexed = _rebuilt(
