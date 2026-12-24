@@ -131,6 +131,28 @@ struct lantern_system_decider final : lantern::SystemDecider, CallbackHolder<lan
     [[nodiscard]] bool proceed(const lantern::SystemCheck& check, const lantern::AppMinSystem& want) override;
 };
 
+// The app's PaceWatch, over the callbacks of the lantern_pace_watch that holds it.
+class PaceCalls final : public lantern::PaceWatch
+{
+  public:
+    explicit PaceCalls(const lantern_pace_callbacks* callbacks) noexcept
+        : callbacks_(callbacks)
+    {
+    }
+    void heard(const lantern::PaceHeard& said) override;
+    [[nodiscard]] bool pause(std::chrono::milliseconds time) override;
+
+  private:
+    const lantern_pace_callbacks* callbacks_;
+};
+
+// Apart from it: a PaceWatch is no pure interface, it sleeps by itself.
+struct lantern_pace_watch final : CallbackHolder<lantern_pace_callbacks>
+{
+    using CallbackHolder::CallbackHolder;
+    PaceCalls watch { &callbacks() };
+};
+
 // The app's pins and its screen (§ 19.6), and the library's decision over them.
 struct lantern_peer_trust final : lantern::PeerPinStore,
                                   lantern::PeerPrompter,

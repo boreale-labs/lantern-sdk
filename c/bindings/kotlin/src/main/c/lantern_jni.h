@@ -22,6 +22,14 @@ typedef struct native_client
     lantern_transport* lantern_transport;
     lantern_random* random;
     lantern_client* client;
+    /* Transfers.kt's PaceBox over the app's PaceWatch, another global
+     * reference; NULL: none. What it threw ends the download, and is thrown
+     * again once the call returned. */
+    jobject pace;
+    lantern_pace_watch* lantern_pace;
+    jmethodID pace_heard;
+    jmethodID pace_pause;
+    jthrowable pace_thrown;
     /* The pages of messages read since the first one, and the saves of the
      * last list: what is asked of one of them by its id needs the document */
     lantern_messages** pages;
@@ -33,6 +41,8 @@ void throw_error(JNIEnv* env, const lantern_error* error);
 /* Throws an error of the binding's own. */
 void throw_status(JNIEnv* env, lantern_status status, const char* detail);
 void forget_messages(native_client* native);
+/* The client's lantern_pace_watch, over `pace` (lantern_jni_transfers.c) */
+lantern_status make_pace_watch(JNIEnv* env, native_client* native, jobject pace, lantern_error* error);
 
 /* A Java string as UTF-8, NULL for null; released with release_text */
 const char* text_of(JNIEnv* env, jstring text);

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 39).
+specification's **draft 0.11** (C API version 40).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -168,6 +168,10 @@ runs on, the account and its messages, writes one, and signs out. Beside it:
 - `Sources.swift`: a file from the mirrors its grant names, then from the
   server: whole, stopped and resumed, or by the chunks an installer needs. The
   app's `MirrorTransport` asks the mirrors, apart from its `Transport`.
+- `Transfers.swift`: what the server and its mirrors say of their own pace, to
+  the app's `PaceWatch`, which can also cancel the wait for a server that asks
+  to come back later; a `MeasuredDownload`, its cause and what telemetry tells
+  of several.
 - `Telemetry.swift`: what to ask, the agreement as the JSON the app keeps, a
   document with only what was agreed to, and the stop of a use, of a section or
   of all of it.
@@ -192,9 +196,9 @@ that calls `handle()` in the process. Like the C server, it must not call
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
 stack, errors as exceptions), with `Messages.kt`, `Saves.kt`, `Sections.kt`,
-`Sources.kt` and `Telemetry.kt` for the same calls as the Swift files of these
-names, and its JNI side (`lantern_jni.c`, `lantern_jni_account.c`,
-`lantern_jni_sources.c`, `lantern_jni_telemetry.c`), one native method per call. Names and messages
+`Sources.kt`, `Transfers.kt` and `Telemetry.kt` for the same calls as the Swift
+files of these names, and its JNI side (`lantern_jni.c`, `lantern_jni_account.c`,
+`lantern_jni_sources.c`, `lantern_jni_telemetry.c`, `lantern_jni_transfers.c`), one native method per call. Names and messages
 cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
 another way. It is a Gradle
 build too: the CI (`kotlin` in `c.yml`) compiles the files with warnings as
@@ -393,6 +397,7 @@ where it is given a `lantern_error`.
 | `lantern_pin_store` | Homebrew authors' keys (§ 8.4) |
 | `lantern_peer_trust` | The peers' pins, by peer uid, and the user's choice for a peer that is not known (§ 19.6); without one, every peer is refused |
 | `lantern_system_decider` | Told that the device's system is older than an app's `min_system` (§ 6.1), before its download |
+| `lantern_pace_watch` | What slows the files a client reads, and the waits a server asks for ([below](#what-slows-a-download)) |
 | `lantern_deprecation_log` | Each `Deprecation` a server sends (§ 3.4) |
 | `lantern_download_sink`, `lantern_upload_source` | Where a download goes, where an upload reads |
 | `lantern_data_probe` | What a port finds of its data on the device (§ 8.6) |
@@ -930,6 +935,63 @@ lantern_client_download_with_sources(client, file, state, sink, stop, &error);  
   `lantern_trust`'s pin, which is the server's own key. It follows no redirect,
   and gives up after `patience_ms` without a byte.
 
+## What slows a download
+
+Since version 40. `lantern_client_config.pace` hears what the server and its
+mirrors say of their own pace (`Lantern-Pace`, § 6.7) as the bytes of each
+request begin. With it, a download also waits for a server that asks to come
+back later (`429`, or `503` with `Retry-After`: Annex B.2), the time it says or
+longer, `longest_wait_s` in all without a byte (ten minutes). Without it, or
+past that, the call fails with `http_status` and `retry_after`, since nobody
+could cancel the wait.
+
+```c
+static void heard(void* user, const lantern_pace_heard* said)    /* on the thread that downloads */
+{
+    screen* s = user;
+    if (said->wait_ms != 0)
+        screen_later(s, said->wait_ms);          /* once a second while it waits */
+    else if (said->from != LANTERN_BYTES_FROM_PEER)
+        s->pace = said->pace;                    /* LANTERN_PACE_NONE when it says nothing */
+}
+
+lantern_pace_callbacks callbacks = LANTERN_INIT(lantern_pace_callbacks);
+callbacks.user  = screen;
+callbacks.heard = heard;
+callbacks.pause = NULL;                          /* it sleeps; yours returns false to give the download up */
+lantern_pace_watch* watch = NULL;
+lantern_pace_watch_create(&callbacks, NULL, &watch, &error);
+config.pace = watch;                             /* borrowed: it outlives the client */
+```
+
+It is a hint for people: show it only once the app saw for itself that it waits
+for the network, and not its own work or the storage. A `lantern_stop` ends a
+wait too.
+
+An app that measures its downloads has the cause of each, for its own advice,
+and the section `transfers` of [telemetry](#telemetry), for a user who agreed
+to it:
+
+```c
+lantern_measured_download done = { 0 };
+done.bytes     = received;                       /* from this server and its mirrors, never from a peer */
+done.lasted_ms = lasted;                         /* without the pauses, the sleep and the waits asked for */
+done.spent_ms[lantern_slow_cause_of(&screen->pace)] = waiting_for_bytes;
+done.spent_ms[LANTERN_SLOW_PROCESSING]              = decrypting;
+done.spent_ms[LANTERN_SLOW_STORAGE]                 = writing;
+done.week    = week;                             /* lantern_iso_week() of the day it ended */
+done.link    = LANTERN_TRANSFER_LINK_WIFI;
+done.storage = LANTERN_TRANSFER_STORAGE_CARD;
+
+lantern_slow_cause cause;
+if (lantern_download_slowed_by(&done, &cause) && cause == LANTERN_SLOW_STORAGE)
+    advise_another_card();                       /* 70 % of the time or more */
+if (lantern_download_counts(&done))              /* 200 MB and 60 s at least */
+    keep(&done);                                 /* LANTERN_TRANSFER_WEEKS of them, on the device */
+
+lantern_telemetry_draft_set_transfers(draft, this_week, kept, kept_count, &error);
+```
+
 ## The account, its messages and the console
 
 Since version 27.
@@ -1039,6 +1101,8 @@ if (may_send && lantern_client_send_telemetry(client, console, "org.example.shel
 - **The document** is a `lantern_telemetry_draft`, filled with what the console could read: a section that is not set is
   not known, and one set to nothing is empty. `lantern_telemetry_plan_prepare()` removes what the user did not agree to.
   Send it once a day at most.
+- **How fast it downloads** is the section `transfers`, since version 40, for an app that
+  [measures its downloads](#what-slows-a-download). One that does not leaves it out of what it asks its user for.
 - **To stop** a use, a section or all of it: `lantern_client_stop_telemetry()`, which erases what the server kept, then
   `lantern_telemetry_agreement_stop()`. `LANTERN_CODE_GONE` to a document that is sent says that they stopped it
   elsewhere: `lantern_telemetry_agreement_stop_all()`, and nothing asks again.
@@ -1088,7 +1152,7 @@ options.telemetry_settings = &settings;
   changes them while it runs, and erases at once what is no longer offered. Without a use, telemetry is off, and its
   users still read and erase what is kept. Your HTTP server must take a body of `size` bytes (1 MiB by default).
 - **What slows the consoles' downloads** is the section `LANTERN_TELEMETRY_SECTION_TRANSFERS` (since version 38), asked
-  for with the others when `sections` is 0. A client of this API cannot fill it yet.
+  for with the others when `sections` is 0. A client fills it [from what it measured](#what-slows-a-download).
 - **Your own pages** read for one use, and get only what each user agreed to it: `lantern_server_telemetry()` the
   entries, `lantern_server_telemetry_document()` a document, `lantern_server_telemetry_history()` what changed. Call
   `lantern_server_sweep_telemetry()` once a day: it erases what is too old on a server that nobody asks.
@@ -1402,8 +1466,9 @@ the reference server.
   peers' peer-pinning and min-system, draft 0.11's consoles and server-icon) written
   as a C header by `tests/support/vectors.py`; an allocator that counts,
   back to zero; structs of an older header; and the mirrors of a grant that
-  serve, lie, refuse or show another key (`sources_tests.c`). Linked once against the shared
-  library (what it exports is enough) and once against the static one.
+  serve, lie, refuse or show another key (`sources_tests.c`); what slows a
+  download, by the vectors, and a server that says later (`transfers_tests.c`).
+  Linked once against the shared library (what it exports is enough) and once against the static one.
 - **Integration** (`tests/integration/`): the C API against the
   specification's reference server on loopback, started by
   `cpp/tests/integration/run_server.py`, through a transport of callbacks:
@@ -1473,5 +1538,5 @@ the reference server.
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
 | `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) and keeps its state in a folder (`--state`, `folder_blobs.h`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors, telemetry, a small server), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors, what slows them, telemetry, a small server), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

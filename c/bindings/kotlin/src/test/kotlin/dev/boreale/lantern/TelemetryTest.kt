@@ -19,7 +19,7 @@ private fun offered(hello: String) = hello
     .replace("\"telemetry\": 0", "\"telemetry\": 1")
     .replace(
         "\"limits\": {",
-        """"telemetry":{"sections":["system","apps","homebrew","play"],"uses":["view","messages","rankings","history"]},
+        """"telemetry":{"sections":["system","apps","homebrew","play","transfers"],"uses":["view","messages","rankings","history"]},
         "limits": {"telemetry_size": 65536, "telemetry_history_days": 30, "rankings_accounts": 5,""",
     )
 
@@ -75,7 +75,7 @@ class TelemetryTest {
             assertEquals("PUT", request.method)
             assertTrue("sys-lamp \uD83D\uDCA1" in request.text && "\"2026-W51\":340" in request.text, request.text)
             assertTrue("\"homebrew\":[]" in request.text, request.text) // known, and nothing in it
-            assertFalse("\"apps\"" in request.text.replace("\"refused\":[\"apps\"]", ""), request.text)
+            assertFalse("\"apps\"" in request.text.replace("\"refused\":[\"apps\",\"transfers\"]", ""), request.text)
             // They stopped that use elsewhere: it is not in the agreement any more
             assertEquals(setOf(TelemetryUse.VIEW), it.planTelemetry(sent.agreement).send?.uses)
         }

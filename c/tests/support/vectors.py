@@ -164,6 +164,85 @@ def telemetry(lines, vectors):
     lines.append("")
 
 
+def transfers(lines, vectors):
+    """§ 6.7 and § 5.10: what a client reads of Lantern-Pace, and what slows its downloads (transfers.json)."""
+    causes = ["network", "limited", "busy", "cold", "processing", "storage"]
+    week = c_string("2026-W52")
+
+    def download(value):
+        spent = ", ".join(str(value["spent"].get(cause, 0) * 1000) for cause in causes)
+        link = ["", "wifi", "wired"].index(value.get("link", ""))
+        storage = ["", "internal", "card"].index(value.get("storage", ""))
+        bars = f"true, {value['bars']}" if "bars" in value else "false, 0"
+        return f"{{ {value['bytes']}, {value['seconds'] * 1000}, {{ {spent} }}, {week}, {link}, {storage}, {bars} }}"
+
+    def group(value):
+        slowed = ", ".join(str(value["slowed_by"].get(cause, 0)) for cause in causes)
+        return (
+            f"{{ {c_string(value.get('link', ''))}, {c_string(value.get('storage', ''))}, {value.get('bars', -1)}, "
+            f"{value['downloads']}, {value['rate']}, {{ {slowed} }} }}"
+        )
+
+    lines.append("typedef struct pace_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* header; /* NULL: absent */")
+    lines.append("    lantern_pace reads;")
+    lines.append("} pace_case;")
+    lines.append("static const pace_case pace_cases[] = {")
+    for case in vectors["pace"]:
+        header = "NULL" if case["value"] is None else c_string(case["value"])
+        reads = case["reads"] or {}
+        word = ["", "limited", "busy", "cold"].index(reads.get("word", ""))
+        on = ["", "account", "device"].index(reads.get("on", ""))
+        lines.append(f"    {{ {c_string(case['name'])}, {header}, {{ {word}, {on}, {reads.get('for', 0)} }} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct cause_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    lantern_measured_download download;")
+    lines.append("    lantern_slow_cause cause; /* -1: none */")
+    lines.append("} cause_case;")
+    lines.append("static const cause_case cause_cases[] = {")
+    for case in vectors["causes"]:
+        cause = -1 if case["cause"] is None else causes.index(case["cause"])
+        lines.append(f"    {{ {c_string(case['name'])}, {download(case['download'])}, {cause} }},")
+    lines.append("};")
+    lines.append("")
+    most = max(len(case["downloads"]) for case in vectors["sections"])
+    groups = max(len(case["groups"]) for case in vectors["sections"])
+    lines.append("typedef struct transfer_group")
+    lines.append("{")
+    lines.append("    const char* link;")
+    lines.append("    const char* storage;")
+    lines.append("    int bars; /* -1: none */")
+    lines.append("    uint64_t downloads;")
+    lines.append("    uint64_t rate;")
+    lines.append("    uint64_t slowed_by[LANTERN_SLOW_CAUSES];")
+    lines.append("} transfer_group;")
+    lines.append("typedef struct transfers_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    size_t download_count;")
+    lines.append(f"    lantern_measured_download downloads[{most}];")
+    lines.append("    size_t group_count;")
+    lines.append(f"    transfer_group groups[{groups}];")
+    lines.append("} transfers_case;")
+    lines.append("static const transfers_case transfers_cases[] = {")
+    empty = "{ 0, 0, { 0, 0, 0, 0, 0, 0 }, NULL, 0, 0, false, 0 }"
+    nothing = "{ NULL, NULL, 0, 0, 0, { 0, 0, 0, 0, 0, 0 } }"
+    for case in vectors["sections"]:
+        downloads = ", ".join([download(one) for one in case["downloads"]] or [empty])
+        wanted = ", ".join([group(one) for one in case["groups"]] or [nothing])
+        lines.append(
+            f"    {{ {c_string(case['name'])}, {len(case['downloads'])}, {{ {downloads} }}, "
+            f"{len(case['groups'])}, {{ {wanted} }} }},"
+        )
+    lines.append("};")
+    lines.append("")
+
+
 def messages(lines, vectors, problems):
     """§ 5.9: what a message holds beyond its text (messages.json), each in a message of the server."""
     def document(**members):
@@ -824,6 +903,7 @@ def main():
     lines.append("")
     messages(lines, json.loads((vectors / "messages.json").read_text(encoding="utf-8")), problems)
     telemetry(lines, json.loads((vectors / "telemetry.json").read_text(encoding="utf-8")))
+    transfers(lines, json.loads((vectors / "transfers.json").read_text(encoding="utf-8")))
     lines.append("#endif")
     lines.append("")
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")

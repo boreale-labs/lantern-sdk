@@ -222,17 +222,23 @@ func withCStrings<R>(_ strings: [String?], _ body: ([UnsafePointer<CChar>?]) -> 
 }
 
 /// A lantern_client: one thread at a time. `mirrors` asks the mirrors that a grant names (SPEC.md 19.7); without
-/// it every file comes from the server.
+/// it every file comes from the server. `pace` hears what slows a file (Transfers.swift), and lets a download wait
+/// for a server that asks to come back later, `longestWait` seconds in all without a byte; without it such an
+/// answer is thrown at once.
 public final class Client {
     private let box: TransportBox
+    private let paceBox: PaceBox?
     private var transport: OpaquePointer?
+    private var watch: OpaquePointer?
     /// The native client and its random, for the extensions of the other files.
     private(set) var random: OpaquePointer?
     private(set) var client: OpaquePointer?
 
     public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport,
-                mirrors: MirrorTransport? = nil) throws {
+                mirrors: MirrorTransport? = nil, pace: PaceWatch? = nil, longestWait: UInt32 = 600) throws {
+        precondition(longestWait > 0, "a wait lasts a second at least")
         box = TransportBox(transport, mirrors)
+        paceBox = pace.map { PaceBox($0) }
         var callbacks = lantern_transport_callbacks()
         callbacks.struct_size = MemoryLayout<lantern_transport_callbacks>.size
         callbacks.user = Unmanaged.passUnretained(box).toOpaque()
@@ -246,10 +252,15 @@ public final class Client {
         var error = newError()
         try check(lantern_transport_create(&callbacks, nil, &self.transport, &error), error)
         try check(lantern_random_create_system(nil, &random, &error), error)
+        if let paceBox {
+            watch = try paceBox.create()
+        }
         var config = lantern_client_config()
         config.struct_size = MemoryLayout<lantern_client_config>.size
         config.transport = self.transport
         config.random = random
+        config.pace = watch
+        config.longest_wait_s = longestWait
         // The client copies the strings
         let status: lantern_status = origin.withCString { o in
             userAgent.withCString { u in
@@ -263,13 +274,14 @@ public final class Client {
         }
         if status < 0 {
             // Every stored property is set, so deinit runs after this throw:
-            // it frees the transport and the random (and a null client), once
+            // it frees the transport, the watch and the random (and a null client), once
             throw LanternError(error)
         }
     }
 
     deinit {
         lantern_client_free(client)
+        lantern_pace_watch_free(watch)
         lantern_transport_free(transport)
         lantern_random_free(random)
     }

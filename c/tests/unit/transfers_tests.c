@@ -1,0 +1,404 @@
+/* What slows a download (SPEC.md § 5.10, § 6.7) through the C API: the vectors of
+ * spec/vectors/transfers.json, a server that says later to a client that waits or not, and the section
+ * `transfers` of telemetry (a mirror's pace: sources_tests.c). */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "harness.h"
+#include "support.h"
+#include "tests.h"
+#include "vectors.h"
+
+#define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+#define ORIGIN "https://shelf.example.org"
+#define HELLO                                                                                                \
+    "{\"schema\":1,\"uid\":\"6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14\",\"name\":\"Living room shelf\","         \
+    "\"base\":\"/api/lantern\",\"versions\":[1],\"platforms\":[\"switch\"],\"account\":{\"state\":"          \
+    "\"active\",\"scopes\":[\"library\",\"account\"],\"bound\":false},\"features\":{\"library\":1,"          \
+    "\"account\":1,\"telemetry\":1},\"telemetry\":{\"sections\":[\"apps\",\"transfers\"],"                   \
+    "\"uses\":[\"view\"]}}"
+
+/* L-6.7-7 */
+static void the_vectors_of_pace(void)
+{
+    for (size_t i = 0; i < COUNT(pace_cases); ++i)
+    {
+        const pace_case* c = &pace_cases[i];
+        lantern_pace pace  = { 9, 9, 9 };
+        const bool read    = lantern_read_pace(c->header, c->header == NULL ? 0 : strlen(c->header), &pace);
+        if (read != (c->reads.word != LANTERN_PACE_NONE) || pace.word != c->reads.word
+            || pace.on != c->reads.on || pace.ends_in != c->reads.ends_in)
+            test_fail(__FILE__, __LINE__, c->name);
+    }
+    CHECK(lantern_read_pace("busy", 4, NULL));
+}
+
+/* L-5.10-60, L-5.10-62 */
+static void the_vectors_of_causes(void)
+{
+    for (size_t i = 0; i < COUNT(cause_cases); ++i)
+    {
+        const cause_case* c      = &cause_cases[i];
+        lantern_slow_cause cause = -1;
+        const bool slowed        = lantern_download_slowed_by(&c->download, &cause);
+        if (slowed != (c->cause >= 0) || cause != c->cause)
+            test_fail(__FILE__, __LINE__, c->name);
+    }
+    lantern_measured_download one = { 0 };
+    one.bytes                     = 200000000;
+    one.lasted_ms                 = 60000;
+    CHECK(lantern_download_counts(&one));
+    --one.lasted_ms;
+    CHECK(!lantern_download_counts(&one));
+    one.lasted_ms = UINT64_MAX; /* a clock that went wrong */
+    --one.bytes;
+    CHECK(!lantern_download_counts(&one));
+    one.spent_ms[LANTERN_SLOW_STORAGE] = UINT64_MAX;
+    lantern_slow_cause cause           = -1;
+    CHECK(lantern_download_slowed_by(&one, &cause) && cause == LANTERN_SLOW_STORAGE);
+    CHECK(!lantern_download_counts(NULL) && !lantern_download_slowed_by(NULL, &cause));
+
+    CHECK(strcmp(lantern_slow_cause_word(LANTERN_SLOW_NETWORK), "network") == 0);
+    CHECK(strcmp(lantern_slow_cause_word(LANTERN_SLOW_STORAGE), "storage") == 0);
+    CHECK(strcmp(lantern_slow_cause_word(LANTERN_SLOW_CAUSES), "") == 0);
+    CHECK(strcmp(lantern_slow_cause_word(-1), "") == 0);
+    lantern_pace pace = { LANTERN_PACE_NONE, LANTERN_PACE_ON_UNSAID, 0 };
+    CHECK(lantern_slow_cause_of(NULL) == LANTERN_SLOW_NETWORK);
+    CHECK(lantern_slow_cause_of(&pace) == LANTERN_SLOW_NETWORK);
+    pace.word = LANTERN_PACE_LIMITED;
+    CHECK(lantern_slow_cause_of(&pace) == LANTERN_SLOW_LIMITED);
+    pace.word = LANTERN_PACE_COLD;
+    CHECK(lantern_slow_cause_of(&pace) == LANTERN_SLOW_COLD);
+}
+
+static lantern_telemetry_draft* new_draft(const lantern_allocator* allocator)
+{
+    lantern_client_app_input app   = LANTERN_INIT(lantern_client_app_input);
+    app.name                       = "Shelf";
+    app.version                    = "1.4.2";
+    lantern_telemetry_draft* draft = NULL;
+    lantern_error error            = LANTERN_INIT(lantern_error);
+    CHECK_CALL(lantern_telemetry_draft_create(&app, allocator, &draft, &error), LANTERN_OK, &error);
+    return draft;
+}
+
+static const lantern_telemetry_transfers* transfers_of(const lantern_telemetry_draft* draft)
+{
+    return lantern_telemetry_get_transfers(lantern_telemetry_draft_document(draft));
+}
+
+static bool same_causes(const lantern_telemetry_slowed_by* got, const uint64_t* want)
+{
+    uint64_t counts[LANTERN_SLOW_CAUSES] = { 0 };
+    lantern_telemetry_slowed_by_get_network(got, &counts[LANTERN_SLOW_NETWORK]);
+    lantern_telemetry_slowed_by_get_limited(got, &counts[LANTERN_SLOW_LIMITED]);
+    lantern_telemetry_slowed_by_get_busy(got, &counts[LANTERN_SLOW_BUSY]);
+    lantern_telemetry_slowed_by_get_cold(got, &counts[LANTERN_SLOW_COLD]);
+    lantern_telemetry_slowed_by_get_processing(got, &counts[LANTERN_SLOW_PROCESSING]);
+    lantern_telemetry_slowed_by_get_storage(got, &counts[LANTERN_SLOW_STORAGE]);
+    return memcmp(counts, want, sizeof(counts)) == 0;
+}
+
+static bool same_group(const lantern_telemetry_transfer_group* got, const transfer_group* want)
+{
+    const lantern_str link    = lantern_telemetry_transfer_group_get_link(got);
+    const lantern_str storage = lantern_telemetry_transfer_group_get_storage(got);
+    uint64_t number           = 0;
+    bool same                 = test_str_eq(link, want->link) && test_str_eq(storage, want->storage)
+        && lantern_telemetry_transfer_group_get_bars(got, &number) == (want->bars >= 0)
+        && (want->bars < 0 || number == (uint64_t)want->bars);
+    same = lantern_telemetry_transfer_group_get_downloads(got, &number) && number == want->downloads && same;
+    same = lantern_telemetry_transfer_group_get_rate(got, &number) && number == want->rate && same;
+    return same_causes(lantern_telemetry_transfer_group_get_slowed_by(got), want->slowed_by) && same;
+}
+
+/* L-5.10-60, L-5.10-61 and L-5.10-62 */
+static void the_vectors_of_sections(void)
+{
+    counting_allocator counter        = { 0 };
+    const lantern_allocator allocator = counting_allocator_make(&counter);
+    lantern_telemetry_draft* draft    = new_draft(&allocator);
+    lantern_error error               = LANTERN_INIT(lantern_error);
+    CHECK(transfers_of(draft) == NULL);
+    for (size_t i = 0; i < COUNT(transfers_cases); ++i)
+    {
+        const transfers_case* c = &transfers_cases[i];
+        CHECK_CALL(
+            lantern_telemetry_draft_set_transfers(draft, "2026-W52", c->downloads, c->download_count, &error),
+            LANTERN_OK, &error);
+        const lantern_telemetry_transfers* made = transfers_of(draft);
+        CHECK(test_str_eq(lantern_telemetry_transfers_get_first_week(made), "2026-W49"));
+        CHECK(test_str_eq(lantern_telemetry_transfers_get_last_week(made), "2026-W52"));
+        bool same = lantern_telemetry_transfers_get_groups_count(made) == c->group_count;
+        for (size_t g = 0; same && g < c->group_count; ++g)
+            same = same_group(lantern_telemetry_transfers_get_groups_at(made, g), &c->groups[g]);
+        if (!same)
+            test_fail(__FILE__, __LINE__, c->name);
+    }
+    lantern_telemetry_draft_free(draft);
+    CHECK(counter.live == 0);
+}
+
+static void a_section_covers_four_weeks(void)
+{
+    lantern_error error                  = LANTERN_INIT(lantern_error);
+    lantern_telemetry_draft* draft       = new_draft(NULL);
+    const lantern_measured_download good = { 1000000000, 100000, { 90000 }, "2026-W53",
+        LANTERN_TRANSFER_LINK_WIFI, LANTERN_TRANSFER_STORAGE_CARD, true, 2 };
+    lantern_measured_download kept[]     = { good, good, good, good };
+    kept[1].week                         = "2026-W51";
+    kept[2].week                         = "2026-W50"; /* before */
+    kept[3].week                         = "2027-W03"; /* after */
+    CHECK_CALL(lantern_telemetry_draft_set_transfers(draft, "2027-W01", kept, COUNT(kept), &error),
+        LANTERN_OK, &error);
+    const lantern_telemetry_transfers* made = transfers_of(draft);
+    CHECK(test_str_eq(lantern_telemetry_transfers_get_first_week(made), "2026-W51"));
+    CHECK(test_str_eq(lantern_telemetry_transfers_get_last_week(made), "2027-W01"));
+    REQUIRE(lantern_telemetry_transfers_get_groups_count(made) == 1);
+    uint64_t downloads = 0;
+    lantern_telemetry_transfer_group_get_downloads(
+        lantern_telemetry_transfers_get_groups_at(made, 0), &downloads);
+    CHECK(downloads == 2);
+
+    /* What is wrong is said, and leaves the section as it was */
+    kept[1].week = "2026-W60";
+    CHECK_STATUS(
+        lantern_telemetry_draft_set_transfers(draft, "2027-W01", kept, 2, &error), LANTERN_ERROR_USAGE);
+    kept[1]      = good;
+    kept[1].bars = 4;
+    CHECK_STATUS(
+        lantern_telemetry_draft_set_transfers(draft, "2027-W01", kept, 2, &error), LANTERN_ERROR_USAGE);
+    kept[1]      = good;
+    kept[1].link = 3;
+    CHECK_STATUS(
+        lantern_telemetry_draft_set_transfers(draft, "2027-W01", kept, 2, &error), LANTERN_ERROR_USAGE);
+    kept[1]         = good;
+    kept[1].storage = -1;
+    CHECK_STATUS(
+        lantern_telemetry_draft_set_transfers(draft, "2027-W01", kept, 2, &error), LANTERN_ERROR_USAGE);
+    CHECK_STATUS(lantern_telemetry_draft_set_transfers(draft, NULL, kept, 1, &error), LANTERN_ERROR_USAGE);
+    CHECK_STATUS(
+        lantern_telemetry_draft_set_transfers(draft, "2027-W01", NULL, 1, &error), LANTERN_ERROR_USAGE);
+    CHECK_STATUS(
+        lantern_telemetry_draft_set_transfers(NULL, "2027-W01", kept, 1, &error), LANTERN_ERROR_USAGE);
+    CHECK(lantern_telemetry_transfers_get_groups_count(transfers_of(draft)) == 1);
+    lantern_telemetry_draft_free(draft);
+}
+
+static void it_leaves_for_a_user_who_agreed_to_it(void)
+{
+    lantern_error error          = LANTERN_INIT(lantern_error);
+    lantern_handshake* handshake = NULL;
+    lantern_random* random       = NULL;
+    lantern_telemetry_plan* plan = NULL;
+    CHECK_CALL(
+        lantern_read_handshake(HELLO, strlen(HELLO), NULL, NULL, &handshake, &error), LANTERN_OK, &error);
+    CHECK_CALL(lantern_random_create_system(NULL, &random, &error), LANTERN_OK, &error);
+    CHECK_CALL(lantern_plan_telemetry(handshake, NULL, NULL, &plan, &error), LANTERN_OK, &error);
+    lantern_telemetry_choice ask = LANTERN_INIT(lantern_telemetry_choice);
+    CHECK(lantern_telemetry_plan_ask(plan, &ask));
+    CHECK(ask.sections == (LANTERN_TELEMETRY_SECTION_APPS | LANTERN_TELEMETRY_SECTION_TRANSFERS));
+    const uint32_t ticked[] = { LANTERN_TELEMETRY_SECTION_TRANSFERS, LANTERN_TELEMETRY_SECTION_APPS };
+    for (size_t i = 0; i < COUNT(ticked); ++i)
+    {
+        lantern_telemetry_agreement* agreed = NULL;
+        lantern_telemetry_plan* then        = NULL;
+        CHECK_CALL(lantern_telemetry_plan_answer(
+                       plan, ticked[i], LANTERN_TELEMETRY_USE_VIEW, random, NULL, &agreed, &error),
+            LANTERN_OK, &error);
+        CHECK_CALL(lantern_plan_telemetry(handshake, agreed, NULL, &then, &error), LANTERN_OK, &error);
+        lantern_telemetry_draft* draft = new_draft(NULL);
+        CHECK_STATUS(lantern_telemetry_draft_set_apps(draft, NULL, 0, &error), LANTERN_OK);
+        CHECK_STATUS(lantern_telemetry_draft_set_transfers(draft, "2026-W52", NULL, 0, &error), LANTERN_OK);
+        bool may_send = false;
+        CHECK_CALL(lantern_telemetry_plan_prepare(then, draft, &may_send, &error), LANTERN_OK, &error);
+        CHECK(may_send);
+        CHECK((transfers_of(draft) != NULL) == (ticked[i] == LANTERN_TELEMETRY_SECTION_TRANSFERS));
+        lantern_telemetry_draft_free(draft);
+        lantern_telemetry_plan_free(then);
+        lantern_telemetry_agreement_free(agreed);
+    }
+    lantern_telemetry_plan_free(plan);
+    lantern_random_free(random);
+    lantern_handshake_free(handshake);
+}
+
+/* A server of one file, and what the client's watch hears */
+typedef struct shelf
+{
+    fake_server server;
+    counting_allocator counter;
+    lantern_allocator allocator;
+    lantern_transport* transport;
+    lantern_pace_watch* watch;
+    lantern_client* client;
+    lantern_pace_heard first;
+    lantern_pace_heard last;
+    int heard;
+    uint64_t waited;
+    uint32_t longest; /* of one pause */
+    uint64_t gives_up; /* once it waited this long; 0: never */
+    bool released;
+} shelf;
+
+static const char frost[] = "the bytes of Frostline Tales";
+
+static void shelf_heard(void* user, const lantern_pace_heard* said)
+{
+    shelf* s = user;
+    if (s->heard++ == 0)
+        s->first = *said;
+    s->last = *said;
+}
+
+static bool shelf_pause(void* user, uint32_t milliseconds)
+{
+    shelf* s = user;
+    s->waited += milliseconds;
+    if (milliseconds > s->longest)
+        s->longest = milliseconds;
+    return s->gives_up == 0 || s->waited < s->gives_up;
+}
+
+static void shelf_released(void* user)
+{
+    ((shelf*)user)->released = true;
+}
+
+static bool shelf_open(shelf* s, bool watched, bool pauses, uint32_t longest_wait_s)
+{
+    memset(s, 0, sizeof(*s));
+    fake_init(&s->server, ORIGIN);
+    s->allocator                     = counting_allocator_make(&s->counter);
+    s->transport                     = fake_transport(&s->server, &s->allocator);
+    lantern_error error              = LANTERN_INIT(lantern_error);
+    lantern_pace_callbacks callbacks = LANTERN_INIT(lantern_pace_callbacks);
+    callbacks.user                   = s;
+    callbacks.heard                  = shelf_heard;
+    callbacks.pause                  = pauses ? shelf_pause : NULL;
+    callbacks.release                = shelf_released;
+    lantern_client_config config     = LANTERN_INIT(lantern_client_config);
+    config.origin                    = ORIGIN;
+    config.user_agent                = "LanternCTests/0.6";
+    config.transport                 = s->transport;
+    config.allocator                 = &s->allocator;
+    config.longest_wait_s            = longest_wait_s;
+    if (!CHECK_CALL(
+            lantern_pace_watch_create(&callbacks, &s->allocator, &s->watch, &error), LANTERN_OK, &error))
+        return false;
+    config.pace = watched ? s->watch : NULL;
+    return CHECK_CALL(lantern_client_create(&config, &s->client, &error), LANTERN_OK, &error);
+}
+
+static void shelf_close(shelf* s)
+{
+    lantern_client_free(s->client);
+    lantern_pace_watch_free(s->watch);
+    lantern_transport_free(s->transport);
+    CHECK(s->released && s->counter.live == 0);
+}
+
+/* A 429 (or a 503) once, before the file */
+static void later(shelf* s, uint16_t status, const char* seconds)
+{
+    fake_route* route = fake_add(&s->server, "GET", "/f_frost", status, "");
+    route->times      = 1;
+    fake_header(route, "Lantern-Pace", "busy");
+    fake_header(route, "Retry-After", seconds);
+}
+
+static lantern_status take(shelf* s, lantern_error* error)
+{
+    fake_route* route = fake_add(&s->server, "GET", "/f_frost", 200, frost);
+    fake_header(route, "Lantern-Pace", "limited;on=account;for=12600");
+    lantern_download_target target = LANTERN_INIT(lantern_download_target);
+    target.url                     = "/f_frost";
+    target.size                    = strlen(frost);
+    lantern_sha256((const uint8_t*)frost, strlen(frost), target.sha256);
+    lantern_download_state* state = NULL;
+    CHECK_CALL(lantern_download_state_create(&s->allocator, &state, error), LANTERN_OK, error);
+    memory_sink sink;
+    lantern_download_sink* out  = memory_sink_make(&sink);
+    const lantern_status status = lantern_client_download(s->client, &target, state, out, error);
+    if (status == LANTERN_OK)
+        CHECK(sink.size == strlen(frost) && memcmp(sink.bytes, frost, sink.size) == 0);
+    lantern_download_sink_free(out);
+    memory_sink_clear(&sink);
+    lantern_download_state_free(state);
+    return status;
+}
+
+/* Annex B.2 */
+static void a_server_that_says_later_is_waited_for(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    shelf s;
+    if (shelf_open(&s, true, true, 0))
+    {
+        later(&s, 429, "7");
+        later(&s, 503, "7");
+        CHECK_CALL(take(&s, &error), LANTERN_OK, &error);
+        CHECK(s.waited >= 14000 && s.waited < 20000 && s.longest <= 200);
+        CHECK(s.first.struct_size == sizeof(s.first));
+        CHECK(s.first.from == LANTERN_BYTES_FROM_SERVER && s.first.wait_ms >= 7000);
+        CHECK(s.first.pace.word == LANTERN_PACE_BUSY);
+        /* Then its bytes begin */
+        uint8_t digest[32];
+        lantern_sha256((const uint8_t*)frost, strlen(frost), digest);
+        CHECK(memcmp(s.last.file, digest, 32) == 0 && s.last.wait_ms == 0);
+        CHECK(s.last.pace.word == LANTERN_PACE_LIMITED && s.last.pace.on == LANTERN_PACE_ON_ACCOUNT);
+        CHECK(s.last.pace.ends_in == 12600);
+    }
+    shelf_close(&s);
+    /* It sleeps by itself */
+    if (shelf_open(&s, true, false, 0))
+    {
+        later(&s, 429, "1");
+        CHECK_CALL(take(&s, &error), LANTERN_OK, &error);
+        CHECK(s.heard >= 2 && s.waited == 0);
+    }
+    shelf_close(&s);
+}
+
+static void a_wait_ends_with_its_user_or_its_time(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    shelf s;
+    if (shelf_open(&s, true, true, 0))
+    {
+        s.gives_up = 1000;
+        later(&s, 429, "7");
+        CHECK_STATUS(take(&s, &error), LANTERN_ERROR_USAGE);
+        CHECK(s.waited == 1000);
+    }
+    shelf_close(&s);
+    /* Longer than the app allows, or with nobody to cancel it: its error, at once */
+    for (int watched = 0; watched < 2; ++watched)
+    {
+        if (shelf_open(&s, watched != 0, true, 5))
+        {
+            later(&s, 429, "7");
+            CHECK(take(&s, &error) < 0);
+            CHECK(error.http_status == 429 && error.retry_after == 7);
+            CHECK(s.waited == 0 && s.heard == 0);
+        }
+        shelf_close(&s);
+    }
+    lantern_pace_callbacks nothing = LANTERN_INIT(lantern_pace_callbacks);
+    lantern_pace_watch* watch      = NULL;
+    CHECK_STATUS(lantern_pace_watch_create(&nothing, NULL, &watch, &error), LANTERN_ERROR_USAGE);
+    CHECK(watch == NULL);
+    lantern_pace_watch_free(NULL);
+}
+
+const test_case transfers_tests[] = {
+    { "transfers: what a client reads of Lantern-Pace, by the vectors", the_vectors_of_pace },
+    { "transfers: the cause of a download, by the vectors", the_vectors_of_causes },
+    { "transfers: the groups of a section, by the vectors", the_vectors_of_sections },
+    { "transfers: a section covers this week and the three before", a_section_covers_four_weeks },
+    { "transfers: the section leaves for a user who agreed to it", it_leaves_for_a_user_who_agreed_to_it },
+    { "client: a server that says later is waited for (Annex B.2)", a_server_that_says_later_is_waited_for },
+    { "client: a wait ends with its user or its time", a_wait_ends_with_its_user_or_its_time },
+};
+const size_t transfers_test_count = COUNT(transfers_tests);

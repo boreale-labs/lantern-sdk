@@ -17,7 +17,7 @@ JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientAnswerTelemet
     JNIEnv* env, jobject self, jlong handle, jbyteArray agreed, jint sections, jint uses);
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSendTelemetry(JNIEnv* env, jobject self,
     jlong handle, jbyteArray agreed, jstring console, jstring homebrew, jobjectArray app, jobjectArray system,
-    jobjectArray apps, jobjectArray homebrews, jobjectArray play);
+    jobjectArray apps, jobjectArray homebrews, jobjectArray play, jobjectArray transfers);
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientStopTelemetry(JNIEnv* env, jobject self,
     jlong handle, jbyteArray agreed, jstring console, jstring homebrew, jint section, jint use);
 
@@ -173,6 +173,7 @@ typedef struct console_texts
     text_list apps; /* title, app, type, version code, version name */
     text_list homebrews; /* id, name, version, build, source */
     text_list play; /* first week, last week, how many are partial, those, then title, week, minutes */
+    text_list transfers; /* set_transfers() */
 } console_texts;
 
 #define SYSTEM_TEXTS 5
@@ -181,6 +182,7 @@ typedef struct console_texts
 #define HOMEBREW_TEXTS 5
 #define PLAY_TEXTS 3
 #define MINUTES_TEXTS 3
+#define DOWNLOAD_TEXTS (6 + LANTERN_SLOW_CAUSES)
 
 static uint64_t number(const char* text)
 {
@@ -282,12 +284,42 @@ static lantern_status set_play(lantern_telemetry_draft* draft, const text_list* 
     return status;
 }
 
+/* The week, then for each download: bytes, how long it lasted, what it spent on each cause, its week, link,
+ * storage and bars */
+static lantern_status set_transfers(
+    lantern_telemetry_draft* draft, const text_list* from, lantern_error* error)
+{
+    const size_t count             = (from->count - 1) / DOWNLOAD_TEXTS;
+    lantern_measured_download* all = calloc(count + 1, sizeof *all);
+    if (all == NULL)
+        return no_memory(error);
+    for (size_t i = 0; i < count; ++i)
+    {
+        char* const* one = from->items + 1 + DOWNLOAD_TEXTS * i;
+        all[i].bytes     = number(one[0]);
+        all[i].lasted_ms = number(one[1]);
+        for (size_t cause = 0; cause < LANTERN_SLOW_CAUSES; ++cause)
+            all[i].spent_ms[cause] = number(one[2 + cause]);
+        char* const* rest   = one + 2 + LANTERN_SLOW_CAUSES;
+        const uint64_t bars = number(rest[3]);
+        all[i].week         = rest[0];
+        all[i].link         = (lantern_transfer_link)number(rest[1]);
+        all[i].storage      = (lantern_transfer_storage)number(rest[2]);
+        all[i].has_bars     = rest[3] != NULL;
+        all[i].bars         = bars > UINT8_MAX ? UINT8_MAX : (uint8_t)bars;
+    }
+    const lantern_status status
+        = lantern_telemetry_draft_set_transfers(draft, from->items[0], all, count, error);
+    free(all);
+    return status;
+}
+
 /* `known` says which sections the app gave: an array with nothing in it is a section with nothing in it */
 static lantern_status fill(
     const console_texts* from, uint32_t known, lantern_telemetry_draft** out, lantern_error* error)
 {
     if (from->app.failed || from->system.failed || from->apps.failed || from->homebrews.failed
-        || from->play.failed)
+        || from->play.failed || from->transfers.failed)
         return no_memory(error);
     lantern_client_app_input app = LANTERN_INIT(lantern_client_app_input);
     app.name                     = from->app.items[0];
@@ -301,6 +333,8 @@ static lantern_status fill(
         status = set_homebrew(*out, &from->homebrews, error);
     if (status == LANTERN_OK && (known & LANTERN_TELEMETRY_SECTION_PLAY) != 0)
         status = set_play(*out, &from->play, error);
+    if (status == LANTERN_OK && (known & LANTERN_TELEMETRY_SECTION_TRANSFERS) != 0)
+        status = set_transfers(*out, &from->transfers, error);
     return status;
 }
 
@@ -345,7 +379,7 @@ static jobject give_agreement(JNIEnv* env, bool done, const lantern_telemetry_ag
 
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSendTelemetry(JNIEnv* env, jobject self,
     jlong handle, jbyteArray agreed, jstring console, jstring homebrew, jobjectArray app, jobjectArray system,
-    jobjectArray apps, jobjectArray homebrews, jobjectArray play)
+    jobjectArray apps, jobjectArray homebrews, jobjectArray play, jobjectArray transfers)
 {
     (void)self;
     lantern_error error               = LANTERN_INIT(lantern_error);
@@ -355,9 +389,10 @@ JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSendTelemetry(JN
     const uint32_t known              = (system != NULL ? LANTERN_TELEMETRY_SECTION_SYSTEM : 0U)
         | (apps != NULL ? LANTERN_TELEMETRY_SECTION_APPS : 0U)
         | (homebrews != NULL ? LANTERN_TELEMETRY_SECTION_HOMEBREW : 0U)
-        | (play != NULL ? LANTERN_TELEMETRY_SECTION_PLAY : 0U);
+        | (play != NULL ? LANTERN_TELEMETRY_SECTION_PLAY : 0U)
+        | (transfers != NULL ? LANTERN_TELEMETRY_SECTION_TRANSFERS : 0U);
     console_texts from    = { read_texts(env, app), read_texts(env, system), read_texts(env, apps),
-           read_texts(env, homebrews), read_texts(env, play) };
+           read_texts(env, homebrews), read_texts(env, play), read_texts(env, transfers) };
     const char* c         = text_of(env, console);
     const char* h         = text_of(env, homebrew);
     lantern_status status = read_agreement(env, agreed, &kept, &error);
@@ -372,6 +407,7 @@ JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSendTelemetry(JN
     free_texts(&from.apps);
     free_texts(&from.homebrews);
     free_texts(&from.play);
+    free_texts(&from.transfers);
     jobject out = NULL;
     if (status == LANTERN_OK)
         out = give_agreement(env, sent, kept);

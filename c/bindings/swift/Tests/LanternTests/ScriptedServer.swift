@@ -62,9 +62,10 @@ final class ScriptedServer: Transport {
     }
 
     /// Signed in, after the handshake.
-    func client(mirrors: MirrorTransport? = nil) throws -> Client {
+    func client(mirrors: MirrorTransport? = nil, pace: PaceWatch? = nil, longestWait: UInt32 = 600) throws -> Client {
         let client = try Client(origin: "https://shelf.example.org", userAgent: "LanternSwift/0.5",
-                                platform: "switch", transport: self, mirrors: mirrors)
+                                platform: "switch", transport: self, mirrors: mirrors, pace: pace,
+                                longestWait: longestWait)
         XCTAssertNotNil(try client.handshake())
         try client.setToken("lt_example-token-of-the-tests")
         return client

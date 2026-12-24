@@ -18,7 +18,7 @@ final class TelemetryTests: XCTestCase {
         let hello = try example("handshake.json")
             .replacingOccurrences(of: "\"telemetry\": 0", with: "\"telemetry\": 1")
             .replacingOccurrences(of: "\"limits\": {", with: """
-                "telemetry":{"sections":["system","apps","homebrew","play"],"uses":["view","messages","rankings","history"]},
+                "telemetry":{"sections":["system","apps","homebrew","play","transfers"],"uses":["view","messages","rankings","history"]},
                 "limits": {"telemetry_size": 65536, "telemetry_history_days": 30, "rankings_accounts": 5,
                 """)
         return try ScriptedServer(hello: hello, answers)
@@ -66,7 +66,7 @@ final class TelemetryTests: XCTestCase {
         for part in ["sys-lamp 💡", "\"2026-W51\":340", "\"homebrew\":[]"] { // homebrew: known, and nothing in it
             XCTAssertTrue(text.contains(part), text)
         }
-        XCTAssertFalse(text.replacingOccurrences(of: "\"refused\":[\"apps\"]", with: "").contains("\"apps\""), text)
+        XCTAssertFalse(text.replacingOccurrences(of: "\"refused\":[\"apps\",\"transfers\"]", with: "").contains("\"apps\""), text)
         // They stopped that use elsewhere: it is not in the agreement any more
         XCTAssertEqual(try client.planTelemetry(sent.agreement).send?.uses, [.view])
     }

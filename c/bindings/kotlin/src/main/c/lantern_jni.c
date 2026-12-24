@@ -16,7 +16,8 @@ JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_version(JNIEnv* env, jobj
 JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_shortForm(
     JNIEnv* env, jobject self, jbyteArray sha256);
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env, jobject self,
-    jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors);
+    jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors, jobject pace,
+    jint longest_wait);
 JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientHandshake(
     JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self, jlong handle,
@@ -222,12 +223,17 @@ static void free_native(JNIEnv* env, native_client* native)
     forget_messages(native);
     lantern_saves_free(native->saves);
     lantern_client_free(native->client);
+    lantern_pace_watch_free(native->lantern_pace);
     lantern_transport_free(native->lantern_transport);
     lantern_random_free(native->random);
     if (native->transport != NULL)
         (*env)->DeleteGlobalRef(env, native->transport);
     if (native->mirrors != NULL)
         (*env)->DeleteGlobalRef(env, native->mirrors);
+    if (native->pace != NULL)
+        (*env)->DeleteGlobalRef(env, native->pace);
+    if (native->pace_thrown != NULL)
+        (*env)->DeleteGlobalRef(env, native->pace_thrown);
     free(native);
 }
 
@@ -252,7 +258,8 @@ JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_shortForm(
 }
 
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env, jobject self,
-    jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors)
+    jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors, jobject pace,
+    jint longest_wait)
 {
     (void)self;
     lantern_error error   = LANTERN_INIT(lantern_error);
@@ -271,6 +278,8 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env
     lantern_status status    = lantern_transport_create(&callbacks, NULL, &native->lantern_transport, &error);
     if (status == LANTERN_OK)
         status = lantern_random_create_system(NULL, &native->random, &error);
+    if (status == LANTERN_OK && pace != NULL)
+        status = make_pace_watch(env, native, pace, &error);
     if (status == LANTERN_OK)
     {
         const char* o = (*env)->GetStringUTFChars(env, origin, NULL);
@@ -282,6 +291,8 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env
         config.platform              = p;
         config.transport             = native->lantern_transport;
         config.random                = native->random;
+        config.pace                  = native->lantern_pace;
+        config.longest_wait_s        = (uint32_t)longest_wait;
         /* The client copies the strings */
         status = lantern_client_create(&config, &native->client, &error);
         (*env)->ReleaseStringUTFChars(env, origin, o);
