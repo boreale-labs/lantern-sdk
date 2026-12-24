@@ -52,10 +52,11 @@ import '../homebrew.dart' show caselessKey, packagesOf;
 import '../limits.dart' as limits;
 import '../messages.dart' show seenAtOnce;
 import '../missing.dart' show missingApps;
-import '../peers.dart' show signGrant;
+import '../peers.dart' show plainHttpToPeer, signGrant;
 import '../profiles.dart' show profile, titleIdOk;
 import '../ratings.dart' show capProblem, hiddenByCap, stricterCap;
 import '../signatures.dart';
+import '../sources.dart' show sourceUsable, sourcesLimit;
 import '../sync.dart' show parseSyncTime, syncCollections, syncWriteLimit;
 import '../telemetry.dart'
     show
@@ -462,6 +463,7 @@ final class LanternServer extends _Core
   final _Serial _syncLock = _Serial();
   final Future<SigningKey>? _grantKey;
   final int _grantLifetime;
+  final SourceNamer? _sourceNamer;
   final EventHub? _hub;
   final EventOptions? _eventOptions;
   final Map<String, int> _openStreams = <String, int>{};
@@ -537,6 +539,7 @@ final class LanternServer extends _Core
           ? SigningKey.fromSeed(_drawSecret(o.entropy))
           : SigningKey.fromSeed(o.peers!.seed!),
       _grantLifetime = o.peers?.lifetime ?? 600,
+      _sourceNamer = o.peers?.sources,
       _hub = o.events == null
           ? null
           : EventHub(

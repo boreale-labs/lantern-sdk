@@ -42,6 +42,7 @@ export 'src/problem.dart';
 export 'src/ratings.dart';
 export 'src/release.dart';
 export 'src/signatures.dart';
+export 'src/sources.dart' hide readGrantSources;
 export 'src/spki.dart';
 export 'src/static_library.dart';
 export 'src/sync.dart';

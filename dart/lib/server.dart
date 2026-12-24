@@ -57,7 +57,10 @@ export 'src/server/server.dart'
         PeersOptions,
         PendingPairing,
         ServerOptions,
+        SourceNamer,
+        SourceQuery,
         bodyLimit,
+        spread,
         wellKnown;
 export 'src/server/sync.dart';
 export 'src/server/telemetry.dart';

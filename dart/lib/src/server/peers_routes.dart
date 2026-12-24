@@ -3,8 +3,76 @@
 
 part of 'server.dart';
 
-/// How a server signs grants (SPEC.md § 19.3): the key, and how long a grant
-/// lives.
+/// Who asks for a grant, and for which file.
+final class SourceQuery {
+  /// The file's SHA-256, lower-case hex.
+  final String sha256;
+
+  /// Its size.
+  final int size;
+
+  /// The platform the caller named, when it named one.
+  final String? platform;
+
+  /// The caller's network address, as the listener gives it
+  /// ([ServerRequest.remote]).
+  final String? address;
+
+  /// The caller's account; `null` for an anonymous one.
+  final String? account;
+
+  /// The caller's device; `null` for an anonymous one.
+  final String? deviceId;
+
+  /// Who asks, and for which file.
+  const SourceQuery({
+    required this.sha256,
+    required this.size,
+    this.platform,
+    this.address,
+    this.account,
+    this.deviceId,
+  });
+}
+
+/// Names the mirrors that hold a file, in the order to try them. Name only one
+/// that was checked to hold these bytes (L-19.7-2), and [spread] them so that a
+/// thousand devices that ask at once do not all go to the first:
+///
+/// ```dart
+/// PeersOptions(sources: (q) => spread(mirrorsThatHold(q.sha256), q))
+/// ```
+typedef SourceNamer = FutureOr<List<GrantSource>> Function(SourceQuery query);
+
+/// Mirrors that would do as well for this caller, the least busy first and those
+/// as busy in an order that differs from one caller, and one file, to the next
+/// (L-19.7-19); a device that asks again goes back to its own.
+List<GrantSource> spread(List<GrantSource> sources, SourceQuery query) {
+  final ranked =
+      [
+        for (final source in sources)
+          (
+            source: source,
+            busy: switch (source.load) {
+              'low' => 0,
+              'high' => 2,
+              _ => 1,
+            },
+            mixed: sha256Hex(
+              utf8.encode(
+                '${query.address ?? ''}\n${query.sha256}\n${source.url}',
+              ),
+            ),
+          ),
+      ]..sort((a, b) {
+        final busy = a.busy.compareTo(b.busy);
+        return busy != 0 ? busy : a.mixed.compareTo(b.mixed);
+      });
+  return [for (final r in ranked) r.source];
+}
+
+/// How a server signs grants (SPEC.md § 19.3): the key, how long a grant lives,
+/// and the mirrors its answer names.
 final class PeersOptions {
   /// The 32-byte seed of the server's grant key, kept with its secrets: a new
   /// key (random) when `null`, its grants then void at a restart.
@@ -13,8 +81,15 @@ final class PeersOptions {
   /// A grant's lifetime in seconds: 900 at most (600 by default).
   final int lifetime;
 
+  /// Names, in each grant's answer, mirrors that hold the file (SPEC.md
+  /// § 19.7): none by default. Those a client may not use are left out
+  /// (L-19.7-1), those at a private address too for a caller of another network
+  /// (L-19.7-4), and 8 are kept at most. The server goes on serving every file
+  /// itself (L-19.7-3). One that throws costs no grant: `onError` is told.
+  final SourceNamer? sources;
+
   /// The options of the family `peers`.
-  const PeersOptions({this.seed, this.lifetime = 600});
+  const PeersOptions({this.seed, this.lifetime = 600, this.sources});
 }
 
 final RegExp _sha256Lower = RegExp(r'^[0-9a-f]{64}$');
@@ -58,6 +133,55 @@ extension _PeerRoutes on LanternServer {
     return null;
   }
 
+  /// The `sources` of a grant's answer (SPEC.md § 19.7); `null` for none.
+  Future<List<GrantSource>?> _sourcesFor(
+    ServerRequest request,
+    Caller caller,
+    String sha,
+    int size,
+  ) async {
+    final namer = _sourceNamer;
+    if (namer == null) {
+      return null;
+    }
+    final address = request.remote;
+    final out = <GrantSource>[];
+    try {
+      final named = await namer(
+        SourceQuery(
+          sha256: sha,
+          size: size,
+          platform: _platformOf(request, _query(request), false),
+          address: address,
+          account: caller.name,
+          deviceId: caller.deviceId,
+        ),
+      );
+      final near = address != null && plainHttpToPeer(address);
+      for (final source in named) {
+        if (!sourceUsable(source)) {
+          _failed(
+            request,
+            DocumentException(
+              'a mirror whose address or spki is not one is not named: '
+                  '${limits.clip(source.url, 200)}',
+              'sources',
+            ),
+          );
+        } else if (near || !plainHttpToPeer(Uri.parse(source.url).host)) {
+          out.add(source);
+          if (out.length == sourcesLimit) {
+            break;
+          }
+        }
+      }
+    } on Object catch (error) {
+      _failed(request, error);
+      return null;
+    }
+    return out.isEmpty ? null : out;
+  }
+
   /// `GET <base>/v1/grants/sha256/{sha}` (SPEC.md § 19.3): a grant, signed by
   /// the server's key, to read that file from a peer.
   Future<ServerReply> _grant(
@@ -86,6 +210,7 @@ extension _PeerRoutes on LanternServer {
         size: size,
         grant: grant,
         expires: formatRfc3339(exp),
+        sources: await _sourcesFor(request, caller, sha, size),
       ).toJson(),
     );
     reply.headers.set('Cache-Control', 'no-store');

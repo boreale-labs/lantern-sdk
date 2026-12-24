@@ -231,3 +231,45 @@ Client clientOf(Running running, {String platform = 'switch'}) => Client(
   IoTransport(),
   ClientOptions(platform: platform, userAgent: 'ServerTest/1.0'),
 );
+
+/// The seed of the grant key of a server whose mirror [grantedBlobs] is.
+final Uint8List grantSeed = Uint8List.fromList(List.filled(32, 9));
+
+/// A mirror that asks for a grant (SPEC.md § 19.7) of the server [grantSeed]
+/// signs for: the files of [library] at `/blobs/sha256/{hex}`. Gives where they
+/// are.
+Future<(HttpServer, String)> grantedBlobs(LanternLibrary library) async {
+  final key = toBase64((await SigningKey.fromSeed(grantSeed)).publicKey);
+  final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  Future<void> answer(HttpRequest request) async {
+    final sha = request.uri.pathSegments.last;
+    final reply = request.response;
+    final grant = await verifyGrant(request.headers.value(grantHeader) ?? '', {
+      demoUid: key,
+    }, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    if (grant == null || grant.sha256 != sha) {
+      reply
+        ..statusCode = 403
+        ..headers.set('Content-Type', 'application/problem+json')
+        ..write(
+          '{"schema":1,"status":403,"code":"forbidden",'
+          '"title":"This file needs a grant"}',
+        );
+      return reply.close();
+    }
+    for (final app in await library.apps()) {
+      if (app.sha256 == sha) {
+        final file = await library.file(app.file.split('/').last);
+        reply.headers.set('Repr-Digest', formatDigest(sha)!);
+        reply.contentLength = file.size;
+        await reply.addStream(file.open(0, file.size));
+        return reply.close();
+      }
+    }
+    reply.statusCode = 404;
+    return reply.close();
+  }
+
+  http.listen((request) => answer(request).onError((_, _) {}));
+  return (http, 'http://127.0.0.1:${http.port}/blobs/sha256');
+}
