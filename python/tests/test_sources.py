@@ -213,6 +213,11 @@ class _MirrorHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
 
+    def end_headers(self) -> None:
+        # Said, or a client may send its next request on the connection this closes, and leave the mirror.
+        self.send_header("Connection", "close")
+        super().end_headers()
+
     def do_GET(self) -> None:
         mirror, data = self.server, self.server.data
         mirror.requests.append({k.lower(): v for k, v in self.headers.items()})
