@@ -17,6 +17,8 @@ import 'package:lantern_protocol/src/ed25519.dart';
 import 'package:lantern_protocol/src/field25519.dart';
 import 'package:test/test.dart';
 
+import 'support/wycheproof_ed25519.dart';
+
 final BigInt p = (BigInt.one << 255) - BigInt.from(19);
 
 BigInt number(List<int> limbs, int bits) {
@@ -26,6 +28,66 @@ BigInt number(List<int> limbs, int bits) {
   }
   return out;
 }
+
+final BigInt l =
+    (BigInt.one << 252) +
+    BigInt.parse('27742317777372353535851937790883648493');
+
+BigInt power(BigInt base, BigInt exponent) {
+  var out = BigInt.one;
+  var square = base % p;
+  for (var rest = exponent; rest > BigInt.zero; rest >>= 1) {
+    if (rest.isOdd) {
+      out = out * square % p;
+    }
+    square = square * square % p;
+  }
+  return out;
+}
+
+BigInt inverse(BigInt value) => power(value, p - BigInt.two);
+
+final BigInt d = -BigInt.from(121665) * inverse(BigInt.from(121666)) % p;
+
+typedef Point = (BigInt, BigInt);
+
+/// The curve's addition as RFC 8032 § 5.1 writes it, in affine coordinates.
+Point sum(Point a, Point b) {
+  final (x1, y1) = a;
+  final (x2, y2) = b;
+  final k = d * x1 * x2 * y1 * y2 % p;
+  return (
+    (x1 * y2 + x2 * y1) * inverse(BigInt.one + k) % p,
+    (y1 * y2 + x1 * x2) * inverse(BigInt.one - k) % p,
+  );
+}
+
+final Point base = (
+  BigInt.parse(
+    '151122213495354007725011514095885315114540126930418572060461132839498477'
+    '62202',
+  ),
+  BigInt.from(4) * inverse(BigInt.from(5)) % p,
+);
+
+/// `scalar B`, bit by bit.
+Uint8List multiple(BigInt scalar) {
+  var out = (BigInt.zero, BigInt.one);
+  var step = base;
+  for (var rest = scalar; rest > BigInt.zero; rest >>= 1) {
+    if (rest.isOdd) {
+      out = sum(out, step);
+    }
+    step = sum(step, step);
+  }
+  final (x, y) = out;
+  return little(y | (x & BigInt.one) << 255);
+}
+
+Uint8List little(BigInt value, [int length = 32]) => Uint8List.fromList([
+  for (var i = 0; i < length; i++)
+    ((value >> (8 * i)) & BigInt.from(255)).toInt(),
+]);
 
 void main() {
   final random = Random(8032);
@@ -97,6 +159,73 @@ void main() {
     }
   });
 
+  test('the vectors of Project Wycheproof', () async {
+    expect(wycheproof, hasLength(210));
+    for (final (number, taken, key, message, signature) in wycheproof) {
+      expect(
+        await ed25519Verify(
+          fromHex(key)!,
+          fromHex(message)!,
+          fromHex(signature)!,
+        ),
+        taken,
+        reason: 'test $number',
+      );
+    }
+  });
+
+  group('the scalars', () {
+    Uint8List filled(int byte, int last) => Uint8List(32)
+      ..fillRange(0, 32, byte)
+      ..[31] = last;
+
+    test('multiples of the base point, at the edges of the digits', () {
+      final top = (BigInt.one << 255) - BigInt.one;
+      for (final scalar in [
+        for (var i = 0; i <= 17; i++) little(BigInt.from(i)),
+        for (var i = -2; i <= 2; i++) little(l + BigInt.from(i)),
+        little(top),
+        little(BigInt.one << 254),
+        // Digits of 7, 8 and 15: no carry, one at each, one all along
+        filled(0x77, 0x77),
+        filled(0x78, 0x78),
+        filled(0x87, 0x07),
+        filled(0x88, 0x08),
+        filled(0xf0, 0x7f),
+        filled(0xff, 0x0f),
+        for (var i = 0; i < 6; i++) draw(32)..[31] &= 0x7f,
+      ]) {
+        expect(
+          toHex(encodeBaseMultiple(scalar)),
+          toHex(multiple(number(scalar, 8))),
+          reason: toHex(scalar),
+        );
+      }
+    });
+
+    test('the reduction modulo L, up to the largest digits', () {
+      void check(List<int> digits) => expect(
+        toHex(reduceScalar([...digits])),
+        toHex(little(number(digits, 8) % l)),
+      );
+      check(List<int>.filled(64, 0));
+      check(List<int>.filled(64, 255));
+      // A product's largest: 32 times 255 squared, and a carry in
+      check([
+        for (var i = 0; i < 64; i++)
+          i < 63 ? 65025 * (i < 32 ? i + 1 : 63 - i) + 255 : 0,
+      ]);
+      for (var k = 0; k < 256; k += 15) {
+        for (var i = -1; i <= 1; i++) {
+          check(little((l << k) + BigInt.from(i), 64));
+        }
+      }
+      for (var i = 0; i < 200; i++) {
+        check(draw(64));
+      }
+    });
+  });
+
   // S B - h A is (x, -y) where R is (x, y): made with the secret key, it
   // passed a check that compared x alone (package:cryptography 2.9.0's)
   test('a point with the right x and the wrong y is refused', () async {
@@ -112,6 +241,34 @@ void main() {
         )!,
       ),
       isFalse,
+    );
+  });
+
+  test('the public key handed out is a copy', () {
+    final key = Ed25519SecretKey(draw(32));
+    final before = key.sign([1, 2, 3]);
+    key.publicKey[0] ^= 1;
+    expect(key.sign([1, 2, 3]), before);
+  });
+
+  test('a seed of another size, or values that are no bytes, are refused', () {
+    expect(() => Ed25519SecretKey(Uint8List(0)), throwsArgumentError);
+    expect(() => Ed25519SecretKey(Uint8List(64)), throwsArgumentError);
+    final secret = Ed25519SecretKey(draw(32));
+    final signature = secret.sign([1, 2, 3]);
+    final key = Ed25519PublicKey.of(secret.publicKey)!;
+    expect(key.verify([1, 2, 3], signature), isTrue);
+    expect(key.verify([257, -254, 3], signature), isFalse);
+    expect(
+      key.verify([1, 2, 3], [signature[0] + 256, ...signature.skip(1)]),
+      isFalse,
+    );
+    expect(
+      Ed25519PublicKey.of([
+        secret.publicKey[0] - 256,
+        ...secret.publicKey.skip(1),
+      ]),
+      isNull,
     );
   });
 

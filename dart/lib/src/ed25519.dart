@@ -10,8 +10,22 @@
 /// - A signature verifies when the encoding of `S B - h A` is its `R`, byte for
 ///   byte (without the cofactor): an `R` that is not canonical never does. An
 ///   `R` of small order and an `S` not below the order are refused first.
-/// - Signing takes no branch and no table index from the secret key; what the
-///   Dart runtime makes of the code is not in this library's hands.
+///
+/// **Where it comes from.** It is not a port of one reviewed library. The
+/// methods are published ones: the point formulas and the square root of RFC
+/// 8032 § 5.1 (Hisil, Wong, Carter and Dawson, 2008), the fixed-base
+/// multiplication by signed digits of 4 bits of "High-speed high-security
+/// signatures" (Bernstein, Duif, Lange, Schwabe and Yang, 2011), and the
+/// reduction modulo L of TweetNaCl (public domain). The field's arithmetic
+/// (`field25519.dart`) is this library's own.
+///
+/// **What it says of timing.** The code that touches a secret (the scalar and
+/// the nonce, in [Ed25519SecretKey]) takes no branch and no table index from
+/// it: a table's row is read whole. This is best effort, not constant time:
+/// Dart promises nothing of the time an integer operation takes, on any
+/// platform, least of all compiled to JavaScript, where integers are doubles. Nor
+/// can Dart wipe a secret from memory. Someone who can time many signatures
+/// very finely on the same device is not kept out by this code.
 library;
 
 import 'dart:typed_data';
@@ -238,9 +252,9 @@ bool _belowOrder(Uint8List scalar) {
 /// `x / 256`, rounded down, for `|x| < 2^40`: the web's `>>` is of 32 bits.
 int _floor256(int x) => (x + 0x10000000000) ~/ 256 - 0x100000000;
 
-/// The number of 64 digits in base 256 modulo L, as 32 bytes. The digits may
-/// be above 255 (up to 2^22). No branch depends on them.
-Uint8List _reduce(List<int> x) {
+/// The number of 64 digits in base 256 modulo L, as 32 bytes; [x] is used up.
+/// The digits may be above 255 (up to 2^21). No branch depends on them.
+Uint8List reduceScalar(List<int> x) {
   for (var i = 63; i >= 32; i--) {
     var carry = 0;
     var j = i - 32;
@@ -276,7 +290,7 @@ Uint8List _reduce(List<int> x) {
 
 /// The SHA-512 of [parts], modulo L.
 Uint8List _hashScalar(List<List<int>> parts) =>
-    _reduce(List<int>.of(_sha512(parts)));
+    reduceScalar(List<int>.of(_sha512(parts)));
 
 /// `(a b + c) mod L`.
 Uint8List _multiplyAdd(Uint8List a, Uint8List b, Uint8List c) {
@@ -289,7 +303,7 @@ Uint8List _multiplyAdd(Uint8List a, Uint8List b, Uint8List c) {
       x[i + j] += a[i] * b[j];
     }
   }
-  return _reduce(x);
+  return reduceScalar(x);
 }
 
 List<int> _sha512(List<List<int>> parts) {
@@ -388,6 +402,9 @@ _Point _timesBase(Uint8List scalar) {
   }
   return p;
 }
+
+/// The encoding of `scalar B`, for a secret [scalar] below 2^255.
+Uint8List encodeBaseMultiple(Uint8List scalar) => _timesBase(scalar).encode();
 
 /// `out = size 256^row B`, or its opposite when [sign] is 1.
 void _select(_Addend out, int row, int size, int sign) {
@@ -490,6 +507,15 @@ bool _same(List<int> a, List<int> b) {
   return true;
 }
 
+/// [values] as bytes; `null` when one is not from 0 to 255, rather than another
+/// input that would pass for the same.
+Uint8List? _bytesOf(List<int> values) {
+  if (values is! Uint8List && values.any((v) => v < 0 || v > 255)) {
+    return null;
+  }
+  return Uint8List.fromList(values);
+}
+
 /// A public key decoded, with the multiples of it a verification adds.
 final class Ed25519PublicKey {
   final Uint8List _bytes;
@@ -510,7 +536,10 @@ final class Ed25519PublicKey {
     if (bytes.length != 32) {
       return null;
     }
-    final copy = Uint8List.fromList(bytes);
+    final copy = _bytesOf(bytes);
+    if (copy == null) {
+      return null;
+    }
     final name = String.fromCharCodes(copy);
     var key = _keys.remove(name);
     if (key == null) {
@@ -534,16 +563,18 @@ final class Ed25519PublicKey {
 
   /// Whether [signature] is one of [message] by this key.
   bool verify(List<int> message, List<int> signature) {
-    if (signature.length != 64) {
+    final both = _bytesOf(signature);
+    final signed = _bytesOf(message);
+    if (both == null || both.length != 64 || signed == null) {
       return false;
     }
-    final r = Uint8List.fromList(signature.sublist(0, 32));
-    final s = Uint8List.fromList(signature.sublist(32));
+    final r = both.sublist(0, 32);
+    final s = both.sublist(32);
     if (!_belowOrder(s) || _smallOrder.any((point) => _same(point, r))) {
       return false;
     }
     // S B - h A, both sums at once
-    final h = _digits(_hashScalar([r, _bytes, message]), _keyWidth);
+    final h = _digits(_hashScalar([r, _bytes, signed]), _keyWidth);
     final b = _digits(s, _baseWidth);
     final curve = _Curve();
     final p = _Point.zero();
@@ -571,13 +602,19 @@ final class Ed25519SecretKey {
   final Uint8List _scalar;
   final Uint8List _prefix;
 
-  /// The public key's 32 bytes.
-  final Uint8List publicKey;
+  final Uint8List _public;
 
-  Ed25519SecretKey._(this._scalar, this._prefix, this.publicKey);
+  Ed25519SecretKey._(this._scalar, this._prefix, this._public);
+
+  /// The public key's 32 bytes, a copy: two signatures of one message made with
+  /// two values of it would give the secret away.
+  Uint8List get publicKey => Uint8List.fromList(_public);
 
   /// The key of a seed of 32 bytes.
   factory Ed25519SecretKey(List<int> seed) {
+    if (seed.length != 32) {
+      throw ArgumentError.value(seed.length, 'seed', 'not 32 bytes');
+    }
     final hash = _sha512([seed]);
     final scalar = Uint8List.fromList(hash.sublist(0, 32));
     scalar[0] &= 0xf8;
@@ -585,15 +622,15 @@ final class Ed25519SecretKey {
     return Ed25519SecretKey._(
       scalar,
       Uint8List.fromList(hash.sublist(32)),
-      _timesBase(scalar).encode(),
+      encodeBaseMultiple(scalar),
     );
   }
 
   /// The signature of [message], 64 bytes.
   Uint8List sign(List<int> message) {
     final nonce = _hashScalar([_prefix, message]);
-    final r = _timesBase(nonce).encode();
-    final h = _hashScalar([r, publicKey, message]);
+    final r = encodeBaseMultiple(nonce);
+    final h = _hashScalar([r, _public, message]);
     return Uint8List(64)
       ..setAll(0, r)
       ..setAll(32, _multiplyAdd(h, _scalar, nonce));

@@ -29,10 +29,13 @@ const int _mask = 0xfffff;
 /// bits only.
 const bool _doubles = identical(0, 0.0);
 
-/// `t / 2^20`, rounded down, for a `t` below 2^53.
+/// `t / 2^20`, rounded down, for a `t` below 2^50. JavaScript's division takes
+/// a shorter path when its operand fits in 32 bits, which would tell small
+/// digits of a secret from others: 2^51 is added so that none ever does.
 @pragma('vm:prefer-inline')
 @pragma('dart2js:prefer-inline')
-int _high(int t) => _doubles ? t ~/ 0x100000 : t >> _bits;
+int _high(int t) =>
+    _doubles ? (t + 0x8000000000000) ~/ 0x100000 - 0x80000000 : t >> _bits;
 
 /// Zero, a new one.
 Fe feNew() => Uint32List(_limbs);

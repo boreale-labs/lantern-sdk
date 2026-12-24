@@ -99,7 +99,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   refused, as the vectors `signatures` and `ed25519-refused` check. Compiled, a
   signature takes about 0.1 ms and a check 0.2 ms; the 1,024 keys used last stay
   decoded. The operations answer with a `Future`; nothing draws random bytes or
-  reads a clock.
+  reads a clock. The code is this library's and no outside expert has audited it.
+  Signing takes no branch and no table index from the secret key, but Dart promises
+  no constant time, least of all in JavaScript: a device where someone hostile
+  can time each signature finely should not hold a key.
 - **The client** (`Client`, SPEC.md § 4 to § 7), over a `Transport` it is
   given: the handshake (`handshake`, `offers`), the library (`apps`, `allApps`,
   `missing`, `changes`, `sections`), titles (`title`, `titles`, `titleChanges`)
