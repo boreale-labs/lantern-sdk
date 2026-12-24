@@ -5392,6 +5392,39 @@ const Map<String, String> schemas = <String, String>{
           "if": {
             "properties": {
               "event": {
+                "const": "maintenance"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "spread": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 3600
+                  },
+                  "text": false
+                },
+                "required": [
+                  "active",
+                  "spread"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
                 "const": "shutdown"
               }
             },
@@ -5686,6 +5719,63 @@ const Map<String, String> schemas = <String, String>{
         "account_url": {
           "$ref": "common.json#/$defs/https_url"
         }
+      }
+    },
+    "maintenance": {
+      "description": "A server's maintenance, planned or under way (SPEC.md § 4.4).",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "Whether it is under way; false, it is planned."
+        },
+        "start": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "end": {
+          "$ref": "common.json#/$defs/time",
+          "description": "When the server expects to be back, still to come."
+        },
+        "text": {
+          "$ref": "common.json#/$defs/name",
+          "description": "A few words for people (SPEC.md § 13: 512 bytes at most)."
+        },
+        "open": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The families of features this caller may go on using."
+        },
+        "retry": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "description": "In how many seconds to ask again."
+        }
+      },
+      "required": [
+        "active"
+      ],
+      "if": {
+        "properties": {
+          "active": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "retry"
+        ]
+      },
+      "else": {
+        "required": [
+          "start"
+        ]
       }
     },
     "account_device": {
@@ -7078,6 +7168,9 @@ const Map<String, String> schemas = <String, String>{
         "sections",
         "uses"
       ]
+    },
+    "maintenance": {
+      "$ref": "common.json#/$defs/maintenance"
     }
   },
   "required": [
@@ -8075,19 +8168,51 @@ const Map<String, String> schemas = <String, String>{
         "digest_mismatch",
         "slow_down",
         "internal",
-        "unavailable"
+        "unavailable",
+        "maintenance"
       ]
     },
     "language": {
       "$ref": "common.json#/$defs/language",
       "description": "The language of title and detail (SPEC.md § 2.2)."
+    },
+    "maintenance": {
+      "$ref": "common.json#/$defs/maintenance",
+      "description": "With the code maintenance: what the handshake gives this caller (SPEC.md § 4.4)."
     }
   },
   "required": [
     "schema",
     "status",
     "code"
-  ]
+  ],
+  "if": {
+    "properties": {
+      "code": {
+        "const": "maintenance"
+      }
+    },
+    "required": [
+      "code"
+    ]
+  },
+  "then": {
+    "properties": {
+      "status": {
+        "const": 503
+      },
+      "maintenance": {
+        "properties": {
+          "active": {
+            "const": true
+          }
+        }
+      }
+    },
+    "required": [
+      "maintenance"
+    ]
+  }
 }
 ''',
   'request-create': r'''{

@@ -81,6 +81,7 @@ export const ERROR_CODES = [
   "slow_down",
   "internal",
   "unavailable",
+  "maintenance",
 ] as const;
 
 /** An account's states (SPEC.md § 4.2). */
@@ -1450,6 +1451,7 @@ export interface Handshake {
   static?: HandshakeStatic;
   about?: About;
   telemetry?: HandshakeTelemetry;
+  maintenance?: Maintenance;
 }
 
 export function readHandshake(value: unknown, where = "Handshake"): Handshake {
@@ -1471,6 +1473,7 @@ export function readHandshake(value: unknown, where = "Handshake"): Handshake {
   m.opt(o, "static", where, readHandshakeStatic);
   m.lenient(o, "about", where, readAbout);
   m.opt(o, "telemetry", where, readHandshakeTelemetry);
+  m.lenient(o, "maintenance", where, readMaintenance);
   return o as unknown as Handshake;
 }
 
@@ -1710,6 +1713,31 @@ export function readHandshakeTelemetry(value: unknown, where = "HandshakeTelemet
   m.req(o, "sections", where, m.list(m.str));
   m.req(o, "uses", where, m.list(m.str));
   return o as unknown as HandshakeTelemetry;
+}
+
+/**
+ * A server's maintenance, planned or under way (SPEC.md § 4.4).
+ *
+ * From common.json#/$defs/maintenance.
+ */
+export interface Maintenance {
+  active: boolean;
+  start?: string;
+  end?: string;
+  text?: string;
+  open?: string[];
+  retry?: number;
+}
+
+export function readMaintenance(value: unknown, where = "Maintenance"): Maintenance {
+  const o = m.obj(value, where);
+  m.req(o, "active", where, m.bool);
+  m.lenient(o, "start", where, m.str);
+  m.lenient(o, "end", where, m.str);
+  m.lenient(o, "text", where, m.str);
+  m.lenient(o, "open", where, m.list(m.str));
+  m.lenient(o, "retry", where, m.int);
+  return o as unknown as Maintenance;
 }
 
 /**
@@ -2475,6 +2503,7 @@ export interface Problem {
   detail?: string;
   code: string;
   language?: string;
+  maintenance?: Maintenance;
 }
 
 export function readProblem(value: unknown, where = "Problem"): Problem {
@@ -2486,6 +2515,7 @@ export function readProblem(value: unknown, where = "Problem"): Problem {
   m.opt(o, "detail", where, m.str);
   m.req(o, "code", where, m.str);
   m.opt(o, "language", where, m.str);
+  m.lenient(o, "maintenance", where, readMaintenance);
   return o as unknown as Problem;
 }
 

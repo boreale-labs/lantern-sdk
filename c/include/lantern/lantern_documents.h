@@ -30,6 +30,7 @@ typedef struct lantern_server_icon lantern_server_icon;
 typedef struct lantern_website lantern_website;
 typedef struct lantern_about lantern_about;
 typedef struct lantern_handshake_telemetry lantern_handshake_telemetry;
+typedef struct lantern_maintenance lantern_maintenance;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
@@ -244,6 +245,15 @@ LANTERN_API lantern_str lantern_handshake_telemetry_get_sections_at(const lanter
 LANTERN_API size_t lantern_handshake_telemetry_get_uses_count(const lantern_handshake_telemetry* value);
 LANTERN_API lantern_str lantern_handshake_telemetry_get_uses_at(const lantern_handshake_telemetry* value, size_t index);
 
+/* Maintenance: A server's maintenance, planned or under way. */
+LANTERN_API bool lantern_maintenance_get_active(const lantern_maintenance* value, bool* out);
+LANTERN_API lantern_str lantern_maintenance_get_start(const lantern_maintenance* value);
+LANTERN_API lantern_str lantern_maintenance_get_end(const lantern_maintenance* value);
+LANTERN_API lantern_str lantern_maintenance_get_text(const lantern_maintenance* value);
+LANTERN_API size_t lantern_maintenance_get_open_count(const lantern_maintenance* value);
+LANTERN_API lantern_str lantern_maintenance_get_open_at(const lantern_maintenance* value, size_t index);
+LANTERN_API bool lantern_maintenance_get_retry(const lantern_maintenance* value, uint64_t* out);
+
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_name(const lantern_handshake* value);
@@ -263,6 +273,7 @@ LANTERN_API const lantern_handshake_peers* lantern_handshake_get_peers(const lan
 LANTERN_API const lantern_handshake_static* lantern_handshake_get_static(const lantern_handshake* value);
 LANTERN_API const lantern_about* lantern_handshake_get_about(const lantern_handshake* value);
 LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(const lantern_handshake* value);
+LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const lantern_handshake* value);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);
@@ -610,6 +621,7 @@ LANTERN_API bool lantern_problem_get_status(const lantern_problem* value, uint64
 LANTERN_API lantern_str lantern_problem_get_detail(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_code(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_language(const lantern_problem* value);
+LANTERN_API const lantern_maintenance* lantern_problem_get_maintenance(const lantern_problem* value);
 
 /* PairingCode: The answer to a pairing request. */
 LANTERN_API lantern_str lantern_pairing_code_get_code(const lantern_pairing_code* value);

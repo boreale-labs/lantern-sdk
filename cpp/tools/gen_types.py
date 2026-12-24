@@ -148,6 +148,7 @@ NAMED = {
     "wish": "Wish",
     "installed": "Installed",
     "about": "About",
+    "maintenance": "Maintenance",
     "server_icon": "ServerIcon",
     "client_app": "ClientApp",
     "account_device": "AccountDevice",
@@ -202,6 +203,8 @@ RAW_VALUES = {"EventData"}
 # L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list; min_system and a grant's sources
 # (each read or skipped alone: § 19.7) have their own readers (src/lenient.cpp).
 IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject",
+           "Handshake.maintenance", "Problem.maintenance", "Maintenance.start", "Maintenance.end", "Maintenance.text",
+           "Maintenance.open", "Maintenance.retry",
            "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets",
            "MessageBlock.runs", "MessageBlock.items", "MessageAction.platform", "MessageAction.title_id",
            "MessageAction.app_id", "MessageAction.homebrew", "MessageAction.screen", "MessageAction.choices",

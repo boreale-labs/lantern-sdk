@@ -15,7 +15,7 @@ after where it started, then the new ones as they come; a comment at least
 every `heartbeat` seconds (L-18.1-6), sent a fifth sooner; a blank line every `probe` seconds
 otherwise, so that the adapter learns at once that a client left and frees
 its slot (§ 18.4); the end of the stream when its token no longer holds
-(L-18.1-8), when the server stops (after `shutdown`, L-18.2-2) or after
+(L-18.1-8), when a maintenance closes them, when the server stops (after `shutdown`, L-18.2-2) or after
 `lifetime` seconds.
 
 A server of threads iterates it, and gives it a thread for as long as it is
@@ -38,7 +38,7 @@ from dataclasses import dataclass, field, replace
 from lantern._base import JSONObject
 from lantern._generated.models import Rating
 
-#: The scope each event needs (SPEC.md § 18.2); ready and shutdown go to every stream.
+#: The scope each event needs (SPEC.md § 18.2); ready, maintenance and shutdown go to every stream.
 EVENT_SCOPES = {
     "library": "library",
     "request": "requests",
@@ -274,7 +274,8 @@ def sse(event_id: str | None, event: str, data: JSONObject) -> bytes:
 
 class EventStreamBody:
     """A stream's body (SPEC.md § 18.1). `visible(recorded)` gives an event's data for this caller, or None;
-    `alive()` says whether its token still holds; `release()` frees its slot, once."""
+    `alive()` says whether its token still holds; `release()` frees its slot, once; `over()`, whether the server ends
+    its streams for now (a maintenance, SPEC.md § 4.4), once the events that say so are written."""
 
     def __init__(
         self,
@@ -291,12 +292,13 @@ class EventStreamBody:
         retry_ms: int = 5000,
         lifetime: float = 3600.0,
         clock: Callable[[], float] = time.monotonic,
+        over: Callable[[], bool] | None = None,
     ) -> None:
         self.hub, self.start, self.ready_id = hub, start, ready_id
         self.visible, self.alive, self.shutdown_id = visible, alive, shutdown_id
         self.release = once(release)
         self.heartbeat, self.probe, self.retry_ms, self.lifetime = heartbeat, probe, retry_ms, lifetime
-        self.clock = clock
+        self.clock, self.over = clock, over
         # `heartbeat` is the longest silence promised (L-18.1-6): the line leaves a fifth sooner, which leaves a
         # slow machine and the network the time to carry it
         self._beating = heartbeat * 0.8
@@ -369,6 +371,7 @@ class EventStreamBody:
         if not self.alive():
             self._ended = True
             return b""
+        over = self.over is not None and self.over()  # asked first: what announced it is among the events read next
         out = bytearray()
         for e in self.hub.after(self._last):
             self._last = e.seq
@@ -378,7 +381,7 @@ class EventStreamBody:
         now = self.clock()
         if out:
             self._beat = self._probed = now
-        self._ended = now >= self._ends
+        self._ended = over or now >= self._ends
         return bytes(out) or self._line()
 
     def _line(self) -> bytes:

@@ -81,6 +81,7 @@ public static partial class Vocabulary
         "slow_down",
         "internal",
         "unavailable",
+        "maintenance",
     ];
 
     /// <summary>An account's states (SPEC.md § 4.2).</summary>

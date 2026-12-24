@@ -84,6 +84,7 @@ pub const ERROR_CODES: &[&str] = &[
     "slow_down",
     "internal",
     "unavailable",
+    "maintenance",
 ];
 
 /// An account's states (SPEC.md § 4.2).
@@ -1197,6 +1198,8 @@ pub struct Handshake {
     pub about: Option<About>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<HandshakeTelemetry>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<Maintenance>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1398,6 +1401,28 @@ pub struct Website {
 pub struct HandshakeTelemetry {
     pub sections: Vec<String>,
     pub uses: Vec<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A server's maintenance, planned or under way (SPEC.md § 4.4).
+///
+/// From `common.json#/$defs/maintenance`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Maintenance {
+    pub active: bool,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub open: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub retry: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2080,6 +2105,8 @@ pub struct Problem {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<Maintenance>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,

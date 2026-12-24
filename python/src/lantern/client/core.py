@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import secrets
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from email.utils import parsedate_to_datetime
+from datetime import UTC, datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from typing import Generic, NamedTuple, TypeVar
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
@@ -58,6 +60,7 @@ from lantern._generated.models import (
     InvitationCreate,
     Invitations,
     Limits,
+    Maintenance,
     Message,
     MessageAnswer,
     MessageCreate,
@@ -69,6 +72,7 @@ from lantern._generated.models import (
     PairingCode,
     PairingRequest,
     PairingToken,
+    Problem,
     RatingCap,
     RequestCreate,
     Save,
@@ -101,6 +105,7 @@ from lantern.client.transport import Credentials, Pipeline, Request, RequestSign
 from lantern.digest import format_digest, sha256_hex
 from lantern.documents import schema_of
 from lantern.errors import (
+    InMaintenance,
     InsecureTransport,
     LanternError,
     NewerSchema,
@@ -116,6 +121,7 @@ from lantern.grants import grant_key, read_grant
 from lantern.http import JSON, PLATFORM_HEADER, Headers, media_type, origin, plain_http_allowed
 from lantern.icon import ICON_LIMIT, image_shape
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
+from lantern.maintenance import RETRY, RETRY_LIMIT, event_wait, family_of, may_ask, read_maintenance
 from lantern.messages import IMAGE_LIMIT, SEEN_AT_ONCE, plain_rich
 from lantern.pinning import ServerRecord
 from lantern.signatures import SKEW, DeviceKey
@@ -351,6 +357,13 @@ class ClientCore:
         self.last_spki: str | None = None
         #: What the server said is deprecated (SPEC.md § 3.4), once each.
         self.deprecations: list[Deprecation] = []
+        #: The server's maintenance (SPEC.md § 4.4), planned or under way, as last read; None without one.
+        self.maintenance: Maintenance | None = None
+        #: How many times it was read: who waited for the end of one sees that another call read it since.
+        self.maintenance_reads = 0
+        self._maintenance_at = 0.0
+        self._handshake_due: float | None = None
+        self.clock: Callable[[], float] = time.monotonic
 
     def note(self, what: str, headers: Headers) -> None:
         """Records a Deprecation (and its Sunset) where developers see it: `deprecations`, and the log
@@ -428,18 +441,19 @@ class ClientCore:
             raise LanternError("no base yet: read the handshake first")
         return self.root + self.base + "/v1" + path
 
-    def request(self, call: Call[T]) -> Request:
+    def address(self, call: Call[T]) -> str:
         if call.url is not None:
             url = call.url
         elif call.well_known:
             url = self.root + "/.well-known/lantern"
         else:
             url = self.v1(call.path)
-        if call.query:
-            url += "?" + urlencode(call.query, quote_via=quote, safe=",")
+        return url + ("?" + urlencode(call.query, quote_via=quote, safe=",") if call.query else "")
+
+    def request(self, call: Call[T]) -> Request:
         return self.prepare(
             call.method,
-            url,
+            self.address(call),
             call.body,
             call.headers,
             raw=call.raw,
@@ -497,10 +511,89 @@ class ClientCore:
             if call.well_known:
                 self.hello = self.accept_handshake(result)  # type: ignore[arg-type]
                 self.observe_clock(headers)
+                self.keep_maintenance(read_maintenance(self.hello.maintenance, self.server_time(headers)))
             return result
         if status in call.empty_statuses and call.empty is not None:
             return call.empty(status, headers)
-        raise self.error(call.what, status, headers, body)
+        raise self.refusal(call.what, status, headers, body)
+
+    # Maintenance (SPEC.md § 4.4).
+
+    def server_time(self, headers: Headers) -> datetime:
+        """The server's time as its answer says it (Annex B.9)."""
+        offset = self.server_offset(headers)
+        return datetime.fromtimestamp(time.time() + (self.clock_offset if offset is None else offset), UTC)
+
+    def keep_maintenance(self, found: Maintenance | None) -> None:
+        """What the server just said of its maintenance."""
+        self.maintenance, self._maintenance_at, self._handshake_due = found, self.clock(), None
+        self.maintenance_reads += 1
+
+    def refusal(self, what: str, status: int, headers: Headers, body: bytes) -> LanternError:
+        """The error of an answer of the server's own; its maintenance is kept when it says one."""
+        error = self.error(what, status, headers, body)
+        if isinstance(error, InMaintenance):
+            self.keep_maintenance(error.maintenance)
+        return error
+
+    def announced(self, event: ServerEvent) -> None:
+        """An event of the server's: `maintenance` has the handshake read again, after a wait of its own."""
+        if event.event == "maintenance":
+            due = self.clock() + event_wait(event.data.get("spread"))
+            self._handshake_due = due if self._handshake_due is None else min(due, self._handshake_due)
+
+    def handshake_due(self) -> float | None:
+        """In how many seconds the handshake is to be read again because of a maintenance, 0 when it is time; None
+        when nothing asks for it."""
+        now, found = self.clock(), []
+        if self._handshake_due is not None:
+            found.append(self._handshake_due)
+        if self.maintenance is not None and self.maintenance.active:
+            found.append(self._maintenance_at + (self.maintenance.retry or RETRY))
+        return max(0.0, min(found) - now) if found else None
+
+    def holds(self, family: str | None) -> float | None:
+        """None when `family` may be called; else the seconds it waits, 0 when the handshake is read first."""
+        if family is None:
+            return None
+        if self._handshake_due is not None and self.clock() >= self._handshake_due:
+            return 0.0
+        if may_ask(self.maintenance, family, -1.0):
+            return None
+        return self.handshake_due()
+
+    def in_maintenance(self) -> InMaintenance:
+        """The error of a call that waits, without asking the server."""
+        said = replace(self.maintenance or Maintenance(active=True, open=[], retry=RETRY))
+        said.retry = min(RETRY_LIMIT, max(1, math.ceil(self.handshake_due() or 0.0)))
+        problem = Problem(
+            schema=SCHEMA,
+            type="https://lantern.boreale.dev/errors/maintenance",
+            title="Maintenance",
+            status=503,
+            code="maintenance",
+            detail=said.text,
+            maintenance=said,
+        )
+        return InMaintenance(503, problem, {"Date": format_datetime(datetime.fromtimestamp(self.now(), UTC), True)})
+
+    def family(self, url: str) -> str | None:
+        """The family of an address of the server's, None for one that no maintenance closes or of another host. A
+        file may be anywhere: `file_family()`."""
+        parts = urlsplit(url)
+        prefix = (self.base or "") + "/v1/"
+        if origin(url) != self.pipeline.server_origin or self.base is None or not parts.path.startswith(prefix):
+            return None
+        query = parts.query.split("&")
+        return family_of(parts.path[len(prefix) :], waits=any(q.startswith("wait=") for q in query))
+
+    def file_family(self, url: str) -> str | None:
+        """The family of the address a document gives for a file: `library` for one that is not below the base."""
+        try:
+            url = self.url(url)
+            return self.family(url) or ("library" if origin(url) == self.pipeline.server_origin else None)
+        except (UnexpectedResponse, ValueError):  # refused when it is asked
+            return None
 
     def observe_clock(self, headers: Headers) -> None:
         """After the handshake (Annex B.9): a server that checks signatures, and a clock off by half its

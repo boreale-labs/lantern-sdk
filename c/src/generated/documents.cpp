@@ -710,6 +710,56 @@ LANTERN_API lantern_str lantern_handshake_telemetry_get_uses_at(const lantern_ha
     return view(v->uses[index]);
 }
 
+LANTERN_API bool lantern_maintenance_get_active(const lantern_maintenance* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->active;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_maintenance_get_start(const lantern_maintenance* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->start) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_maintenance_get_end(const lantern_maintenance* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->end) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_maintenance_get_text(const lantern_maintenance* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->text) : empty_str();
+}
+
+LANTERN_API size_t lantern_maintenance_get_open_count(const lantern_maintenance* value)
+{
+    const auto* v = as(value);
+    return v ? v->open.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_maintenance_get_open_at(const lantern_maintenance* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->open.size())
+        return empty_str();
+    return view(v->open[index]);
+}
+
+LANTERN_API bool lantern_maintenance_get_retry(const lantern_maintenance* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->retry)
+        return false;
+    *out = *v->retry;
+    return true;
+}
+
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value)
 {
     const auto* v = as(value);
@@ -823,6 +873,12 @@ LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(c
 {
     const auto* v = as(value);
     return v && v->telemetry ? wrap(&*v->telemetry) : nullptr;
+}
+
+LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const lantern_handshake* value)
+{
+    const auto* v = as(value);
+    return v && v->maintenance ? wrap(&*v->maintenance) : nullptr;
 }
 
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value)
@@ -2626,6 +2682,12 @@ LANTERN_API lantern_str lantern_problem_get_language(const lantern_problem* valu
 {
     const auto* v = as(value);
     return v ? view(v->language) : empty_str();
+}
+
+LANTERN_API const lantern_maintenance* lantern_problem_get_maintenance(const lantern_problem* value)
+{
+    const auto* v = as(value);
+    return v && v->maintenance ? wrap(&*v->maintenance) : nullptr;
 }
 
 LANTERN_API lantern_str lantern_pairing_code_get_code(const lantern_pairing_code* value)

@@ -80,6 +80,7 @@ var ErrorCodes = []string{
 	"slow_down",
 	"internal",
 	"unavailable",
+	"maintenance",
 }
 
 // AccountStates An account's states (SPEC.md § 4.2).
@@ -1185,23 +1186,24 @@ func (m GrantSource) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From handshake.
 type Handshake struct {
-	Schema    int64               `json:"schema" lantern:"required"`
-	UID       string              `json:"uid" lantern:"required"`
-	Name      string              `json:"name" lantern:"required"`
-	Software  *Software           `json:"software"`
-	Base      string              `json:"base" lantern:"required"`
-	Versions  []int64             `json:"versions" lantern:"required"`
-	Platforms []string            `json:"platforms" lantern:"required"`
-	Motd      *string             `json:"motd"`
-	Account   Account             `json:"account" lantern:"required"`
-	Features  map[string]int64    `json:"features" lantern:"required"`
-	Limits    *Limits             `json:"limits"`
-	Language  *string             `json:"language"`
-	Auth      *HandshakeAuth      `json:"auth"`
-	Peers     *HandshakePeers     `json:"peers"`
-	Static    *HandshakeStatic    `json:"static"`
-	About     *About              `json:"about" lantern:"tolerant"`
-	Telemetry *HandshakeTelemetry `json:"telemetry"`
+	Schema      int64               `json:"schema" lantern:"required"`
+	UID         string              `json:"uid" lantern:"required"`
+	Name        string              `json:"name" lantern:"required"`
+	Software    *Software           `json:"software"`
+	Base        string              `json:"base" lantern:"required"`
+	Versions    []int64             `json:"versions" lantern:"required"`
+	Platforms   []string            `json:"platforms" lantern:"required"`
+	Motd        *string             `json:"motd"`
+	Account     Account             `json:"account" lantern:"required"`
+	Features    map[string]int64    `json:"features" lantern:"required"`
+	Limits      *Limits             `json:"limits"`
+	Language    *string             `json:"language"`
+	Auth        *HandshakeAuth      `json:"auth"`
+	Peers       *HandshakePeers     `json:"peers"`
+	Static      *HandshakeStatic    `json:"static"`
+	About       *About              `json:"about" lantern:"tolerant"`
+	Telemetry   *HandshakeTelemetry `json:"telemetry"`
+	Maintenance *Maintenance        `json:"maintenance" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1405,6 +1407,26 @@ func (m *HandshakeTelemetry) UnmarshalJSON(data []byte) error { return model.Dec
 
 // MarshalJSON writes HandshakeTelemetry with the fields it kept.
 func (m HandshakeTelemetry) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Maintenance is A server's maintenance, planned or under way (SPEC.md § 4.4).
+//
+// From common.json#/$defs/maintenance.
+type Maintenance struct {
+	Active bool     `json:"active" lantern:"required"`
+	Start  *string  `json:"start" lantern:"tolerant"`
+	End    *string  `json:"end" lantern:"tolerant"`
+	Text   *string  `json:"text" lantern:"tolerant"`
+	Open   []string `json:"open" lantern:"tolerant"`
+	Retry  *int64   `json:"retry" lantern:"tolerant"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Maintenance, keeping the fields it does not know.
+func (m *Maintenance) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Maintenance with the fields it kept.
+func (m Maintenance) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Homebrew is A homebrew (SPEC.md § 8.1).
 //
@@ -2063,13 +2085,14 @@ func (m PairingToken) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From problem.
 type Problem struct {
-	Schema   int64   `json:"schema" lantern:"required"`
-	Type     *string `json:"type"`
-	Title    *string `json:"title"`
-	Status   int64   `json:"status" lantern:"required"`
-	Detail   *string `json:"detail"`
-	Code     string  `json:"code" lantern:"required"`
-	Language *string `json:"language"`
+	Schema      int64        `json:"schema" lantern:"required"`
+	Type        *string      `json:"type"`
+	Title       *string      `json:"title"`
+	Status      int64        `json:"status" lantern:"required"`
+	Detail      *string      `json:"detail"`
+	Code        string       `json:"code" lantern:"required"`
+	Language    *string      `json:"language"`
+	Maintenance *Maintenance `json:"maintenance" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }

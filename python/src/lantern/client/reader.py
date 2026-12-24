@@ -21,9 +21,9 @@ from lantern._base import LanternError
 from lantern._generated.models import App, Grant, Package
 from lantern.chunks import Collector, Index, Piece, Refused, plan
 from lantern.client.shared import Source, peer_sources
-from lantern.digest import Sha256
+from lantern.digest import Sha256, sha256_file
 from lantern.discovery import FoundPeer
-from lantern.errors import IntegrityError, ProblemError, TransportError, UnexpectedResponse
+from lantern.errors import InMaintenance, IntegrityError, ProblemError, TransportError, UnexpectedResponse
 from lantern.events import Backoff
 from lantern.grants import parse_grant
 from lantern.http import Headers
@@ -110,6 +110,8 @@ class Later:
     def holds(self, url: str, error: LanternError, *, server: bool) -> float | None:
         """How long to leave `url` alone, None when `error` asks for no wait. Nor for the server's own once more than
         `patience` was asked of its client without a byte: when to come back is then the caller's to say."""
+        if server and isinstance(error, InMaintenance):
+            return None  # its client waits for the end of it as its app says, however long (SPEC.md § 4.4)
         if not isinstance(error, ProblemError) or not (
             error.status == 429 or (error.status == 503 and error.retry_after is not None)
         ):
@@ -164,7 +166,11 @@ class Route:
         self._first: list[str] = []
         self._due = False
         self.grant: Grant | None = None
-        self._renew_at = 0.0
+        self._renew_at = self._expires = 0.0
+        #: A maintenance kept the server from giving a grant: it is asked again once it is over.
+        self.unanswered = False
+        #: The server began to send the file: it goes on for as long as it answers, maintenance or not.
+        self.begun = False
         self.granted(grant)
 
     # The grant.
@@ -172,11 +178,17 @@ class Route:
     def granted(self, grant: Grant | None) -> None:
         """The answer to a grant asked for again, whose sources now count (L-19.7-12); None when the server gave
         none: what asks for one is then passed by."""
-        self._due, self.grant = False, grant
+        self._due, self.grant, self.unanswered = False, grant, False
         parsed = parse_grant(grant.grant) if grant is not None else None
         if parsed is not None:
             exp = parsed[0].exp
-            self._renew_at = exp - min(RENEW, (exp - self.now()) / 4)
+            self._renew_at, self._expires = exp - min(RENEW, (exp - self.now()) / 4), float(exp)
+
+    def withheld(self) -> None:
+        """The server is in maintenance and gives no other grant: a mirror goes on for as long as this one lasts."""
+        if self.grant is not None and self.now() >= self._expires:
+            self.grant = None
+        self._due, self._renew_at, self.unanswered = False, self._expires, True
 
     def needs_grant(self) -> bool:
         """Whether to ask the server for another grant before the next request (L-19.7-12): it is about to
@@ -312,6 +324,7 @@ class FileReader:
         self.pieces: list[Piece] | None = plan(index, ()) if index is not None else None
         self.hasher = Sha256()
         self._at = 0
+        self._resumed = False
         self._served: dict[str, Source] = {}
         self._ask: Ask | None = None
         self._collector: Collector | None = None
@@ -333,10 +346,15 @@ class FileReader:
         return self.offset == self.file.size
 
     def resume(self, part: Path) -> int:
-        """Takes the chunks an interrupted call left at `part`, each checked again: how many bytes of it to keep,
-        0 without an index."""
-        if self.pieces is None or not part.is_file() or part.is_symlink():
+        """Takes the chunks an interrupted call left at `part`, each checked again: how many bytes of it to keep.
+        Without an index they are all taken, worth nothing until finish(), which starts again when they were not the
+        file's."""
+        if not part.is_file() or part.is_symlink():
             return 0
+        if self.pieces is None:
+            if 0 < part.stat().st_size <= self.file.size:
+                self.hasher, self._resumed = sha256_file(part), True
+            return self.offset
         with part.open("rb") as f:
             while self._at < len(self.pieces):
                 piece = self.pieces[self._at]
@@ -434,6 +452,9 @@ class FileReader:
         if self.finished and self.hasher.hexdigest() == self.file.sha256:
             return True
         error = Refused(f"{self.file.file}: SHA-256 {self.hasher.hexdigest()}, the document says {self.file.sha256}")
+        if self._resumed:  # no telling whether they were what an earlier call left, or a source now
+            self.hasher, self._served, self._resumed = Sha256(), {}, False
+            return False
         mirrors = [s for s in self._served.values() if s.peer is not None]
         if self.pieces is not None or not mirrors:
             raise error

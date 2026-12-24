@@ -87,6 +87,7 @@ from lantern.server.http import (
     unauthorized,
 )
 from lantern.server.library import Account, Authenticate, CheatWriter, ChunkSource, Library, SectionSource
+from lantern.server.maintenance import Maintenance
 from lantern.server.message_parts import MessageParts
 from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
 from lantern.server.pace import PaceQuery, Pacer, pace_header
@@ -186,6 +187,7 @@ class AppBase:
         hsts: bool = False,
         hsts_max_age: int = 31536000,
         deprecated: Mapping[str, Deprecated] | None = None,
+        maintenance: Maintenance | None = None,
     ) -> None:
         check_uid(uid)
         if not hsts_max_age >= HSTS_MIN:
@@ -289,6 +291,10 @@ class AppBase:
         subscribe = getattr(library, "subscribe", None)
         if callable(subscribe) and (self.hub is not None or requests is not None):
             subscribe(self._library_change)
+        #: What the server's owner plans, starts and ends (SPEC.md § 4.4), while the server runs too.
+        self.maintenance = maintenance or Maintenance()
+        if self.hub is not None:
+            self.maintenance.listen(self._announce_maintenance)
         self.pair_limiter = Limiter(30, 60.0)  # pairing requests per address, as the reference server
         self.attempts = Limiter(10, 600.0)  # wrong invitation codes per address
 
@@ -448,6 +454,7 @@ class AppBase:
 
     def route(self, request: ServerRequest) -> ServerResponse:
         request = self._plain_query(request)
+        self.maintenance.follow()
         path = request.path
         if self.verify_path is not None and path == self.verify_path:
             return self.approval(request)
@@ -502,7 +509,10 @@ class AppBase:
         if chosen is None:
             raise method_not_allowed(list(dict.fromkeys(m for r, _ in offered for m in r.methods)))
         route, args = chosen
-        self.allow(account, self._family(route, request))
+        family = self._family(route, request)
+        self.allow(account, family)
+        if route.handler != "file":  # a file begun before the maintenance goes on: h_file() looks
+            self.check_open(request, account, family)
         handler: Handler = getattr(self, "h_" + route.handler)
         return handler(request, account, args)
 
@@ -522,6 +532,10 @@ class AppBase:
         scheme, _, value = header.strip().partition(" ")
         if scheme.lower() != "bearer" or not value.strip():
             raise unauthorized("Send a token: Authorization: Bearer <token>.")
+        planned = self.maintenance.planned
+        if planned is not None and not planned.accounts and (said := self.maintenance.document()) and said["active"]:
+            # Nobody can say what the token is worth: never 401 (L-4.4-5)
+            raise self._in_maintenance({"active": True, "retry": said["retry"]})
         if self.accounts is not None:
             account = self.account_of(value.strip())
         else:
@@ -546,6 +560,69 @@ class AppBase:
             device=device.id,
             device_name=device.device,
         )
+
+    # Maintenance (SPEC.md § 4.4).
+
+    def _announce_maintenance(self, active: bool, spread: int) -> None:
+        if self.hub is not None:  # straight to the hub: it is no account's, and waits for none
+            self.hub.emit("maintenance", {"schema": SCHEMA, "active": active, "spread": spread}, self._token_at)
+
+    def maintenance_for(self, account: Account, languages: Sequence[str] = ()) -> tuple[JSONObject | None, str | None]:
+        """The handshake's `maintenance` as this caller reads it (None: nothing to say), and its text's language. To who
+        is offered nothing beyond pairing, only that one is under way (L-4.4-6)."""
+        planned, doc = self.maintenance.planned, self.maintenance.document()
+        if planned is None or doc is None:
+            return None, None
+        offered = [f for f, v in self.features(account).items() if v]
+        if not set(offered) - {"pairing", "signatures"}:
+            return ({"active": True, "retry": doc["retry"]} if doc["active"] else None), None
+        language = None
+        if planned.text:
+            language = language_of(planned.text, languages, self.language)
+            doc["text"] = in_language(planned.text, language)
+        if doc["active"]:
+            everything = planned.admin and "admin" in account.scopes
+            doc["open"] = [f for f in offered if everything or f in planned.open]
+        return doc, language
+
+    @staticmethod
+    def _in_maintenance(doc: JSONObject, language: str | None = None) -> ProblemError:
+        text = doc.get("text")
+        return ProblemError(
+            503,
+            "maintenance",
+            text if isinstance(text, str) else "This server is in maintenance; try again later.",
+            title="Maintenance",
+            headers={"Retry-After": str(doc["retry"])},
+            language=language,
+            members={"maintenance": doc},
+        )
+
+    def closes(self, account: Account, family: str) -> bool:
+        """Whether a maintenance under way closes `family` to this caller."""
+        planned = self.maintenance.planned
+        if planned is None or not self.maintenance.active or (planned.admin and "admin" in account.scopes):
+            return False
+        return ("account" if family == "sign_out" else family.split(".", maxsplit=1)[0]) not in planned.open
+
+    def check_open(
+        self, request: ServerRequest, account: Account, family: str, *, file: str | None = None, length: int = 0
+    ) -> None:
+        """Raises the 503 of a maintenance that closes `family` to this caller (L-4.4-3). LanternApp does it for its own
+        routes; a host does it for those it adds, once the caller is known and allowed. `file`: the id of a file of
+        which `length` bytes are about to be sent, which goes on when it was begun before (L-4.4-10)."""
+        if file is not None:
+            caller = self._stream_key(request)
+            if not self.maintenance.active:
+                if length:
+                    self.maintenance.reads(caller, file, length)
+                return
+            if self.maintenance.begun(caller, file):
+                return
+        if self.closes(account, family):
+            doc, language = self.maintenance_for(account, request.languages)
+            if doc is not None and doc["active"]:  # it may have just ended
+                raise self._in_maintenance(doc, language)
 
     # Signed requests (SPEC.md § 5.4).
 
@@ -719,6 +796,11 @@ class AppBase:
             doc["about"] = self.about.document(
                 f"{self.base}/v1/server/icon/{self.about.icon_name()}", language
             ).to_json()
+        maintenance, spoken = self.maintenance_for(account, [language] if text else languages)
+        if maintenance is not None:
+            doc["maintenance"] = maintenance
+            if spoken is not None:
+                doc["language"] = spoken
         features: JSONObject = dict(self.features(account))
         doc.update({"account": acc, "features": features})
         if features["signatures"]:
@@ -1195,6 +1277,8 @@ class AppBase:
         if file is None or self.file_hidden(account, args[0]):
             raise not_found("No such file; read the app again.")
         response = file_response(request, file)
+        length = int(response.headers["Content-Length"]) if request.method == "GET" else 0
+        self.check_open(request, account, "library", file=args[0], length=length)
         if request.method == "GET":
             if self.pace is not None:
                 query = PaceQuery(file.sha256, file.size, request.remote, account)
@@ -1302,7 +1386,7 @@ class AppBase:
     def visible(self, account: Account, platform: str | None, rec: Recorded) -> JSONObject | None:
         """The data of an event for this caller, or None when it may not see it (SPEC.md § 18.2): of its
         scopes and account, of its platform when it named one, within its rating cap."""
-        if rec.event in ("ready", "shutdown"):
+        if rec.event in ("ready", "shutdown", "maintenance"):
             return rec.data
         if rec.event == "message":
             return self._visible_message(account, rec)
@@ -1403,6 +1487,7 @@ class AppBase:
             return examined, found, min(left, 1.0)
 
         def still() -> Account:
+            self.maintenance.follow()
             account = self.account(request)  # its token may no longer hold: told nothing of what came since
             self.allow(account, "events")
             return account
@@ -1458,8 +1543,8 @@ class AppBase:
         def alive() -> bool:
             try:
                 now = self.account(request)
-            except ProblemError:
-                return False
+            except ProblemError as e:
+                return e.status == 503  # a maintenance that keeps the accounts from being read: not a refusal
             return now.state != "frozen"
 
         body = EventStreamBody(
@@ -1473,6 +1558,7 @@ class AppBase:
             heartbeat=self.heartbeat,
             probe=self.stream_probe,
             lifetime=self.stream_lifetime,
+            over=lambda: self.closes(account, "events"),
         )
         headers = Headers(
             {

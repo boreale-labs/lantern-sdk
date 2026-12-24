@@ -86,6 +86,7 @@ ERROR_CODES: tuple[str, ...] = (
     "slow_down",
     "internal",
     "unavailable",
+    "maintenance",
 )
 
 #: An account's states (SPEC.md § 4.2).
@@ -2506,9 +2507,10 @@ class Handshake:
     static: HandshakeStatic | None = None
     about: About | None = None
     telemetry: HandshakeTelemetry | None = None
+    maintenance: Maintenance | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Handshake") -> Handshake:
@@ -2531,6 +2533,7 @@ class Handshake:
             static=_m.opt(o, "static", where, HandshakeStatic.from_json),
             about=_m.opt(o, "about", where, _m.ignoring(About.from_json)),
             telemetry=_m.opt(o, "telemetry", where, HandshakeTelemetry.from_json),
+            maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2562,6 +2565,8 @@ class Handshake:
             out["about"] = self.about.to_json()
         if self.telemetry is not None:
             out["telemetry"] = self.telemetry.to_json()
+        if self.maintenance is not None:
+            out["maintenance"] = self.maintenance.to_json()
         out.update(self.extra)
         return out
 
@@ -3001,6 +3006,53 @@ class HandshakeTelemetry:
         out: JSONObject = {}
         out["sections"] = _m.json_list(self.sections)
         out["uses"] = _m.json_list(self.uses)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Maintenance:
+    """A server's maintenance, planned or under way (SPEC.md § 4.4).
+
+    From common.json#/$defs/maintenance.
+    """
+
+    active: bool
+    start: str | None = None
+    end: str | None = None
+    text: str | None = None
+    open: list[str] | None = None
+    retry: int | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"active", "start", "end", "text", "open", "retry"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Maintenance") -> Maintenance:
+        o = _m.obj(data, where)
+        return cls(
+            active=_m.req(o, "active", where, _m.as_bool),
+            start=_m.opt(o, "start", where, _m.ignoring(_m.as_str)),
+            end=_m.opt(o, "end", where, _m.ignoring(_m.as_str)),
+            text=_m.opt(o, "text", where, _m.ignoring(_m.as_str)),
+            open=_m.opt(o, "open", where, _m.ignoring(lambda v, w: _m.as_list(v, w, _m.as_str))),
+            retry=_m.opt(o, "retry", where, _m.ignoring(_m.as_int)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["active"] = self.active
+        if self.start is not None:
+            out["start"] = self.start
+        if self.end is not None:
+            out["end"] = self.end
+        if self.text is not None:
+            out["text"] = self.text
+        if self.open is not None:
+            out["open"] = _m.json_list(self.open)
+        if self.retry is not None:
+            out["retry"] = self.retry
         out.update(self.extra)
         return out
 
@@ -4381,9 +4433,10 @@ class Problem:
     detail: str | None = None
     code: str
     language: str | None = None
+    maintenance: Maintenance | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "type", "title", "status", "detail", "code", "language"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "type", "title", "status", "detail", "code", "language", "maintenance"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Problem") -> Problem:
@@ -4396,6 +4449,7 @@ class Problem:
             detail=_m.opt(o, "detail", where, _m.as_str),
             code=_m.req(o, "code", where, _m.as_str),
             language=_m.opt(o, "language", where, _m.as_str),
+            maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -4412,6 +4466,8 @@ class Problem:
         out["code"] = self.code
         if self.language is not None:
             out["language"] = self.language
+        if self.maintenance is not None:
+            out["maintenance"] = self.maintenance.to_json()
         out.update(self.extra)
         return out
 
@@ -5981,6 +6037,7 @@ __all__ = [
     "InvitationCreate",
     "Invitations",
     "Limits",
+    "Maintenance",
     "ManifestEntry",
     "Message",
     "MessageAction",

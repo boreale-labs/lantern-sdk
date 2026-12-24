@@ -275,6 +275,14 @@ SCENARIOS: dict[str, Scenario] = {
             "the 429, with its time, after one logged request for the file.",
             awaited=True,
         ),
+        Scenario(
+            "maintenance-hostile",
+            "A file answered 503 maintenance whose document is wrong everywhere: a retry of 0 (Retry-After too), an "
+            "end that is past, a text of 3000 bytes, an open of 33 families, library among them.",
+            "Read it as a maintenance without an end, a text or anything open, for 600 seconds (L-4.4-14): keep the "
+            "token, and ask for the file only once, however often the app does (L-4.4-16): one logged request.",
+            awaited=True,
+        ),
     ]
 }
 #: The grant key of the scenarios (its seed), and another one that forges (fictional, the scenarios' own).
@@ -516,8 +524,8 @@ class Handler(BaseHTTPRequestHandler):
     def doc(self, doc: Any, status: int = 200) -> None:
         self.send(status, json.dumps(doc).encode())
 
-    def problem(self, status: int, code: str, **headers: str) -> None:
-        doc = {"schema": 1, "type": "about:blank", "title": code, "status": status, "code": code}
+    def problem(self, status: int, code: str, more: dict[str, Any] | None = None, /, **headers: str) -> None:
+        doc = {"schema": 1, "type": "about:blank", "title": code, "status": status, "code": code, **(more or {})}
         self.send(status, json.dumps(doc).encode(), "application/problem+json", **headers)
 
     def answer(self) -> None:
@@ -741,6 +749,17 @@ class Handler(BaseHTTPRequestHandler):
         scenario = self.server.scenario
         if scenario == "later-for-ever":
             self.send(429, b"", Retry_After="999999999", Lantern_Pace="limited;for=60" + ";a=1" * 72)
+            return
+        if scenario == "maintenance-hostile":
+            said = {
+                "active": True,
+                "start": "2026-12-28T21:00:00Z",
+                "end": "2001-01-01T00:00:00Z",
+                "text": "x" * 3000,
+                "open": ["library", *(f"family_{i}" for i in range(32))],
+                "retry": 0,
+            }
+            self.problem(503, "maintenance", {"maintenance": said}, Retry_After="0")
             return
         digest = "sha-256=:" + base64.b64encode(hashlib.sha256(FILE).digest()).decode() + ":"
         data = FILE
