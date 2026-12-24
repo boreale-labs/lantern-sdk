@@ -26,6 +26,7 @@ import {
 } from "./http.ts";
 import type { Account, Library } from "./library.ts";
 import type { SortKey } from "./paging.ts";
+import { namedSources } from "./sources.ts";
 
 /** The library routes (SPEC.md § 6), grants (§ 19.3) and chunk indexes (§ 22). */
 export abstract class AppLibrary extends AppBase {
@@ -249,12 +250,25 @@ export abstract class AppLibrary extends AppBase {
     const key = await (this.grantKey as Promise<ed25519.KeyPair>);
     const exp = Math.trunc(Date.now() / 1000) + this.grantLifetime;
     const grant = await signGrant(key.privateKey, this.uid, sha, size, exp);
+    const query = {
+      sha256: sha,
+      size,
+      platform: platformOf(request),
+      address: request.remote,
+      account: account.name,
+      device: account.device,
+    };
+    const sources =
+      this.sourceNamer === undefined
+        ? []
+        : await namedSources(this.sourceNamer, query, request.remoteShared, (e) => this.onError(e));
     const response = jsonResponse(request, {
       schema: SCHEMA,
       sha256: sha,
       size,
       grant,
       expires: utc(new Date(exp * 1000)),
+      ...(sources.length > 0 ? { sources } : {}),
     });
     response.headers.set("Cache-Control", "no-store");
     response.headers.delete("ETag");

@@ -209,7 +209,7 @@ export class FetchTransport implements Transport {
         try {
           await response.body?.cancel();
         } catch {
-          // already closed
+          controller.abort(); // a read still waits for it
         }
       },
     };

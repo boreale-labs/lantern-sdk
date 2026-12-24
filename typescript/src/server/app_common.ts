@@ -21,6 +21,7 @@ import type { MessageParts } from "./message_parts.ts";
 import type { MessageLimits, MessageStore } from "./messages.ts";
 import type { RequestStore } from "./requests.ts";
 import type { SaveStore } from "./saves.ts";
+import type { SourceNamer } from "./sources.ts";
 import type { SyncStore } from "./sync.ts";
 import type { TelemetrySettings, TelemetryStore } from "./telemetry.ts";
 
@@ -460,9 +461,10 @@ export interface LanternAppOptions {
    * Grants (SPEC.md § 19.3): the seed (32 bytes) of the server's grant key,
    * kept with its secrets (a new key when absent, its grants then void at a
    * restart), and a grant's lifetime (at most 900 seconds; 600). Without it,
-   * the family `peers` is off.
+   * the family `peers` is off. `sources` names, in each grant's answer, the
+   * mirrors that serve the file to its holder (§ 19.7).
    */
-  peers?: { seed?: Uint8Array; lifetime?: number };
+  peers?: { seed?: Uint8Array; lifetime?: number; sources?: SourceNamer };
   /** Sync (SPEC.md § 20): where it is kept (true: MemorySyncStore), and limits.sync_items (10,000). */
   sync?: SyncStore | true;
   syncItems?: number;

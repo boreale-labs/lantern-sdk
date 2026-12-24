@@ -2,8 +2,8 @@
  * lantern-protocol: the TypeScript library of the Lantern protocol
  * (https://lantern.boreale.dev/), for a browser and Node. This entry holds
  * nothing of Node's: the client over fetch(), the documents and their checks,
- * signatures, pinning, profiles and homebrew rules, events, grants and peers,
- * sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
+ * signatures, pinning, profiles and homebrew rules, events, grants, the mirrors they name
+ * and peers, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
  * adds the Node transport that pins keys, files and discovery;
  * `lantern-protocol/server`, the server toolkit.
  */
@@ -45,6 +45,7 @@ export {
 } from "./client/download.ts";
 export { type Connect, EventStream, type EventStreamOptions } from "./client/events.ts";
 export { checkPairingCode, type InvitationLink, invitationLink, Pairing } from "./client/pairing.ts";
+export { MirrorMemory, type OriginKind, type SourceFailure } from "./client/route.ts";
 export {
   BearerToken,
   type Credentials,
@@ -98,6 +99,7 @@ export { definition, isValid, names as schemaNames, validate } from "./schema.ts
 export { type Hasher, type HasherFactory, Sha256, sha256, sha256Factory, sha256Hex } from "./sha256.ts";
 export * as signatures from "./signatures.ts";
 export { DeviceKey } from "./signatures.ts";
+export * as sources from "./sources.ts";
 export { CertificateError, checkPin, short, spkiDer, spkiDigest, spkiSha256 } from "./spki.ts";
 export * as staticLibrary from "./static.ts";
 export { type FoundLibrary, findLibrary, HttpStaticSource, StaticLibrary, type StaticSource } from "./static.ts";
