@@ -38,6 +38,9 @@ jobs:
       # Their links, catalogs and Content-Security-Policy.
       check: python3 tools/check_site.py build
       browsers: '["chromium", "firefox", "webkit"]'
+      # Each path has its own page (boreale-site#71): 8 to 10 minutes and more in the three browsers.
+      layout_timeout_minutes: 20
+      timeout_minutes: 30
       pages_artifact: ${{ github.event_name != 'pull_request' }}
 
   deploy:
