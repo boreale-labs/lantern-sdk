@@ -17,6 +17,15 @@
  *   address: 429 with Retry-After (L-19.4-4);
  * - errors as problem+json, never WWW-Authenticate: a peer takes no token (L-19.4-5).
  *
+ * With a `holder` it also takes the permits that its server signed in advance (§ 27.4), and so gives its files while
+ * that server is away: over HTTPS (loopback apart, for tests), once the user agreed to it (L-27.5-5). It then serves
+ * the chunk `indexes` of its files, on a permit or on the file's grant, and a console's `card`, its server's word for
+ * its certificate:
+ *
+ *     const link = new OfflineLink(client, { peer: uid, spki });
+ *     const holder = new Holder({ uid: hello.uid, key: grantKey, ask: () => link.ask(), account, spki });
+ *     const peer = new PeerServer({ files, keys, uid, holder, card: () => link.card });
+ *
  * `peerFiles()` reads, as a client, which of a folder's files are its
  * server's apps and packages; `PeerServer.discovery()` answers the datagrams
  * that ask for peers (§ 19.5).
@@ -29,13 +38,17 @@ import * as http from "node:http";
 import * as https from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { isObject } from "../base.ts";
+import { isObject, LanternError, SCHEMA } from "../base.ts";
 import { fromUtf8, utf8 } from "../bytes.ts";
 import type { LanternClient } from "../client/client.ts";
 import { PEER_SERVICE } from "../dnssd.ts";
+import { ProblemError } from "../errors.ts";
 import { packagesOf } from "../homebrew.ts";
+import { isLoopback } from "../http.ts";
 import { DATAGRAM, NAME, printable } from "../limits.ts";
+import { type Asked, awakeAndAsleep, type Holder, PERMIT_HEADER } from "../offline.ts";
 import { GRANT_HEADER, grantKey, plainHttpToPeer, verifyGrant } from "../peers.ts";
+import { NonceCacheFull } from "../signatures.ts";
 import { short, spkiSha256 } from "../spki.ts";
 import { trimTrailingSlashes } from "../text.ts";
 import { sendFile } from "./adapters.ts";
@@ -68,11 +81,22 @@ export interface PeerOptions {
   rate?: number;
   /** Its clock, Unix seconds (a grant's exp is read by it). */
   clock?: () => number;
+  /** It takes permits too (SPEC.md § 27.4), which this Holder checks: ask the user first (L-27.5-5). */
+  holder?: Holder;
+  /** The card that its server gave this console (§ 27.5); undefined without one. */
+  card?: () => string | undefined;
+  /** The chunk index of files, by the files' SHA-256 (§ 27.4). */
+  indexes?: ReadonlyMap<string, Uint8Array>;
 }
 
 /** What a mirror may serve at once. */
 const MIRROR_SLOTS = 256;
-const ROUTE = /^\/v1\/blobs\/sha256\/([0-9a-f]{64})$/;
+const ROUTE = /^\/v1\/(blobs|chunks)\/sha256\/([0-9a-f]{64})$/;
+const CARD_ROUTE = /^\/v1\/offline\/cards\/([0-9a-f-]{36})$/;
+/** Seconds between two questions for a console's card, or half of what it is good for when that is less (§ 27.5). */
+const CARD_EVERY = 86400;
+/** Seconds between two readings of whether consoles may still give files. */
+const HANDSHAKE_EVERY = 600;
 
 /** The fingerprint of the certificate a peer serves: `cert` is the PEM (text or bytes) or the DER, or a list whose first is the leaf's. */
 function certificateSpki(cert: https.ServerOptions["cert"]): string {
@@ -97,6 +121,9 @@ export class PeerServer {
   readonly name: string;
   readonly uid: string;
   readonly clock: () => number;
+  readonly holder: Holder | undefined;
+  readonly indexes: ReadonlyMap<string, Uint8Array>;
+  readonly #card: () => string | undefined;
   readonly #limiter: Limiter;
   #active = 0;
   #port = 0;
@@ -115,6 +142,9 @@ export class PeerServer {
     this.name = printable(options.name ?? "Lantern peer", NAME);
     this.uid = options.uid === undefined ? randomUUID() : checkUid(options.uid);
     this.clock = options.clock ?? (() => Date.now() / 1000);
+    this.holder = options.holder;
+    this.indexes = options.indexes ?? new Map();
+    this.#card = options.card ?? (() => undefined);
     this.#limiter = new Limiter(options.rate ?? 10, 1);
   }
 
@@ -143,6 +173,48 @@ export class PeerServer {
 
   /** The answer to a request; `release()` once its body is sent (a slot is held while it is). */
   async handle(request: ServerRequest): Promise<{ response: ServerResponse; release: () => void }> {
+    const answer = await this.#answer(request);
+    // The time that this holder goes by, which a client whose clock is wrong signs again with (L-27.4-3)
+    if (this.holder !== undefined)
+      answer.response.headers.set("Date", new Date(this.holder.now() * 1000).toUTCString());
+    return answer;
+  }
+
+  /** A document of a peer, which nothing keeps. */
+  #document(body: Uint8Array): ServerResponse {
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "Content-Length": String(body.length),
+      "Cache-Control": "no-store",
+    });
+    return { status: 200, headers, body };
+  }
+
+  /** Lets a request on a permit through (SPEC.md § 27.4), or refuses it without a word of why (L-27.4-8). */
+  async #permitted(holder: Holder, request: ServerRequest, sha: string): Promise<ServerResponse | undefined> {
+    const tls = request.scheme === "https";
+    const host = request.header("Host")?.trim() ?? "";
+    // The address it came from, and not the Host it names, says whether it stayed on this device (L-27.4-9)
+    let allowed = tls || isLoopback(request.remote.replace(/^::ffff:/i, ""));
+    try {
+      // A mirror's proxy, on this device, which holds the certificate for that name (L-27.4-11)
+      const proxied = !tls && holder.hosts.has(host.toLowerCase());
+      const uri = allowed ? request.targetUri(proxied ? "https" : request.scheme) : "";
+      allowed &&= (await holder.whyNot(request.method, uri, request.headers, sha)) === undefined;
+    } catch (e) {
+      if (e instanceof NonceCacheFull)
+        return this.#problem(request, 429, "slow_down", "Too many requests on this permit.", { "Retry-After": "60" });
+      if (!(e instanceof TypeError)) throw e;
+      allowed = false; // no address this peer can read
+    }
+    if (allowed) return undefined;
+    const detail =
+      "A permit of this holder's server that lists this file, with its proof, signed by its device for this holder " +
+      "(SPEC.md § 27.4).";
+    return this.#problem(request, 403, "forbidden", detail);
+  }
+
+  async #answer(request: ServerRequest): Promise<{ response: ServerResponse; release: () => void }> {
     const none = (): void => undefined;
     if (!this.mirror && !isLocalAddress(request.remote))
       return {
@@ -154,13 +226,10 @@ export class PeerServer {
       const slow = slowDown(wait, "Too many requests from this address.");
       return { response: this.#problem(request, 429, "slow_down", slow.detail ?? "", slow.headers), release: none };
     }
-    if (!request.path.startsWith(`${this.base}/`))
-      return {
-        response: this.#problem(request, 404, "not_found", "A peer serves <base>/v1/blobs/sha256/<hex> alone."),
-        release: none,
-      };
-    const m = ROUTE.exec(request.path.slice(this.base.length));
-    if (m === null)
+    const path = request.path.startsWith(`${this.base}/`) ? request.path.slice(this.base.length) : "";
+    const named = CARD_ROUTE.exec(path);
+    const m = ROUTE.exec(path);
+    if (m === null && named === null)
       return {
         response: this.#problem(request, 404, "not_found", "A peer serves <base>/v1/blobs/sha256/<hex> alone."),
         release: none,
@@ -169,14 +238,36 @@ export class PeerServer {
       const response = this.#problem(request, 405, "bad_request", "GET or HEAD.", { Allow: "GET, HEAD" });
       return { response, release: none };
     }
-    const sha = m[1] as string;
-    const grant = await verifyGrant(request.header(GRANT_HEADER) ?? "", this.keys, this.clock());
-    if (grant === undefined || grant.sha256 !== sha) {
-      const detail = "A grant of a server this peer paired with, for this file, not expired (SPEC.md § 19.4).";
-      return { response: this.#problem(request, 403, "forbidden", detail), release: none };
+    if (m === null) {
+      // To whoever asks: it names nobody (SPEC.md § 27.5)
+      const card = this.holder !== undefined && this.holder.uid === named?.[1] ? this.#card() : undefined;
+      const response =
+        card === undefined
+          ? this.#problem(request, 404, "not_found", "This peer has no card of that server.")
+          : this.#document(utf8(JSON.stringify({ schema: SCHEMA, card })));
+      return { response, release: none };
     }
+    const sha = m[2] as string;
+    let size: number | undefined;
+    if (this.holder !== undefined && request.header(PERMIT_HEADER) && !request.header(GRANT_HEADER)) {
+      const refused = await this.#permitted(this.holder, request, sha);
+      if (refused !== undefined) return { response: refused, release: none };
+    } else {
+      const grant = await verifyGrant(request.header(GRANT_HEADER) ?? "", this.keys, this.clock());
+      if (grant === undefined || grant.sha256 !== sha) {
+        const detail = "A grant of a server this peer paired with, for this file, not expired (SPEC.md § 19.4).";
+        return { response: this.#problem(request, 403, "forbidden", detail), release: none };
+      }
+      size = grant.size;
+    }
+    const index = m[1] === "chunks" ? this.indexes.get(sha) : undefined;
+    if (m[1] === "chunks" && index === undefined)
+      return {
+        response: this.#problem(request, 404, "not_found", "This peer has no chunk index of that file."),
+        release: none,
+      };
     const held = this.files.get(sha);
-    if (held === undefined || held.size !== grant.size)
+    if (index === undefined && (held === undefined || held.size !== (size ?? held.size)))
       return {
         response: this.#problem(request, 404, "not_found", "This peer does not hold that file."),
         release: none,
@@ -191,6 +282,7 @@ export class PeerServer {
       if (!released) this.#active--;
       released = true;
     };
+    if (index !== undefined || held === undefined) return { response: this.#document(index ?? utf8("")), release };
     try {
       const response = fileResponse(request, new FileRef({ path: held.path, size: held.size, sha256: sha }));
       response.headers.set("Cache-Control", "no-store");
@@ -215,7 +307,7 @@ export class PeerServer {
       }
       const request = ServerRequest.fromTarget(req.method ?? "GET", req.url ?? "/", {
         headers,
-        scheme: "http",
+        scheme: (req.socket as { encrypted?: boolean }).encrypted === true ? "https" : "http",
         remote: req.socket.remoteAddress ?? "",
       });
       this.handle(request).then(
@@ -229,7 +321,7 @@ export class PeerServer {
           const whenDone = (): void => (res.destroyed ? release() : void res.once("close", release));
           if (body instanceof Uint8Array) {
             whenDone();
-            res.end(body.length > 0 ? body : undefined);
+            res.end(body.length > 0 && request.method !== "HEAD" ? body : undefined);
           } else if (isStream(body)) {
             whenDone();
             res.destroy();
@@ -256,6 +348,8 @@ export class PeerServer {
     if (options.tls === undefined && !plainHttpToPeer(host) && host !== "0.0.0.0" && host !== "::")
       throw new RangeError(`${host}: a peer speaks plain HTTP on a private network only`);
     const spki = options.tls === undefined ? undefined : certificateSpki(options.tls.cert); // before any socket is bound
+    if (this.holder !== undefined && this.holder.spki !== spki)
+      throw new RangeError("a holder checks that a request is for the certificate served here: give it its spki");
     const server =
       options.tls === undefined
         ? http.createServer(this.handler())
@@ -349,6 +443,61 @@ export class PeerServer {
       socket.bind(port, host, () => resolve());
     });
     return { close: () => socket.close(), port: socket.address().port };
+  }
+}
+
+/**
+ * What a holder keeps asking its server, through `client` (SPEC.md § 27): `ask()` is what a `Holder` calls, `card` what
+ * a PeerServer gives. With a `peer`, its uid, and its `spki`, it is a console, whose card is asked for once a day, and
+ * which reads in the handshake every 10 minutes whether consoles may still give; without a card it serves nobody on a
+ * permit (L-27.5-9).
+ */
+export class OfflineLink {
+  readonly #client: LanternClient;
+  readonly #console: { peer: string; spki: string } | undefined;
+  readonly #elapsed: () => number;
+  #card: string | undefined;
+  #due = Number.NEGATIVE_INFINITY;
+  #read = Number.NEGATIVE_INFINITY;
+
+  /** `card`: the one kept through a restart. */
+  constructor(
+    client: LanternClient,
+    options: { peer?: string; spki?: string; card?: string | undefined; elapsed?: () => number } = {},
+  ) {
+    const { peer, spki } = options;
+    this.#client = client;
+    this.#console = peer !== undefined && spki !== undefined ? { peer, spki } : undefined;
+    this.#card = options.card;
+    this.#elapsed = options.elapsed ?? awakeAndAsleep();
+  }
+
+  get card(): string | undefined {
+    return this.#card;
+  }
+
+  async ask(): Promise<Asked> {
+    if (this.#console !== undefined && this.#elapsed() >= Math.min(this.#due, this.#read)) {
+      try {
+        const { offline } = await this.#client.handshake();
+        if (offline?.peers !== true) {
+          this.#card = undefined;
+          this.#due = Number.NEGATIVE_INFINITY;
+          return { status: 403 };
+        }
+        this.#read = this.#elapsed() + HANDSHAKE_EVERY;
+        if (this.#elapsed() >= this.#due) {
+          this.#card = await this.#client.shareCard(this.#console.peer, this.#console.spki);
+          this.#due = this.#elapsed() + Math.min(CARD_EVERY, offline.lifetime / 2);
+        }
+      } catch (e) {
+        if (!(e instanceof LanternError)) throw e;
+        if (!(e instanceof ProblemError) || e.status >= 500 || e.status === 408 || e.status === 429) return {}; // away
+        this.#card = undefined; // its owner, or its server, no longer wants it
+        return { status: e.status };
+      }
+    }
+    return this.#client.askWithdrawn();
   }
 }
 

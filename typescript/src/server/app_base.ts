@@ -77,6 +77,7 @@ import {
   messageLimits,
   type StoredMessage,
 } from "./messages.ts";
+import { MemoryOfflineStore, type MirrorNamer, OfflineSettings, Permits } from "./offline.ts";
 import type { Pacer } from "./pace.ts";
 import { Cursors, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 import { approvalPage, Limiter, limiterKey, PairingDesk, slowDown } from "./pairing.ts";
@@ -181,6 +182,11 @@ export abstract class AppBase {
   protected readonly pacer: Pacer | undefined;
   /** Who waits for the bytes of a file (SPEC.md § 25): undefined, nobody does. It may be set while the server runs. */
   queue: FileLine | undefined;
+  /** What it signs for when it is away (SPEC.md § 27), and its `settings`; undefined without a store. */
+  readonly permits: Permits | undefined;
+  /** As their options: they may be set while the server runs. */
+  offlineMirrors: MirrorNamer | undefined;
+  offlineAway: LanternAppOptions["offlineAway"];
   protected readonly open = new Map<string, number>();
   onError: (error: unknown) => void;
 
@@ -281,6 +287,14 @@ export abstract class AppBase {
         : undefined;
     this.grantKey?.catch(() => undefined);
     this.sourceNamer = options.peers?.sources;
+    if (options.offline !== undefined) {
+      if (options.accounts === undefined || this.grantKey === undefined || options.peers?.seed === undefined)
+        throw new TypeError("offline needs accounts, and peers with a seed: a permit outlives a restart");
+      const store = options.offline === true ? new MemoryOfflineStore() : options.offline;
+      this.permits = new Permits(store, options.offlineSettings ?? new OfflineSettings(), this.uid, this.grantKey);
+    }
+    this.offlineMirrors = options.offlineMirrors;
+    this.offlineAway = options.offlineAway;
     this.pacer = options.pace;
     this.queue = options.queue;
     this.saveStore = options.saves === true ? new MemorySaveStore() : options.saves;
@@ -1090,6 +1104,7 @@ export abstract class AppBase {
     if (family === "changes|events") return this.offered("changes") || this.offered("events");
     if (family === "events") return this.hub !== undefined;
     if (family === "peers") return this.grantKey !== undefined && this.library.families.has("library");
+    if (family === "offline") return this.permits?.settings.on === true && this.offered("peers");
     if (family === "sync") return this.syncStore !== undefined;
     if (family === "saves") return this.saveStore !== undefined && this.saveStore.available !== false;
     if (family === "encrypted_saves") return this.encryptedSaves && this.offered("saves");
@@ -1146,6 +1161,8 @@ export abstract class AppBase {
     const scope = SCOPE_OF[family];
     if (scope === undefined || !account.scopes.has(scope))
       throw new HttpProblem(403, "forbidden", `This account lacks the scope ${scope}.`);
+    if (family === "offline" && (account.key === undefined || account.device === undefined))
+      throw new HttpProblem(403, "forbidden", "A permit is for a device whose token is bound to a key."); // L-27-1
   }
 
   /** Whether `account` may use `family`. */
@@ -1212,6 +1229,10 @@ export abstract class AppBase {
     if (features["signatures"]) doc["auth"] = { bearer_only: !this.boundOnly, skew: this.skew };
     if (features["peers"] && this.grantKey !== undefined) {
       doc["peers"] = { key: toBase64((await this.grantKey).publicKey), grant_lifetime: this.grantLifetime };
+    }
+    if (features["offline"] && this.permits !== undefined) {
+      const { lifetime, peers } = this.permits.settings;
+      doc["offline"] = { lifetime, peers };
     }
     const limits: Record<string, unknown> = { page_size: this.pageLimit };
     if (features["events"]) {

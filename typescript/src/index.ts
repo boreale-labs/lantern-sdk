@@ -3,7 +3,7 @@
  * (https://lantern.boreale.dev/), for a browser and Node. This entry holds
  * nothing of Node's: the client over fetch(), the documents and their checks,
  * signatures, pinning, profiles and homebrew rules, events, grants, the mirrors they name
- * and peers, what slows a download, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
+ * and peers, permits for when the server is away, what slows a download, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
  * adds the Node transport that pins keys, files and discovery;
  * `lantern-protocol/server`, the server toolkit.
  */
@@ -34,6 +34,7 @@ export {
   VERSION,
   whatFits,
 } from "./client/client.ts";
+export type { WithoutServerOptions } from "./client/client_offline.ts";
 export { type DeltaFile, type DeltaReport, deltaDownload } from "./client/delta.ts";
 export {
   blobSource,
@@ -92,6 +93,8 @@ export {
 } from "./messages.ts";
 export { type MissingFilters, missing } from "./missing.ts";
 export type { Check } from "./model.ts";
+export * as offline from "./offline.ts";
+export { Holder, type HolderOptions, type HolderState, KeptPermit } from "./offline.ts";
 export type { GrantPayload, Peer } from "./peers.ts";
 export * as peers from "./peers.ts";
 export * from "./pinning.ts";

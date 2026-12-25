@@ -395,9 +395,10 @@ export abstract class ClientBase {
   /**
    * Before the bytes of the file at `url` are asked of the server: waits until this device may ask (L-25.5-2), however
    * long, `onQueue` told of each place it is given; throws Queued when it says to stop. One download asks for all
-   * (L-25.5-3): `who`, until the answer came or `line.release(who)`.
+   * (L-25.5-3): `who`, until the answer came or `line.release(who)`. `away`: a server that does not answer is not waited
+   * for, its error is thrown: others may give the file (§ 27.6).
    */
-  protected async waitTurn(who: object, sha256: string, url: string): Promise<void> {
+  protected async waitTurn(who: object, sha256: string, url: string, away = false): Promise<void> {
     const { line } = this;
     if (this.onQueue === undefined || !this.queues(url)) return;
     let seen = -1;
@@ -423,6 +424,7 @@ export abstract class ClientBase {
         } catch (e) {
           if (e instanceof InMaintenance || e instanceof PinMismatch || !(e instanceof LanternError)) throw e;
           if (!(e instanceof TransportError || e instanceof ServerError || e instanceof SlowDown)) return; // the file's own answer will say
+          if (away && !(e instanceof SlowDown)) throw e;
           const after = e instanceof ProblemError ? (e.retryAfter ?? 0) : 0;
           line.putOff(Math.min(3600, Math.max(RETRY, after)));
         }
@@ -659,6 +661,7 @@ export abstract class ClientBase {
     body: (ok: boolean) => Promise<Uint8Array>,
   ): Promise<T> {
     this.note(call.what, headers);
+    call.heard?.(headers);
     if ((call.statuses ?? [200]).includes(status)) {
       if (mediaType(headers.get("Content-Type")) !== JSON_TYPE) {
         throw new UnexpectedResponse(
