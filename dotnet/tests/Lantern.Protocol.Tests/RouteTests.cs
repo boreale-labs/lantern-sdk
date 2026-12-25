@@ -213,6 +213,9 @@ public sealed class RouteTests
         /// <summary>What the server says of its pace.</summary>
         public Pacer Pace { get; set; } = (_, _) => Task.FromResult<Pace?>(null);
 
+        /// <summary>The server's maintenance.</summary>
+        public ServerMaintenance Maintenance => _served.Server.Maintenance;
+
         /// <summary>What its clients hear of it.</summary>
         public List<PaceHeard> Heard { get; } = [];
 
@@ -362,8 +365,64 @@ public sealed class RouteTests
                 await mirror.DisposeAsync();
             }
 
+            Maintenance.Stop();
             await _served.DisposeAsync();
         }
+    }
+
+    /// <summary>What an interrupted call left without an index is taken, and read again when it was not the file's.</summary>
+    [Theory]
+    [InlineData("the file's", Piece + 99, false)]
+    [InlineData("another file's", 3 * Piece, true)]
+    [InlineData("too long", 0, true)]
+    public async Task WhatIsLeftWithoutAnIndexIsTaken(string what, int starts, bool again)
+    {
+        await using var rig = await Rig.StartAsync();
+        rig.WithIndex(null);
+        var good = await rig.MirrorAsync("good");
+        byte[] left = what switch
+        {
+            "the file's" => File[..(Piece + 99)],
+            "too long" => [.. File, .. File],
+            _ => File[..(3 * Piece)],
+        };
+        if (what == "another file's")
+        {
+            left[0] ^= 1;
+        }
+
+        var sink = new MemorySink();
+        sink.Preload(left);
+        await rig.Client().DownloadAppViaAsync(rig.App, sink, rig.Sources());
+        Assert.True(sink.Committed);
+        Assert.Equal(File, sink.Bytes);
+        Assert.StartsWith(FormattableString.Invariant($"bytes={starts}-"), good.Ranges[0], StringComparison.Ordinal);
+        Assert.Equal(again, good.Ranges.Exists(r => r.StartsWith("bytes=0-", StringComparison.Ordinal)));
+        Assert.Equal(0, rig.Whole);
+    }
+
+    // L-4.4-18: a maintenance of the server leaves its mirrors, and what they gave.
+    [Fact]
+    public async Task TheyGoOnInAMaintenance()
+    {
+        await using var rig = await Rig.StartAsync();
+        var good = await rig.MirrorAsync("good");
+        rig.Maintenance.Plan(new() { Open = ["peers"] });
+        Assert.Equal(Source.Named, await rig.DownloadAsync()); // without the index, which is closed
+        Assert.Equal(0, rig.Whole);
+        Assert.True(good.Requests.Count >= 2);
+
+        rig.Named.Clear();
+        await rig.MirrorAsync("gone later");
+        var (client, sink) = (rig.Client(), new MemorySink());
+        var error = await Assert.ThrowsAsync<ProblemException>(() => client.DownloadAppViaAsync(rig.App, sink, rig.Sources()));
+        Assert.Equal(ProblemKind.InMaintenance, error.Kind);
+        Assert.NotEmpty(sink.Bytes);
+        Assert.Equal(File[..sink.Bytes.Length], sink.Bytes);
+        rig.Maintenance.Stop();
+        await client.HandshakeAsync();
+        await client.DownloadAppViaAsync(rig.App, sink, rig.Sources());
+        Assert.Equal(File, sink.Bytes);
     }
 
     private static SourcePace Short { get; } = new() { Range = 4 * Piece, Measure = Piece };

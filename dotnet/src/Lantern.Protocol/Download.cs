@@ -230,7 +230,8 @@ public sealed partial class LanternClient
     /// </summary>
     /// <remarks>
     /// A server that asks to come back later is waited for (Annex B.2), <see cref="ClientOptions.Patience"/> at most, which
-    /// <see cref="ClientOptions.OnPace"/> is told of.
+    /// <see cref="ClientOptions.OnPace"/> is told of. One in maintenance (SPEC.md § 4.4) is waited for as
+    /// <see cref="ClientOptions.OnMaintenance"/> says; without it its error is thrown, and the next call resumes.
     /// </remarks>
     /// <exception cref="IntegrityException">The file is not what its document says (the sink is reset).</exception>
     /// <exception cref="TransportException">The connection was cut: what arrived is kept for the next try.</exception>
@@ -255,6 +256,11 @@ public sealed partial class LanternClient
                 await ReadWholeAsync().ConfigureAwait(false);
                 return;
             }
+            catch (ProblemException error) when (error.Kind == ProblemKind.InMaintenance)
+            {
+                await WaitOverAsync(expected.Sha256, target, error, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
             catch (ProblemException error) when (Later.Asked(error))
             {
                 if (!later.Holds(target, error, server: true))
@@ -274,6 +280,7 @@ public sealed partial class LanternClient
             needDigest,
             async (offset, token) =>
             {
+                await EnterAsync(FileFamily(target), token).ConfigureAwait(false);
                 var call = new Call("download", string.Empty) { Url = target };
                 call.Headers.Add(("Accept", "*/*"));
                 if (offset > 0)
@@ -291,7 +298,7 @@ public sealed partial class LanternClient
                 Hear(expected.Sha256, Source.Server, response);
                 return response;
             },
-            Error,
+            (what, status, headers, body) => FileRefusal(target, what, status, headers, body),
             cancellationToken);
     }
 

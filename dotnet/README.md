@@ -74,6 +74,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.LanternClient` (an app's own backups) | What a homebrew holds of its user, always encrypted (SPEC.md § 9.5, below): `AppBackupsOpenAsync`, `SendAppBackupAsync`, `AppBackupsAsync`, `AllAppBackupsAsync`, `OpenAppBackupAsync`, `DeleteAppBackupAsync`, `DeleteAppBackupsAsync` |
 | `Lantern.RichMessages`, `Abilities`, `MessageButton`, `TextBlock` | What a message of the server holds beyond its text (SPEC.md § 5.9, below), without input or output: `Abilities.Show` says what to show of it, `ReadRich` and `PlainRich` read its blocks, `MessageButton.Read` a button, `LinkHost` the host of a link, `CheckImage` its image before anything decodes it |
 | `Lantern.Transfers`, `Pace`, `PaceHeard`, `MeasuredDownload` | What slows a download (SPEC.md § 6.7, § 5.10, [below](#what-slows-a-download)): `ReadPace` reads a `Lantern-Pace`, `Section` makes the telemetry section `transfers` |
+| `LanternClient.Maintenance`, `HandshakeDue`, `MaintenanceRules`, `Lantern.Server.ServerMaintenance`, `PlannedMaintenance` | A maintenance of the server, on both sides (SPEC.md § 4.4, [below](#a-maintenance)): what is closed is not asked for, a file waits and goes on where it stopped, and a server plans, says and ends it |
 | `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
@@ -490,6 +491,66 @@ Pace = (query, _) => Task.FromResult( // the file's SHA-256 and size, the caller
 ```
 
 The header goes with the bytes of a file, never with a `HEAD`, is shown to the pages of `CorsOrigins`, and names whose limit it is to a caller with a token alone. It holds nothing back: the limit is your server's. Slow the bytes rather than refuse them; to have a client come back later all the same, throw `ServerProblemException.SlowDown(30, "…")` in the function. A function that fails is told to `OnError` and costs no file.
+
+### A maintenance
+
+A server may say that it is in maintenance (SPEC.md § 4.4): it still answers, and closes some families for a while. The client:
+
+```csharp
+try
+{
+    apps = await client.AppsPageAsync();
+}
+catch (ProblemException said) when (said.Kind == ProblemKind.InMaintenance)
+{
+    // neither ServerError nor Unauthorized: keep the catalogue, the token and the files
+    screen.Pause(said.Maintenance!, said.RetryAfter);
+}
+
+if (client.Maintenance is { } now) // planned or under way, as the server last said
+{
+    screen.Banner(now.Text, now.Active, now.End); // plain text; End is a hope, not a promise
+}
+```
+
+- What is closed is not asked for: after a first refusal the calls of those families throw `InMaintenance` at once, and those of the families in `Open` go on.
+- Once `Retry` seconds have passed, the next call reads the handshake first, once for all that waits. An application that shows the maintenance does it by itself: `HandshakeDue` says when. The event `maintenance`, on the stream or in a long poll, sets it at random over the time the server gives, so that a thousand consoles do not come back together. A stream that a maintenance closes waits for its end.
+- A user who presses "try again" is never held back: call `HandshakeAsync`.
+- A file keeps what arrived of it. `ClientOptions.OnMaintenance` has downloads wait for the end and go on where they stopped, however long it takes (`Patience` does not count here); without it they throw `InMaintenance`, and the next call resumes. A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+```csharp
+var client = new LanternClient(url, transport, new ClientOptions
+{
+    OnMaintenance = (now, _) =>
+    {
+        screen.Pause(now, null); // each time it is still there; OnPace hears the time left
+        return Task.FromResult(!cancelled);
+    },
+});
+```
+
+The server:
+
+```csharp
+server.Maintenance.Plan(new()
+{
+    Start = DateTimeOffset.UtcNow.AddHours(1), // now without it; planned, it is announced and closes nothing yet
+    End = DateTimeOffset.UtcNow.AddHours(3), // without it, it ends by itself after Longest (a day)
+    Text = new(new Dictionary<string, string> { ["en"] = "The shelf moves to a larger disk.", ["fr"] = "Les jeux changent de disque." }),
+    Open = ["events", "saves"], // the families that go on; "peers" leaves the grants, and so the mirrors
+    Spread = TimeSpan.FromMinutes(15), // over how long the consoles come back: a minute for a few, 15 for a thousand
+});
+server.Maintenance.Stop(); // over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed answers `503` with the code `maintenance` and a `Retry-After` drawn for each answer. It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin` (`Admin = false` changes it), and `Plan` and `Stop` are calls of your program, which needs no token;
+- **the files begun before it go on** for `Grace` (15 minutes; `TimeSpan.Zero` for none);
+- **`Accounts = false`** says that the accounts cannot be read, while they are restored: a token gets `503`, never a `401` that would have the consoles forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**: `Planned?.ToJson()` gives what to write (`null` once it is over), and `Plan(PlannedMaintenance.FromJson(…))` takes it back at the next start, with the end it had.
+
+Each process of a server has a `ServerMaintenance` of its own (`ServerOptions.Maintenance` takes one you made): plan it in every one, with the same `Start`. An application that adds endpoints, or serves the files itself, begins with `if (!await LanternEndpoints.CheckOpenAsync(server, context, "library", file, size)) return;`, which answers by itself what is closed (`LanternServer.CheckOpenAsync` without ASP.NET Core).
 
 ### Behind a reverse proxy
 

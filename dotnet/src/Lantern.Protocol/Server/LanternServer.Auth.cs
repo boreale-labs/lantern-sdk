@@ -101,6 +101,12 @@ public sealed partial class LanternServer
         }
 
         var invalid = ServerProblemException.Unauthorized("Unknown, revoked or expired token.", invalidToken: true);
+        if (Maintenance.Document() is ({ Accounts: false }, { Active: true } unread))
+        {
+            // Never 401: nobody can say what the token is worth (L-4.4-5)
+            throw ServerProblemException.InMaintenance(new Maintenance { Active = true, Retry = unread.Retry });
+        }
+
         var record = await gate.Auth.Tokens.FindAsync(TokenStore.Hash(token), ct).ConfigureAwait(false) ?? throw invalid;
         if (record.Expires is { } expires && Now() >= expires)
         {

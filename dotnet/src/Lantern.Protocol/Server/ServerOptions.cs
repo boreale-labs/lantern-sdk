@@ -150,6 +150,14 @@ public sealed record ServerOptions
     /// </summary>
     public Pacer? Pace { get; init; }
 
+    /// <summary>
+    /// What the server's owner plans, starts and ends (SPEC.md § 4.4), <see cref="LanternServer.Maintenance"/> in any case. While
+    /// it lasts, the handshake says so, the routes it closes answer 503 <c>maintenance</c>, and the files begun go on for a
+    /// while; every stream hears when it begins, changes and ends. An application that adds routes of its own asks
+    /// <see cref="LanternServer.CheckOpenAsync"/> first.
+    /// </summary>
+    public ServerMaintenance? Maintenance { get; init; }
+
     /// <summary>Told of what fails in the server (a library's error), before it answers 500.</summary>
     public ErrorHook? OnError { get; init; }
 

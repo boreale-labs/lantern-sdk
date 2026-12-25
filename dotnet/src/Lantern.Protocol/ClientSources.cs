@@ -216,6 +216,11 @@ public sealed partial class LanternClient
     /// server itself answers. One that asks to come back later (429, or 503 with <c>Retry-After</c>) is passed by until then;
     /// the server is waited for, <see cref="ClientOptions.Patience"/> at most. A file of 100 MB or more with an index is read from the fastest of the first three when it is
     /// twice as fast as the first, measured with bytes the file needs anyway.
+    /// <para>
+    /// A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are; what only the server gives is waited for as
+    /// <see cref="ClientOptions.OnMaintenance"/> says. Without it its error is thrown, and the next call goes on from what is
+    /// kept.
+    /// </para>
     /// </remarks>
     /// <param name="url">The file's route on the server.</param>
     /// <param name="mirrors">Its own mirrors (those a client may not read are passed by).</param>
@@ -240,6 +245,12 @@ public sealed partial class LanternClient
         ArgumentNullException.ThrowIfNull(sink);
         ArgumentNullException.ThrowIfNull(sources);
         var route = await RouteAsync(url, mirrors, expected, sources, cancellationToken).ConfigureAwait(false);
+        while (route.Unanswered && !route.HasSources && _waiting.Holds("library") is not null)
+        {
+            await WaitOverAsync(expected.Sha256, Join(url, "download"), HeldBack(), cancellationToken).ConfigureAwait(false);
+            await route.RenewAsync(cancellationToken).ConfigureAwait(false); // its mirrors spare a server that has just come back
+        }
+
         if (expected.Size > 0 && route.Named().Count > 0)
         {
             try
@@ -389,7 +400,7 @@ public sealed partial class LanternClient
         ArgumentNullException.ThrowIfNull(url);
         ArgumentNullException.ThrowIfNull(mirrors);
         ArgumentNullException.ThrowIfNull(expected);
-        var index = await IndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
+        var index = await AwaitedIndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
         var route = await RouteAsync(OnOriginUrl(url, "download"), mirrors, expected, sources ?? new Sources(), cancellationToken).ConfigureAwait(false);
         using var reader = new FileReader(route, index);
         while (await reader.NextAsync(cancellationToken).ConfigureAwait(false) is { } part)
