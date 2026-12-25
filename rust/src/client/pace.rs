@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::events::Backoff;
-use crate::problem::ProblemError;
+use crate::generated::models::Maintenance;
+use crate::problem::{ProblemError, ProblemKind};
 use crate::transfers::{PACE_HEADER, Pace, read_pace};
 use crate::transport::{Headers, Transport};
 
@@ -53,6 +54,17 @@ pub trait PaceWatch: Send + Sync {
         std::thread::sleep(time);
         true
     }
+
+    /// A maintenance of the server (SPEC.md § 4.4) stopped a file, or is still
+    /// there once its `retry` is over. `true` waits for its end, however long
+    /// ([`longest_wait`](super::ClientOptions::longest_wait) does not count
+    /// here), [`heard`](Self::heard) told of it every second, and the file goes
+    /// on where it stopped. `false`, the default, gives its error
+    /// ([`ProblemKind::InMaintenance`]): what arrived is kept for the next call.
+    fn maintenance(&self, now: &Maintenance) -> bool {
+        let _ = now;
+        false
+    }
 }
 
 /// What a file's answer says of its pace: a mirror and a peer know no account (L-6.7-6).
@@ -87,8 +99,13 @@ impl Later {
         let ProblemError {
             status,
             retry_after,
+            kind,
             ..
         } = **problem;
+        // A maintenance has its own wait (`Client::wait_over`).
+        if kind == ProblemKind::InMaintenance {
+            return None;
+        }
         if status != 429 && !(status == 503 && retry_after.is_some()) {
             return None;
         }

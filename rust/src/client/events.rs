@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::maintenance::in_maintenance;
 use super::{Call, Client, ERROR_BODY, document};
 use crate::error::{Error, Result};
 use crate::events::{
@@ -150,9 +151,7 @@ impl<T: Transport> Client<T> {
         platform: Option<&str>,
     ) -> Result<Changes> {
         check_token(since)?;
-        if self.hello.is_none() {
-            self.handshake()?;
-        }
+        self.known()?;
         let cap = self
             .hello
             .as_ref()
@@ -166,7 +165,13 @@ impl<T: Transport> Client<T> {
         call.query.push(("wait".to_owned(), wait.to_string()));
         call.timeout = Some(self.options.timeout + Duration::from_secs(u64::from(wait)));
         let reply = self.send(&call)?;
-        document(&reply.body, "changes")
+        let changes: Changes = document(&reply.body, "changes")?;
+        for event in events_of(&changes) {
+            if event.event == "maintenance" {
+                self.announced(event.data.get("spread"));
+            }
+        }
+        Ok(changes)
     }
 
     /// The events of a long poll, read by the rules of § 18.1 (one of a type
@@ -270,6 +275,13 @@ impl State {
         let after = retry_after.unwrap_or(0) as f64;
         self.wait = self.backoff.next(self.retry, jitter).max(after);
     }
+
+    /// A maintenance closes the stream (SPEC.md § 4.4): no failure, however long.
+    fn held_back(&mut self, retry_after: Option<u64>) {
+        #[allow(clippy::cast_precision_loss)]
+        let (retry, after) = (self.retry as f64 / 1000.0, retry_after.unwrap_or(1) as f64);
+        self.wait = retry.max(after);
+    }
 }
 
 fn waits_on(error: &Error) -> bool {
@@ -326,9 +338,32 @@ impl<T: Transport> EventStream<'_, T> {
         }
     }
 
+    /// What the maintenance of the server, or its handshake asked again because
+    /// of one, puts off to the next connection; the error without `reconnect`.
+    fn put_off(&mut self, error: Error) -> Result<()> {
+        if !self.options.reconnect {
+            return Err(error);
+        }
+        if let Some(said) = in_maintenance(&error) {
+            self.state.held_back(said.retry_after);
+            return Ok(());
+        }
+        if matches!(error, Error::Transport(_)) || waits_on(&error) {
+            self.drop_connection();
+            return Ok(());
+        }
+        Err(error)
+    }
+
     fn connect(&mut self) -> Result<()> {
-        if self.client.hello.is_none() {
-            self.client.handshake()?;
+        if let Err(error) = self.client.known() {
+            return match in_maintenance(&error) {
+                Some(_) => self.put_off(error),
+                None => Err(error),
+            };
+        }
+        if let Err(error) = self.client.enter(Some("events"), None) {
+            return self.put_off(error);
         }
         let heartbeat = self
             .client
@@ -378,7 +413,10 @@ impl<T: Transport> EventStream<'_, T> {
                 return Ok(());
             }
             let body = read_body(&mut response.body, ERROR_BODY, "events").unwrap_or_default();
-            let error = Client::<T>::error("events", response.status, &response.headers, &body);
+            let error = (self.client).refusal("events", response.status, &response.headers, &body);
+            if in_maintenance(&error).is_some() {
+                return self.put_off(error);
+            }
             if attempt == 0 && signed {
                 let retry = match &error {
                     Error::Problem(p) if p.kind == ProblemKind::SignatureExpired => {
@@ -412,6 +450,9 @@ impl<T: Transport> EventStream<'_, T> {
                 return None;
             }
             if let Some(event) = self.state.pending.pop_front() {
+                if event.event == "maintenance" {
+                    self.client.announced(event.data.get("spread"));
+                }
                 return Some(Ok(event));
             }
             if let Some(error) = self.state.error.take() {

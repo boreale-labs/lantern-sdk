@@ -400,9 +400,7 @@ impl<T: Transport> Client<T> {
     ///
     /// When this server takes no image, or not this one, or any error of the exchange.
     pub fn keep_message_image(&mut self, data: &[u8]) -> Result<String> {
-        if self.hello.is_none() {
-            self.handshake()?;
-        }
+        self.known()?;
         let most = self
             .message_limits()
             .message_image

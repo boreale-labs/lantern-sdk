@@ -24,9 +24,10 @@ use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::download::{DownloadSink, FileSink, MemorySink};
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::generated::models::{App, Grant, GrantSource};
+use lantern_protocol::problem::ProblemKind;
 use lantern_protocol::server::{
-    Library, MemoryLibrary, Options, Pacer, PeersOptions, Problem, Request as Asked, Server,
-    SourceQuery, spread,
+    Library, MemoryLibrary, Options, Pacer, PeersOptions, PlannedMaintenance, Problem,
+    Request as Asked, Server, SourceQuery, spread,
 };
 use lantern_protocol::signatures::DeviceKey;
 use lantern_protocol::sources::{
@@ -697,6 +698,73 @@ fn what_was_checked_is_not_read_again() {
     let rest = format!("bytes={}-{}", 5 * SIZE, shelf.data.len() - 1);
     assert_eq!(mirrors.ranges(0), [rest]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+// It is taken, and read again when it was not the file's.
+fn what_is_left_without_an_index_is_taken() {
+    let mut shelf = shelf();
+    shelf.app.chunks = None;
+    let mut changed = shelf.data[..3 * SIZE].to_vec();
+    changed[0] ^= 1;
+    let end = shelf.data.len() - 1;
+    let from = |start: usize| format!("bytes={start}-{end}");
+    for (name, left, asks) in [
+        (
+            "its own",
+            shelf.data[..SIZE + 99].to_vec(),
+            vec![from(SIZE + 99)],
+        ),
+        ("anothers", changed, vec![from(3 * SIZE), from(0)]),
+        ("too-long", shelf.data.repeat(2), vec![from(0)]),
+    ] {
+        let mirrors = Mirrors::of(&shelf, &[How::Good]);
+        let dir = std::env::temp_dir().join(format!("lantern-left-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("got.nsp");
+        std::fs::write(dir.join("got.nsp.part"), left).unwrap();
+        let (memory, _) = memory();
+        let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+        let mut sink = FileSink::new(&dest);
+        let mut client = shelf.client();
+        client
+            .download_app_via(&shelf.app, &mut sink, &sources)
+            .unwrap();
+        assert!(std::fs::read(&dest).unwrap() == *shelf.data, "{name}");
+        assert_eq!(mirrors.ranges(0), asks, "{name}");
+        assert_eq!(shelf.asked("/files/"), 0, "{name}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+// L-4.4-18: a maintenance of the server leaves its mirrors, and what they gave.
+fn the_mirrors_go_on_in_a_maintenance() {
+    let shelf = shelf();
+    let mirrors = Mirrors::of(&shelf, &[How::Good]);
+    let mut plan = PlannedMaintenance::default();
+    plan.open = vec!["peers".to_owned()];
+    shelf.server.maintenance().plan(plan).unwrap();
+    // Without the index, which is closed.
+    let from = shelf.download(&mirrors, &memory().0);
+    assert_eq!((from, shelf.asked("/files/")), (Source::Named, 0));
+    let cut = Mirrors::of(&shelf, &[How::Cut]);
+    let (memory, _) = memory();
+    let sources = Sources::new().with_grant_sources(&cut, &memory);
+    let (mut client, mut sink) = (shelf.client(), MemorySink::new());
+    let done = client.download_app_via(&shelf.app, &mut sink, &sources);
+    let Err(Error::Problem(problem)) = done else {
+        panic!("{done:?}")
+    };
+    assert_eq!(problem.kind, ProblemKind::InMaintenance);
+    let kept = sink.bytes().len();
+    assert!(kept > 0 && !sink.committed());
+    shelf.server.maintenance().stop();
+    client.handshake().unwrap();
+    client
+        .download_app_via(&shelf.app, &mut sink, &sources)
+        .unwrap();
+    assert!(sink.committed() && sink.bytes() == shelf.data.as_slice());
 }
 
 #[test]

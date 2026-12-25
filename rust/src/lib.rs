@@ -27,6 +27,7 @@ pub mod http;
 pub mod http_transport;
 pub mod icon;
 pub mod limits;
+pub mod maintenance;
 pub mod messages;
 pub mod missing;
 pub mod pairing;

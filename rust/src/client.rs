@@ -21,11 +21,12 @@ use crate::generated::models::{
 };
 use crate::http::is_plain_address;
 use crate::http::{
-    JSON_TYPE, Origin, PLATFORM_HEADER, media_type, on_origin, origin, plain_http_allowed, quote,
+    JSON_TYPE, Origin, PLATFORM_HEADER, days_from_civil, media_type, on_origin, origin,
+    plain_http_allowed, quote,
 };
 use crate::limits::{JSON_DOCUMENT, clip, load_json, printable};
 use crate::pairing::{Pairing, check_pairing_code};
-use crate::problem::{ProblemKind, problem_error};
+use crate::problem::{ProblemKind, problem_error_at};
 use crate::signatures::DeviceKey;
 use crate::transfers::{PACE_HEADER, read_pace};
 use crate::transport::{Headers, Request, Response, Transport, read_body, token_ok};
@@ -40,6 +41,7 @@ mod downloads;
 mod events;
 mod homebrew;
 mod library;
+mod maintenance;
 mod messages;
 mod pace;
 mod pairing;
@@ -153,6 +155,7 @@ fn system_time() -> f64 {
 }
 
 /// One call to the server.
+#[allow(clippy::struct_excessive_bools)]
 struct Call<'a> {
     method: &'a str,
     what: &'a str,
@@ -168,6 +171,9 @@ struct Call<'a> {
     signer: Option<&'a DeviceKey>,
     statuses: &'a [u16],
     empty_statuses: &'a [u16],
+    /// Whether `url` is a file's, which a document gave: of the family
+    /// `library`, wherever it is on the server (SPEC.md § 4.4).
+    file: bool,
     /// The wait for the answer, when it is not the client's own.
     timeout: Option<Duration>,
 }
@@ -188,6 +194,7 @@ impl<'a> Call<'a> {
             signer: None,
             statuses: &[200],
             empty_statuses: &[],
+            file: false,
             timeout: None,
         }
     }
@@ -212,6 +219,7 @@ pub struct Client<T: Transport> {
     clock_offset: f64,
     last_spki: Option<String>,
     deprecations: Vec<Deprecation>,
+    waiting: maintenance::Waiting,
     options: ClientOptions,
 }
 
@@ -259,6 +267,7 @@ impl<T: Transport> Client<T> {
             clock_offset: 0.0,
             last_spki: None,
             deprecations: Vec::new(),
+            waiting: maintenance::Waiting::default(),
             options,
         })
     }
@@ -304,6 +313,8 @@ impl<T: Transport> Client<T> {
         }
         self.token = token.map(str::to_owned);
         self.key = if token.is_some() { key } else { None };
+        // What the server says of a maintenance is for each caller.
+        self.waiting.keep(None, (self.options.clock)());
         Ok(())
     }
 
@@ -484,7 +495,8 @@ impl<T: Transport> Client<T> {
             };
         }
         if status >= 400 {
-            let mut problem = problem_error(status, body, headers.get("Retry-After"));
+            let now = headers.get("Date").and_then(parse_http_date);
+            let mut problem = problem_error_at(status, body, headers.get("Retry-After"), now);
             problem.pace = read_pace(headers.get(PACE_HEADER));
             return problem.into();
         }
@@ -502,7 +514,11 @@ impl<T: Transport> Client<T> {
             return Ok(url.clone());
         }
         if self.base.is_none() {
-            self.handshake()?;
+            if self.hello.is_none() {
+                self.known()?;
+            } else {
+                self.handshake()?;
+            }
         }
         let mut url = self.v1(call.path)?;
         if !call.query.is_empty() {
@@ -519,8 +535,10 @@ impl<T: Transport> Client<T> {
     }
 
     /// One call, with one more try when the server refuses a signature the
-    /// client can mend (a clock that was off, a nonce taken twice).
+    /// client can mend (a clock that was off, a nonce taken twice). One of a
+    /// family that the server's maintenance closes waits (SPEC.md § 4.4).
     fn send(&mut self, call: &Call<'_>) -> Result<Reply> {
+        self.enter(self.family_of_call(call), None)?;
         let url = self.call_url(call)?;
         for attempt in 0..2 {
             let request = self.prepare(call, &url)?;
@@ -591,7 +609,7 @@ impl<T: Transport> Client<T> {
             });
         }
         let body = read_body(&mut response.body, ERROR_BODY, call.what).unwrap_or_default();
-        Err(fail(Self::error(call.what, status, &headers, &body)))
+        Err(fail(self.refusal(call.what, status, &headers, &body)))
     }
 
     fn accept_handshake(&mut self, body: &[u8], headers: &Headers) -> Result<()> {
@@ -605,6 +623,7 @@ impl<T: Transport> Client<T> {
             self.base = Some(check_base(&hello.base)?);
         }
         self.hello = Some(hello);
+        self.heed_handshake(headers);
         // After the handshake (Annex B.9): a clock off by half the server's
         // window or more signs with the server's time.
         if let Some(offset) = self.server_offset(headers)
@@ -669,9 +688,7 @@ impl<T: Transport> Client<T> {
     ///
     /// When the handshake fails.
     pub fn offers(&mut self, family: &str) -> Result<bool> {
-        if self.hello.is_none() {
-            self.handshake()?;
-        }
+        self.known()?;
         Ok(self
             .hello
             .as_ref()
@@ -751,14 +768,7 @@ fn parse_http_date(text: &str) -> Option<f64> {
     let mut hms = time.split(':').map(|n| n.parse::<i64>().ok());
     let (h, m, s) = (hms.next()??, hms.next()??, hms.next()??);
     let (y, d) = (year.parse::<i64>().ok()?, day.parse::<i64>().ok()?);
-    // Days from the civil date (Howard Hinnant's algorithm).
-    let mo = i64::try_from(month).ok()? + 1;
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
+    let days = days_from_civil(y, i64::try_from(month).ok()? + 1, d);
     #[allow(clippy::cast_precision_loss)]
     Some((days * 86_400 + h * 3600 + m * 60 + s) as f64)
 }

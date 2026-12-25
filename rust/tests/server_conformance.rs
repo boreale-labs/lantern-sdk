@@ -44,8 +44,8 @@ use lantern_protocol::server::{
 use lantern_protocol::server::{
     AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, MemoryAccounts,
     MemoryAppBackups, MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens,
-    MessageParts, MessageStore, Options, PeersOptions, SaveOptions, Server, TelemetrySettings,
-    TelemetryStore, TokenRecord, Tokens, spread, token_hash,
+    MessageParts, MessageStore, Options, PeersOptions, PlannedMaintenance, SaveOptions, Server,
+    TelemetrySettings, TelemetryStore, TokenRecord, Tokens, spread, token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
@@ -794,6 +794,52 @@ fn the_suite_passes_with_rankings() {
             let passed =
                 Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
             assert!(passed.is_match(&report), "{id}, {asked}:\n{report}");
+        }
+    }
+}
+
+/// A server in maintenance, closed to its owner too (SPEC.md § 4.4), without a token then with one.
+#[test]
+fn the_suite_passes_in_a_maintenance() {
+    // L-4.4-1 to L-4.4-12
+    if !python_available() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .try_into()
+        .unwrap();
+    for with_token in [false, true] {
+        let token = "fictional-token-of-mira-0123456789abcdef";
+        let mut options = options();
+        let mut args = Vec::new();
+        if with_token {
+            let accounts = Arc::new(MemoryAccounts::new());
+            accounts.insert(AccountInfo::new("mira", &demo::SCOPES));
+            let tokens = Arc::new(MemoryTokens::new());
+            let scopes = demo::SCOPES.map(str::to_owned).to_vec();
+            let device = TokenRecord::new("d_1", "mira", "console", scopes, now);
+            tokens.insert(&token_hash(token), device).unwrap();
+            let auth = Auth::new(Arc::clone(&accounts) as _, tokens, Arc::new(Counter));
+            options.auth = Some(auth.with_admin(accounts));
+            options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+            options.requests = Some(Arc::new(MemoryRequests::new()));
+            options.events = Some(EventOptions::new(&Counter));
+            args = vec!["--token".to_owned(), token.to_owned()];
+        }
+        let server = demo_server(options);
+        let mut plan = PlannedMaintenance::default();
+        plan.end = Some(now + 3600);
+        plan.text = "The shelf moves to a larger disk.".into();
+        plan.admin = false;
+        server.maintenance().plan(plan).unwrap();
+        let report = report_of(&args, serve(&server));
+        for id in ["maintenance.said", "maintenance.closed"] {
+            let passed =
+                Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
+            assert!(passed.is_match(&report), "{id}, {with_token}:\n{report}");
         }
     }
 }
