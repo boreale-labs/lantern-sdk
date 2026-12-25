@@ -125,6 +125,7 @@ std::uint64_t feature(const Handshake& handshake, Family family) noexcept
             break;
         case Family::pickups:
             value = f.pickups;
+            break;
         case Family::queue:
             value = f.queue;
             break;
