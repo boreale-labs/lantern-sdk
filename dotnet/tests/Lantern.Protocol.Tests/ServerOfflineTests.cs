@@ -31,6 +31,24 @@ public sealed class ServerOfflineTests
 
     private static void Same(Withdrawn expected, Withdrawn got) => Assert.Equivalent(expected, got, strict: true);
 
+    /// <summary>The files to close before their folder goes: Windows deletes none that is open.</summary>
+    private sealed class Files(TempFolder folder) : IDisposable
+    {
+        private readonly List<SqliteOffline> _open = [];
+
+        public SqliteOffline Open(string name)
+        {
+            _open.Add(new SqliteOffline(folder.File(name)));
+            return _open[^1];
+        }
+
+        public void Dispose()
+        {
+            _open.ForEach(store => store.Dispose());
+            _open.Clear();
+        }
+    }
+
     /// <summary>What every store does, in memory and in a file.</summary>
     [Theory]
     [InlineData(false)]
@@ -38,8 +56,9 @@ public sealed class ServerOfflineTests
     public async Task AStoreOfPermits(bool inFile)
     {
         using var folder = new TempFolder();
+        using var files = new Files(folder);
         var opened = 0;
-        IOfflineStore Open() => inFile ? new SqliteOffline(folder.File(FormattableString.Invariant($"{opened++}.sqlite3"))) : new MemoryOffline();
+        IOfflineStore Open() => inFile ? files.Open(FormattableString.Invariant($"{opened++}.sqlite3")) : new MemoryOffline();
         string one = string.Concat(Enumerable.Repeat("11", 32)), two = string.Concat(Enumerable.Repeat("22", 32));
         string[] listed = [one, two];
         var permit = new StoredPermit(0, "d_1", null, "k1", 1000, 2000, string.Concat(Enumerable.Repeat("aa", 32)));
@@ -125,7 +144,13 @@ public sealed class ServerOfflineTests
     public async Task WhatWasSignedOutlivesARestart()
     {
         using var folder = new TempFolder();
-        ServerOptions File(ServerOptions o) => o with { Offline = new OfflineOptions { Store = new SqliteOffline(folder.File("offline.sqlite3")) } };
+        using var files = new Files(folder);
+        ServerOptions File(ServerOptions o)
+        {
+            files.Dispose(); // the server that stopped
+            return o with { Offline = new OfflineOptions { Store = files.Open("offline.sqlite3") } };
+        }
+
         var rig = await Rig.StartAsync(File);
         var (first, _) = await rig.PermitAsync("salon");
         await rig.RevokeAsync("salon");
