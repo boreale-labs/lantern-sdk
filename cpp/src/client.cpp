@@ -508,10 +508,12 @@ Result<void> Client::set_bearer_token(std::string_view token)
 {
     if (!bearer_token(token))
         return fail(Category::usage, "not a bearer token (RFC 6750)");
+    // A client's first token is the one of the clients it shares its line with
+    const bool another = !token_.empty() && token_ != token;
     wipe_token();
     token_.assign(token);
     signer_.reset();
-    another_caller();
+    another_caller(another);
     return {};
 }
 
@@ -551,7 +553,7 @@ void Client::clear_bearer_token() noexcept
 {
     wipe_token();
     signer_.reset();
-    another_caller();
+    another_caller(true);
 }
 
 Result<bool> Client::sign_in(CredentialStore& store)
