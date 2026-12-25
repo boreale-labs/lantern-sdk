@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -44,6 +45,7 @@ struct Recorded
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
     bool by_ca = false; // Request::by_ca: the CA store decides (§ 19.7)
+    std::chrono::milliseconds within { 0 }; // Request::within
 
     [[nodiscard]] const std::string* header(std::string_view name) const
     {
@@ -75,22 +77,45 @@ class FakeTransport final : public Transport
     // given to the request's ConnectionCheck before anything is sent (§ 19.6)
     std::vector<std::uint8_t> shows { 1, 2, 3 };
     std::size_t connections_checked = 0;
+    // Another key for one origin ("https://host"), and what happens instead of
+    // an exchange, before anything is sent
+    std::map<std::string, std::vector<std::uint8_t>> keys;
+    std::function<Result<void>(const Request&)> line;
+    std::function<void()> piece; // called before each piece of a body
+    std::size_t witnessed = 0; // the certificates shown to Request::witness
     // Whether it reads Request::source, as the adapters do
     bool streams = false;
     [[nodiscard]] bool streams_bodies() const noexcept override { return streams; }
 
     Result<void> send(const Request& request, ResponseHandler& handler) override
     {
-        if (request.check != nullptr && request.url.starts_with("https://"))
+        if (line)
         {
-            ++connections_checked;
-            if (!request.check->accept(shows))
-                return fail(Category::refused, "the peer's key was not accepted");
+            if (auto up = line(request); !up)
+                return up;
+        }
+        if (request.url.starts_with("https://") && (request.check != nullptr || request.witness != nullptr))
+        {
+            const auto key    = keys.find(std::string(request.url.substr(0, request.url.find('/', 8))));
+            const auto& shown = key == keys.end() ? shows : key->second;
+            if (request.check != nullptr)
+            {
+                ++connections_checked;
+                if (!request.check->accept(shown))
+                    return fail(Category::refused, "the peer's key was not accepted");
+            }
+            else if (request.by_ca)
+            {
+                ++witnessed;
+                if (!request.witness->accept(shown))
+                    return fail(Category::refused, "the mirror's key was not accepted");
+            }
         }
         Recorded recorded;
         recorded.method = std::string(method_name(request.method));
         recorded.url    = std::string(request.url);
         recorded.by_ca  = request.by_ca;
+        recorded.within = request.within;
         for (const Header& header : request.headers)
             recorded.headers.emplace_back(std::string(header.name), std::string(header.value));
         recorded.body.assign(reinterpret_cast<const char*>(request.body.data()), request.body.size());
@@ -121,6 +146,8 @@ class FakeTransport final : public Transport
         {
             const std::string_view chunk
                 = std::string_view(answer.body).substr(at, std::min<std::size_t>(7, length - at));
+            if (piece)
+                piece();
             if (!handler.on_body(std::as_bytes(std::span(chunk.data(), chunk.size()))))
                 return {};
         }

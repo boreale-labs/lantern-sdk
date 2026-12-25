@@ -103,8 +103,21 @@ struct Request
     // not the ServerTrust, whose pin is the server's own. Ignored with `check`.
     bool by_ca = false;
     // Give up once no byte came for this long, when it is shorter than the
-    // transport's own timeout; 0 leaves that one alone.
+    // transport's own timeout; 0 leaves that one alone. The answer's headers
+    // must all come within this time of its first byte: one that drips them is
+    // silent too.
     std::chrono::milliseconds patience { 0 };
+    // Asked about a connection that the CA store vouched for (`by_ca`), before
+    // the request is sent, on every connection as `check` is: a mirror that a
+    // permit goes to must show the key that the request was signed for
+    // (§ 27.4, L-27.6-3). Ignored without `by_ca`, and for plain HTTP. A
+    // transport that never asks it costs those mirrors, which the client then
+    // leaves, not the check.
+    ConnectionCheck* witness = nullptr;
+    // Give up when the whole exchange, its connection included, takes longer;
+    // 0 for no limit. A server that sends a byte now and then never trips
+    // `patience`.
+    std::chrono::milliseconds within { 0 };
 };
 
 class ResponseHandler

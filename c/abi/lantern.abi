@@ -83,6 +83,7 @@ constant LANTERN_FAMILY_EVENTS: 11
 constant LANTERN_FAMILY_HOMEBREW: 4
 constant LANTERN_FAMILY_LIBRARY: 0
 constant LANTERN_FAMILY_MESSAGES: 17
+constant LANTERN_FAMILY_OFFLINE: 22
 constant LANTERN_FAMILY_PAIRING: 8
 constant LANTERN_FAMILY_PEERS: 12
 constant LANTERN_FAMILY_PICKUPS: 20
@@ -226,7 +227,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 46
+define LANTERN_C_API_VERSION: 47
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -518,6 +519,7 @@ function lantern_client_app_backups_open: bool lantern_client_app_backups_open(c
 function lantern_client_app_get_name: lantern_str lantern_client_app_get_name(const lantern_client_app*value)
 function lantern_client_app_get_version: lantern_str lantern_client_app_get_version(const lantern_client_app*value)
 function lantern_client_apps: lantern_status lantern_client_apps(lantern_client*client, const lantern_apps_query*query, lantern_apps_page**out, lantern_error*error)
+function lantern_client_ask_withdrawn: void lantern_client_ask_withdrawn(lantern_client*client, lantern_withdrawn_answer*answer)
 function lantern_client_changes: lantern_status lantern_client_changes(lantern_client*client, const char*since, lantern_changes**out, lantern_error*error)
 function lantern_client_cheat_text: lantern_status lantern_client_cheat_text(lantern_client*client, const lantern_cheat_set*set, lantern_string**out, lantern_error*error)
 function lantern_client_cheats: lantern_status lantern_client_cheats(lantern_client*client, const lantern_cheats_query*query, lantern_cheat_sets**out, lantern_error*error)
@@ -541,9 +543,12 @@ function lantern_client_download_with_index: lantern_status lantern_client_downl
 function lantern_client_download_with_mirrors: lantern_status lantern_client_download_with_mirrors(lantern_client*client, const lantern_mirror*const*mirrors, size_t mirror_count, const lantern_download_target*target, lantern_download_state*state, lantern_download_sink*sink, lantern_error*error)
 function lantern_client_download_with_seeds: lantern_status lantern_client_download_with_seeds(lantern_client*client, const lantern_download_target*target, const lantern_app_chunks*chunks, const lantern_seed*seeds, size_t seed_count, lantern_download_sink*sink, const lantern_delta_options*options, lantern_delta_report*report, lantern_error*error)
 function lantern_client_download_with_sources: lantern_status lantern_client_download_with_sources(lantern_client*client, lantern_file_sources*file, lantern_download_state*state, lantern_download_sink*sink, const lantern_stop*stop, lantern_error*error)
+function lantern_client_download_without_server: lantern_status lantern_client_download_without_server(lantern_client*client, lantern_nearby_file*file, lantern_download_state*state, lantern_download_sink*sink, const lantern_stop*stop, lantern_error*error)
+function lantern_client_drop_card: lantern_status lantern_client_drop_card(lantern_client*client, lantern_error*error)
 function lantern_client_erase_activity: lantern_status lantern_client_erase_activity(lantern_client*client, lantern_error*error)
 function lantern_client_event_silence_limit: uint32_t lantern_client_event_silence_limit(const lantern_client*client)
 function lantern_client_events: lantern_status lantern_client_events(lantern_client*client, lantern_event_stream_state*state, const lantern_event_callbacks*callbacks, const char*platform, lantern_error*error)
+function lantern_client_find_index: lantern_status lantern_client_find_index(lantern_client*client, lantern_nearby_file*file, const lantern_app_chunks*chunks, lantern_error*error)
 function lantern_client_find_sources: lantern_status lantern_client_find_sources(lantern_client*client, lantern_file_sources*file, const lantern_app_chunks*chunks, lantern_error*error)
 function lantern_client_forget: lantern_status lantern_client_forget(lantern_client*client, lantern_credential_store*store, lantern_error*error)
 function lantern_client_free: void lantern_client_free(lantern_client*client)
@@ -565,9 +570,11 @@ function lantern_client_open_app_backup: lantern_status lantern_client_open_app_
 function lantern_client_open_upload: lantern_status lantern_client_open_upload(lantern_client*client, const char*title_id, const lantern_upload_request*request, const char*platform, lantern_upload_session**out, lantern_error*error)
 function lantern_client_peer_holds: lantern_status lantern_client_peer_holds(lantern_client*client, const lantern_peer_endpoint*peer, const lantern_grant*grant, bool*holds, lantern_error*error)
 function lantern_client_peer_holds_with_trust: lantern_status lantern_client_peer_holds_with_trust(lantern_client*client, const lantern_peer_endpoint*peer, const lantern_peer_identity*identity, const lantern_grant*grant, lantern_peer_trust*trust, bool*holds, lantern_error*error)
+function lantern_client_permit: lantern_status lantern_client_permit(lantern_client*client, const lantern_kept_permit*kept, const char*platform, const lantern_allocator*allocator, lantern_kept_permit**out, lantern_error*error)
 function lantern_client_plan_telemetry: lantern_status lantern_client_plan_telemetry(lantern_client*client, const lantern_telemetry_agreement*agreed, lantern_telemetry_plan**out, lantern_error*error)
 function lantern_client_poll_pairing: lantern_status lantern_client_poll_pairing(lantern_client*client, lantern_pairing*pairing, lantern_credential_store*store, lantern_poll_state*state, lantern_error*error)
 function lantern_client_read_chunks: lantern_status lantern_client_read_chunks(lantern_client*client, lantern_file_sources*file, size_t first, size_t count, lantern_download_sink*sink, const lantern_stop*stop, lantern_error*error)
+function lantern_client_read_nearby_chunks: lantern_status lantern_client_read_nearby_chunks(lantern_client*client, lantern_nearby_file*file, size_t first, size_t count, lantern_download_sink*sink, const lantern_stop*stop, lantern_error*error)
 function lantern_client_remove_message: lantern_status lantern_client_remove_message(lantern_client*client, const char*id, lantern_error*error)
 function lantern_client_replace_cheat_set: lantern_status lantern_client_replace_cheat_set(lantern_client*client, const char*id, const lantern_cheat_write*set, lantern_error*error)
 function lantern_client_request_title: lantern_status lantern_client_request_title(lantern_client*client, const lantern_request_create*request, lantern_title_request**out, lantern_error*error)
@@ -581,9 +588,11 @@ function lantern_client_send_message: lantern_status lantern_client_send_message
 function lantern_client_send_telemetry: lantern_status lantern_client_send_telemetry(lantern_client*client, const char*console, const char*homebrew, const lantern_telemetry*document, const lantern_telemetry_agreement*agreed, const char*platform, lantern_telemetry_entry**out, lantern_error*error)
 function lantern_client_server: const lantern_handshake*lantern_client_server(const lantern_client*client)
 function lantern_client_server_icon: lantern_status lantern_client_server_icon(lantern_client*client, lantern_string**out, lantern_error*error)
+function lantern_client_server_time: int64_t lantern_client_server_time(const lantern_client*client)
 function lantern_client_set_bearer_token: lantern_status lantern_client_set_bearer_token(lantern_client*client, const char*token, lantern_error*error)
 function lantern_client_set_credentials: lantern_status lantern_client_set_credentials(lantern_client*client, const char*token, const lantern_device_key*key, lantern_error*error)
 function lantern_client_set_sync_consent: lantern_status lantern_client_set_sync_consent(lantern_client*client, const lantern_sync_consent*consent, const char*generation, lantern_error*error)
+function lantern_client_share_card: lantern_status lantern_client_share_card(lantern_client*client, const char*peer, const uint8_t spki[32], const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_client_share_views: lantern_status lantern_client_share_views(lantern_client*client, bool share, lantern_account_details**out, lantern_error*error)
 function lantern_client_sign_in: lantern_status lantern_client_sign_in(lantern_client*client, lantern_credential_store*store, bool*signed_in, lantern_error*error)
 function lantern_client_sign_out: lantern_status lantern_client_sign_out(lantern_client*client, lantern_credential_store*store, bool*revoked, lantern_error*error)
@@ -931,6 +940,13 @@ function lantern_journal_position_set: lantern_status lantern_journal_position_s
 function lantern_kept_messages_at: bool lantern_kept_messages_at(const lantern_kept_messages*messages, size_t index, lantern_message_info*out)
 function lantern_kept_messages_count: size_t lantern_kept_messages_count(const lantern_kept_messages*messages)
 function lantern_kept_messages_free: void lantern_kept_messages_free(lantern_kept_messages*messages)
+function lantern_kept_permit_account: lantern_str lantern_kept_permit_account(const lantern_kept_permit*kept)
+function lantern_kept_permit_ends: int64_t lantern_kept_permit_ends(const lantern_kept_permit*kept)
+function lantern_kept_permit_free: void lantern_kept_permit_free(lantern_kept_permit*kept)
+function lantern_kept_permit_lists: bool lantern_kept_permit_lists(const lantern_kept_permit*kept, const uint8_t sha256[32], int64_t now)
+function lantern_kept_permit_peers: bool lantern_kept_permit_peers(const lantern_kept_permit*kept)
+function lantern_kept_permit_read: lantern_status lantern_kept_permit_read(const char*json, size_t size, const lantern_allocator*allocator, lantern_kept_permit**out, lantern_error*error)
+function lantern_kept_permit_write: lantern_status lantern_kept_permit_write(const lantern_kept_permit*kept, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_kept_rankings_at: bool lantern_kept_rankings_at(const lantern_kept_rankings*rankings, lantern_ranking ranking, size_t index, lantern_ranked_game*out)
 function lantern_kept_rankings_count: size_t lantern_kept_rankings_count(const lantern_kept_rankings*rankings, lantern_ranking ranking)
 function lantern_kept_rankings_free: void lantern_kept_rankings_free(lantern_kept_rankings*rankings)
@@ -1080,12 +1096,26 @@ function lantern_messages_get_unread: bool lantern_messages_get_unread(const lan
 function lantern_messages_get_unread_quiet: bool lantern_messages_get_unread_quiet(const lantern_messages*value, uint64_t*out)
 function lantern_minutes_played: bool lantern_minutes_played(const lantern_telemetry*document, const char*title_id, const char*week, uint64_t*minutes, bool*whole)
 function lantern_mirror_get_url: lantern_str lantern_mirror_get_url(const lantern_mirror*value)
+function lantern_nearby_file_away: bool lantern_nearby_file_away(const lantern_nearby_file*file)
+function lantern_nearby_file_chunks_of: bool lantern_nearby_file_chunks_of(const lantern_nearby_file*file, uint64_t first_byte, uint64_t last_byte, size_t*first, size_t*count)
+function lantern_nearby_file_create: lantern_status lantern_nearby_file_create(lantern_source_memory*memory, const lantern_download_target*target, const lantern_kept_permit*kept, const lantern_peer_endpoint*const*peers, const lantern_peer_identity*const*identities, size_t peer_count, int64_t now, const lantern_allocator*allocator, lantern_nearby_file**out, lantern_error*error)
+function lantern_nearby_file_free: void lantern_nearby_file_free(lantern_nearby_file*file)
+function lantern_nearby_file_index: const lantern_chunk_index*lantern_nearby_file_index(const lantern_nearby_file*file)
+function lantern_nearby_file_left: size_t lantern_nearby_file_left(const lantern_nearby_file*file)
+function lantern_nearby_file_offset_of: uint64_t lantern_nearby_file_offset_of(const lantern_nearby_file*file, size_t number)
+function lantern_nearby_file_read: void lantern_nearby_file_read(const lantern_nearby_file*file, uint64_t*from_mirrors, uint64_t*from_peers, uint64_t*from_server)
 function lantern_new_console_id: lantern_status lantern_new_console_id(lantern_random*random, char out[LANTERN_CONSOLE_ID_SIZE], lantern_error*error)
 function lantern_nup_files_create: lantern_status lantern_nup_files_create(const char*title, const char*app_id, int64_t version_code, uint64_t size, bool fat32, const lantern_allocator*allocator, lantern_nup_files**out, lantern_error*error)
 function lantern_nup_files_free: void lantern_nup_files_free(lantern_nup_files*files)
 function lantern_nup_files_get_count: size_t lantern_nup_files_get_count(const lantern_nup_files*files)
 function lantern_nup_files_get_path_at: lantern_str lantern_nup_files_get_path_at(const lantern_nup_files*files, size_t index)
 function lantern_nup_files_get_size_at: uint64_t lantern_nup_files_get_size_at(const lantern_nup_files*files, size_t index)
+function lantern_offline_erases: bool lantern_offline_erases(const lantern_error*error)
+function lantern_offline_holder_create: lantern_status lantern_offline_holder_create(const lantern_offline_holder_options*options, const lantern_offline_home_callbacks*home, lantern_clock*clock, const lantern_allocator*allocator, lantern_offline_holder**out, lantern_error*error)
+function lantern_offline_holder_follow: bool lantern_offline_holder_follow(lantern_offline_holder*holder)
+function lantern_offline_holder_free: void lantern_offline_holder_free(lantern_offline_holder*holder)
+function lantern_offline_holder_set_card: void lantern_offline_holder_set_card(lantern_offline_holder*holder, const char*card)
+function lantern_offline_holder_set_enabled: void lantern_offline_holder_set_enabled(lantern_offline_holder*holder, bool enabled)
 function lantern_pace_watch_create: lantern_status lantern_pace_watch_create(const lantern_pace_callbacks*callbacks, const lantern_allocator*allocator, lantern_pace_watch**out, lantern_error*error)
 function lantern_pace_watch_free: void lantern_pace_watch_free(lantern_pace_watch*watch)
 function lantern_package_console_check: lantern_console_check lantern_package_console_check(const lantern_package*package, const char*mine, const char*stated)
@@ -1145,6 +1175,7 @@ function lantern_peer_answer_body: lantern_str lantern_peer_answer_body(const la
 function lantern_peer_answer_free: void lantern_peer_answer_free(lantern_peer_answer*answer)
 function lantern_peer_answer_header_at: bool lantern_peer_answer_header_at(const lantern_peer_answer*answer, size_t index, lantern_header*out)
 function lantern_peer_answer_header_count: size_t lantern_peer_answer_header_count(const lantern_peer_answer*answer)
+function lantern_peer_answer_index: bool lantern_peer_answer_index(const lantern_peer_answer*answer)
 function lantern_peer_answer_length: uint64_t lantern_peer_answer_length(const lantern_peer_answer*answer)
 function lantern_peer_answer_offset: uint64_t lantern_peer_answer_offset(const lantern_peer_answer*answer)
 function lantern_peer_answer_retry_after: uint32_t lantern_peer_answer_retry_after(const lantern_peer_answer*answer)
@@ -1160,6 +1191,7 @@ function lantern_peer_gate_free: void lantern_peer_gate_free(lantern_peer_gate*g
 function lantern_peer_gate_handle: lantern_status lantern_peer_gate_handle(lantern_peer_gate*gate, const lantern_peer_request*request, lantern_peer_answer**out, lantern_error*error)
 function lantern_peer_gate_release: void lantern_peer_gate_release(lantern_peer_gate*gate)
 function lantern_peer_gate_set_enabled: void lantern_peer_gate_set_enabled(lantern_peer_gate*gate, bool enabled)
+function lantern_peer_gate_set_offline: void lantern_peer_gate_set_offline(lantern_peer_gate*gate, lantern_offline_holder*holder)
 function lantern_peer_identity_uid: lantern_str lantern_peer_identity_uid(const char*txt_uid, const char*reply_uid)
 function lantern_peer_reply_free: void lantern_peer_reply_free(lantern_peer_reply*value)
 function lantern_peer_reply_get_base: lantern_str lantern_peer_reply_get_base(const lantern_peer_reply*value)
@@ -1814,6 +1846,7 @@ function lantern_wish_get_note: lantern_str lantern_wish_get_note(const lantern_
 function lantern_wish_get_platform: lantern_str lantern_wish_get_platform(const lantern_wish*value)
 function lantern_wish_get_title_id: lantern_str lantern_wish_get_title_id(const lantern_wish*value)
 function lantern_wish_key: lantern_status lantern_wish_key(const char*platform, const char*title_id, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
+function lantern_withdrawn_answer_set: void lantern_withdrawn_answer_set(lantern_withdrawn_answer*answer, uint16_t http_status, const char*body, size_t body_size, const char*date)
 function lantern_write_installed: lantern_status lantern_write_installed(const lantern_installed_input*installed, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_write_telemetry: lantern_status lantern_write_telemetry(const lantern_telemetry*document, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_write_wish: lantern_status lantern_write_wish(const lantern_wish_input*wish, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
@@ -1907,6 +1940,7 @@ opaque lantern_invitation_sink
 opaque lantern_invitations
 opaque lantern_journal_position_sink
 opaque lantern_kept_messages
+opaque lantern_kept_permit
 opaque lantern_kept_rankings
 opaque lantern_kept_recipients
 opaque lantern_kept_telemetry
@@ -1935,7 +1969,9 @@ opaque lantern_message_subject
 opaque lantern_message_target
 opaque lantern_messages
 opaque lantern_mirror
+opaque lantern_nearby_file
 opaque lantern_nup_files
+opaque lantern_offline_holder
 opaque lantern_pace_watch
 opaque lantern_package
 opaque lantern_pairing
@@ -2050,6 +2086,7 @@ opaque lantern_upload_source
 opaque lantern_waiting_pairing
 opaque lantern_website
 opaque lantern_wish
+opaque lantern_withdrawn_answer
 struct lantern_accepted_entry: bool has_sha256; uint8_t sha256[32]; const char*sha1; const char*md5; const char*label
 struct lantern_account_callbacks: size_t struct_size; void*user; lantern_status(*account)(void*user, lantern_str name, lantern_account_sink*sink, lantern_error*error); lantern_status(*device_of)(void*user, const uint8_t token_sha256[32], int64_t now, lantern_device_sink*sink, lantern_error*error); lantern_status(*add_device)(void*user, const lantern_device_info*device, const uint8_t token_sha256[32], lantern_error*error); lantern_status(*devices)(void*user, lantern_str account, int64_t now, lantern_device_sink*sink, lantern_error*error); lantern_status(*revoke_device)(void*user, lantern_str id, bool*found, lantern_error*error); lantern_status(*add_pairing)(void*user, const lantern_pairing_info*pairing, int64_t now, lantern_pairing_added*result, lantern_error*error); lantern_status(*pairing)(void*user, lantern_str poll, int64_t now, lantern_pairing_sink*sink, lantern_error*error); lantern_status(*pairing_by_code)(void*user, lantern_str code, int64_t now, lantern_pairing_sink*sink, lantern_error*error); lantern_status(*approve_pairing)(void*user, lantern_str poll, lantern_str account, const char*const*granted, size_t granted_count, lantern_str token, bool has_token_lifetime, int64_t token_lifetime, int64_t now, bool*done, lantern_error*error); lantern_status(*refuse_pairing)(void*user, lantern_str poll, int64_t now, bool*done, lantern_error*error); lantern_status(*poll_pairing)(void*user, lantern_str poll, int64_t now, lantern_pairing_poll_sink*sink, lantern_error*error); lantern_status(*forget_user)(void*user, lantern_str account, lantern_error*error); lantern_status(*accounts)(void*user, lantern_account_sink*sink, lantern_error*error); lantern_status(*create_account)(void*user, const lantern_account_info*account, bool*created, lantern_error*error); lantern_status(*change_account)(void*user, lantern_str name, bool has_frozen, bool frozen, const char*const*scopes, size_t scope_count, bool*found, lantern_error*error); lantern_status(*delete_account)(void*user, lantern_str name, bool*found, lantern_error*error); lantern_status(*all_devices)(void*user, lantern_str account, int64_t now, lantern_device_sink*sink, lantern_error*error); lantern_status(*waiting_pairings)(void*user, int64_t now, lantern_pairing_sink*sink, lantern_error*error); lantern_status(*pairing_by_id)(void*user, lantern_str id, int64_t now, lantern_pairing_sink*sink, lantern_error*error); lantern_status(*add_invitation)(void*user, const lantern_invitation_info*invitation, lantern_error*error); lantern_status(*invitations)(void*user, int64_t now, lantern_invitation_sink*sink, lantern_error*error); lantern_status(*revoke_invitation)(void*user, lantern_str id, bool*found, lantern_error*error); lantern_status(*redeem_invitation)(void*user, lantern_str code, int64_t now, lantern_invitation_sink*sink, lantern_error*error); void(*release)(void*user); lantern_status(*update_device)(void*user, lantern_str id, const char*name, const lantern_client_app_input*app, lantern_device_sink*sink, lantern_error*error); lantern_status(*used)(void*user, lantern_str id, int64_t when, lantern_error*error)
 struct lantern_account_device_update: size_t struct_size; const char*device; const lantern_client_app_input*app
@@ -2102,7 +2139,7 @@ struct lantern_file_reader_callbacks: size_t struct_size; void*user; lantern_sta
 struct lantern_grant_claims: size_t struct_size; int64_t exp; uint8_t sha256[32]; uint64_t size; char uid[37]
 struct lantern_grant_key: const char*uid; uint8_t key[32]
 struct lantern_header: lantern_str name; lantern_str value
-struct lantern_held_files_callbacks: size_t struct_size; void*user; bool(*size_of)(void*user, const uint8_t sha256[32], uint64_t*size); void(*release)(void*user)
+struct lantern_held_files_callbacks: size_t struct_size; void*user; bool(*size_of)(void*user, const uint8_t sha256[32], uint64_t*size); void(*release)(void*user); bool(*index_size_of)(void*user, const uint8_t sha256[32], uint64_t*size)
 struct lantern_homebrew_entry: size_t struct_size; const char*id; const char*system_id; const char*platform; const char*kind; const char*name; const char*author; const char*const*genres; size_t genre_count; const char*const*tags; size_t tag_count; const char*version; uint64_t build; const char*license; const char*assets_license; const char*source; const char*language; const char*summary; const char*description; const lantern_image_entry*icon; const lantern_image_entry*screenshots; size_t screenshot_count; const char*requires_text; const lantern_requires_pair*requires_min; size_t requires_min_count; const char*const*requires_gpu; size_t requires_gpu_count; const lantern_dependency_entry*requires_homebrew; size_t requires_homebrew_count; const char*updated; const lantern_package_entry*package; const lantern_package_entry*packages; size_t package_count; const lantern_signature_entry*signature; const lantern_port_entry*port; const char*atlas; const lantern_rating_entry*ratings; size_t rating_count; const lantern_package_extra*package_extra; const lantern_package_extra*packages_extra; const lantern_consoles*package_consoles; const lantern_consoles*packages_consoles; const lantern_package_entry*console_packages; size_t console_package_count; const lantern_package_extra*console_packages_extra; const lantern_consoles*console_packages_consoles
 struct lantern_homebrew_query: size_t struct_size; const char*platform; const char*q; const char*kind; const char*genre; uint32_t page_size; const char*cursor
 struct lantern_homebrew_updates_request: size_t struct_size; const lantern_installed_homebrew*installed; size_t installed_count
@@ -2131,6 +2168,8 @@ struct lantern_message_info: size_t struct_size; const char*id; bool from_server
 struct lantern_message_parts: size_t struct_size; bool quiet; uint32_t displays; uint32_t rich; uint32_t image; uint32_t actions; bool views
 struct lantern_message_subject_input: size_t struct_size; const char*kind; const char*platform; const char*title_id; const char*homebrew
 struct lantern_missing_request: size_t struct_size; const lantern_installed_app*installed; size_t installed_count; const char*const*want; size_t want_count; const char*const*formats; size_t formats_count; const char*const*satisfies; size_t satisfies_count
+struct lantern_offline_holder_options: size_t struct_size; const lantern_grant_key*server; bool has_spki; uint8_t spki[32]; const char*account; bool everyone; const char*kept; const char*const*hosts; size_t host_count
+struct lantern_offline_home_callbacks: size_t struct_size; void*user; void(*ask_withdrawn)(void*user, lantern_withdrawn_answer*answer); void(*keep)(void*user, lantern_str kept); void(*release)(void*user)
 struct lantern_pace: lantern_pace_word word; lantern_pace_on on; uint32_t ends_in
 struct lantern_pace_callbacks: size_t struct_size; void*user; void(*heard)(void*user, const lantern_pace_heard*said); bool(*pause)(void*user, uint32_t milliseconds); void(*release)(void*user)
 struct lantern_pace_heard: size_t struct_size; uint8_t file[32]; lantern_bytes_from from; lantern_pace pace; uint64_t wait_ms
@@ -2146,7 +2185,7 @@ struct lantern_peer_identity: size_t struct_size; const char*uid; bool has_spki;
 struct lantern_peer_limits: size_t struct_size; uint32_t slots; uint32_t per_second; const char*base
 struct lantern_peer_pin: size_t struct_size; lantern_peer_pin_mode mode; uint8_t spki[32]
 struct lantern_peer_prompt: size_t struct_size; lantern_str uid; lantern_peer_state state; lantern_str words; const lantern_peer_choice*choices; size_t choice_count; bool tls; bool has_pinned; uint8_t pinned[32]; bool has_presented; uint8_t presented[32]; bool has_announced; uint8_t announced[32]
-struct lantern_peer_request: size_t struct_size; const char*method; const char*target; const char*grant; const char*range; const char*if_range; const char*remote_address
+struct lantern_peer_request: size_t struct_size; const char*method; const char*target; const char*grant; const char*range; const char*if_range; const char*remote_address; const char*host; const char*permit; const char*proof; const char*holder; const char*signature_input; const char*signature; bool tls
 struct lantern_peer_trust_callbacks: size_t struct_size; void*user; lantern_status(*load)(void*user, lantern_str uid, lantern_peer_pin*out, bool*found); lantern_status(*store)(void*user, lantern_str uid, const lantern_peer_pin*pin); lantern_peer_choice(*choose)(void*user, const lantern_peer_prompt*prompt); void(*release)(void*user)
 struct lantern_pin: bool is_signed; uint8_t public_key[32]
 struct lantern_pin_callbacks: size_t struct_size; void*user; lantern_status(*load)(void*user, lantern_str platform, lantern_str id, lantern_pin*out, bool*found); lantern_status(*store)(void*user, lantern_str platform, lantern_str id, const lantern_pin*pin); void(*release)(void*user)
@@ -2159,7 +2198,7 @@ struct lantern_ranking_title: lantern_ranking ranking; const char*title; const l
 struct lantern_rating_cap_input: size_t struct_size; bool has_age; uint64_t age; const char*system; const char*rating; const char*unrated
 struct lantern_rating_entry: const char*system; const char*rating
 struct lantern_recipient_info: size_t struct_size; const char*user; bool views; bool has_seen; int64_t seen; const char*choice; int64_t answered
-struct lantern_request: size_t struct_size; lantern_method method; lantern_str method_name; lantern_str url; const lantern_header*headers; size_t header_count; const uint8_t*body; size_t body_size; lantern_connection_check*check; bool by_ca; uint32_t patience_ms
+struct lantern_request: size_t struct_size; lantern_method method; lantern_str method_name; lantern_str url; const lantern_header*headers; size_t header_count; const uint8_t*body; size_t body_size; lantern_connection_check*check; bool by_ca; uint32_t patience_ms; lantern_connection_check*witness; uint32_t within_ms
 struct lantern_request_callbacks: size_t struct_size; void*user; lantern_status(*requests)(void*user, lantern_str account, lantern_request_sink*sink, lantern_error*error); lantern_status(*request)(void*user, lantern_str id, lantern_request_sink*sink, lantern_error*error); lantern_status(*add)(void*user, const lantern_request_info*request, lantern_error*error); lantern_status(*set_status)(void*user, lantern_str id, lantern_str status, lantern_str reason, int64_t updated, bool*found, lantern_error*error); lantern_status(*remove)(void*user, lantern_str account, lantern_str id, lantern_request_sink*sink, lantern_error*error); lantern_status(*forget)(void*user, lantern_str account, lantern_error*error); void(*release)(void*user)
 struct lantern_request_create: size_t struct_size; const char*platform; const char*title_id
 struct lantern_request_info: size_t struct_size; const char*id; const char*user; const char*platform; const char*title_id; const char*name; const char*status; int64_t created; int64_t updated; const char*reason
@@ -2175,10 +2214,10 @@ struct lantern_server_message: size_t struct_size; const char*body; const char*u
 struct lantern_server_options: size_t struct_size; const char*uid; const char*name; const char*base; const char*scheme; const char*const*cors_origins; size_t cors_origin_count; bool hsts; uint32_t hsts_max_age; bool no_compression; uint32_t compression_min; uint32_t page_limit; uint32_t default_page_size; uint32_t cursor_lifetime; const char*software_name; const char*software_version; const char*motd; lantern_account_store*accounts; bool require_auth; bool bound_only; bool no_admin; uint32_t skew; uint32_t nonce_limit; const char*verify; const uint8_t*spki; uint32_t token_lifetime; uint32_t pairing_interval; uint32_t pairing_expires; uint32_t pairing_requests; uint32_t pairing_window; uint32_t invitation_attempts; uint32_t invitation_window; lantern_request_store*requests; bool no_settle_requests; lantern_save_store*saves; uint64_t save_body; uint64_t save_size; uint64_t save_chunk; uint32_t saves_kept; uint32_t upload_hours; bool no_encrypted_saves; bool deltas; const uint8_t*grant_seed; uint32_t grant_lifetime; bool events; uint32_t heartbeat; uint32_t event_streams; uint32_t wait_limit; uint32_t events_kept; uint32_t stream_lifetime; lantern_sync_store*sync; const lantern_server_about*about; const lantern_localized_text*motds; size_t motd_count; const char*language; lantern_activity_store*activity; uint32_t activity_days; lantern_message_store*messages; uint32_t message_size; uint32_t messages_per_minute; uint32_t messages_per_day; uint32_t messages_kept; uint32_t message_days; lantern_app_backup_store*app_backups; lantern_app_backups_mode app_backups_mode; uint32_t app_backups_kept; uint64_t app_backup_size; uint64_t app_backups_total; const lantern_message_parts*message_parts; lantern_telemetry_store*telemetry; const lantern_telemetry_settings*telemetry_settings; const lantern_ranking_title*ranking_titles; size_t ranking_title_count; const uint8_t*secret; lantern_event_log*event_log
 struct lantern_server_request: size_t struct_size; lantern_str method; lantern_str target; const lantern_header*headers; size_t header_count; const uint8_t*body; size_t body_size; lantern_str scheme; lantern_str remote; bool resumed; uint64_t waited_ms
 struct lantern_shown_message: size_t struct_size; const char*level; bool badge; uint32_t display; bool rich; size_t actions[LANTERN_MESSAGE_ACTIONS_MAX]; size_t action_count; bool stop
-struct lantern_signature_check: size_t struct_size; const char*method; const char*target_uri; const char*authorization; const char*content_digest; bool has_body; const char*signature_input; const char*signature; uint8_t public_key[32]; int64_t now; uint32_t skew; bool has_body_sha256; uint8_t body_sha256[32]
+struct lantern_signature_check: size_t struct_size; const char*method; const char*target_uri; const char*authorization; const char*content_digest; bool has_body; const char*signature_input; const char*signature; uint8_t public_key[32]; int64_t now; uint32_t skew; bool has_body_sha256; uint8_t body_sha256[32]; const char*permit; const char*proof; const char*holder
 struct lantern_signature_entry: const char*alg; const char*public_key; const char*value
 struct lantern_signature_verdict: size_t struct_size; lantern_code code; char nonce[65]; char keyid[65]
-struct lantern_signed_components: size_t struct_size; const char*method; const char*target_uri; const char*authorization; const char*content_digest
+struct lantern_signed_components: size_t struct_size; const char*method; const char*target_uri; const char*authorization; const char*content_digest; const char*permit; const char*proof; const char*holder
 struct lantern_signing_input: size_t struct_size; lantern_str method; lantern_str target; lantern_str authority; lantern_str path; const lantern_header*headers; size_t header_count; bool has_content_digest; uint8_t content_digest[32]; bool keyed_poll
 struct lantern_static_export_options: size_t struct_size; const char*uid; const char*name; const char*language; const char*generated; const char*software_name; const char*software_version; const char*const*platforms; size_t platform_count; uint32_t page_size; const lantern_server_about*about
 struct lantern_static_files_callbacks: size_t struct_size; void*user; lantern_status(*read)(void*user, lantern_str path, uint64_t offset, lantern_download_sink*sink, bool*found); void(*release)(void*user)

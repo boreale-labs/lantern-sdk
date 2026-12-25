@@ -50,6 +50,8 @@ if (LANTERN_BUILD_TESTS)
         unit/inflate_tests.cpp
         unit/json_tests.cpp
         unit/mirrors_tests.cpp
+        unit/nearby_tests.cpp
+        unit/offline_tests.cpp
         unit/paths_tests.cpp
         unit/peer_trust_tests.cpp
         unit/persist_tests.cpp
@@ -172,16 +174,17 @@ if (LANTERN_BUILD_TESTS)
         foreach (adapter curl mbedtls)
             if (TARGET lantern_${adapter} AND LANTERN_OPENSSL)
                 add_executable(lantern_tls_${adapter}_tests integration/main.cpp integration/tls_tests.cpp
-                    integration/tls_${adapter}.cpp integration/hostile_tests.cpp)
-                target_compile_definitions(lantern_tls_${adapter}_tests PRIVATE LANTERN_HOSTILE_TLS)
+                    integration/tls_${adapter}.cpp integration/tls_drip_tests.cpp integration/tls_offline_tests.cpp
+                    integration/hostile_tests.cpp)
+                target_compile_definitions(lantern_tls_${adapter}_tests PRIVATE LANTERN_HOSTILE_TLS
+                    "LANTERN_TEST_KEEP_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_keep_server.py\"")
                 if (adapter STREQUAL "mbedtls")
                     # A server that stops reading: the send's timeout (tls_stall_server.py); the
                     # connections kept between requests (tls_keep_server.py)
                     target_sources(lantern_tls_mbedtls_tests PRIVATE integration/tls_stall_tests.cpp
                         integration/tls_keep_tests.cpp)
                     target_compile_definitions(lantern_tls_mbedtls_tests PRIVATE
-                        "LANTERN_TEST_STALL_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_stall_server.py\""
-                        "LANTERN_TEST_KEEP_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_keep_server.py\"")
+                        "LANTERN_TEST_STALL_SERVER=\"${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_stall_server.py\"")
                     target_link_libraries(lantern_tls_mbedtls_tests PRIVATE Threads::Threads)
                 endif ()
                 target_link_libraries(lantern_tls_${adapter}_tests PRIVATE

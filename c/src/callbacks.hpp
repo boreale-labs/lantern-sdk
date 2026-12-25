@@ -27,6 +27,7 @@
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/nearby.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/pinning.hpp>
@@ -384,6 +385,29 @@ struct lantern_file_sources
     }
 };
 
+// A file read while its server may be away, and the same.
+struct lantern_nearby_file
+{
+    std::optional<lantern::AppMinSystem> min_system;
+    lantern::NearbyFile file;
+
+    lantern_nearby_file(lantern::SourceMemory& memory, lantern::DownloadTarget target,
+        const lantern::KeptPermit* kept, std::span<const lantern::PeerEndpoint> peers, std::int64_t now,
+        lantern::Allocator allocator)
+        : file(memory, keep(target, allocator), kept, peers, now, allocator)
+    {
+    }
+
+  private:
+    // `min_system` is made before `file`, which is given what it holds
+    lantern::DownloadTarget keep(lantern::DownloadTarget target, lantern::Allocator allocator)
+    {
+        if (target.min_system != nullptr)
+            target.min_system = &min_system.emplace(*target.min_system, allocator);
+        return target;
+    }
+};
+
 struct lantern_stop
 {
     std::atomic<bool> stopped { false };
@@ -641,6 +665,7 @@ namespace lantern_c
 {
 [[nodiscard]] lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept;
 // A peer and what it says it is; `identity` null for one that cannot be identified.
+[[nodiscard]] lantern::OfflineHolder* offline_holder_of(lantern_offline_holder* holder) noexcept;
 [[nodiscard]] lantern::PeerEndpoint endpoint_of(
     const lantern_peer_endpoint& peer, const lantern_peer_identity* identity) noexcept;
 [[nodiscard]] lantern_peer_state peer_state_of(lantern::PeerState state) noexcept;

@@ -20,7 +20,9 @@ folder, then starts reference servers on it (python3 -m server):
 - the library exported as a static library (§ 21), served as plain files
   by `python3 -m http.server`;
 - with --tls, a public one over HTTPS, with a self-signed certificate made
-  for the run (openssl), for the TLS adapters' pinning (§ 5.3);
+  for the run (openssl), for the TLS adapters' pinning (§ 5.3), and two
+  reference peers over HTTPS that take the private server's permits while
+  it is away (§ 27): a mirror, and a console of the same account;
 - with --hostile-server SCRIPT (or LANTERN_HOSTILE_SERVER), the shared
   malicious test server (python/tools/hostile_server.py): its scenarios
   from `SCRIPT --list`, each served alone (`SCRIPT NAME --port 0`, which
@@ -35,7 +37,10 @@ LANTERN_TEST_PEER_DISCOVERY_PORT, LANTERN_TEST_STATIC (the static
 library's root URL) and LANTERN_TEST_STATIC_DIR (its folder), and with
 --tls LANTERN_TEST_TLS, LANTERN_TEST_TLS_SPKI (the SHA-256 of the
 certificate's SPKI, hex) and LANTERN_TEST_TLS_ECHO (a server of that
-certificate that answers a POST with its body's length and SHA-256).
+certificate that answers a POST with its body's length and SHA-256),
+LANTERN_TEST_MIRROR (its base URL) and, on a machine with an address on a private
+network, LANTERN_TEST_CONSOLE_HOST, LANTERN_TEST_CONSOLE_PORT and
+LANTERN_TEST_CONSOLE_UID.
 With --swap, when Python's `cryptography` is there, LANTERN_TEST_SWAP is a folder of
 backups of an app (§ 9.5) sealed by python/src/lantern; the test binary
 leaves its own there, which that library then opens. The test binary runs in a folder made for the
@@ -49,6 +54,7 @@ package for the hostile TLS scenarios.
 import argparse
 import hashlib
 import http.server
+import ipaddress
 import json
 import os
 import random
@@ -95,13 +101,32 @@ def wait_for(origin, process, seconds=30, context=None):
     sys.exit("run_server: the server did not answer in time")
 
 
-def wait_for_port(port, process, seconds=60):
+def lan_address():
+    """An address of this machine on a private network, where alone a console is asked for a file (SPEC.md § 27.5), or
+    None. LANTERN_LAN_ADDRESS names one that the routes do not show."""
+    named = os.environ.get("LANTERN_LAN_ADDRESS")
+    if named:
+        return named
+    for network in ("10.255.255.255", "172.31.255.255", "192.168.255.255"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((network, 9))  # a route, no packet
+                address = s.getsockname()[0]
+        except OSError:
+            continue
+        if any(ipaddress.ip_address(address) in ipaddress.ip_network(n)
+               for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            return address
+    return None
+
+
+def wait_for_port(port, process, seconds=60, host="127.0.0.1"):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if process.poll() is not None:
             sys.exit(f"run_server: a server stopped (exit {process.returncode})")
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1):
+            with socket.create_connection((host, port), timeout=1):
                 return
         except OSError:
             time.sleep(0.2)
@@ -337,6 +362,28 @@ def main(argv=None):
             env["LANTERN_TEST_PRIVATE"] = f"http://127.0.0.1:{private_port}"
             env["LANTERN_TEST_TOKEN"] = paired.stdout.strip()
             env["LANTERN_TEST_KEY"] = (private_dir / "device.key").read_text(encoding="ascii").strip()
+            if args.tls:
+                # Two holders of the private server's files, over HTTPS: a mirror and a console (§ 27)
+                for kind, role in (("mirror", "mirror"), ("console", "own")):
+                    host = "127.0.0.1" if kind == "mirror" else lan_address()
+                    if host is None:
+                        continue
+                    port, state, log = free_port(), tmp / f"{kind}.json", tmp / f"{kind}.log"
+                    holder = subprocess.Popen(
+                        [python, "-m", "server.peer", "--folder", str(library), "--server",
+                         env["LANTERN_TEST_PRIVATE"], "--token", env["LANTERN_TEST_TOKEN"], "--key",
+                         str(private_dir / "device.key"), "--host", host, "--port", str(port), "--name",
+                         f"Lea's {kind}", "--offline", role, "--state", str(state), "--tls-cert", str(cert), "--tls-key", str(key), "--quiet"],
+                        cwd=spec, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log.open("ab"),
+                        start_new_session=True)
+                    others.append((holder, log))
+                    wait_for_port(port, holder, host=host)
+                    if kind == "mirror":
+                        env["LANTERN_TEST_MIRROR"] = f"https://127.0.0.1:{port}/lantern"
+                    else:
+                        env["LANTERN_TEST_CONSOLE_HOST"] = host
+                        env["LANTERN_TEST_CONSOLE_PORT"] = str(port)
+                        env["LANTERN_TEST_CONSOLE_UID"] = json.loads(state.read_text(encoding="utf-8"))["peer"]
             # The same accounts and tokens, from the state as pairing left it
             ranked_dir, ranked_port = tmp / "ranked", free_port()
             ranked_dir.mkdir()

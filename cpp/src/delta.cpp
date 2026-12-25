@@ -167,13 +167,20 @@ class Client::RangeHandler final : public ResponseHandler
 
 Read<ChunkIndex> Client::chunk_index(const AppChunks& chunks, const DownloadTarget& target)
 {
+    return chunk_index(chunks, target, std::chrono::milliseconds(0));
+}
+
+Read<ChunkIndex> Client::chunk_index(
+    const AppChunks& chunks, const DownloadTarget& target, std::chrono::milliseconds patience)
+{
     if (chunks.size == 0 || chunks.size > chunk_index_limit)
         return fail(Category::limit, "a chunk index of 0 bytes or above 8 MiB (SPEC.md 13)");
     const auto url = resolve_url(origin(), chunks.url, allocator_);
     if (!url)
         return std::unexpected(url.error());
     Call call;
-    call.url = *url;
+    call.url      = *url;
+    call.patience = patience;
     // Never more than `chunks` says (L-22.3-1)
     call.max_body       = static_cast<std::size_t>(chunks.size);
     const auto response = fetch(call);

@@ -30,6 +30,8 @@
 #include <lantern/line.hpp>
 #include <lantern/maintenance.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/nearby.hpp>
+#include <lantern/offline.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
 #include <lantern/sources.hpp>
@@ -335,6 +337,7 @@ enum class Family : std::uint8_t
     telemetry,
     pickups,
     queue,
+    offline,
 };
 
 // What Client::events() and Client::wait_changes() take.
@@ -730,6 +733,44 @@ class Client
     [[nodiscard]] Result<void> download_from_peer(const PeerEndpoint& peer, const Grant& grant,
         const DownloadTarget& target, DownloadState& state, DownloadSink& sink, PeerTrust& trust);
 
+    // § 27: permits, for when the server is away (offline.hpp, nearby.hpp).
+    //
+    // What to keep for that time: the server's permit for this device, whose
+    // token is bound to its key, with the list of files it stands for and the
+    // mirrors that take it. Call it when an app starts and gets its catalogue,
+    // with what is `kept` (null for nothing), which comes back unchanged for a
+    // day; the list is read again only when it changed. Nothing when the server
+    // gives no permits, or no more: erase what is kept. Erase it too when this
+    // or another call fails with an error for which offline_erases() is true
+    // (L-27.6-2); keep it when the server is only away.
+    [[nodiscard]] Result<std::optional<KeptPermit>> permit(
+        const KeptPermit* kept, std::string_view platform = {});
+    // What an OfflineHolder asks its server (§ 27.3), for
+    // OfflineHome::ask_withdrawn(): it takes ten seconds at most.
+    [[nodiscard]] WithdrawnAnswer ask_withdrawn();
+    // The card of this console, which shares (§ 27.5), for
+    // OfflineHolder::set_card(): its server's word that the peer `peer` (its
+    // uid) shows the certificate `spki`. Ask the console's user before it
+    // shares, and for a card once a day while it does. 403: the server lets no
+    // console give files on a permit; 409: this uid has another console's card.
+    // Stop serving on both (L-27.5-9).
+    [[nodiscard]] Result<String> share_card(std::string_view peer, const Digest& spki);
+    // Tells the server that this console shares no more.
+    [[nodiscard]] Result<void> drop_card();
+    // The server's time, in Unix seconds, as its last Date says it.
+    [[nodiscard]] std::int64_t server_time() const { return clock_->unix_seconds() + clock_offset_; }
+    // The chunk index of `file`, from its server or a holder of the permit: as
+    // find_sources() does. Without one the file is only checked whole.
+    void find_index(NearbyFile& file, const AppChunks* chunks);
+    // The file whole into `sink`, from `state.received` on, while its server may
+    // be away (§ 27.6): as download_with_sources(), the server first. An error
+    // is the server's.
+    [[nodiscard]] Result<void> download_without_server(
+        NearbyFile& file, DownloadState& state, DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
+    // Chunks of it, as of a FileSources.
+    [[nodiscard]] Result<void> read_chunks(NearbyFile& file, std::size_t first, std::size_t count,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
+
     // § 20: nothing of sync before the user's consent (L-20.1-1). The app
     // gives what it kept for this profile and server: the consent and the
     // generation the client reported last (empty the first time).
@@ -879,6 +920,12 @@ class Client
         const std::atomic<bool>* stop = nullptr, std::optional<std::chrono::milliseconds> at_most = {});
     void turn_answered(const void* who, std::uint16_t status);
     // chunk_index(), a maintenance waited for when the watch says so.
+    [[nodiscard]] Read<ChunkIndex> chunk_index(
+        const AppChunks& chunks, const DownloadTarget& target, std::chrono::milliseconds patience);
+    // handshake(), given up after `within`, 0 for the transport's own time.
+    [[nodiscard]] Read<Handshake> handshake(std::chrono::milliseconds within);
+    [[nodiscard]] Result<KeptPermit> permit_once(const GrantKey& server, const HandshakeOffline& said,
+        const KeptPermit* kept, std::string_view platform);
     [[nodiscard]] Read<ChunkIndex> index_of(const AppChunks& chunks, const DownloadTarget& target);
     struct RangeSource;
     class RangeHandler;
@@ -890,9 +937,26 @@ class Client
     class SourceHandler;
     // Asks the sources, then the server when `server`, for the bytes from
     // `feed`'s place to `end`.
+    [[nodiscard]] std::optional<Error> failure_of(
+        SourceHandler& handler, const Result<void>& sent, bool untrusted);
     [[nodiscard]] Result<void> read_sources(FileSources& file, SourceFeed& feed, bool server);
     [[nodiscard]] Result<void> read_whole(FileSources& file, DownloadState& state, DownloadSink& sink,
         const std::atomic<bool>* stop, bool server);
+    // Reads `file` whole: `read` asks for what a feed wants, `blame` tells who
+    // gave bytes that are not the server's (sourced_reads_internal.hpp).
+    template <class File, class ReadFeed, class Blame>
+    [[nodiscard]] Result<void> read_whole(File& file, DownloadState& state, DownloadSink& sink,
+        const std::atomic<bool>* stop, ReadFeed read, Blame blame);
+    struct PermitHeaders;
+    // Checks who a holder is, once, before anything of the permit goes to it.
+    [[nodiscard]] Result<void> meet(NearbyFile& file, NearbyFile::Turn& turn);
+    [[nodiscard]] Result<void> sign_permit(const NearbyFile& file, const NearbyFile::Turn& turn,
+        std::string_view url, std::string_view proof, PermitHeaders& out);
+    [[nodiscard]] Result<void> read_nearby(NearbyFile& file, SourceFeed& feed);
+    [[nodiscard]] Read<ChunkIndex> index_from(
+        NearbyFile& file, NearbyFile::Turn& turn, const AppChunks& chunks);
+    // What signs its grants and permits, as the handshake says it.
+    [[nodiscard]] Result<GrantKey> grant_key() const;
     void ask_grant(FileSources& file);
     [[nodiscard]] Result<void> download_whole(
         const DownloadTarget& target, DownloadSink& sink, const DeltaOptions& options);

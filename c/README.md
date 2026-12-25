@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 46).
+specification's **draft 0.11** (C API version 47).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -64,7 +64,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups` | – | – |
 | `queue` | – | – |
 | `companions` | – | – |
-| `offline` | – | – |
+| `offline` | ✓ | – |
 <!-- families:end -->
 
 ## Building
@@ -408,6 +408,7 @@ where it is given a `lantern_error`.
 | `lantern_udp_socket` | Discovery's datagrams (§ 4.1), servers' and peers', and DNS-SD's one-shot question (`lantern_browse_dnssd()`; `lantern_browse_dnssd_dual()` on an IPv4 and an IPv6 socket, `is_ipv6` in the callbacks) |
 | `lantern_event_callbacks` | Each event of a stream (§ 18), for the call of `lantern_client_events()` only |
 | `lantern_held_files_callbacks` | What a console that shares holds whole, for its `lantern_peer_gate` (§ 19.4) |
+| `lantern_offline_home_callbacks` | What a console that shares asks of its app: the server's list of what it withdrew, and to keep it ([below](#while-the-server-is-away)) |
 | `lantern_library` | What a server serves (§ 17): its platforms, apps and files; `apps()` and `platforms()` put what they answer in the sink they are given (`lantern_app_sink_add()`), `file()` a file and its reader (`lantern_file_sink_set()`) |
 | `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own, in memory (`lantern_account_store_create_memory()`) or kept over a `lantern_blob_store`, or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
 | `lantern_activity_store`, `lantern_message_store` | Where a server keeps what the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own, in memory or kept over a `lantern_blob_store`, or your database |
@@ -751,6 +752,12 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 47 of the API only added to version 46: a file read, and given, while its server is away
+([below](#while-the-server-is-away)): the permit a client keeps, `lantern_nearby_file`, `lantern_offline_holder`,
+`LANTERN_FAMILY_OFFLINE`, and members at the end of `lantern_request` (`witness`, `within_ms`), of
+`lantern_peer_request`, of `lantern_held_files_callbacks` and of the two structs of a signature. `patience_ms` now
+bounds the headers of an answer too. A gate and a client without a permit do what they did.
+
 Version 46 of the API only added to version 45: a server's line for its files (SPEC.md § 25): `LANTERN_CODE_QUEUED`,
 `LANTERN_EVENT_TURN` and `LANTERN_FAMILY_QUEUE`, beside the accessors of a place that version 45 brought. A client of
 the C API does not wait in the line yet, nor tells the server that it could: a full server sends it its files slowly,
@@ -758,7 +765,7 @@ as before.
 
 Version 45 of the API only added to version 44: the accessors of what a handshake says of permits for when a server is
 away (SPEC.md § 27: `lantern_handshake_get_offline()`), of a waiting line (§ 25: `lantern_problem_get_queue()`) and of
-companion apps (§ 26). The client acts on none of them yet.
+companion apps (§ 26). The client acts on the permits alone, since version 47.
 
 Version 44 of the API only added to version 43: `LANTERN_FAMILY_PICKUPS`, for `lantern_client_offers()`, and
 `LANTERN_EVENT_PICKUP`, which an event stream gives when a game is left for a console (SPEC.md § 23), and the accessors
@@ -963,6 +970,42 @@ lantern_client_download_with_sources(client, file, state, sink, stop, &error);  
   the connection is one of the CA store's and the host name's, never of the
   `lantern_trust`'s pin, which is the server's own key. It follows no redirect,
   and gives up after `patience_ms` without a byte.
+
+## While the server is away
+
+Since version 47. A server may sign in advance what a device may read (§ 27): with this *permit*, mirrors, and
+consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device
+key has one.
+
+```c
+/* At each refresh of the catalogue; the server is asked once a day at most */
+lantern_kept_permit* now = NULL;
+if (lantern_client_permit(client, kept, NULL, NULL, &now, &error) == LANTERN_OK
+    || lantern_offline_erases(&error)) {
+    lantern_kept_permit_free(kept);
+    kept = now;                         /* NULL: erase what is kept */
+}
+/* lantern_kept_permit_write() with the catalogue, in one write; lantern_kept_permit_read() checks it all again */
+
+lantern_nearby_file* file = NULL;       /* `target` as for lantern_client_download() */
+lantern_nearby_file_create(memory, &target, kept, peers, identities, peer_count,
+    lantern_client_server_time(client), NULL, &file, &error);
+lantern_client_find_index(client, file, lantern_app_get_chunks(app), &error);
+lantern_client_download_without_server(client, file, state, sink, stop, &error);
+```
+
+- The server is asked first, and again each minute; the error is its own. Free the `lantern_nearby_file` before its
+  permit.
+- A mirror is known by its `spki` or the CA store, a console by the card the server signed for its certificate: nobody
+  is asked anything (L-27.5-7). Until then it is sent no permit.
+- A transport of callbacks shows the certificate's key to `lantern_request.witness`, with
+  `lantern_connection_check_accept()`, once the CA store vouched for a mirror, and gives up after `within_ms` in all.
+- A console that shares makes a `lantern_offline_holder`, gives it to its gate (`lantern_peer_gate_set_offline()`),
+  its card each day (`lantern_client_share_card()`, `lantern_offline_holder_set_card()`), and calls
+  `lantern_offline_holder_follow()` every few seconds from a thread of its own. It fills the members of
+  `lantern_peer_request` from `host` on, and sends every header of the answer.
+
+[The C++ README](../cpp/README.md#while-the-server-is-away) says more of what is checked, and by whom.
 
 ## What slows a download
 

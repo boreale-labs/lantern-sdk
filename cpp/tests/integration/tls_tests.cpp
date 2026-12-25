@@ -359,3 +359,63 @@ TEST_CASE("tls: a mirror's connection asks the CA store, not the server's pin (S
     if (test::tls_checks_ip_names())
         CHECK(ask(*vouched, true));
 }
+
+namespace
+{
+
+// What a mirror's connection shows once the CA store vouched for it.
+class Witness final : public ConnectionCheck
+{
+  public:
+    bool accepts   = true;
+    unsigned calls = 0;
+    Digest shown {};
+    bool accept(std::span<const std::uint8_t> spki_der) override
+    {
+        ++calls;
+        shown = Sha256::of(std::as_bytes(spki_der));
+        return accepts;
+    }
+};
+
+} // namespace
+
+TEST_CASE("tls: a mirror's key is shown before the request leaves, after the CA store's word (L-27.6-3)")
+{
+    posix::SystemRandom random;
+    ServerTrust trust;
+    trust.pin(server_spki());
+    const std::string target = env("LANTERN_TEST_TLS") + "/";
+    Witness witness;
+    const auto ask = [&](Transport& transport)
+    {
+        StatusHandler handler;
+        Request request;
+        request.url     = target;
+        request.by_ca   = true;
+        request.witness = &witness;
+        const auto sent = transport.send(request, handler);
+        CHECK(sent.has_value() == (handler.status != 0));
+        return sent.has_value();
+    };
+    // Nobody vouches for this key: the witness cannot make up for it
+    const auto nobody = test::make_tls_transport(&trust, {}, random);
+    REQUIRE(nobody);
+    CHECK_FALSE(ask(*nobody));
+
+    if (!test::tls_checks_ip_names())
+        return;
+    const auto vouched = test::make_tls_transport(&trust, "tls-cert.pem", random);
+    REQUIRE(vouched);
+    // At each request, on a connection that was kept too
+    for (unsigned i = 1; i <= 2; ++i)
+    {
+        witness.calls = 0;
+        witness.shown = {};
+        CHECK(ask(*vouched));
+        CHECK(witness.calls == 1);
+        CHECK(witness.shown == server_spki());
+    }
+    witness.accepts = false;
+    CHECK_FALSE(ask(*vouched));
+}

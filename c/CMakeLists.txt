@@ -132,6 +132,7 @@ set(LANTERN_C_SOURCES
     src/system.cpp
     src/saves.cpp
     src/server.cpp
+    src/offline.cpp
     src/sources.cpp
     src/state.cpp
     src/static_export.cpp

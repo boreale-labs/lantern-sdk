@@ -98,6 +98,10 @@ add_library(lantern
     src/pairing.cpp
     src/paths.cpp
     src/peer_trust.cpp
+    src/nearby.cpp
+    src/nearby_reads.cpp
+    src/offline.cpp
+    src/offline_client.cpp
     src/peers.cpp
     src/pickups.cpp
     src/pinning.cpp

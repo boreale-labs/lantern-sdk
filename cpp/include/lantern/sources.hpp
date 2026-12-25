@@ -202,6 +202,7 @@ class FileSources
 
   private:
     friend class Client;
+    friend class NearbyFile; // which asks the same way
     struct Ask;
     struct Place;
     struct Trial;

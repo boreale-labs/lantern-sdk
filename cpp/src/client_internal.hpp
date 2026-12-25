@@ -112,6 +112,9 @@ struct Client::Call
     bool by_ca = false;
     // Give up after this long without a byte (0: the transport's own time).
     std::chrono::milliseconds patience { 0 };
+    // Request::witness and Request::within, of a holder of a permit (§ 27.6).
+    ConnectionCheck* witness = nullptr;
+    std::chrono::milliseconds within { 0 };
     // A JSON document: Accept-Encoding gzip (§ 2.1).
     bool compressible = false;
     // The SHA-256 of the file asked for, and who is asked: the watch hears what they say of its bytes.
@@ -134,6 +137,7 @@ struct Client::Response
     String upload_length;
     String chunk_size;
     String content_encoding;
+    String date;
     bool untrusted = false; // a mirror's or a peer's
 
     explicit Response(Allocator allocator)
@@ -144,6 +148,7 @@ struct Client::Response
         , upload_length(allocator)
         , chunk_size(allocator)
         , content_encoding(allocator)
+        , date(allocator)
     {
     }
 };

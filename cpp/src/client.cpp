@@ -123,6 +123,9 @@ std::uint64_t feature(const Handshake& handshake, Family family) noexcept
         case Family::telemetry:
             value = f.telemetry;
             break;
+        case Family::offline:
+            value = f.offline;
+            break;
         case Family::pickups:
             value = f.pickups;
             break;
@@ -181,6 +184,8 @@ std::string_view family_name(Family family) noexcept
             return "pickups";
         case Family::queue:
             return "queue";
+        case Family::offline:
+            return "offline";
     }
     return "";
 }
@@ -254,6 +259,8 @@ class Client::Collector final : public ResponseHandler
             response_.chunk_size.assign(value);
         else if (equal_ignoring_case(name, "Content-Encoding"))
             response_.content_encoding.assign(value);
+        else if (equal_ignoring_case(name, "Date"))
+            response_.date.assign(value);
         return true;
     }
 
@@ -590,10 +597,11 @@ void Client::update_accept_schema()
     accept_schema_.clear();
     if (!handshake_)
         return;
-    for (const Family family : { Family::library, Family::titles, Family::changes, Family::sections,
-             Family::homebrew, Family::saves, Family::cheats, Family::requests, Family::admin, Family::events,
-             Family::peers, Family::sync, Family::encrypted_saves, Family::deltas, Family::account,
-             Family::messages, Family::app_backups, Family::telemetry, Family::pickups, Family::queue })
+    for (const Family family :
+        { Family::library, Family::titles, Family::changes, Family::sections, Family::homebrew, Family::saves,
+            Family::cheats, Family::requests, Family::admin, Family::events, Family::peers, Family::sync,
+            Family::encrypted_saves, Family::deltas, Family::account, Family::messages, Family::app_backups,
+            Family::telemetry, Family::pickups, Family::queue, Family::offline })
     {
         if (feature(*handshake_, family) > known_schema)
         {
@@ -664,6 +672,8 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         request.check    = call.connection_check;
         request.by_ca    = call.by_ca;
         request.patience = call.patience;
+        request.witness  = call.witness;
+        request.within   = call.within;
         return transport_->send(request, handler);
     }
     if (auto scheme = check_scheme(*target); !scheme)
@@ -771,6 +781,8 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
     request.body        = call.body;
     request.source      = call.source;
     request.source_size = call.source_size;
+    request.patience    = call.patience;
+    request.within      = call.within;
     return transport_->send(request, handler);
 }
 
@@ -788,6 +800,7 @@ Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
     }
     const bool signed_request
         = !call.untrusted && (call.poll_signer != nullptr || (signer_ && !token_.empty() && !call.anonymous));
+    const auto began = std::chrono::steady_clock::now();
     Retry first(*this, handler, signed_request, call);
     auto sent  = send_once(call, first);
     last_pace_ = first.pace();
@@ -818,8 +831,13 @@ Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
         if (call.poll_signer != nullptr)
             call.poll_signer->set_clock_offset(clock_offset_);
     }
-    Retry second(*this, handler, false, call);
-    sent       = send_once(call, second);
+    Call again = call;
+    if (call.within.count() > 0) // of both
+        again.within = std::max(std::chrono::milliseconds(1),
+            call.within
+                - std::chrono::ceil<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began));
+    Retry second(*this, handler, false, again);
+    sent       = send_once(again, second);
     last_pace_ = second.pace();
     return sent;
 }
@@ -966,11 +984,18 @@ Result<Client::Response> Client::expect(const Call& call)
 
 Read<Handshake> Client::handshake()
 {
+    return handshake(std::chrono::milliseconds(0));
+}
+
+Read<Handshake> Client::handshake(std::chrono::milliseconds within)
+{
     String url(origin_text_, allocator_);
     url.append("/.well-known/lantern");
     Call call;
     call.url       = url;
     call.take_date = true;
+    call.patience  = within;
+    call.within    = within;
     auto read_one  = read<Handshake>(call,
          [](std::string_view text, const DecodeOptions& options) { return read_handshake(text, options); });
     if (!read_one || !*read_one)
