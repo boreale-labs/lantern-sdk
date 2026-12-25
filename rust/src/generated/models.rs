@@ -86,6 +86,7 @@ pub const ERROR_CODES: &[&str] = &[
     "internal",
     "unavailable",
     "maintenance",
+    "queued",
 ];
 
 /// An account's states (SPEC.md § 4.2).
@@ -1078,6 +1079,53 @@ pub struct ChunkIndexChunker {
     pub extra: Map<String, Value>,
 }
 
+/// POST \<base\>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.
+///
+/// From `companion-invitation`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompanionInvitation {
+    pub schema: i64,
+    pub uid: String,
+    pub code: String,
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_cap: Option<RatingCap>,
+    pub expires: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/companions (SPEC.md § 26.1).
+///
+/// From `companions`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Companions {
+    pub schema: i64,
+    pub items: Vec<Companion>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+///
+/// From `common.json#/$defs/companion`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Companion {
+    pub uid: String,
+    pub name: String,
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// A server's answer, unicast, to a discovery request on UDP 47115 (SPEC.md § 4.1).
 ///
 /// From `discovery`.
@@ -1203,6 +1251,8 @@ pub struct Handshake {
     pub maintenance: Option<Maintenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<HandshakeOffline>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1432,6 +1482,20 @@ pub struct Maintenance {
     pub open: Option<Vec<String>>,
     #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
     pub retry: Option<i64>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.
+///
+/// From `handshake/offline`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HandshakeOffline {
+    pub lifetime: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<bool>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1983,6 +2047,110 @@ pub struct InstalledApp {
     pub extra: Map<String, Value>,
 }
 
+/// GET \<base\>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.
+///
+/// From `offline`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Offline {
+    pub schema: i64,
+    pub permit: String,
+    pub expires: String,
+    pub files: OfflineList,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrors: Option<Vec<OfflineMirror>>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The list of files that the permit stands for (SPEC.md § 27.2).
+///
+/// From `offline/files`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OfflineList {
+    pub url: String,
+    pub count: i64,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// OfflineMirror.
+///
+/// From `offline/mirrors[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OfflineMirror {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// PUT \<base\>/v1/offline/card and, from the console itself, GET \<peer base\>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.
+///
+/// From `offline-card`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OfflineCard {
+    pub schema: i64,
+    pub card: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// PUT \<base\>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.
+///
+/// From `offline-card-request`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OfflineCardRequest {
+    pub schema: i64,
+    pub peer: String,
+    pub spki: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.
+///
+/// From `offline-files`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OfflineFiles {
+    pub schema: i64,
+    pub files: Vec<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.
+///
+/// From `offline-withdrawn`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OfflineWithdrawn {
+    pub schema: i64,
+    pub purpose: String,
+    pub uid: String,
+    pub iat: i64,
+    pub keys: Vec<Vec<Value>>,
+    pub files: Vec<Vec<Value>>,
+    pub signature: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The answer to a pairing request (SPEC.md § 5.2).
 ///
 /// From `pairing-code`.
@@ -2272,6 +2440,34 @@ pub struct Problem {
     pub language: Option<String>,
     #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<Maintenance>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueuePlace>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Where the calling device stands in the line for files (SPEC.md § 25).
+///
+/// From `common.json#/$defs/queue`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QueuePlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<i64>,
+    pub state: String,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub wait: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub retry: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub keep: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub priority: Option<bool>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub passes: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2963,6 +3159,8 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "cheat-write" => go::<CheatWrite>(value),
         "cheats" => go::<CheatSets>(value),
         "chunk-index" => go::<ChunkIndex>(value),
+        "companion-invitation" => go::<CompanionInvitation>(value),
+        "companions" => go::<Companions>(value),
         "discovery" => go::<Discovery>(value),
         "discovery-peer" => go::<DiscoveryPeer>(value),
         "discovery-request" => go::<DiscoveryRequest>(value),
@@ -2981,6 +3179,11 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "message-read" => go::<MessageRead>(value),
         "messages" => go::<Messages>(value),
         "missing-request" => go::<MissingRequest>(value),
+        "offline" => go::<Offline>(value),
+        "offline-card" => go::<OfflineCard>(value),
+        "offline-card-request" => go::<OfflineCardRequest>(value),
+        "offline-files" => go::<OfflineFiles>(value),
+        "offline-withdrawn" => go::<OfflineWithdrawn>(value),
         "pairing-code" => go::<PairingCode>(value),
         "pairing-request" => go::<PairingRequest>(value),
         "pairing-token" => go::<PairingToken>(value),
@@ -2993,6 +3196,7 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "pickup-state" => go::<PickupState>(value),
         "pickups" => go::<Pickups>(value),
         "problem" => go::<Problem>(value),
+        "queue" => go::<QueuePlace>(value),
         "request" => go::<TitleRequest>(value),
         "request-create" => go::<RequestCreate>(value),
         "requests" => go::<TitleRequests>(value),

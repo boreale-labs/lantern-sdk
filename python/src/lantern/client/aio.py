@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ssl
+import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import aclosing
+from dataclasses import replace
 from pathlib import Path
 from typing import BinaryIO, TypeVar
 from urllib.parse import quote
@@ -38,6 +41,7 @@ from lantern._generated.models import (
     Changes,
     CheatSet,
     CheatSets,
+    ChunksRef,
     ClientApp,
     Encryption,
     Grant,
@@ -109,7 +113,18 @@ from lantern.client.delta import (
     range_headers,
 )
 from lantern.client.download import Verifier
-from lantern.client.reader import PATIENCE, SILENCE, FileReader, Later, MirrorMemory, Route, pace_of
+from lantern.client.nearby import Nearby, NearHolder, card_request, holder_certificate, index_time
+from lantern.client.reader import (
+    PATIENCE,
+    SILENCE,
+    SLOWEST,
+    FileReader,
+    Later,
+    MirrorMemory,
+    Route,
+    SlowSource,
+    pace_of,
+)
 from lantern.client.shared import (
     SOURCE_FAILURES,
     SOURCES,
@@ -147,17 +162,21 @@ from lantern.errors import (
     Gone,
     InMaintenance,
     IntegrityError,
+    NotFound,
     PinMismatch,
     ProblemError,
     ServerError,
+    SignatureExpired,
     SlowDown,
     TransportError,
     UnexpectedResponse,
 )
 from lantern.events import ServerEvent
+from lantern.http import Headers
 from lantern.icon import icon_problem
-from lantern.limits import CHEAT_SET
+from lantern.limits import CHEAT_SET, load_json
 from lantern.messages import SEEN_AT_ONCE, message_image_problem
+from lantern.offline import ASK_TIMEOUT, Asked, KeptPermit
 from lantern.peer_trust import (
     MemoryPeerPins,
     PeerChoice,
@@ -218,6 +237,7 @@ class AsyncLanternClient:
         patience: float = PATIENCE,
         on_maintenance: OnMaintenance | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        holder_context: ssl.SSLContext | None = None,
     ) -> None:
         if token is not None and credentials is not None:
             raise ValueError("token or credentials, not both")
@@ -256,6 +276,8 @@ class AsyncLanternClient:
         #: not waited for: the server's error is raised, with its `retry_after`.
         self.on_pace, self.patience, self.sleep = on_pace, patience, sleep
         self.on_maintenance = on_maintenance
+        #: The CA store that vouches for a mirror before a permit goes to it (SPEC.md § 27.6), the system's by default.
+        self.holder_context = holder_context
         self._asking = asyncio.Lock()
         self._pinned_transports: dict[str, AsyncTransport] = {}
         self.timeout = timeout
@@ -1284,6 +1306,203 @@ class AsyncLanternClient:
         """LanternClient.withdraw_pickup(), awaited."""
         await self._send(self.core.pickup_withdraw(pickup_id))
 
+    # Permits, for when the server is away (SPEC.md § 27).
+
+    async def permit(self, kept: KeptPermit | None = None, *, platform: str | None = None) -> KeptPermit | None:
+        """LanternClient.permit(), awaited."""
+        if self.core.hello is None or self.core.permit_due(kept):
+            await self.handshake()
+        if self.core.permit_terms() is None:
+            return None
+        if kept is not None and not self.core.permit_due(kept):
+            return kept
+        self.core.device_key()
+        for last in (False, True):  # the library may change between the two answers (L-27.2-2)
+            answer = await self._send(self.core.permit(platform))
+            files = self.core.permit_known(answer, kept)
+            try:
+                if files is None:
+                    found = (await self._send(self.core.permit_files(answer, platform))).get("files")
+                    files = found if isinstance(found, list) else []
+                return self.core.permit_kept(answer, files)
+            except (NotFound, IntegrityError):
+                if last:
+                    raise
+        raise AssertionError("unreachable")
+
+    async def ask_withdrawn(self) -> Asked:
+        """LanternClient.ask_withdrawn(), awaited."""
+        call = self.core.withdrawn()
+        until = time.monotonic() + ASK_TIMEOUT
+        try:
+            for attempt in range(2):
+                if self.core.base is None:
+                    await self._send(replace(self.core.handshake(), timeout=ASK_TIMEOUT))
+                request = self.core.request(call)
+                async with await self.transport.send(request, timeout=ASK_TIMEOUT) as response:
+                    date = self.core.date(response.headers)
+                    if response.status != 200:
+                        error = self.core.error(
+                            call.what, response.status, response.headers, await _error_body(response)
+                        )
+                        if retry_signature(self.core, error, request, attempt):
+                            continue
+                        return response.status, None, date
+                    raw = bytearray()
+                    async for chunk in response.iter_bytes():
+                        raw += chunk
+                        if len(raw) > JSON_DOCUMENT or time.monotonic() > until:
+                            return None, None, None
+                    return 200, load_json(bytes(raw), where=call.what), date
+        except ProblemError as e:
+            return e.status, None, None
+        except DocumentError:
+            return 200, None, None
+        except LanternError:
+            pass
+        return None, None, None
+
+    async def share_card(self, peer: str, spki: str) -> str:
+        """LanternClient.share_card(), awaited."""
+        if self.core.hello is None:
+            await self.handshake()
+        found = (await self._send(replace(self.core.card(peer, spki), timeout=ASK_TIMEOUT))).card
+        self.core.check_card(found, peer, spki)
+        return found
+
+    async def drop_card(self) -> None:
+        """LanternClient.drop_card(), awaited."""
+        await self._send(self.core.card_drop())
+
+    def _nearby(self, file: App | Package, kept: KeptPermit | None, peers: Sequence[FoundPeer]) -> Nearby:
+        return Nearby(
+            file,
+            kept,
+            self.core.device_key(),
+            memory=self.mirror_memory,
+            now=self.core.now,
+            peers=peers,
+            patience=self.patience,
+        )
+
+    async def download_without_server(
+        self,
+        file: App | Package,
+        dest: str | Path,
+        kept: KeptPermit | None,
+        *,
+        peers: Sequence[FoundPeer] = (),
+        progress: Progress | None = None,
+    ) -> Path:
+        """LanternClient.download_without_server(), awaited."""
+        return await self._download_route(file, dest, self._nearby(file, kept, peers), None, progress)
+
+    async def read_without_server(
+        self, file: App | Package, kept: KeptPermit | None, *, peers: Sequence[FoundPeer] = ()
+    ) -> AsyncGenerator[bytes]:
+        """LanternClient.read_without_server(), awaited."""
+        route = self._nearby(file, kept, peers)
+        index = await self._route_index(file, route)
+        if index is None:
+            raise UnusableIndex("nobody gave a chunk index for this file")
+        async with aclosing(self._read_route(FileReader(file, index, route), None)) as bodies:
+            async for body in bodies:
+                if body is not None:
+                    yield body
+
+    async def _route_index(self, file: App | Package, route: Route) -> Index | None:
+        """LanternClient._route_index(), awaited."""
+        ref = file.chunks
+        if ref is None or not isinstance(route, Nearby):
+            return await self.chunk_index(file) if ref is not None else None
+        if not 0 < ref.size <= INDEX_LIMIT:
+            return None
+        while (source := route.current()).peer is None:
+            try:
+                return await self.chunk_index(file, timeout=SILENCE)
+            except UnusableIndex:
+                return None
+            except SOURCE_FAILURES as e:
+                if isinstance(e, ProblemError) and e.status == 404:
+                    return None
+                if not await self._goes_on(route, source, e, None):
+                    route.failed(source, e)
+                if wait := route.delay():
+                    await self._pause(file.sha256, source, route.later, wait)
+        for source in route.sources():
+            try:
+                await self._meet(route, source)
+                try:
+                    async with asyncio.timeout(index_time(ref.size)):
+                        raw = await self._index_of(route, source, ref)
+                except TimeoutError:
+                    raise SlowSource("its chunk index came too slowly", SLOWEST) from None
+                return read_index(raw, sha256=file.sha256, size=file.size, ref=ref)
+            except SOURCE_FAILURES as e:
+                if not (isinstance(e, ProblemError) and e.status in (404, 429) and route.holder(source).met):
+                    route.failed(source, e)  # a holder without the index may hold the file
+        return None
+
+    async def _index_of(self, route: Nearby, source: Source, ref: ChunksRef) -> bytes:
+        verifier, hasher, raw = Verifier(ref.sha256, ref.size, source.url), Sha256(), bytearray()
+        async with aclosing(self._from_holder(route, source)) as blocks:
+            async for data in blocks:
+                verifier.feed(hasher, data)
+                raw += data
+        verifier.finish(hasher)
+        return bytes(raw)
+
+    async def _meet(self, route: Nearby, source: Source) -> AsyncTransport:
+        """LanternClient._meet(), awaited."""
+        holder = route.holder(source)
+        if not holder.met:
+            try:
+                async with asyncio.timeout(SILENCE):
+                    seen, card = await self._shown(route, holder)
+            except TimeoutError:
+                raise TransportError(f"{holder.base}: nothing whole within {SILENCE:.0f} seconds") from None
+            route.meets(source, seen, card)
+        return self._side_transport(False, holder.presented)
+
+    async def _shown(self, route: Nearby, holder: NearHolder) -> tuple[str | None, object]:
+        """LanternClient._shown(), awaited."""
+        seen = await asyncio.to_thread(holder_certificate, holder, SILENCE, self.holder_context)
+        if holder.peer is None or route.kept is None:
+            return seen, None
+        request = card_request(holder, self.core.user_agent, route.kept.uid)
+        async with await self._side_transport(False, seen).send(request, timeout=SILENCE) as response:
+            if response.status != 200:
+                raise self.core.error("card", response.status, response.headers, await _error_body(response))
+            doc = load_json(await response.read(ERROR_BODY), where="card")
+        return seen, doc.get("card") if isinstance(doc, dict) else None
+
+    async def _from_holder(
+        self, route: Nearby, source: Source, start: int | None = None, end: int = 0
+    ) -> AsyncGenerator[bytes]:
+        """LanternClient._from_holder(), awaited."""
+        transport, agent = await self._meet(route, source), self.core.user_agent
+        for again in (False, True):
+            request = route.index_request(source, agent) if start is None else route.request(source, agent, start, end)
+            async with await transport.send(request, timeout=SILENCE) as response:
+                if response.status >= 300 or (start is None and response.status != 200):
+                    if route.signs_again(source, response.status, self.core.date(response.headers), again):
+                        continue
+                    raise self.core.error(source.url, response.status, response.headers, await _error_body(response))
+                if start is not None:
+                    self._heard(route.file.sha256, source, pace_of(response.headers, server=False))
+                    check_range(
+                        response.status,
+                        response.headers,
+                        start=start,
+                        end=end,
+                        size=route.file.size,
+                        sha256=route.file.sha256,
+                        what=source.url,
+                    )
+                async for chunk in response.iter_bytes():
+                    yield chunk
+                return
+
     # Administration (SPEC.md § 5.7, scope admin).
 
     async def admin_users(self, *, page_size: int | None = None, cursor: str | None = None) -> AdminUsers:
@@ -1411,11 +1630,12 @@ class AsyncLanternClient:
             return None
         return bytes(data)
 
-    async def fetch(self, url: str, *, sha256: str, size: int) -> bytes:
+    async def fetch(self, url: str, *, sha256: str, size: int, timeout: float | None = None) -> bytes:
         verifier = Verifier(sha256, size, url)
         await self._enter(self.core.file_family(url))
         request = self.core.prepare("GET", self.core.url(url), headers={"Accept": "*/*"})
-        async with await self.transport.send(request, timeout=self.timeout) as response:
+        limit = min(timeout or self.timeout, self.timeout)
+        async with await self.transport.send(request, timeout=limit) as response:
             if response.status != 200:
                 raise self.core.refusal(url, response.status, response.headers, await _error_body(response))
             verifier.start(response.status, response.headers, 0)
@@ -1664,7 +1884,10 @@ class AsyncLanternClient:
                     await self._pause(file.sha256, route.current(), route.later, wait)
                 source, start, end = reader.next()
                 try:
-                    blocks = self._range(file=file, source=source, start=start, end=end, route=route)
+                    if source.peer is not None and isinstance(route, Nearby):
+                        blocks = self._from_holder(route, source, start, end)
+                    else:
+                        blocks = self._range(file=file, source=source, start=start, end=end, route=route)
                     async with aclosing(blocks):
                         async for data in blocks:
                             for body in reader.feed(data):
@@ -1679,7 +1902,11 @@ class AsyncLanternClient:
             yield None
 
     async def _goes_on(self, route: Route, source: Source, error: LanternError, platform: str | None) -> bool:
-        """Whether a file goes on after `error`: the server's maintenance, which was waited for."""
+        """LanternClient._goes_on(), awaited."""
+        if isinstance(route, Nearby):
+            if source.peer is not None or not isinstance(error, SignatureExpired) or not route.takes_the_time():
+                return False
+            return self.core.adjust_clock(Headers(error.headers))
         if source.peer is not None or not isinstance(error, InMaintenance):
             return False
         await self._wait_over(route.file.sha256, source.url, error)
@@ -1693,7 +1920,7 @@ class AsyncLanternClient:
     ) -> Path:
         """LanternClient._download_route(), awaited."""
         try:
-            index = await self.chunk_index(file) if file.chunks is not None else None
+            index = await self._route_index(file, route)
         except (LanternError, ValueError):
             index = None
         reader, part = FileReader(file, index, route), part_path(dest)
@@ -1729,7 +1956,7 @@ class AsyncLanternClient:
 
     # Differential updates (SPEC.md § 22).
 
-    async def chunk_index(self, file: App | Package) -> Index:
+    async def chunk_index(self, file: App | Package, *, timeout: float | None = None) -> Index:
         """LanternClient.chunk_index(), awaited."""
         ref = file.chunks
         if ref is None:
@@ -1737,7 +1964,7 @@ class AsyncLanternClient:
         if not 0 < ref.size <= INDEX_LIMIT:
             raise UnusableIndex(f"a chunk index of {ref.size} bytes")
         try:
-            raw = await self.fetch(ref.url, sha256=ref.sha256, size=ref.size)
+            raw = await self.fetch(ref.url, sha256=ref.sha256, size=ref.size, timeout=timeout)
         except IntegrityError as e:
             raise UnusableIndex(str(e)) from None
         return read_index(raw, sha256=file.sha256, size=file.size, ref=ref)
@@ -1895,6 +2122,8 @@ class AsyncLanternClient:
         exactly that range, no more (L-22.3-3). The server alone gets the client's credentials."""
         url, timeout = source.url, self.timeout
         if source.peer is None:
+            if isinstance(route, Nearby):
+                timeout = min(timeout, SILENCE)  # then its permit is used (L-27.6-1)
             if not route.begun:
                 await self._enter(self.core.file_family(url))
             request = self.core.prepare("GET", self.core.url(url), headers=range_headers(start, end))

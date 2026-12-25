@@ -113,7 +113,8 @@ def raw_call(app: LanternApp, method: str, path: str, data: bytes, **options: An
 def test_the_handshake_offers_every_family(app: LanternApp) -> None:
     hello = doc(mira(app, "GET", "/.well-known/lantern"))
     assert schema.validate("handshake", hello) == []
-    assert all(v == 1 for v in hello["features"].values()), hello["features"]
+    later = {"queue", "companions"}  # families of the draft that this server does not serve yet
+    assert {f for f, v in hello["features"].items() if v != 1} == later, hello["features"]
     limits = hello["limits"]
     assert (limits["save_body"], limits["save_size"], limits["saves_kept_per_title"]) == (8 << 20, 1 << 30, 10)
     anon = doc(call(app, "GET", "/.well-known/lantern"))["features"]

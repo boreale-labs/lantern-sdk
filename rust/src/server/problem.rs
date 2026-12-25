@@ -152,6 +152,7 @@ impl Problem {
             code: self.code.clone(),
             language: Some(self.language().to_owned()),
             maintenance: self.maintenance.as_ref().map(|said| said.document.clone()),
+            queue: None,
             extra: serde_json::Map::new(),
         }
     }

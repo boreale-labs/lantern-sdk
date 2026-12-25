@@ -31,6 +31,7 @@ typedef struct lantern_website lantern_website;
 typedef struct lantern_about lantern_about;
 typedef struct lantern_handshake_telemetry lantern_handshake_telemetry;
 typedef struct lantern_maintenance lantern_maintenance;
+typedef struct lantern_handshake_offline lantern_handshake_offline;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
@@ -73,6 +74,7 @@ typedef struct lantern_save lantern_save;
 typedef struct lantern_saves lantern_saves;
 typedef struct lantern_cheat_set lantern_cheat_set;
 typedef struct lantern_cheat_sets lantern_cheat_sets;
+typedef struct lantern_queue_place lantern_queue_place;
 typedef struct lantern_problem lantern_problem;
 typedef struct lantern_pairing_code lantern_pairing_code;
 typedef struct lantern_pairing_token lantern_pairing_token;
@@ -181,6 +183,9 @@ LANTERN_API bool lantern_handshake_features_get_messages(const lantern_handshake
 LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_pickups(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_queue(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_companions(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_offline(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value);
 LANTERN_API bool lantern_handshake_features_get_extra_at(const lantern_handshake_features* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -264,6 +269,10 @@ LANTERN_API size_t lantern_maintenance_get_open_count(const lantern_maintenance*
 LANTERN_API lantern_str lantern_maintenance_get_open_at(const lantern_maintenance* value, size_t index);
 LANTERN_API bool lantern_maintenance_get_retry(const lantern_maintenance* value, uint64_t* out);
 
+/* HandshakeOffline: Permits, for when the server is away. */
+LANTERN_API bool lantern_handshake_offline_get_lifetime(const lantern_handshake_offline* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_offline_get_peers(const lantern_handshake_offline* value, bool* out);
+
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_name(const lantern_handshake* value);
@@ -286,6 +295,7 @@ LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(c
 LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const lantern_handshake* value);
 LANTERN_API size_t lantern_handshake_get_pages_count(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_pages_at(const lantern_handshake* value, size_t index);
+LANTERN_API const lantern_handshake_offline* lantern_handshake_get_offline(const lantern_handshake* value);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);
@@ -626,6 +636,15 @@ LANTERN_API bool lantern_cheat_set_get_sha256(const lantern_cheat_set* value, ui
 LANTERN_API size_t lantern_cheat_sets_get_cheats_count(const lantern_cheat_sets* value);
 LANTERN_API const lantern_cheat_set* lantern_cheat_sets_get_cheats_at(const lantern_cheat_sets* value, size_t index);
 
+/* QueuePlace: Where the calling device stands in the line for files. */
+LANTERN_API lantern_str lantern_queue_place_get_state(const lantern_queue_place* value);
+LANTERN_API bool lantern_queue_place_get_position(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_wait(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_retry(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_keep(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_priority(const lantern_queue_place* value, bool* out);
+LANTERN_API bool lantern_queue_place_get_passes(const lantern_queue_place* value, uint64_t* out);
+
 /* Problem: Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`. */
 LANTERN_API lantern_str lantern_problem_get_type(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_title(const lantern_problem* value);
@@ -634,6 +653,7 @@ LANTERN_API lantern_str lantern_problem_get_detail(const lantern_problem* value)
 LANTERN_API lantern_str lantern_problem_get_code(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_language(const lantern_problem* value);
 LANTERN_API const lantern_maintenance* lantern_problem_get_maintenance(const lantern_problem* value);
+LANTERN_API const lantern_queue_place* lantern_problem_get_queue(const lantern_problem* value);
 
 /* PairingCode: The answer to a pairing request. */
 LANTERN_API lantern_str lantern_pairing_code_get_code(const lantern_pairing_code* value);
@@ -1201,6 +1221,9 @@ LANTERN_API lantern_status lantern_read_cheat_set(const char* text, size_t size,
 /* problem.json */
 LANTERN_API lantern_status lantern_read_problem(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_problem** out, lantern_error* error);
+/* queue.json */
+LANTERN_API lantern_status lantern_read_queue_place(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_queue_place** out, lantern_error* error);
 /* pairing-code.json */
 LANTERN_API lantern_status lantern_read_pairing_code(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_pairing_code** out, lantern_error* error);
@@ -1320,6 +1343,7 @@ LANTERN_API void lantern_save_free(lantern_save* value);
 LANTERN_API void lantern_cheat_sets_free(lantern_cheat_sets* value);
 LANTERN_API void lantern_cheat_set_free(lantern_cheat_set* value);
 LANTERN_API void lantern_problem_free(lantern_problem* value);
+LANTERN_API void lantern_queue_place_free(lantern_queue_place* value);
 LANTERN_API void lantern_pairing_code_free(lantern_pairing_code* value);
 LANTERN_API void lantern_pairing_token_free(lantern_pairing_token* value);
 LANTERN_API void lantern_upload_session_free(lantern_upload_session* value);

@@ -83,6 +83,7 @@ public static partial class Vocabulary
         "internal",
         "unavailable",
         "maintenance",
+        "queued",
     ];
 
     /// <summary>An account's states (SPEC.md § 4.2).</summary>

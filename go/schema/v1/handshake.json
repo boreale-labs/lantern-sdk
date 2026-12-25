@@ -168,6 +168,18 @@
         "pickups": {
           "type": "integer",
           "minimum": 0
+        },
+        "queue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "companions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offline": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -471,6 +483,23 @@
         "pattern": "^[a-z][a-z0-9_]{0,31}$"
       },
       "description": "The pages a web site may link to: title, share (SPEC.md § 24). A reader skips another name."
+    },
+    "offline": {
+      "type": "object",
+      "description": "Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.",
+      "properties": {
+        "lifetime": {
+          "type": "integer",
+          "minimum": 3600,
+          "maximum": 2592000
+        },
+        "peers": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lifetime"
+      ]
     }
   },
   "required": [
@@ -752,6 +781,50 @@
     },
     {
       "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "offline": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "offline"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "features": {
+            "properties": {
+              "peers": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "peers"
+            ]
+          },
+          "account": {
+            "properties": {
+              "bound": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "offline",
+          "peers"
+        ]
+      }
+    },
+    {
+      "if": {
         "required": [
           "static"
         ]
@@ -814,6 +887,12 @@
               },
               "pickups": {
                 "const": 0
+              },
+              "queue": {
+                "const": 0
+              },
+              "offline": {
+                "const": 0
               }
             }
           },
@@ -822,7 +901,8 @@
               "account_url": false
             }
           },
-          "pages": false
+          "pages": false,
+          "offline": false
         }
       }
     }

@@ -22,6 +22,7 @@ public static class StaticLayout
     [
         "changes", "sections", "saves", "encrypted_saves", "requests", "pairing", "signatures", "admin", "events",
         "peers", "sync", "account", "messages", "app_backups", "telemetry", "pickups",
+        "queue", "companions", "offline",
     ];
 
     /// <summary>The handshake, <c>lantern.json</c>.</summary>

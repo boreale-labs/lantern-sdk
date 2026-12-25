@@ -52,6 +52,7 @@ from lantern._generated.models import (
     ClientApp,
     Grant,
     Handshake,
+    HandshakeOffline,
     HomebrewPage,
     HomebrewUpdatesRequest,
     InstalledApp,
@@ -69,6 +70,8 @@ from lantern._generated.models import (
     Messages,
     MessageSubject,
     MissingRequest,
+    OfflineCard,
+    OfflineCardRequest,
     PairingCode,
     PairingRequest,
     PairingToken,
@@ -131,10 +134,12 @@ from lantern.icon import ICON_LIMIT, image_shape
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
 from lantern.maintenance import RETRY, RETRY_LIMIT, event_wait, family_of, may_ask, read_maintenance
 from lantern.messages import IMAGE_LIMIT, SEEN_AT_ONCE, plain_rich
+from lantern.offline import KeptPermit, permit_problem, read_mirrors, read_permit, vouched_for
 from lantern.pickups import ACCEPTS, CONSOLES_LIMIT, STATES, TITLES_LIMIT, said_ok
 from lantern.pinning import ServerRecord
 from lantern.profiles import served, title_id_ok
 from lantern.signatures import SKEW, DeviceKey
+from lantern.uid import check_uid
 from lantern.vocabulary import (
     BUILD_ID,
     CORE_ID,
@@ -142,6 +147,7 @@ from lantern.vocabulary import (
     FORMAT_WORD,
     HOMEBREW_ID,
     REQUIRES_TOKEN,
+    SHA256,
     decimal_text,
     is_platform,
 )
@@ -154,6 +160,8 @@ KNOWN: Mapping[str, int] = dict.fromkeys(FAMILIES, SCHEMA)
 #: The largest backup of an app that a server may take (SPEC.md § 9.5).
 APP_BACKUP_MOST = 64 << 20
 MISSING_WANTS = ("base", "update", "dlc")
+#: A client asks for a permit once in these seconds at most (SPEC.md § 27.6).
+PERMIT_EVERY = 86400
 
 
 log = logging.getLogger("lantern")
@@ -404,6 +412,11 @@ class ClientCore:
         if when.tzinfo is None:
             return None
         return when.timestamp() - time.time()
+
+    def date(self, headers: Headers) -> float | None:
+        """The time an answer's Date says, in Unix seconds; None without a Date."""
+        offset = self.server_offset(headers)
+        return None if offset is None else time.time() + offset
 
     def adjust_clock(self, headers: Headers) -> bool:
         """Takes the offset of the server's Date (after a 401 signature_expired, SPEC.md § 5.4);
@@ -1483,6 +1496,87 @@ class ClientCore:
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise ValueError("a file is named by its SHA-256, lower-case hex")
         return Call("GET", "/grants/sha256/" + sha256, _model(Grant), "grant", _platform(platform))
+
+    # Permits, for when the server is away (SPEC.md § 27).
+
+    def device_key(self) -> DeviceKey:
+        """The key that the token is bound to; ValueError without one, which a permit needs."""
+        key = getattr(self.pipeline.signer, "key", None)
+        if not isinstance(key, DeviceKey):
+            raise ValueError("a permit is for a device whose token is bound to its key: give the client its key")
+        return key
+
+    def permit_terms(self) -> tuple[str, bytes, HandshakeOffline] | None:
+        """(the server's uid, its grant key, what its handshake says of permits); None when it gives no permit."""
+        hello = self.hello
+        key = grant_key(hello.peers.key) if hello is not None and hello.peers is not None else None
+        if hello is None or key is None or hello.offline is None or not self.offers("offline"):
+            return None
+        return hello.uid, key, hello.offline
+
+    def permit_due(self, kept: KeptPermit | None) -> bool:
+        """Whether to ask for a permit: once a day at most (§ 27.6), and when the server or its key changed."""
+        terms = self.permit_terms()
+        if kept is None or terms is None or (kept.uid, kept.key) != terms[:2]:
+            return True
+        return not kept.good(self.now()) or not 0 <= self.now() - kept.asked < PERMIT_EVERY
+
+    def permit(self, platform: str | None) -> Call[JSONObject]:
+        return Call("GET", "/offline", _object, "permit", _platform(platform))
+
+    def permit_files(self, answer: JSONObject, platform: str | None) -> Call[JSONObject]:
+        """The list that a permit stands for, at the address that § 27.2 gives it."""
+        files = answer.get("files")
+        root = str(files.get("url")).split("?", maxsplit=1)[0].rsplit("/", 1)[-1] if isinstance(files, dict) else ""
+        if not SHA256.match(root):
+            raise DocumentError("a permit without the list it stands for")
+        return Call("GET", "/offline/files/" + root, _object, "a permit's files", _platform(platform))
+
+    def permit_known(self, answer: JSONObject, kept: KeptPermit | None) -> list[JSONValue] | None:
+        """The list already kept, when the new permit stands for the same one."""
+        terms = self.permit_terms()
+        found = read_permit(answer.get("permit"), *terms[:2]) if terms is not None else None
+        return [*kept.files] if kept is not None and found is not None and found.root == kept.root else None
+
+    def permit_kept(self, answer: JSONObject, files: JSONValue) -> KeptPermit:
+        """What is kept of a permit and its list, once checked (L-27.2-2); IntegrityError when they are not right."""
+        from lantern.errors import IntegrityError
+
+        terms = self.permit_terms()
+        if terms is None:
+            raise IntegrityError("the server gives no permits any more")
+        uid, key, said = terms
+        text, now = answer.get("permit"), self.now()
+        device_key = self.device_key().public
+        wrong = permit_problem(text, files, uid=uid, key=key, device_key=device_key, lifetime=said.lifetime, now=now)
+        found = read_permit(text, uid, key)
+        if wrong is not None or found is None:
+            raise IntegrityError(f"{wrong}")
+        listed = [str(f) for f in files] if isinstance(files, list) else []
+        mirrors = read_mirrors(answer.get("mirrors"))
+        return KeptPermit.of(str(text), found, key, listed, mirrors, peers=said.peers is True, asked=int(now))
+
+    def withdrawn(self) -> Call[JSONValue]:
+        return Call("GET", "/offline/withdrawn", lambda d: d, "what was withdrawn")
+
+    def card(self, peer: str, spki: str) -> Call[OfflineCard]:
+        body = OfflineCardRequest(schema=SCHEMA, peer=check_uid(peer), spki=spki).to_json()
+        if not SHA256.match(spki):
+            raise ValueError("spki is the SHA-256 of the certificate's key, in lower-case hex")
+        return Call("PUT", "/offline/card", _model(OfflineCard), "card", body=body)
+
+    def check_card(self, card: str, peer: str, spki: str) -> None:
+        """IntegrityError for a card that no client would take."""
+        from lantern.errors import IntegrityError
+
+        terms = self.permit_terms()
+        if terms is None or not vouched_for(
+            card, uid=terms[0], key=terms[1], peer=peer, presented=spki, now=self.now()
+        ):
+            raise IntegrityError("the server's card is not one for this console")
+
+    def card_drop(self) -> Call[None]:
+        return self._deletion("/offline/card", "card")
 
     def check_grant(self, grant: Grant, sha256: str, size: int) -> None:
         """A grant the server gave, checked before it goes to a peer: of the file asked for, verifying by the

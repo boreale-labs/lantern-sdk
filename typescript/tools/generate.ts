@@ -35,6 +35,7 @@ const OUT = join(PACKAGE, "src", "generated");
 const NAMES: Record<string, string> = {
   "common#page": "AppsPage",
   "common#source": "GrantSource",
+  "common#queue": "QueuePlace",
   "common#title/players": "Players",
   "common#ratings[]": "Rating",
   "common#title/video": "Video",
@@ -60,6 +61,8 @@ const NAMES: Record<string, string> = {
   "account/totals": "AccountTotals",
   "account-activity/items[]": "ActivityItem",
   "common#about/website": "Website",
+  "offline/files": "OfflineList", // OfflineFiles is the list's own document
+  "offline/mirrors[]": "OfflineMirror",
   "admin-message-recipients/items[]": "MessageRecipient",
   "admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 };
@@ -81,6 +84,13 @@ const IGNORED = new Set([
   "Maintenance.text",
   "Maintenance.open",
   "Maintenance.retry",
+  "Problem.queue",
+  "QueuePlace.position",
+  "QueuePlace.wait",
+  "QueuePlace.retry",
+  "QueuePlace.keep",
+  "QueuePlace.priority",
+  "QueuePlace.passes",
   "Message.subject",
   "Message.display",
   "Message.rich",

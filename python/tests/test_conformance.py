@@ -42,8 +42,10 @@ from demo import (
     serve,
 )
 from lantern import chunks, ed25519, static
+from lantern.client import LanternClient
 from lantern.homebrew import packages_of
 from lantern.models import GrantSource, Title
+from lantern.offline import Asked, Holder
 from lantern.peer import Peer
 from lantern.server import Pace
 from lantern.server.discovery import DiscoveryResponder
@@ -247,9 +249,16 @@ WITH_TOKEN = [
     "pickups.none",
     "pickups.event",
     "pickups.cleanup",
+    # Permits, for when the server is away.
+    "offline.handshake",
+    "offline.permit",
+    "offline.files",
+    "offline.withdrawn",
+    "offline.card",
+    "offline.holder",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
-LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas"  # noqa: E501
+LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas +offline"  # noqa: E501
 
 
 def suite() -> ModuleType:
@@ -307,7 +316,14 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
         sources=sources,
         pace=lambda _: Pace("limited", "account", 3600),  # told without `on` to a caller who has no account
     )
-    peer = demo_peer(lib)
+    asking: list[LanternClient] = []
+
+    # The peer holds permits too (§ 27.4), and asks the server what was withdrawn.
+    def ask() -> Asked:
+        return asking[0].ask_withdrawn()
+
+    holder = Holder(UID, ed25519.public_key(GRANT_SEED), ask)
+    peer = demo_peer(lib, holder=holder)
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     peer_port = free_udp()
     peer_sock = peer.discovery(peer_port, "127.0.0.1")
@@ -317,6 +333,7 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
             responder = DiscoveryResponder(
                 app, int(url.rstrip("/").rsplit(":", 1)[1]), port=server_port, host="127.0.0.1"
             ).start()
+            asking.append(LanternClient(url, token=DEMO_TOKEN, key=DEMO_KEY))
             args = [url, "--discover", "127.0.0.1", "--discover-port", str(server_port), "--origin", DEMO_ORIGIN]
             if token:
                 args += [
@@ -328,6 +345,7 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
                     "--fetch-mirrors",
                     "--peer",
                     f"http://127.0.0.1:{peer.port}/lantern",
+                    "--peer-offline",
                     "--peer-discover-port",
                     str(peer_port),
                 ]
@@ -335,6 +353,7 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
                 code = run.main(args, out=out)
             finally:
                 responder.stop()
+                asking[0].close()
     finally:
         peer_sock.close()
         mirror.shutdown()

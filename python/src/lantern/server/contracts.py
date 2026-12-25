@@ -16,6 +16,7 @@ create, with the names `lea` and `ada`, so they need an empty store.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 from collections.abc import Callable, Sequence
@@ -27,6 +28,7 @@ from lantern import sync as syncing
 from lantern._base import JSONObject
 from lantern.digest import sha256_hex
 from lantern.models import AppBackup, AppEncryption, ClientApp, RatingCap
+from lantern.offline import Withdrawn
 from lantern.server.accounts import AccountError, Accounts, token_hash, typed_code
 from lantern.server.activity import ACTIVITY_LIMIT, ActivityStore, StoredActivity
 from lantern.server.app_backups import AppBackupStore
@@ -34,6 +36,7 @@ from lantern.server.file_index import Entry, IndexStore
 from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
 from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject, Target
+from lantern.server.offline import OfflineStore, StoredCard, StoredPermit
 from lantern.server.pickups import PickupRefusal, PickupStore, SentPickups, StoredConsole, StoredPickup
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
@@ -1035,6 +1038,86 @@ PICKUPS_CONTRACT: tuple[Callable[[PickupStore], None], ...] = (
     an_account_deleted_leaves_no_pickup,
 )
 
+# What a server signed for when it is away (SPEC.md § 27): an empty store.
+
+_LISTED = ["11" * 32, "22" * 32]
+_PERMIT = StoredPermit("d_1", None, "k1", 1000, 2000, "aa" * 32)
+
+
+def a_permit_is_followed_until_it_is_dropped(store: OfflineStore) -> None:
+    """L-27.3-2: with its list, which goes with the last permit that has it."""
+    other = dataclasses.replace(_PERMIT, device="d_2", platform="switch", key="k2")
+    with store.changing() as state:
+        assert state.permits() == [] and state.files(_PERMIT.root) == []
+        state.add(_PERMIT, _LISTED)
+        state.add(other, _LISTED)
+    with store.changing() as state:
+        kept = state.permits()
+        assert [dataclasses.replace(p, id=0) for p in kept] == [_PERMIT, other]
+        assert kept[0].id != kept[1].id and 0 not in {p.id for p in kept}
+        assert state.files(_PERMIT.root) == _LISTED
+        state.drop(kept[0])
+        assert state.permits() == [kept[1]] and state.files(_PERMIT.root) == _LISTED
+        state.drop(kept[1])
+        assert state.permits() == [] and state.files(_PERMIT.root) == []
+
+
+def what_is_withdrawn_is_put_later_never_earlier(store: OfflineStore) -> None:
+    """L-27.3-2, L-27.3-4"""
+    with store.changing() as state:
+        assert state.withdrawn_at() == 0 and state.withdrawn() == Withdrawn(0, {}, {})
+        state.withdraw(10, {"k1": 10}, {"11" * 32: 5})
+        state.withdraw(12, {"k1": 9, "k2": 12}, {})
+    with store.changing() as state:
+        assert state.withdrawn() == Withdrawn(12, {"k1": 10, "k2": 12}, {"11" * 32: 5})
+        assert not state.forget_withdrawn(13, 5) and state.withdrawn_at() == 12
+        assert state.forget_withdrawn(13, 11)
+        assert state.withdrawn() == Withdrawn(13, {"k2": 12}, {}) and state.withdrawn_at() == 13
+
+
+def a_change_that_fails_leaves_nothing(store: OfflineStore) -> None:
+    """A change is whole, or not at all: a permit whose withdrawal is half kept would never be taken back."""
+    with contextlib.suppress(ZeroDivisionError), store.changing() as state:
+        state.add(_PERMIT, _LISTED)
+        state.withdraw(10, {"k1": 10}, {})
+        state.keep_card(StoredCard("p1", "d_1", 100))
+        raise ZeroDivisionError
+    with store.changing() as state:
+        assert state.permits() == [] and state.cards() == [] and state.withdrawn_at() == 0
+
+
+def a_card_is_kept_for_its_peer(store: OfflineStore) -> None:
+    """L-27.5-2"""
+    with store.changing() as state:
+        state.keep_card(StoredCard("p1", "d_1", 100))
+        state.keep_card(StoredCard("p2", "d_1", 100))
+        state.keep_card(StoredCard("p1", "d_1", 200))
+        assert sorted(state.cards(), key=lambda c: c.peer) == [
+            StoredCard("p1", "d_1", 200),
+            StoredCard("p2", "d_1", 100),
+        ]
+        state.drop_card("p1")
+        state.drop_card("p0")
+        assert state.cards() == [StoredCard("p2", "d_1", 100)]
+
+
+def an_account_has_a_value_that_says_nothing(store: OfflineStore) -> None:
+    """L-27.1-4: the same each time, and another one for the next account of that name."""
+    with store.changing() as state:
+        lea, ada = state.account("lea"), state.account("ada")
+        assert lea != ada and "lea" not in lea and state.account("lea") == lea
+        state.forget_account("lea")
+        assert state.account("lea") != lea and state.account("ada") == ada
+
+
+OFFLINE_CONTRACT: tuple[Callable[[OfflineStore], None], ...] = (
+    a_permit_is_followed_until_it_is_dropped,
+    what_is_withdrawn_is_put_later_never_earlier,
+    a_change_that_fails_leaves_nothing,
+    a_card_is_kept_for_its_peer,
+    an_account_has_a_value_that_says_nothing,
+)
+
 __all__ = [
     "ACCOUNTS_CONTRACT",
     "ACTIVITY_CONTRACT",
@@ -1042,6 +1125,7 @@ __all__ = [
     "CHANGELOG_CONTRACT",
     "INDEX_CONTRACT",
     "MESSAGES_CONTRACT",
+    "OFFLINE_CONTRACT",
     "PICKUPS_CONTRACT",
     "REQUESTS_CONTRACT",
     "SYNC_CONTRACT",

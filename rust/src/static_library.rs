@@ -46,7 +46,7 @@ pub const HANDSHAKE: &str = "lantern.json";
 
 /// The families a static library cannot offer (SPEC.md § 21.2, L-21.2-1): its
 /// handshake gives 0 to each.
-pub const NOT_STATIC: [&str; 16] = [
+pub const NOT_STATIC: [&str; 19] = [
     "changes",
     "sections",
     "saves",
@@ -63,6 +63,9 @@ pub const NOT_STATIC: [&str; 16] = [
     "app_backups",
     "telemetry",
     "pickups",
+    "queue",
+    "companions",
+    "offline",
 ];
 
 /// The most a path may hold (SPEC.md § 21.1, L-21.1-2).

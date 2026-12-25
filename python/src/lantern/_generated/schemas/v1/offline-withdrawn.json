@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-withdrawn.json",
+  "title": "What was withdrawn",
+  "description": "GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "purpose": {
+      "const": "lantern-withdrawn-1"
+    },
+    "uid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "iat": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "keys": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          {
+            "$ref": "common.json#/$defs/uint53"
+          }
+        ],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "$ref": "common.json#/$defs/sha256"
+          },
+          {
+            "$ref": "common.json#/$defs/uint53"
+          }
+        ],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{86}==$"
+    }
+  },
+  "required": [
+    "schema",
+    "purpose",
+    "uid",
+    "iat",
+    "keys",
+    "files",
+    "signature"
+  ]
+}

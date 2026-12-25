@@ -15,7 +15,8 @@ route of the protocol: pairing with a device key, requests signed by it
 from mirrors and peers, newer versions put together from older ones by
 their chunks (differential updates), sync with its user's consent, backups
 encrypted on the device, the apps' own backups, telemetry once its user
-agreed, games left for a console, and static libraries. The server toolkit offers every family
+agreed, games left for a console, static libraries, and the files of a server that is away, on a
+permit it signed in advance. The server toolkit offers nearly every family
 of the draft: it pairs devices, checks signed requests, serves the read
 routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
@@ -23,11 +24,11 @@ invitations, rating caps and the administration API, shows each account
 its devices and what they did, carries messages between accounts and
 administrators, keeps the telemetry its users agreed to and the games left
 for a console, sends events, makes grants, keeps
-sync, chunk indexes for differential updates, and the answers a browser's
+sync, chunk indexes for differential updates, permits for when it is away, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
-+app_backups +deltas +account +messages +telemetry +pickups**, every level of the draft,
-in the specification's conformance suite, its peer passes the suite's
++app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of the draft but
++queue and +companions, in the specification's conformance suite, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions are
 on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on PyPI yet.
@@ -62,6 +63,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | ✓ | ✓ |
+| `queue` | – | – |
+| `companions` | – | – |
+| `offline` | ✓ | ✓ |
 <!-- families:end -->
 
 ## Installing
@@ -517,6 +521,46 @@ not of its form is read as absent. With `system` and no `on_system`, an exact ve
 and a floor goes on. `download_from()` and `download_delta()` take the same two arguments (`download_delta()` asks
 before it reads the chunk index), and `AsyncLanternClient` too (`on_system` may be a coroutine function).
 (`from lantern.system import check_min_system, system_version_from_packed`.)
+
+### While the server is away
+
+A server may sign in advance what a device may read (`features.offline`, § 27): with this *permit*, mirrors, and
+consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device
+key has one.
+
+```python
+from lantern.offline import KeptPermit, erases
+
+# At each refresh of the catalogue; it asks the server once a day at most, and gives back what is kept otherwise.
+kept = KeptPermit.from_json(store.get("permit"))  # None when it is absent, altered, or of a later schema
+try:
+    kept = client.permit(kept)  # None: this server gives none any more, so erase it
+except LanternError as e:
+    if erases(e):  # the token was revoked, or the account frozen (L-27.6-2)
+        kept = None
+store.save(catalogue, permit=kept.to_json() if kept else None)  # both in one write, where the token is kept
+
+# A file of the catalogue kept, whether the server answers or not.
+client.download_without_server(app, "frostline.nsz", kept, peers=found_peers)
+```
+
+- the server is asked first, always. The permit serves when it cannot be reached, says nothing for 10 seconds, or
+  answers `5xx` other than a waiting line; an answer such as `404` or `401` is raised as usual. While a holder gives,
+  the server is tried again each minute, and goes on with the file from where it stands;
+- the permit's mirrors come first, then two consoles at most, of a private network, over HTTPS. One that drips, or
+  asks to wait for longer than `patience`, is left; a slow one alone is cut now and then to try the server. A mirror is known by
+  its `spki`, or by the CA store (`holder_context=` for one of your own); a console by the card its server signed for
+  its certificate, so it asks the user nothing and changes no pin (L-27.5-7). Until then it is sent no permit;
+- each request is signed by the device key for the certificate the holder shows, so what a holder receives opens
+  nothing elsewhere. It holds no name, token or server address;
+- sizes, hashes and chunk indexes are the server's own, from the catalogue kept: a holder that lies is left, and the next
+  one goes on from the last chunk checked. A clock that drifted is put right by the holder's `Date`, once, for these
+  requests alone (L-27.6-5);
+- without anyone to give the file, the server's own error is raised. `read_without_server()` is the same for an
+  installer, as `read_checked()`.
+
+A console that shares gives its server's *card* (`client.share_card(peer_uid, spki)`, `drop_card()` once it stops),
+and asks each minute what was withdrawn: see [A peer](#a-peer).
 
 ### Differential updates
 
@@ -1291,6 +1335,36 @@ links.title_link(server, "switch", ["0100ABCD00010000"])
 links.read_shared_titles(data, origin, from_window, server=server, platform="switch", state=state)  # or None: drop it
 ```
 
+### Permits, for when the server is away
+
+```python
+from lantern.offline import OfflineSource
+from lantern.server import LanternApp, OfflineSettings, SqliteOffline
+
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    grant_seed=GRANT_SEED,  # signs the permits too
+    offline=SqliteOffline("offline.sqlite3"),  # what it signed, to take it back: never in memory on a real server
+    offline_settings=OfflineSettings(lifetime=7 * 86400, peers=False),
+    offline_mirrors=lambda q: [OfflineSource("https://north.example.org/lantern", spki=NORTH_SPKI)],
+)
+app.offline_settings.peers = True  # its owner's switches, while it runs
+```
+
+- a permit cannot be called back from a holder that is cut off too: `lifetime` (an hour to 30 days) is the longest that
+  a right taken away can last there. Say so where the owner sets it (L-27.7-1);
+- what is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what
+  each device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file hidden or
+  removed are found there, and mirrors learn of them within a minute;
+- `offline_away` gives the SHA-256 of the files that are away for a moment (a disk unplugged), which are not withdrawn
+  for that; `None` while the library is being read, which answers `503` rather than withdraw everything;
+- `offline_mirrors` is asked at each permit with a `MirrorQuery`: only HTTPS mirrors are named, and one of a private
+  address to a caller of a private network alone;
+- an `OfflineStore` of your own keeps the promises of `OFFLINE_CONTRACT` (`lantern.server.contracts`).
+
 ### Save backups, requests, cheat sets written, sections
 
 ```python
@@ -1499,6 +1573,25 @@ python -m lantern.peer --folder /media/games --server https://shelf.example.org/
 Discovery listens on the LAN interface by default; `--discovery-host 0.0.0.0`
 makes it hear every interface.
 
+With `--offline`, it also serves on the permits of a server that is away (§ 27):
+
+```sh
+python -m lantern.peer --folder /media/games --server https://shelf.example.org/ --token … --key-file device.key \
+    --host 192.168.1.20 --discovery --tls-cert peer.crt --tls-key peer.key --offline own --state peer.json
+```
+
+- `own` gives to the devices of its own account alone, `all` to every device of the server, `mirror` is a mirror that
+  the server names in `offline_mirrors`. A console needs HTTPS, and a card, which it asks for each day; it stops
+  when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9);
+- each minute it asks what was withdrawn. `--state` keeps the answer, the key, the list of files and their chunk
+  indexes, so that it starts again while its server is away. The token is not in it;
+- a mirror behind a proxy of the same device that holds the certificate listens on loopback, with `--proxied-host
+  north.example.org`.
+
+In a program: `Peer(..., holder=Holder(uid, key, link.ask), card=link.card, indexes=...)`, with an `OfflineLink` over a
+`LanternClient`. `Holder.watch(stop)` asks in the background. One refusal, `403 forbidden`, answers every permit that
+is stolen, altered, expired, withdrawn, signed for another holder or used twice, and never says which.
+
 ### The generator of static libraries
 
 ```sh
@@ -1633,11 +1726,12 @@ that a harness checks what its client sent. The TLS scenarios need the
 
 ## What is not there yet
 
+- Two families of the draft: the waiting line (`queue`, § 25) and companion apps (`companions`, § 26).
 - Event streams, a maintenance, and the locks of saves, requests and pickups, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,
   `SqliteActivity`, `SqliteMessages`, `SqliteTelemetry`, `SqliteRequests`,
-  `SqliteJournal`, `SqliteSyncStore`, which processes share (each counts an account's messages
+  `SqliteJournal`, `SqliteSyncStore`, `SqliteOffline`, which processes share (each counts an account's messages
   a minute and a day on its own).
 - Drawing the QR code of `verify_complete`: the client gives its text; an
   app draws it with its own toolkit (SPEC.md § 5.2 wants no image from the
@@ -1673,7 +1767,7 @@ runs the specification's conformance suite against the demo server
 (`tests/demo.py`), through Flask and FastAPI, anonymously and with a token
 bound to its key, with a peer of the toolkit and LAN discovery: it reaches
 Lantern Core +titles +homebrew +saves +cheats +requests +admin +events
-+peers +sync +encrypted_saves +app_backups +deltas +account +messages +telemetry +pickups, every level of the draft 0.11, the
++peers +sync +encrypted_saves +app_backups +deltas +account +messages +telemetry +pickups +offline, the
 origin of a page being allowed for the browser checks (`--origin`); and
 against the static library the generator writes (`--static`): Lantern
 Static. `tests/test_hostile.py` runs the client against the malicious test

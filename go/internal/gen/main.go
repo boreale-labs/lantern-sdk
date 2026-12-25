@@ -32,6 +32,7 @@ import (
 var names = map[string]string{
 	"common#page":                             "AppsPage",
 	"common#source":                           "GrantSource",
+	"common#queue":                            "QueuePlace",
 	"common#title/players":                    "Players",
 	"common#ratings[]":                        "Rating",
 	"common#title/video":                      "Video",
@@ -59,6 +60,8 @@ var names = map[string]string{
 	"account/totals":                          "AccountTotals",
 	"account-activity/items[]":                "ActivityItem",
 	"common#about/website":                    "Website",
+	"offline/files":                           "OfflineList", // OfflineFiles is the list's own document
+	"offline/mirrors[]":                       "OfflineMirror",
 	"admin-message-recipients/items[]":        "MessageRecipient",
 	"admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 }
@@ -80,6 +83,13 @@ var tolerant = map[[2]string]bool{
 	{"Maintenance", "text"}:          true,
 	{"Maintenance", "open"}:          true,
 	{"Maintenance", "retry"}:         true,
+	{"Problem", "queue"}:             true,
+	{"QueuePlace", "position"}:       true,
+	{"QueuePlace", "wait"}:           true,
+	{"QueuePlace", "retry"}:          true,
+	{"QueuePlace", "keep"}:           true,
+	{"QueuePlace", "priority"}:       true,
+	{"QueuePlace", "passes"}:         true,
 	{"Handshake", "about"}:           true,
 	{"Message", "subject"}:           true,
 	{"Message", "display"}:           true,

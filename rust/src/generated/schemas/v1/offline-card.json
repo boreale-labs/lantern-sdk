@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-card.json",
+  "title": "A console's card",
+  "description": "PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "card": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{86}$"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    }
+  },
+  "required": [
+    "schema",
+    "card"
+  ]
+}

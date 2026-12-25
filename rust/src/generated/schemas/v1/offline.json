@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline.json",
+  "title": "A permit",
+  "description": "GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "permit": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{86}$"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    },
+    "files": {
+      "type": "object",
+      "description": "The list of files that the permit stands for (SPEC.md § 27.2).",
+      "properties": {
+        "url": {
+          "$ref": "common.json#/$defs/url"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "url",
+        "count"
+      ]
+    },
+    "mirrors": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "The mirrors that take permits, in the order to try them.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https://[^/?#@\\s]+(?:/[^?#\\s]*[^/?#\\s])?$"
+          },
+          "spki": {
+            "$ref": "common.json#/$defs/sha256"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "permit",
+    "expires",
+    "files"
+  ]
+}
