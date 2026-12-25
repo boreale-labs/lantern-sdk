@@ -144,6 +144,7 @@ type mirrored struct {
 	url string
 	app *lantern.App
 	lib *server.MemoryLibrary
+	m   *server.Maintenance
 
 	mu     sync.Mutex
 	named  []lantern.GrantSource
@@ -161,8 +162,9 @@ func newMirrored(t *testing.T) *mirrored {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k.app = &app
-	s, err := server.New(k.lib, server.Options{UID: demo.UID, Name: "Demo shelf", GrantKey: demo.GrantKey(),
+	k.app, k.m = &app, server.NewMaintenance(nil)
+	t.Cleanup(k.m.Stop)
+	s, err := server.New(k.lib, server.Options{UID: demo.UID, Name: "Demo shelf", GrantKey: demo.GrantKey(), Maintenance: k.m,
 		Pace: func(ctx context.Context, q server.PaceQuery) (*lantern.Pace, error) {
 			k.mu.Lock()
 			defer k.mu.Unlock()
@@ -464,6 +466,79 @@ func TestSourcesWhatWasCheckedIsNotReadAgain(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); !bytes.Equal(got, sourced) || !strings.HasPrefix(good.ranges()[0], fmt.Sprintf("bytes=%d-", 5*piece)) {
 		t.Errorf("%q", good.ranges())
+	}
+}
+
+// What an interrupted call left without an index is taken, and read again when it was not the file's.
+func TestSourcesWhatIsLeftWithoutAnIndexIsTaken(t *testing.T) {
+	k := newMirrored(t)
+	k.app.Chunks = nil
+	good := k.mirror("good")
+	changed := bytes.Clone(sourced[:3*piece])
+	changed[0] ^= 1
+	for name, c := range map[string]struct {
+		left   []byte
+		starts []int
+	}{
+		"the file's":     {sourced[:piece+99], []int{piece + 99}},
+		"another file's": {changed, []int{3 * piece, 0}},
+		"too long":       {slices.Concat(sourced, sourced), []int{0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked := len(good.seen())
+			path := filepath.Join(t.TempDir(), "got.nsp")
+			if err := os.WriteFile(path+".part", c.left, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := k.client(nil).DownloadVia(t.Context(), k.app, path, client.Sources{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			ranges := good.ranges()[asked:]
+			if got, _ := os.ReadFile(path); !bytes.Equal(got, sourced) || !strings.HasPrefix(ranges[0], fmt.Sprintf("bytes=%d-", c.starts[0])) {
+				t.Errorf("%q", ranges)
+			}
+			again := slices.ContainsFunc(ranges, func(r string) bool { return strings.HasPrefix(r, "bytes=0-") })
+			if _, whole := k.asked(); whole != 0 || again != slices.Contains(c.starts, 0) {
+				t.Errorf("%q, the server %d times", ranges, whole)
+			}
+		})
+	}
+}
+
+// L-4.4-18: a maintenance of the server leaves its mirrors, and what they gave.
+func TestSourcesGoOnInAMaintenance(t *testing.T) {
+	k := newMirrored(t)
+	good := k.mirror("good")
+	c := k.client(nil)
+	plan := server.PlannedMaintenance{Open: []string{"peers"}}
+	if _, err := k.m.Plan(plan); err != nil {
+		t.Fatal(err)
+	}
+	from := k.download(c) // without the index, which is closed
+	if _, whole := k.asked(); from != "source" || whole != 0 || len(good.seen()) < 2 {
+		t.Errorf("from %s, the server %d times, %q", from, whole, good.ranges())
+	}
+	k.mu.Lock()
+	k.named = nil
+	k.mu.Unlock()
+	k.mirror("gone later")
+	path := filepath.Join(t.TempDir(), "got.nsp")
+	c = k.client(nil)
+	if _, err := c.DownloadVia(t.Context(), k.app, path, client.Sources{}, nil); !errors.Is(err, lantern.ErrInMaintenance) {
+		t.Fatal(err)
+	}
+	if part, _ := os.ReadFile(path + ".part"); len(part) == 0 || !bytes.HasPrefix(sourced, part) {
+		t.Errorf("%d bytes kept", len(part))
+	}
+	k.m.Stop()
+	if _, err := c.Handshake(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DownloadVia(t.Context(), k.app, path, client.Sources{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, sourced) {
+		t.Error("the file is not the server's")
 	}
 }
 

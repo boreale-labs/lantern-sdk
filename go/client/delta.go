@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/internal/fsx"
@@ -27,7 +28,7 @@ func (c *Client) chunkIndex(ctx context.Context, ref *lantern.ChunksRef) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.send(ctx, &call{method: http.MethodGet, rawURL: target, what: "chunk index"}, lantern.ChunkIndexLimit)
+	resp, err := c.send(ctx, &call{method: http.MethodGet, rawURL: target, file: true, what: "chunk index"}, lantern.ChunkIndexLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +62,7 @@ func (r *route) readRange(ctx context.Context, chunks []lantern.ChunkEntry, star
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if err := r.failed(o, err); err != nil {
+		if err := r.failed(ctx, o, err); err != nil {
 			return nil, err
 		}
 	}
@@ -87,6 +88,10 @@ func chunksWithin(plan []lantern.PlanEntry, start, end int64) []lantern.ChunkEnt
 // It reads the whole file instead (L-22.3-4), and gives a nil report, when it cannot use an index:
 // the app has none, the server withdrew the family, the index is not usable, no chunk was found in
 // the seeds, or a range or a chunk failed. Nothing of a failed attempt stays.
+//
+// A maintenance of the server (SPEC.md § 4.4) is none of these: it is waited for as Options.OnMaintenance says; without
+// it the error is lantern.ErrInMaintenance, and what was put together stays at path+".part", which counts as one more
+// seed of the next call.
 func (c *Client) DownloadWithSeeds(ctx context.Context, app *lantern.App, path string, seeds [][]byte, progress func(done, total int64)) (*DeltaReport, error) {
 	return c.DownloadWithSeedsVia(ctx, app, path, seeds, Sources{}, progress)
 }
@@ -121,6 +126,22 @@ func (c *Client) DownloadPackageWithSeedsVia(ctx context.Context, entry *lantern
 	return plan, report, nil
 }
 
+// leftoverLimit is the most that an interrupted call left which is read again as a seed, held in memory as they are.
+const leftoverLimit = 256 << 20
+
+// leftover is what an interrupted call left at part of a file of size bytes: its chunks are checked as any seed's.
+func leftover(part string, size int64) []byte {
+	st, err := os.Lstat(part)
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > min(size, leftoverLimit) {
+		return nil
+	}
+	data, err := os.ReadFile(part)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
 func (c *Client) deltaDownload(ctx context.Context, app *lantern.App, path string, seeds [][]byte, src Sources, progress func(done, total int64)) (*DeltaReport, error) {
 	if err := c.checkSystem(ctx, app); err != nil { // before anything is read
 		return nil, err
@@ -137,12 +158,18 @@ func (c *Client) deltaDownload(ctx context.Context, app *lantern.App, path strin
 			return whole()
 		}
 	}
-	index, err := c.indexOf(ctx, app)
+	index, err := c.awaitedIndex(ctx, app)
 	if err != nil {
+		if errors.Is(err, lantern.ErrInMaintenance) {
+			return nil, err
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return whole()
+	}
+	if left := leftover(path+".part", app.Size); left != nil {
+		seeds = append(slices.Clone(seeds), left)
 	}
 	plan, err := lantern.DeltaPlan(index, seeds)
 	if err != nil {
@@ -194,6 +221,9 @@ func (c *Client) deltaDownload(ctx context.Context, app *lantern.App, path strin
 	}
 	if err != nil {
 		out.Close()
+	}
+	if errors.Is(err, lantern.ErrInMaintenance) {
+		return nil, err // what is there is a seed of the next call
 	}
 	if err != nil {
 		os.Remove(part)
