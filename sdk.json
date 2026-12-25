@@ -926,8 +926,8 @@
           "server": "yes"
         },
         "typescript": {
-          "client": "no",
-          "server": "no"
+          "client": "yes",
+          "server": "yes"
         },
         "go": {
           "client": "no",

@@ -76,6 +76,7 @@ export * as homebrew from "./homebrew.ts";
 export * as http from "./http.ts";
 export * as icon from "./icon.ts";
 export * as limits from "./limits.ts";
+export * as line from "./line.ts";
 export * as maintenance from "./maintenance.ts";
 export * as messages from "./messages.ts";
 export {

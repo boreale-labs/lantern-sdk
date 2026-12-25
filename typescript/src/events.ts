@@ -29,6 +29,7 @@ export const EVENT_TYPES = [
   "sync",
   "message",
   "maintenance",
+  "turn",
   "shutdown",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];

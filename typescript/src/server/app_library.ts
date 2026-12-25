@@ -138,12 +138,14 @@ export abstract class AppLibrary extends AppBase {
     const length = request.method === "GET" ? Number(response.headers.get("Content-Length") ?? 0) : 0;
     this.checkOpen(request, account, "library", { file: id, length });
     if (request.method !== "GET") return response;
+    const { sha256, size } = file;
     if (this.pacer !== undefined) {
-      const { sha256, size } = file;
       const query = { sha256, size, address: request.remote, account: account.name, device: account.device };
       const said = await saidPace(this.pacer, query, account.state !== "anonymous", (e) => this.onError(e));
       if (said !== undefined) response.headers.set(PACE_HEADER, said);
     }
+    const slowly = length > 0 && (await this.inLine(request, account, { sha256, size, length }));
+    if (slowly && !response.headers.has(PACE_HEADER)) response.headers.set(PACE_HEADER, "busy"); // L-25.1-5
     await this.noteDownload(account, id);
     return response;
   }
@@ -187,7 +189,9 @@ export abstract class AppLibrary extends AppBase {
     try {
       for (;;) {
         top = hub.seq;
-        found = (await this.visible(caller, platform, start)).filter(([e]) => e.seq <= top);
+        found = (await this.visible(caller, platform, start, this.lineCaller(request, caller).key)).filter(
+          ([e]) => e.seq <= top,
+        );
         const left = deadline - Date.now();
         if (found.length > 0 || left <= 0 || hub.stopping) break;
         await hub.wait(left);
