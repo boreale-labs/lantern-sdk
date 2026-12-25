@@ -13,9 +13,14 @@ import 'transfers.dart';
 /// Waits in place of `Future.delayed`, in the tests: nobody waits there.
 Future<void> Function(Duration time)? sleepForTests;
 
-/// Whether [error] is an answer that asks to come back later.
+/// The seconds a maintenance is waited for by, in the tests.
+double Function()? elapsedForTests;
+
+/// Whether [error] is an answer that asks to come back later. The end of a
+/// maintenance is waited for as the app says, however long (SPEC.md § 4.4).
 bool isLater(Object error) =>
     error is ProblemException &&
+    error.kind != ProblemKind.inMaintenance &&
     (error.status == 429 || (error.status == 503 && error.retryAfter != null));
 
 final class _Wait {

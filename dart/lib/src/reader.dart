@@ -151,6 +151,18 @@ final class Route {
     }
   }
 
+  /// Whether the last grant is still good at [now], and is kept until its end.
+  bool keepGrant(double now) {
+    final last = _grant;
+    final exp = last == null ? null : grantContents(last)?.exp;
+    if (exp == null || now >= exp) {
+      return false;
+    }
+    _due = false;
+    _renewAt = exp.toDouble();
+    return true;
+  }
+
   /// The grant to send.
   String? get grant => _grant;
 
@@ -340,6 +352,9 @@ final class FileReader {
   Sha256Sink _whole = Sha256Sink();
   int _size = 0;
 
+  /// What is held was taken unchecked, without an index.
+  bool _resumed = false;
+
   /// The places that gave bytes kept.
   final Set<Place> _served = <Place>{};
 
@@ -406,7 +421,8 @@ final class FileReader {
   double get now => route.memory.now;
 
   /// Takes the chunks an interrupted call left in [sink], each checked again,
-  /// and drops what follows them; everything without an index.
+  /// and drops what follows them. Without an index it takes everything, worth
+  /// nothing until [finish], which starts again when it was not the file's.
   Future<void> resume(DownloadSink sink) async {
     final size = await sink.heldSize();
     if (size == 0) {
@@ -414,7 +430,15 @@ final class FileReader {
     }
     final chunks = _chunks;
     if (chunks == null) {
-      return sink.reset();
+      if (size > _expected.size) {
+        return sink.reset();
+      }
+      await for (final data in sink.held()) {
+        _whole.add(data);
+        _size += data.length;
+      }
+      _resumed = true;
+      return;
     }
     try {
       await for (final data in sink.held()) {
@@ -540,7 +564,7 @@ final class FileReader {
   }
 
   /// Whether the whole file is its document's; `false` when sources gave it
-  /// unchecked and it is not: all is to be thrown away and read again, which
+  /// unchecked, or an earlier call left some of it, and it is not: all is to be thrown away and read again, which
   /// the next call of [next] does without them (L-19.7-9).
   ///
   /// Throws an [IntegrityException] when the server alone answers for it: its
@@ -560,14 +584,19 @@ final class FileReader {
       'SHA-256 $got, the document says ${_expected.sha256}',
     );
     final others = _served.where((p) => p.via != Via.server).toList();
-    if (others.isEmpty) {
-      throw error;
+    // What was resumed tells nothing: no telling whether it was what an earlier
+    // call left, or a source now.
+    if (!_resumed) {
+      if (others.isEmpty) {
+        throw error;
+      }
+      // Of several, no telling which one lied: none serves this file again.
+      final alone = _served.length == 1;
+      for (final place in others) {
+        route.failed(place, alone ? error : TransportException('$error'));
+      }
     }
-    // Of several, no telling which one lied: none serves this file again.
-    final alone = _served.length == 1;
-    for (final place in others) {
-      route.failed(place, alone ? error : TransportException('$error'));
-    }
+    _resumed = false;
     _served.clear();
     _whole = Sha256Sink();
     _size = 0;

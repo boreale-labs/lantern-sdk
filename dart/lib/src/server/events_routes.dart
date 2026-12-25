@@ -75,6 +75,10 @@ extension _EventRoutes on LanternServer {
       if (e.event == 'shutdown' || e.event == 'ready') {
         continue;
       }
+      if (e.event == 'maintenance') {
+        out.add((e, e.data)); // whatever the caller's scopes
+        continue;
+      }
       if (e.event == 'message') {
         // To the account, with its own count, and to the administration
         final data = caller.state == CallerState.frozen
@@ -156,13 +160,14 @@ extension _EventRoutes on LanternServer {
   /// Whether a stream's caller may still read events (SPEC.md § 18.1,
   /// L-18.1-8): its token not revoked, its account not frozen nor gone. The
   /// signature was checked when the stream opened: it is not checked again.
-  Future<Caller?> _stillAllowed(ServerRequest request) async {
+  Future<Caller?> _stillAllowed(ServerRequest request, Caller known) async {
     try {
       final caller = await _caller(request, signed: false);
       _allow(caller, 'events');
       return caller;
-    } on ServerProblem {
-      return null;
+    } on ServerProblem catch (problem) {
+      // Accounts that cannot be read refuse nobody
+      return problem.maintenance == null ? null : known;
     }
   }
 
@@ -256,6 +261,10 @@ extension _EventRoutes on LanternServer {
         final beating = Duration(seconds: options.heartbeat) * 0.8;
         var beat = DateTime.now();
         while (!stop.isCompleted) {
+          // Asked first: what announces it is then told, and is among the events
+          // read next
+          final over = _closes(current, 'events');
+          maintenance.follow();
           final top = hub.seq;
           final now = _token(top);
           for (final (e, data) in await _visible(current, platform, last)) {
@@ -275,6 +284,9 @@ extension _EventRoutes on LanternServer {
             );
             return;
           }
+          if (over) {
+            return;
+          }
           if (DateTime.now().difference(beat) >= beating) {
             write(': heartbeat\n\n');
             beat = DateTime.now();
@@ -292,7 +304,7 @@ extension _EventRoutes on LanternServer {
           );
           // Before what came is written: it may be of an account made again
           // with the name of the caller's
-          final still = await _stillAllowed(request);
+          final still = await _stillAllowed(request, current);
           if (still == null) {
             return;
           }

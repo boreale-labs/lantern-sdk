@@ -50,6 +50,7 @@ import '../generated/models.dart' hide scopes;
 import '../generated/models.dart' as gen show scopes;
 import '../homebrew.dart' show caselessKey, packagesOf;
 import '../limits.dart' as limits;
+import '../maintenance.dart' show familyOfRoute;
 import '../messages.dart' show seenAtOnce;
 import '../missing.dart' show missingApps;
 import '../peers.dart' show plainHttpToPeer, signGrant;
@@ -77,6 +78,7 @@ import 'auth.dart';
 import 'compression_cache.dart';
 import 'events.dart';
 import 'library.dart';
+import 'maintenance.dart';
 import 'message.dart';
 import 'message_parts.dart';
 import 'messages.dart';
@@ -93,6 +95,7 @@ part 'account_routes.dart';
 part 'app_backups_routes.dart';
 part 'cors.dart';
 part 'events_routes.dart';
+part 'maintenance_routes.dart';
 part 'messages_routes.dart';
 part 'peers_routes.dart';
 part 'sync_routes.dart';
@@ -267,6 +270,14 @@ final class ServerOptions {
   /// nothing.
   final Pacer? pace;
 
+  /// What the server's owner plans, starts and ends (SPEC.md § 4.4),
+  /// [LanternServer.maintenance] in any case. While it lasts, the handshake says
+  /// so, the routes it closes answer 503 `maintenance`, and the files begun go on
+  /// for a while; every stream hears when it begins, changes and ends. An
+  /// application that adds routes of its own asks [LanternServer.checkOpen]
+  /// first.
+  final ServerMaintenance? maintenance;
+
   /// Events (SPEC.md § 18): the stream and the long poll, with these limits;
   /// `null`, the default, offers none.
   final EventOptions? events;
@@ -315,6 +326,7 @@ final class ServerOptions {
     this.syncItems = 10000,
     this.peers,
     this.pace,
+    this.maintenance,
     int Function()? clock,
     this.entropy = secureEntropy,
   }) : secret = secret ?? _drawSecret(entropy),
@@ -408,6 +420,7 @@ abstract class _Core {
   bool get _hsts;
   int get _hstsAge;
   _Gate? get _gate;
+  ServerMaintenance get maintenance;
   int get _bodyMax;
   int _now();
   ServerProblem _failed(ServerRequest request, Object error);
@@ -434,6 +447,11 @@ final class LanternServer extends _Core
 
   /// The server's name.
   String get name => _name;
+
+  /// What the server's owner plans, starts and ends (SPEC.md § 4.4).
+  @override
+  final ServerMaintenance maintenance;
+  void Function()? _unwatched;
 
   /// The path every route lives under.
   @override
@@ -558,7 +576,20 @@ final class LanternServer extends _Core
               keep: o.events!.keep,
             ),
       _eventOptions = o.events,
+      maintenance =
+          o.maintenance ??
+          ServerMaintenance(
+            clock: identical(o.clock, _systemClock)
+                ? null
+                : () => DateTime.fromMillisecondsSinceEpoch(
+                    o.clock() * 1000,
+                    isUtc: true,
+                  ),
+          ),
       _clock = o.clock {
+    if (_hub != null) {
+      _unwatched = maintenance.listen(_announceMaintenance);
+    }
     final kept = o.telemetry;
     telemetry = kept == null
         ? null
@@ -792,7 +823,40 @@ final class LanternServer extends _Core
 
   /// The server stops: every stream gets `shutdown`, then ends (SPEC.md § 18.2,
   /// L-18.2-2). A client connects again after [retry] seconds at least.
-  void shutdown({int retry = 30}) => _hub?.shutdown(retry);
+  void shutdown({int retry = 30}) {
+    _unwatched?.call(); // no timer of its maintenance keeps the program alive
+    _hub?.shutdown(retry);
+  }
+
+  /// For the routes an application adds beside the server's, once it checked the
+  /// caller and before it answers: `null` when [family] (one of the handshake's
+  /// features) goes on, else the answer to give, the 503 of a maintenance
+  /// (L-4.4-3) or the 401 of a token the server does not know. The server does it
+  /// for its own routes.
+  ///
+  /// [file] is the id of the file about to be sent, if any, and [length] how many
+  /// of its bytes: it goes on when it was begun before the maintenance
+  /// (L-4.4-10).
+  Future<ServerReply?> checkOpen(
+    ServerRequest request,
+    String family, {
+    String? file,
+    int length = 0,
+  }) async {
+    maintenance.follow();
+    ServerReply reply;
+    try {
+      final caller = await _caller(request, signed: false);
+      _checkFamily(request, caller, family, file, length);
+      return null;
+    } on ServerProblem catch (problem) {
+      reply = _problemReply(request, problem);
+    } on Object catch (error) {
+      reply = _problemReply(request, _failed(request, error));
+    }
+    _decorate(request, reply);
+    return reply;
+  }
 
   /// The most a request body may be: a longer one is a 413. Save backups sent
   /// in one request, the apps' own ones and telemetry may make it longer than
@@ -881,6 +945,8 @@ final class LanternServer extends _Core
   }
 
   Future<ServerReply> _route(ServerRequest request) async {
+    // What it tells is told before any answer says it (L-4.4-13)
+    maintenance.follow();
     final path = request.path;
     final notFound = ServerProblem.notFound('No such route on this server.');
     final gate = _gate;
@@ -918,6 +984,7 @@ final class LanternServer extends _Core
         if (request.method != 'POST') {
           throw ServerProblem.methodNotAllowed(['POST']);
         }
+        _checkFamily(request, _anonymous(gate.auth.public), 'pairing');
         return _pairStart(request);
       }
       if (segments.length == 2 &&
@@ -926,6 +993,7 @@ final class LanternServer extends _Core
         if (request.method != 'GET') {
           throw ServerProblem.methodNotAllowed(['GET']);
         }
+        _checkFamily(request, _anonymous(gate.auth.public), 'pairing');
         return _pairPoll(request, segments[1]);
       }
     }
@@ -978,6 +1046,18 @@ final class LanternServer extends _Core
       throw ServerProblem.methodNotAllowed(allowed);
     }
     _allow(caller, _scopeHere(route.first.family));
+    // A file begun before the maintenance goes on: _file looks
+    if (segments.first != 'files') {
+      final waits =
+          segments.length == 1 &&
+          segments.first == 'changes' &&
+          _query(request).containsKey('wait');
+      _checkFamily(
+        request,
+        caller,
+        familyOfRoute(segments.first, waits: waits) ?? route.first.family,
+      );
+    }
     return route.first.handler(request, caller, segments);
   }
 
@@ -1039,37 +1119,7 @@ final class LanternServer extends _Core
   Future<ServerReply> _handshake(ServerRequest request, Caller caller) async {
     await telemetry?.refresh();
     final apps = await _allApps();
-    final features = <String, int>{for (final f in vocabulary.families) f: 0};
-    // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
-    for (final family in const [
-      'library',
-      'titles',
-      'changes',
-      'sections',
-      'homebrew',
-      'cheats',
-      'saves',
-      'encrypted_saves',
-      'requests',
-      'admin',
-      'account',
-      'messages',
-      'app_backups',
-      'telemetry',
-      'events',
-      'sync',
-      'peers',
-      'deltas',
-    ]) {
-      if (_offers(family) && _allows(caller, _scopeHere(family))) {
-        features[family] = docs.schema;
-      }
-    }
-    // Whoever reaches the server may pair, with a key (SPEC.md § 4.2).
-    if (_gate != null) {
-      features['pairing'] = docs.schema;
-      features['signatures'] = docs.schema;
-    }
+    final features = _featuresOf(caller);
     final gate = _gate;
     final about = _about;
     final texts = _motds ?? (_motd == null ? about?.texts : null);
@@ -1081,6 +1131,11 @@ final class LanternServer extends _Core
     final language = motd != null || about?.text != null || about?.texts != null
         ? chosen
         : null;
+    final (said, spoken) = _maintenanceFor(
+      caller,
+      language == null ? _languages(request) : [language],
+      features,
+    );
     final messages =
         _messages != null &&
             (_allows(caller, 'messages') || _allows(caller, 'admin'))
@@ -1168,10 +1223,11 @@ final class LanternServer extends _Core
             )
           : null,
       telemetry: telemetered?.announced,
-      language: language,
+      language: spoken ?? language,
+      maintenance: said,
     );
     final reply = await _jsonReply(request, 200, hello.toJson());
-    if (language != null) {
+    if (hello.language case final language?) {
       reply.headers.set('Content-Language', language);
     }
     return reply;
@@ -1324,6 +1380,15 @@ final class LanternServer extends _Core
       throw ServerProblem.notFound('No such file.');
     }
     final file = await _lib.file(id);
+    final asked = _rangeOf(request, file);
+    if (asked is! _Unsatisfiable) {
+      final length = switch (asked) {
+        _ when request.method != 'GET' => 0,
+        _Bytes(:final first, :final last) => last - first + 1,
+        _ => file.size,
+      };
+      _checkFamily(request, caller, 'library', id, length);
+    }
     final reply = _serveFile(request, file);
     if (request.method == 'GET' && reply.status < 300) {
       final said = await _saidPace(request, caller, file);
