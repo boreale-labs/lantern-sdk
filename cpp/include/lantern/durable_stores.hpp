@@ -1,7 +1,8 @@
-// The stores a server keeps across a restart (§ 5, § 11, § 20): the accounts, devices and invitations, the
-// requests for games, the activity, the messages and the sync data, in the blobs of a BlobStore
-// (persist.hpp). Each is the memory store of the same name with a snapshot written after every change, so
-// that what they answer is exactly what the memory store answers; a restart reads the snapshot back.
+// The stores a server keeps across a restart (§ 5, § 9.5, § 11, § 20): the accounts, devices and invitations,
+// the requests for games, the activity, the telemetry, the messages and the sync data, in the blobs of a
+// BlobStore (persist.hpp). Each is the memory store of the same name with a snapshot written after every
+// change, so that what they answer is exactly what the memory store answers; a restart reads the snapshot
+// back.
 //
 // What is kept, and what is not:
 // - accounts: the accounts, the devices (with the SHA-256 of their token, never the token) and the
@@ -10,6 +11,12 @@
 //   are about to hand over: a pairing a restart cuts is started again by the device.
 // - requests: every request.
 // - activity: what the accounts' devices did, until the server erases it (§ 5.8).
+// - apps' own backups (§ 9.5): the list in the blob `<name>`, each backup's bytes, as sent, in
+//   `<name>.<backup id>`, read when asked.
+// - telemetry (§ 5.10): the list of the entries and of the agreements that ended in the blob `<name>`, each
+//   entry with its document and its history in `<name>.<64 hex digits>`, a digest of whose it is, read when
+//   asked. What a user stops is removed, not only left out. The week's rankings are in the list, which name
+//   games and nobody.
 // - messages: the conversations and the announcements, what each account removed from its view and read.
 // - sync: per account, the generation, the collections with their revision, floor and items, deletions
 //   included; the blob `<name>.<account>`.
@@ -26,17 +33,22 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <span>
 #include <string_view>
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/messages.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/sync_store.hpp>
+#include <lantern/telemetry_store.hpp>
 
 namespace lantern
 {
@@ -127,6 +139,8 @@ class DurableActivityStore final : public MemoryActivityStore
 class DurableMessageStore final : public MemoryMessageStore
 {
   public:
+    // `name` is the messages' blob, and the prefix of their images', `<name>.<sha256>`: with more than 31
+    // bytes the store keeps texts alone (keeps_parts()).
     [[nodiscard]] static Result<std::unique_ptr<DurableMessageStore>> open(
         BlobStore& blobs, std::string_view name = "messages", const Allocator& allocator = {});
 
@@ -136,16 +150,149 @@ class DurableMessageStore final : public MemoryMessageStore
     DurableMessageStore(DurableMessageStore&&)                 = delete;
     DurableMessageStore& operator=(DurableMessageStore&&)      = delete;
 
+    [[nodiscard]] bool keeps_parts() const noexcept override;
     [[nodiscard]] DurableState state() const noexcept { return blob_state_; }
 
   private:
     DurableMessageStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
     [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> load_message(const json::Value& item);
+    [[nodiscard]] Result<void> load_images(const json::Value& root);
     [[nodiscard]] Result<void> changed() override;
+    void write_kept(json::Writer& w, const Kept& kept) const;
+    [[nodiscard]] Result<void> keep_bytes(const Digest& sha256, std::span<const std::byte> data) override;
+    [[nodiscard]] Result<std::optional<Vector<std::byte>>> bytes_of(
+        const Digest& sha256, const Allocator& allocator) override;
+    void drop_bytes(const Digest& sha256) noexcept override;
+    [[nodiscard]] String blob_of(const Digest& sha256) const;
 
     BlobStore* blobs_;
     String name_;
     DurableState blob_state_ = DurableState::nothing;
+    std::unique_ptr<detail::ExtrasMap> extras_;
+};
+
+class DurableAppBackupStore final : public AppBackupStore
+{
+  public:
+    // `name` is the list's blob, and the prefix of the backups', `<name>.<backup id>`: 24 bytes at most.
+    [[nodiscard]] static Result<std::unique_ptr<DurableAppBackupStore>> open(
+        BlobStore& blobs, std::string_view name = "app_backups", const Allocator& allocator = {});
+
+    ~DurableAppBackupStore() override;
+    DurableAppBackupStore(const DurableAppBackupStore&)            = delete;
+    DurableAppBackupStore& operator=(const DurableAppBackupStore&) = delete;
+    DurableAppBackupStore(DurableAppBackupStore&&)                 = delete;
+    DurableAppBackupStore& operator=(DurableAppBackupStore&&)      = delete;
+
+    [[nodiscard]] Result<Vector<StoredAppBackup>> backups(
+        std::string_view user, const Allocator& allocator) override;
+    // Nothing for a backup whose bytes are gone: it can still be erased.
+    [[nodiscard]] Result<std::optional<LibraryFile>> archive(
+        std::string_view user, std::string_view backup_id, const Allocator& allocator) override;
+    [[nodiscard]] Result<void> keep(
+        std::string_view user, const AppBackup& entry, std::span<const std::byte> bytes) override;
+    [[nodiscard]] Result<void> drop(
+        std::string_view user, std::span<const std::string_view> backup_ids) override;
+    [[nodiscard]] Result<void> forget(std::string_view user) override;
+
+    [[nodiscard]] DurableState state() const noexcept { return state_; }
+
+  private:
+    struct Kept
+    {
+        String user;
+        StoredAppBackup backup;
+    };
+
+    DurableAppBackupStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
+    [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> save();
+    // Erases the account's backups of these ids, or all of them.
+    [[nodiscard]] Result<void> erase(
+        std::string_view user, std::optional<std::span<const std::string_view>> backup_ids);
+    [[nodiscard]] String blob_of(std::string_view backup_id) const;
+
+    Allocator allocator_;
+    BlobStore* blobs_;
+    String name_;
+    std::mutex mutex_;
+    DurableState state_ = DurableState::nothing;
+    std::uint64_t seq_  = 0;
+    Vector<Kept> kept_;
+    std::unique_ptr<detail::ExtrasMap> extras_;
+};
+
+// An entry a later version wrote is not listed, and is never written over: sending it again fails with
+// Category::storage. It goes with its account.
+class DurableTelemetryStore final : public TelemetryStore
+{
+  public:
+    // `name` is the list's blob, and the prefix of the entries': 31 bytes at most. Category::storage also
+    // when what a user had stopped is still there, after a crash, and cannot be erased.
+    [[nodiscard]] static Result<std::unique_ptr<DurableTelemetryStore>> open(
+        BlobStore& blobs, std::string_view name = "telemetry", const Allocator& allocator = {});
+
+    ~DurableTelemetryStore() override;
+    DurableTelemetryStore(const DurableTelemetryStore&)            = delete;
+    DurableTelemetryStore& operator=(const DurableTelemetryStore&) = delete;
+    DurableTelemetryStore(DurableTelemetryStore&&)                 = delete;
+    DurableTelemetryStore& operator=(DurableTelemetryStore&&)      = delete;
+
+    [[nodiscard]] Result<Vector<StoredTelemetry>> entries(
+        std::string_view user, const Allocator& allocator) override;
+    [[nodiscard]] Result<std::optional<String>> document(
+        const TelemetryKey& key, const Allocator& allocator) override;
+    [[nodiscard]] Result<std::optional<TelemetryHistory>> history(
+        const TelemetryKey& key, const Allocator& allocator) override;
+    [[nodiscard]] Result<std::uint64_t> save(
+        const StoredTelemetry& entry, std::string_view document, const TelemetryHistory* history) override;
+    [[nodiscard]] Result<void> drop(const TelemetryKey& key, std::string_view ended) override;
+    [[nodiscard]] Result<String> ended(const TelemetryKey& key, const Allocator& allocator) override;
+    [[nodiscard]] Result<void> forget(std::string_view user) override;
+    [[nodiscard]] bool keeps_rankings() const noexcept override { return true; }
+    [[nodiscard]] Result<String> rankings(const Allocator& allocator) override;
+    [[nodiscard]] Result<void> keep_rankings(std::string_view rankings) override;
+
+    [[nodiscard]] DurableState state() const noexcept { return state_; }
+
+  private:
+    // Whose: what the list names, with its entry, the agreement that ended, or both while one takes the
+    // place of the other.
+    struct Kept
+    {
+        String user;
+        String console;
+        String homebrew;
+        String blob;
+        String ended;
+        std::optional<StoredTelemetry> entry;
+        bool newer = false; // a later version wrote its entry
+
+        [[nodiscard]] bool is(const TelemetryKey& key) const noexcept
+        {
+            return user == key.user && console == key.console && homebrew == key.homebrew;
+        }
+    };
+
+    DurableTelemetryStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
+    [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> load_entry(Kept& kept);
+    [[nodiscard]] Result<void> save_list();
+    [[nodiscard]] String blob_of(const TelemetryKey& key) const;
+    [[nodiscard]] Vector<Kept>::iterator find(const TelemetryKey& key) noexcept;
+    // A member of an entry's blob, in JSON; nothing when it has none.
+    [[nodiscard]] Result<std::optional<String>> member(
+        const TelemetryKey& key, std::string_view name, const Allocator& allocator);
+
+    Allocator allocator_;
+    BlobStore* blobs_;
+    String name_;
+    std::mutex mutex_;
+    DurableState state_ = DurableState::nothing;
+    std::uint64_t seq_  = 0;
+    Vector<Kept> kept_;
+    String rankings_; // in JSON
     std::unique_ptr<detail::ExtrasMap> extras_;
 };
 

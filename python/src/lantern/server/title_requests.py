@@ -8,7 +8,8 @@ withdrawing, the events of each change (§ 18.2), a request marked `done`
 when its title arrives in the library, and erasing an account's requests
 when it is deleted (§ 5.7). An administrator decides an open request with
 `POST /admin/requests/{id}`, or a server's own pages with
-`LanternApp.answer_request()`; `done` and `declined` are final.
+`LanternApp.answer_request()`, or many at once with `answer_requests()`;
+`done` and `declined` are final.
 """
 
 from __future__ import annotations
@@ -16,8 +17,9 @@ from __future__ import annotations
 import dataclasses
 import secrets
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from lantern._base import JSONObject
 
@@ -55,6 +57,18 @@ class StoredRequest:
         return doc
 
 
+@dataclass(frozen=True)
+class RequestAnswers:
+    """What `LanternApp.answer_requests()` did, each in the order the ids were given."""
+
+    answered: list[StoredRequest]
+    """The open requests it decided, as they are now."""
+    final: list[StoredRequest]
+    """Those decided already, left as they were (SPEC.md § 11, L-11-3)."""
+    missing: list[str]
+    """The ids of no request."""
+
+
 class RequestStore(Protocol):
     """What LanternApp keeps of requests. Every method is called under LanternApp's lock of requests."""
 
@@ -76,6 +90,20 @@ class RequestStore(Protocol):
 
     def forget(self, user: str) -> None:
         """Erases an account's requests (SPEC.md § 5.7)."""
+        ...
+
+
+@runtime_checkable
+class RequestDecider(Protocol):
+    """A RequestStore that decides many requests at once, as MemoryRequests and SqliteRequests do. A store without
+    it works too: LanternApp then reads every request once, and calls `set_status()` for each it decides."""
+
+    def decide(
+        self, request_ids: Iterable[str], status: str, *, reason: str | None = None, updated: str | None = None
+    ) -> tuple[list[StoredRequest], list[StoredRequest]]:
+        """Gives the open requests among `request_ids` their new status, all of them or, on an error, none. Those it
+        decided, as they are now, then those that were no longer open, left as they were. An id of no request is
+        skipped, and `set_status()` is not called."""
         ...
 
 
@@ -105,6 +133,20 @@ class MemoryRequests:
             self._requests[request_id] = found
             return found
 
+    def decide(
+        self, request_ids: Iterable[str], status: str, *, reason: str | None = None, updated: str | None = None
+    ) -> tuple[list[StoredRequest], list[StoredRequest]]:
+        decided: list[StoredRequest] = []
+        final: list[StoredRequest] = []
+        with self._lock:
+            for found in [self._requests[rid] for rid in dict.fromkeys(request_ids) if rid in self._requests]:
+                if found.status != "open":
+                    final.append(found)
+                else:
+                    decided.append(dataclasses.replace(found, status=status, reason=reason, updated=updated))
+            self._requests.update((r.id, r) for r in decided)
+        return decided, final
+
     def remove(self, user: str, request_id: str) -> StoredRequest | None:
         with self._lock:
             found = self._requests.get(request_id)
@@ -119,4 +161,13 @@ class MemoryRequests:
                 del self._requests[rid]
 
 
-__all__ = ["OPEN_LIMIT", "STATUSES", "MemoryRequests", "RequestStore", "StoredRequest", "new_request_id"]
+__all__ = [
+    "OPEN_LIMIT",
+    "STATUSES",
+    "MemoryRequests",
+    "RequestAnswers",
+    "RequestDecider",
+    "RequestStore",
+    "StoredRequest",
+    "new_request_id",
+]

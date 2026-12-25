@@ -45,6 +45,11 @@ public sealed partial class LanternServer
             return ("auth.nonce_limit", "at least one nonce");
         }
 
+        if (auth.NonceNetworkLimit is < 1)
+        {
+            return ("auth.nonce_network_limit", "at least one nonce");
+        }
+
         if (auth.Spki is { } spki && !SpkiForm.IsMatch(spki))
         {
             return ("auth.spki", "the 64 hex digits of a SHA-256 (SPEC.md § 5.3)");
@@ -96,6 +101,12 @@ public sealed partial class LanternServer
         }
 
         var invalid = ServerProblemException.Unauthorized("Unknown, revoked or expired token.", invalidToken: true);
+        if (Maintenance.Document() is ({ Accounts: false }, { Active: true } unread))
+        {
+            // Never 401: nobody can say what the token is worth (L-4.4-5)
+            throw ServerProblemException.InMaintenance(new Maintenance { Active = true, Retry = unread.Retry });
+        }
+
         var record = await gate.Auth.Tokens.FindAsync(TokenStore.Hash(token), ct).ConfigureAwait(false) ?? throw invalid;
         if (record.Expires is { } expires && Now() >= expires)
         {
@@ -128,7 +139,7 @@ public sealed partial class LanternServer
         }
 
         return new Caller(
-            account.Frozen ? CallerState.Frozen : CallerState.Active,
+            account.Frozen || record.Suspended ? CallerState.Frozen : CallerState.Active,
             [.. record.Scopes.Where(account.Scopes.Contains)])
         {
             Name = account.Name,
@@ -198,7 +209,8 @@ public sealed partial class LanternServer
                 request.Body.Length > 0,
                 gate.Nonces,
                 Now(),
-                gate.Auth.Skew);
+                gate.Auth.Skew,
+                request.RemoteShared ? null : Unmap(request.Remote));
         }
         catch (SignatureRefusedException refused)
         {
@@ -241,7 +253,7 @@ public sealed partial class LanternServer
     {
         public ServerAuth Auth { get; } = auth;
 
-        public NonceCache Nonces { get; } = new(keep: 2.0 * auth.Skew, limit: auth.NonceLimit);
+        public NonceCache Nonces { get; } = new(keep: 2.0 * auth.Skew, limit: auth.NonceLimit, perNetwork: auth.NonceNetworkLimit ?? auth.NonceLimit / 4);
 
         public PairTable Table { get; } = new(auth);
     }

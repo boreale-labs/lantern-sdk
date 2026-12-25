@@ -7,13 +7,16 @@ table requirement × library and checks three things:
 
 - every `L-` a test cites exists in SPEC.md (a typo or a removed requirement
   cites nothing);
-- no library cites fewer requirements than `tools/parity-baseline.json` says
-  (the baseline only goes up: a test that stops citing one is a regression);
+- no library cites fewer requirements than its `tools/parity/<folder>.json`
+  says (the baseline only goes up: a test that stops citing one is a regression);
 - the baseline holds nothing that SPEC.md no longer has.
 
   tools/check_parity.py            check (CI)
   tools/check_parity.py --table    print the table (Markdown) after the check
-  tools/check_parity.py --update   raise the baseline to what the tests cite now
+  tools/check_parity.py --update   raise the baselines to what the tests cite now
+
+One baseline a library, so that two pull requests on two libraries never
+change the same file.
 
 Needs the `spec/` submodule (git submodule update --init spec).
 """
@@ -27,7 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "spec" / "SPEC.md"
-BASELINE = Path(__file__).resolve().parent / "parity-baseline.json"
+BASELINES = Path(__file__).resolve().parent / "parity"
 ID = re.compile(r"\bL-\d+(?:\.\d+)*-\d+\b")
 #: Where each library's tests live, and the file suffixes that hold them.
 LIBRARIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -40,6 +43,8 @@ LIBRARIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "Dart": (("dart/test",), (".dart",)),
     "C#": (("dotnet/tests",), (".cs",)),
 }
+#: The name of each library's baseline: its folder's.
+FOLDERS = {"C": "c", "C++": "cpp", "Python": "python", "TypeScript": "typescript", "Go": "go", "Rust": "rust", "Dart": "dart", "C#": "dotnet"}
 SKIP = {"node_modules", "target", "bin", "obj", ".dart_tool", "build", "third_party"}
 
 
@@ -67,6 +72,10 @@ def cited(lib: str) -> set[str]:
     return found
 
 
+def baseline(lib: str) -> Path:
+    return BASELINES / f"{FOLDERS[lib]}.json"
+
+
 def key(i: str) -> tuple:
     return tuple(int(p) for p in re.split(r"[-.]", i[2:]))
 
@@ -81,19 +90,27 @@ def main(argv: list[str]) -> int:
     for lib, ids in now.items():
         for i in sorted(ids - known, key=key):
             errors.append(f"{lib}: cites {i}, which SPEC.md does not have")
-    base = json.loads(BASELINE.read_text()) if BASELINE.exists() else {"schema": 1, "cited": {}}
-    for lib, ids in base["cited"].items():
-        if lib not in now:
-            errors.append(f"baseline: unknown library {lib}")
+    for path in sorted(BASELINES.glob("*.json")):
+        if path.stem not in FOLDERS.values():
+            errors.append(f"tools/parity/{path.name}: no such library")
+    base: dict[str, set[str]] = {}
+    for lib in LIBRARIES:
+        path = baseline(lib)
+        if not path.exists():
+            base[lib] = set()
+            errors.append(f"{lib}: no tools/parity/{path.name} (run --update)")
             continue
-        for i in sorted(set(ids) - known, key=key):
-            errors.append(f"baseline: {lib} lists {i}, which SPEC.md no longer has (run --update)")
-        for i in sorted((set(ids) & known) - now[lib], key=key):
-            errors.append(f"{lib}: no longer cites {i} (the baseline has it)")
+        base[lib] = set(json.loads(path.read_text(encoding="utf-8"))["cited"])
+        for i in sorted(base[lib] - known, key=key):
+            errors.append(f"tools/parity/{path.name} lists {i}, which SPEC.md no longer has (run --update)")
+        for i in sorted((base[lib] & known) - now[lib], key=key):
+            errors.append(f"{lib}: no longer cites {i} (tools/parity/{path.name} has it)")
     if "--update" in argv:
-        merged = {lib: sorted((set(base["cited"].get(lib, [])) & known) | (now[lib] & known), key=key) for lib in LIBRARIES}
-        BASELINE.write_text(json.dumps({"schema": 1, "cited": merged}, indent=1) + "\n")
-        print(f"baseline updated: {', '.join(f'{lib} {len(v)}' for lib, v in merged.items())}")
+        BASELINES.mkdir(exist_ok=True)
+        merged = {lib: sorted((base[lib] | now[lib]) & known, key=key) for lib in LIBRARIES}
+        for lib, ids in merged.items():
+            baseline(lib).write_text(json.dumps({"schema": 1, "cited": ids}, indent=1) + "\n", encoding="utf-8")
+        print(f"baselines updated: {', '.join(f'{lib} {len(v)}' for lib, v in merged.items())}")
         return 0
     total = len(known)
     print(f"{total} requirements; cited by: " + ", ".join(f"{lib} {len(ids & known)}" for lib, ids in now.items()))

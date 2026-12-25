@@ -24,6 +24,7 @@ export abstract class ClientEvents extends ClientAdmin {
    * opened again as it ends, after `retry`, with Last-Event-ID. Iterate it;
    * keep `stream.lastId` to resume after a restart (`since`). A Gone means
    * the id is too old: read the library again, then open one without `since`.
+   * A maintenance that closes it (SPEC.md § 4.4) is no failure: the stream waits for its end, then goes on.
    */
   async events(options: EventStreamOptions & { platform?: string } = {}): Promise<EventStream> {
     await this.ensureBase();
@@ -32,6 +33,7 @@ export abstract class ClientEvents extends ClientAdmin {
     const url =
       this.v1("/events") + (query.length > 0 ? `?${query.map(([k, v]) => `${k}=${quote(v)}`).join("&")}` : "");
     const connect = async (lastId: string | undefined) => {
+      await this.enter("events");
       for (let attempt = 0; ; attempt++) {
         const headers: Record<string, string> = { Accept: "text/event-stream", "Cache-Control": "no-store" };
         if (lastId !== undefined) headers["Last-Event-ID"] = lastId;
@@ -55,7 +57,7 @@ export abstract class ClientEvents extends ClientAdmin {
         } finally {
           await response.cancel();
         }
-        const error = this.error("events", response.status, response.headers, body);
+        const error = this.refusal("events", response.status, response.headers, body);
         if (attempt === 0 && error instanceof SignatureExpired && this.adjustClock(error.headers)) continue;
         if (attempt === 0 && error instanceof SignatureReplayed) continue;
         throw error;
@@ -65,7 +67,16 @@ export abstract class ClientEvents extends ClientAdmin {
     if (options.since !== undefined) streamOptions.since = options.since;
     if (options.tries !== undefined) streamOptions.tries = options.tries;
     if (options.onReconnect !== undefined) streamOptions.onReconnect = options.onReconnect;
-    return new EventStream(connect, streamOptions);
+    return new EventStream(connect, streamOptions, (event) => this.#announced(event));
+  }
+
+  /**
+   * An event of the server's: `maintenance` has the handshake read again, after a wait of its own (L-18.2-4); `turn`,
+   * the files that wait asked for now (L-25.5-2).
+   */
+  #announced(event: ServerEvent): void {
+    if (event.event === "maintenance") this.waiting.announced(event.data["spread"]);
+    if (event.event === "turn") this.line.told = true;
   }
 
   /**
@@ -93,7 +104,9 @@ export abstract class ClientEvents extends ClientAdmin {
     for (const e of doc.events ?? []) {
       if (!(EVENT_TYPES as readonly string[]).includes(e.event)) continue;
       if (e.data.schema > SCHEMA) continue;
-      events.push(e as unknown as ServerEvent);
+      const event = e as unknown as ServerEvent;
+      this.#announced(event);
+      events.push(event);
     }
     return { ...doc, events };
   }

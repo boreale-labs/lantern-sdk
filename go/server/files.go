@@ -105,6 +105,21 @@ func atoi(digits string) int64 {
 	return n
 }
 
+// rangeOf is the status of the answer to a request for file, and the first and last byte it holds.
+func rangeOf(r *http.Request, file File) (status int, first, last int64) {
+	if asked := r.Header.Get("Range"); asked != "" {
+		if ifRange := strings.TrimSpace(r.Header.Get("If-Range")); ifRange == "" || ifRange == file.ETag() {
+			if a, b, ok := parseRange(asked, file.Size); ok {
+				if a == unsatisfiable {
+					return http.StatusRequestedRangeNotSatisfiable, 0, 0
+				}
+				return http.StatusPartialContent, a, b
+			}
+		}
+	}
+	return http.StatusOK, 0, file.Size - 1
+}
+
 // serveFile answers a GET or a HEAD of a file as SPEC.md § 6.6 wants it: a strong ETag, Repr-Digest
 // (the whole file's SHA-256) on every answer, ranged or not and on HEAD, Accept-Ranges, a single byte
 // range (206), 416 with Content-Range outside the file, If-Range, no Content-Encoding.
@@ -130,20 +145,15 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, file File) *P
 	h.Set("Accept-Ranges", "bytes")
 	h.Set("ETag", file.ETag())
 	h.Set("Repr-Digest", digest)
-	status, first, last := http.StatusOK, int64(0), file.Size-1
-	if asked := r.Header.Get("Range"); asked != "" {
-		if ifRange := strings.TrimSpace(r.Header.Get("If-Range")); ifRange == "" || ifRange == file.ETag() {
-			if a, b, ok := parseRange(asked, file.Size); ok {
-				if a == unsatisfiable {
-					p := NewProblem(416, "bad_request", fmt.Sprintf("The file is %d bytes.", file.Size))
-					p.Title = titles[416]
-					p.Header = http.Header{"Content-Range": {fmt.Sprintf("bytes */%d", file.Size)}}
-					return p
-				}
-				status, first, last = http.StatusPartialContent, a, b
-				h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, file.Size))
-			}
-		}
+	status, first, last := rangeOf(r, file)
+	switch status {
+	case http.StatusRequestedRangeNotSatisfiable:
+		p := NewProblem(416, "bad_request", fmt.Sprintf("The file is %d bytes.", file.Size))
+		p.Title = titles[416]
+		p.Header = http.Header{"Content-Range": {fmt.Sprintf("bytes */%d", file.Size)}}
+		return p
+	case http.StatusPartialContent:
+		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, file.Size))
 	}
 	length := int64(0)
 	if file.Size > 0 {

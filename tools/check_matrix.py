@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Checks the table of families by language in README.md.
+"""Checks the tables of families in the libraries' READMEs (between `families:start` and `families:end`).
 
-The table says, for every family of the specification (SPEC.md § 4.2) and
-every library, whether it reads the family as a client and whether it serves
-it ("client / server": ✓ yes, – no, ◐ part of it). What can be shown is:
+A library's table says, for every family of the specification (SPEC.md § 4.2),
+whether it reads the family as a client and whether it serves it (✓ yes, – no,
+◐ part of it). One table a library, so that two pull requests on two libraries
+never change the same line. What can be shown is:
 
 - the rows are the families of the Python library's vocabulary, in its order,
   and those of the TypeScript and Go libraries', the same;
@@ -31,8 +32,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-#: The columns of the table, in order, and which of them are servers that are checked.
-LIBRARIES = ("C++", "C", "Python", "TypeScript", "Go", "Rust", "Dart", "C#")
+#: Each library's folder, whose README has its table, and which of them have a server that is checked.
+LIBRARIES = {"C++": "cpp", "C": "c", "Python": "python", "TypeScript": "typescript", "Go": "go", "Rust": "rust", "Dart": "dart", "C#": "dotnet"}
 CHECKED = ("Python", "TypeScript", "Go", "Rust", "Dart", "C#")
 #: The C++ server's conformance runs (ctest's `conformance`): the check that shows each family, as the runner names it.
 CPP_CONFORMANCE = {
@@ -53,6 +54,9 @@ CPP_CONFORMANCE = {
     "peers": "features.peers",
     "sync": "features.sync",
     "encrypted_saves": "e2e.upload",
+    "app_backups": "app-backups.cycle",
+    "telemetry": "telemetry.cycle",
+    "queue": "queue.file",
     "deltas": "features.deltas",
 }
 #: The calls that read each family in the Rust client (`fn name`, under rust/src), the Go client (`func … Name`, under
@@ -92,6 +96,24 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
             "admin_messages",
             "send_admin_message",
         ],
+        "app_backups": [
+            "app_backups",
+            "app_backups_open",
+            "send_app_backup",
+            "open_app_backup",
+            "delete_app_backup",
+            "delete_app_backups",
+        ],
+        "telemetry": [
+            "plan_telemetry",
+            "send_telemetry",
+            "telemetry",
+            "telemetry_entry",
+            "stop_telemetry",
+            "stop_all_telemetry",
+        ],
+        "queue": ["queue_place", "use_queue_pass", "leave_queue"],
+        "offline": ["permit", "ask_withdrawn", "share_card", "drop_card", "download_without_server", "read_without_server"],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],
@@ -112,6 +134,10 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "deltas": ["DownloadWithSeeds"],
         "account": ["Account", "AccountDevices", "UpdateCurrentDevice", "SignOut", "AccountActivity", "EraseActivity"],
         "messages": ["Messages", "SendMessage", "MarkMessagesRead", "RemoveMessage", "AdminMessages", "SendAdminMessage"],
+        "app_backups": ["AppBackups", "AppBackupsOpen", "SendAppBackup", "OpenAppBackup", "DeleteAppBackup", "DeleteAppBackups"],
+        "telemetry": ["PlanTelemetry", "SendTelemetry", "Telemetry", "TelemetryEntry", "StopTelemetry", "StopAllTelemetry"],
+        "queue": ["QueuePlace", "UseQueuePass", "LeaveQueue"],
+        "offline": ["Permit", "AskWithdrawn", "ShareCard", "DropCard", "DownloadWithoutServer", "ReadWithoutServer"],
     },
     # The Dart client grows by slice (plans/lantern/sdk-dart.md of the workbench): a family appears with its calls.
     "Dart": {
@@ -126,8 +152,16 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "pairing": ["pair", "pollPairing"],
         "signatures": ["signRequest"],
         "admin": ["adminUsers", "adminDevices", "adminInvitations", "adminRequests"],
+        "events": ["pollEvents", "waitChanges"],
+        "peers": ["grant", "downloadVia"],
+        "sync": ["pull", "push"],
+        "encrypted_saves": ["saveUploadEncrypted", "saveDownloadEncrypted"],
+        "app_backups": ["appBackups", "sendAppBackup", "openAppBackup", "deleteAppBackup", "deleteAppBackups"],
+        "deltas": ["downloadWithSeeds"],
         "account": ["account", "accountDevices", "accountActivity", "updateCurrentDevice", "signOut", "eraseActivity"],
         "messages": ["messages", "sendMessage", "markMessagesRead", "removeMessage", "adminMessages", "sendAdminMessage"],
+        "telemetry": ["planTelemetry", "sendTelemetry", "telemetry", "telemetryEntry", "stopTelemetry", "stopAllTelemetry"],
+        "queue": ["queuePlace", "useQueuePass", "leaveQueue"],
     },
     # The C# client grows by slice (plans/lantern/sdk-dotnet.md of the workbench): a family appears with its calls.
     "C#": {
@@ -141,6 +175,22 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "requests": ["RequestsAsync", "RequestTitleAsync"],
         "account": ["AccountAsync", "AccountDevicesAsync", "UpdateCurrentDeviceAsync", "SignOutAsync", "AccountActivityAsync"],
         "messages": ["MessagesAsync", "SendMessageAsync", "MarkMessagesReadAsync", "RemoveMessageAsync", "SendAdminMessageAsync"],
+        "telemetry": [
+            "PlanTelemetryAsync",
+            "SendTelemetryAsync",
+            "TelemetryAsync",
+            "TelemetryEntryAsync",
+            "StopTelemetryAsync",
+            "StopAllTelemetryAsync",
+        ],
+        "app_backups": [
+            "AppBackupsAsync",
+            "AppBackupsOpenAsync",
+            "SendAppBackupAsync",
+            "OpenAppBackupAsync",
+            "DeleteAppBackupAsync",
+            "DeleteAppBackupsAsync",
+        ],
         "pairing": ["PairAsync", "PollPairingAsync"],
         "signatures": ["SignRequest"],
         "admin": ["AdminUsersAsync", "AdminDevicesAsync", "AdminPairingsAsync", "AdminInvitationsAsync", "AdminRequestsAsync"],
@@ -149,6 +199,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "peers": ["GrantAsync", "DownloadViaAsync"],
         "sync": ["Syncer", "PullAsync", "PushAsync"],
         "deltas": ["DownloadWithSeedsAsync"],
+        "queue": ["QueuePlaceAsync", "UseQueuePassAsync", "LeaveQueueAsync"],
     },
 }
 #: Where each client's calls are defined, how a definition reads, and where its tests are.
@@ -158,7 +209,7 @@ CLIENT_SOURCES = {
     "Dart": ("dart/lib", "*.dart", r"\bFuture<.*>\s+{name}\b", "dart/test", "*_test.dart", r"\b{name}\("),
     "C#": ("dotnet/src", "*.cs", r"^\s*public .*\b{name}\(", "dotnet/tests", "*.cs", r"\b{name}\("),
 }
-CELL = re.compile(r"^(✓|–) / (✓|–|◐)$")
+CELL = re.compile(r"^(✓|–|◐)$")
 
 
 def run(command: list[str], folder: str) -> dict[str, list[str]]:
@@ -219,24 +270,21 @@ def c_conformed() -> set[str]:
     return {family for family, check in CPP_CONFORMANCE.items() if check in everywhere}
 
 
-def table() -> list[tuple[str, dict[str, str]]]:
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+def table(library: str) -> dict[str, tuple[str, str]]:
+    """The library's table: each family's (client, server)."""
+    where = f"{LIBRARIES[library]}/README.md"
+    text = (ROOT / where).read_text(encoding="utf-8")
     found = re.search(r"<!-- families:start -->(.*?)<!-- families:end -->", text, re.S)
     if found is None:
-        sys.exit("README.md has no table between <!-- families:start --> and <!-- families:end -->")
-    rows = [line for line in found.group(1).splitlines() if line.startswith("|")]
-    header = [c.strip() for c in rows[0].strip("|").split("|")]
-    if header != ["Family", *LIBRARIES]:
-        sys.exit(f"the table's columns are {header}, not {['Family', *LIBRARIES]}")
-    out = []
+        sys.exit(f"{where} has no table between <!-- families:start --> and <!-- families:end -->")
+    rows = [[c.strip() for c in line.strip("|").split("|")] for line in found.group(1).splitlines() if line.startswith("|")]
+    if rows[0] != ["Family", "Client", "Server"]:
+        sys.exit(f"{where}: the table's columns are {rows[0]}, not Family, Client and Server")
+    out: dict[str, tuple[str, str]] = {}
     for row in rows[2:]:
-        cells = [c.strip() for c in row.strip("|").split("|")]
-        if len(cells) != len(header):
-            sys.exit(f"a row with {len(cells)} cells: {row}")
-        for library, cell in zip(LIBRARIES, cells[1:], strict=True):
-            if CELL.match(cell) is None:
-                sys.exit(f"{cells[0]} / {library}: '{cell}' is not '✓ / ✓', '– / –'… (client / server)")
-        out.append((cells[0].strip("`"), dict(zip(LIBRARIES, cells[1:], strict=True))))
+        if len(row) != 3 or CELL.match(row[1]) is None or CELL.match(row[2]) is None:
+            sys.exit(f"{where}: {row} is not a family, then ✓, ◐ or – twice (client, server)")
+        out[row[0].strip("`")] = (row[1], row[2])
     return out
 
 
@@ -252,9 +300,10 @@ def main() -> None:
         problems.append(f"Python's families {python['families']} are not TypeScript's {typescript['families']}")
     if python["families"] != go["families"]:
         problems.append(f"Python's families {python['families']} are not Go's {go['families']}")
-    rows = table()
-    if [name for name, _ in rows] != python["families"]:
-        problems.append(f"the table's rows {[n for n, _ in rows]} are not the families {python['families']}")
+    tables = {library: table(library) for library in LIBRARIES}
+    for library, rows in tables.items():
+        if list(rows) != python["families"]:
+            problems.append(f"{library}: the table's rows {list(rows)} are not the families {python['families']}")
     if python["families"] != rust["families"]:
         problems.append(f"Python's families {python['families']} are not Rust's {rust['families']}")
     if python["families"] != dart["families"]:
@@ -272,10 +321,8 @@ def main() -> None:
         "Dart": set(dart["server"]),
         "C#": set(dotnet["server"]),
     }
-    for name, cells in rows:
-        for library, cell in cells.items():
-            server = cell.split(" / ")[1]
-            client = cell.split(" / ")[0]
+    for library, rows in tables.items():
+        for name, (client, server) in rows.items():
             if library in clients:
                 want = clients[library].get(name, "–")
                 if client != want:
@@ -294,8 +341,8 @@ def main() -> None:
             elif server != "–":
                 problems.append(f"{name} / {library}: a server marked '{server}' needs a conformance run in CI, and this check knows none for it")
     if problems:
-        sys.exit("README.md's table of families:\n  " + "\n  ".join(problems))
-    print(f"the table of {len(rows)} families agrees with the servers of Python, TypeScript, Go, Rust, Dart, C#, C++ and C, and the clients of Rust, Go, Dart and C#")
+        sys.exit("The READMEs' tables of families:\n  " + "\n  ".join(problems))
+    print(f"the tables of {len(python['families'])} families agree with the servers of Python, TypeScript, Go, Rust, Dart, C#, C++ and C, and the clients of Rust, Go, Dart and C#")
 
 
 if __name__ == "__main__":

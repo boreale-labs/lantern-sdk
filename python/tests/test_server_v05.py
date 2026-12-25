@@ -97,11 +97,21 @@ def test_the_handshake_of_0_5(app: LanternApp) -> None:
         "messages_per_day": 100,
         "messages_kept": 500,
         "message_days": 90,
+        "message_levels": ["quiet", "info", "important"],
+        "message_displays": ["list", "brief", "banner", "poster"],
+        "message_rich": 32,
+        "message_image": 512 << 10,
+        "message_actions": ["open_title", "open_homebrew", "get_title", "open_screen", "answer", "link"],
+        "message_views": True,
         "app_backup_size": 8 << 20,
         "app_backups_kept": 10,
         "telemetry_size": 1 << 20,
         "telemetry_days": 180,
         "telemetry_history_days": 365,
+        "rankings_accounts": 5,
+        "pickup_days": 30,
+        "pickups_per_console": 50,
+        "pickups_per_account": 200,
     }
     assert base64.b64decode(hello["peers"]["key"]) == ed25519.public_key(GRANT_SEED)
     anon = doc(call(app, "GET", "/.well-known/lantern"))
@@ -110,6 +120,18 @@ def test_the_handshake_of_0_5(app: LanternApp) -> None:
         lantern_app(heartbeat=2)
     with pytest.raises(ValueError, match="900"):
         lantern_app(grant_lifetime=901)
+
+
+def test_a_heartbeat_leaves_before_its_limit() -> None:
+    """`heartbeat` is the longest silence a client may see, so the line leaves before it, not at it. 20 seconds
+    and not the least of 5, so that a slow machine keeps some seconds of margin. L-18.1-6"""
+    app = lantern_app(heartbeat=20)
+    started = time.monotonic()
+    reader = Reader(call(app, "GET", "/api/lantern/v1/events", token=DEMO_TOKEN, key=DEMO_KEY))
+    reader.wait_for(": heartbeat", seconds=40)
+    silence = time.monotonic() - started
+    app.shutdown()
+    assert silence < 20, f"the heartbeat came after {silence:.2f} s"
 
 
 def test_the_stream(app: LanternApp) -> None:
@@ -326,7 +348,7 @@ def test_grants(app: LanternApp) -> None:
 
 
 def test_sync(app: LanternApp) -> None:
-    def sync(method: str, path: str, body: Any = None, **h: str) -> ServerResponse:
+    def sync(method: str, path: str, body: Any = None, **h: Any) -> ServerResponse:
         return call(app, method, "/api/lantern/v1/sync" + path, token=DEMO_TOKEN, key=DEMO_KEY, body=body, **h)
 
     problem(call(app, "GET", "/api/lantern/v1/sync"), 401, "unauthorized")

@@ -5,6 +5,7 @@
 #include <array>
 
 #include <lantern/client.hpp>
+#include <lantern/encrypted_save.hpp>
 
 #include "server_internal.hpp"
 
@@ -58,18 +59,32 @@ struct Route
         messages,
         messages_read,
         message,
+        message_answer,
+        message_image,
+        admin_message_image,
+        admin_message_recipients,
+        app_backups,
+        app_backups_of, // a homebrew's: sending one, erasing them all
+        app_backup,
+        telemetry,
+        telemetry_one, // a console's, for an app
+        telemetry_choice, // a use or a section of it
+        queue,
+        queue_pass,
     };
     Kind kind = Kind::none;
     std::string_view allowed; // the methods it takes
     std::string_view
         name; // the file's, the pairing's poll address, a title's, an upload's, an admin resource
     std::string_view second; // a save's id, an admin resource's name or id
+    // A use or a section of telemetry. GCC warns of the routes that leave it out without the initializer.
+    std::string_view third = {}; // NOLINT(readability-redundant-member-init)
 };
 
 // <base>/v1/<rest>: the route it names, if this server has one.
 Route route_of(std::string_view rest) noexcept
 {
-    std::array<std::string_view, 3> segments;
+    std::array<std::string_view, 4> segments;
     std::size_t count = 0;
     while (true)
     {
@@ -80,6 +95,24 @@ Route route_of(std::string_view rest) noexcept
         if (slash == std::string_view::npos)
             break;
         rest.remove_prefix(slash + 1);
+    }
+    if (segments[0] == "telemetry" && count > 1)
+    {
+        if (count == 2 || segments[1].empty() || segments[2].empty() || (count == 4 && segments[3].empty()))
+            return {};
+        if (count == 3)
+            return { Route::Kind::telemetry_one, "GET, HEAD, PUT, DELETE", segments[1], segments[2] };
+        return { Route::Kind::telemetry_choice, "DELETE", segments[1], segments[2], segments[3] };
+    }
+    if (count == 4)
+    {
+        if (segments[0] != "admin" || segments[1] != "messages" || segments[2].empty() || segments[3].empty())
+            return {};
+        if (segments[2] == "images")
+            return { Route::Kind::admin_message_image, "PUT", segments[3], {} };
+        if (segments[3] == "recipients")
+            return { Route::Kind::admin_message_recipients, "GET, HEAD", segments[2], {} };
+        return {};
     }
     if (count == 1 && segments[0] == "apps")
         return { Route::Kind::apps, "GET, HEAD", {}, {} };
@@ -119,6 +152,18 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::save, "GET, HEAD, DELETE", segments[1], segments[2] };
     if (count == 2 && segments[0] == "uploads" && !segments[1].empty())
         return { Route::Kind::upload, "HEAD, PATCH, DELETE", segments[1], {} };
+    if (count == 1 && segments[0] == "app-backups")
+        return { Route::Kind::app_backups, "GET, HEAD", {}, {} };
+    if (count == 2 && segments[0] == "app-backups" && !segments[1].empty())
+        return { Route::Kind::app_backups_of, "POST, DELETE", segments[1], {} };
+    if (count == 3 && segments[0] == "app-backups" && !segments[1].empty() && !segments[2].empty())
+        return { Route::Kind::app_backup, "GET, HEAD, DELETE", segments[1], segments[2] };
+    if (count == 1 && segments[0] == "telemetry")
+        return { Route::Kind::telemetry, "GET, HEAD, DELETE", {}, {} };
+    if (count == 1 && segments[0] == "queue")
+        return { Route::Kind::queue, "GET, HEAD, DELETE", {}, {} };
+    if (count == 2 && segments[0] == "queue" && segments[1] == "pass")
+        return { Route::Kind::queue_pass, "PUT", {}, {} };
     if (count == 1 && segments[0] == "events")
         return { Route::Kind::events, "GET", {}, {} };
     if (count == 1 && segments[0] == "sync")
@@ -132,7 +177,7 @@ Route route_of(std::string_view rest) noexcept
     if (count == 3 && segments[0] == "server" && segments[1] == "icon" && !segments[2].empty())
         return { Route::Kind::icon, "GET, HEAD", segments[2], {} };
     if (count == 1 && segments[0] == "account")
-        return { Route::Kind::account, "GET, HEAD", {}, {} };
+        return { Route::Kind::account, "GET, HEAD, PATCH", {}, {} };
     if (count == 2 && segments[0] == "account" && segments[1] == "devices")
         return { Route::Kind::account_part, "GET, HEAD", segments[1], {} };
     if (count == 2 && segments[0] == "account" && segments[1] == "activity")
@@ -145,6 +190,10 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::messages_read, "POST", {}, {} };
     if (count == 2 && segments[0] == "messages" && !segments[1].empty())
         return { Route::Kind::message, "DELETE", segments[1], {} };
+    if (count == 3 && segments[0] == "messages" && segments[1] == "images" && !segments[2].empty())
+        return { Route::Kind::message_image, "GET, HEAD", segments[2], {} };
+    if (count == 3 && segments[0] == "messages" && !segments[1].empty() && segments[2] == "answer")
+        return { Route::Kind::message_answer, "PUT", segments[1], {} };
     if (count == 1 && segments[0] == "pairing")
         return { Route::Kind::pairing_start, "POST", {}, {} };
     if (count == 2 && segments[0] == "pairing" && !segments[1].empty())
@@ -167,6 +216,90 @@ bool is_saves_route(Route::Kind kind) noexcept
 {
     return kind == Route::Kind::saves || kind == Route::Kind::save_post || kind == Route::Kind::upload_open
         || kind == Route::Kind::save || kind == Route::Kind::upload;
+}
+
+bool is_telemetry_route(Route::Kind kind) noexcept
+{
+    return kind == Route::Kind::telemetry || kind == Route::Kind::telemetry_one
+        || kind == Route::Kind::telemetry_choice;
+}
+
+// The family a maintenance closes a route with (§ 4.4); empty for a file, which its own route looks at.
+std::string_view family_of(Route::Kind kind, bool long_poll) noexcept
+{
+    switch (kind)
+    {
+        case Route::Kind::apps:
+        case Route::Kind::missing:
+            return "library";
+        case Route::Kind::changes:
+            return long_poll ? "events" : "changes";
+        case Route::Kind::events:
+            return "events";
+        case Route::Kind::titles:
+        case Route::Kind::title_changes:
+        case Route::Kind::title:
+        case Route::Kind::media:
+            return "titles";
+        case Route::Kind::sections:
+            return "sections";
+        case Route::Kind::homebrew_list:
+        case Route::Kind::homebrew_updates:
+        case Route::Kind::homebrew:
+            return "homebrew";
+        case Route::Kind::cheats:
+        case Route::Kind::cheat:
+            return "cheats";
+        case Route::Kind::saves:
+        case Route::Kind::save_post:
+        case Route::Kind::upload_open:
+        case Route::Kind::save:
+        case Route::Kind::upload:
+            return "saves";
+        case Route::Kind::requests:
+        case Route::Kind::request:
+            return "requests";
+        case Route::Kind::admin:
+        case Route::Kind::admin_message_image:
+        case Route::Kind::admin_message_recipients:
+            return "admin";
+        case Route::Kind::sync_all:
+        case Route::Kind::sync_collection:
+            return "sync";
+        case Route::Kind::grant:
+            return "peers";
+        case Route::Kind::chunks:
+            return "deltas";
+        case Route::Kind::account:
+        case Route::Kind::account_part:
+        case Route::Kind::account_current:
+            return "account";
+        case Route::Kind::messages:
+        case Route::Kind::messages_read:
+        case Route::Kind::message:
+        case Route::Kind::message_answer:
+        case Route::Kind::message_image:
+            return "messages";
+        case Route::Kind::app_backups:
+        case Route::Kind::app_backups_of:
+        case Route::Kind::app_backup:
+            return "app_backups";
+        case Route::Kind::telemetry:
+        case Route::Kind::telemetry_one:
+        case Route::Kind::telemetry_choice:
+            return "telemetry";
+        case Route::Kind::queue:
+        case Route::Kind::queue_pass:
+            return "queue";
+        case Route::Kind::pairing_start:
+        case Route::Kind::pairing_poll:
+            return "pairing";
+        case Route::Kind::file:
+        case Route::Kind::icon:
+        case Route::Kind::none:
+            break;
+    }
+    return {};
 }
 
 bool takes(std::string_view allowed, std::string_view method) noexcept
@@ -240,7 +373,7 @@ Answer route(const ServerState& state, const ServerRequest& request)
             offered = state.library->offers_titles();
             break;
         case Route::Kind::sections:
-            offered = state.library->offers_sections();
+            offered = state.library->offers_sections() || detail::ranks_games(state);
             break;
         case Route::Kind::homebrew_list:
         case Route::Kind::homebrew_updates:
@@ -276,6 +409,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::chunks:
             offered = state.deltas;
             break;
+        case Route::Kind::queue:
+        case Route::Kind::queue_pass:
+            offered = state.line.load() != nullptr;
+            break;
         case Route::Kind::icon:
             offered = state.about && state.about->icon;
             break;
@@ -287,8 +424,29 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::messages:
         case Route::Kind::messages_read:
         case Route::Kind::message:
+        case Route::Kind::message_answer:
+        case Route::Kind::message_image:
             offered = state.messages != nullptr;
             break;
+        case Route::Kind::admin_message_image:
+        case Route::Kind::admin_message_recipients:
+            offered = state.admin && state.messages != nullptr;
+            break;
+        case Route::Kind::app_backups:
+        case Route::Kind::app_backups_of:
+        case Route::Kind::app_backup:
+            offered = detail::offers_app_backups(state);
+            break;
+        case Route::Kind::telemetry:
+        case Route::Kind::telemetry_one:
+        case Route::Kind::telemetry_choice:
+        {
+            const auto kept = detail::offers_telemetry(state);
+            if (!kept)
+                return std::unexpected(detail::internal_error(state));
+            offered = *kept;
+            break;
+        }
         default:
             break;
     }
@@ -305,6 +463,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
     const bool cheat_route = chosen.kind == Route::Kind::cheats || chosen.kind == Route::Kind::cheat;
     const std::string_view allowed
         = cheat_route && !state.library->writes_cheats() ? std::string_view { "GET, HEAD" } : chosen.allowed;
+    // Open until the answer, but for the deletion of an account, which waits for the others
+    std::optional<detail::Underway::Work> work;
+    if (chosen.kind != Route::Kind::admin || chosen.name != "users" || request.method != "DELETE")
+        work.emplace(state.underway);
     const auto caller = detail::identify(state, request);
     if (!caller)
         return std::unexpected(caller.error());
@@ -317,11 +479,14 @@ Answer route(const ServerState& state, const ServerRequest& request)
     }
     if (!takes(allowed, request.method))
         return std::unexpected(detail::method_not_allowed(state, allowed));
+    // The events are for whoever may read one kind of them (§ 18.2)
+    const bool long_poll = chosen.kind == Route::Kind::changes && state.events && request.param("wait");
     if (!pairing)
     {
         // Whoever reaches the server may ask to pair; the library asks for its scope (§ 5.1), the
         // cheat sets for theirs (writing: another)
         const bool reading     = request.method == "GET" || request.method == "HEAD";
+        const bool sets_views  = chosen.kind == Route::Kind::account && !reading; // § 5.9
         std::string_view scope = "library";
         if (cheat_route)
             scope = reading ? "cheats" : "cheats.write";
@@ -329,20 +494,26 @@ Answer route(const ServerState& state, const ServerRequest& request)
             scope = "saves";
         if (chosen.kind == Route::Kind::requests || chosen.kind == Route::Kind::request)
             scope = "requests";
-        if (chosen.kind == Route::Kind::admin)
+        if (chosen.kind == Route::Kind::admin || chosen.kind == Route::Kind::admin_message_image
+            || chosen.kind == Route::Kind::admin_message_recipients)
             scope = "admin";
         if (chosen.kind == Route::Kind::sync_all || chosen.kind == Route::Kind::sync_collection)
             scope = reading ? "sync.read" : "sync.write";
-        if (chosen.kind == Route::Kind::account_part)
+        if (chosen.kind == Route::Kind::account_part || is_telemetry_route(chosen.kind))
             scope = "account";
         if (chosen.kind == Route::Kind::messages || chosen.kind == Route::Kind::messages_read
-            || chosen.kind == Route::Kind::message)
+            || chosen.kind == Route::Kind::message || chosen.kind == Route::Kind::message_answer
+            || sets_views)
             scope = "messages";
+        if (chosen.kind == Route::Kind::message_image) // L-5.9-37
+            scope = caller->has("admin") ? "admin" : "messages";
+        if (chosen.kind == Route::Kind::app_backups || chosen.kind == Route::Kind::app_backups_of
+            || chosen.kind == Route::Kind::app_backup)
+            scope = "app_backups";
         // One's account and its device: any token of it; a frozen account signs out too (L-5.8-7)
-        const bool own = chosen.kind == Route::Kind::account || chosen.kind == Route::Kind::account_current;
+        const bool own = (chosen.kind == Route::Kind::account && !sets_views)
+            || chosen.kind == Route::Kind::account_current;
         const bool signs_out = chosen.kind == Route::Kind::account_current && request.method == "DELETE";
-        // The events are for whoever may read one kind of them (§ 18.2)
-        const bool long_poll = chosen.kind == Route::Kind::changes && state.events && request.param("wait");
         if (chosen.kind == Route::Kind::events || long_poll)
         {
             if (auto refused = detail::check_events(state, *caller))
@@ -350,9 +521,8 @@ Answer route(const ServerState& state, const ServerRequest& request)
         }
         else if (own)
         {
-            if (signs_out && caller->state == detail::Caller::State::frozen)
-                return detail::account_route(state, request, *caller, chosen.name);
-            if (auto refused = detail::check_account(state, *caller))
+            const bool leaves = signs_out && caller->state == detail::Caller::State::frozen;
+            if (auto refused = leaves ? std::nullopt : detail::check_account(state, *caller))
                 return std::unexpected(std::move(*refused));
         }
         else if (auto refused = detail::check_scope(state, *caller, scope))
@@ -360,11 +530,27 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return std::unexpected(std::move(*refused));
         }
     }
-    // A body the adapter left unread (too large to buffer) is for the uploads alone
+    // What a maintenance closes, once the caller is known to have it (L-4.4-4). A request held and asked
+    // again was let in, and hears the event that says why it is over.
+    if (const auto family = family_of(chosen.kind, long_poll); !family.empty() && !request.resumed)
+    {
+        // Pairing is for whoever reaches the server
+        const detail::Caller nobody(state.allocator);
+        if (auto closed = detail::check_maintenance(state, request, pairing ? nobody : *caller, family))
+            return std::unexpected(std::move(*closed));
+    }
+    // A body the adapter left unread (too large to buffer) is for the backups, the images and the telemetry
+    // sent alone
     if (request.stream != nullptr && chosen.kind != Route::Kind::save_post
-        && chosen.kind != Route::Kind::upload)
+        && chosen.kind != Route::Kind::upload && chosen.kind != Route::Kind::app_backups_of
+        && chosen.kind != Route::Kind::admin_message_image
+        && (chosen.kind != Route::Kind::telemetry_one || request.method != "PUT"))
         return std::unexpected(
             detail::make_problem(state, 413, Code::too_large, "That body is larger than this route takes."));
+    // A body that comes at the client's pace holds no deletion up: its route looks at the token again after
+    // it
+    if (request.stream != nullptr)
+        work.reset();
     switch (chosen.kind)
     {
         case Route::Kind::apps:
@@ -385,6 +571,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return detail::media_route(state, request, *caller, chosen.name);
         case Route::Kind::sections:
             return detail::sections_route(state, request, *caller);
+        case Route::Kind::queue:
+            return detail::queue_route(state, request, *caller);
+        case Route::Kind::queue_pass:
+            return detail::queue_pass_route(state, request, *caller);
         case Route::Kind::homebrew_list:
             return detail::homebrew_list_route(state, request, *caller);
         case Route::Kind::homebrew_updates:
@@ -434,6 +624,29 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return detail::messages_read_route(state, request, *caller);
         case Route::Kind::message:
             return detail::message_route(state, request, *caller, chosen.name);
+        case Route::Kind::message_answer:
+            return detail::message_answer_route(state, request, *caller, chosen.name);
+        case Route::Kind::message_image:
+            return detail::message_image_route(state, request, *caller, chosen.name);
+        case Route::Kind::admin_message_image:
+            return detail::admin_message_image_route(state, request, chosen.name);
+        case Route::Kind::admin_message_recipients:
+            return detail::message_recipients_route(state, request, chosen.name);
+        case Route::Kind::app_backups:
+            return detail::app_backups_route(state, request, *caller);
+        case Route::Kind::app_backups_of:
+            return request.method == "DELETE"
+                ? detail::app_backups_erase_route(state, request, *caller, chosen.name)
+                : detail::app_backup_post_route(state, request, *caller, chosen.name);
+        case Route::Kind::app_backup:
+            return detail::app_backup_route(state, request, *caller, chosen.name, chosen.second);
+        case Route::Kind::telemetry:
+            return detail::telemetry_route(state, request, *caller);
+        case Route::Kind::telemetry_one:
+            return detail::telemetry_one_route(state, request, *caller, chosen.name, chosen.second);
+        case Route::Kind::telemetry_choice:
+            return detail::telemetry_choice_route(
+                state, request, *caller, chosen.name, chosen.second, chosen.third);
         case Route::Kind::pairing_start:
             return detail::pairing_start(state, request);
         case Route::Kind::pairing_poll:
@@ -508,6 +721,25 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
                 "and upload_bytes at least 1");
     }
 
+    if (options.app_backups != nullptr && options.accounts == nullptr)
+        return fail(Category::usage, "app_backups need accounts: a backup belongs to one");
+    if (options.app_backups_mode != AppBackupsMode::off && options.app_backups == nullptr)
+        return fail(Category::usage, "app_backups_mode needs app_backups, a store");
+    if (const AppBackupLimits& limits = options.app_backup_limits; limits.size < (std::uint64_t { 1 } << 20U)
+        || limits.size > max_app_backup_size || limits.kept < 1 || limits.total < limits.size)
+        return fail(Category::usage,
+            "app_backup_limits: size 1 to 64 MiB, kept 1 or more, total size or more (SPEC.md 9.5)");
+
+    if (options.telemetry != nullptr && options.accounts == nullptr)
+        return fail(Category::usage, "telemetry needs accounts: an entry belongs to one");
+    if (const auto problem = telemetry_settings_problem(options.telemetry_settings); !problem.empty())
+        return fail(Category::usage, problem);
+    if (!options.telemetry_settings.uses.empty() && options.telemetry == nullptr)
+        return fail(Category::usage, "telemetry_settings needs telemetry, a store");
+    if (options.telemetry_settings.uses.contains(TelemetryUse::rankings)
+        && !options.telemetry->keeps_rankings())
+        return fail(Category::usage, "the use rankings needs a telemetry store that keeps them");
+
     if (options.requests != nullptr && options.accounts == nullptr)
         return fail(Category::usage, "requests need accounts: a request belongs to one");
 
@@ -522,6 +754,23 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
             "message_limits: size 512 to 4096, per_minute, per_day and kept 1 or more, days 1 to 365 "
             "(SPEC.md 5.9)");
 
+    const auto parts = detail::offered_parts(options.message_parts);
+    if (!parts)
+        return std::unexpected(parts.error());
+    if (parts->any() && (options.messages == nullptr || !options.messages->keeps_parts()))
+        return fail(Category::usage, "message_parts need messages, a store that keeps them");
+    if (options.messages != nullptr && !parts->views)
+    {
+        if (auto stopped = options.messages->stop_views(); !stopped) // L-5.9-58
+            return std::unexpected(stopped.error());
+    }
+    if (options.messages != nullptr && options.telemetry == nullptr)
+    {
+        // Nothing is shared any more (L-5.9-51)
+        if (auto done = options.messages->untarget({}, {}, {}); !done)
+            return std::unexpected(done.error());
+    }
+
     if (options.sync != nullptr)
     {
         if (options.accounts == nullptr)
@@ -531,6 +780,9 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     }
     if (options.grant_seed && (options.grant_lifetime < 1 || options.grant_lifetime > 900))
         return fail(Category::usage, "grant_lifetime is 1 to 900 seconds (SPEC.md 19.3)");
+
+    if (options.sources != nullptr && !options.grant_seed)
+        return fail(Category::usage, "sources need grant_seed: a mirror asks for a grant (SPEC.md 19.7)");
 
     if (options.events
         && (options.heartbeat < 5 || options.heartbeat > 60 || options.event_streams < 1
@@ -561,17 +813,27 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         state->cors_origins.emplace_back(origin);
         state->cors_any = state->cors_any || origin == "*";
     }
-    state->hsts              = options.hsts;
-    state->compression       = options.compression;
-    state->compression_min   = options.compression_min;
-    state->hsts_max_age      = options.hsts_max_age;
-    state->page_limit        = options.page_limit;
-    state->default_page_size = options.default_page_size;
-    state->cursor_lifetime   = options.cursor_lifetime;
-    state->require_auth      = options.require_auth;
-    state->bound_only        = options.bound_only;
-    state->skew              = options.skew;
-    state->nonce_limit       = options.nonce_limit;
+    state->hsts                = options.hsts;
+    state->compression         = options.compression;
+    state->compression_min     = options.compression_min;
+    state->hsts_max_age        = options.hsts_max_age;
+    state->page_limit          = options.page_limit;
+    state->default_page_size   = options.default_page_size;
+    state->cursor_lifetime     = options.cursor_lifetime;
+    state->require_auth        = options.require_auth;
+    state->bound_only          = options.bound_only;
+    state->skew                = options.skew;
+    state->nonce_limit         = options.nonce_limit;
+    state->nonce_network_limit = options.nonce_network_limit != 0
+        ? options.nonce_network_limit
+        : std::max<std::uint32_t>(options.nonce_limit / 4, 1);
+    for (const std::string_view each : options.trusted_proxies)
+    {
+        const auto network = detail::parse_network(each);
+        if (!network)
+            return fail(Category::usage, "a trusted proxy is an address or a network, such as 10.0.0.0/8");
+        state->trusted_proxies.push_back(*network);
+    }
     state->verify.assign(options.verify);
     state->spki                = options.spki;
     state->token_lifetime      = options.token_lifetime;
@@ -584,19 +846,30 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->saves               = options.saves;
     state->save_limits         = options.save_limits;
     state->encrypted_saves     = options.saves != nullptr && options.encrypted_saves;
+    state->app_backups         = options.app_backups;
+    state->app_backup_limits   = options.app_backup_limits;
+    state->app_backups_mode    = options.app_backups_mode;
+    state->telemetry           = options.telemetry;
+    state->telemetry_settings  = options.telemetry_settings;
     state->requests            = options.requests;
     state->sync                = options.sync;
     state->activity            = options.activity_days != 0 ? options.activity : nullptr;
     state->activity_days       = options.activity != nullptr ? options.activity_days : 0;
     state->messages            = options.messages;
     state->message_limits      = options.message_limits;
+    state->message_parts       = *parts;
     if (options.grant_seed)
     {
         state->peers          = true;
         state->grant_seed     = *options.grant_seed;
         state->grant_public   = ed25519_public_key(*options.grant_seed);
         state->grant_lifetime = options.grant_lifetime;
+        state->sources        = options.sources;
     }
+    state->maintenance_observer = options.maintenance_observer;
+
+    state->pace   = options.pace;
+    state->line   = options.line;
     state->deltas = options.deltas;
     state->admin  = options.accounts != nullptr && options.admin && options.accounts->administers();
     if (options.secret)
@@ -636,13 +909,28 @@ std::string_view Server::base() const noexcept
     return state_->base;
 }
 
+AppBackupsMode Server::app_backups_mode() const noexcept
+{
+    return state_->app_backups_mode.load();
+}
+
+Result<void> Server::set_app_backups_mode(AppBackupsMode mode) const
+{
+    if (mode != AppBackupsMode::off && state_->app_backups == nullptr)
+        return fail(Category::usage, "app_backups_mode needs app_backups, a store");
+    state_->app_backups_mode.store(mode);
+    return {};
+}
+
 ServerResponse Server::handle(const ServerRequest& request) const
 {
     const ServerState& state = *state_;
+    // What it tells is told before any answer says it (L-4.4-13)
+    detail::follow_maintenance(state);
     detail::settle_if_pending(state);
     Answer answer = request.method == "OPTIONS" && detail::is_cors_route(state, request.path)
         ? detail::preflight(state, request)
-        : route(state, request);
+        : route(state, detail::seen_by(state, request));
     ServerResponse response
         = answer ? std::move(*answer) : detail::problem_response(state, request, answer.error());
     detail::add_cors_headers(state, request, response);

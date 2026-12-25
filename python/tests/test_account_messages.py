@@ -91,6 +91,7 @@ def test_the_account_and_what_each_scope_reads_of_it() -> None:
         "requests": 0,
         "messages": 0,
         "unread": 0,
+        "unread_quiet": 0,
         "telemetry": 0,
     }
     little = read(shelf("phone", "GET", "/account"))
@@ -393,16 +394,20 @@ def test_the_event_tells_each_only_what_it_may_know() -> None:
 
     shelf.app.emit = spy  # type: ignore[method-assign]
     wrote = read(shelf.write())
-    assert events("lea") == [{"schema": 1, "id": wrote["id"], "from": "account", "unread": 0}]
+    assert events("lea") == [{"schema": 1, "id": wrote["id"], "from": "account", "unread": 0, "unread_quiet": 0}]
     assert events("ada") == [{"schema": 1, "id": wrote["id"], "from": "account", "user": "lea"}]
     assert events("noa") == []
     seen.clear()
     said = read(shelf.answer(everyone=True))
-    assert events("noa") == [{"schema": 1, "id": said["id"], "from": "server", "unread": 1}]
-    assert events("ada") == [{"schema": 1, "id": said["id"], "from": "server"}]
+    assert events("noa") == [
+        {"schema": 1, "id": said["id"], "from": "server", "level": "info", "unread": 1, "unread_quiet": 0}
+    ]
+    assert events("ada") == [{"schema": 1, "id": said["id"], "from": "server", "level": "info"}]
     seen.clear()
     shelf("lea", "POST", "/messages/read", {"schema": 1, "up_to": said["id"]})
-    assert events("lea") == [{"schema": 1, "unread": 0}] and events("ada") == [] and events("noa") == []
+    assert (
+        events("lea") == [{"schema": 1, "unread": 0, "unread_quiet": 0}] and events("ada") == [] and events("noa") == []
+    )
 
 
 def test_a_servers_own_pages_write() -> None:

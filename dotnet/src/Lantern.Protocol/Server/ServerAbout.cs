@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Lantern.Server;
 
@@ -68,6 +70,15 @@ public sealed class ServerText
     /// <summary>The text in <paramref name="language"/>, or its first when it lacks it.</summary>
     internal string In(string language) =>
         _text ?? _byLanguage.FirstOrDefault(t => t.Key == language).Value ?? _byLanguage[0].Value;
+
+    /// <summary>The text as it is kept: a string, or an object by language.</summary>
+    internal JsonNode ToJson() =>
+        _text is not null ? JsonValue.Create(_text) : new JsonObject(_byLanguage.Select(t => KeyValuePair.Create(t.Key, (JsonNode?)t.Value)));
+
+    /// <summary>One read again from <see cref="ToJson"/>'s.</summary>
+    internal static ServerText FromJson(JsonElement data) => data.ValueKind == JsonValueKind.Object
+        ? new(data.EnumerateObject().Select(t => KeyValuePair.Create(t.Name, t.Value.GetString() ?? string.Empty)))
+        : new(data.GetString() ?? string.Empty);
 
     private static string Primary(string tag) => tag.Split('-')[0];
 }

@@ -13,11 +13,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -52,15 +54,22 @@ type game struct {
 	size                       int
 }
 
+// addApp adds an app of size bytes made from label, under the same id on each run: a journal kept in a file names it.
+func addApp(lib *server.MemoryLibrary, app lantern.App, label string, size int) (lantern.App, error) {
+	sum := sha256.Sum256([]byte("app " + label))
+	app.ID = "a_" + base64.RawURLEncoding.EncodeToString(sum[:9])
+	return lib.AddAppBytes(app, Blob(label, size))
+}
+
 // Library is the demo's library: Switch games (a base, two updates and an add-on, a second game,
 // variants that need what a device may lack, a package that includes an update, a name with accents)
 // and an Android app.
 func Library() (*server.MemoryLibrary, error) { return LibraryWith("") }
 
 // LibraryWith is Library with a mirror (SPEC.md § 19.2) for the Android app's file: the address of another server of the
-// same bytes (NewMirror), none when empty.
-func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
-	lib := server.NewMemoryLibrary(Base, server.WithJournal(0), server.WithChunks(0))
+// same bytes (NewMirror), none when empty. options are those of the library beyond the demo's.
+func LibraryWith(mirror string, options ...server.MemoryOption) (*server.MemoryLibrary, error) {
+	lib := server.NewMemoryLibrary(Base, append([]server.MemoryOption{server.WithJournal(0), server.WithChunks(0)}, options...)...)
 	games := []game{
 		{"Lumen Drift", "0100AB1200010000", "0100AB1200010000", "base", 0, "1.0.0", "nsp", 5000},
 		{"Lumen Drift", "0100AB1200010000", "0100AB1200010800", "update", 65536, "1.1.0", "nsz", 1200},
@@ -79,7 +88,7 @@ func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
 		if g.versionName != "" {
 			app.VersionName = &g.versionName
 		}
-		if _, err := lib.AddAppBytes(app, Blob(fmt.Sprintf("%sv%d", g.appID, g.code), g.size)); err != nil {
+		if _, err := addApp(lib, app, fmt.Sprintf("%sv%d", g.appID, g.code), g.size); err != nil {
 			return nil, err
 		}
 	}
@@ -104,7 +113,7 @@ func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
 		if v.format == "xcz" { // what the package itself says it is made for (SPEC.md § 6.1)
 			app.Consoles = strs("switch1", "switch2")
 		}
-		if _, err := lib.AddAppBytes(app, Blob(v.label, v.size)); err != nil {
+		if _, err := addApp(lib, app, v.label, v.size); err != nil {
 			return nil, err
 		}
 	}
@@ -115,7 +124,7 @@ func LibraryWith(mirror string) (*server.MemoryLibrary, error) {
 	if mirror != "" {
 		android.Mirrors = []lantern.Mirror{{URL: mirror}}
 	}
-	if _, err := lib.AddAppBytes(android, Blob("lumen-android", 2048)); err != nil {
+	if _, err := addApp(lib, android, "lumen-android", 2048); err != nil {
 		return nil, err
 	}
 	if err := addTitles(lib); err != nil {
@@ -333,24 +342,53 @@ type Credentials struct {
 }
 
 // User is the demo's account: it holds the scopes `library`, `saves`, `cheats`, `cheats.write`, `requests`, `admin`, `sync.read`,
-// `sync.write`, `account` and `messages`.
+// `sync.write`, `account`, `messages` and `app_backups`.
 const User = "lea"
 
-var demoScopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages"}
+var demoScopes = []string{"library", "saves", "cheats", "cheats.write", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"}
 
-// Accounts is a store with the demo's account and one device of it, whose token is bound to a key
-// made now, for the conformance suite's `--token` and `--key`.
+// Accounts is a store in memory with the demo's account and its device, as Pair makes them.
 func Accounts() (*server.MemoryAccounts, Credentials, error) {
-	accounts := server.NewMemoryAccounts(server.User{Name: User, Scopes: demoScopes})
+	accounts := server.NewMemoryAccounts()
+	creds, err := Pair(accounts)
+	return accounts, creds, err
+}
+
+// AccountStore is where Pair makes the demo's account: a server.MemoryAccounts, or a sqlitestore.Accounts.
+type AccountStore interface {
+	server.Accounts
+	server.AccountAdmin
+	AddToken(token, user, device string, scopes []string, opts server.IssueOptions) (*server.Device, error)
+}
+
+// Pair makes the demo's account in accounts, unless a former run did, and one device of it in place of that run's. The
+// device's token is bound to a key made now, for the conformance suite's `--token` and `--key`.
+func Pair(accounts AccountStore) (Credentials, error) {
+	const console = "Demo console"
+	ctx := context.Background()
+	if err := accounts.CreateUser(ctx, server.User{Name: User, Scopes: demoScopes}); err != nil && !errors.Is(err, server.ErrAccountExists) {
+		return Credentials{}, err
+	}
+	former, err := accounts.Devices(ctx, User)
+	if err != nil {
+		return Credentials{}, err
+	}
+	for _, d := range former {
+		if d.Name == console {
+			if _, err := accounts.Revoke(ctx, d.ID); err != nil {
+				return Credentials{}, err
+			}
+		}
+	}
 	key, err := lantern.GenerateSigningKey()
 	if err != nil {
-		return nil, Credentials{}, err
+		return Credentials{}, err
 	}
 	token := server.NewToken()
-	if _, err := accounts.AddToken(token, User, "Demo console", demoScopes, server.IssueOptions{Key: key.Public()}); err != nil {
-		return nil, Credentials{}, err
+	if _, err := accounts.AddToken(token, User, console, demoScopes, server.IssueOptions{Key: key.Public()}); err != nil {
+		return Credentials{}, err
 	}
-	return accounts, Credentials{Token: token, Key: key}, nil
+	return Credentials{Token: token, Key: key}, nil
 }
 
 // GrantKey is the demo's grant key (SPEC.md § 19.3): made from a fixed seed, so that its public key is the same on each
@@ -385,14 +423,23 @@ func About() *server.ServerAbout {
 
 // Serve gives opts what the demo offers beyond the library: the events (a line on a stream every 5 seconds at least, which
 // keeps a conformance run short), grants for peers, what the server says of itself and, with accounts, the sync data,
-// the activity and the messages kept in memory.
+// the activity, the messages, the apps' own backups, the telemetry, of which it makes every use, and the permits for when
+// it is away, kept in memory.
+// Its line for files has room for everyone, unless opts has another one.
 func Serve(opts *server.Options, withAccounts bool) {
 	opts.Events = &server.EventOptions{Heartbeat: 5, Wait: 30}
 	opts.GrantKey = GrantKey()
 	opts.About = About()
+	if opts.Queue == nil {
+		opts.Queue = NewLine(1000, 0, nil)
+	}
 	if withAccounts {
 		opts.Sync = server.NewMemorySync(0)
 		opts.Activity, opts.Messages = server.NewMemoryActivity(), server.NewMemoryMessages()
+		opts.MessageParts = server.AllMessageParts()
+		opts.AppBackups, opts.AppBackupsMode = server.NewMemoryAppBackups(), server.AppBackupsOpen
+		opts.Telemetry, opts.TelemetrySettings = server.NewMemoryTelemetry(), server.TelemetrySettings{Uses: lantern.TelemetryUses}
+		opts.Offline, opts.OfflineSettings = server.NewMemoryOfflineStore(), server.OfflineSettings{Peers: true}
 	}
 }
 
@@ -427,3 +474,47 @@ func NewMirror() (*Mirror, error) {
 
 // URL is the address of the Android app's file at the mirror, when the mirror listens at origin (http://127.0.0.1:8092).
 func (m *Mirror) URL(origin string) string { return origin + m.file }
+
+// Blobs is a mirror that the demo server names in its grants (SPEC.md § 19.7): it serves the files of lib at
+// /blobs/sha256/{hex} to whoever holds a grant of the server uid, signed by GrantKey, and refuses the others.
+func Blobs(lib *server.MemoryLibrary, uid string) http.Handler {
+	keys := map[string]string{uid: base64.StdEncoding.EncodeToString(GrantKey().Public().(ed25519.PublicKey))}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /blobs/sha256/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		sha := r.PathValue("sha")
+		grant := lantern.VerifyGrant(r.Header.Get(lantern.GrantHeader), keys, time.Now().Unix())
+		if grant == nil || grant.SHA256 != sha {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"schema":1,"status":403,"code":"forbidden","title":"This file needs a grant"}`)
+			return
+		}
+		apps, err := lib.Apps(r.Context())
+		if err != nil {
+			http.Error(w, "", http.StatusInternalServerError)
+			return
+		}
+		for _, a := range apps {
+			if a.SHA256 != sha {
+				continue
+			}
+			file, err := lib.File(r.Context(), a.File[strings.LastIndexByte(a.File, '/')+1:])
+			if err != nil {
+				break
+			}
+			body, err := file.Open()
+			if err != nil {
+				break
+			}
+			defer body.Close()
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if sum, err := hex.DecodeString(sha); err == nil {
+				w.Header().Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum)+":")
+			}
+			http.ServeContent(w, r, "", time.Time{}, body)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	return mux
+}

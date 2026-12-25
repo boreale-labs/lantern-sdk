@@ -1,5 +1,5 @@
 # The Lantern SDK's website (site/README.md) on GitHub Pages, its source
-# GitHub Actions (Settings › Pages): one page in the fifteen languages of
+# GitHub Actions (Settings › Pages): three pages in the fifteen languages of
 # Boréale's sites, built from sdk.json. Published at each push to main
 # touching it, and on demand; a pull request only builds and checks it.
 #
@@ -15,9 +15,9 @@ name: site
 on:
   push:
     branches: [ main ]
-    paths: [ "site/**", "sdk.json", "tools/build_site.py", "tools/check_site.py", "tools/build_playground.mjs", "typescript/src/**", "library/boreale-site", ".gitmodules", ".github/workflows/site.yml" ]
+    paths: [ "site/**", "sdk.json", "tools/build_site.py", "tools/site_workshop.py", "tools/check_site.py", "tools/build_playground.mjs", "typescript/src/**", "library/boreale-site", ".gitmodules", ".github/workflows/site.yml" ]
   pull_request:
-    paths: [ "site/**", "sdk.json", "tools/build_site.py", "tools/check_site.py", "tools/build_playground.mjs", "typescript/src/**", "library/boreale-site", ".gitmodules", ".github/workflows/site.yml" ]
+    paths: [ "site/**", "sdk.json", "tools/build_site.py", "tools/site_workshop.py", "tools/check_site.py", "tools/build_playground.mjs", "typescript/src/**", "library/boreale-site", ".gitmodules", ".github/workflows/site.yml" ]
   workflow_dispatch:
 
 permissions:
@@ -32,11 +32,12 @@ jobs:
     permissions:
       contents: read
       pages: read   # asked by the reusable workflow (the site's address)
-    uses: boreale-labs/boreale-site/.github/workflows/site.yml@cc706c1da4118d9b23fbca64fc1c94a59406b3f6 # v1.3.0
+    uses: boreale-labs/boreale-site/.github/workflows/site.yml@c589c244b172a0ee092d356b2b019bd4e5235a4a # main after #73
     with:
       build: python3 tools/build_site.py build
       # Their links, catalogs and Content-Security-Policy.
       check: python3 tools/check_site.py build
+      browsers: '["chromium", "firefox", "webkit"]'
       pages_artifact: ${{ github.event_name != 'pull_request' }}
 
   deploy:

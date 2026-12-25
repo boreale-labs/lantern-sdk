@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 JigSawFr
 // SPDX-License-Identifier: MIT
 
-/// Differential updates (SPEC.md § 22): the chunker `lantern-cdc-1` (§ 22.2),
-/// a file's chunk index (§ 22.1), the checks a client makes before it uses one
-/// (§ 22.3, L-22.3-1), and the plan of what to take from the bytes the client
-/// holds (its seeds) and what to read.
+/// Differential updates (SPEC.md § 22): the chunkers `lantern-cdc-1` (§ 22.2)
+/// and `lantern-fixed-1` (§ 22.4), a file's chunk index (§ 22.1), the checks a
+/// client makes before it uses one (§ 22.3, L-22.3-1), the plan of what to take
+/// from the bytes the client holds (its seeds) and what to read, and
+/// [checkedChunks], which gives a file chunk by chunk as it comes (§ 22.5).
 ///
 /// The library does no input or output: a client reads the ranges through
 /// `Client.downloadWithSeeds`, or through its own `read` callback to
@@ -20,7 +21,9 @@
 /// the cuts are the same on the web, where an integer is not 64 bits wide.
 library;
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'canonical.dart';
@@ -31,8 +34,16 @@ import 'generated/models.dart' show ChunksRef;
 import 'limits.dart' as limits;
 import 'vocabulary.dart' show isLowerSha256;
 
-/// The chunker this library knows (SPEC.md § 22.2).
+/// The chunker that cuts a file by its content (SPEC.md § 22.2), so that two
+/// versions share chunks.
 const String chunkerAlgorithm = 'lantern-cdc-1';
+
+/// The fixed chunker of SPEC.md § 22.4: every chunk is of its size but the
+/// last.
+const String fixedChunkerAlgorithm = 'lantern-fixed-1';
+
+/// The size the fixed chunker is best given (SPEC.md § 22.4): 4 MiB.
+const int fixedChunkSize = 4 << 20;
 
 /// The `schema` of the chunk indexes this library reads and writes.
 const int chunkIndexSchema = 1;
@@ -175,6 +186,18 @@ List<Cut> cutFile(Uint8List data, int size) {
   return out;
 }
 
+/// The chunks of [data] for the fixed chunker of [size] (SPEC.md § 22.4).
+List<Cut> _cutFixed(Uint8List data, int size) => [
+  for (var at = 0; at < data.length; at += size)
+    Cut(at, min(size, data.length - at)),
+];
+
+List<Cut> _cut(Uint8List data, String alg, int size) => switch (alg) {
+  chunkerAlgorithm => cutFile(data, size),
+  fixedChunkerAlgorithm when validChunkerSize(size) => _cutFixed(data, size),
+  _ => throw _unusable('a chunker this client does not know'),
+};
+
 /// The chunker's size a server may choose for a file of [length] bytes (SPEC.md
 /// § 22.1): the smallest from 64 KiB whose chunks stay about 16,384 and,
 /// whatever the bytes, within the limit of 100,000; `null` for a file too large
@@ -217,6 +240,9 @@ final class ChunkList {
   /// The file's size.
   final int size;
 
+  /// The chunker: [chunkerAlgorithm] or [fixedChunkerAlgorithm].
+  final String alg;
+
   /// The chunker's size.
   final int chunkerSize;
 
@@ -229,6 +255,18 @@ final class ChunkList {
     required this.size,
     required this.chunkerSize,
     required this.chunks,
+    this.alg = chunkerAlgorithm,
+  });
+
+  /// Its canonical bytes (SPEC.md § 2.3).
+  Uint8List _bytes() => canonicalBytes(<String, Object?>{
+    'schema': chunkIndexSchema,
+    'sha256': sha256,
+    'size': size,
+    'chunker': <String, Object?>{'alg': alg, 'size': chunkerSize},
+    'chunks': [
+      for (final c in chunks) <Object?>[c.size, c.sha256],
+    ],
   });
 }
 
@@ -258,16 +296,60 @@ final class ChunkList {
     chunkerSize: chosen,
     chunks: entries,
   );
-  final raw = canonicalBytes(<String, Object?>{
-    'schema': chunkIndexSchema,
-    'sha256': list.sha256,
-    'size': list.size,
-    'chunker': <String, Object?>{'alg': chunkerAlgorithm, 'size': chosen},
-    'chunks': [
-      for (final c in entries) <Object?>[c.size, c.sha256],
-    ],
-  });
-  return (list, raw);
+  return (list, list._bytes());
+}
+
+/// The chunk index of a file cut by the fixed chunker (SPEC.md § 22.4), and its
+/// canonical bytes, as [buildChunkIndex] gives them. [file] is read once, a
+/// chunk held at a time: it costs no more than the file's SHA-256, which the
+/// index gives too. It is the index of a file whose versions share nothing (an
+/// installer checks it as it comes, § 22.5): an update saves nothing by it.
+///
+/// Throws a [DocumentException] for a [size] a chunker does not have, or a file
+/// of more than 100,000 chunks; any error of [file].
+Future<(ChunkList, Uint8List)> buildFixedIndex(
+  Stream<List<int>> file, [
+  int size = fixedChunkSize,
+]) async {
+  chunkBounds(size);
+  final entries = <ChunkEntry>[];
+  final whole = Sha256Sink();
+  var total = 0;
+  var chunk = Sha256Sink();
+  var held = 0;
+  void close() {
+    if (entries.length == limits.chunks) {
+      throw const DocumentException('a file too large for a chunk index');
+    }
+    entries.add(ChunkEntry(held, chunk.closeHex()));
+    chunk = Sha256Sink();
+    held = 0;
+  }
+
+  await for (final data in file) {
+    whole.add(data);
+    total += data.length;
+    for (var at = 0; at < data.length;) {
+      final n = min(size - held, data.length - at);
+      chunk.add(data.sublist(at, at + n));
+      held += n;
+      at += n;
+      if (held == size) {
+        close();
+      }
+    }
+  }
+  if (held > 0) {
+    close();
+  }
+  final list = ChunkList(
+    sha256: whole.closeHex(),
+    size: total,
+    alg: fixedChunkerAlgorithm,
+    chunkerSize: size,
+    chunks: entries,
+  );
+  return (list, list._bytes());
 }
 
 /// An app's or package's `chunks`: where the index is, and its size and
@@ -279,7 +361,8 @@ ChunksRef chunksRefFor(String url, Uint8List index) =>
 /// bytes [raw] it read at `reference.url` (SPEC.md § 22.3, L-22.3-1): their
 /// size and SHA-256 those of [reference], a document of `schema` 1 (above it:
 /// absent), naming that file, by a chunker it knows, with chunks of 1 byte to
-/// the chunker's `max` whose sizes add up to the file's, 100,000 at most, their
+/// the chunker's `max` (with `lantern-fixed-1`, of its very size but the last,
+/// § 22.4) whose sizes add up to the file's, 100,000 at most, their
 /// SHA-256 in lower case.
 ///
 /// Throws a [DocumentException] for an index a client cannot use: it reads the
@@ -320,7 +403,7 @@ ChunkList readChunkIndex(
   final chunkerSizeValue = chunker is Map<Object?, Object?>
       ? chunker['size']
       : null;
-  if (alg != chunkerAlgorithm ||
+  if ((alg != chunkerAlgorithm && alg != fixedChunkerAlgorithm) ||
       chunkerSizeValue is! int ||
       !validChunkerSize(chunkerSizeValue)) {
     throw _unusable('a chunker this client does not know');
@@ -332,7 +415,8 @@ ChunkList readChunkIndex(
   if (entries is! List<Object?> || entries.length > limits.chunks) {
     throw _unusable('chunks: a list of ${limits.chunks} at most');
   }
-  final max = chunkBounds(chunkerSizeValue).max;
+  final fixed = alg == fixedChunkerAlgorithm;
+  final max = fixed ? chunkerSizeValue : chunkBounds(chunkerSizeValue).max;
   final chunks = <ChunkEntry>[];
   var total = 0;
   for (final entry in entries) {
@@ -347,6 +431,9 @@ ChunkList readChunkIndex(
     if (n < 1 || n > max || !isLowerSha256(hash)) {
       throw _unusable('a chunk of another form');
     }
+    if (fixed && n != max && chunks.length != entries.length - 1) {
+      throw _unusable("a chunk that is not of the fixed chunker's size");
+    }
     total += n;
     chunks.add(ChunkEntry(n, hash));
   }
@@ -356,6 +443,7 @@ ChunkList readChunkIndex(
   return ChunkList(
     sha256: sha256,
     size: size,
+    alg: fixed ? fixedChunkerAlgorithm : chunkerAlgorithm,
     chunkerSize: chunkerSizeValue,
     chunks: chunks,
   );
@@ -406,12 +494,17 @@ final class PlanEntry {
   const PlanEntry(this.offset, this.length, this.sha256, this.piece);
 }
 
-/// Where each chunk of a seed is: SHA-256 to the first place of those bytes.
+/// Where each chunk of a seed is, cut by the chunker [alg] of [size]: SHA-256 to
+/// the first place of those bytes.
 ///
 /// Throws a [DocumentException] for a [size] the chunker does not have.
-Map<String, Cut> seedChunks(Uint8List seed, int size) {
+Map<String, Cut> seedChunks(
+  Uint8List seed,
+  int size, [
+  String alg = chunkerAlgorithm,
+]) {
   final out = <String, Cut>{};
-  for (final cut in cutFile(seed, size)) {
+  for (final cut in _cut(seed, alg, size)) {
     final hash = sha256Hex(
       Uint8List.sublistView(seed, cut.offset, cut.offset + cut.length),
     );
@@ -426,7 +519,9 @@ Map<String, Cut> seedChunks(Uint8List seed, int size) {
 ///
 /// Throws a [DocumentException] for a chunker size the library does not have.
 List<PlanEntry> deltaPlan(ChunkList index, List<Uint8List> seeds) {
-  final found = [for (final seed in seeds) seedChunks(seed, index.chunkerSize)];
+  final found = [
+    for (final seed in seeds) seedChunks(seed, index.chunkerSize, index.alg),
+  ];
   final plan = <PlanEntry>[];
   var offset = 0;
   for (final chunk in index.chunks) {
@@ -574,4 +669,131 @@ Future<void> assemble(
       'the file put together ($written bytes) does not match its sha256',
     );
   }
+}
+
+/// A file checked chunk by chunk as it comes (SPEC.md § 22.5): it gives a chunk
+/// once it holds the whole of it and its SHA-256 is right, never before
+/// (L-22.5-1, L-22.5-2). [checkedChunks] does it of a stream.
+final class CheckedChunks {
+  final List<ChunkEntry> _chunks;
+  final String? _sha256;
+
+  // The chunk that comes, what is held of it, and what was given before it.
+  int _at = 0;
+  Uint8List? _held;
+  int _filled = 0;
+  int _offset;
+  final Sha256Sink _whole = Sha256Sink();
+
+  /// A check of the file [index] describes.
+  CheckedChunks(ChunkList index)
+    : _chunks = index.chunks,
+      _sha256 = index.sha256,
+      _offset = 0;
+
+  /// A check of the chunks of [index] that start from [start] on and before
+  /// [end]: those of a part of the file, [start] a chunk's first byte.
+  CheckedChunks.part(ChunkList index, int start, int end)
+    : _chunks = _between(index.chunks, start, end),
+      _sha256 = null,
+      _offset = start;
+
+  static List<ChunkEntry> _between(List<ChunkEntry> all, int start, int end) {
+    final out = <ChunkEntry>[];
+    var at = 0;
+    for (final chunk in all) {
+      if (at >= start && at < end) {
+        out.add(chunk);
+      }
+      at += chunk.size;
+    }
+    return out;
+  }
+
+  /// Where the bytes given so far end, each checked: where to read on after a
+  /// source failed.
+  int get offset => _offset;
+
+  /// Takes from [data], from [at] on, what the chunk that comes lacks: the
+  /// chunk once it is whole and right, else `null`, and where to go on in
+  /// [data].
+  ///
+  /// Throws an [IntegrityException] for a chunk that does not match, of which
+  /// nothing is given (L-22.5-4), and for more bytes than the file's: read on
+  /// from [offset], elsewhere.
+  (Uint8List?, int) take(List<int> data, int at) {
+    if (_at == _chunks.length) {
+      throw _refused("more bytes than the file's size");
+    }
+    final entry = _chunks[_at];
+    final held = _held ??= Uint8List(entry.size);
+    final n = min(entry.size - _filled, data.length - at);
+    held.setRange(_filled, _filled + n, data, at);
+    _filled += n;
+    if (_filled < entry.size) {
+      return (null, at + n);
+    }
+    forget();
+    if (sha256Hex(held) != entry.sha256) {
+      throw _refused('the chunk at $_offset does not match its SHA-256');
+    }
+    _whole.add(held);
+    _offset += entry.size;
+    _at++;
+    return (held, at + n);
+  }
+
+  /// Forgets what is held of a chunk that did not come whole.
+  void forget() {
+    _held = null;
+    _filled = 0;
+  }
+
+  /// Where the chunks that hold the next [limit] bytes end, one chunk at least.
+  int endOf(int limit) {
+    var end = _offset;
+    for (var i = _at; i < _chunks.length && end - _offset < limit; i++) {
+      end += _chunks[i].size;
+    }
+    return end;
+  }
+
+  /// Checks that the whole file came and is the index's; once.
+  ///
+  /// Throws an [IntegrityException] when it is not: what was installed of it is
+  /// to be undone (L-22.5-3).
+  void finish() {
+    if (_at < _chunks.length || _filled > 0) {
+      throw _refused('the file stops after $_offset bytes');
+    }
+    if (_sha256 != null && _whole.closeHex() != _sha256) {
+      throw _refused('the file its chunks make does not match its sha256');
+    }
+  }
+}
+
+/// The file [index] describes, from the bytes [file] gives of it, a checked
+/// chunk at a time, for an installer that takes it as it comes (SPEC.md
+/// § 22.5). Nothing is final before the stream is done: only then was the whole
+/// file checked too (L-22.5-3).
+///
+/// The stream ends with an [IntegrityException] for a chunk that does not match,
+/// of which nothing is given (L-22.5-4), for a file of another size, and at the
+/// end for one that is not its document's; with any error of [file].
+/// `Client.readChecked` reads on from another source instead.
+Stream<Uint8List> checkedChunks(
+  ChunkList index,
+  Stream<List<int>> file,
+) async* {
+  final check = CheckedChunks(index);
+  await for (final data in file) {
+    for (var at = 0; at < data.length;) {
+      final (chunk, next) = check.take(data, at);
+      at = next;
+      if (chunk != null) {
+        yield chunk;
+      }
+    }
+  }
+  check.finish();
 }

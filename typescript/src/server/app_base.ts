@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { SCHEMA } from "../base.ts";
 import { toBase64 } from "../bytes.ts";
 import * as ed25519 from "../ed25519.ts";
-import type { Homebrew, Rating } from "../generated/models.ts";
+import type { App, Homebrew, Maintenance as MaintenanceDocument, Rating, Section } from "../generated/models.ts";
 import { packagesOf } from "../homebrew.ts";
+import { canWait, QUEUE_HEADER } from "../line.ts";
 import * as ratings from "../ratings.ts";
 import * as sig from "../signatures.ts";
 import { short } from "../spki.ts";
+import { RANKINGS } from "../telemetry.ts";
 import { FAMILIES } from "../vocabulary.ts";
 import { inLanguage, type LocalText, languageOf, type ServerAbout } from "./about.ts";
 import { type Accounts, type Device, utc } from "./accounts.ts";
@@ -19,6 +21,14 @@ import {
   newActivityId,
   type StoredActivity,
 } from "./activity.ts";
+import {
+  APP_BACKUPS_MODES,
+  type AppBackupLimits,
+  type AppBackupStore,
+  type AppBackupsMode,
+  appBackupLimits,
+  MemoryAppBackupStore,
+} from "./app_backups.ts";
 import {
   ACCOUNT_FAMILIES,
   CHEAT_BODY,
@@ -57,6 +67,9 @@ import {
   unauthorized,
 } from "./http.ts";
 import type { Account, Authenticate, Library } from "./library.ts";
+import { type FileLine, type LineCaller, type LineFile, queuedProblem } from "./line.ts";
+import { Maintenance } from "./maintenance.ts";
+import { type MessageParts, partsLimits, partsOffered } from "./message_parts.ts";
 import {
   MemoryMessageStore,
   type MessageLimits,
@@ -64,11 +77,25 @@ import {
   messageLimits,
   type StoredMessage,
 } from "./messages.ts";
+import { MemoryOfflineStore, type MirrorNamer, OfflineSettings, Permits } from "./offline.ts";
+import type { Pacer } from "./pace.ts";
 import { Cursors, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
-import { approvalPage, Limiter, PairingDesk, slowDown } from "./pairing.ts";
+import { approvalPage, Limiter, limiterKey, PairingDesk, slowDown } from "./pairing.ts";
+import {
+  FEWEST_APPS,
+  type GameDownload,
+  gameKey,
+  MOST_APPS,
+  type NamedGame,
+  RANKING_TITLES,
+  type Rankings,
+} from "./rankings.ts";
 import { MemoryRequestStore, type RequestStore } from "./requests.ts";
 import { MemorySaveStore, type SaveStore } from "./saves.ts";
+import type { SourceNamer } from "./sources.ts";
 import { MemorySyncStore, type SyncStore } from "./sync.ts";
+import { MemoryTelemetryStore, TELEMETRY_MOST, TelemetryRecords } from "./telemetry.ts";
+import { Underway } from "./underway.ts";
 
 /** What a file is of: an app's title, or a homebrew. */
 type Downloaded = Pick<NewActivity, "platform" | "titleId" | "homebrew" | "name">;
@@ -105,8 +132,13 @@ export abstract class AppBase {
   readonly pairLimiter = new Limiter(30, 60);
   /** Wrong invitation codes per address. */
   readonly attempts = new Limiter(10, 600);
+  /** What the server's owner plans, starts and ends (SPEC.md § 4.4), while the server runs too. */
+  readonly maintenance: Maintenance;
+  /** The event of the last change of the maintenance, once written. */
+  #maintenanceTold: Promise<void> = Promise.resolve();
   /** The journal of events, when the family `events` is on. */
   readonly hub: EventHub | undefined;
+  protected readonly underway = new Underway();
   readonly streams: Streams;
   readonly syncStore: SyncStore | undefined;
   readonly syncItems: number;
@@ -123,6 +155,13 @@ export abstract class AppBase {
   readonly activityDays: number;
   readonly messageStore: MessageStore | undefined;
   readonly messageLimits: MessageLimits;
+  /** The apps' own backups (SPEC.md § 9.5); undefined without a store. */
+  readonly appBackupStore: AppBackupStore | undefined;
+  readonly appBackupLimits: AppBackupLimits;
+  /** The accounts' telemetry (SPEC.md § 5.10), for this server's own pages too; undefined without a store. */
+  readonly telemetry: TelemetryRecords | undefined;
+  /** What the rankings are called, by kind. */
+  readonly rankingTitles: Readonly<Record<string, LocalText>>;
   protected readonly messageMinute: Limiter;
   protected readonly messageDay: Limiter;
   /** The devices whose `lastUsed` is this minute already. */
@@ -130,11 +169,24 @@ export abstract class AppBase {
   readonly #purged = new Map<string, number>();
   readonly #fileOf = new Map<string, Downloaded>();
   #messageWrites: Promise<unknown> = Promise.resolve();
+  #messageParts: Readonly<MessageParts>;
+  #appBackupWrites: Promise<unknown> = Promise.resolve();
+  #appBackupsMode: AppBackupsMode = "off";
   /** The origins whose pages may read this server (SPEC.md § 2.5), `*` for every one. */
   readonly corsOrigins: ReadonlySet<string>;
   /** The routes going away (SPEC.md § 3.4), by path below the base. */
   readonly deprecated: ReadonlyMap<string, Deprecated>;
   protected readonly grantKey: Promise<ed25519.KeyPair> | undefined;
+  /** Names the mirrors of a grant's answer (SPEC.md § 19.7). */
+  protected readonly sourceNamer: SourceNamer | undefined;
+  protected readonly pacer: Pacer | undefined;
+  /** Who waits for the bytes of a file (SPEC.md § 25): undefined, nobody does. It may be set while the server runs. */
+  queue: FileLine | undefined;
+  /** What it signs for when it is away (SPEC.md § 27), and its `settings`; undefined without a store. */
+  readonly permits: Permits | undefined;
+  /** As their options: they may be set while the server runs. */
+  offlineMirrors: MirrorNamer | undefined;
+  offlineAway: LanternAppOptions["offlineAway"];
   protected readonly open = new Map<string, number>();
   onError: (error: unknown) => void;
 
@@ -142,6 +194,12 @@ export abstract class AppBase {
     const skew = options.skew ?? sig.SKEW;
     if (skew < sig.SKEW_RANGE[0] || skew > sig.SKEW_RANGE[1])
       throw new RangeError("skew is 60 to 900 seconds (SPEC.md § 5.4)");
+    const nonceLimit = options.nonceLimit ?? 200_000;
+    if (!Number.isSafeInteger(nonceLimit) || nonceLimit < 1)
+      throw new RangeError("nonceLimit is a whole number from 1");
+    const nonceNetworkLimit = options.nonceNetworkLimit ?? Math.max(1, Math.floor(nonceLimit / 4));
+    if (!Number.isSafeInteger(nonceNetworkLimit) || nonceNetworkLimit < 1)
+      throw new RangeError("nonceNetworkLimit is a whole number from 1");
     if (options.accounts !== undefined && options.authenticate !== undefined)
       throw new TypeError("accounts or authenticate, not both");
     const base = options.base ?? "/api/lantern";
@@ -173,7 +231,13 @@ export abstract class AppBase {
     this.scheme = options.scheme;
     this.hsts = options.hsts ?? options.scheme === "https";
     this.pairPage = options.pairPage;
-    this.nonces = new sig.NonceCache(2 * skew, 200_000, undefined, 20_000);
+    this.nonces = new sig.NonceCache(
+      2 * skew,
+      nonceLimit,
+      undefined,
+      Math.max(1, Math.floor(nonceLimit / 10)),
+      nonceNetworkLimit,
+    );
     this.desk =
       options.accounts !== undefined
         ? new PairingDesk(options.accounts, {
@@ -201,6 +265,14 @@ export abstract class AppBase {
     if (st.wait < 30 || st.wait > 300) throw new RangeError("wait is 30 to 300 seconds (SPEC.md § 18.4)");
     if (!Number.isInteger(st.streams) || st.streams < 1) throw new RangeError("streams is 1 or more");
     this.hub = ev !== undefined ? (ev.hub ?? new EventHub()) : undefined;
+    this.maintenance = options.maintenance ?? new Maintenance();
+    if (this.hub !== undefined)
+      this.maintenance.listen((active, spread) => {
+        // One after the other, and before any answer says it: route() waits for it.
+        this.#maintenanceTold = this.#maintenanceTold
+          .then(async () => void this.hub?.emit("maintenance", { active, spread }, {}, [], await this.position()))
+          .catch((e) => this.onError(e));
+      });
     this.syncStore = options.sync === true ? new MemorySyncStore() : options.sync;
     this.syncItems = options.syncItems ?? 10000;
     if (this.syncItems < 1 || this.syncItems > 100000) throw new RangeError("syncItems is 1 to 100,000 (SPEC.md § 13)");
@@ -214,6 +286,17 @@ export abstract class AppBase {
           : ed25519.generate()
         : undefined;
     this.grantKey?.catch(() => undefined);
+    this.sourceNamer = options.peers?.sources;
+    if (options.offline !== undefined) {
+      if (options.accounts === undefined || this.grantKey === undefined || options.peers?.seed === undefined)
+        throw new TypeError("offline needs accounts, and peers with a seed: a permit outlives a restart");
+      const store = options.offline === true ? new MemoryOfflineStore() : options.offline;
+      this.permits = new Permits(store, options.offlineSettings ?? new OfflineSettings(), this.uid, this.grantKey);
+    }
+    this.offlineMirrors = options.offlineMirrors;
+    this.offlineAway = options.offlineAway;
+    this.pacer = options.pace;
+    this.queue = options.queue;
     this.saveStore = options.saves === true ? new MemorySaveStore() : options.saves;
     this.saveSize = options.saveSize ?? 1 << 30;
     this.saveBody = options.saveBody ?? Math.min(4 << 20, this.saveSize);
@@ -241,6 +324,38 @@ export abstract class AppBase {
     this.messageLimits = messageLimits(options.messageLimits);
     this.messageMinute = new Limiter(this.messageLimits.perMinute, 60);
     this.messageDay = new Limiter(this.messageLimits.perDay, 86400);
+    this.#messageParts = partsOffered(options.messageParts);
+    if (options.appBackups !== undefined && options.accounts === undefined)
+      throw new TypeError("appBackups are an account's: give accounts too");
+    this.appBackupStore = options.appBackups === true ? new MemoryAppBackupStore() : options.appBackups;
+    this.appBackupLimits = appBackupLimits(options.appBackupLimits);
+    this.appBackupsMode = options.appBackupsMode ?? "off";
+    const { accounts } = options;
+    if (options.telemetry !== undefined && accounts === undefined)
+      throw new TypeError("telemetry is an account's: give accounts too");
+    if (options.telemetry === undefined && options.telemetrySettings !== undefined)
+      throw new TypeError("telemetrySettings needs telemetry, a store");
+    if (options.telemetry !== undefined && accounts !== undefined)
+      this.telemetry = new TelemetryRecords(
+        options.telemetry === true ? new MemoryTelemetryStore() : options.telemetry,
+        {
+          devices: async (user) => new Set((await accounts.devices(user)).map((d) => d.id)),
+          exists: async (user) => (await accounts.user(user)) !== undefined,
+          // The telemetry's turn is therefore always taken before the messages' (writingMessages()), never after.
+          unchosen: async (entry) => {
+            if (this.messageStore !== undefined) await this.writingMessages(async () => this.messages.untarget(entry));
+          },
+        },
+        options.telemetrySettings,
+      );
+    const kinds: readonly string[] = RANKINGS;
+    if (Object.keys(options.rankingTitles ?? {}).some((kind) => !kinds.includes(kind)))
+      throw new RangeError(`rankingTitles are of ${RANKINGS.join(", ")}`);
+    this.rankingTitles = { ...RANKING_TITLES, ...options.rankingTitles };
+    void this.stopUnsharedViews().catch((e) => this.onError(e));
+    if (this.messageStore !== undefined && this.telemetry === undefined)
+      // Nothing is shared any more (L-5.9-51).
+      void this.writingMessages(async () => this.messages.untarget()).catch((e) => this.onError(e));
     for (const origin of options.corsOrigins ?? []) {
       if (origin !== "*" && !ORIGIN.test(origin))
         throw new RangeError(
@@ -254,14 +369,60 @@ export abstract class AppBase {
   }
 
   /**
+   * What the administrators' messages may hold beyond a text (SPEC.md § 5.9), and whether views are taken:
+   * `setMessageParts()` changes it.
+   */
+  get messageParts(): Readonly<MessageParts> {
+    return this.#messageParts;
+  }
+
+  /**
+   * Sets `messageParts` while the server runs, as its option does (undefined: a text alone). A part turned off leaves
+   * every message at once, those written before included (L-5.9-25); turning `views` off erases every view and every
+   * agreement to give them (L-5.9-58), done when the promise settles. It rejects with a RangeError, and nothing
+   * changes, outside § 5.9.
+   */
+  async setMessageParts(parts?: Partial<MessageParts> | true): Promise<void> {
+    this.#messageParts = partsOffered(parts);
+    await this.stopUnsharedViews();
+  }
+
+  /**
+   * What the server's owner says of the apps' own backups (SPEC.md § 9.5): `off` (the family is at 0, what is kept
+   * stays and is given to nobody), `open`, or `closed` (no new one; those kept are listed, given and erased). It may
+   * be set while the server runs.
+   */
+  get appBackupsMode(): AppBackupsMode {
+    return this.#appBackupsMode;
+  }
+
+  set appBackupsMode(mode: AppBackupsMode) {
+    if (!APP_BACKUPS_MODES.includes(mode)) throw new RangeError("appBackupsMode is off, open or closed");
+    if (mode !== "off" && this.appBackupStore === undefined)
+      throw new TypeError("appBackupsMode needs appBackups, a store");
+    this.#appBackupsMode = mode;
+  }
+
+  /** Erases every view when none is taken (L-5.9-58). */
+  private async stopUnsharedViews(): Promise<void> {
+    if (this.messageStore !== undefined && !this.#messageParts.views)
+      await this.writingMessages(async () => this.messages.stopViews());
+  }
+
+  /**
    * The largest request body the adapters read (beyond it, 413): a request
    * document's, a cheat set's when the library writes them, a backup's in one
-   * request and an upload's chunk when saves are on.
+   * request and an upload's chunk when saves are on, an app's own backup when
+   * they are kept.
    */
   get bodyLimit(): number {
     let limit = BODY_LIMIT;
     if (this.library.writeCheat !== undefined) limit = Math.max(limit, CHEAT_BODY);
     if (this.saveStore !== undefined) limit = Math.max(limit, this.saveBody, this.saveChunk);
+    // Whatever the mode, which may change while the server runs.
+    if (this.appBackupStore !== undefined) limit = Math.max(limit, this.appBackupLimits.size);
+    // The most its settings, which may change while the server runs, can say.
+    if (this.telemetry !== undefined) limit = Math.max(limit, TELEMETRY_MOST);
     return limit + 1024;
   }
 
@@ -278,8 +439,18 @@ export abstract class AppBase {
    * Its scope is its type's (EVENT_SCOPES) unless `audience.scope` says.
    */
   async emit(event: string, data: Record<string, unknown>, audience: Audience = {}): Promise<void> {
-    if (this.hub === undefined) return;
-    this.hub.emit(event, data, audience, [], await this.position());
+    const { hub } = this;
+    if (hub === undefined) return;
+    await this.underway.run(async () => {
+      const position = await this.position();
+      if (audience.user === undefined || (await this.remains(audience.user)))
+        hub.emit(event, data, audience, [], position);
+    });
+  }
+
+  /** Whether something may still be kept for `user`: not for an account deleted meanwhile (L-5.7-7). */
+  private async remains(user: string): Promise<boolean> {
+    return this.accounts === undefined || (await this.accounts.user(user)) !== undefined;
   }
 
   /**
@@ -323,22 +494,31 @@ export abstract class AppBase {
     return v;
   }
 
-  /** The events after `after` this caller may see (§ 18.2), each with its data for it. */
+  /**
+   * The events after `after` this caller may see (§ 18.2), each with its data for it. `key`: the device that listens, as
+   * the line for files names it: a turn is told to it alone.
+   */
   protected async visible(
     account: Account,
     platform: string | undefined,
     after: number,
+    key?: string,
   ): Promise<[HubEvent, Record<string, unknown>][]> {
     const hub = this.hub as EventHub;
     const out: [HubEvent, Record<string, unknown>][] = [];
     let hide: ((platform: string, titleId: string) => boolean) | undefined;
     for (const e of hub.after(after)) {
       if (e.event === "shutdown" || e.event === "ready") continue;
+      if (e.event === "maintenance") {
+        out.push([e, e.data]);
+        continue;
+      }
       if (e.event === "message") {
         const data = this.visibleMessage(account, e);
         if (data !== undefined) out.push([e, data]);
         continue;
       }
+      if (e.audience.caller !== undefined && e.audience.caller !== key) continue;
       const scope = e.audience.scope ?? EVENT_SCOPES[e.event];
       // The event `request` also goes to the scope admin, whoever's request it is (SPEC.md § 11, L-11-6).
       const adminSees = e.event === "request" && account.scopes.has("admin");
@@ -372,32 +552,40 @@ export abstract class AppBase {
   }
 
   /**
-   * The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an admin,
+   * The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own counts; to an admin,
    * with whose conversation it is, when a message was written.
    */
   private visibleMessage(account: Account, e: HubEvent): Record<string, unknown> | undefined {
     if (account.state === "frozen") return undefined;
-    const { unread: counts, ...data } = e.data;
-    const unread =
-      typeof counts === "object" && counts !== null && account.name !== undefined && Object.hasOwn(counts, account.name)
-        ? (counts as Record<string, unknown>)[account.name]
+    const { unread: counts, unread_quiet: quietCounts, ...data } = e.data;
+    const own = (of: unknown): unknown =>
+      typeof of === "object" && of !== null && account.name !== undefined && Object.hasOwn(of, account.name)
+        ? (of as Record<string, unknown>)[account.name]
         : undefined;
+    const unread = own(counts);
+    const quiet = own(quietCounts);
     const mine = unread !== undefined && account.scopes.has("messages");
     const admin = data["id"] !== undefined && account.scopes.has("admin");
     if (!mine && !admin) return undefined;
     if (admin && e.audience.user !== undefined) data["user"] = e.audience.user;
-    if (mine) data["unread"] = unread;
+    if (mine) {
+      data["unread"] = unread;
+      if (quiet !== undefined) data["unread_quiet"] = quiet;
+    }
     return data;
   }
 
-  /** Whether a stream's caller may still read events (§ 18.1, L-18.1-8): its token not revoked, its account not frozen nor gone. */
-  protected async stillAllowed(request: ServerRequest): Promise<Account | undefined> {
+  /**
+   * Whether a stream's caller may still read events (§ 18.1, L-18.1-8): its token not revoked, its account not frozen
+   * nor gone. It is still `caller` while a maintenance keeps the accounts from being read: that refuses nobody.
+   */
+  protected async stillAllowed(request: ServerRequest, caller: Account): Promise<Account | undefined> {
     try {
       const account = await this.account(request);
       this.allow(account, "events");
       return account;
-    } catch {
-      return undefined;
+    } catch (e) {
+      return e instanceof HttpProblem && e.code === "maintenance" ? caller : undefined;
     }
   }
 
@@ -449,10 +637,16 @@ export abstract class AppBase {
         const readyAt = hub.after(last - 1).find((e) => e.seq === last)?.position ?? startPosition;
         yield encoder.encode(sseEvent(app.token(last, readyAt), "ready", { schema: SCHEMA }));
         const ends = Date.now() + app.streams.maxSeconds * 1000;
+        // `heartbeat` is the longest silence promised (L-18.1-6): the line leaves a fifth sooner, which leaves a slow
+        // machine and the network the time to carry it
+        const beating = app.streams.heartbeat * 1000 * 0.8;
         let beat = Date.now();
         while (!abort.signal.aborted) {
+          // Asked first: what announced it is among the events read next.
+          const over = app.closes(caller, "events");
+          await app.#maintenanceTold;
           const top = hub.seq;
-          for (const [e, data] of await app.visible(caller, platform, last)) {
+          for (const [e, data] of await app.visible(caller, platform, last, app.lineCaller(request, caller).key)) {
             if (e.seq > top) break;
             yield encoder.encode(sseEvent(app.token(e.seq, e.position), e.event, data));
             beat = Date.now();
@@ -472,15 +666,16 @@ export abstract class AppBase {
             );
             return;
           }
-          const still = await app.stillAllowed(request);
-          if (still === undefined) return;
-          caller = still;
-          if (Date.now() - beat >= app.streams.heartbeat * 1000) {
+          if (Date.now() - beat >= beating) {
             yield encoder.encode(": heartbeat\n\n");
             beat = Date.now();
           }
-          if (Date.now() >= ends) return;
-          await hub.wait(Math.max(50, app.streams.heartbeat * 1000 - (Date.now() - beat)), abort.signal);
+          if (over || Date.now() >= ends) return;
+          await hub.wait(Math.max(50, beating - (Date.now() - beat)), abort.signal);
+          // Before what came is written: it may be of an account made again with the name of the caller's
+          const still = await app.stillAllowed(request, caller);
+          if (still === undefined) return;
+          caller = still;
         }
       } finally {
         release();
@@ -643,6 +838,8 @@ export abstract class AppBase {
   async route(original: ServerRequest): Promise<ServerResponse> {
     const request = this.plainQuery(original);
     const path = request.path;
+    this.maintenance.follow();
+    await this.#maintenanceTold;
     if (this.verifyPath !== undefined && path === this.verifyPath) return this.approval(request);
     if (path === "/.well-known/lantern" || path === `${this.base}/v1` || path === `${this.base}/v1/`) {
       const account = await this.account(request);
@@ -660,6 +857,7 @@ export abstract class AppBase {
         r.pattern.every((p, i) => p === segments[i] || (p === "{}" && segments[i] !== "")),
     ).map((r) => ({ route: r, args: segments.filter((_, i) => r.pattern[i] === "{}") }));
     if (matched.length === 0) throw notFound("No such route on this server.");
+    if (matched.some((m) => m.route.family === "telemetry")) await this.telemetry?.refresh();
     matched = matched.filter((m) => this.offered(m.route.family));
     if (matched.length === 0) throw notFound("This server does not offer it.");
     // A literal segment beats a wildcard one: GET /homebrew/updates is the POST route's (405), not an entry named
@@ -673,12 +871,32 @@ export abstract class AppBase {
       if (!icon.route.methods.includes(request.method)) throw methodNotAllowed([...icon.route.methods]);
       return this.hServerIcon(request, icon.args[0] ?? "");
     }
+    // A long poll waits, and writes nothing; deleting an account waits for the others.
+    const waits = matched.some(
+      ({ route: { handler } }) =>
+        handler === "hEvents" ||
+        (handler === "hChanges" && request.query.has("wait")) ||
+        (handler === "hAdminUser" && request.method === "DELETE"),
+    );
+    const answer = (): Promise<ServerResponse> => this.answer(request, matched);
+    return waits ? answer() : this.underway.run(answer);
+  }
+
+  /** The answer of the route of `matched` that takes the request, for the caller its token says. */
+  private async answer(
+    request: ServerRequest,
+    matched: readonly { route: Route; args: string[] }[],
+  ): Promise<ServerResponse> {
     const account = await this.account(request);
     await this.checkSignature(request, account);
     await this.deviceUsed(account);
     const chosen = matched.find((m) => m.route.methods.includes(request.method));
     if (chosen === undefined) throw methodNotAllowed([...new Set(matched.flatMap((m) => m.route.methods))]);
-    this.allow(account, chosen.route.family);
+    let { family } = chosen.route;
+    if (family === "changes|events") family = request.query.has("wait") ? "events" : "changes";
+    this.allow(account, family);
+    // A file begun before the maintenance goes on: hFile() looks.
+    if (chosen.route.handler !== "hFile") this.checkOpen(request, account, family);
     const handler = (this as unknown as Record<string, Handler | undefined>)[chosen.route.handler] as Handler;
     return handler.call(this, request, account, chosen.args);
   }
@@ -698,6 +916,11 @@ export abstract class AppBase {
             .slice(space + 1)
             .trim();
     if (scheme.toLowerCase() !== "bearer" || !value) throw unauthorized("Send a token: Authorization: Bearer <token>.");
+    if (this.maintenance.planned?.accounts === false) {
+      const said = this.maintenance.document();
+      // Nobody can say what the token is worth: never 401 (L-4.4-5).
+      if (said?.active) throw AppBase.inMaintenance({ active: true, retry: said.retry as number });
+    }
     const account = this.accounts !== undefined ? await this.accountOf(value) : await this.authenticate?.(request);
     if (account === undefined) throw unauthorized("Unknown, revoked or expired token.", true);
     return account;
@@ -720,6 +943,99 @@ export abstract class AppBase {
     if (cap !== undefined) account.ratingCap = cap;
     account.deviceName = device.device;
     return account;
+  }
+
+  // Maintenance (SPEC.md § 4.4).
+
+  /**
+   * The handshake's `maintenance` as this caller reads it (undefined: nothing to say), and its text's language. To who
+   * is offered nothing beyond pairing, only that one is under way (L-4.4-6).
+   */
+  maintenanceFor(
+    account: Account,
+    languages: readonly string[] = [],
+  ): { said: MaintenanceDocument; language?: string } | undefined {
+    const planned = this.maintenance.planned;
+    const said = this.maintenance.document();
+    if (planned === undefined || said === undefined) return undefined;
+    const offered = Object.entries(this.features(account)).flatMap(([family, level]) => (level > 0 ? [family] : []));
+    if (offered.every((f) => f === "pairing" || f === "signatures"))
+      return said.active ? { said: { active: true, retry: said.retry as number } } : undefined;
+    if (said.active) {
+      const everything = planned.admin && account.scopes.has("admin");
+      said.open = offered.filter((f) => everything || planned.open.includes(f));
+    }
+    if (planned.text === undefined) return { said };
+    const language = languageOf(planned.text, languages, this.language);
+    said.text = inLanguage(planned.text, language);
+    return { said, language };
+  }
+
+  private static inMaintenance(said: MaintenanceDocument, language?: string): HttpProblem {
+    return new HttpProblem(503, "maintenance", said.text ?? "This server is in maintenance; try again later.", {
+      title: "Maintenance",
+      headers: { "Retry-After": String(said.retry) },
+      language,
+      members: { maintenance: said },
+    });
+  }
+
+  /** Whether a maintenance under way closes `family` to this caller. */
+  closes(account: Account, family: string): boolean {
+    const planned = this.maintenance.planned;
+    if (planned === undefined || !this.maintenance.active || (planned.admin && account.scopes.has("admin")))
+      return false;
+    return !planned.open.includes(family === "sign_out" ? "account" : (family.split(".")[0] ?? family));
+  }
+
+  /**
+   * Throws the 503 of a maintenance that closes `family` to this caller (L-4.4-3). LanternApp does it for its own
+   * routes; a host does it for those it adds, once the caller is known and allowed. `sent`: the id of a file, of which
+   * `length` bytes are about to be sent: it goes on when it was begun before (L-4.4-10).
+   */
+  checkOpen(request: ServerRequest, account: Account, family: string, sent?: { file: string; length: number }): void {
+    if (sent !== undefined) {
+      const caller = this.slotKey(request);
+      if (!this.maintenance.active) {
+        if (sent.length > 0) this.maintenance.reads(caller, sent.file, sent.length);
+        return;
+      }
+      if (this.maintenance.begun(caller, sent.file)) return;
+    }
+    if (!this.closes(account, family)) return;
+    const found = this.maintenanceFor(account, request.languages);
+    if (found?.said.active) throw AppBase.inMaintenance(found.said, found.language); // it may have just ended
+  }
+
+  // The line for files (SPEC.md § 25); its routes are in AppQueue.
+
+  /** Who the line knows a caller by: its device, else its token, else the address it calls from (§ 25.2). */
+  protected lineCaller(request: ServerRequest, account: Account): LineCaller {
+    const hashed = () =>
+      createHash("sha256")
+        .update(`${this.uid} ${this.slotKey(request)}`)
+        .digest("hex");
+    const key = account.device !== undefined ? `d:${account.device}` : `h:${hashed().slice(0, 32)}`;
+    return { key, user: account.name, address: request.remote, account };
+  }
+
+  /**
+   * Asks the application's line before a file is sent: throws `queued` when its device waits, and gives true for one
+   * whose client did not say that it can (L-25.1-3). What is refused was, before (L-25.1-4).
+   */
+  protected async inLine(request: ServerRequest, account: Account, file: Omit<LineFile, "canWait">): Promise<boolean> {
+    if (this.queue === undefined || !this.may(account, "queue")) return false;
+    const waits = canWait(request.header(QUEUE_HEADER));
+    let refusal: HttpProblem | undefined;
+    try {
+      const place = await this.queue.place(this.lineCaller(request, account), { ...file, canWait: waits });
+      if (place?.state === "waiting") refusal = queuedProblem(place);
+    } catch (e) {
+      if (e instanceof HttpProblem) throw e;
+      this.onError(e); // a line that fails never costs the file
+    }
+    if (refusal !== undefined && waits) throw refusal;
+    return refusal !== undefined;
   }
 
   // Signed requests (SPEC.md § 5.4).
@@ -759,6 +1075,7 @@ export abstract class AppBase {
         withToken,
         withBody: request.body.length > 0,
         nonces: this.nonces,
+        ...(request.remote !== "" && !request.remoteShared ? { network: limiterKey(request.remote) } : {}),
         skew: this.skew,
       });
     } catch (e) {
@@ -787,15 +1104,22 @@ export abstract class AppBase {
     if (family === "changes|events") return this.offered("changes") || this.offered("events");
     if (family === "events") return this.hub !== undefined;
     if (family === "peers") return this.grantKey !== undefined && this.library.families.has("library");
+    if (family === "offline") return this.permits?.settings.on === true && this.offered("peers");
     if (family === "sync") return this.syncStore !== undefined;
     if (family === "saves") return this.saveStore !== undefined && this.saveStore.available !== false;
     if (family === "encrypted_saves") return this.encryptedSaves && this.offered("saves");
     if (family === "requests") return this.requestStore !== undefined;
     if (family === "deltas") return this.library.families.has("deltas") && this.library.chunks !== undefined;
-    if (family === "sections") return this.library.families.has("sections") && this.library.sections !== undefined;
+    if (family === "sections") return this.curates() || this.ranks();
     if (["pairing", "signatures", "admin", "account", "account.read", "sign_out"].includes(family))
       return this.accounts !== undefined;
     if (family === "messages" || family === "admin.messages") return this.messageStore !== undefined;
+    if (family === "messages.image" || family === "admin.messages.image")
+      return this.messageStore !== undefined && this.messageParts.image > 0;
+    // Until the server's owner turns it on, nothing (L-9.5-1).
+    if (family === "app_backups") return this.appBackupStore !== undefined && this.appBackupsMode !== "off";
+    if (family === "telemetry") return this.telemetry?.offered === true; // off, 0 once nothing is kept (L-5.10-5)
+    if (family === "queue") return this.queue !== undefined && this.library.families.has("library");
     if (family === "icon") return this.about?.iconFile !== undefined;
     if (family === "changes") return this.library.families.has("library") && this.library.journal() !== undefined;
     return this.library.families.has(family);
@@ -815,6 +1139,9 @@ export abstract class AppBase {
     if (family === "pairing") return; // whoever reaches the server may ask to pair (SPEC.md § 4.2, § 5.2)
     if (account.state === "anonymous" && (!this.public || ACCOUNT_FAMILIES.has(family)))
       throw unauthorized("This server asks for a token.");
+    // Even where the library is public (L-5.10-55).
+    if (family === "sections" && account.state === "anonymous" && !this.curates())
+      throw unauthorized("The rankings are for the accounts.");
     if (family === "sign_out") return; // a frozen account's device too (L-5.8-7)
     if (account.state === "frozen")
       throw new HttpProblem(403, "account_frozen", "This account may do nothing for now.", { title: "Account frozen" });
@@ -825,9 +1152,17 @@ export abstract class AppBase {
       return;
     }
     if (family === "account") return; // whatever the token's scopes (SPEC.md § 5.8)
+    if (family === "messages.image") {
+      // Who may see a message with it (L-5.9-37).
+      if (!account.scopes.has("messages") && !account.scopes.has("admin"))
+        throw new HttpProblem(403, "forbidden", "This account lacks the scope messages.");
+      return;
+    }
     const scope = SCOPE_OF[family];
     if (scope === undefined || !account.scopes.has(scope))
       throw new HttpProblem(403, "forbidden", `This account lacks the scope ${scope}.`);
+    if (family === "offline" && (account.key === undefined || account.device === undefined))
+      throw new HttpProblem(403, "forbidden", "A permit is for a device whose token is bound to a key."); // L-27-1
   }
 
   /** Whether `account` may use `family`. */
@@ -882,6 +1217,12 @@ export abstract class AppBase {
     if (text) doc["language"] = language; // one language for both (SPEC.md § 4.2)
     if (this.about !== undefined)
       doc["about"] = this.about.document(`${this.base}/v1/server/icon/${this.about.iconName}`, language);
+    await this.telemetry?.refresh();
+    const maintenance = this.maintenanceFor(account, text ? [language] : languages);
+    if (maintenance !== undefined) {
+      doc["maintenance"] = maintenance.said;
+      if (maintenance.language !== undefined) doc["language"] = maintenance.language;
+    }
     const features = this.features(account);
     doc["account"] = acc;
     doc["features"] = features;
@@ -889,7 +1230,11 @@ export abstract class AppBase {
     if (features["peers"] && this.grantKey !== undefined) {
       doc["peers"] = { key: toBase64((await this.grantKey).publicKey), grant_lifetime: this.grantLifetime };
     }
-    const limits: Record<string, number> = { page_size: this.pageLimit };
+    if (features["offline"] && this.permits !== undefined) {
+      const { lifetime, peers } = this.permits.settings;
+      doc["offline"] = { lifetime, peers };
+    }
+    const limits: Record<string, unknown> = { page_size: this.pageLimit };
     if (features["events"]) {
       limits["heartbeat"] = this.streams.heartbeat;
       limits["event_streams"] = this.streams.streams;
@@ -909,6 +1254,16 @@ export abstract class AppBase {
       limits["messages_per_day"] = m.perDay;
       limits["messages_kept"] = m.kept;
       limits["message_days"] = m.days;
+      Object.assign(limits, partsLimits(this.messageParts));
+    }
+    if (features["app_backups"]) {
+      limits["app_backup_size"] = this.appBackupLimits.size;
+      limits["app_backups_kept"] = this.appBackupLimits.kept;
+      if (this.appBackupsMode === "closed") limits["app_backups_new"] = false;
+    }
+    if (this.telemetry !== undefined && features["telemetry"]) {
+      Object.assign(limits, this.telemetry.limits());
+      doc["telemetry"] = this.telemetry.announce();
     }
     doc["limits"] = limits;
     return doc;
@@ -916,6 +1271,97 @@ export abstract class AppBase {
 
   /** The server's icon (L-4.2-14), without a token. */
   protected abstract hServerIcon(request: ServerRequest, name: string): ServerResponse;
+
+  // The rankings (SPEC.md § 5.10, § 6.5).
+
+  /** Whether the library has shelves of its own. */
+  protected curates(): boolean {
+    return this.library.families.has("sections") && this.library.sections !== undefined;
+  }
+
+  /** Whether this server ranks its games: the use `rankings` of its telemetry. */
+  private ranks(): boolean {
+    return this.telemetry?.settings.uses.includes("rankings") === true && this.library.families.has("library");
+  }
+
+  /**
+   * The rankings of the week, whole, for this server's own pages: a caller gets of each what it may see. Undefined
+   * without the use `rankings`. The first call of a week counts them: make one each Monday (UTC), or the activity, kept
+   * for `activityDays`, may no longer hold the four weeks that `most-downloaded` needs.
+   */
+  async rankings(): Promise<Rankings | undefined> {
+    return (await this.ranked())[0];
+  }
+
+  /** The rankings, and the app that stands for each game: its newest base. */
+  private async ranked(): Promise<[Rankings | undefined, ReadonlyMap<string, App>]> {
+    const bases = new Map<string, App>();
+    if (this.telemetry === undefined || !this.ranks()) return [undefined, bases];
+    for (const a of await this.library.apps()) {
+      const key = gameKey({ platform: a.platform, titleId: a.title_id });
+      const old = bases.get(key);
+      if (a.type === "base" && (old === undefined || a.version_code > old.version_code)) bases.set(key, a);
+    }
+    const names = new Map<string, string>();
+    if (this.library.families.has("titles"))
+      for (const t of await this.library.titles([]))
+        names.set(gameKey({ platform: t.platform, titleId: t.title_id }), t.name);
+    const games = [...bases].map(([key, a]): NamedGame => {
+      return { platform: a.platform, titleId: a.title_id, name: names.get(key) ?? (a.name || a.title_id) };
+    });
+    const found = await this.telemetry.rankings(games, (first, users) => this.downloadsOf(first, users));
+    if (found === undefined || this.activityStore !== undefined) return [found, bases];
+    const { "most-downloaded": _off, ...kinds } = found.kinds; // the activity was turned off since they were counted
+    return [{ ...found, kinds }, bases];
+  }
+
+  /** What these accounts downloaded since that day; undefined when the activity does not go back that far. */
+  private async downloadsOf(first: string, users: readonly string[]): Promise<GameDownload[] | undefined> {
+    const start = Date.parse(first);
+    const now = this.telemetry?.now().getTime() ?? 0;
+    if (this.activityStore === undefined || now - start > this.activityDays * 86_400_000) return undefined;
+    const since = utc(new Date(start - 1000));
+    const out: GameDownload[] = [];
+    for (const account of users)
+      for (const { kind, deviceId, time, platform, titleId } of await this.activityStore.activity(account, since))
+        if (kind === "download" && platform !== undefined && titleId !== undefined)
+          out.push({ account, deviceId, day: time.slice(0, 10), platform, titleId });
+    return out;
+  }
+
+  /**
+   * The rankings as this caller gets them (L-6.5-3), without the games that `hide` says: none without an account
+   * (L-5.10-55), nor of fewer than FEWEST_APPS games it may see.
+   */
+  protected async rankingSections(
+    account: Account,
+    platform: string | undefined,
+    languages: readonly string[],
+    hide: (platform: string, titleId: string) => boolean,
+  ): Promise<Section[]> {
+    if (account.state === "anonymous") return [];
+    const [found, bases] = await this.ranked();
+    if (found === undefined) return [];
+    const [first_week, last_week] = found.period;
+    return Object.entries(found.kinds).flatMap(([kind, games]): Section[] => {
+      const apps = games
+        .filter((g) => (platform === undefined || g.platform === platform) && !hide(g.platform, g.titleId))
+        .flatMap((g) => bases.get(gameKey(g))?.id ?? [])
+        .slice(0, MOST_APPS);
+      if (apps.length < FEWEST_APPS) return [];
+      const title = this.rankingTitles[kind] ?? kind;
+      return [
+        {
+          id: `ranking-${kind}`,
+          title: inLanguage(title, languageOf(title, languages, this.language)),
+          apps,
+          kind,
+          ...(kind !== "most-installed" ? { period: { first_week, last_week } } : {}),
+          calculated: found.calculated,
+        },
+      ];
+    });
+  }
 
   // What an account's devices did (SPEC.md § 5.8).
 
@@ -946,9 +1392,13 @@ export abstract class AppBase {
    * the same one, however many requests it takes (L-5.8-11).
    */
   async noteActivity(item: Omit<NewActivity, "id" | "time">): Promise<void> {
-    if (this.activityStore === undefined) return;
-    await this.activityOf(item.user);
-    await this.activityStore.add({ ...item, id: newActivityId(), time: utc() }, AppBase.ago(86400));
+    const { activityStore } = this;
+    if (activityStore === undefined) return;
+    await this.underway.run(async () => {
+      if (!(await this.remains(item.user))) return;
+      await this.activityOf(item.user);
+      await activityStore.add({ ...item, id: newActivityId(), time: utc() }, AppBase.ago(86400));
+    });
   }
 
   /** Notes what the caller's device did with a title. */
@@ -975,20 +1425,22 @@ export abstract class AppBase {
   }
 
   /**
-   * Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6). Notes it in its
-   * account's activity. For a server's own pages too; false when there is no such device.
+   * Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6); the telemetry it sent
+   * last goes with it (L-5.10-33). Notes it in its account's activity. For a server's own pages too; false when there is no such device.
    */
   async revokeDevice(deviceId: string): Promise<boolean> {
     if (this.accounts === undefined) throw new TypeError("this server keeps no accounts");
     const device: Device | undefined = (await this.accounts.devices()).find((d) => d.id === deviceId);
     if (!(await this.accounts.revoke(deviceId))) return false;
-    if (device !== undefined)
+    if (device !== undefined) {
+      await this.telemetry?.deviceGone(device.user, device.id);
       await this.noteActivity({
         user: device.user,
         deviceId: device.id,
         device: device.device,
         kind: "signed_out",
       });
+    }
     this.hub?.wake(); // its streams end (SPEC.md § 18.1)
     return true;
   }
@@ -1057,9 +1509,23 @@ export abstract class AppBase {
     return done;
   }
 
+  /** Runs `job` once the changes of the apps' own backups before it are done: a store may be async. */
+  protected changingAppBackups<T>(job: () => Promise<T>): Promise<T> {
+    const done = this.#appBackupWrites.then(job);
+    this.#appBackupWrites = done.catch(() => undefined);
+    return done;
+  }
+
   /** Erases what is older than `message_days` or past its `expires` (L-5.9-19). */
   protected async purgeMessages(now = false): Promise<void> {
-    if (this.due("messages", now)) await this.messages.purge(AppBase.ago(this.messageLimits.days * 86400), utc());
+    if (!this.due("messages", now)) return;
+    await this.messages.purge(AppBase.ago(this.messageLimits.days * 86400), utc());
+    await this.sweepMessageImages();
+  }
+
+  /** Erases the images whose last message is gone, and those no message named within a day (L-5.9-36). */
+  protected async sweepMessageImages(): Promise<void> {
+    await this.messages.sweepImages(AppBase.ago(86400));
   }
 
   /** Those not yet to be erased: none is shown past its time, whenever it is erased. */
@@ -1084,11 +1550,19 @@ export abstract class AppBase {
     return this.live(await this.messages.every(user));
   }
 
-  /** The messages an account sees, and those of the server it has not read. */
-  async messageCounts(user: string): Promise<{ messages: number; unread: number }> {
+  /**
+   * The messages an account sees, those of the server it has not read, and those of the level `quiet` among these when
+   * the server offers it.
+   */
+  async messageCounts(user: string): Promise<{ messages: number; unread: number; unreadQuiet?: number }> {
     const seen = await this.messagesOf(user);
     const read = await this.messages.readUpTo(user);
-    return { messages: seen.length, unread: seen.filter((m) => m.sender === "server" && m.seq > read).length };
+    const unread = seen.filter((m) => m.sender === "server" && m.seq > read);
+    return {
+      messages: seen.length,
+      unread: unread.length,
+      ...(this.messageParts.quiet ? { unreadQuiet: unread.filter((m) => m.level === "quiet").length } : {}),
+    };
   }
 
   // Rating caps (SPEC.md § 5.6).

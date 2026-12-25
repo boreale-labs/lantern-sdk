@@ -48,8 +48,8 @@ struct Persistence
 
 // Sends `request` to `url` (split from request.url) and reads its answer.
 // Without `keep`, the request says Connection: close.
-[[nodiscard]] Result<void> exchange(Stream& stream, const UrlParts& url, const Request& request,
-    ResponseHandler& handler, Persistence* keep = nullptr);
+[[nodiscard]] Result<void> exchange(Stream& connection, const UrlParts& url, const Request& request,
+    ResponseHandler& receiver, Persistence* keep = nullptr);
 
 // Whether a connection left unused may not be taken again: `limit` reached on either clock, or a wall
 // clock set back. A console's monotonic clock may stop while it sleeps, its wall clock does not.

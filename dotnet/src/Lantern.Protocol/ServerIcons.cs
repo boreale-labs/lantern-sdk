@@ -4,13 +4,13 @@ using System.Buffers.Binary;
 
 namespace Lantern;
 
-/// <summary>The first thing wrong with a server's icon, in the order a client looks.</summary>
+/// <summary>The first thing wrong with a server's icon, or with a message's image, in the order a client looks.</summary>
 public enum IconProblem
 {
     /// <summary>Nothing: a client may show it.</summary>
     None,
 
-    /// <summary>Not the size said, or above 256 KiB.</summary>
+    /// <summary>Not the size said, or above 256 KiB (512 KiB for a message's image).</summary>
     Size,
 
     /// <summary>Not the SHA-256 said.</summary>
@@ -22,7 +22,10 @@ public enum IconProblem
     /// <summary>An animated PNG.</summary>
     Animated,
 
-    /// <summary>Not square, not as wide as said, or a side out of 64 to 512 pixels.</summary>
+    /// <summary>
+    /// Not square, not as wide as said, or a side out of 64 to 512 pixels; for a message's image, not as said, or out of
+    /// 64x64 to 1280x720 pixels.
+    /// </summary>
     Dimensions,
 }
 
@@ -118,30 +121,33 @@ public static class ServerIcons
     public static IconProblem Check(ServerIcon icon, ReadOnlySpan<byte> data)
     {
         ArgumentNullException.ThrowIfNull(icon);
-        if (data.Length != icon.Size || data.Length > MaxSize)
+        var problem = PictureProblem(data, icon.Size, MaxSize, icon.Sha256, icon.Type, out var shape);
+        return problem != IconProblem.None ? problem
+            : shape!.Width == shape.Height && shape.Width == icon.Width && shape.Width is >= MinSide and <= MaxSide ? IconProblem.None
+            : IconProblem.Dimensions;
+    }
+
+    /// <summary>
+    /// The first thing wrong with the bytes of an image said to be of <paramref name="size"/> bytes, <paramref name="most"/>
+    /// at most, of this SHA-256 and this type; without one, its <paramref name="shape"/>, whose dimensions are left to check.
+    /// </summary>
+    internal static IconProblem PictureProblem(ReadOnlySpan<byte> data, long size, int most, string sha256, string type, out ImageShape? shape)
+    {
+        shape = null;
+        if (data.Length != size || data.Length > most)
         {
             return IconProblem.Size;
         }
 
-        if (Digests.Sha256Hex(data) != icon.Sha256)
+        if (Digests.Sha256Hex(data) != sha256)
         {
             return IconProblem.Sha256;
         }
 
-        var shape = Shape(data);
-        if (shape is null || shape.Type != icon.Type)
-        {
-            return IconProblem.Type;
-        }
-
-        if (shape.Animated)
-        {
-            return IconProblem.Animated;
-        }
-
-        return shape.Width == shape.Height && shape.Width == icon.Width && shape.Width is >= MinSide and <= MaxSide
-            ? IconProblem.None
-            : IconProblem.Dimensions;
+        shape = Shape(data);
+        return shape is null || shape.Type != type ? IconProblem.Type
+            : shape.Animated ? IconProblem.Animated
+            : IconProblem.None;
     }
 
     /// <summary>Whether a client reads the icon at all: one above 256 KiB is not even asked for (L-4.2-13).</summary>

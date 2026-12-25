@@ -104,3 +104,47 @@ def test_small_order_r_with_a_real_key_never_verifies() -> None:
     key = ed25519.public_key(bytes(range(32)))
     for r in SMALL_ORDER:
         assert not ed25519.verify(key, b"Lea", r + bytes(32))
+
+
+def test_the_points_of_small_order() -> None:
+    """The set the fast check of R uses is the eight points, each canonical."""
+    assert len(ed25519._SMALL_ORDER) == 8
+    for raw in ed25519._SMALL_ORDER:
+        point = ed25519._decode(raw)
+        assert point is not None and ed25519._small_order(point) and ed25519._encode(point) == raw
+
+
+def test_both_backends_refuse_the_same_signatures() -> None:
+    """R of small order, not canonical or no point at all, with each S that a forger would try."""
+    pytest.importorskip("cryptography")
+    seed = bytes(range(32))
+    public, message = ed25519.public_key(seed), b"a request"
+    good = ed25519.sign(seed, message)
+    no_point = next(raw for n in range(2, 100) if ed25519._decode(raw := n.to_bytes(32, "little")) is None)
+    ones = [*ed25519._SMALL_ORDER, no_point, b"\xff" * 32, (ed25519.P + 1).to_bytes(32, "little"), good[:32]]
+    keys = [*ed25519._SMALL_ORDER, no_point, public]
+    for key in keys:
+        for r in ones:
+            for s in (bytes(32), good[32:], ed25519.L.to_bytes(32, "little")):
+                expected = (key, r, s) == (public, good[:32], good[32:])
+                assert ed25519.verify(key, message, r + s) is expected
+                assert ed25519.verify_pure(key, message, r + s) is expected
+
+
+def test_a_key_is_decoded_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ed25519._key.cache_clear()
+    seed = bytes(range(1, 33))
+    public = ed25519.public_key(seed)
+    decoded: list[bytes] = []
+    decode = ed25519._decode
+
+    def counted(raw: bytes) -> ed25519.Point | None:
+        decoded.append(raw)
+        return decode(raw)
+
+    monkeypatch.setattr(ed25519, "_decode", counted)
+    for n in range(3):
+        message = bytes([n])
+        assert ed25519.verify(public, message, ed25519.sign(seed, message))
+        assert ed25519.verify_pure(public, message, ed25519.sign(seed, message))
+    assert decoded.count(public) == 1

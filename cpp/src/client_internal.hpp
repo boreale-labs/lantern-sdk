@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -58,12 +59,37 @@ struct Client::SystemScope
     bool outer_;
 };
 
+// Who waits for its turn in the server's line, and asks for all that wait (§ 25, wait_turn()), known by its
+// address: whatever ends it, another may ask then.
+struct Client::Asker
+{
+    explicit Asker(ServerLine* of) noexcept
+        : line(of)
+    {
+    }
+    Asker(const Asker&)            = delete;
+    Asker& operator=(const Asker&) = delete;
+    Asker(Asker&&)                 = delete;
+    Asker& operator=(Asker&&)      = delete;
+    ~Asker()
+    {
+        if (line != nullptr)
+            line->release(this);
+    }
+    ServerLine* line;
+};
+
 // One request, as the client's routes describe it.
 struct Client::Call
 {
     Method method = Method::get;
     std::string_view url;
     std::span<const std::byte> body;
+    // A body read a piece at a time instead (Request::source), with its SHA-256,
+    // for a transport that streams bodies.
+    UploadSource* source      = nullptr;
+    std::uint64_t source_size = 0;
+    Digest source_sha256 {};
     std::string_view content_type = "application/json";
     std::span<const Header> extra;
     // Sent without the token (pairing).
@@ -82,8 +108,20 @@ struct Client::Call
     // A peer's HTTPS connection (§ 19.6): its key goes to the check before
     // anything but the TLS handshake is sent.
     ConnectionCheck* connection_check = nullptr;
+    // A grant's source without `spki`: the CA store decides (L-19.7-6).
+    bool by_ca = false;
+    // Give up after this long without a byte (0: the transport's own time).
+    std::chrono::milliseconds patience { 0 };
+    // Request::witness and Request::within, of a holder of a permit (§ 27.6).
+    ConnectionCheck* witness = nullptr;
+    std::chrono::milliseconds within { 0 };
     // A JSON document: Accept-Encoding gzip (§ 2.1).
     bool compressible = false;
+    // The SHA-256 of the file asked for, and who is asked: the watch hears what they say of its bytes.
+    const Digest* file = nullptr;
+    BytesFrom from     = BytesFrom::server;
+    // Who waited for the turn of this file (§ 25, wait_turn()); null for all that does not wait.
+    const Asker* asker = nullptr;
     // The most a 2xx answer's body may hold (0: the document limit).
     std::size_t max_body = 0;
 };
@@ -99,6 +137,8 @@ struct Client::Response
     String upload_length;
     String chunk_size;
     String content_encoding;
+    String date;
+    bool untrusted = false; // a mirror's or a peer's
 
     explicit Response(Allocator allocator)
         : body(allocator)
@@ -108,6 +148,7 @@ struct Client::Response
         , upload_length(allocator)
         , chunk_size(allocator)
         , content_encoding(allocator)
+        , date(allocator)
     {
     }
 };
@@ -231,6 +272,27 @@ inline std::optional<ContentRange> parse_content_range(std::string_view value) n
     if (!first || !last || !total || *first > *last || *last >= *total)
         return std::nullopt;
     return ContentRange { *first, *last, *total };
+}
+
+// What a source says of its answer, against the `range` asked of a file of
+// `size` bytes (L-22.3-3): 206 of that very range, or 200 when it is the
+// whole file.
+inline Result<void> check_range_answer(std::uint16_t status, const std::optional<ContentRange>& shown,
+    std::optional<std::uint64_t> length, const ByteRange& range, std::uint64_t size)
+{
+    if (status == 206)
+    {
+        if (!shown || shown->first != range.first || shown->last != range.last || shown->total != size)
+            return fail(Category::invalid_response, "a Content-Range that is not the range asked");
+    }
+    else if (range.first != 0 || range.last + 1 != size)
+    {
+        // The whole file, sent for a part of it: not read
+        return fail(Category::invalid_response, "a source that does not honour Range");
+    }
+    if (length && *length != range.length())
+        return fail(Category::invalid_response, "a Content-Length that is not the range's");
+    return {};
 }
 
 inline std::span<const std::byte> bytes_of(std::string_view text) noexcept

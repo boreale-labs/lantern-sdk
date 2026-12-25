@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import ssl
+import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import BinaryIO, TypeVar
 from urllib.parse import quote
@@ -20,6 +26,8 @@ from lantern._generated.models import (
     AdminDevice,
     AdminDevices,
     AdminMessageCreate,
+    AdminMessageCreateImage,
+    AdminMessageRecipients,
     AdminMessages,
     AdminPairing,
     AdminPairings,
@@ -33,6 +41,7 @@ from lantern._generated.models import (
     Changes,
     CheatSet,
     CheatSets,
+    ChunksRef,
     ClientApp,
     Encryption,
     Grant,
@@ -43,11 +52,22 @@ from lantern._generated.models import (
     Invitation,
     InvitationCreate,
     Invitations,
+    Maintenance,
     Message,
+    MessageAction,
+    MessageBlock,
+    MessageImage,
+    MessageRecipient,
     Messages,
     MessageSubject,
     Package,
     PairingToken,
+    Pickup,
+    PickupConsole,
+    PickupConsoles,
+    PickupCreated,
+    Pickups,
+    QueuePlace,
     RatingCap,
     Save,
     Saves,
@@ -94,8 +114,22 @@ from lantern.client.delta import (
     range_headers,
 )
 from lantern.client.download import Verifier
+from lantern.client.line import LOOK
+from lantern.client.nearby import Nearby, NearHolder, card_request, holder_certificate, index_time, within
+from lantern.client.reader import (
+    PATIENCE,
+    SILENCE,
+    SLOWEST,
+    FileReader,
+    Later,
+    MirrorMemory,
+    Route,
+    SlowSource,
+    pace_of,
+)
 from lantern.client.shared import (
     SOURCE_FAILURES,
+    SOURCES,
     Source,
     Span,
     delta_failure,
@@ -106,7 +140,6 @@ from lantern.client.shared import (
     next_offset,
     opened_upload,
     part_path,
-    peer_sources,
     peers_to_ask,
     range_request,
     read_peer_spki,
@@ -116,26 +149,38 @@ from lantern.client.shared import (
 )
 from lantern.client.stdlib import StdlibTransport
 from lantern.client.streams import EventStream
-from lantern.client.transport import BearerToken, Credentials, RequestSigner, Response, Transport
+from lantern.client.transport import BearerToken, Credentials, Request, RequestSigner, Response, Transport
 from lantern.digest import Sha256, sha256_file
 from lantern.discovery import FoundPeer
 from lantern.errors import (
     Conflict,
     DocumentError,
     Gone,
+    InMaintenance,
     IntegrityError,
+    NotFound,
+    PinMismatch,
+    ProblemError,
+    Queued,
+    ServerError,
+    SignatureExpired,
     SlowDown,
     TransportError,
     UnexpectedResponse,
 )
 from lantern.events import ServerEvent
+from lantern.http import Headers
 from lantern.icon import icon_problem
-from lantern.limits import CHEAT_SET
+from lantern.limits import CHEAT_SET, load_json
+from lantern.line import CAN_WAIT, QUEUE_HEADER, RETRY, OnQueue
+from lantern.messages import SEEN_AT_ONCE, message_image_problem
+from lantern.offline import ASK_TIMEOUT, Asked, KeptPermit
 from lantern.peer_trust import MemoryPeerPins, PeerChooser, PeerPins, VettedPeer, vet_peers
 from lantern.pinning import ServerRecord, ServerStore
 from lantern.signatures import DeviceKey
 from lantern.system import NO_CALLBACK, OnSystem, check_min_system, ensure_system
 from lantern.telemetry import Agreement, Plan, plan_of
+from lantern.transfers import Heard, OnMaintenance, OnPace, Pace
 
 T = TypeVar("T")
 I = TypeVar("I")  # noqa: E741
@@ -188,6 +233,13 @@ class LanternClient:
         peer_transport: Transport | None = None,
         peer_pins: PeerPins | None = None,
         peer_chooser: PeerChooser | None = None,
+        mirror_memory: MirrorMemory | None = None,
+        on_pace: OnPace | None = None,
+        patience: float = PATIENCE,
+        on_maintenance: OnMaintenance | None = None,
+        on_queue: OnQueue | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        holder_context: ssl.SSLContext | None = None,
     ) -> None:
         if token is not None and credentials is not None:
             raise ValueError("token or credentials, not both")
@@ -226,6 +278,24 @@ class LanternClient:
         #: connection cannot be trusted: without a chooser, such a peer is refused (L-19.6-5).
         self.peer_pins: PeerPins = peer_pins if peer_pins is not None else MemoryPeerPins()
         self.peer_chooser = peer_chooser
+        #: What was learnt of the mirrors its grants name (SPEC.md § 19.7): who lied, how fast each is.
+        self.mirror_memory = mirror_memory or MirrorMemory()
+        #: Hears what a server or a mirror says that slows a file (SPEC.md § 6.7), and each second of a wait it asked
+        #: for: raising there stops the download. A wait of more than `patience` seconds in all, without a byte, is
+        #: not waited for: the server's error is raised, with its `retry_after`.
+        self.on_pace, self.patience, self.sleep = on_pace, patience, sleep
+        #: Asked when a maintenance of the server (SPEC.md § 4.4) stops a file, and each time it is still there once
+        #: its `retry` has passed: True waits, however long, and the file goes on from its last byte; False, or
+        #: without one, raises InMaintenance, and the next call goes on from what is kept.
+        self.on_maintenance = on_maintenance
+        #: Asked when a server that serves so many devices at a time has a file wait (SPEC.md § 25), and each time it
+        #: says anew where this one stands: True waits, however long, and the file begins or goes on by itself; False
+        #: gives the place back and raises Queued. Without one the server is not told that this client can wait: it
+        #: sends the bytes, slowly while others wait.
+        self.on_queue = on_queue
+        #: The CA store that vouches for a mirror before a permit goes to it (SPEC.md § 27.6), the system's by default.
+        self.holder_context = holder_context
+        self._asking = threading.Lock()
         self._pinned_transports: dict[str, Transport] = {}
         self._custom_peer_transport = peer_transport is not None
 
@@ -256,6 +326,8 @@ class LanternClient:
         """Set or clear the token of later calls, and the device key it is bound to."""
         self.core.pipeline.credentials = BearerToken(token) if token is not None else None
         self.core.pipeline.signer = DeviceSigner(key, self.core.now) if key is not None else None
+        self.core.keep_maintenance(None)  # what goes on during one is told to each caller
+        self.core.line.said(None)
 
     @property
     def rating_cap(self) -> RatingCap | None:
@@ -272,6 +344,8 @@ class LanternClient:
     def _send(self, call: Call[T]) -> T:
         if not call.well_known and call.url is None and self.core.base is None:
             self.handshake()
+        if not call.well_known:
+            self._enter(self.core.family(self.core.address(call)))
         for attempt in range(2):
             request = self.core.request(call)
             with self.transport.send(request, timeout=call.timeout or self.timeout) as response:
@@ -300,6 +374,121 @@ class LanternClient:
     def handshake(self) -> Handshake:
         """GET /.well-known/lantern: the server, the caller's account and what it is offered."""
         return self._send(self.core.handshake())
+
+    @property
+    def maintenance(self) -> Maintenance | None:
+        """The server's maintenance (SPEC.md § 4.4), planned or under way, as it last said; None without one. Its fields
+        are checked: show `text` as plain text, and `end` as no promise. It is no error (L-4.4-15)."""
+        return self.core.maintenance
+
+    @property
+    def handshake_due(self) -> float | None:
+        """In how many seconds handshake() is to be called again because of a maintenance, by an app that shows it: 0
+        when it is time, None when nothing asks for it. A call does it by itself."""
+        return self.core.handshake_due()
+
+    def _enter(self, family: str | None, seen: int | None = None) -> None:
+        """Before a call of `family`: InMaintenance when it waits (L-4.4-16); the handshake first when it is time, once
+        for all that waits (L-4.4-17). `seen`: the call waited since that reading, `core.maintenance_reads`."""
+        if seen is None and self.core.holds(family) is None:
+            return
+        with self._asking:
+            if self.core.maintenance_reads == seen or self.core.holds(family) == 0:
+                self.handshake()
+            if self.core.holds(family) is not None:
+                raise self.core.in_maintenance()
+
+    def _wait_over(self, sha256: str, url: str, error: InMaintenance) -> None:
+        """Waits for the end of the maintenance that stopped a file, as `on_maintenance` says; `error` otherwise. A
+        server that does not answer meanwhile is asked again later."""
+        while self.on_maintenance is not None and self.on_maintenance(error.maintenance):
+            seen, family, left = self.core.maintenance_reads, self.core.file_family(url), float(error.retry_after)
+            late = self.core.holds(family) == 0  # it did not answer: a whole wait again
+            while left > 0 and seen == self.core.maintenance_reads and (late or self.core.holds(family) != 0):
+                self._heard(sha256, Source(url, None, {}), None, left)
+                self.sleep(min(left, 1.0))  # an event may say meanwhile that it is over
+                left -= 1.0
+            try:
+                return self._enter(family, seen)
+            except InMaintenance as e:
+                error = e
+            except PinMismatch:
+                raise
+            except (TransportError, UnexpectedResponse, ServerError, SlowDown):
+                pass
+        raise error
+
+    # The line for files (SPEC.md § 25).
+
+    @property
+    def place(self) -> QueuePlace | None:
+        """Where this device stands in the line for the server's files, as the server last said; None when nothing makes
+        it wait. Show `position` and `wait`, a hint in seconds, when they are there (Annex B.24)."""
+        return self.core.line.place
+
+    def queue_place(self) -> QueuePlace | None:
+        """Asks where this device stands: `free`, `full` (a file asked now would wait, about `wait` seconds), `waiting`
+        or `turn`; None when the server says it in a way this library does not know. It takes no place, and keeps the
+        one there is (L-25.2-2). For a server that offers the family `queue`: NotFound otherwise."""
+        place = self._send(self.core.queue_place())
+        self.core.line.said(place)
+        return place
+
+    def leave_queue(self) -> None:
+        """Gives this device's place, or its turn, back: its downloads were cancelled, or came from elsewhere
+        (L-25.5-6)."""
+        self._send(self.core.queue_leave())
+        self.core.line.said(None)
+
+    def use_queue_pass(self) -> QueuePlace | None:
+        """Has this device's place go before the others, for one of the account's `passes`: only when its user just
+        asked for it, for this wait (L-25.5-8). Nothing is used when it has priority already; Conflict without a place,
+        or without a pass left."""
+        place = self._send(self.core.queue_pass())
+        self.core.line.said(place)
+        return place
+
+    def _queues(self, source: Source) -> bool:
+        """Whether a file asked of `source` waits in the server's line as `on_queue` says."""
+        return self.on_queue is not None and source.peer is None and self.core.file_family(source.url) is not None
+
+    def _file_headers(self, url: str, headers: dict[str, str]) -> dict[str, str]:
+        return headers | ({QUEUE_HEADER: CAN_WAIT} if self._queues(Source(url, None, {})) else {})
+
+    def _wait_turn(self, who: object, sha256: str, url: str, *, near: bool = False) -> None:
+        """Before the bytes of a file are asked of the server: waits until this device may ask (L-25.5-2), however long,
+        `on_queue` told of each place it is given; Queued when it says to stop. One download asks for all (L-25.5-3):
+        `who`, until the answer came or `core.line.release(who)`. `near`: others may give the file when the server
+        no longer answers, which is raised then."""
+        line, source, seen = self.core.line, Source(url, None, {}), -1
+        if self.on_queue is None or not self._queues(source):
+            return
+        with line.waits():
+            while (left := line.left(who)) is not None:
+                place = line.place
+                if place is not None and place.state == "waiting" and line.reads != seen:
+                    seen = line.reads
+                    if not self.on_queue(place):
+                        if line.alone():
+                            with contextlib.suppress(LanternError):
+                                self.leave_queue()
+                        raise self.core.not_waited(place)
+                if left > 0:
+                    self._heard(sha256, source, None, left)
+                    self.sleep(min(left, LOOK))  # the event `turn` may come meanwhile
+                    continue
+                if line.told():
+                    return
+                try:
+                    self.queue_place()
+                except (InMaintenance, PinMismatch):
+                    raise
+                except (TransportError, ServerError, SlowDown) as e:
+                    if near and not isinstance(e, SlowDown):
+                        raise
+                    line.put_off(min(3600, max(RETRY, getattr(e, "retry_after", None) or 0)))
+                except (ProblemError, DocumentError, UnexpectedResponse):
+                    return  # it does not say: the file's own answer will
 
     def offers(self, family: str) -> bool:
         """Whether the server offers `family` (`library`, `homebrew`…) to this caller, in a schema this
@@ -439,7 +628,10 @@ class LanternClient:
         seconds (lowered to the server's `limits.wait`); its `events` and its new `since`."""
         if self.core.base is None:
             self.handshake()
-        return self._send(self.core.wait_changes(since, wait, platform, self.timeout))
+        changes = self._send(self.core.wait_changes(since, wait, platform, self.timeout))
+        for event in events_of(changes):
+            self.core.announced(event)
+        return changes
 
     def poll_events(self, since: str, wait: int = 60, *, platform: str | None = None) -> tuple[list[ServerEvent], str]:
         """The events of a long poll, read by the rules of SPEC.md § 18.1 (one of a type this library does
@@ -460,12 +652,11 @@ class LanternClient:
 
     def _side_transport(self, peer: bool, pin: str | None = None) -> Transport:
         """The transport of mirrors (certificates checked) or of peers (a console's own key: nothing but a
-        grant goes there, SPEC.md § 19.4). A peer over HTTPS gets one that checks its connection's key
-        against `pin` before it sends a byte (§ 19.6), unless the caller gave a `peer_transport` of its own."""
-        if not peer:
-            return self.mirror_transport
-        if pin is None or self._custom_peer_transport:
-            return self.peer_transport
+        grant goes there, SPEC.md § 19.4). With a `pin`, one that checks its connection's key against it before
+        it sends a byte: a peer over HTTPS (§ 19.6), unless the caller gave a `peer_transport` of its own, and
+        a grant's source whose server gave an `spki` (§ 19.7, L-19.7-6), whatever the caller gave."""
+        if pin is None or (peer and self._custom_peer_transport):
+            return self.peer_transport if peer else self.mirror_transport
         if pin not in self._pinned_transports:
             self._pinned_transports[pin] = StdlibTransport(pin=pin)
         return self._pinned_transports[pin]
@@ -475,23 +666,45 @@ class LanternClient:
         the certificate its connection presents; a state that asks goes to `peer_chooser`, none refuses."""
         return vet_peers(peers, self.peer_pins, self.peer_chooser, lambda p: read_peer_spki(p, self.timeout))
 
-    def _sources(
-        self, file: App | Package, mirrors: bool, peers: Sequence[FoundPeer], platform: str | None
-    ) -> list[Source]:
-        """The mirrors, then the peers (with a grant, asked for once), that hold the exact bytes of `file`
-        (SPEC.md § 19): at most 8 mirrors and 2 peers, plain HTTP only to a private network (L-19.2-1,
-        L-19.4-6, L-19.5-2)."""
-        sources = mirror_sources(file, mirrors)
+    def _grant_or_none(self, file: App | Package, platform: str | None) -> Grant | None:
+        try:
+            return self.grant(file.sha256, file.size, platform=platform)
+        except InMaintenance:
+            raise
+        except (LanternError, ValueError):
+            return None
+
+    def _renew(self, route: Route, platform: str | None) -> None:
+        """Another grant for `route`; in maintenance, a server that gives none is asked again once it is over."""
+        try:
+            route.granted(self._grant_or_none(route.file, platform))
+        except InMaintenance:
+            route.withheld()
+
+    def _route(
+        self, file: App | Package, *, sources: bool, mirrors: bool, peers: Sequence[FoundPeer], platform: str | None
+    ) -> Route:
+        """Where the exact bytes of `file` are read (SPEC.md § 19): the sources its grant names (§ 19.7), its
+        mirrors, 8 at most, 2 peers at most, plain HTTP only to a private network (L-19.2-1, L-19.4-6,
+        L-19.5-2), and the server last. The grant is asked for once, for a server whose handshake offers them."""
         vetted = self.vet_peers(peers_to_ask(self.core.hello, peers))
-        if vetted:
-            if self.core.hello is None:
-                self.handshake()
-            try:
-                grant = self.grant(file.sha256, file.size, platform=platform)
-            except (LanternError, ValueError):
-                grant = None
-            sources += peer_sources(file, [v.peer for v in vetted], grant, {v.peer.url: v.spki for v in vetted})
-        return sources
+        if vetted and self.core.hello is None:
+            self.handshake()
+        hello = self.core.hello
+        wanted = vetted or (sources and hello is not None and hello.peers is not None)
+        route = Route(
+            file,
+            memory=self.mirror_memory,
+            now=self.core.now,
+            mirrors=mirror_sources(file, mirrors),
+            peers=[v.peer for v in vetted],
+            pins={v.peer.url: v.spki for v in vetted},
+            named=sources,
+            patience=self.patience,
+        )
+        if wanted:
+            self._renew(route, platform)
+        return route
 
     def download_from(
         self,
@@ -504,6 +717,7 @@ class LanternClient:
         progress: Progress | None = None,
         system: str | None = None,
         on_system: OnSystem | None = None,
+        sources: bool = True,
     ) -> Path:
         """An app's or a package's file, from its mirrors and from peers first, then from the server
         (SPEC.md § 19): whatever gave the bytes, they are checked by the size and SHA-256 of the server's
@@ -513,14 +727,31 @@ class LanternClient:
         network's address (L-19.2-1, L-19.4-6); at most 2 peers are tried (L-19.5-2). With `system` (the device's
         system version, dotted), an app that asks for a newer one (`min_system`) is said so before anything is
         read, to `on_system(check)`, which returns False to stop (SystemTooOld); an exact version is refused
-        when there is no `on_system` (L-6.1-8, L-6.1-9)."""
+        when there is no `on_system` (L-6.1-8, L-6.1-9).
+
+        With `sources`, and a server whose handshake offers grants, the mirrors that ask for a grant and that the
+        server names for this file (§ 19.7) come first. The file is then read as ranges: each chunk checked by the
+        server's index before it is kept, when the file has one, and what an interrupted call left at
+        `<dest>.part` taken again. A source that lies, refuses, stalls or slows down is left for the next one, then
+        for the server, from the last chunk checked, and nothing is raised (L-19.7-9 to L-19.7-11): only what the
+        server itself answers is."""
         self._check_system(file, system, on_system)
-        for source in self._sources(file, mirrors, peers, platform):
+        route = self._route(file, sources=sources, mirrors=mirrors, peers=peers, platform=platform)
+        while route.unanswered and not route.sources() and self.core.holds("library") is not None:
+            self._wait_over(file.sha256, file.file, self.core.in_maintenance())
+            self._renew(route, platform)  # its mirrors spare a server that has just come back
+        if file.size and route.named():
+            try:
+                return self._download_route(file, dest, route, platform, progress)
+            except IntegrityError:  # its index does not agree with its document: the whole file, L-22.3-4
+                return self.download(
+                    file.file, dest, sha256=file.sha256, size=file.size, resume=False, progress=progress
+                )
+        for source in route.sources():
             try:
                 return self._download_source(
-                    source.url,
+                    source,
                     transport=self._side_transport(bool(source.peer), source.pin),
-                    headers=source.headers,
                     sha256=file.sha256,
                     size=file.size,
                     dest=dest,
@@ -528,7 +759,109 @@ class LanternClient:
                 )
             except SOURCE_FAILURES:
                 continue
-        return self.download(file.file, dest, sha256=file.sha256, size=file.size, resume=False, progress=progress)
+        left = part_path(dest).is_file()  # by an earlier call, of the server's bytes or of a source's
+        try:
+            return self.download(file.file, dest, sha256=file.sha256, size=file.size, progress=progress)
+        except IntegrityError:
+            if not left:
+                raise
+        return self.download(file.file, dest, sha256=file.sha256, size=file.size, progress=progress)
+
+    def read_checked(
+        self,
+        file: App | Package,
+        *,
+        mirrors: bool = True,
+        peers: Sequence[FoundPeer] = (),
+        platform: str | None = None,
+        sources: bool = True,
+    ) -> Iterator[bytes]:
+        """An app's or a package's file, a chunk at a time, for an installer that takes it as it comes (SPEC.md
+        § 22.5): read from the sources download_from() reads, each chunk held whole and checked by the server's
+        index before it is given (L-22.5-1, L-22.5-2); one that fails is taken from the next source (L-22.5-4).
+        UnusableIndex, before anything is read, for a file without an index. IntegrityError at the end when the
+        whole file is not its document's: what was installed is then undone, so make nothing final before the
+        last chunk was given and the iteration ended (L-22.5-3)."""
+        index = self._index(file)
+        route = self._route(file, sources=sources, mirrors=mirrors, peers=peers, platform=platform)
+        for body in self._read_route(FileReader(file, index, route), platform):
+            if body is not None:
+                yield body
+
+    def _read_route(self, reader: FileReader, platform: str | None) -> Iterator[bytes | None]:
+        """What the reader keeps, in the file's order; None when all given before is to be thrown away."""
+        file, route = reader.file, reader.route
+        while True:
+            while not reader.finished:
+                if route.needs_grant():
+                    self._renew(route, platform)
+                if wait := route.delay():
+                    self._pause(file.sha256, route.current(), route.later, wait)
+                source, start, end = reader.next()
+                try:
+                    if source.peer is not None and isinstance(route, Nearby):
+                        asked = self._from_holder(route, source, start, end)
+                    else:
+                        asked = self._range(file=file, source=source, start=start, end=end, route=route)
+                    with closing(asked) as blocks:
+                        for data in blocks:
+                            yield from reader.feed(data)
+                            reader.mark()
+                    reader.ended()
+                except SOURCE_FAILURES as e:
+                    if not self._goes_on(route, source, e, platform):
+                        reader.failed(e)
+            if reader.finish():
+                return
+            yield None
+
+    def _goes_on(self, route: Route, source: Source, error: LanternError, platform: str | None) -> bool:
+        """Whether a file goes on after `error`: the server's maintenance, which was waited for, or its line, in which
+        the next range waits; or for one read while the server may be away, a clock that drifted meanwhile."""
+        if isinstance(error, Queued) and self._queues(source):
+            if error.left:
+                raise error
+            return True
+        if isinstance(route, Nearby):
+            if source.peer is not None or not isinstance(error, SignatureExpired) or not route.takes_the_time():
+                return False
+            return self.core.adjust_clock(Headers(error.headers))
+        if source.peer is not None or not isinstance(error, InMaintenance):
+            return False
+        self._wait_over(route.file.sha256, source.url, error)
+        route.begun = False
+        if route.unanswered:
+            self._renew(route, platform)
+        return True
+
+    def _download_route(
+        self, file: App | Package, dest: str | Path, route: Route, platform: str | None, progress: Progress | None
+    ) -> Path:
+        """The file by `route`, through `<dest>.part`: what was checked chunk by chunk stays there for the next
+        call when the server fails too, the rest is deleted."""
+        try:
+            index = self._route_index(file, route)
+        except (LanternError, ValueError):
+            index = None
+        reader, part = FileReader(file, index, route), part_path(dest)
+        kept = reader.resume(part)
+        try:
+            with _files.open_part(part, resume=kept > 0) as f:
+                f.truncate(kept)
+                for body in self._read_route(reader, platform):
+                    if body is None:
+                        f.seek(0)
+                        f.truncate()
+                        continue
+                    f.write(body)
+                    if progress is not None:
+                        progress(reader.offset, file.size)
+        except BaseException as e:
+            if isinstance(e, IntegrityError) or (index is None and not isinstance(e, InMaintenance | Queued)):
+                part.unlink(missing_ok=True)
+            raise
+        _files.commit_part(part, dest)
+        return Path(dest)
 
     def _check_system(self, file: App | Package, system: str | None, on_system: OnSystem | None) -> None:
         """What a client does about `min_system` before it downloads (SPEC.md § 6.1, L-6.1-8, L-6.1-9)."""
@@ -538,7 +871,7 @@ class LanternClient:
 
     # Differential updates (SPEC.md § 22).
 
-    def chunk_index(self, file: App | Package) -> Index:
+    def chunk_index(self, file: App | Package, *, timeout: float | None = None) -> Index:
         """The chunk index an app's or a package's `chunks` points at, read and checked before it is used
         (L-22.3-1): its bytes of the size and SHA-256 `chunks` gives, of schema 1 and of this file, a chunker
         this library knows, chunks within the limits. UnusableIndex otherwise (the whole file is then read)."""
@@ -548,10 +881,18 @@ class LanternClient:
         if not 0 < ref.size <= INDEX_LIMIT:
             raise UnusableIndex(f"a chunk index of {ref.size} bytes")
         try:
-            raw = self.fetch(ref.url, sha256=ref.sha256, size=ref.size)
+            raw = self.fetch(ref.url, sha256=ref.sha256, size=ref.size, timeout=timeout)
         except IntegrityError as e:
             raise UnusableIndex(str(e)) from None
         return read_index(raw, sha256=file.sha256, size=file.size, ref=ref)
+
+    def _index(self, file: App | Package) -> Index:
+        """chunk_index(), a maintenance waited for as `on_maintenance` says."""
+        while True:
+            try:
+                return self.chunk_index(file)
+            except InMaintenance as e:
+                self._wait_over(file.sha256, file.chunks.url if file.chunks is not None else file.file, e)
 
     def chunk_index_of(self, sha256: str, size: int, *, platform: str | None = None) -> Index:
         """The chunk index of the file of `sha256` and `size`, asked of the server by that SHA-256 alone
@@ -572,12 +913,13 @@ class LanternClient:
         progress: Progress | None = None,
         system: str | None = None,
         on_system: OnSystem | None = None,
+        sources: bool = True,
     ) -> Path:
         """An app's or a package's file put together from `seeds`, the bytes of an older version the caller
         holds (bytes, or the paths of files), and the ranges of the file they lack (SPEC.md § 22.3): the index
         is read and checked, each seed cut by its chunker, each chunk found there taken, the others read as
-        ranges from the mirrors, the peers and then the server (§ 19), each checked by its SHA-256 as it
-        comes, then the whole file by the document's size and SHA-256 before `dest` exists. Never more
+        ranges from the grant's sources, the mirrors, the peers and then the server (§ 19), each checked by its
+        SHA-256 as it comes, then the whole file by the document's size and SHA-256 before `dest` exists. Never more
         written than the file's size, nor more read of a source than the range asked (L-22.3-3).
 
         An interrupted call (a kill, a hard network drop) leaves `<dest>.part`, a verified prefix of the file:
@@ -605,11 +947,16 @@ class LanternClient:
                     platform=platform,
                     progress=progress,
                     report=report,
+                    named=sources,
                 )
+            except (InMaintenance, Queued):  # what is there is a seed of the next call
+                raise
             except (LanternError, ValueError, OSError) as e:
                 part.unlink(missing_ok=True)
                 self.last_delta = report = delta_failure(e)
-        return self.download_from(file, dest, mirrors=mirrors, peers=peers, platform=platform, progress=progress)
+        return self.download_from(
+            file, dest, mirrors=mirrors, peers=peers, platform=platform, progress=progress, sources=sources
+        )
 
     def _delta(
         self,
@@ -623,20 +970,21 @@ class LanternClient:
         platform: str | None,
         progress: Progress | None,
         report: DeltaReport,
+        named: bool,
     ) -> Path:
-        index = self.chunk_index(file)
+        index = self._index(file)
         left = claim_leftover(dest)
         try:
             assembly = Assembly(file, index, [*seeds, left] if left else seeds, resumed=len(seeds) if left else None)
             assembly.report = report
             if not assembly.shares:
                 raise NothingShared("no chunk of the seeds is in the file")
-            sources = [*self._sources(file, mirrors, peers, platform), Source(file.file, None, {})]
+            route = self._route(file, sources=named, mirrors=mirrors, peers=peers, platform=platform)
             with _files.open_part(part, resume=False) as f:
                 for read, group in assembly.groups:
                     if read:
                         self._read_group(
-                            file=file, assembly=assembly, group=group, sources=sources, out=f, progress=progress
+                            assembly=assembly, group=group, route=route, out=f, platform=platform, progress=progress
                         )
                         continue
                     for piece in group:
@@ -654,88 +1002,90 @@ class LanternClient:
     def _read_group(
         self,
         *,
-        file: App | Package,
         assembly: Assembly,
         group: list[Piece],
-        sources: list[Source],
+        route: Route,
         out: BinaryIO,
+        platform: str | None,
         progress: Progress | None,
     ) -> None:
         """The pieces one range holds, from the first source that gives them: a source that fails after some
         pieces were checked and written is left for the next, which is asked for the rest alone."""
-        done = 0
-        last: LanternError | None = None
-        for source in sources:
-            rest = group[done:]
+        done, file = 0, route.file
+        while done < len(group):
+            if route.needs_grant():
+                self._renew(route, platform)
+            if wait := route.delay():
+                self._pause(file.sha256, route.current(), route.later, wait)
+            source, rest = route.current(), group[done:]
             collector = Collector(rest)
             start, end = group_window(rest)
             try:
-                for data in self._range(
-                    file=file,
-                    url=source.url,
-                    peer=source.peer,
-                    pin=source.pin,
-                    headers=source.headers,
-                    start=start,
-                    end=end,
-                ):
+                for data in self._range(file=file, source=source, start=start, end=end, route=route):
                     for piece, body in collector.feed(data):
                         out.write(assembly.take(piece, body))
                         assembly.report.read += piece.length
                         done += 1
+                        route.later.came(source.url)
                         if progress is not None:
                             progress(assembly.hasher.size, file.size)
                 collector.finish()
                 assembly.report.ranges += 1
-                return
             except SOURCE_FAILURES as e:
-                last = e
-        raise last or UnexpectedResponse("no source for a range")
+                if not self._goes_on(route, source, e, platform):
+                    route.failed(source, e)
 
-    def _range(
-        self,
-        *,
-        file: App | Package,
-        url: str,
-        peer: bool | None,
-        pin: str | None = None,
-        headers: dict[str, str],
-        start: int,
-        end: int,
-    ) -> Iterator[bytes]:
-        """The bytes `start` to `end` of the file at `url`, as they arrive: 206 of exactly that range
+    def _range(self, *, file: App | Package, source: Source, start: int, end: int, route: Route) -> Generator[bytes]:
+        """The bytes `start` to `end` of the file at `source`, as they arrive: 206 of exactly that range
         (UnexpectedResponse for a source that answers otherwise, the whole file included), no more than the
-        range (L-22.3-3). The server gets the client's credentials; a mirror or a peer, none."""
-        if peer is None:
-            request = self.core.prepare("GET", self.core.url(url), headers=range_headers(start, end))
-            transport = self.transport
-        else:
-            request = range_request(self.core.user_agent, url, headers, start, end)
-            transport = self._side_transport(peer, pin)
-        span = Span(url, start, end)
-        with transport.send(request, timeout=self.timeout) as response:
-            if response.status >= 400:
-                raise self.core.error(url, response.status, response.headers, _error_body(response))
-            check_range(
-                response.status,
-                response.headers,
-                start=start,
-                end=end,
-                size=file.size,
-                sha256=file.sha256,
-                what=url,
-            )
-            for chunk in response.iter_bytes():
-                span.add(chunk)
-                yield chunk
-            span.finish()
+        range (L-22.3-3). The server gets the client's credentials; a mirror or a peer, none, and is given up
+        after 10 seconds of silence."""
+        url, timeout, who = source.url, self.timeout, object()
+        near = isinstance(route, Nearby)
+        try:
+            if source.peer is None:
+                if not route.begun:
+                    self._enter(self.core.file_family(url))
+                self._wait_turn(who, file.sha256, url, near=near)
+                if near:
+                    timeout = min(timeout, SILENCE)  # then its permit is used (L-27.6-1)
+                request = self.core.prepare(
+                    "GET", self.core.url(url), headers=self._file_headers(url, range_headers(start, end))
+                )
+                transport = self.transport
+            else:
+                request = range_request(self.core.user_agent, url, source.headers, start, end)
+                transport, timeout = self._side_transport(source.peer, source.pin), min(timeout, SILENCE)
+            span = Span(url, start, end)
+            with transport.send(request, timeout=timeout) as response:
+                if response.status >= 400:
+                    said = self.core.refusal if source.peer is None else self.core.error
+                    raise said(url, response.status, response.headers, _error_body(response))
+                if source.peer is None:
+                    route.begun = True
+                    self.core.line.served(who)
+                self._heard(file.sha256, source, pace_of(response.headers, server=source.peer is None))
+                check_range(
+                    response.status,
+                    response.headers,
+                    start=start,
+                    end=end,
+                    size=file.size,
+                    sha256=file.sha256,
+                    what=url,
+                )
+                for chunk in response.iter_bytes():
+                    span.add(chunk)
+                    yield chunk
+                span.finish()
+        finally:
+            self.core.line.release(who)
 
     def _download_source(
         self,
-        url: str,
+        source: Source,
         *,
         transport: Transport,
-        headers: dict[str, str],
         sha256: str,
         size: int,
         dest: str | Path,
@@ -743,7 +1093,8 @@ class LanternClient:
     ) -> Path:
         """One mirror's or peer's file: a bare request (no credential, no signature), checked as it arrives,
         kept only once whole and right."""
-        request = whole_request(self.core.user_agent, url, headers)
+        url = source.url
+        request = whole_request(self.core.user_agent, url, source.headers)
         verifier = Verifier(sha256, size, url)
         target = Path(dest)
         part = part_path(target)
@@ -751,6 +1102,7 @@ class LanternClient:
         with transport.send(request, timeout=self.timeout) as response:
             if response.status != 200:
                 raise self.core.error(url, response.status, response.headers, _error_body(response))
+            self._heard(sha256, source, pace_of(response.headers, server=False))
             verifier.start(response.status, response.headers, 0)
             try:
                 with _files.open_part(part, resume=False) as f:
@@ -1105,6 +1457,9 @@ class LanternClient:
             except SlowDown as e:
                 interval = max(interval + 5, float(e.retry_after or 0))
                 token = None
+            except InMaintenance as e:  # the code lives on, if the server is back before it expires
+                sleep(max(interval, float(e.retry_after)))
+                continue
             if token is not None:
                 self.handshake()
                 record = token_record(self.core, pairing, token)
@@ -1371,6 +1726,8 @@ class LanternClient:
         True when no access is left on the server; False when it may still exist: tell the user, and where to
         remove it (L-5.8-9). Erase the ServerRecord too: the store is the app's own."""
         try:
+            if self.core.holds("account") is not None:  # the user asks: look again before it is given up
+                self.handshake()
             self._send(self.core.account_sign_out())
         except LanternError as e:
             return signed_out_by(e)
@@ -1463,6 +1820,40 @@ class LanternClient:
         """Marks as read the message `up_to` and all before it, on every device of the account."""
         self._send(self.core.messages_read(up_to))
 
+    def answer_message(self, message_id: str, choice: str) -> None:
+        """Sends the choice its user picked among those of a message's button `answer`, in place of the one before, for
+        the whole account; the message then gives it as `chosen`. Say before the press that the administrators see it,
+        with the account's name. Nothing else tells the server that a button was pressed (L-5.9-47)."""
+        self._send(self.core.message_answer(message_id, choice))
+
+    def message_image(self, image: MessageImage) -> bytes | None:
+        """A message's image, checked before anything decodes it: from this server's origin alone, no redirect followed,
+        its size, its SHA-256, its type and its dimensions as said (L-5.9-38). None when anything differs: show the
+        message without it, and no error."""
+        if self.core.base is None:
+            self.handshake()
+        request = self.core.message_image_request(image)
+        data = self._image(request, image.size) if request is not None else None
+        return data if data is not None and message_image_problem(image, data) is None else None
+
+    def share_views(self, share: bool) -> AccountDetails:
+        """Says whether the account agrees to tell which messages it saw (`views` in account(), `false` at first).
+        Ask its user as for telemetry, naming it, and take no other agreement for it (L-5.9-54, L-5.9-55). `False`
+        erases what the server kept. Forbidden (403) for `True` on a server without `limits.message_views`."""
+        return self._send(self.core.account_update(share))
+
+    def say_seen(self, message_ids: Iterable[str]) -> bool:
+        """Says that these messages were seen: their whole text was on the screen, opened and read to its end, or in a
+        poster; never one that was a notice, a banner, a line of the list, or that was seen before its user agreed
+        (L-5.9-52, L-5.9-56). The account's `views` is read again first: False when it does not share them, and nothing
+        was sent; erase those you kept."""
+        ids = list(dict.fromkeys(message_ids))
+        if ids and not self.account().views:
+            return False
+        for at in range(0, len(ids), SEEN_AT_ONCE):
+            self._send(self.core.messages_read(seen=ids[at : at + SEEN_AT_ONCE]))
+        return True
+
     def remove_message(self, message_id: str) -> None:
         """Removes a message from the account's view, on every device; the administrators keep theirs."""
         self._send(self.core.message_remove(message_id))
@@ -1490,10 +1881,18 @@ class LanternClient:
         level: str | None = None,
         expires: str | None = None,
         author: str | None = None,
+        display: str | None = None,
+        rich: Sequence[MessageBlock] | None = None,
+        image: str | None = None,
+        actions: Sequence[MessageAction] | None = None,
     ) -> Message:
-        """Writes as the administrators (scope admin) to the account `user`, or to `everyone`. `level` is `info` or
-        `important`, `expires` the RFC 3339 time it goes, `author` the name it is signed with. `client_id` as in
-        send_message()."""
+        """Writes as the administrators (scope admin) to the account `user`, or to `everyone`. `level` is `info`,
+        `important` or `quiet`, `expires` the RFC 3339 time it goes, `author` the name it is signed with. `client_id` as
+        in send_message().
+
+        `display` (the most it is shown), `rich` (the same text in blocks, `body` being its plain_rich()), `image` (what
+        keep_message_image() gave) and `actions` (1 to 3 buttons) go only to a server that announces them in `limits`:
+        LanternError otherwise, and nothing is sent (L-5.9-27). `body` says everything: older clients show it alone."""
         doc = AdminMessageCreate(
             schema=1,
             client_id=client_id,
@@ -1506,8 +1905,309 @@ class LanternClient:
             level=level,
             expires=expires,
             author=author,
+            display=display,
+            rich=list(rich) if rich is not None else None,
+            image=AdminMessageCreateImage(sha256=image) if image is not None else None,
+            actions=list(actions) if actions is not None else None,
         )
+        if self.core.hello is None and self.core.more_than_a_text(doc):
+            self.handshake()
         return self._send(self.core.admin_message_send(doc))
+
+    def keep_message_image(self, data: bytes) -> str:
+        """Sends an image for the messages to come (scope admin), and gives its SHA-256, by which send_admin_message()
+        names it: a PNG or a JPEG, not animated, of 64x64 to 1280x720 pixels, `limits.message_image` bytes at most. The
+        server keeps it for a day at least."""
+        if self.core.hello is None:
+            self.handshake()
+        sha256, call = self.core.admin_message_image(data)
+        self._send(call)
+        return sha256
+
+    def admin_message_recipients(
+        self, message_id: str, *, page_size: int | None = None, cursor: str | None = None
+    ) -> AdminMessageRecipients:
+        """Whom a message of the server went to, by name, with their answers (scope admin). `views` false says that the
+        account does not share what it saw, never that it did not see the message (L-5.9-59)."""
+        return self._send(self.core.admin_message_recipients(message_id, page_size, cursor))
+
+    def iter_admin_message_recipients(
+        self, message_id: str, *, page_size: int | None = None
+    ) -> Iterator[MessageRecipient]:
+        call = self.core.admin_message_recipients(message_id, page_size, None)
+        return self._pages(call, lambda p: p.items, lambda p: p.next)
+
+    # Games left for a console (SPEC.md § 23): lantern.pickups says what a console does with one.
+
+    def pickup_consoles(
+        self, *, platform: str | None = None, page_size: int | None = None, cursor: str | None = None
+    ) -> PickupConsoles:
+        """The account's consoles that said what they do with a game left for them (scopes pickups and library). One
+        whose `accept` is `none` takes none; show `last_used`: a console takes a game at its next visit (L-23.2-6)."""
+        return self._send(self.core.pickup_consoles(platform, page_size, cursor))
+
+    def iter_pickup_consoles(
+        self, *, platform: str | None = None, page_size: int | None = None
+    ) -> Iterator[PickupConsole]:
+        return self._pages(self.core.pickup_consoles(platform, page_size, None), lambda p: p.items, lambda p: p.next)
+
+    def say_what_pickups_do(self, accept: str, *, platform: str | None = None) -> PickupConsole:
+        """Says what this console does with a game left for it: `none`, `ask` (where a client starts, L-23.1-1) or
+        `auto`, which only its user chooses, on this console, told that the server learns what becomes of each game
+        (L-23.1-2, L-23.1-3). It needs a platform, this client's or this one. Forbidden (403) for `auto` with a rating
+        cap. Once its user stops, say `none` as soon as the server answers (L-23.4-6)."""
+        return self._send(self.core.pickup_accept(accept, platform))
+
+    def pickups(
+        self,
+        *,
+        console: str | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        page_size: int | None = None,
+        cursor: str | None = None,
+    ) -> Pickups:
+        """The games left for the account's consoles, the newest first: of one `console` (its id, or `current` for this
+        one), in one `state` (or `open`). A console reads `console="current", state="open"` and acts on no other
+        (L-23.4-1): when it opens, when it wakes and at the event `pickup`."""
+        return self._send(self.core.pickups(console, state, platform, page_size, cursor))
+
+    def iter_pickups(
+        self,
+        *,
+        console: str | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        page_size: int | None = None,
+    ) -> Iterator[Pickup]:
+        return self._pages(
+            self.core.pickups(console, state, platform, page_size, None), lambda p: p.items, lambda p: p.next
+        )
+
+    def leave_pickups(
+        self, platform: str, title_ids: Iterable[str], consoles: Iterable[str] | None = None, *, client_id: str
+    ) -> PickupCreated:
+        """Leaves 1 to 8 games for 1 to 32 consoles (their ids), or for all that take one when `consoles` is None.
+        `items` are those left, `refused` the others with why: nothing is raised for them. `client_id` is drawn once per
+        press, with new_client_id(): after a cut, send again with the same one, and the games are left once."""
+        return self._send(self.core.pickup_leave(platform, title_ids, consoles, client_id))
+
+    def say_pickup(self, pickup_id: str, state: str, reason: str | None = None) -> Pickup:
+        """Says what became of a game left for this console: `seen`, `queued`, `installed`, `declined`, or `failed` with
+        one of lantern.pickups.FAILURES. Conflict (409) for a step its state does not allow; NotFound (404) once
+        withdrawn."""
+        return self._send(self.core.pickup_state(pickup_id, state, reason))
+
+    def withdraw_pickup(self, pickup_id: str) -> None:
+        """Withdraws a game left for a console, whatever its state, from any device of the account."""
+        self._send(self.core.pickup_withdraw(pickup_id))
+
+    # Permits, for when the server is away (SPEC.md § 27).
+
+    def permit(self, kept: KeptPermit | None = None, *, platform: str | None = None) -> KeptPermit | None:
+        """What to keep for when the server is away: its permit for this device, whose token is bound to its key, with
+        the list of files that it stands for and the mirrors that take it (§ 27.1, § 27.2). Call it when an app starts
+        and gets its catalogue, with what is `kept`, which comes back unchanged for a day; the list is read again only
+        when it changed. None when the server gives no permits (any more): erase what is kept. Erase it too when this
+        or any other call raises an error for which lantern.offline.erases() is true, when the user signs out, and when
+        they remove the server (L-27.6-2); keep it when the server is only away."""
+        if self.core.hello is None or self.core.permit_due(kept):
+            self.handshake()
+        if self.core.permit_terms() is None:
+            return None
+        if kept is not None and not self.core.permit_due(kept):
+            return kept
+        self.core.device_key()
+        for last in (False, True):  # the library may change between the two answers (L-27.2-2)
+            answer = self._send(self.core.permit(platform))
+            files = self.core.permit_known(answer, kept)
+            try:
+                if files is None:
+                    found = self._send(self.core.permit_files(answer, platform)).get("files")
+                    files = found if isinstance(found, list) else []
+                return self.core.permit_kept(answer, files)
+            except (NotFound, IntegrityError):
+                if last:
+                    raise
+        raise AssertionError("unreachable")
+
+    def ask_withdrawn(self) -> Asked:
+        """What a lantern.offline.Holder asks its server (§ 27.3). It never raises, nor waits much over 10 seconds."""
+        call = self.core.withdrawn()
+        until = time.monotonic() + ASK_TIMEOUT
+        try:
+            for attempt in range(2):
+                if self.core.base is None:
+                    self._send(replace(self.core.handshake(), timeout=ASK_TIMEOUT))
+                request = self.core.request(call)
+                with self.transport.send(request, timeout=ASK_TIMEOUT) as response:
+                    date = self.core.date(response.headers)
+                    if response.status != 200:
+                        error = self.core.error(call.what, response.status, response.headers, _error_body(response))
+                        if retry_signature(self.core, error, request, attempt):
+                            continue
+                        return response.status, None, date
+                    raw = bytearray()
+                    for chunk in response.iter_bytes():
+                        raw += chunk
+                        if len(raw) > JSON_DOCUMENT or time.monotonic() > until:
+                            return None, None, None
+                    return 200, load_json(bytes(raw), where=call.what), date
+        except ProblemError as e:
+            return e.status, None, None
+        except DocumentError:
+            return 200, None, None
+        except LanternError:
+            pass
+        return None, None, None
+
+    def share_card(self, peer: str, spki: str) -> str:
+        """The card of this console, which shares: its server's word that the peer `peer` (its uid, § 19.5) shows the
+        certificate `spki` (§ 27.5). Ask once a day while it shares. Forbidden when the server lets no console give
+        files on a permit, Conflict when the peer's uid has another device's card: stop serving then (L-27.5-9)."""
+        if self.core.hello is None:
+            self.handshake()
+        found = self._send(replace(self.core.card(peer, spki), timeout=ASK_TIMEOUT)).card
+        self.core.check_card(found, peer, spki)
+        return found
+
+    def drop_card(self) -> None:
+        """Tells the server that this console shares no more."""
+        self._send(self.core.card_drop())
+
+    def _nearby(self, file: App | Package, kept: KeptPermit | None, peers: Sequence[FoundPeer]) -> Nearby:
+        return Nearby(
+            file,
+            kept,
+            self.core.device_key(),
+            memory=self.mirror_memory,
+            now=self.core.now,
+            peers=peers,
+            patience=self.patience,
+        )
+
+    def download_without_server(
+        self,
+        file: App | Package,
+        dest: str | Path,
+        kept: KeptPermit | None,
+        *,
+        peers: Sequence[FoundPeer] = (),
+        progress: Progress | None = None,
+    ) -> Path:
+        """An app's or a package's file while the server may be away (§ 27.6). `file` is of the catalogue kept, and what
+        comes is checked against it, whoever gives it (L-27.6-4, L-27.6-7); `kept` is what permit() gave. The server is
+        asked first, and the permit used only when it cannot be reached, is silent for 10 seconds or answers 5xx
+        (L-27.6-1): then the permit's mirrors, then the consoles among `peers` (lantern.discovery) that the server
+        vouches for, without a question to the user. The server is tried again each minute, and goes on with the file.
+        An interrupted call leaves what it checked at `<dest>.part`, as download_from() does. Raises the server's own
+        error when nobody else gives the file."""
+        return self._download_route(file, dest, self._nearby(file, kept, peers), None, progress)
+
+    def read_without_server(
+        self, file: App | Package, kept: KeptPermit | None, *, peers: Sequence[FoundPeer] = ()
+    ) -> Iterator[bytes]:
+        """The same, a chunk at a time, for an installer, as read_checked() gives it (§ 22.5): each chunk is checked by
+        the index, whoever gave the index too. UnusableIndex, before anything is read, for a file without one."""
+        route = self._nearby(file, kept, peers)
+        index = self._route_index(file, route)
+        if index is None:
+            raise UnusableIndex("nobody gave a chunk index for this file")
+        for body in self._read_route(FileReader(file, index, route), None):
+            if body is not None:
+                yield body
+
+    def _route_index(self, file: App | Package, route: Route) -> Index | None:
+        """The chunk index of a file read by `route`, None when nobody gives it: the whole is checked at the end."""
+        ref = file.chunks
+        if ref is None or not isinstance(route, Nearby):
+            return self.chunk_index(file) if ref is not None else None
+        if not 0 < ref.size <= INDEX_LIMIT:
+            return None
+        while (source := route.current()).peer is None:
+            try:
+                return self.chunk_index(file, timeout=SILENCE)
+            except UnusableIndex:
+                return None
+            except SOURCE_FAILURES as e:
+                if isinstance(e, ProblemError) and e.status == 404:
+                    return None
+                if not self._goes_on(route, source, e, None):
+                    route.failed(source, e)
+                if wait := route.delay():
+                    self._pause(file.sha256, source, route.later, wait)
+        for source in route.sources():
+            try:
+                self._meet(route, source)
+                raw = within(
+                    index_time(ref.size),
+                    functools.partial(self._index_of, route, source, ref),
+                    lambda: SlowSource("its chunk index came too slowly", SLOWEST),
+                )
+                return read_index(raw, sha256=file.sha256, size=file.size, ref=ref)
+            except SOURCE_FAILURES as e:
+                if not (isinstance(e, ProblemError) and e.status in (404, 429) and route.holder(source).met):
+                    route.failed(source, e)  # a holder without the index may hold the file
+        return None
+
+    def _index_of(self, route: Nearby, source: Source, ref: ChunksRef) -> bytes:
+        verifier, hasher, raw = Verifier(ref.sha256, ref.size, source.url), Sha256(), bytearray()
+        with closing(self._from_holder(route, source)) as blocks:
+            for data in blocks:
+                verifier.feed(hasher, data)
+                raw += data
+        verifier.finish(hasher)
+        return bytes(raw)
+
+    def _meet(self, route: Nearby, source: Source) -> Transport:
+        """The transport to a holder, which goes to the certificate that it shows alone (L-27.6-3, L-27.6-8); the first
+        time, that certificate is checked, and a console's card read over it (L-27.5-7)."""
+        holder = route.holder(source)
+        if not holder.met:
+            seen, card = within(
+                SILENCE,
+                functools.partial(self._shown, route, holder),
+                lambda: TransportError(f"{holder.base}: nothing whole within {SILENCE:.0f} seconds"),
+            )
+            route.meets(source, seen, card)
+        return self._side_transport(False, holder.presented)
+
+    def _shown(self, route: Nearby, holder: NearHolder) -> tuple[str | None, object]:
+        """The certificate that a holder shows, and a console's card."""
+        seen = holder_certificate(holder, SILENCE, self.holder_context)
+        if holder.peer is None or route.kept is None:
+            return seen, None
+        request = card_request(holder, self.core.user_agent, route.kept.uid)
+        with self._side_transport(False, seen).send(request, timeout=SILENCE) as response:
+            if response.status != 200:
+                raise self.core.error("card", response.status, response.headers, _error_body(response))
+            doc = load_json(response.read(ERROR_BODY), where="card")
+        return seen, doc.get("card") if isinstance(doc, dict) else None
+
+    def _from_holder(self, route: Nearby, source: Source, start: int | None = None, end: int = 0) -> Generator[bytes]:
+        """The bytes `start` to `end` of the route's file, or its chunk index without them, asked of a holder on the
+        permit; signed once more by the holder's time when that is why it refused (L-27.6-5)."""
+        transport, agent = self._meet(route, source), self.core.user_agent
+        for again in (False, True):
+            request = route.index_request(source, agent) if start is None else route.request(source, agent, start, end)
+            with transport.send(request, timeout=SILENCE) as response:
+                if response.status >= 300 or (start is None and response.status != 200):
+                    if route.signs_again(source, response.status, self.core.date(response.headers), again):
+                        continue
+                    raise self.core.error(source.url, response.status, response.headers, _error_body(response))
+                if start is not None:
+                    self._heard(route.file.sha256, source, pace_of(response.headers, server=False))
+                    check_range(
+                        response.status,
+                        response.headers,
+                        start=start,
+                        end=end,
+                        size=route.file.size,
+                        sha256=route.file.sha256,
+                        what=source.url,
+                    )
+                yield from response.iter_bytes()
+                return
 
     # Administration (SPEC.md § 5.7, scope admin).
 
@@ -1628,26 +2328,33 @@ class LanternClient:
         if asked is None:
             return None
         icon, request = asked
+        data = self._image(request, icon.size)
+        return data if data is not None and icon_problem(icon, data) is None else None
+
+    def _image(self, request: Request, size: int) -> bytes | None:
+        """The bytes of an image a document describes, `size` at most, no redirect followed; None for any failure."""
         try:
+            self._enter(self.core.family(request.url))
             with self.transport.send(request, timeout=self.timeout) as response:
                 if response.status != 200:
                     return None
                 data = bytearray()
                 for chunk in response.iter_bytes():
                     data += chunk
-                    if len(data) > icon.size:
+                    if len(data) > size:
                         return None
-        except (TransportError, UnexpectedResponse):
+        except LanternError:
             return None
-        return bytes(data) if icon_problem(icon, bytes(data)) is None else None
+        return bytes(data)
 
-    def fetch(self, url: str, *, sha256: str, size: int) -> bytes:
+    def fetch(self, url: str, *, sha256: str, size: int, timeout: float | None = None) -> bytes:
         """A small file, whole in memory, checked against its SHA-256 and size."""
         verifier = Verifier(sha256, size, url)
+        self._enter(self.core.file_family(url))
         request = self.core.prepare("GET", self.core.url(url), headers={"Accept": "*/*"})
-        with self.transport.send(request, timeout=self.timeout) as response:
+        with self.transport.send(request, timeout=min(timeout or self.timeout, self.timeout)) as response:
             if response.status != 200:
-                raise self.core.error(url, response.status, response.headers, _error_body(response))
+                raise self.core.refusal(url, response.status, response.headers, _error_body(response))
             verifier.start(response.status, response.headers, 0)
             hasher = Sha256()
             out = bytearray()
@@ -1672,6 +2379,48 @@ class LanternClient:
         renamed to `dest` only once its size and SHA-256 are right. A file
         that is not raises IntegrityError, and its part is deleted; a cut
         connection raises TransportError and keeps the part for the next try."""
+        later, who = Later(self.patience), object()
+        while True:
+            try:
+                self._enter(self.core.file_family(url))
+                self._wait_turn(who, sha256, url)
+                return self._download(url, dest, sha256=sha256, size=size, resume=resume, progress=progress, who=who)
+            except InMaintenance as e:
+                self._wait_over(sha256, url, e)
+                continue
+            except ProblemError as e:
+                if isinstance(e, Queued) and not e.left and self._queues(Source(url, None, {})):
+                    continue
+                wait = None if isinstance(e, Queued) and e.left else later.holds(url, e, server=True)
+                if wait is None:
+                    raise
+            finally:
+                self.core.line.release(who)
+            self._pause(sha256, Source(url, None, {}), later, wait)
+
+    def _pause(self, sha256: str, source: Source, later: Later, seconds: float) -> None:
+        """Waits as `source` asked, `on_pace` told of it every second."""
+        while seconds > 0:
+            self._heard(sha256, source, later.pace(source.url), seconds)
+            step = min(seconds, 1.0) if self.on_pace is not None else seconds
+            self.sleep(step)
+            seconds -= step
+
+    def _heard(self, sha256: str, source: Source, pace: Pace | None, wait: float = 0.0) -> None:
+        if self.on_pace is not None:
+            self.on_pace(Heard(sha256, SOURCES[source.peer], pace, wait))
+
+    def _download(
+        self,
+        url: str,
+        dest: str | Path,
+        *,
+        sha256: str,
+        size: int,
+        resume: bool,
+        progress: Progress | None,
+        who: object,
+    ) -> Path:
         verifier = Verifier(sha256, size, url)
         target = Path(dest)
         part = part_path(target)
@@ -1691,13 +2440,17 @@ class LanternClient:
                     continue
                 _files.commit_part(part, target)
                 return target
-            request = self.core.prepare("GET", self.core.url(url), headers=download_headers(offset))
+            request = self.core.prepare(
+                "GET", self.core.url(url), headers=self._file_headers(url, download_headers(offset))
+            )
             with self.transport.send(request, timeout=self.timeout) as response:
                 if response.status == 416 and offset:
                     part.unlink()
                     continue
                 if response.status not in (200, 206):
-                    raise self.core.error(url, response.status, response.headers, _error_body(response))
+                    raise self.core.refusal(url, response.status, response.headers, _error_body(response))
+                self.core.line.served(who)
+                self._heard(sha256, Source(url, None, {}), pace_of(response.headers, server=True))
                 start = verifier.start(response.status, response.headers, offset)
                 if start == 0:
                     hasher = Sha256()

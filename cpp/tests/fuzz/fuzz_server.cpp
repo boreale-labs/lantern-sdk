@@ -1,7 +1,8 @@
 // A request to the server core, whatever the method, the target, the headers and the body: the target is
 // split or refused (the adapter's 400), and a request that got through is answered, never a crash, with a
 // status of HTTP's. Input: a byte of flags (who asks), then `METHOD\nTARGET\n`, header lines `Name: value`,
-// an empty line, and the body. The server answers for a library, accounts, saves, requests and sync data.
+// an empty line, and the body. The server answers for a library, accounts, saves, an app's own backups,
+// requests, sync data and telemetry.
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -57,15 +58,17 @@ struct Fixture
     FixedClock clock;
     MemoryAccountStore accounts;
     MemorySaveStore saves;
+    MemoryAppBackupStore app_backups;
     MemoryRequestStore requests;
+    MemoryTelemetryStore telemetry;
     MemorySyncStore sync { random, 100, 30 * 86400 };
     ServerOptions options;
     std::optional<Server> server;
 
     Fixture()
     {
-        constexpr std::array<std::string_view, 6> all { "library", "saves", "requests", "admin", "sync.read",
-            "sync.write" };
+        constexpr std::array<std::string_view, 8> all { "library", "saves", "requests", "admin", "sync.read",
+            "sync.write", "app_backups", "account" };
         constexpr std::array<std::string_view, 3> member { "library", "sync.read", "sync.write" };
         (void)accounts.add_token(root, "root", "Root's console", all, std::nullopt, start);
         (void)accounts.add_token(lea, "lea", "Lea's console", member, std::nullopt, start);
@@ -90,10 +93,15 @@ struct Fixture
         options.software_version = "1";
         options.accounts         = &accounts;
         options.saves            = &saves;
+        options.app_backups      = &app_backups;
+        options.app_backups_mode = AppBackupsMode::open;
         options.requests         = &requests;
-        options.sync             = &sync;
-        options.grant_seed       = Sha256::of(std::string_view("a grant key for the fuzz target"));
-        auto made                = Server::create(library, options, random, clock);
+        options.telemetry        = &telemetry;
+        options.telemetry_settings.uses
+            = { TelemetryUse::view, TelemetryUse::statistics, TelemetryUse::history };
+        options.sync       = &sync;
+        options.grant_seed = Sha256::of(std::string_view("a grant key for the fuzz target"));
+        auto made          = Server::create(library, options, random, clock);
         if (!made)
             __builtin_trap();
         server.emplace(std::move(*made));

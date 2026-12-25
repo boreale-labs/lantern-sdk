@@ -16,12 +16,17 @@ How a schema becomes C++:
   a SHA-256 (64 lower-case hex digits) is a Digest; an enum or a const stays
   a String, so that a value of a later version is read, not refused;
 - an integer is a std::uint64_t (std::int64_t when it may be negative),
-  checked against its minimum and maximum;
+  checked against its minimum and maximum; one that may be null is a
+  U64OrNull (document.hpp);
+- an object of integers by a key of its own (the minutes by week) is a
+  Vector<std::pair<String, std::uint64_t>>, in the document's order;
 - a field that is not required is a std::optional, but strings and arrays,
   which are empty when absent; except the arrays of PRESENT_ARRAYS, where an
   empty array differs from none (a request's `formats: []`, SPEC.md § 6.3) and
   which are std::optional too;
-- allOf, $ref and a oneOf of objects are merged; if/then/else, not and
+- allOf, $ref and a oneOf of objects are merged; what an object holds by its
+  `kind` (a message's block, its button) is optional, whatever the kind;
+  the other if/then/else, not and
   false (the profiles' forms, which a client checks by hand in profiles.hpp
   and paths.hpp) are left out;
 - `schema` is checked once per document by read_document (document.hpp),
@@ -61,6 +66,7 @@ DOCUMENTS = [
     ("cheats.json", "read_cheat_sets", "CheatSets", "read"),
     ("cheat.json", "read_cheat_set", None, "read"),
     ("problem.json", "read_problem", "Problem", "read"),
+    ("queue.json", "read_queue_place", None, "read"),
     ("pairing-code.json", "read_pairing_code", "PairingCode", "read"),
     ("pairing-token.json", "read_pairing_token", "PairingToken", "read"),
     ("upload.json", "read_upload_session", "UploadSession", "read"),
@@ -80,6 +86,17 @@ DOCUMENTS = [
     ("messages.json", "read_messages", "Messages", "read"),
     ("message.json", "read_message", None, "read"),
     ("admin-messages.json", "read_admin_messages", "AdminMessages", "read"),
+    ("admin-message-recipients.json", "read_admin_message_recipients", "AdminMessageRecipients", "read"),
+    ("app-backups.json", "read_app_backups", "AppBackups", "read"),
+    ("app-backup.json", "read_app_backup", None, "read"),
+    ("telemetry.json", "read_telemetry", None, "read"),
+    ("telemetry-entry.json", "read_telemetry_entry", None, "read"),
+    ("telemetry-entries.json", "read_telemetry_entries", "TelemetryEntries", "read"),
+    ("pickups.json", "read_pickups", "Pickups", "read"),
+    ("pickup.json", "read_pickup", None, "read"),
+    ("pickup-created.json", "read_pickup_created", "PickupCreated", "read"),
+    ("pickup-consoles.json", "read_pickup_consoles", "PickupConsoles", "read"),
+    ("pickup-console.json", "read_pickup_console", None, "read"),
     ("missing-request.json", "write_missing_request", "MissingRequest", "write"),
     ("homebrew-updates-request.json", "write_homebrew_updates_request", "HomebrewUpdatesRequest", "write"),
     ("discovery-request.json", "write_discovery_request", "DiscoveryRequest", "write"),
@@ -95,7 +112,13 @@ DOCUMENTS = [
     ("account-device-update.json", "write_account_device_update", "AccountDeviceUpdate", "write"),
     ("message-create.json", "write_message_create", "MessageCreate", "write"),
     ("message-read.json", "write_message_read", "MessageRead", "write"),
+    ("message-answer.json", "write_message_answer", "MessageAnswer", "write"),
+    ("account-update.json", "write_account_update", "AccountUpdate", "write"),
     ("admin-message-create.json", "write_admin_message_create", "AdminMessageCreate", "write"),
+    ("telemetry.json", "write_telemetry", None, "write"),
+    ("pickup-create.json", "write_pickup_create", "PickupCreate", "write"),
+    ("pickup-state.json", "write_pickup_state", "PickupState", "write"),
+    ("pickup-console-update.json", "write_pickup_console_update", "PickupConsoleUpdate", "write"),
     ("discovery-peer.json", "read_peer_reply", "PeerReply", "read"),
     ("grant.json", "read_grant", "Grant", "read"),
     ("sync.json", "read_sync_state", "SyncState", "read"),
@@ -107,6 +130,8 @@ DOCUMENTS = [
 NAMED = {
     "app": "App",
     "page": "AppsPage",
+    "source": "GrantSource",
+    "queue": "QueuePlace",
     "image": "Image",
     "title": "Title",
     "homebrew": "Homebrew",
@@ -133,11 +158,29 @@ NAMED = {
     "wish": "Wish",
     "installed": "Installed",
     "about": "About",
+    "maintenance": "Maintenance",
     "server_icon": "ServerIcon",
     "client_app": "ClientApp",
     "account_device": "AccountDevice",
     "message": "Message",
     "message_subject": "MessageSubject",
+    "message_block": "MessageBlock",
+    "message_run": "MessageRun",
+    "message_image": "MessageImage",
+    "message_action": "MessageAction",
+    "message_choice": "MessageChoice",
+    "app_backup": "AppBackup",
+    "pickup": "Pickup",
+    "pickup_console": "PickupConsole",
+    "telemetry": "Telemetry",
+    "telemetry_entry": "TelemetryEntry",
+    "telemetry_system": "TelemetrySystem",
+    "telemetry_module": "TelemetryModule",
+    "telemetry_app": "TelemetryApp",
+    "telemetry_homebrew": "TelemetryHomebrew",
+    "telemetry_play": "TelemetryPlay",
+    "telemetry_transfers": "TelemetryTransfers",
+    "telemetry_transfer_group": "TelemetryTransferGroup",
 }
 
 # Inline objects whose place-made name reads badly.
@@ -153,6 +196,10 @@ RENAME = {
     "AboutWebsite": "Website",
     "AccountDetailsTotals": "AccountTotals",
     "AccountActivityItem": "ActivityItem",
+    "AdminMessageRecipientsItem": "MessageRecipient",
+    "AdminMessageRecipientsItemAnswer": "MessageRecipientAnswer",
+    "PickupCreatedRefused": "PickupRefusal",
+    "TelemetryTransferGroupSlowedBy": "TelemetrySlowedBy",
 }
 
 # common.json's $defs that are no document of their own, but a value the
@@ -166,13 +213,22 @@ RAW_VALUES = {"EventData"}
 # Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
 # `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1), a
 # server is shown without what it says of itself (§ 4.2), and a message without a subject of a later kind (§ 5.9,
-# L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list; min_system has its own reader (src/lenient.cpp).
+# L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list; min_system and a grant's sources
+# (each read or skipped alone: § 19.7) have their own readers (src/lenient.cpp).
 IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject",
-           "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets"}
+           "Handshake.maintenance", "Problem.maintenance", "Maintenance.start", "Maintenance.end", "Maintenance.text",
+           "Maintenance.open", "Maintenance.retry",
+           "Problem.queue", "QueuePlace.position", "QueuePlace.wait", "QueuePlace.retry", "QueuePlace.keep",
+           "QueuePlace.priority", "QueuePlace.passes",
+           "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets",
+           "MessageBlock.runs", "MessageBlock.items", "MessageAction.platform", "MessageAction.title_id",
+           "MessageAction.app_id", "MessageAction.homebrew", "MessageAction.screen", "MessageAction.choices",
+           "MessageAction.chosen", "MessageAction.url", "MessageAction.label"}
 
 KEEP_MEMBERS = {"Requires"}
 # Arrays whose absence differs from an empty array: std::optional<Vector<…>>.
-PRESENT_ARRAYS = {"AdminUserUpdate.scopes", "MissingRequest.formats", "MissingRequest.satisfies"}
+PRESENT_ARRAYS = {"AdminUserUpdate.scopes", "MissingRequest.formats", "MissingRequest.satisfies", "MessageRead.seen",
+                  "Telemetry.apps", "Telemetry.homebrew", "TelemetrySystem.modules"}
 RAW_OBJECTS = {"RequiresMin"}
 DEFAULT_MAX_STRING = 4096
 SHA256 = "^[0-9a-f]{64}$"
@@ -205,7 +261,7 @@ class Field:
     def __init__(self, json_name, kind, required, **info):
         self.json_name = json_name
         self.name = json_name + "_" if json_name in KEYWORDS else json_name
-        self.kind = kind            # string, digest, u64, i64, bool, object, array, raw, nullable, members
+        self.kind = kind            # string, digest, u64, i64, u64_or_null, bool, object, array, raw, nullable, members, counts
         self.required = required
         self.info = info
         self.present = False        # an array that is std::optional: none differs from empty
@@ -244,9 +300,13 @@ class Generator:
                     out["properties"][name] = (prop, file)
             elif key == "required":
                 out["required"] = sorted(set(out.get("required", [])) | set(value))
+            elif key == "items" and "items" in out:
+                continue  # beside a $ref, `items` only narrows the values of those it names
             else:
                 out[key] = value
         for branch in schema.get("allOf", []):
+            if isinstance(branch, dict) and "const" in branch.get("if", {}).get("properties", {}).get("kind", {}):
+                self.merge(out, self.flatten(branch["then"], file)[0], keep_required=False)
             merged, _ = self.flatten(branch, file)
             self.merge(out, merged, keep_required=True)
         alternatives = schema.get("oneOf") or schema.get("anyOf")
@@ -320,6 +380,21 @@ class Generator:
         t.extra = name in KEEP_MEMBERS or (isinstance(additional, dict))
         return name
 
+    def document_type(self, file, type_name):
+        """The struct of a document: that of the $defs entry it is of, with what the document adds to it (an entry
+        of telemetry has its document, which a page of entries does not give), or one of its own."""
+        schema = self.schemas.files[file]
+        named = self.ref_name(schema, file)
+        if not named:
+            return self.object_type(schema, file, type_name)
+        target, _, _ = self.schemas.resolve_ref(f"common.json#/$defs/{named}", file)
+        if set(schema.get("properties", {})) <= {"schema"}:
+            return self.object_type(target, "common.json", NAMED[named])
+        name = self.object_type(schema, file, NAMED[named])
+        if self.made.setdefault(("common.json", json.dumps(target, sort_keys=True)), name) != name:
+            raise SystemExit(f"gen_types.py: {file} comes before the documents that hold {name}")
+        return name
+
     def field(self, json_name, prop, file, required, parent, type_name=None):
         if prop is False or (isinstance(prop, dict) and "not" in prop and len(set(prop) - {"not", "description"}) == 0):
             return None
@@ -347,9 +422,15 @@ class Generator:
         if kind == "integer":
             low = flat.get("minimum", INT64_MIN)
             high = flat.get("maximum", UINT64_MAX if low >= 0 else INT64_MAX)
+            if flat.get("_nullable") and low >= 0:
+                return Field(json_name, "u64_or_null", required, min=low, max=high)
             return Field(json_name, "u64" if low >= 0 else "i64", required, min=low, max=high)
         if kind == "boolean":
             return Field(json_name, "bool", required)
+        values = flat.get("additionalProperties")
+        if kind == "object" and "properties" not in flat and isinstance(values, dict) and values.get("type") == "integer":
+            return Field(json_name, "counts", required, items=flat.get("maxProperties"), min=values.get("minimum", 0),
+                         max=values.get("maximum", UINT64_MAX))
         if kind == "object" or "properties" in flat:
             if RENAME.get(type_name or parent + camel(json_name), type_name or parent + camel(json_name)) in RAW_VALUES:
                 return Field(json_name, "raw", required)
@@ -384,6 +465,10 @@ def cpp_type(field):
         return "String"
     if field.kind == "members":
         return "Vector<std::pair<String, String>>"
+    if field.kind == "counts":
+        return "Vector<std::pair<String, std::uint64_t>>"
+    if field.kind == "u64_or_null":
+        return "U64OrNull" if field.required else "std::optional<U64OrNull>"
     if field.kind == "digest":
         return "Digest" if field.required else "std::optional<Digest>"
     if field.kind in ("u64", "i64"):
@@ -419,7 +504,7 @@ def allocated(field):
     """Whether a member takes the allocator."""
     if field.present:
         return False
-    return field.kind in ("string", "nullable", "raw", "members", "array") or (field.kind == "object" and field.required)
+    return field.kind in ("string", "nullable", "raw", "members", "counts", "array") or (field.kind == "object" and field.required)
 
 
 def integer_literal(value, kind):
@@ -450,7 +535,14 @@ def bind_strict(field, target, where, depth=0):
         return f'c.raw({target}, "{where}")'
     if kind == "digest":
         return f'c.digest({target}, "{where}")'
-    if kind in ("u64", "i64"):
+    if kind in ("u64", "u64_or_null"):
+        return (f'c.{kind}({target}, {integer_literal(field.info["min"], "u64")}, '
+                f'{integer_literal(field.info["max"], "u64")}, "{where}")')
+    if kind == "counts":
+        limit = field.info["items"] if field.info["items"] is not None else "SIZE_MAX"
+        return (f'c.counts({target}, {limit}, {integer_literal(field.info["min"], "u64")}, '
+                f'{integer_literal(field.info["max"], "u64")}, "{where}")')
+    if kind == "i64":
         return (f'c.{kind}({target}, {integer_literal(field.info["min"], kind)}, '
                 f'{integer_literal(field.info["max"], kind)}, "{where}")')
     if kind == "bool":
@@ -463,6 +555,12 @@ def bind_strict(field, target, where, depth=0):
             return f"bind_lenient(c, {target})"
         return f"({target}.emplace(c.allocator()), bind(c, *{target}))"
     if kind == "array":
+        if where == "Grant.sources":
+            # SPEC.md § 19.7, L-19.7-5: a source that is not of its form is skipped, the others and the grant kept
+            return f"bind_lenient(c, {target})"
+        if where in ("Pickups.items", "PickupCreated.items"):
+            # SPEC.md § 23.3, L-23.3-7: a pickup without a title_id this library can read is skipped
+            return f"bind_lenient(c, {target})"
         if field.present and depth == 0 and target.startswith("out."):
             plain = Field(field.json_name, "array", True, element=field.info["element"], max=field.info["max"])
             return f"({target}.emplace(c.allocator()), {bind_call(plain, '*' + target, where, depth)})"
@@ -595,6 +693,12 @@ def write_value(field, expr, indent):
         return [f"{pad}{{", f"{pad}    const auto hex = to_hex({expr});", f"{pad}    w.string(std::string_view(hex.data(), hex.size()));", f"{pad}}}"]
     if kind in ("u64", "i64"):
         return [f"{pad}w.number({expr});"]
+    if kind == "u64_or_null":
+        value = f"({expr}).value" if expr.startswith("*") else f"{expr}.value"
+        return [f"{pad}if ({value})", f"{pad}    w.number(*{value});", f"{pad}else", f"{pad}    w.null();"]
+    if kind == "counts":
+        return [f"{pad}w.begin_object();", f"{pad}for (const auto& [name, number] : {expr})", f"{pad}{{",
+                f"{pad}    w.key(name);", f"{pad}    w.number(number);", f"{pad}}}", f"{pad}w.end_object();"]
     if kind == "bool":
         return [f"{pad}w.boolean({expr});"]
     if kind == "object":
@@ -613,7 +717,7 @@ def emit_write(t, top_level):
         lines.append("    w.number(std::uint64_t{1});")
     for f in t.fields:
         expr = f"value.{f.name}"
-        optional = not f.required and (f.kind in ("u64", "i64", "bool", "digest", "object") or f.present)
+        optional = not f.required and (f.kind in ("u64", "i64", "u64_or_null", "bool", "digest", "object") or f.present)
         if f.required:
             lines.append(f'    w.key("{f.json_name}");')
             lines.extend(write_value(f, expr, 4))
@@ -685,13 +789,7 @@ def generate():
     g = Generator(schemas)
     documents = []
     for file, function, type_name, direction in DOCUMENTS:
-        schema = schemas.files[file]
-        named = g.ref_name(schema, file)
-        if named:
-            target, _, _ = schemas.resolve_ref(f"common.json#/$defs/{named}", file)
-            name = g.object_type(target, "common.json", NAMED[named])
-        else:
-            name = g.object_type(schema, file, type_name)
+        name = g.document_type(file, type_name)
         documents.append((file, function, name, direction))
     values = []
     for named in VALUES:
@@ -719,6 +817,10 @@ def generate():
         header.append(f"[[nodiscard]] bool bind(BindContext& c, {name}& out);")
     header.append("// An app's `min_system` (§ 6.1): one that is not {version, exact} is ignored (src/lenient.cpp).")
     header.append("[[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);")
+    header.append("// A grant's `sources` (§ 19.7): those a client cannot use are left out (src/lenient.cpp).")
+    header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);")
+    header.append("// A list of pickups (§ 23.3): those that name no game this library can read are left out (src/lenient.cpp).")
+    header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<Pickup>& out);")
     header.append("")
     header.append("// The documents, read with the `schema` rule: an empty optional for a newer schema.")
     writes = []

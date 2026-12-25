@@ -26,50 +26,20 @@ import (
 // MemoryOption tunes a MemoryLibrary.
 type MemoryOption func(*MemoryLibrary)
 
-// WithJournal keeps a journal of the library's changes, of the last keep ones (default 10000 when keep is 0),
+// WithJournal keeps a journal of the library's changes in memory, of the last keep ones (default 10000 when keep is 0),
 // which gives the family `changes` (SPEC.md § 6.4) and /v1/titles/changes (§ 7.3).
-func WithJournal(keep int) MemoryOption {
+func WithJournal(keep int) MemoryOption { return WithChangeLog(NewMemoryJournal(keep)) }
+
+// WithChangeLog is WithJournal with the changes recorded in log, such as a sqlitestore.Journal, which a restart does not
+// lose: a client's `since` token then stays good, with the same Options.Secret.
+//
+// A library is filled anew at each start, and records it: give each app the ID it had, or a client takes it for another
+// one. What was removed while the server was stopped is for the application to Record.
+func WithChangeLog(log ChangeLog) MemoryOption {
 	return func(m *MemoryLibrary) {
-		if keep <= 0 {
-			keep = 10000
-		}
-		m.journal = &memoryJournal{epoch: randomID("", 4), keep: keep}
+		m.journal = &libraryJournal{log: log}
 		m.families["changes"] = true
 	}
-}
-
-type journalEvent struct {
-	position      int64
-	kind, key, pf string
-}
-
-// memoryJournal is a journal kept in memory.
-type memoryJournal struct {
-	epoch  string
-	keep   int
-	events []journalEvent
-	seq    int64
-	floor  int64
-}
-
-func (j *memoryJournal) record(kind, key, platform string) {
-	j.seq++
-	j.events = append(j.events, journalEvent{j.seq, kind, key, platform})
-	if len(j.events) > j.keep {
-		dropped := j.events[:len(j.events)-j.keep]
-		j.floor = dropped[len(dropped)-1].position
-		j.events = slices.Clone(j.events[len(dropped):])
-	}
-}
-
-func (j *memoryJournal) since(after int64, kinds []string, platform string) []journalEvent {
-	var out []journalEvent
-	for _, e := range j.events {
-		if e.position > after && slices.Contains(kinds, e.kind) && (platform == "" || e.pf == platform) {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // Journal implements Journaled.
@@ -82,24 +52,30 @@ func (m *MemoryLibrary) Journal() Journal {
 
 type memoryJournalView struct{ m *MemoryLibrary }
 
-func (v memoryJournalView) Epoch() string { return v.m.journal.epoch }
+func (v memoryJournalView) Epoch() string { return v.m.journal.log.Epoch() }
 
 func (v memoryJournalView) Position() int64 {
 	v.m.mu.RLock()
 	defer v.m.mu.RUnlock()
-	return v.m.journal.seq
+	last, _ := v.m.journal.state()
+	return last
 }
 
 func (v memoryJournalView) Oldest() int64 {
 	v.m.mu.RLock()
 	defer v.m.mu.RUnlock()
-	return v.m.journal.floor
+	_, floor := v.m.journal.state()
+	return floor
 }
 
-func (v memoryJournalView) AppChanges(_ context.Context, after int64, platform string) ([]lantern.App, []string, error) {
+func (v memoryJournalView) AppChanges(ctx context.Context, after int64, platform string) ([]lantern.App, []string, error) {
 	m := v.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	changes, err := m.journal.since(ctx, after, []string{"added", "removed"}, platform)
+	if err != nil {
+		return nil, nil, err
+	}
 	byID := map[string]lantern.App{}
 	for _, a := range m.apps {
 		byID[a.ID] = a
@@ -107,28 +83,32 @@ func (v memoryJournalView) AppChanges(_ context.Context, after int64, platform s
 	var added []lantern.App
 	var removed []string
 	seen := map[string]bool{}
-	for _, e := range m.journal.since(after, []string{"added", "removed"}, platform) {
-		a, there := byID[e.key]
+	for _, e := range changes {
+		a, there := byID[e.Key]
 		switch {
-		case e.kind == "added" && there && !seen[e.key]:
-			seen[e.key] = true
+		case e.Kind == "added" && there && !seen[e.Key]:
+			seen[e.Key] = true
 			added = append(added, a)
-		case e.kind == "removed" && !there && !slices.Contains(removed, e.key):
-			removed = append(removed, e.key)
+		case e.Kind == "removed" && !there && !slices.Contains(removed, e.Key):
+			removed = append(removed, e.Key)
 		}
 	}
 	slices.Sort(removed)
 	return added, removed, nil
 }
 
-func (v memoryJournalView) TitleChanges(_ context.Context, after int64, platform string, _ []string) ([]lantern.Title, []lantern.RemovedTitle, error) {
+func (v memoryJournalView) TitleChanges(ctx context.Context, after int64, platform string, _ []string) ([]lantern.Title, []lantern.RemovedTitle, error) {
 	m := v.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	changes, err := m.journal.since(ctx, after, []string{"title"}, platform)
+	if err != nil {
+		return nil, nil, err
+	}
 	var keys []string
-	for _, e := range m.journal.since(after, []string{"title"}, platform) {
-		if !slices.Contains(keys, e.key) {
-			keys = append(keys, e.key)
+	for _, e := range changes {
+		if !slices.Contains(keys, e.Key) {
+			keys = append(keys, e.Key)
 		}
 	}
 	slices.Sort(keys)
@@ -149,7 +129,7 @@ func (v memoryJournalView) TitleChanges(_ context.Context, after int64, platform
 // The library's lock is held.
 func (m *MemoryLibrary) record(kind, key, platform string) {
 	if m.journal != nil {
-		m.journal.record(kind, key, platform)
+		m.journal.record(Change{Kind: kind, Key: key, Platform: platform})
 	}
 	change := LibraryChange{Family: "apps", Platform: platform}
 	if kind == "title" {
@@ -168,7 +148,7 @@ func (m *MemoryLibrary) record(kind, key, platform string) {
 func (m *MemoryLibrary) announce(changes ...LibraryChange) {
 	var position int64
 	if m.journal != nil {
-		position = m.journal.seq
+		position = m.journal.position()
 	}
 	for _, listen := range m.listeners {
 		listen(position, changes)

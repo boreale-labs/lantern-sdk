@@ -63,6 +63,8 @@ add_library(lantern
     src/coding.cpp
     src/consoles.cpp
     src/account.cpp
+    src/app_backups.cpp
+    src/app_backup_store.cpp
     src/client.cpp
     src/device_key.cpp
     src/delta.cpp
@@ -87,13 +89,21 @@ add_library(lantern
     src/icon.cpp
     src/http_signature.cpp
     src/json.cpp
+    src/line.cpp
+    src/maintenance.cpp
     src/memory.cpp
     src/messages.cpp
+    src/rich_messages.cpp
     src/missing.cpp
     src/pairing.cpp
     src/paths.cpp
     src/peer_trust.cpp
+    src/nearby.cpp
+    src/nearby_reads.cpp
+    src/offline.cpp
+    src/offline_client.cpp
     src/peers.cpp
+    src/pickups.cpp
     src/pinning.cpp
     src/profiles.cpp
     src/requests.cpp
@@ -102,10 +112,12 @@ add_library(lantern
     src/saves.cpp
     src/system.cpp
     src/variants.cpp
+    src/mirrors.cpp
     src/server.cpp
     src/server_about.cpp
     src/server_account.cpp
     src/server_admin.cpp
+    src/server_app_backups.cpp
     src/server_apps.cpp
     src/server_auth.cpp
     src/server_caps.cpp
@@ -118,21 +130,32 @@ add_library(lantern
     src/server_homebrew.cpp
     src/server_http.cpp
     src/server_library.cpp
+    src/server_message_parts.cpp
     src/server_messages.cpp
+    src/server_line.cpp
+    src/server_maintenance.cpp
     src/server_missing.cpp
+    src/server_network.cpp
     src/server_params.cpp
     src/server_peers.cpp
+    src/server_rankings.cpp
     src/server_requests.cpp
     src/server_saves.cpp
     src/server_sync.cpp
+    src/server_telemetry.cpp
     src/sha256.cpp
     src/sharing.cpp
+    src/sourced_reads.cpp
+    src/sources.cpp
     src/static_export.cpp
     src/static_library.cpp
     src/sync.cpp
     src/sync_client.cpp
     src/sync_store.cpp
+    src/telemetry.cpp
+    src/telemetry_store.cpp
     src/tls.cpp
+    src/transfers.cpp
     src/url.cpp
     src/writes.cpp
     $<TARGET_OBJECTS:lantern_monocypher>)

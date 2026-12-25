@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/internal/storetest"
 	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
 	"github.com/boreale-labs/lantern-sdk/go/server"
@@ -28,6 +30,8 @@ import (
 func TestTheContracts(t *testing.T) {
 	storetest.Activity(t, openActivity(t, filepath.Join(t.TempDir(), "activity")))
 	storetest.Messages(t, openMessages(t, filepath.Join(t.TempDir(), "messages")))
+	storetest.RichMessages(t, func(t *testing.T) server.MessageStore { return openMessages(t, filepath.Join(t.TempDir(), "messages")) })
+	storetest.Telemetry(t, openTelemetry(t, filepath.Join(t.TempDir(), "telemetry")))
 }
 
 var (
@@ -48,6 +52,32 @@ var (
 	notice = server.StoredMessage{ID: "m_2", Sender: "server", By: "ada", ClientID: "client-0000000002",
 		Created: at.Add(30 * time.Minute), Body: "Tonight.", Level: "important", Author: "Ada", Seq: 2,
 		Expires: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
+	console = server.StoredTelemetry{TelemetryKey: server.TelemetryKey{User: "lea", Console: "k7Xc2Rj9TqLw4VbZs81NfA", Homebrew: "org.example.exampleshelf"},
+		Platform: "switch", Consent: "Zk3vQ0s1T9bXhR7mWc2LpA", Received: time.Date(2026, 12, 22, 19, 30, 0, 0, time.UTC),
+		Device: "Console du salon", DeviceID: "d_1",
+		Uses: []string{"view", "history"}, Sections: []string{"system"}, Refused: []string{"apps", "play"}, Stopped: []string{"messages"},
+		Size: 75, HistorySize: 120, Since: "2026-12-01", HistoryDays: lantern.NoLimit, Seq: 1}
+	// The same console by another app, with no history yet.
+	notes = func() server.StoredTelemetry {
+		e := console
+		e.Homebrew, e.Since, e.HistoryDays, e.HistorySize, e.Seq = "org.example.frostline-notes", "", 30, 0, 2
+		return e
+	}()
+	// Another account's, which agreed to the rankings of 3 accounts or more.
+	ranked = func() server.StoredTelemetry {
+		e := notes
+		e.User, e.Uses, e.HistoryDays, e.RankingsAccounts = "ada", []string{"rankings"}, 0, 3
+		return e
+	}()
+	// A console whose user stopped it all.
+	stopped = server.TelemetryKey{User: "lea", Console: "Hq3mUe5YpB0dWt6KoGx9Cr", Homebrew: "org.example.exampleshelf"}
+)
+
+const (
+	consoleDocument = `{"app":{"name":"Étagère","version":"2.7.0"},"system":{"version":"23.0.1"}}`
+	consoleHistory  = `{"changes":[{"day":"2026-12-01","part":"system","after":{"version":"23.0.1"}}],"play":{"2026-W51":{"0100ABCD00010000":340}}}`
+	notesDocument   = `{"app":{}}`
+	weekRankings    = `{"calculated":"2026-12-21","period":["2026-W48","2026-W51"],"accounts":3,"kinds":{"most-played":[["switch","0100ABCD00010000"]]}}`
 )
 
 func openActivity(t *testing.T, path string) *sqlitestore.Activity {
@@ -70,8 +100,39 @@ func openMessages(t *testing.T, path string) *sqlitestore.Messages {
 	return store
 }
 
+func openTelemetry(t *testing.T, path string) *sqlitestore.Telemetry {
+	t.Helper()
+	store, err := sqlitestore.OpenTelemetry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
+
 // stores opens each store, and closes it at once.
 var stores = map[string]func(path string) error{
+	"accounts": func(path string) error {
+		store, err := sqlitestore.OpenAccounts(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"requests": func(path string) error {
+		store, err := sqlitestore.OpenRequests(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"sync": func(path string) error {
+		store, err := sqlitestore.OpenSync(path, 0)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
 	"activity": func(path string) error {
 		store, err := sqlitestore.OpenActivity(path)
 		if err != nil {
@@ -86,7 +147,40 @@ var stores = map[string]func(path string) error{
 		}
 		return store.Close()
 	},
+	"offline": func(path string) error {
+		store, err := sqlitestore.OpenOffline(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"events": func(path string) error {
+		store, err := sqlitestore.OpenEvents(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
+	"journal": func(path string) error {
+		log, err := sqlitestore.OpenJournal(path, 0)
+		if err != nil {
+			return err
+		}
+		return log.Close()
+	},
+	"telemetry": func(path string) error {
+		store, err := sqlitestore.OpenTelemetry(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
 }
+
+// schemas are those of the stores whose schema is not 1.
+var schemas = map[string]int{"accounts": 2}
+
+func schemaOf(what string) int { return max(1, schemas[what]) }
 
 func fillActivity(t *testing.T, path string) {
 	t.Helper()
@@ -121,7 +215,7 @@ func fillMessages(t *testing.T, path string) {
 	for _, m := range []server.StoredMessage{letter, notice} {
 		want := m
 		m.Seq = 0
-		if got, err := store.Add(ctx, m, []string{"lea", "ada", "lea"}); err != nil || !reflect.DeepEqual(got, want) {
+		if got, err := store.Add(ctx, m, []string{"lea", "ada", "lea"}, nil); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("added: %+v %v", got, err)
 		}
 	}
@@ -159,8 +253,209 @@ func checkMessages(t *testing.T, path string) {
 	if err := store.Purge(ctx, notice.Created, at); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := store.Add(ctx, letter, nil); err != nil || next.Seq != 3 {
+	if next, err := store.Add(ctx, letter, nil, nil); err != nil || next.Seq != 3 {
 		t.Errorf("after a purge: %+v %v", next, err)
+	}
+}
+
+// What the messages of fillRichMessages hold beyond a text.
+var (
+	picture = []byte("a picture")
+	framed  = server.StoredImage{SHA256: lantern.SHA256Hex(picture), Type: "image/png", Width: 128, Height: 72, Size: 9}
+	rich    = server.StoredMessage{ID: "m_1", Sender: "server", By: "ada", ClientID: "client-0000000001", Created: at.Add(30 * time.Minute),
+		Body: "Été", Level: "quiet", Display: "list", Image: framed.SHA256, Seq: 1,
+		Rich: []lantern.MessageBlock{lantern.TextBlock{Kind: "paragraph", Runs: []lantern.Run{{Text: "Été", Bold: true}}}.MessageBlock()},
+		Actions: []lantern.MessageAction{lantern.Button{Kind: "answer",
+			Choices: []lantern.Choice{{ID: "yes", Label: "Oui"}, {ID: "no", Label: "Non"}}}.MessageAction()}}
+	told = []server.Recipient{{User: "ada"},
+		{User: "lea", Views: true, Seen: at.Add(31 * time.Minute), Choice: "yes", Answered: at.Add(32 * time.Minute)}}
+)
+
+func fillRichMessages(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	unsaid := rich
+	unsaid.Seq = 0
+	_, err := store.Answer(ctx, "lea", "m_1", "no", at) // there is no such message yet
+	errs := []error{err, store.KeepImage(ctx, framed, picture, at)}
+	_, err = store.Add(ctx, unsaid, []string{"lea", "ada"}, nil)
+	errs = append(errs, err, store.ShareViews(ctx, "lea", true), store.Saw(ctx, "lea", []string{"m_1"}, told[1].Seen))
+	_, err = store.Answer(ctx, "lea", "m_1", "yes", told[1].Answered)
+	if err := errors.Join(append(errs, err, store.Hide(ctx, "lea", "m_1"), store.Close())...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkRichMessages(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	got, err := store.Every(ctx, "")
+	if err != nil || len(got) != 1 || !got[0].SameContent(rich) || got[0].ID != rich.ID || got[0].Image != rich.Image {
+		t.Fatalf("read again: %+v %v", got, err)
+	}
+	if blocks, ok := lantern.ReadRich(got[0].Rich); !ok || !blocks[0].Runs[0].Bold || lantern.ReadButton(got[0].Actions[0]).Choices[1].Label != "Non" {
+		t.Errorf("%+v", got[0])
+	}
+	if image, err := store.Image(ctx, framed.SHA256); err != nil || image == nil || *image != framed {
+		t.Errorf("the image: %+v %v", image, err)
+	}
+	if data, err := store.ImageData(ctx, framed.SHA256); err != nil || !bytes.Equal(data, picture) {
+		t.Errorf("its bytes: %q %v", data, err)
+	}
+	if to, err := store.Recipients(ctx, "m_1"); err != nil || !reflect.DeepEqual(to, told) {
+		t.Errorf("whom it went to: %+v %v", to, err)
+	}
+}
+
+// The consoles messages were chosen for: two, one and none, then the second stops.
+var salon, deck = server.Target{Console: "k7Xc2Rj9TqLw4VbZs81NfA", Homebrew: "org.example.exampleshelf", Device: "Console du salon d'été"},
+	server.Target{Console: "Hq3mUe5YpB0dWt6KoGx9Cr", Homebrew: "org.example.frostline-notes", Device: "Deck"}
+
+func fillMessageTargets(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	for n, targets := range [][]server.Target{{salon, deck}, {deck}, nil} {
+		m := server.StoredMessage{ID: fmt.Sprint("m_", n+1), Sender: "server", By: "ada", User: "lea",
+			ClientID: fmt.Sprint("client-000000000", n+1), Created: time.Date(2026, 11, 7, 11, 30, 0, 0, time.UTC), Body: "Hello"}
+		if _, err := store.Add(ctx, m, nil, targets); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Untarget(ctx, server.TelemetryKey{User: "lea", Console: deck.Console, Homebrew: deck.Homebrew}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkMessageTargets(t *testing.T, path string) {
+	t.Helper()
+	store := openMessages(t, path)
+	got, err := store.Targets(ctx, "lea")
+	if want := map[string][]server.Target{"m_1": {salon}, "m_2": {}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, not %+v (%v)", got, want, err)
+	}
+	if every, err := store.Every(ctx, ""); err != nil || len(every) != 3 {
+		t.Errorf("%d messages %v", len(every), err)
+	}
+}
+
+// A file of before the messages that hold more than a text gains their tables, and its schema stays.
+func TestAFileOfTextsAloneGainsTheOtherTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages")
+	fillMessages(t, path)
+	db := raw(t, path)
+	for _, table := range []string{"parts", "removed", "answers", "seen", "views", "images", "targets"} {
+		if _, err := db.Exec("DROP TABLE message_" + table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := openMessages(t, path)
+	if err := store.KeepImage(ctx, framed, picture, at); err != nil {
+		t.Fatal(err)
+	}
+	more := rich
+	more.ID, more.ClientID, more.Seq = "m_3", "client-0000000003", 0
+	if _, err := store.Add(ctx, more, []string{"lea"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Targets(ctx, ""); err != nil || len(got) != 0 {
+		t.Errorf("targets: %+v %v", got, err)
+	}
+	if got, err := store.View(ctx, "lea"); err != nil || len(got) != 2 || !reflect.DeepEqual(got[0], notice) || !got[1].SameContent(rich) {
+		t.Errorf("%+v %v", got, err)
+	}
+	var schema int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&schema); err != nil || schema != 1 {
+		t.Errorf("schema %d %v", schema, err)
+	}
+}
+
+func fillTelemetry(t *testing.T, path string) {
+	t.Helper()
+	store := openTelemetry(t, path)
+	for _, one := range []struct {
+		entry             server.StoredTelemetry
+		document, history []byte
+	}{{console, []byte(consoleDocument), []byte(consoleHistory)}, {notes, []byte(notesDocument), nil}} {
+		one.entry.Seq = 0
+		if _, err := store.Save(ctx, one.entry, one.document, one.history); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Drop(ctx, stopped, console.Consent); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkTelemetry(t *testing.T, path string) {
+	t.Helper()
+	store := openTelemetry(t, path)
+	if got, err := store.Entries(ctx, "lea"); err != nil || !reflect.DeepEqual(got, []server.StoredTelemetry{console, notes}) {
+		t.Errorf("read again: %+v %v", got, err)
+	}
+	same := func(what string, got []byte, err error, want string) {
+		t.Helper()
+		var a, b any
+		if err != nil || json.Unmarshal(got, &a) != nil || json.Unmarshal([]byte(want), &b) != nil || !reflect.DeepEqual(a, b) {
+			t.Errorf("%s: %s %v", what, got, err)
+		}
+	}
+	got, err := store.Document(ctx, console.TelemetryKey)
+	same("the document", got, err, consoleDocument)
+	got, err = store.History(ctx, console.TelemetryKey)
+	same("the history", got, err, consoleHistory)
+	if got, err := store.History(ctx, notes.TelemetryKey); err != nil || got != nil {
+		t.Errorf("no history: %s %v", got, err)
+	}
+	if ended, err := store.Ended(ctx, stopped); err != nil || ended != console.Consent {
+		t.Errorf("ended: %q %v", ended, err)
+	}
+}
+
+// What is erased leaves the file: its pages and its log. L-5.10-29
+func TestTelemetryErasedLeavesTheFile(t *testing.T) {
+	folder := t.TempDir()
+	store := openTelemetry(t, filepath.Join(folder, "telemetry"))
+	held := func(marker string) bool {
+		t.Helper()
+		found, err := filepath.Glob(filepath.Join(folder, "*"))
+		if err != nil || len(found) == 0 {
+			t.Fatal(found, err)
+		}
+		for _, path := range found {
+			if raw, err := os.ReadFile(path); err != nil {
+				t.Fatal(err)
+			} else if bytes.Contains(raw, []byte(marker)) {
+				return true
+			}
+		}
+		return false
+	}
+	save := func(document string) {
+		t.Helper()
+		if _, err := store.Save(ctx, console, []byte(document), []byte(consoleHistory)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const long = 20000 // over several pages of the file
+	save(`{"system":"` + strings.Repeat("marker-of-this-console ", long/20) + `"}`)
+	if !held("marker-of-this-console") {
+		t.Fatal("not kept")
+	}
+	save(`{"app":"another-marker"}`)
+	if held("marker-of-this-console") || !held("another-marker") {
+		t.Error("what a document replaced is still in the file")
+	}
+	if err := store.Drop(ctx, console.TelemetryKey, console.Consent); err != nil {
+		t.Fatal(err)
+	}
+	if held("another-marker") || held("0100ABCD00010000") || !held(console.Consent) {
+		t.Error("what was stopped is still in the file, or the agreement that ended is not")
+	}
+	if err := store.Forget(ctx, "lea"); err != nil || held(console.Consent) {
+		t.Error("what an account stopped is still in the file", err)
 	}
 }
 
@@ -176,7 +471,13 @@ func TestWhatAFileKeepsSurvivesARestart(t *testing.T) {
 	checkActivity(t, activity)
 	fillMessages(t, messages)
 	checkMessages(t, messages)
-	for _, path := range []string{activity, messages} {
+	targets := filepath.Join(folder, "targets "+name)
+	fillMessageTargets(t, targets)
+	checkMessageTargets(t, targets)
+	telemetry := filepath.Join(folder, "telemetry "+name)
+	fillTelemetry(t, telemetry)
+	checkTelemetry(t, telemetry)
+	for _, path := range []string{activity, messages, telemetry} {
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)
 		}
@@ -189,7 +490,11 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 	fixture := filepath.Join(repository(), "typescript", "test", "fixtures", "sqlite_cross.py")
 	run := func(action, kind, path string) string {
 		t.Helper()
-		cmd := exec.Command(python, fixture, action, kind, path)
+		args := []string{fixture, action, kind, path}
+		if kind == "saves" || kind == "events" {
+			args = []string{filepath.Join("testdata", kind+".py"), action, path}
+		}
+		cmd := exec.Command(python, args...)
 		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONDONTWRITEBYTECODE=1")
 		var said bytes.Buffer
 		cmd.Stderr = &said
@@ -199,9 +504,22 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		}
 		return string(out)
 	}
-	for kind, store := range map[string]struct{ fill, check func(*testing.T, string) }{
-		"activity": {fillActivity, checkActivity},
-		"messages": {fillMessages, checkMessages},
+	for kind, store := range map[string]struct {
+		fill, check func(*testing.T, string)
+		second      string // of what is there, the last
+	}{
+		"accounts":        {fillAccounts, checkAccounts, "for Noor"},
+		"requests":        {fillRequests, checkRequests, "not this year"},
+		"sync":            {fillSync, checkSync, `"rev": 2`},
+		"saves":           {fillSaves, checkSaves, "2099-01-01T00:00:00Z"},
+		"events":          {fillEvents, checkEvents, `"id": true`},
+		"journal":         {fillJournal, checkJournal, "a2"},
+		"activity":        {fillActivity, checkActivity, "a_2"},
+		"messages":        {fillMessages, checkMessages, "m_2"},
+		"rich-messages":   {fillRichMessages, checkRichMessages, "2026-11-07T11:32:00Z"},
+		"message-targets": {fillMessageTargets, checkMessageTargets, "m_2"},
+		"telemetry":       {fillTelemetry, checkTelemetry, notes.Homebrew},
+		"offline":         {fillOffline, checkOffline, `"t2"`},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			folder := t.TempDir()
@@ -209,12 +527,86 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 			run("write", kind, theirs)
 			store.fill(t, ours)
 			want := run("read", kind, theirs)
-			if got := run("read", kind, ours); got != want || !strings.Contains(got, "_2") {
+			if got := run("read", kind, ours); !sameJSON(t, withoutDrawn(t, got), withoutDrawn(t, want)) || !strings.Contains(got, store.second) {
 				t.Errorf("Python reads of ours\n%s\nand of its own\n%s", got, want)
 			}
 			store.check(t, theirs)
 		})
 	}
+	t.Run("rankings", func(t *testing.T) { crossRankings(t, python) })
+}
+
+// The rankings of a Python store, and the number of accounts that its users were told, are read here, and the other way
+// round.
+func crossRankings(t *testing.T, python string) {
+	t.Helper()
+	folder := t.TempDir()
+	theirs, ours := filepath.Join(folder, "python.sqlite3"), filepath.Join(folder, "go.sqlite3")
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(python, append([]string{filepath.Join("testdata", "rankings.py")}, args...)...)
+		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONDONTWRITEBYTECODE=1")
+		var said bytes.Buffer
+		cmd.Stderr = &said
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, said.String())
+		}
+		return string(out)
+	}
+	run("write", theirs, weekRankings)
+	fillRankings(t, ours)
+	for _, path := range []string{theirs, ours} {
+		if got := run("read", path); !sameJSON(t, got, `{"accounts":[3],"uses":[["rankings"]],"rankings":`+weekRankings+`}`) {
+			t.Errorf("Python reads %s of %s", got, path)
+		}
+		store := openTelemetry(t, path)
+		entries, err1 := store.Entries(ctx, "")
+		kept, err2 := store.Rankings(ctx)
+		if err := errors.Join(err1, err2); err != nil || len(entries) != 1 || entries[0].RankingsAccounts != 3 || !sameJSON(t, string(kept), weekRankings) {
+			t.Errorf("%s: %+v %s %v", path, entries, kept, err)
+		}
+	}
+}
+
+func fillRankings(t *testing.T, path string) {
+	t.Helper()
+	store := openTelemetry(t, path)
+	entry := ranked
+	entry.Seq = 0
+	_, err := store.Save(ctx, entry, []byte(notesDocument), nil)
+	if err := errors.Join(err, store.KeepRankings(ctx, []byte(weekRankings)), store.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file made before the rankings gains their column and their table, once, and keeps the rest.
+func TestAFileMadeBeforeTheRankingsGainsThem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telemetry")
+	fillTelemetry(t, path)
+	if _, err := raw(t, path).Exec("ALTER TABLE telemetry DROP COLUMN rankings_accounts; DROP TABLE telemetry_rankings"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		checkTelemetry(t, path)
+		store := openTelemetry(t, path)
+		if got, err := store.Rankings(ctx); err != nil || got != nil {
+			t.Errorf("rankings from nowhere: %s %v", got, err)
+		}
+		if err := errors.Join(store.KeepRankings(ctx, []byte(weekRankings)), store.KeepRankings(ctx, nil), store.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// sameJSON is whether both are the same JSON, whatever the order of their fields.
+func sameJSON(t *testing.T, a, b string) bool {
+	t.Helper()
+	var x, y any
+	if err := errors.Join(json.Unmarshal([]byte(a), &x), json.Unmarshal([]byte(b), &y)); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // The layout is the Python stores' (and so the TypeScript and Rust ones', which have the same test), as read from
@@ -241,15 +633,31 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 		return out
 	}
 	for what, open := range stores {
-		source, err := os.ReadFile(filepath.Join(repository(), "python", "src", "lantern", "server", "sqlite_"+what+".py"))
+		file := "sqlite_" + what + ".py"
+		if what == "offline" {
+			file = "offline.py"
+		}
+		source, err := os.ReadFile(filepath.Join(repository(), "python", "src", "lantern", "server", file))
 		if err != nil {
 			t.Skip("the Python library is not there:", err)
 		}
 		text := strings.ReplaceAll(string(source), "\r\n", "\n")
 		_, after, _ := strings.Cut(text, `_TABLES = """`)
 		tables, _, found := strings.Cut(after, `"""`)
-		if !found || !strings.Contains(text, "\nSCHEMA = 1\n") {
+		if !found || !strings.Contains(text, fmt.Sprintf("\nSCHEMA = %d\n", schemaOf(what))) {
 			t.Fatalf("%s: the Python store is not as expected", what)
+		}
+		if _, after, more := strings.Cut(text, "\n_RANKINGS = (\n"); more {
+			statements, _, _ := strings.Cut(after, "\n)\n")
+			for _, line := range strings.Split(statements, "\n") {
+				tables += ";" + strings.Trim(strings.TrimSpace(line), `",`)
+			}
+		}
+		for _, later := range []string{`_ADDED = """`, `_TARGETS = """`} {
+			if _, after, more := strings.Cut(text, later); more {
+				added, _, _ := strings.Cut(after, `"""`)
+				tables += ";" + added
+			}
 		}
 		path := filepath.Join(t.TempDir(), what)
 		if err := open(path); err != nil {
@@ -287,7 +695,7 @@ func TestAFileOfANewerVersionIsLeftAlone(t *testing.T) {
 		db.Close()
 		before, _ := os.ReadFile(path)
 		var newer *sqlitestore.SchemaError
-		if err := open(path); !errors.As(err, &newer) || *newer != (sqlitestore.SchemaError{What: what, Found: 99, Known: 1}) ||
+		if err := open(path); !errors.As(err, &newer) || *newer != (sqlitestore.SchemaError{What: what, Found: 99, Known: schemaOf(what)}) ||
 			!strings.Contains(err.Error(), "schema 99") {
 			t.Errorf("%s: %v", what, err)
 		}

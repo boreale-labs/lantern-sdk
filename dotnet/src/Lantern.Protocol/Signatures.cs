@@ -375,6 +375,7 @@ public static partial class Signatures
     /// <param name="nonces">The nonces taken.</param>
     /// <param name="now">The server's time, in Unix seconds.</param>
     /// <param name="skew"><c>auth.skew</c>.</param>
+    /// <param name="network">Where the request comes from, for its share of the nonces; <c>null</c> when it is not known, or a proxy's.</param>
     /// <exception cref="SignatureRefusedException">The request is refused, with the code to answer.</exception>
     public static VerifiedSignature VerifyRequest(
         string method,
@@ -385,7 +386,8 @@ public static partial class Signatures
         bool withBody,
         NonceCache nonces,
         double now,
-        int skew = DefaultSkew)
+        int skew = DefaultSkew,
+        string? network = null)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(headers);
@@ -458,7 +460,7 @@ public static partial class Signatures
         }
 
         var nonce = m.Groups[3].Value;
-        if (!nonces.Take(kid, nonce, now))
+        if (!nonces.Take(kid, nonce, now, network))
         {
             throw new SignatureRefusedException("signature_replayed", "This nonce was taken already: a new one for each request.");
         }
@@ -512,35 +514,46 @@ public sealed record AcceptSignature(IReadOnlyList<string> Components, string? K
 /// <summary>
 /// The nonces a server took, per key, kept for twice the skew (SPEC.md § 5.4): a request is taken once, within its
 /// window, whatever the network replays. Bounded: the expired go first, and past the limit of live ones a new nonce is
-/// refused (<see cref="NonceCacheFullException"/>), never one evicted before its time. One key holds three quarters of
-/// the limit at most, so that a device that signs without end cannot leave the others a 429.
+/// refused (<see cref="NonceCacheFullException"/>), never one evicted before its time. One key holds a tenth of
+/// the limit at most, so that a device that signs without end is refused alone, and one network its share, whatever
+/// the number of its keys.
 /// </summary>
 public sealed class NonceCache
 {
-    private readonly Dictionary<string, double> _seen = [];
-    private readonly Dictionary<string, int> _held = [];
+    private readonly HashSet<string> _seen = [];
+    private readonly Dictionary<string, int> _ofKey = [];
+    private readonly Dictionary<string, int> _ofNetwork = [];
 
     // Oldest first: every nonce is kept as long as another, so the order of insertion is the order of expiry
     // and the expired are at the front.
-    private readonly Queue<(double Until, string Entry)> _order = new();
+    private readonly Queue<(double Until, string Entry, string? Network)> _order = new();
     private readonly Lock _lock = new();
     private readonly double _keep;
     private readonly int _limit;
     private readonly int _perKey;
+    private readonly int _perNetwork;
 
-    /// <summary>A cache keeping nonces for <paramref name="keep"/> seconds, at most <paramref name="limit"/> of them.</summary>
-    public NonceCache(double keep = 2.0 * Signatures.DefaultSkew, int limit = 200000)
+    /// <summary>
+    /// A cache keeping nonces for <paramref name="keep"/> seconds, at most <paramref name="limit"/> of them, and
+    /// <paramref name="perNetwork"/> for one network, as many as in all unless told.
+    /// </summary>
+    public NonceCache(double keep = 2.0 * Signatures.DefaultSkew, int limit = 200000, int? perNetwork = null)
     {
         _keep = keep;
         _limit = Math.Max(limit, 1);
-        _perKey = (int)(((long)_limit * 3 + 3) / 4);
+        _perKey = Math.Max(_limit / 10, 1);
+        _perNetwork = Math.Max(perNetwork ?? _limit, 1);
     }
 
     /// <summary>
     /// Takes a nonce: <c>true</c> the first time within the window, <c>false</c> for a replay.
     /// </summary>
-    /// <exception cref="NonceCacheFullException">The limit of live nonces is kept: this one is not taken.</exception>
-    public bool Take(string keyId, string nonce, double now)
+    /// <param name="keyId">The key that signs.</param>
+    /// <param name="nonce">Its nonce.</param>
+    /// <param name="now">The server's time, in Unix seconds.</param>
+    /// <param name="network">Where the request comes from, for its share; <c>null</c> when it is not known, or a proxy's: it then has none.</param>
+    /// <exception cref="NonceCacheFullException">The limit of live nonces is kept, or this key or this network holds its share: this one is not taken.</exception>
+    public bool Take(string keyId, string nonce, double now, string? network = null)
     {
         lock (_lock)
         {
@@ -548,33 +561,46 @@ public sealed class NonceCache
             {
                 _order.Dequeue();
                 _seen.Remove(oldest.Entry);
-                var owner = oldest.Entry[..oldest.Entry.IndexOf(' ', StringComparison.Ordinal)];
-                if (_held[owner] <= 1)
+                Release(_ofKey, oldest.Entry[..oldest.Entry.IndexOf(' ', StringComparison.Ordinal)]);
+                if (oldest.Network is not null)
                 {
-                    _held.Remove(owner);
-                }
-                else
-                {
-                    _held[owner]--;
+                    Release(_ofNetwork, oldest.Network);
                 }
             }
 
             var entry = keyId + " " + nonce;
-            if (_seen.ContainsKey(entry))
+            if (_seen.Contains(entry))
             {
                 return false;
             }
 
-            if (_seen.Count >= _limit || (_held.TryGetValue(keyId, out var mine) && mine >= _perKey))
+            if (_seen.Count >= _limit || _ofKey.GetValueOrDefault(keyId) >= _perKey
+                || (network is not null && _ofNetwork.GetValueOrDefault(network) >= _perNetwork))
             {
                 throw new NonceCacheFullException();
             }
 
-            _held[keyId] = _held.GetValueOrDefault(keyId) + 1;
-            var until = now + _keep;
-            _seen[entry] = until;
-            _order.Enqueue((until, entry));
+            _ofKey[keyId] = _ofKey.GetValueOrDefault(keyId) + 1;
+            if (network is not null)
+            {
+                _ofNetwork[network] = _ofNetwork.GetValueOrDefault(network) + 1;
+            }
+
+            _seen.Add(entry);
+            _order.Enqueue((now + _keep, entry, network));
             return true;
+        }
+    }
+
+    private static void Release(Dictionary<string, int> held, string owner)
+    {
+        if (held[owner] <= 1)
+        {
+            held.Remove(owner);
+        }
+        else
+        {
+            held[owner]--;
         }
     }
 

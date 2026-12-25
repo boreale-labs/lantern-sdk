@@ -44,6 +44,7 @@ fn check(request: &Value, key: &DeviceKey, cache: &mut NonceCache, now: f64) -> 
             with_token: headers.authorization.is_some(),
             with_body: !request["body"].as_str().unwrap().is_empty(),
             nonces: cache,
+            network: None,
             skew: 300,
             now,
         },
@@ -201,14 +202,14 @@ fn a_full_nonce_cache_refuses_rather_than_evicts() {
     assert_eq!(cache.take("other", &n[0], 0.0), Take::Taken);
     for (i, nonce) in n[1..9].iter().enumerate() {
         // Several keys, so that none holds more than its share
-        assert_eq!(cache.take(&format!("k{}", i % 4), nonce, 0.0), Take::Taken);
+        assert_eq!(cache.take(&format!("k{i}"), nonce, 0.0), Take::Taken);
     }
     assert_eq!(cache.len(), 10);
     assert_eq!(cache.take("k9", &n[10], 0.0), Take::Full);
     assert_eq!(cache.len(), 10);
     // None went before its time.
     assert_eq!(cache.take("k", &n[0], 9.0), Take::Replayed);
-    assert_eq!(cache.take("k3", &n[8], 9.0), Take::Replayed);
+    assert_eq!(cache.take("k7", &n[8], 9.0), Take::Replayed);
     // The window is over: they go, and room is made.
     assert_eq!(cache.take("k", &n[0], 11.0), Take::Taken);
     assert_eq!(cache.len(), 1);
@@ -217,7 +218,7 @@ fn a_full_nonce_cache_refuses_rather_than_evicts() {
 #[test]
 fn one_key_cannot_fill_the_nonce_cache_for_the_others() {
     let n = fresh_nonces(20);
-    let mut cache = NonceCache::new(10.0, 8); // a key holds 6 at most
+    let mut cache = NonceCache::new(10.0, 60); // a key holds 6 at most
     for nonce in &n[..6] {
         assert_eq!(cache.take("noisy", nonce, 0.0), Take::Taken);
     }
@@ -245,4 +246,23 @@ fn fresh_nonces(count: usize) -> Vec<String> {
             new_nonce(random)
         })
         .collect()
+}
+
+#[test]
+fn one_network_is_refused_past_its_share_whatever_its_keys() {
+    let mut cache = NonceCache::new(10.0, 100).with_network_limit(3);
+    let (near, far) = ("192.0.2.1".parse().ok(), "192.0.2.2".parse().ok());
+    for key in ["a", "b", "c"] {
+        assert_eq!(cache.take_from(key, "1", 0.0, near), Take::Taken);
+    }
+    assert_eq!(cache.take_from("d", "1", 0.0, near), Take::Full);
+    // A replay is still told as one, from elsewhere too.
+    assert_eq!(cache.take_from("a", "1", 0.0, near), Take::Replayed);
+    assert_eq!(cache.take_from("a", "1", 0.0, far), Take::Replayed);
+    assert_eq!(cache.take_from("d", "1", 0.0, far), Take::Taken);
+    // No network known: no such share.
+    assert_eq!(cache.take("e", "1", 0.0), Take::Taken);
+    // The share frees with the nonces.
+    assert_eq!(cache.take_from("d", "2", 11.0, near), Take::Taken);
+    assert_eq!(cache.len(), 1);
 }

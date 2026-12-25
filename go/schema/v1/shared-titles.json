@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/shared-titles.json",
+  "title": "The list of games sent to a web site",
+  "description": "The message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "lantern": {
+      "const": "titles"
+    },
+    "state": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22,64}$"
+    },
+    "platform": {
+      "$ref": "common.json#/$defs/served_platform"
+    },
+    "title_ids": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/id"
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "false only when 50,000 ids were not enough."
+    },
+    "name": false,
+    "names": false,
+    "uid": false,
+    "server": false,
+    "account": false,
+    "token": false,
+    "total": false,
+    "hidden": false
+  },
+  "required": [
+    "schema",
+    "lantern",
+    "state",
+    "platform",
+    "title_ids",
+    "complete"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/title_ids_of_platform"
+    }
+  ]
+}

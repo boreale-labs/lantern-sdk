@@ -12,11 +12,14 @@
 // This version serves the family `library` (the handshake, the platforms, the apps, what a device is
 // missing, and the files with ranges and their digest), the families a Library offers by implementing their
 // interface (`titles`, `changes`, `sections`, `homebrew` and `cheats`: sources.go), the families `saves`, `encrypted_saves`
-// and `requests` (Options.Saves, Options.EncryptedSaves, Options.Requests) and `admin` with invitations (an
+// and `requests` (Options.Saves, Options.EncryptedSaves, Options.Requests), `app_backups` (Options.AppBackups, once
+// Options.AppBackupsMode turns it on) and `admin` with invitations (an
 // Accounts that implements AccountAdmin), `events` (Options.Events: the stream and the long poll), `peers`
-// (Options.GrantKey: grants and the mirrors of an app), `account` (an Accounts that implements DeviceKeeper, with
-// Options.Activity), `messages` (Options.Messages), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
-// and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks), the rating caps that hide what a
+// (Options.GrantKey: grants, the mirrors of an app, and those Options.Sources names in a grant), `account` (an Accounts that implements DeviceKeeper, with
+// Options.Activity), `messages` (Options.Messages), `telemetry` (Options.Telemetry, once
+// Options.TelemetrySettings names a use), `sync` (Options.Sync: a SyncStore, NewMemorySync is one),
+// `queue` (Options.Queue: a FileLine), `offline` (Options.Offline: an OfflineStore, for the devices with a key; a mirror
+// checks its permits with a Holder) and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks or WithFixedChunks), the rating caps that hide what a
 // token's cap hides (SPEC.md § 5.6), and, with Options.Accounts, who may read it:
 //
 //   - without Accounts, everyone, anonymously: the scope `library` for all, no token, no pairing. A
@@ -40,6 +43,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
@@ -66,7 +70,8 @@ type Options struct {
 	// without page_size gets (default 100).
 	PageLimit, DefaultPageSize int
 	// Secret seals cursors; empty makes a new one at each start (a cursor given before a restart is
-	// then refused as one the server never gave). Keep one for cursors that survive restarts.
+	// then refused as one the server never gave). Keep one for cursors that survive restarts, and so that the ids of
+	// events and the `since` tokens do, with stores that keep what they name.
 	Secret []byte
 	// CursorLifetime is how long a cursor is good (default one hour).
 	CursorLifetime time.Duration
@@ -97,6 +102,14 @@ type Options struct {
 	// Skew is how many seconds a signature's `created` may differ from the server's clock: 60 to 900,
 	// default 300 (`auth.skew`).
 	Skew int
+	// NonceLimit is how many signed requests the server remembers over twice Skew, so that none is taken
+	// twice: past it, a signed request answers 429 `slow_down`. Default 200 000, about 330 a second
+	// sustained with the default Skew, at some 250 bytes each. One device holds a tenth of it at most.
+	NonceLimit int
+	// NonceNetworkLimit is how many of them one network holds (an IPv4 address, an IPv6 /64), a quarter of NonceLimit by
+	// default. Raise it where many devices come by one address; behind a proxy, name it instead (TrustedProxies). An
+	// address known to be a proxy's has no such limit.
+	NonceNetworkLimit int
 	// Verify is the server's approval page (SPEC.md § 5.2): a path on its origin (the default, /pair)
 	// or an absolute URL. The server answers a path itself with a page that shows the code and the
 	// fingerprint and approves nothing; Approval replaces it.
@@ -116,7 +129,12 @@ type Options struct {
 	// Scheme is the scheme of the origin when TLS ends before the server ("https"), for the
 	// addresses a signature covers and the approval page's; by default https over TLS, else http.
 	Scheme string
-	// ClientAddr names the address a request's limits (pairing) count against; by default its peer's.
+	// TrustedProxies are the networks of the reverse proxies in front of the server ("10.0.0.0/8", "192.0.2.7"): the
+	// limits by address (pairing, event streams, remembered signatures) then count a client by its X-Forwarded-For
+	// address, as far as these proxies vouch for it. None by default: a client's own header never picks its address.
+	TrustedProxies []string
+	// ClientAddr names the address a request's limits count against, in place of TrustedProxies, for a proxy that says
+	// it otherwise: the client's, never the proxy's, which would hold all its clients to one network's share.
 	ClientAddr func(*http.Request) string
 	// CheatWrites lets a token with the scope `cheats.write` write cheat sets (SPEC.md § 10), when the Library
 	// implements CheatWriter; without it, POST, PUT and DELETE answer 405.
@@ -128,6 +146,14 @@ type Options struct {
 	Saves          SaveStore
 	SaveLimits     SaveLimits
 	EncryptedSaves bool
+	// AppBackups is where the server keeps the apps' own backups (SPEC.md § 9.5), encrypted on the device under a key the
+	// server never has, offered with the scope `app_backups` when Accounts is set. AppBackupsMode is what the owner says
+	// of the family: off until they turn it on (AppBackupsOff, the default), AppBackupsOpen, or AppBackupsClosed to new
+	// ones; Server.SetAppBackupsMode changes it while the server runs. AppBackupLimits are theirs, announced in the
+	// handshake.
+	AppBackups      AppBackupStore
+	AppBackupsMode  string
+	AppBackupLimits AppBackupLimits
 	// Requests is where the server keeps its accounts' requests for games (SPEC.md § 11), offered with the scope
 	// `requests` when Accounts is set.
 	Requests RequestStore
@@ -143,21 +169,61 @@ type Options struct {
 	// Package sqlitestore keeps them in a file.
 	Messages      MessageStore
 	MessageLimits MessageLimits
+	// MessageParts are what the administrators' messages may hold beyond a text, and whether views are taken: nothing by
+	// default, AllMessageParts() for everything. Server.SetMessageParts changes them while the server runs.
+	MessageParts MessageParts
+	// Telemetry is where the server keeps what its accounts' consoles say of themselves once their user agreed (SPEC.md
+	// § 5.10), offered with the scope `account` when Accounts is set. TelemetrySettings are the sections it wants, every
+	// use it makes of them (none by default: telemetry is then off), its size and how long it is kept.
+	// Server.Telemetry gives it to a server's own pages, and changes the settings while it runs.
+	// Package sqlitestore keeps it in a file.
+	Telemetry         TelemetryStore
+	TelemetrySettings TelemetrySettings
+	// RankingTitles name the rankings of the telemetry's use `rankings` (SPEC.md § 6.5): by kind (lantern.RankingKinds),
+	// the title by language (`en`, `fr`…), of which each caller gets the best it asks for. A kind left out keeps its
+	// English title. A title says neither who nor how many (L-5.10-53).
+	RankingTitles map[string]map[string]string
 
 	// Events offers the family `events` (SPEC.md § 18): what changed, pushed on a stream at <base>/v1/events and read by
 	// long polling (`changes?wait=`), to the callers that may see it. The server tells of a library that implements
 	// ChangeSource (MemoryLibrary does), of the requests, save backups and sync data it keeps and of the pairings that
 	// wait; Server.LibraryChanged tells it of any other change, and Server.Shutdown ends the streams. Events are kept in
-	// memory, in this process.
+	// memory, unless EventOptions.Store names a store: package sqlitestore keeps them in a file.
 	Events *EventOptions
 	// GrantKey offers `peers` (SPEC.md § 19): the Ed25519 key that signs grants (ed25519.NewKeyFromSeed), for grants
 	// alone; its public key is the handshake's `peers.key`. GrantLifetime is how long a grant lives, 1 to 900 seconds
 	// (default 300).
 	GrantKey      ed25519.PrivateKey
 	GrantLifetime int
+	// Sources names, in the answer to a grant, the mirrors that hold the file and take the grant (SPEC.md § 19.7): a
+	// client reads there first, checks what it reads, and comes back to this server when they fail. It needs GrantKey.
+	// One at a private address is given to a caller of a private network alone: behind a proxy, name it in TrustedProxies.
+	Sources SourceNamer
+	// Pace says what slows the files of the library, in Lantern-Pace (SPEC.md § 6.7); nothing is said without it.
+	Pace Pacer
 	// Sync is where the server keeps its accounts' sync data (SPEC.md § 20), offered with the scopes `sync.read` and
 	// `sync.write` when Accounts is set.
 	Sync SyncStore
+	// Maintenance is what the server's owner plans, starts and ends (SPEC.md § 4.4), Server.Maintenance in any case. While
+	// it lasts, the handshake says so, the routes it closes answer 503 `maintenance`, and the files begun go on for a
+	// while; every stream hears when it begins, changes and ends. A host that adds routes of its own asks
+	// Server.CheckOpen first.
+	Maintenance *Maintenance
+	// Queue is the application's line for the files of the library, which offers `queue` (SPEC.md § 25): asked before the
+	// bytes of an app or of a homebrew are sent, it says who waits. Server.TurnCame tells a device that its turn has come,
+	// and Server.SetQueue changes the line while the server runs. A server without one sends the files as they are asked.
+	Queue FileLine
+	// Offline is where the server keeps what it signed for when it is away, which offers `offline` (SPEC.md § 27) to the
+	// devices whose token a key binds: permits, with which a client goes on with a mirror or a console nearby. It needs
+	// Accounts and GrantKey. Package sqlitestore keeps it in a file, which a real server needs: one that forgot what it
+	// signed would never withdraw it. OfflineSettings are its owner's, which Server.SetOffline changes while it runs.
+	Offline         OfflineStore
+	OfflineSettings OfflineSettings
+	// OfflineMirrors names the mirrors that take permits (SPEC.md § 27.1), each with a Holder.
+	OfflineMirrors OfflineMirrorNamer
+	// OfflineAway gives the SHA-256 of the files that the library lacks for a moment, on a disk that was unplugged: they
+	// are not withdrawn for that. It fails with Unavailable while what the library holds is not known, during a scan.
+	OfflineAway func(context.Context) ([]string, error)
 }
 
 const hstsMin = 15552000
@@ -166,6 +232,7 @@ var originForm = regexpOrigin()
 
 // Server is the http.Handler of a Lantern library.
 type Server struct {
+	underway underway
 	lib      Library
 	uid      string
 	name     string
@@ -195,6 +262,7 @@ type Server struct {
 	fingerprint  string
 	schemeName   string
 	addrOf       func(*http.Request) string
+	proxies      trustedProxies
 	desk         *PairingDesk
 	nonces       *nonces
 	pairLimit    *limiter
@@ -210,6 +278,11 @@ type Server struct {
 	requests   RequestStore
 	requestsMu sync.Mutex
 
+	appBackups      AppBackupStore
+	appBackupLimits AppBackupLimits
+	appBackupsMode  atomic.Value // a string
+	appBackupsMu    sync.Mutex   // serializes what the store of the apps' backups keeps
+
 	activity     ActivityStore
 	activityDays int
 	used         usedDevices
@@ -219,13 +292,22 @@ type Server struct {
 	messages      MessageStore
 	messageLimits MessageLimits
 	messagesMu    sync.Mutex // serializes what the messages' store keeps
+	messageParts  atomic.Pointer[MessageParts]
 	messageMinute *limiter
 	messageDay    *limiter
+
+	telemetry     *TelemetryRecords
+	rankingTitles map[string]localized
 
 	events        *hub
 	grantKey      ed25519.PrivateKey
 	grantLifetime int
+	sources       SourceNamer
+	pace          Pacer
 	sync          SyncStore
+	maintenance   *Maintenance
+	queue         atomic.Pointer[FileLine]
+	permits       *permits
 }
 
 // New is a server over lib.
@@ -241,7 +323,7 @@ func New(lib Library, opts Options) (*Server, error) {
 	}
 	s := &Server{lib: lib, uid: opts.UID, name: lantern.Clip(opts.Name, lantern.MaxName), base: opts.Base, motd: localized{opts.Motd, opts.MotdIn},
 		language: opts.Language, limit: opts.PageLimit, size: opts.DefaultPageSize, hsts: opts.HSTS, hstsAge: opts.HSTSMaxAge,
-		onError: opts.OnError, software: [2]string{opts.SoftwareName, opts.SoftwareVersion}}
+		onError: opts.OnError, pace: opts.Pace, software: [2]string{opts.SoftwareName, opts.SoftwareVersion}}
 	if s.base == "" {
 		s.base = "/api/lantern"
 	}
@@ -295,6 +377,10 @@ func New(lib Library, opts Options) (*Server, error) {
 	s.cursors = &cursors{sealer: newSealer(opts.Secret), lifetime: lifetime, now: now}
 	s.cheatWrites = opts.CheatWrites
 	s.now = now
+	s.SetQueue(opts.Queue)
+	if s.maintenance = opts.Maintenance; s.maintenance == nil {
+		s.maintenance = NewMaintenance(now)
+	}
 	if err := s.setupAccounts(opts); err != nil {
 		return nil, err
 	}
@@ -314,6 +400,9 @@ func New(lib Library, opts Options) (*Server, error) {
 		s.saves, s.saveLimits, s.encrypted = opts.Saves, limits, opts.EncryptedSaves
 	}
 	s.requests = opts.Requests
+	if err := s.setupAppBackups(opts); err != nil {
+		return nil, err
+	}
 	if err := s.setupAbout(opts); err != nil {
 		return nil, err
 	}
@@ -321,6 +410,12 @@ func New(lib Library, opts Options) (*Server, error) {
 		return nil, err
 	}
 	if err := s.setupMessages(opts); err != nil {
+		return nil, err
+	}
+	if err := s.setupTelemetry(opts); err != nil {
+		return nil, err
+	}
+	if err := s.setupRankings(opts); err != nil {
 		return nil, err
 	}
 	if opts.Sync != nil {
@@ -332,12 +427,18 @@ func New(lib Library, opts Options) (*Server, error) {
 	if err := s.setupPeers(opts); err != nil {
 		return nil, err
 	}
+	if err := s.setupOffline(opts); err != nil {
+		return nil, err
+	}
 	if opts.Events != nil {
 		eventOpts, err := opts.Events.withDefaults()
 		if err != nil {
 			return nil, err
 		}
 		s.events = newHub(eventOpts)
+		s.maintenance.Listen(func(active bool, spread time.Duration) {
+			s.emit("maintenance", map[string]any{"schema": lantern.Schema, "active": active, "spread": int64(spread / time.Second)}, "", "", "")
+		})
 		if source, ok := lib.(ChangeSource); ok {
 			source.OnChange(func(position int64, changes []LibraryChange) {
 				// the library's lock is held: only its journal's epoch is read, which takes none
@@ -404,6 +505,7 @@ func (rt route) applies(s *Server, r *http.Request) bool {
 
 var routes = []route{
 	{"account", []string{"account"}, []string{"GET", "HEAD"}, (*Server).handleAccount},
+	{"messages", []string{"account"}, []string{"PATCH"}, (*Server).handleAccountUpdate},
 	{"account.read", []string{"account", "devices"}, []string{"GET", "HEAD"}, (*Server).handleAccountDevices},
 	{"account", []string{"account", "devices", "current"}, []string{"PATCH"}, (*Server).handleAccountDeviceUpdate},
 	{"sign_out", []string{"account", "devices", "current"}, []string{"DELETE"}, (*Server).handleSignOut},
@@ -411,10 +513,23 @@ var routes = []route{
 	{"messages", []string{"messages"}, []string{"GET", "HEAD", "POST"}, (*Server).handleMessages},
 	{"messages", []string{"messages", "read"}, []string{"POST"}, (*Server).handleMessagesRead},
 	{"messages", []string{"messages", "{}"}, []string{"DELETE"}, (*Server).handleMessageDelete},
+	{"messages", []string{"messages", "{}", "answer"}, []string{"PUT"}, (*Server).handleMessageAnswer},
+	{"messages.image", []string{"messages", "images", "{}"}, []string{"GET", "HEAD"}, (*Server).handleMessageImage},
 	{"admin.messages", []string{"admin", "messages"}, []string{"GET", "HEAD", "POST"}, (*Server).handleAdminMessages},
+	{"admin.messages", []string{"admin", "messages", "{}", "recipients"}, []string{"GET", "HEAD"}, (*Server).handleMessageRecipients},
+	{"admin.messages.image", []string{"admin", "messages", "images", "{}"}, []string{"PUT"}, (*Server).handleAdminMessageImage},
+	{"telemetry", []string{"telemetry"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleTelemetry},
+	{"telemetry", []string{"telemetry", "{}", "{}"}, []string{"GET", "HEAD", "PUT", "DELETE"}, (*Server).handleTelemetryOne},
+	{"telemetry", []string{"telemetry", "{}", "{}", "{}"}, []string{"DELETE"}, (*Server).handleTelemetryChoice},
 	{"library", []string{"apps"}, []string{"GET", "HEAD"}, (*Server).handleApps},
 	{"library", []string{"apps", "missing"}, []string{"POST"}, (*Server).handleMissing},
 	{"library", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},
+	{"queue", []string{"queue"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleQueue},
+	{"queue", []string{"queue", "pass"}, []string{"PUT"}, (*Server).handleQueuePass},
+	{"offline", []string{"offline"}, []string{"GET", "HEAD"}, (*Server).handleOffline},
+	{"offline", []string{"offline", "files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleOfflineFiles},
+	{"offline", []string{"offline", "withdrawn"}, []string{"GET", "HEAD"}, (*Server).handleOfflineWithdrawn},
+	{"offline", []string{"offline", "card"}, []string{"PUT", "DELETE"}, (*Server).handleOfflineCard},
 	{"changes", []string{"changes"}, []string{"GET", "HEAD"}, (*Server).handleChanges},
 	{"events", []string{"changes"}, []string{"GET", "HEAD"}, (*Server).handleLongPoll},
 	{"events", []string{"events"}, []string{"GET"}, (*Server).handleEvents},
@@ -441,6 +556,10 @@ var routes = []route{
 	{"saves", []string{"saves", "{}", "uploads"}, []string{"POST"}, (*Server).handleUploadOpen},
 	{"saves", []string{"saves", "{}", "{}"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleSaveOne},
 	{"saves", []string{"uploads", "{}"}, []string{"HEAD", "PATCH", "DELETE"}, (*Server).handleUpload},
+	{"app_backups", []string{"app-backups"}, []string{"GET", "HEAD"}, (*Server).handleAppBackups},
+	{"app_backups", []string{"app-backups", "{}"}, []string{"POST"}, (*Server).handleAppBackupPost},
+	{"app_backups", []string{"app-backups", "{}"}, []string{"DELETE"}, (*Server).handleAppBackupsErase},
+	{"app_backups", []string{"app-backups", "{}", "{}"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleAppBackupOne},
 	{"requests", []string{"requests"}, []string{"GET", "HEAD", "POST"}, (*Server).handleRequests},
 	{"requests", []string{"requests", "{}"}, []string{"DELETE"}, (*Server).handleRequestDelete},
 	{"admin", []string{"admin", "users"}, []string{"GET", "HEAD", "POST"}, (*Server).handleAdminUsers},
@@ -518,6 +637,7 @@ func (s *Server) fail(r *http.Request, err error) *Problem {
 }
 
 func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
+	s.maintenance.Follow() // what it tells is told before any answer says it (L-4.4-13)
 	escaped := r.URL.EscapedPath()
 	if s.approvalPath != "" && r.URL.Path == s.approvalPath {
 		if s.approval != nil {
@@ -607,6 +727,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 	if len(offered) == 0 {
 		return NotFound("This server does not offer it.")
 	}
+	r, end := s.begin(w, r)
+	defer end()
 	acct, p := s.account(r)
 	if p != nil {
 		return p
@@ -638,6 +760,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 	r = r.WithContext(context.WithValue(r.Context(), callerKey{}, acct))
 	if len(args) > 0 {
 		r = r.WithContext(context.WithValue(r.Context(), argKey{}, args))
+	}
+	if rt.pattern[0] != "files" { // a file begun before the maintenance goes on: handleFile looks
+		if p := s.checkOpen(r, acct, rt.family, nil); p != nil {
+			return p
+		}
 	}
 	return rt.handler(s, w, r)
 }

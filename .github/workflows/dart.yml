@@ -73,6 +73,8 @@ jobs:
           node tools/web_smoke_run.cjs "$RUNNER_TEMP/web_smoke.js"
       - name: The fetch transport's tests, under Node
         run: dart test -p node test/web_transport_test.dart
+      - name: Ed25519 under Node, where an integer is a double
+        run: dart test -p node test/ed25519_test.dart
 
   test:
     name: tests (Dart ${{ matrix.dart }})

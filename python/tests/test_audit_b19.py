@@ -9,6 +9,7 @@ import pytest
 from lantern import DocumentError
 from lantern._generated.models import PairingCode
 from lantern.client.auth import check_pairing_code
+from lantern.client.core import ClientCore
 from lantern.client.streams import _State
 
 ROOT = "https://lantern.example.org"
@@ -34,7 +35,7 @@ def test_pairing_interval_is_one_to_sixty_seconds() -> None:
 
 
 def retry_after(text: bytes) -> float:
-    state = _State(None)
+    state = _State(ClientCore("https://shelf.example.org", user_agent="Test/1"), None)
     state.take(text)
     state.dropped()
     return state.wait
@@ -53,7 +54,7 @@ def test_an_ordinary_retry_is_kept() -> None:
 
 
 def test_a_shutdowns_retry_is_held_at_five_minutes() -> None:
-    state = _State(None)
+    state = _State(ClientCore("https://shelf.example.org", user_agent="Test/1"), None)
     data = json.dumps({"schema": 1, "retry": 999999}).encode()
     assert state.take(b"id: s_1\nevent: shutdown\ndata: " + data + b"\n\n")
     assert state.wait == 300.0

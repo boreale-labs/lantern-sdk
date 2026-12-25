@@ -276,3 +276,96 @@ describe("a file put together, hostile sources (SPEC.md § 22.3)", () => {
     );
   });
 });
+
+interface FixedVectors {
+  fixed: {
+    cases: Case[];
+    refused: ChunkVectors["refused"];
+    streamed: {
+      file: Case["file"];
+      file_sha256: string;
+      chunker: Case["chunker"];
+      reads: {
+        name: string;
+        chunks: [number, string][];
+        changed_byte: number | null;
+        handed_over: number;
+        final: boolean;
+      }[];
+    };
+  };
+}
+
+describe("chunks.json, lantern-fixed-1 (SPEC.md § 22.4, § 22.5)", () => {
+  const { fixed } = vectors<FixedVectors>("chunks");
+  const bytesOf = (file: Case["file"]): Uint8Array =>
+    file.zeros !== undefined ? new Uint8Array(file.zeros) : stream(file.seed as string, file.size as number);
+  /** The bytes as a network gives them: pieces that are no chunk's. */
+  function* pieces(data: Uint8Array): Generator<Uint8Array> {
+    for (let at = 0; at < data.length; at += 50_000) yield data.subarray(at, at + 50_000);
+  }
+
+  for (const c of fixed.cases) {
+    test(`[L-22.4-1] ${c.name}`, async () => {
+      const data = bytesOf(c.file);
+      const { document, bytes: raw } = await chunks.fixedChunkIndex(pieces(data), c.chunker.size);
+      assert.equal(bytes.fromUtf8(raw), c.index);
+      assert.equal(hex(raw), c.index_sha256);
+      assert.deepEqual(chunks.fixedChunkIndexSync(data, c.chunker.size).bytes, raw);
+      const ref = chunks.chunksRef("/x", raw);
+      assert.deepEqual(chunks.readChunkIndex(raw, ref, c.file_sha256, c.file_size), document);
+    });
+  }
+  for (const c of fixed.refused) {
+    test(`[L-22.4-1] ${c.name}`, () => {
+      const read = () => chunks.readChunkIndex(new TextEncoder().encode(c.index), c.chunks, c.file_sha256, c.file_size);
+      if (c.usable) read();
+      else assert.throws(read, chunks.UnusableIndex);
+    });
+  }
+  for (const c of fixed.streamed.reads) {
+    test(`[L-22.5-2][L-22.5-3][L-22.5-4] ${c.name}`, async () => {
+      const data = bytesOf(fixed.streamed.file);
+      if (c.changed_byte !== null) data[c.changed_byte] = (data[c.changed_byte] as number) ^ 1;
+      const index = {
+        schema: 1,
+        sha256: fixed.streamed.file_sha256,
+        size: data.length,
+        chunker: fixed.streamed.chunker,
+        chunks: c.chunks,
+      };
+      let handed = 0;
+      const read = async () => {
+        for await (const chunk of chunks.checkedChunks(index, pieces(data))) {
+          assert.equal(chunk.length, c.chunks[handed]?.[0]);
+          handed++;
+        }
+      };
+      if (c.final) await read();
+      else await assert.rejects(read, chunks.ChunkRefused);
+      assert.equal(handed, c.handed_over);
+    });
+  }
+
+  test("[L-22.5-2] fewer or more bytes than the file's are refused", async () => {
+    const data = stream("fixed", 100_000);
+    const { document } = chunks.fixedChunkIndexSync(data, 65536);
+    for (const other of [data.subarray(0, 99_999), new Uint8Array([...data, 0])])
+      await assert.rejects(async () => {
+        for await (const _ of chunks.checkedChunks(document, [other]));
+      }, chunks.ChunkRefused);
+  });
+
+  test("a size no chunker has is refused, and 4 MiB is the usual one", () => {
+    assert.throws(() => chunks.fixedChunkIndexSync(new Uint8Array(1), 100), RangeError);
+    assert.equal(chunks.fixedChunkIndexSync(new Uint8Array(1)).document.chunker.size, 4 << 20);
+  });
+
+  test("two versions cut every 64 KiB: what did not move comes from the older one", () => {
+    const older = stream("fixed update", 400_000);
+    const newer = new Uint8Array(older);
+    newer[70_000] = (newer[70_000] as number) ^ 1;
+    const plan = chunks.deltaPlan(chunks.fixedChunkIndexSync(newer, 65536).document, [older]);
+    assert.equal(plan.filter((p) => p.from === undefined).length, 1);
+  });
+});

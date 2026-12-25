@@ -3,22 +3,59 @@
 [Lantern](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme) in Go: the documents of the protocol as typed values, and (being built, a family at a time) a client and a server that mounts on any `http.Handler` router.
 
 > [!NOTE]
-> **A client that pairs and reads the library, not a whole one yet.** The documents, the handshake, discovery, pairing, the pinned key, signed requests, the library with its titles and changes, and verified downloads are there; the contents, the events, the mirrors, the peers, sync and differential updates are there; the server has its `library`, `titles`, `changes`, `sections`, `homebrew`, `cheats`, `saves` (with `encrypted_saves`), `requests`, `admin`, `account`, `messages`, `events`, `peers`, `sync` and `deltas` families, with tokens, `pairing` (and invitations) and `signatures`, so that it reaches the level `+account +messages +events +peers +sync +deltas` of the conformance suite; the README's table says which family each language has.
+> **A client that pairs and reads the library, not a whole one yet.** The documents, the handshake, discovery, pairing, the pinned key, signed requests, the library with its titles and changes, and verified downloads are there; the contents, the events, the mirrors (those of a grant included), the peers, sync and differential updates are there; the server has its `library`, `titles`, `changes`, `sections`, `homebrew`, `cheats`, `saves` (with `encrypted_saves`), `app_backups`, `requests`, `admin`, `account`, `messages`, `telemetry`, `events`, `peers`, `sync`, `deltas` and `offline` families, with tokens, `pairing` (and invitations) and `signatures`, and a line for its files, so that it reaches the level `+account +messages +app_backups +telemetry +events +peers +sync +deltas +offline` of the conformance suite; the README's table says which family each language has.
 
 ```sh
 go get github.com/boreale-labs/lantern-sdk/go
 ```
 
-Go 1.26 or later. The standard library and three modules: `golang.org/x/crypto` for the XChaCha20-Poly1305 of encrypted saves, `github.com/klauspost/compress` and `github.com/andybalholm/brotli` for the `zstd` and `br` codings of JSON responses (the client asks for `br, zstd, gzip` and reads any; the server answers with the one the client weighs most, `br` then `zstd` then `gzip` on a tie). A program that imports `lantern/server/sqlitestore`, and only that one, also gets `modernc.org/sqlite`: SQLite in Go, with no C compiler. Their licences: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+The module has no version tag yet (`go/vX.Y.Z`), although the SDK has releases: this command takes the latest commit of `main`. To stay on a release, name the commit of its `v<version>` tag instead: `go get github.com/boreale-labs/lantern-sdk/go@<commit>`.
+
+Go 1.26 or later. The standard library and three modules: `golang.org/x/crypto` for the XChaCha20-Poly1305 of encrypted backups, `github.com/klauspost/compress` and `github.com/andybalholm/brotli` for the `zstd` and `br` codings of JSON responses (the client asks for `br, zstd, gzip` and reads any; the server answers with the one the client weighs most, `br` then `zstd` then `gzip` on a tie). A program that imports `lantern/server/sqlitestore`, and only that one, also gets `modernc.org/sqlite`: SQLite in Go, with no C compiler. Their licences: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | ✓ | ✓ |
+| `telemetry` | ✓ | ✓ |
+| `pickups` | – | – |
+| `queue` | ✓ | ✓ |
+| `companions` | – | – |
+| `offline` | ✓ | ✓ |
+<!-- families:end -->
 
 ## What is there
 
 | Package | What it does |
 |---|---|
 | `lantern` | The specification's documents (`Handshake`, `Homebrew`, `AppsPage`…) generated from its JSON Schemas, with every field they do not know kept and written back; the vocabularies; the errors (`ProblemError`, tested with `errors.Is`); the `schema` rule; canonical JSON (RFC 8785); digests (`Repr-Digest`); the limits of SPEC.md § 13 and a JSON reader that keeps to them |
-| `lantern/client` | The handshake, pairing (a code the user approves on the server's side), the token and the device key, the server's key pinned by its SHA-256 (or read on the first use and pinned), requests signed as SPEC.md § 5.4 says, signed again once after `signature_expired` with the server's clock, deprecations noticed; the library: apps by pages (`iter.Seq2`), what a device is `missing`, `changes`, `sections`, titles one by one, a hundred at a time and by their changes, images, and files read and saved checked against their SHA-256 and `Repr-Digest`, resumed with `Range`; the homebrew: entries, updates, packages checked (manifest, roots of the profile, Ed25519 signature with the strict checks of L-8.4-4) before a byte is fetched, the key to pin, a port's data and the requirements; the cheat sets (listed, read checked against their SHA-256, written, replaced, deleted) and the requests for games; the admin API (accounts, devices, waiting pairings, invitations, every account's requests and their decisions); one's own account, its devices and what they did, and the messages with the administrators; the save backups (listed, read and saved checked against their SHA-256, sent in one request or in resumable chunks, and encrypted on the device with a save key and a recovery phrase that never leave it); the events: a stream read over the client's own transport (token and signature sent), bounded as SPEC.md § 13 says, opened again after `retry` with `Last-Event-ID`, backed off while connecting fails and when nothing came for twice `limits.heartbeat`, and long polling; the mirrors and peers: grants asked of the server and checked, mirrors and peers read with none of the server's credentials, and every byte checked against the document's size and SHA-256, peers found by datagram or DNS-SD, and `DownloadVia`, which passes a bad source by and ends at the server; peers pinned as SPEC.md § 19.6 says (`lantern.ClassifyPeer`, the six states; `Options.PeerPins` keeps one pin per peer uid; `Options.PeerDecide` asks the user to trust once, pin or refuse, and without it a peer in a state that asks is refused; the certificate is read in the handshake of the connection the grant goes over), a peer's identity is its `uid`, taken from its reply or the `uid=` of its DNS-SD record (`lantern.PeerIdentity`, `discovery.PeerFromTXTWithReply`) and never from the instance name, a peer with no `uid` has no pin (`PeerObservation.NoUID`, `lantern.PeerChoicesFor(false)`: trust once or refuse), and `discovery.PeerReply` and `discovery.PeerTXT` announce a peer's `uid` and `spki`; `Options.System` and `Options.SystemDecide` warn before a download that the device's system is below the app's `min_system`, and refuse (`ErrSystemTooOld`) only an exact version (`lantern.CheckMinSystem`, `lantern.SystemVersionFromPacked`); sync: a `Syncer` that reads and writes nothing before the user agreed to a collection by name, reads the changes since a revision (or all of it when the server no longer keeps the deletions), writes all or nothing with `If-Match`, and turns sync off when the server's generation is not the one kept; the merge rule of SPEC.md § 20.4 for a server; differential updates: the chunker `lantern-cdc-1` and the chunk index (written and read, with the checks of L-22.3-1), the plan of what a device takes from the bytes it holds, and `DownloadWithSeeds` (and `DownloadWithSeedsVia`, which reads the ranges from peers, then mirrors, then the server), which reads only the other chunks as ranges, checks each chunk and then the file, and reads the whole file when anything fails; the version codes of Annex A (`SwitchVersionCode`, `AppVerCode`, `N3DSVersionName`); CI runs the client against every scenario of the malicious test server |
-| `lantern/server` | A server that mounts on any `http.Handler` router: `server.New(library, options)` gives a handler for `/.well-known/lantern` and `<base>/v1/` (`Patterns()` lists them). The `library` family, anonymous or for the devices that paired (`Options.Accounts`): the handshake, platforms, apps by keyset pages (`400` for a foreign cursor, `410` for an expired one), `q` and name sort by canonical caseless match, `POST apps/missing`, files with `Range`, `If-Range`, `416`, a strong `ETag` and `Repr-Digest`, problem+json errors, CORS and its preflight, and the `schema` rule (`422 unsupported_schema`). With `Options.Accounts` (an `Accounts` you implement over your store, or `NewMemoryAccounts`): tokens by pairing (SPEC.md § 5.2: a code the user approves on your page through `Server.Pairing()`, the token made at the device's poll and given once, only its hash kept), bound to the device's key, and every request signed as § 5.4 says (strict form, `created` within `Skew`, nonces kept per key for twice the window, `Content-Digest` of a body, `Accept-Signature` on each refusal), the scopes cut back to the account's, frozen accounts, `BoundOnly` for a server that takes no bearer-only token, and a minimal approval page (`Verify`, `SPKI`) that shows the server's fingerprint and approves nothing. The families `titles`, `changes`, `sections`, `homebrew` and `cheats` (SPEC.md § 6.4, § 6.5, § 7, § 8, § 10): a `Library` offers each by implementing its interface (`TitleSource`, `HomebrewSource`, `CheatSource` and `CheatWriter`, `SectionSource`, `Journaled`, `MediaSource`), and `FamilySource` narrows them; titles one by one, a hundred at a time and by their changes (`since` tokens over the journal: `400` for one never given, `410` for one too old), the images of titles on the origin, homebrew listed without its manifests, with its filters and its updates, cheat sets listed, read and, with `Options.CheatWrites` and the scope `cheats.write`, written, replaced and deleted, and, with `Options.Saves` (`NewMemorySaves`, or your own `SaveStore`; `Options.EncryptedSaves` keeps end-to-end encrypted backups as sent, SPEC.md § 9.4) and `Options.Requests` (`NewMemoryRequests` or a `RequestStore`), the save backups (SPEC.md § 9: one request with its `Content-Digest`, or resumable uploads with `PATCH`, `HEAD` and `DELETE`, within `SaveLimits`) and the requests for games (§ 11); with an `Accounts` that also implements `AccountAdmin` (`MemoryAccounts` does), the `admin` family (§ 5.7: accounts, devices, waiting pairings, invitations, rating caps, every account's requests and their decisions, deleting an account), the `account` family (§ 5.8, with a store that also implements `DeviceKeeper`, as `MemoryAccounts` does; what the devices did needs `Options.Activity`), the `messages` family (§ 5.9: `Options.Messages`, within `MessageLimits`) and invitations that pair a device without a sign-in (§ 5.5); and the rating caps of SPEC.md § 5.6 (`lantern.HiddenByCap`): a token with a cap does not see the titles above it, nor their apps, files, cheat sets, images and shelves, nor the homebrew above it, in listings, in `missing`, in updates and in changes. You bring a `Library` (a memory one, `NewMemoryLibrary`, is there for tests and demos: `AddTitle`, `AddHomebrew` with `MakePackage`, `AddCheat`, `AddSection`, `AddMedia`, and `WithJournal`); announcements: `NewDiscovery` answers the UDP datagram and `NewDNSSD` advertises `_lantern._tcp` over mDNS. The families `events`, `peers`, `sync` and `deltas` (SPEC.md § 18 to § 20, § 22): `Options.Events` offers the stream (`text/event-stream`, ids that are `changes` tokens so that `Last-Event-ID` and `?since=` resume, `retry` and heartbeats, `event_streams` per caller with `429 slow_down`, streams ended when an account is revoked, frozen or deleted) and the long poll `changes?since=&wait=`, of the library (`ChangeSource`, which `MemoryLibrary` is), requests, save backups, waiting pairings and sync data, each event only to who may read it (scopes, platform, rating cap); `Options.GrantKey` signs grants (`/grants/sha256/{hex}`, `GrantLifetime`) and the `peers.key` of the handshake, and an app lists its `Mirrors`; `Options.Sync` is a `SyncStore` (`NewMemorySync`) of the wishes and installed apps of each account, merged by `lantern.SyncMerge`, written with `If-Match`, with generation, revisions, `409`, `412`, `413`, deletions kept 30 days (`410` beyond) and erased with the account; a `Library` that implements `ChunkSource` (`WithChunks` for `NewMemoryLibrary`) serves the chunk indexes `lantern-cdc-1` as immutable files. Plain `gzip` only: the standard library has no `zstd` or `br` |
-| `lantern/server/sqlitestore` | What an account's devices did and its messages, kept in SQLite files that survive a restart: `OpenActivity` for `Options.Activity`, `OpenMessages` for `Options.Messages` (below) |
+| `lantern/client` | The handshake, pairing (a code the user approves on the server's side), the token and the device key, the server's key pinned by its SHA-256 (or read on the first use and pinned), requests signed as SPEC.md § 5.4 says, signed again once after `signature_expired` with the server's clock, deprecations noticed; the library: apps by pages (`iter.Seq2`), what a device is `missing`, `changes`, `sections`, titles one by one, a hundred at a time and by their changes, images, and files read and saved checked against their SHA-256 and `Repr-Digest`, resumed with `Range`; the homebrew: entries, updates, packages checked (manifest, roots of the profile, Ed25519 signature with the strict checks of L-8.4-4) before a byte is fetched, the key to pin, a port's data and the requirements; the cheat sets (listed, read checked against their SHA-256, written, replaced, deleted) and the requests for games; the admin API (accounts, devices, waiting pairings, invitations, every account's requests and their decisions); one's own account, its devices and what they did, and the messages with the administrators; the telemetry its user agreed to (below); the save backups (listed, read and saved checked against their SHA-256, sent in one request or in resumable chunks, and encrypted on the device with a save key and a recovery phrase that never leave it) and the app's own backups (below); the events: a stream read over the client's own transport (token and signature sent), bounded as SPEC.md § 13 says, opened again after `retry` with `Last-Event-ID`, backed off while connecting fails and when nothing came for twice `limits.heartbeat`, and long polling; a maintenance of the server, waited for without asking what is closed, one's turn on a server that has files wait, and downloads that go on while it is away (below); the mirrors and peers: grants asked of the server and checked, mirrors and peers read with none of the server's credentials, and every byte checked against the document's size and SHA-256, the mirrors a server names in a grant (§ 19.7) read by checked chunks and left when they lie or slow down, `ReadChecked` for an installer that takes a file as it comes (§ 22.5), peers found by datagram or DNS-SD, and `DownloadVia`, which passes a bad source by and ends at the server; peers pinned as SPEC.md § 19.6 says (`lantern.ClassifyPeer`, the six states; `Options.PeerPins` keeps one pin per peer uid; `Options.PeerDecide` asks the user to trust once, pin or refuse, and without it a peer in a state that asks is refused; the certificate is read in the handshake of the connection the grant goes over), a peer's identity is its `uid`, taken from its reply or the `uid=` of its DNS-SD record (`lantern.PeerIdentity`, `discovery.PeerFromTXTWithReply`) and never from the instance name, a peer with no `uid` has no pin (`PeerObservation.NoUID`, `lantern.PeerChoicesFor(false)`: trust once or refuse), and `discovery.PeerReply` and `discovery.PeerTXT` announce a peer's `uid` and `spki`; `Options.System` and `Options.SystemDecide` warn before a download that the device's system is below the app's `min_system`, and refuse (`ErrSystemTooOld`) only an exact version (`lantern.CheckMinSystem`, `lantern.SystemVersionFromPacked`); sync: a `Syncer` that reads and writes nothing before the user agreed to a collection by name, reads the changes since a revision (or all of it when the server no longer keeps the deletions), writes all or nothing with `If-Match`, and turns sync off when the server's generation is not the one kept; the merge rule of SPEC.md § 20.4 for a server; differential updates: the chunker `lantern-cdc-1` and the chunk index (written and read, with the checks of L-22.3-1), the plan of what a device takes from the bytes it holds, and `DownloadWithSeeds` (and `DownloadWithSeedsVia`, which reads the ranges from the mirrors of the grant, then peers, then the app's mirrors, then the server), which reads only the other chunks as ranges, checks each chunk and then the file, and reads the whole file when anything fails; the version codes of Annex A (`SwitchVersionCode`, `AppVerCode`, `N3DSVersionName`); CI runs the client against every scenario of the malicious test server |
+| `lantern/server` | A server that mounts on any `http.Handler` router: `server.New(library, options)` gives a handler for `/.well-known/lantern` and `<base>/v1/` (`Patterns()` lists them). The `library` family, anonymous or for the devices that paired (`Options.Accounts`): the handshake, platforms, apps by keyset pages (`400` for a foreign cursor, `410` for an expired one), `q` and name sort by canonical caseless match, `POST apps/missing`, files with `Range`, `If-Range`, `416`, a strong `ETag` and `Repr-Digest`, problem+json errors, CORS and its preflight, and the `schema` rule (`422 unsupported_schema`). With `Options.Accounts` (an `Accounts` you implement over your store, or `NewMemoryAccounts`): tokens by pairing (SPEC.md § 5.2: a code the user approves on your page through `Server.Pairing()`, the token made at the device's poll and given once, only its hash kept), bound to the device's key, and every request signed as § 5.4 says (strict form, `created` within `Skew`, nonces kept per key for twice the window, `NonceLimit` of them, 200 000 unless told, of which one key may hold a tenth, `Content-Digest` of a body, `Accept-Signature` on each refusal), the scopes cut back to the account's, frozen accounts, `BoundOnly` for a server that takes no bearer-only token, and a minimal approval page (`Verify`, `SPKI`) that shows the server's fingerprint and approves nothing. A maintenance, planned or at once (`Server.Maintenance`), a line for the files (`Options.Queue`), and permits for when the server is away (`Options.Offline`, and `NewHolder` for who gives on them), below. The families `titles`, `changes`, `sections`, `homebrew` and `cheats` (SPEC.md § 6.4, § 6.5, § 7, § 8, § 10): a `Library` offers each by implementing its interface (`TitleSource`, `HomebrewSource`, `CheatSource` and `CheatWriter`, `SectionSource`, `Journaled`, `MediaSource`), and `FamilySource` narrows them; titles one by one, a hundred at a time and by their changes (`since` tokens over the journal: `400` for one never given, `410` for one too old), the images of titles on the origin, homebrew listed without its manifests, with its filters and its updates, cheat sets listed, read and, with `Options.CheatWrites` and the scope `cheats.write`, written, replaced and deleted, and, with `Options.Saves` (`NewMemorySaves`, or your own `SaveStore`; `Options.EncryptedSaves` keeps end-to-end encrypted backups as sent, SPEC.md § 9.4) and `Options.Requests` (`NewMemoryRequests` or a `RequestStore`), the save backups (SPEC.md § 9: one request with its `Content-Digest`, or resumable uploads with `PATCH`, `HEAD` and `DELETE`, within `SaveLimits`) and the requests for games (§ 11); with an `Accounts` that also implements `AccountAdmin` (`MemoryAccounts` does), the `admin` family (§ 5.7: accounts, devices, waiting pairings, invitations, rating caps, every account's requests and their decisions, deleting an account), the `account` family (§ 5.8, with a store that also implements `DeviceKeeper`, as `MemoryAccounts` does; what the devices did needs `Options.Activity`), the `messages` family (§ 5.9: `Options.Messages`, within `MessageLimits`), the `app_backups` family (§ 9.5: `Options.AppBackups`, by the owner's `AppBackupsMode`), the `telemetry` family (§ 5.10: `Options.Telemetry`, by the owner's `TelemetrySettings`) and invitations that pair a device without a sign-in (§ 5.5); and the rating caps of SPEC.md § 5.6 (`lantern.HiddenByCap`): a token with a cap does not see the titles above it, nor their apps, files, cheat sets, images and shelves, nor the homebrew above it, in listings, in `missing`, in updates and in changes. You bring a `Library` (a memory one, `NewMemoryLibrary`, is there for tests and demos: `AddTitle`, `AddHomebrew` with `MakePackage`, `AddCheat`, `AddSection`, `AddMedia`, and `WithJournal`, or `WithChangeLog` for a journal kept elsewhere); announcements: `NewDiscovery` answers the UDP datagram and `NewDNSSD` advertises `_lantern._tcp` over mDNS. The families `events`, `peers`, `sync` and `deltas` (SPEC.md § 18 to § 20, § 22): `Options.Events` offers the stream (`text/event-stream`, ids that are `changes` tokens so that `Last-Event-ID` and `?since=` resume, `retry` and heartbeats, `event_streams` per caller with `429 slow_down`, streams ended when an account is revoked, frozen or deleted) and the long poll `changes?since=&wait=`, of the library (`ChangeSource`, which `MemoryLibrary` is), requests, save backups, waiting pairings and sync data, each event only to who may read it (scopes, platform, rating cap); `Options.GrantKey` signs grants (`/grants/sha256/{hex}`, `GrantLifetime`) and the `peers.key` of the handshake, and an app lists its `Mirrors`; `Options.Sync` is a `SyncStore` (`NewMemorySync`) of the wishes and installed apps of each account, merged by `lantern.SyncMerge`, written with `If-Match`, with generation, revisions, `409`, `412`, `413`, deletions kept 30 days (`410` beyond) and erased with the account; a `Library` that implements `ChunkSource` (`WithChunks` for `NewMemoryLibrary`) serves the chunk indexes `lantern-cdc-1` as immutable files. Plain `gzip` only: the standard library has no `zstd` or `br` |
+| `lantern/server/sqlitestore` | What a server holds, kept in SQLite files that survive a restart: `OpenAccounts` for `Options.Accounts`, `OpenRequests` for `Options.Requests`, `OpenSync` for `Options.Sync`, `OpenActivity` for `Options.Activity`, `OpenMessages` for `Options.Messages`, `OpenTelemetry` for `Options.Telemetry`, `OpenOffline` for `Options.Offline`, `OpenEvents` for `EventOptions.Store`, `OpenJournal` for `WithChangeLog` (below) |
 | `lantern/discovery` | The UDP datagram on port 47115 and the replies it reads, and the TXT record of a DNS-SD advertisement |
 | `lantern/static` | Static libraries (SPEC.md § 21): a library as plain files, on a web host, a NAS, a USB key or an SD card. `static.Open` reads one from an address (HTTPS, or HTTP on loopback), a `file://` URL or a folder, with no credential and no token: the handshake, the apps, titles, homebrew and cheat sets page by page, `Missing` and `HomebrewUpdates` computed from the pages (L-21.3-2), the chunk indexes checked as L-22.3-1 asks, and files read and saved checked by their size and SHA-256 once decoded. `static.Export` writes one from a `Source` (apps, titles, homebrew, cheat sets and their files; `static.FromServer` takes a `server.Library`), every document checked against its schema and every file against its SHA-256, the same library giving the same pages; `static.FromFolder` builds a `Source` from a folder of files and a metadata file |
 | `lantern/schema` | The specification's JSON Schemas, embedded, and a validator for them |
@@ -124,6 +161,27 @@ err = c.RemoveMessage(ctx, sent.ID)             // from the account's view alone
 
 A message's size is counted in bytes of UTF-8 (`Limits.MessageSize`), not in characters. Show `Body` and `Author` as plain text, open no address found in them unless the user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23). With the scope `admin`, `AdminMessages(ctx, user)` reads the conversations and `SendAdminMessage` answers one account (`User`) or all of them (`Everyone`); the event `message` says when to read again, and never holds the text.
 
+A message of the server may hold more than its text: a level, a display, blocks, an image, buttons. `lantern.Abilities.Show` says what to show of it from what your app can do: the level, whether it counts in the badge, the display, its blocks or its `Body`, the buttons. A part it does not know is never an error, and the text is always enough:
+
+```go
+able := lantern.Abilities{Actions: []string{"open_title", "link", "answer"}}
+for m, err := range c.Messages(ctx) {
+	if err != nil {
+		return err
+	}
+	shown := able.Show(m) // shown.Rich: lantern.ReadRich(m.Rich) gives the blocks; shown.Actions: which of m.Actions
+	if m.Image != nil {
+		picture, err := c.MessageImage(ctx, *m.Image) // checked before anything decodes it; nil: show the message without it
+	}
+	for _, i := range shown.Actions {
+		button := lantern.ReadButton(m.Actions[i])
+	}
+}
+err = c.AnswerMessage(ctx, id, "yes") // a choice of its button `answer`
+```
+
+Before a link opens, ask, with its host (`lantern.LinkHost`). `ShareViews(ctx, true)`, only when the user says so, lets the administrators see when a message was seen; `SaySeen` then says it, and sends nothing while the account did not agree. An administrator's app writes the same parts with `AdminMessageOptions` (`Rich`, of which `lantern.PlainRich` gives the text of the body, `Display`, `Actions`, and `Image`, which `KeepMessageImage` sends first): they are refused before they are sent when the server does not announce them in `limits`. `AdminMessageRecipients` gives whom a message went to and their answers: an account whose `Views` is false does not share what it saw, never show it as "not seen".
+
 What a server says of itself is `Handshake.About` (§ 4.2: `Provider`, `Text`, `Website`, `AccountURL`), and `c.ServerIcon(ctx)` gives its icon's bytes once checked, or none: then show something of your own. It proves nothing of who the server is.
 
 On the server's side:
@@ -135,6 +193,7 @@ srv, err := server.New(lib, server.Options{
 	Accounts: accounts,
 	Activity: activity, ActivityDays: 30, // or server.NewMemoryActivity(), or your own ActivityStore; 90 days at most
 	Messages: messages,                   // or server.NewMemoryMessages(), or your own MessageStore
+	MessageParts: server.AllMessageParts(), // what the administrators may put beyond a text (below)
 	About: &server.ServerAbout{
 		Provider: "Lea",
 		TextIn:   map[string]string{"en": "The games I lend.", "fr": "Les jeux que je prête."},
@@ -148,11 +207,556 @@ all, err := srv.EveryMessage(ctx, "")
 revoked, err := srv.RevokeDevice(ctx, id) // what the account's activity then says
 ```
 
+`Options.MessageParts` says what the administrators may put in a message beyond a text: `server.AllMessageParts()` is everything (the level `quiet`, displays, text in blocks, an image, buttons, who saw it), the zero value a text alone. `SetMessageParts` changes it while the server runs: a part turned off leaves every message, those written before included, and turning `Views` off erases what was seen. `KeepMessageImage` and `MessageRecipients` are for your own pages. A `MessageStore` of your own has these methods to add (`Answer`, `Saw`, `Recipients`, `KeepImage`…).
+
 `About` is in the handshake of every caller, with or without a token: put in it only what may be public.
 
-**What survives a restart.** `sqlitestore.OpenActivity` and `sqlitestore.OpenMessages` keep the activity and the messages in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript and Rust stores. A link in the file's place is refused, and so is a file written by a newer version (`*sqlitestore.SchemaError`), which is left as it is. `Close` them once the server has stopped. The package registers the `database/sql` driver `sqlite`: a program cannot also import another driver of that name.
+**What survives a restart.** The stores `NewMemory…` forget everything. These keep it, in the same files as the Python library's, so a server may be written again in the other language and keep its own:
 
-The stores `NewMemory…` forget everything at a restart. Accounts, devices, invitations, requests, saves and sync have no SQLite store in Go yet: a real server implements their interfaces over its own. Every field of what it keeps (`User`, `Device`, `Invitation`, `StoredRequest`, `UploadSession`) is exported, so it can set again what it reads; set them all, since a `Key`, an `Expires` or a `RatingCap` left out gives a device more than was approved.
+| Store | What it keeps | Where |
+|---|---|---|
+| `sqlitestore.OpenAccounts` | the accounts, their devices (a token's hash, never the token) and their invitations | a SQLite file |
+| `sqlitestore.OpenRequests` | the requests for games | a SQLite file |
+| `sqlitestore.OpenSync` | the sync data | a SQLite file |
+| `sqlitestore.OpenActivity` | what the devices did | a SQLite file |
+| `sqlitestore.OpenMessages` | the messages | a SQLite file |
+| `sqlitestore.OpenTelemetry` | the telemetry | a SQLite file |
+| `sqlitestore.OpenEvents` | the events of the streams and the long polls, the last `EventOptions.Keep` | a SQLite file |
+| `sqlitestore.OpenJournal` | the changes of a `MemoryLibrary`, for `/v1/changes` and `/v1/titles/changes` | a SQLite file |
+| `server.OpenFileSaves` | the save backups, and the uploads under way, which go on after the restart | a folder |
+| `server.OpenFileAppBackups` | the apps' own backups | a folder |
+
+```go
+accounts, err := sqlitestore.OpenAccounts("accounts.sqlite3")
+requests, err := sqlitestore.OpenRequests("requests.sqlite3")
+sync, err := sqlitestore.OpenSync("sync.sqlite3", 0) // 10,000 items a collection, or your own limit
+saves, err := server.OpenFileSaves("saves")
+srv, err := server.New(lib, server.Options{Accounts: accounts, Requests: requests, Sync: sync, Saves: saves})
+```
+
+The events and the changes are in memory unless you say otherwise. With these, a client resumes after a restart from the last id or `since` token it has, in place of a `410` and a full read:
+
+```go
+events, err := sqlitestore.OpenEvents("events.sqlite3")
+journal, err := sqlitestore.OpenJournal("journal.sqlite3", 0) // the last 10,000 changes, or your own number
+lib := server.NewMemoryLibrary("/lantern", server.WithChangeLog(journal))
+srv, err := server.New(lib, server.Options{
+	Secret: secret, // 32 random bytes that you keep: it seals the ids and the tokens, and another one refuses them
+	Events: &server.EventOptions{Store: events},
+})
+```
+
+- The processes of a server may share the events' file, with the same `Secret`: a stream of one sends the events of the others, within `EventOptions.Poll` (200 ms).
+- A `MemoryLibrary` is filled anew at each start. Give each app the `ID` it had, or a client takes it for another one; and `Record` in the journal, as `removed`, what went while the server was stopped.
+- When a file cannot be written (a full disk), the change itself is made, and what tells of it waits in memory: streams end and reads of events or changes get `500`, told to `OnError`, until the file takes it.
+- Deleting an account erases its events, and its name from those told to several accounts: a `MemoryEvents` and the file both do, and a store of your own does it in `Forget`.
+- The TypeScript library's file of events has another layout: only Python's is read here.
+
+- A SQLite file is made readable by its owner alone (on Unix). A link in its place is refused, and so is a file written by a newer version (`*sqlitestore.SchemaError`), which is left as it is. Several processes may open the same one. `Close` it once the server has stopped.
+- A folder is for one process at a time. An `index.json` of a newer schema is read as empty and never written over: every write then gets `503`.
+- `OpenAccounts` also gives an account a rating cap (`SetRatingCap`) and holds one device back without unpairing it (`SetSuspended`). Cutting an account's scopes back cuts its devices', for good. A revocation is on the disk before the call returns.
+- A file from an earlier version gains what it lacks when it is opened: one of accounts of schema 1 becomes one of schema 2; those of messages from before their parts, and of telemetry from before the rankings, keep their schema.
+- The package registers the `database/sql` driver `sqlite`: a program cannot also import another driver of that name.
+
+A server may also implement these interfaces over a store of its own. Every field of what it keeps (`User`, `Device`, `Invitation`, `StoredRequest`, `UploadSession`) is exported, so it can set again what it reads; set them all, since a `Key`, an `Expires` or a `RatingCap` left out gives a device more than was approved.
+
+### Behind a reverse proxy
+
+The limits of pairing, of event streams and of remembered signatures count by address, and behind a proxy every client has the proxy's. Name it, and they count a client by its `X-Forwarded-For` address, as far as these proxies vouch for it:
+
+```go
+srv, err := server.New(lib, server.Options{
+	Accounts:       accounts,
+	TrustedProxies: []string{"10.0.0.0/8"}, // networks or addresses; none is trusted by default
+	Scheme:         "https",                // when the proxy ends TLS
+})
+```
+
+A server remembers `Options.NonceLimit` signed requests (200,000 unless told). One key may hold a tenth of them, and one network, an IPv4 address or an IPv6 /64, a quarter or `Options.NonceNetworkLimit`: past any, `429 slow_down`. Two cases have no limit by network, so that a fleet behind a proxy is never locked out: a proxy you did not name, when its address is local and it sends `X-Forwarded-For` or `Forwarded` (or speaks over a Unix socket), and a named one that does not say who its client is. A client's own header never picks its address.
+
+`Options.ClientAddr` replaces `TrustedProxies` for a proxy that says it otherwise. It must give the client's address, never the proxy's.
+
+### Telemetry
+
+What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for it and once its user agreed, each section and each use on its own (§ 5.10). Package `lantern` holds the rules, with no input or output; the client sends nothing outside of them.
+
+```go
+const app = "org.example.shelf" // the app's own homebrew id
+if kept.Console == "" {
+	kept.Console = lantern.NewConsoleID() // drawn at random, never from the hardware: keep it
+}
+agreed := kept.Agreement // a lantern.TelemetryAgreement, kept as JSON; the zero value when never asked
+plan, err := c.PlanTelemetry(ctx, agreed)
+if plan.Ask != nil { // name the server, each section, each use, how long a history is kept; nothing is ticked beforehand
+	sections, uses := myScreen(plan.Ask) // what they accepted; both empty: refused, for good
+	agreed, err = plan.Answered(sections, uses)
+	keep(agreed)
+	plan, err = c.PlanTelemetry(ctx, agreed)
+}
+
+if plan.Send != nil { // once a day at most
+	week := lantern.WeekOf(time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC))
+	model, version := "switch-oled", "23.0.1"
+	document, err := plan.Document(lantern.ClientApp{Name: "Paper Shelf", Version: "2.7.0"}, lantern.TelemetryContent{
+		System: &lantern.TelemetrySystem{Model: &model, Version: &version}, // leaves only if its user agreed to it
+		Play: &lantern.TelemetryPlay{FirstWeek: week, LastWeek: week, Titles: []lantern.TelemetryPlayTitles{
+			{TitleID: "0100ABCD00010000", Weeks: map[string]int64{week: 95}},
+		}},
+	})
+	entry, err := c.SendTelemetry(ctx, kept.Console, app, document, agreed, "switch")
+	switch {
+	case errors.Is(err, lantern.ErrGone): // stopped from elsewhere: their choice here too, and nothing asks again
+		agreed = agreed.Ended()
+	case err == nil:
+		agreed = agreed.Taking(entry)
+	}
+	keep(agreed)
+}
+
+err = c.StopTelemetry(ctx, kept.Console, app, "play") // one section or use; "": all of the app's; c.StopAllTelemetry: everything
+agreed = agreed.Without("play")
+```
+
+- `PlanTelemetry` asks for what is new only: a refused section is not asked again, and a longer history than the one agreed to is asked once (`HistoryDays` is `lantern.NoLimit` for one without a limit). A server that does not announce telemetry gets nothing: `Ask` and `Send` are nil.
+- `rankings` puts games in lists that every user of the server sees: the screen says so, and that a game needs `Ask.RankingsAccounts` accounts to be in one, the server owner's own number; at 1 or 2, that others may guess who plays (L-5.10-58). Lowered since, it is asked again, once. Agreed to without `view`, `statistics` nor `messages`, only the play time and the installed apps leave.
+- `Document` leaves out what was not agreed to, says what was refused, and gives an error for what a server would not take. A section left nil is not known, which is not the same as an empty one; `lantern.MinutesPlayed` keeps the two apart when reading.
+- All of it asks for the scope `account`, sending included: ask for it when pairing (the rankings, sections of the library, ask for `library` alone). `c.Telemetry(ctx)` and `c.TelemetryEntry(ctx, console, homebrew)` give back what the server keeps.
+- What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and keeping telemetry out of its own backups.
+
+On the server's side:
+
+```go
+telemetry, err := sqlitestore.OpenTelemetry("telemetry.sqlite3")
+srv, err := server.New(lib, server.Options{
+	Accounts:  accounts,
+	Telemetry: telemetry, // or server.NewMemoryTelemetry(), or your own TelemetryStore
+	TelemetrySettings: server.TelemetrySettings{
+		Uses:        []string{"view", "statistics", "history"}, // none by default: off until the owner says what it is for
+		Days:        180,
+		HistoryDays: lantern.NoLimit, // 365 by default
+	},
+})
+entries, err := srv.Telemetry().Entries(ctx, "", "statistics") // of the accounts that agreed to that use, and no other
+for _, entry := range entries {
+	document, err := srv.Telemetry().Document(ctx, entry.TelemetryKey, "statistics")
+}
+err = srv.Telemetry().SetSettings(ctx, server.TelemetrySettings{Uses: []string{"view"}}) // later, from the server's own settings
+err = srv.Telemetry().Sweep(ctx)                                                         // once a day
+```
+
+- A document is kept only for the uses and the sections both announced and agreed to; one entry by account, console and app, the last document in place of the one before. The server's own pages read it with a use, which gives nothing to one that is not in effect; without a use (`""`) is for the account itself.
+- The section `transfers` ([what slows a console's downloads](#what-slows-a-download)) is asked for with the others unless `Sections` leaves it out, and no history holds it (L-5.10-64).
+- `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the shorter of the owner's days and the days its user agreed to; `StoredTelemetry.HistorySize` says what it weighs.
+- Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent last, an account's deletion, and the owner's withdrawing of a use or a section. The SQLite store overwrites what it erases, in its file and in its journal.
+- What is older than `Days` goes when something is read or sent, and at `Sweep`. An entry past `Entries` for one account gets `413`, and none is dropped. Nothing of a document is logged, or said in an error.
+- Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
+- With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```go
+  chosen, err := srv.Telemetry().Entries(ctx, "", "messages")
+  old := slices.DeleteFunc(chosen, func(e server.StoredTelemetry) bool {
+  	document, err := srv.Telemetry().Document(ctx, e.TelemetryKey, "messages")
+  	return err != nil || document == nil || !runsAnOldSystem(document) // your own condition
+  })
+  sent, err := srv.WriteToConsoles(ctx, server.MessageDraft{Body: "System 23.0.1 is out.", ClientID: keptWithTheDraft}, old) // one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was chosen, or agreed anew, is left out: compare what was sent with what was asked. Whenever the use stops, by its user, by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted to the route with `targeted` or `targets` is refused (L-5.9-49). A `MessageStore` of your own keeps them with `Targets`, `Untarget` and what `Add` is given.
+
+### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (§ 5.10, § 6.5):
+
+```go
+srv, err := server.New(lib, server.Options{
+	Accounts:  accounts,
+	Activity:  activity,  // for the most downloaded; without it, the three others
+	Telemetry: telemetry, // sqlitestore.OpenTelemetry keeps the week's lists with the rest
+	TelemetrySettings: server.TelemetrySettings{
+		Uses:             []string{"view", "rankings"},
+		RankingsAccounts: 5, // from how many accounts a game is ranked: 1 or more, 5 by default
+		Rankings:         []string{"most-played", "rising", "most-installed"}, // those the owner wants: all by default
+		Unranked:         []server.Game{{Platform: "switch", TitleID: "0100ABCD00010000"}}, // games the owner leaves out
+	},
+	RankingTitles: map[string]map[string]string{"most-played": {"en": "Most played", "fr": "Les plus joués"}}, // in English by default
+})
+rankings, err := srv.Rankings(ctx) // every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- A game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are over; it is ranked from `RankingsAccounts` of them. No list, page or log says how many, or who.
+- The count is kept with the telemetry and made once a week, by whoever asks first: call `srv.Rankings` on Mondays, or the activity, kept for `Options.ActivityDays`, may no longer hold what the most downloaded need, which also ask for the use `downloads`. Raising the number counts again at once; lowering it asks the users again, and counts only those who agreed to it.
+- A list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get them, even where the library is public. A `SectionSource` that gives a ranking of its own is not listened to for that one.
+- Turning the use off erases the lists. What a person stops is out of the next count.
+- `server.CountRankings` is the rule alone, without a store. A `TelemetryStore` of your own keeps the lists with `Rankings` and `KeepRankings`, and the number each user was told with `StoredTelemetry.RankingsAccounts`.
+
+In an app, they come with the other sections. `lantern.RankingOf` tells which is one, and which: the first app of `Apps` is the first of the list.
+
+```go
+sections, err := c.Sections(ctx)
+for _, section := range sections.Sections {
+	switch lantern.RankingOf(&section) { // "" for a shelf like another, or for a kind of a later version: show its Title
+	case "most-played":
+		showNumbered("The most played", section.Apps, section.Period) // your own words, or section.Title
+	}
+}
+```
+
+### The apps' own backups
+
+What an app holds of its user and no game's save does (a play history, settings, lists), kept on a server and encrypted on the device under the same `SaveKey` and the same recovery phrase as the saves (§ 9.5): there is no form in clear. The scope is `app_backups`, which `saves` does not give: a device that paired without it pairs again.
+
+```go
+const app = "org.example.shelf" // the app's own homebrew id
+open, err := c.AppBackupsOpen(ctx) // offered to this account, and not closed to new ones
+if open && theyAgreed(serverName) { // asked before the first one, for this server alone (L-9.5-12)
+	sealed, err := lantern.EncryptAppBytes(key, app, content)
+	kept, err := c.SendAppBackup(ctx, app, "", sealed) // after a cut, the same `sealed` again: one backup is kept
+}
+
+for backup, err := range c.AppBackups(ctx, app, "") { // the newest first, from every device
+	if err != nil {
+		return err
+	}
+	if backup.Encryption.KeyID != keyID { // key.KeyID()
+		continue // ask for the recovery phrase of that key, before making a new one (L-9.5-15)
+	}
+	content, err := c.OpenAppBackup(ctx, key, app, backup) // whole, or nothing and lantern.ErrDecryption
+	break
+}
+err = c.DeleteAppBackup(ctx, backup)
+err = c.DeleteAppBackups(ctx, app, "") // all of them, from every device
+```
+
+- `SendAppBackup` takes bytes already encrypted, never the content nor the key: it refuses, before anything leaves, what is not an app's encrypted backup, one larger than `limits.app_backup_size`, and any where the family is absent or closed. It sends the digest, the scheme and the key's id, and nothing else about it.
+- Where the server takes no new one, `AppBackupsOpen` is false while `c.Offers(ctx, "app_backups")` is still true: offer to restore and to erase those it has.
+- `OpenAppBackup` compares the homebrew, the scheme and the key's id before it downloads. A backup opens for the homebrew it was made for alone: another's, or a game's save, does not.
+- What only the app can do is the app's: showing the phrase before the first backup under a new key (L-9.5-16), asking before a restored one replaces anything (L-9.5-18), and putting no token and no key in the content (L-9.5-13).
+
+On the server's side:
+
+```go
+backups, err := server.OpenFileAppBackups("app-backups") // a folder
+srv, err := server.New(lib, server.Options{
+	Accounts:        accounts,
+	AppBackups:      backups, // or server.NewMemoryAppBackups(), or your own AppBackupStore
+	AppBackupsMode:  server.AppBackupsOpen, // off by default: the server's owner decides
+	AppBackupLimits: server.AppBackupLimits{Size: 8 << 20, Kept: 10, Total: 256 << 20}, // these by default
+})
+err = srv.SetAppBackupsMode(server.AppBackupsClosed) // later, from the server's own settings
+```
+
+- The server cannot read them. It takes none in clear: `400` without `Lantern-Save-Encryption: lantern-app-e2e-1; key_id=…`, or for bytes that do not begin with `LTNAPP01` and that key id, and nothing of them is kept, said back or logged.
+- `AppBackupsOff` puts the family at 0 and its routes at `404`: what was kept stays on the disk, given to nobody. `AppBackupsClosed` refuses every new one with `403` and says `limits.app_backups_new: false`; those kept are still listed, given and erased.
+- Beyond `Kept` per homebrew, platform and device, the oldest of those goes, and no other's. `Total` bounds an account: `413`, and nothing is dropped. The same bytes sent again by the same device give the backup already kept (`200`).
+- An account sees its own, from all its devices, and nobody sees another's, an administrator included. Deleting the account erases them, whatever the mode.
+- `OpenFileAppBackups` keeps an `index.json` with its `schema` and the bytes as sent, in the folder that the Python library's `FileAppBackups` keeps too; one process at a time. An index of a newer schema is read as empty and never written over: a backup sent gets `503`.
+
+### Mirrors that ask for a grant
+
+A server may name, in the answer to a file's grant, mirrors that serve it to whoever holds the grant (§ 19.7). Once the handshake is read, `DownloadVia` asks for a grant and tries those first; the server is always the last source, so its own answer is the only error:
+
+```go
+memory := &client.MirrorMemory{} // what is learnt of the mirrors, for an hour: share one between the clients of a server
+c, _ := client.New(address, client.Options{MirrorMemory: memory})
+_, err := c.Handshake(ctx)
+from, err := c.DownloadVia(ctx, app, "frostline.nsz", client.Sources{}, progress) // "source", "peer", "mirror" or "server"
+```
+
+- The file is read as ranges of 64 MiB, and each chunk checked by the server's index (`App.Chunks`) before it is written: a mirror that fails costs one chunk, and the next one goes on from there. After a cut, the next call checks the `.part` and reads the rest. A file without an index is checked at its end, and read again without the mirrors that gave it when it is wrong.
+- A mirror that lies is left at once, and for an hour for other files; one that refuses, redirects, stops, says nothing for 10 seconds or slows down is left for this file. After a `403`, another grant is asked for, once.
+- One that asks to come back later (`429`, or `503` with `Retry-After`) is passed by until then, while the next one serves, and is asked again (Annex B.2). The server itself is waited for: [below](#what-slows-a-download).
+- From 100 MB, the first three are measured with bytes the file needs anyway, and another than the first is kept only when it is twice as fast.
+- A mirror gets the grant and nothing else. When the server gives its `spki`, that key is what its certificate must have; otherwise the CA store decides, and nobody is asked.
+- `Sources{SkipNamed: true}` leaves them out. `DownloadWithSeedsVia` and `DownloadPackageVia` read from the same places.
+
+An installer that takes a file as it comes (§ 22.5) uses `ReadChecked`: whole chunks, each checked before it is given. What it installs becomes final only once the loop ended without an error:
+
+```go
+for chunk, err := range c.ReadChecked(ctx, app, client.Sources{}) {
+	if err != nil {
+		install.Undo() // lantern.ErrIntegrity: the whole file is not the document's
+		return err     // lantern.ErrUnusableIndex, before any chunk: no index, use DownloadVia
+	}
+	install.Write(chunk) // valid until the next one
+}
+install.Commit()
+```
+
+On the server's side, `Options.Sources` names them, for a server that gives grants:
+
+```go
+srv, err := server.New(lib, server.Options{
+	GrantKey: ed25519.NewKeyFromSeed(seed), // for grants alone
+	Sources: func(ctx context.Context, q server.SourceQuery) ([]lantern.GrantSource, error) {
+		var held []lantern.GrantSource
+		for _, m := range mirrors {
+			if m.Checked[q.SHA256] { // name only a mirror that holds these bytes and checked them
+				held = append(held, lantern.GrantSource{URL: m.URL + "/v1/blobs/sha256/" + q.SHA256, SPKI: m.SPKI, Load: m.Load})
+			}
+		}
+		return server.Spread(held, q), nil // the least busy first, and not the same one for everybody
+	},
+})
+```
+
+The server keeps eight at most, leaves out (and logs) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, [name it](#behind-a-reverse-proxy). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
+
+`server.WithFixedChunks(0)` gives a `MemoryLibrary`'s files an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `lantern.BuildFixedIndex` makes one from any `io.Reader`. It is enough to check what a mirror sends; for updates, `WithChunks` (`lantern-cdc-1`) finds far more of what a device already holds. `lantern.CheckedChunks` checks a stream by an index, with no network.
+
+### What slows a download
+
+A server or a mirror may say, with the bytes of a file, that it slows them (`Lantern-Pace`, § 6.7), or ask to come back later (`429`, or `503` with `Retry-After`), which is no failure (Annex B.2). Every download waits for its server, the time it says or longer, until its `ctx` ends; `OnPace` hears both:
+
+```go
+c, _ := client.New(address, client.Options{
+	OnPace: func(h client.Heard) { // on the goroutine that downloads
+		if h.Wait > 0 {
+			screen.Later(h.Wait) // once a second while it waits
+		} else if h.Source != "peer" {
+			screen.Pace(h.Pace) // Word: limited, busy or cold; nil when it says nothing
+		}
+	},
+	LongestWait: 5 * time.Minute, // in all, without a byte: ten minutes by default, not at all when negative
+})
+```
+
+Past `LongestWait`, the server's error is given at once: a `*lantern.ProblemError` with its `RetryAfter` and its `Pace`, for your app to say when to try again. A pace is a hint for people: show it only once your app saw for itself that it waits for the network, and not its own work or the storage.
+
+An app that measures its downloads has the cause of each, for its own advice, and the section `transfers` of [telemetry](#telemetry), for a user who agreed to it (§ 5.10): how fast the console downloads from this server and what slows it, without a game, a network or a day.
+
+```go
+done := lantern.Download{
+	Bytes:  received, // from this server and its mirrors, never from a peer
+	Lasted: lasted,   // without the pauses, the sleep and the waits asked for
+	Week:   lantern.WeekOf(time.Now()), // in the console's own time zone
+	Link:   "wifi", Bars: &bars, Storage: "card",
+}
+done.Spend(pace.SlowCause(), waitingForBytes) // the word the server said then, else the network
+done.Spend(lantern.SlowProcessing, decrypting)
+done.Spend(lantern.SlowStorage, writing)
+if done.SlowedBy() == lantern.SlowStorage { // 70 % of the time or more
+	adviseAnotherCard()
+}
+if done.Counts() { // 200 MB and a minute at least
+	kept = append(kept, done) // four weeks of them, on the device
+}
+content.Transfers = lantern.TransfersOf(kept, time.Now()) // then TelemetryPlan.Document
+```
+
+On the server's side, `Options.Pace` is asked for each file, and says what is true of these bytes, or nothing:
+
+```go
+srv, err := server.New(lib, server.Options{
+	Pace: func(ctx context.Context, q server.PaceQuery) (*lantern.Pace, error) { // SHA256, Size, Address, Account, DeviceID
+		if limits.Slows(q.Account) { // a limit that is not reached slows nobody
+			return &lantern.Pace{Word: lantern.PaceLimited, On: lantern.PaceOnAccount, EndsIn: limits.SecondsLeft(q.Account)}, nil
+		}
+		return nil, nil
+	},
+})
+```
+
+It goes with the bytes of a file, never with a `HEAD`, is shown to the pages of `CORSOrigins`, and tells whose limit it is to a caller with a token alone (L-6.7-3). It holds nothing back: the limit is your server's. Slow the bytes rather than refuse them; to have a client come back later all the same, return `server.NewProblem(429, "slow_down", …)` with a `Retry-After` in its `Header`.
+
+### A maintenance
+
+A server may say that it is in maintenance (SPEC.md § 4.4): it still answers, and closes some families for a while. The
+client:
+
+```go
+apps, err := c.AppsPage(ctx, client.ListOptions{}, "")
+var said *lantern.ProblemError
+if errors.As(err, &said) && errors.Is(err, lantern.ErrInMaintenance) {
+	// neither ErrServer nor ErrUnauthorized: keep the catalogue, the token and the files
+	screen.Pause(said.Maintenance, said.RetryAfter)
+}
+if now := c.Maintenance(); now != nil { // planned or under way, as the server last said
+	screen.Banner(now.Text, now.Active, now.End) // plain text; End is a hope, not a promise
+}
+```
+
+- What is closed is not asked for: after a first refusal the calls of those families give `ErrInMaintenance` at once,
+  and those of the families in `Open` go on.
+- Once `Retry` seconds have passed, the next call reads the handshake first, once for all that waits. An app that shows
+  the maintenance does it by itself: `HandshakeDue` says when. The event `maintenance`, on the stream or in a long poll,
+  sets it at random over the time the server gives, so that a thousand consoles do not come back together. A stream that
+  a maintenance closes waits for its end.
+- A user who presses "try again" is never held back: call `Handshake`.
+- A file keeps what arrived of it. `Options.OnMaintenance` has downloads wait for the end and go on where they stopped,
+  however long it takes (`LongestWait` does not count here); without it they give `ErrInMaintenance`, and the next call
+  resumes. A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+```go
+c, err := client.New(url, client.Options{OnMaintenance: func(now *lantern.Maintenance) bool {
+	screen.Pause(now, 0) // each time it is still there; OnPace hears the time left
+	return !cancelled()
+}})
+```
+
+The server:
+
+```go
+planned, err := s.Maintenance().Plan(server.PlannedMaintenance{
+	Start:  time.Now().Add(time.Hour), // now without it; planned, it is announced and closes nothing yet
+	End:    time.Now().Add(3 * time.Hour), // without it, it ends by itself after Longest (a day)
+	TextIn: map[string]string{"en": "The shelf moves to a larger disk.", "fr": "Les jeux changent de disque."},
+	Open:   []string{"events", "saves"}, // the families that go on; "peers" leaves the grants, and so the mirrors
+	Spread: 15 * time.Minute, // over how long the consoles come back: a minute for a few, 15 for a thousand
+})
+s.Maintenance().Stop() // over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed answers `503` with the code `maintenance` and
+a `Retry-After` drawn for each answer. It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin` (`CloseToAdmin` changes it), and `Plan` and
+  `Stop` are calls of your program, which needs no token;
+- **the files begun before it go on** for `Grace` (15 minutes; negative for none);
+- **`AccountsUnread`** says that the accounts cannot be read, while they are restored: a token gets `503`, never a `401`
+  that would have the consoles forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**: `Planned` gives what to write as JSON (nil once it is over), and `Plan`
+  takes it back at the next start, with the end it had.
+
+Each process of a server has a `Maintenance` of its own (`Options.Maintenance` takes one you made): plan it in every one,
+with the same `Start`. A host that adds routes, or serves the files itself, calls
+`s.CheckOpen(r, "library", file, size)`, and answers with `s.WriteProblem(w, r, problem)` when it gives one.
+
+### Waiting one's turn
+
+A server whose bytes are too few for all may serve some while the others wait in a line (SPEC.md § 25). A file that waits
+has not failed: it begins by itself when its turn comes. An app that shows it gives `Options.OnQueue`:
+
+```go
+c, err := client.New(url, client.Options{OnQueue: func(place *lantern.QueuePlace) bool {
+	screen.Waiting(place.Position, place.Wait, place.Priority) // "4th in line, about 6 minutes"
+	return !cancelled()
+}})
+err = c.Download(ctx, app, "game.nsp", nil) // waits however long: LongestWait does not count here
+```
+
+- `Position` and `Wait`, in seconds, are hints: either may be nil, and both may grow. `c.Place()` gives the last one, nil
+  when nothing waits.
+- The server is asked again after `Retry` seconds, or at once when the event `turn` comes to the client's stream or long
+  poll; once for all the downloads of this client. Only files wait: the catalogue goes on.
+- `false` gives the place back, and the error is `ErrQueued`, neither `ErrServer` nor `ErrUnavailable`; what arrived of
+  the file is kept.
+- **Without `OnQueue`** the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+  Nor is it by `OpenFile`, which asks once.
+
+`c.QueuePlace(ctx)` says where this device stands before it downloads, on a server that offers `queue`: `QueueFree`,
+`QueueFull` (a file asked now would wait, about `Wait` seconds), `QueueWaiting` or `QueueTurn`; it takes no place.
+`c.LeaveQueue(ctx)` gives back the place of this device. `c.UseQueuePass(ctx)` has it go before the others for one of the
+account's `Passes`: only when the user presses the button, for this wait. `ErrConflict` says that there is no place, or no
+pass left.
+
+The server's side is yours, and the package decides nothing: it asks your `server.FileLine` before the bytes of an app or
+of a homebrew, and says what it was told.
+
+```go
+// Place, one of the four methods of a server.FileLine: nil when it is served now.
+func (q *line) Place(ctx context.Context, caller server.LineCaller, file server.LineFile) (*lantern.QueuePlace, error) {
+	if q.take(caller.Key) {
+		return nil, nil
+	}
+	position, wait, retry, keep := q.standing(caller.Key)
+	return &lantern.QueuePlace{State: lantern.QueueWaiting, Position: &position, Wait: &wait, Retry: &retry, Keep: &keep}, nil
+}
+
+s, err := server.New(library, server.Options{UID: uid, Name: "Fleet shelf", Queue: queue})
+err = s.TurnCame(callerKey, 60) // a turn has come: its device hears the event `turn`, and need not ask often
+```
+
+- `Look` answers `GET /v1/queue` and takes no place, `Leave` gives a place or a turn back, and `UsePass` gives nil when
+  there is no place, or no pass left (`409`).
+- `caller.Key` names the device, whatever it opens, and holds no address nor token; `caller.Account` is whose places are
+  served in turn. A device has one place.
+- `file.CanWait` is false for a client older than the line: it takes its place like another, but its bytes are sent, with
+  `Lantern-Pace: busy`. Holding them back until its turn is your server's, around the answer's body, as for the pace; so
+  is knowing when an answer ends, which frees a turn.
+- What is refused anyway takes no place, a maintenance included; its time does not count in `Keep`: `s.Maintenance()` says
+  when there is one.
+- A line that fails goes to `Options.OnError`, and the file is sent. `s.SetQueue` sets it, or removes it, while the server
+  runs.
+
+### While the server is away
+
+A server may sign in advance what a device may read (`offline`, SPEC.md § 27): with this _permit_, mirrors, and consoles
+nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device key
+(`Options.Key`) has one.
+
+```go
+// At each refresh of the catalogue; it asks the server once a day at most, and gives back what is kept otherwise.
+kept, err := lantern.ReadKeptPermit(store.Permit) // an error when it is altered, or of a later schema: start from nil
+fresh, err := c.Permit(ctx, kept, "switch")
+switch {
+case err == nil:
+	kept = fresh // nil: this server gives none any more, so erase it
+case lantern.ErasesPermit(err):
+	kept = nil // the token was revoked, or the account frozen (L-27.6-2)
+}
+raw, err := json.Marshal(kept)
+err = store.Save(catalogue, raw) // both in one write, where the token is kept
+
+// A file of the catalogue kept, whether the server answers or not.
+err = c.DownloadWithoutServer(ctx, app, "game.nsp", kept, foundPeers, progress)
+```
+
+- The server is asked first, always. The permit serves when it cannot be reached, says nothing for 10 seconds, or answers
+  `5xx` other than a waiting line; an answer such as `404` or `401` is the error as usual. While a holder gives, the
+  server is tried again each minute, and goes on with the file from where it stands.
+- The permit's mirrors come first, then two consoles at most, of a private network, over HTTPS. One that drips, or asks to
+  wait for longer than `Options.LongestWait`, is left; a slow one alone is cut now and then to try the server. A mirror is
+  known by its `spki`, or by the CA store; a console by the card its server signed for its certificate, so
+  `Options.PeerDecide` is asked nothing and no pin changes (L-27.5-7). Until then it is sent no permit.
+- Each request is signed by the device key for the certificate the holder shows, so what a holder receives opens nothing
+  elsewhere. It holds no name, token or server address.
+- Sizes, hashes and chunk indexes are the server's own, from the catalogue kept: a holder that lies is left, and the next
+  one goes on from the last chunk checked. A clock that drifted is put right by the holder's `Date`, once, for these
+  requests alone (L-27.6-5).
+- Without anyone to give the file, the error is the server's own. `c.ReadWithoutServer` is the same for an installer, as
+  `ReadChecked`.
+
+The server's side needs `Options.Accounts` and `Options.GrantKey`, which signs the permits too:
+
+```go
+permits, err := sqlitestore.OpenOffline("offline.sqlite3") // what it signed, to take it back: never in memory on a real server
+s, err := server.New(library, server.Options{UID: uid, Name: "Living room shelf", Accounts: accounts, GrantKey: key,
+	Offline: permits, OfflineSettings: server.OfflineSettings{Lifetime: 7 * 86400},
+	OfflineMirrors: north, // the mirrors that take permits, each with its spki
+})
+err = s.SetOffline(server.OfflineSettings{Lifetime: 7 * 86400, Peers: true}) // its owner's switches, while it runs
+```
+
+- A permit cannot be called back from a holder that is cut off too: `Lifetime` (an hour to 30 days) is the longest that a
+  right taken away can last there. Say so where the owner sets it (L-27.7-1).
+- What is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what each
+  device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file hidden or removed
+  are found there, and mirrors learn of them within a minute.
+- `OfflineAway` gives the SHA-256 of the files that are away for a moment (a disk unplugged), which are not withdrawn for
+  that; it fails while the library is being read, rather than withdraw everything.
+- The SQLite file is the one of the Python library, and an `OfflineStore` of your own keeps the same promises.
+
+Who gives on permits, a mirror or a console that shares, asks a `server.Holder` before each file. This package has no peer
+server: the handler is yours.
+
+```go
+holder, err := server.NewHolder(server.HolderOptions{UID: hello.UID, Key: lantern.GrantKey(hello.Peers), Ask: c.AskWithdrawn,
+	SPKI: spki, Account: kept.Account, Kept: state, Save: keepState})
+go holder.Watch(ctx) // asks each minute what was withdrawn
+mux.HandleFunc("GET /lantern/v1/blobs/sha256/{sha}", func(w http.ResponseWriter, r *http.Request) {
+	if sha := r.PathValue("sha"); holder.Admits(w, r, sha) { // else 403 was written, the same whatever the reason
+		give(w, r, sha)
+	}
+})
+```
+
+- `Account` has a console give to the devices of its own account alone. It needs HTTPS and its server's card
+  (`c.ShareCard(ctx, peerUID, spki)`, asked each day, given at `/v1/offline/cards/{uid}`); it stops when its server refuses
+  one, or says in its handshake that consoles give no more (L-27.5-9), and says so with `c.DropCard(ctx)`.
+- `Save` hears what the holder must keep, and `Kept` gives it back, so that it starts again while its server is away and
+  never takes an older list.
+- A mirror behind a proxy of the same device that holds the certificate listens on loopback, with `Hosts:
+  []string{"north.example.org"}`.
 
 ### Which console a package is for
 

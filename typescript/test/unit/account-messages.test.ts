@@ -8,23 +8,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import {
-  Conflict,
-  DeviceKey,
-  FetchTransport,
-  LanternClient,
-  newClientId,
-  type ServerEvent,
-  Unauthorized,
-  validate,
-} from "../../src/index.ts";
-import { NodeLanternClient, SqliteActivityStore, SqliteMessageStore } from "../../src/node/index.ts";
+import { Conflict, DeviceKey, newClientId, type ServerEvent, Unauthorized, validate } from "../../src/index.ts";
+import { NodeLanternClient, SqliteActivityStore, SqliteEventHub, SqliteMessageStore } from "../../src/node/index.ts";
 import {
   EventHub,
   HttpProblem,
-  type IssueOptions,
   LanternApp,
-  type LanternAppOptions,
   listen,
   MemoryActivityStore,
   MemoryLibrary,
@@ -33,84 +22,8 @@ import {
   ServerRequest,
 } from "../../src/server/index.ts";
 import { BASE, DEMO_SEED, DEMO_TOKEN, demoAccounts, makeLantern, UID } from "../demo.ts";
-import { AGENT, example } from "../helpers.ts";
-
-const ALL = ["library", "saves", "requests", "account", "messages"];
-const GAME = "0100AB1200010000"; // the demo's, rated PEGI 7
-const NEW = "0500ABCDEF120000"; // a title the library does not have
-let drawn = 0;
-const cid = (): string => `client-id-${String(++drawn).padStart(10, "0")}`;
-
-type Doc = Record<string, unknown>;
-interface Answer {
-  status: number;
-  headers: Headers;
-  json: Doc;
-  items: Doc[];
-  code: unknown;
-}
-
-/** A server with two accounts, `lea` and `noa`, each with a device, and an administrator, `ada`. */
-class Shelf {
-  readonly app: LanternApp;
-  readonly tokens = new Map<string, string>();
-  readonly ids = new Map<string, string>();
-
-  private constructor(app: LanternApp) {
-    this.app = app;
-  }
-
-  static async open(options: Partial<LanternAppOptions> = {}): Promise<Shelf> {
-    const shelf = new Shelf(await makeLantern({ accounts: await demoAccounts(), ...options }));
-    for (const [name, scopes] of [
-      ["lea", ALL],
-      ["noa", ALL],
-      ["ada", ["library", "admin"]],
-    ] as const) {
-      await shelf.accounts.createUser(name, scopes);
-      await shelf.pair(name, `${name}-console`, scopes);
-    }
-    return shelf;
-  }
-
-  get accounts(): NonNullable<LanternApp["accounts"]> {
-    return this.app.accounts as NonNullable<LanternApp["accounts"]>;
-  }
-
-  async pair(user: string, device: string, scopes: readonly string[] = ALL, more: IssueOptions = {}): Promise<void> {
-    const [token, made] = await this.accounts.issue(user, device, scopes, more);
-    this.tokens.set(device, token);
-    this.ids.set(device, made.id);
-  }
-
-  /** A request of the device `who`, or of the console of the account `who`; undefined: without a token. */
-  request(who: string | undefined, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
-    const all: Record<string, string> = { Host: "shelf.example.org", ...headers };
-    if (who !== undefined) all["Authorization"] = `Bearer ${this.tokens.get(who) ?? this.tokens.get(`${who}-console`)}`;
-    if (body !== undefined) all["Content-Type"] = "application/json";
-    const raw = body !== undefined ? new TextEncoder().encode(JSON.stringify(body)) : undefined;
-    return ServerRequest.fromTarget(method, `${BASE}/v1${path}`, {
-      headers: all,
-      ...(raw !== undefined ? { body: raw } : {}),
-    });
-  }
-
-  async call(...args: Parameters<Shelf["request"]>): Promise<Answer> {
-    const r = await this.app.handle(this.request(...args));
-    let json: Doc = {};
-    if (r.body instanceof Uint8Array && (r.headers.get("Content-Type") ?? "").includes("json") && r.body.length > 0)
-      json = JSON.parse(new TextDecoder().decode(r.body)) as Doc;
-    return { status: r.status, headers: r.headers, json, items: (json["items"] ?? []) as Doc[], code: json["code"] };
-  }
-
-  write(who = "lea", more: Doc = {}): Promise<Answer> {
-    return this.call(who, "POST", "/messages", { schema: 1, client_id: cid(), body: "Hello", ...more });
-  }
-
-  answer(more: Doc = {}): Promise<Answer> {
-    return this.call("ada", "POST", "/admin/messages", { schema: 1, client_id: cid(), body: "Hello back", ...more });
-  }
-}
+import { AGENT } from "../helpers.ts";
+import { ALL, type Answer, cid, type Doc, GAME, NEW, Shelf, stub } from "../shelf.ts";
 
 const valid = (name: string, doc: Doc): void => assert.deepEqual(validate(name, doc), []);
 const at = (seconds: number): string => new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d+Z$/, "Z");
@@ -126,7 +39,15 @@ describe("the account (SPEC.md § 5.8)", () => {
     assert.deepEqual(whole["scopes"], ALL);
     assert.equal((whole["device"] as Doc)["current"], true);
     assert.equal((whole["device"] as Doc)["device"], "lea-console");
-    assert.deepEqual(whole["totals"], { devices: 2, saves: 0, requests: 0, messages: 0, unread: 0 });
+    assert.deepEqual(whole["totals"], {
+      devices: 2,
+      saves: 0,
+      requests: 0,
+      messages: 0,
+      unread: 0,
+      unread_quiet: 0,
+      telemetry: 0,
+    });
     const little = (await shelf.call("phone", "GET", "/account")).json;
     assert.equal("scopes" in little, false);
     assert.deepEqual(little["totals"], {});
@@ -506,16 +427,18 @@ describe("messages (SPEC.md § 5.9)", () => {
       return (await seen.visible(account, undefined, from)).map(([, data]) => data);
     };
     const wrote = (await shelf.write()).json["id"];
-    assert.deepEqual(await events("lea"), [{ schema: 1, id: wrote, from: "account", unread: 0 }]);
+    assert.deepEqual(await events("lea"), [{ schema: 1, id: wrote, from: "account", unread: 0, unread_quiet: 0 }]);
     assert.deepEqual(await events("ada"), [{ schema: 1, id: wrote, from: "account", user: "lea" }]);
     assert.deepEqual(await events("noa"), []);
     from = hub.seq;
     const said = (await shelf.answer({ everyone: true })).json["id"];
-    assert.deepEqual(await events("noa"), [{ schema: 1, id: said, from: "server", unread: 1 }]);
-    assert.deepEqual(await events("ada"), [{ schema: 1, id: said, from: "server" }]);
+    assert.deepEqual(await events("noa"), [
+      { schema: 1, id: said, from: "server", level: "info", unread: 1, unread_quiet: 0 },
+    ]);
+    assert.deepEqual(await events("ada"), [{ schema: 1, id: said, from: "server", level: "info" }]);
     from = hub.seq;
     await shelf.call("lea", "POST", "/messages/read", { schema: 1, up_to: said });
-    assert.deepEqual(await events("lea"), [{ schema: 1, unread: 0 }]);
+    assert.deepEqual(await events("lea"), [{ schema: 1, unread: 0, unread_quiet: 0 }]);
     assert.deepEqual(await events("ada"), []);
     assert.deepEqual(await events("noa"), []);
     from = hub.seq;
@@ -531,7 +454,7 @@ describe("messages (SPEC.md § 5.9)", () => {
     const subject = { kind: "title", platform: "switch", ident: GAME } as const;
     const made = await shelf.app.writeMessage("Here it is", { user: "lea", subject, author: "Ada", by: "ada" });
     assert.deepEqual(await shelf.app.everyMessage("lea"), [made]);
-    assert.deepEqual(await shelf.app.messageCounts("lea"), { messages: 1, unread: 1 });
+    assert.deepEqual(await shelf.app.messageCounts("lea"), { messages: 1, unread: 1, unreadQuiet: 0 });
     await assert.rejects(shelf.app.writeMessage("To whom?", {}), HttpProblem);
   });
 
@@ -561,6 +484,111 @@ async function all<T>(items: AsyncIterable<T>): Promise<T[]> {
   for await (const item of items) out.push(item);
   return out;
 }
+
+describe("the events of an account that ends (SPEC.md § 5.7, § 18)", () => {
+  const since = async (shelf: Shelf, who: string): Promise<string> =>
+    encodeURIComponent(String((await shelf.call(who, "GET", "/changes")).json["since"]));
+  const again = async (shelf: Shelf): Promise<void> => {
+    await shelf.accounts.createUser("lea", ALL);
+    await shelf.pair("lea", "lea-console");
+  };
+  const events = (answer: Answer): [unknown, unknown][] =>
+    (answer.json["events"] as Doc[]).map((e) => {
+      const data = e["data"] as Doc;
+      return [e["event"], data["user"] ?? data["unread"]];
+    });
+
+  for (const where of ["memory", "a file"])
+    test(`an account made again reads none of the one deleted, in ${where} (L-5.7-7)`, async () => {
+      const folder = mkdtempSync(join(tmpdir(), "lantern-events-"));
+      const hub = where === "memory" ? new EventHub() : new SqliteEventHub(join(folder, "events.db"));
+      try {
+        const shelf = await Shelf.open({ events: { hub } });
+        const told = async (who: string): Promise<[unknown, unknown][]> =>
+          events(await shelf.call(who, "GET", `/changes?since=${old}&wait=0`));
+        const old = await since(shelf, "lea");
+        hub.emit("save", { save_id: "s_1" }, { user: "lea" });
+        hub.emit("request", { id: "r_1" }, { user: "lea" });
+        await shelf.write("lea");
+        await shelf.answer({ body: "To all", everyone: true });
+        assert.deepEqual(
+          (await told("lea")).map(([event]) => event),
+          ["save", "request", "message", "message"],
+        );
+        assert.ok((await told("ada")).some(([, user]) => user === "lea"));
+        const place = hub.seq;
+
+        assert.equal((await shelf.call("ada", "DELETE", "/admin/users/lea?confirm=lea")).status, 204);
+        await again(shelf);
+        assert.deepEqual(await told("lea"), []);
+        assert.ok((await told("ada")).every(([, user]) => user !== "lea"));
+        assert.deepEqual(await told("noa"), [["message", 1]]); // the announcement, to who still has it
+        assert.equal(hub.seq, place);
+        hub.emit("save", { save_id: "s_2" }, { user: "lea" });
+        assert.deepEqual(await told("lea"), [["save", undefined]]);
+      } finally {
+        if (hub instanceof SqliteEventHub) hub.close();
+        rmSync(folder, { recursive: true });
+      }
+    });
+
+  for (const [what, end, status, code] of [
+    ["revoked", (s: Shelf) => s.app.revokeDevice(s.ids.get("lea-console") as string), 401, "unauthorized"],
+    [
+      "frozen",
+      (s: Shelf) => s.call("ada", "PATCH", "/admin/users/lea", { schema: 1, state: "frozen" }),
+      403,
+      "account_frozen",
+    ],
+    [
+      "deleted and made again",
+      async (s: Shelf) => {
+        // As another process does it: this one is woken by the event alone
+        await s.accounts.deleteUser?.("lea");
+        await again(s);
+        s.app.hub?.emit("save", { save_id: "s_2" }, { user: "lea" });
+      },
+      401,
+      "unauthorized",
+    ],
+  ] as const)
+    test(`a long poll and a stream left open end, ${what} (L-18.1-8)`, { timeout: 10_000 }, async () => {
+      const shelf = await Shelf.open({ events: {} });
+      const poll = shelf.request("lea", "GET", `/changes?since=${await since(shelf, "lea")}&wait=30`);
+      const waiting = shelf.app.handle(poll);
+      const opened = await shelf.app.handle(shelf.request("lea", "GET", "/events"));
+      let streamed = "";
+      const reading = (async () => {
+        const { stream } = opened.body as { stream: AsyncIterable<Uint8Array> };
+        for await (const chunk of stream) streamed += new TextDecoder().decode(chunk);
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.match(streamed, /event: ready/);
+      await end(shelf);
+      const answer = await waiting;
+      assert.equal(answer.status, status);
+      assert.equal(JSON.parse(new TextDecoder().decode(answer.body as Uint8Array)).code, code);
+      await reading;
+      assert.doesNotMatch(streamed, /s_2/);
+    });
+
+  // `heartbeat` is the longest silence a client may see, so the line leaves before it, not at it. 20 seconds and not the
+  // least of 5, so that a slow machine keeps some seconds of margin.
+  test("a stream left open says a heartbeat before its limit (L-18.1-6)", { timeout: 60_000 }, async () => {
+    const shelf = await Shelf.open({ events: { heartbeat: 20 } });
+    const started = performance.now();
+    const opened = await shelf.app.handle(shelf.request("lea", "GET", "/events"));
+    const { stream } = opened.body as { stream: AsyncIterable<Uint8Array> };
+    let streamed = "";
+    for await (const chunk of stream) {
+      streamed += new TextDecoder().decode(chunk);
+      if (streamed.includes(": heartbeat")) break;
+    }
+    const silence = (performance.now() - started) / 1000;
+    assert.match(streamed, /: heartbeat/);
+    assert.ok(silence < 20, `the heartbeat came after ${silence.toFixed(2)} s`);
+  });
+});
 
 describe("the client", () => {
   test("its account and its messages, over HTTP and signed (L-5.8-8, L-5.9-8)", async () => {
@@ -646,7 +674,14 @@ describe("the client", () => {
       const made = await shelf.app.writeMessage("Hi", { user: "lea" });
       const event = (await events.next()).value as ServerEvent;
       assert.equal(event.event, "message");
-      assert.deepEqual(event.data, { schema: 1, id: made.id, from: "server", unread: 1 });
+      assert.deepEqual(event.data, {
+        schema: 1,
+        id: made.id,
+        from: "server",
+        level: "info",
+        unread: 1,
+        unread_quiet: 0,
+      });
       await stream.close();
     } finally {
       await c.close();
@@ -655,19 +690,6 @@ describe("the client", () => {
     }
   });
 
-  /** A client of a server that answers `answer`, after its handshake. */
-  function stub(answer: (request: Request) => Response, hello: Doc = {}): { client: LanternClient; seen: Request[] } {
-    const seen: Request[] = [];
-    const fetch = (async (input: string, init: RequestInit) => {
-      const request = new Request(input, init);
-      if (request.url.endsWith("/.well-known/lantern"))
-        return Response.json({ ...example<Doc>("handshake"), ...hello });
-      seen.push(request);
-      return answer(request);
-    }) as typeof globalThis.fetch;
-    const transport = new FetchTransport({ fetch });
-    return { client: new LanternClient("https://lantern.example.org/", { transport, token: "et_secret" }), seen };
-  }
   const refused = (status: number, code: string): Response =>
     Response.json(
       { schema: 1, status, code, title: "t", type: "about:blank" },

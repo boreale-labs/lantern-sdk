@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-files.json",
+  "title": "The files of a permit",
+  "description": "GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/sha256"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "files"
+  ]
+}

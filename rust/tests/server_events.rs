@@ -134,7 +134,11 @@ impl Drop for Feed {
 impl Feed {
     /// Reads until the text holds `needle`.
     fn until(&mut self, needle: &str) {
-        let end = Instant::now() + Duration::from_secs(15);
+        self.until_within(needle, Duration::from_secs(15));
+    }
+
+    fn until_within(&mut self, needle: &str, time: Duration) {
+        let end = Instant::now() + time;
         while !self.text.contains(needle) {
             let left = end.saturating_duration_since(Instant::now());
             match self.chunks.recv_timeout(left) {
@@ -728,7 +732,7 @@ fn a_stream_ends_at_its_heartbeat_once_its_token_or_its_account_is_gone() {
     let (lea, kid) = (r.token("lea", None), r.token("kid", None));
     let revoked = r.stream(Some(&lea), "", &[]);
     let frozen = r.stream(Some(&kid), "", &[]);
-    assert!(r.tokens.revoke(&token_hash(&lea)));
+    assert!(r.tokens.revoke(&token_hash(&lea)).unwrap());
     r.accounts.set_frozen("kid", true);
     let started = Instant::now();
     assert_eq!(kinds(&revoked.rest()), ["ready"]);
@@ -736,17 +740,23 @@ fn a_stream_ends_at_its_heartbeat_once_its_token_or_its_account_is_gone() {
     assert!(started.elapsed() < Duration::from_secs(8));
 }
 
+/// `heartbeat` is the longest silence a client may see, so the line leaves before it, not at
+/// it. 20 seconds and not the least of 5, so that a slow machine keeps some seconds of
+/// margin (L-18.1-6).
 #[test]
-fn a_quiet_stream_writes_a_heartbeat() {
+fn a_quiet_stream_writes_a_heartbeat_before_its_limit() {
     let r = rig_with(|o| {
         let mut events = EventOptions::new(&Counter);
-        events.heartbeat = 5;
+        events.heartbeat = 20;
         events.lifetime = Duration::from_secs(60);
         o.events = Some(events);
     });
     let lea = r.token("lea", None);
+    let started = Instant::now();
     let mut feed = r.stream(Some(&lea), "", &[]);
-    feed.until(": heartbeat\n\n");
+    feed.until_within(": heartbeat\n\n", Duration::from_secs(40));
+    let silence = started.elapsed();
+    assert!(silence < Duration::from_secs(20), "after {silence:?}");
     r.server.shutdown();
     assert_eq!(kinds(&feed.rest()), ["ready", "shutdown"]);
 }

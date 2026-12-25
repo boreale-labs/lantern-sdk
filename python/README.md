@@ -15,36 +15,76 @@ route of the protocol: pairing with a device key, requests signed by it
 from mirrors and peers, newer versions put together from older ones by
 their chunks (differential updates), sync with its user's consent, backups
 encrypted on the device, the apps' own backups, telemetry once its user
-agreed, and static libraries. The server toolkit offers every family
+agreed, games left for a console, static libraries, and the files of a server that is away, on a
+permit it signed in advance. The server toolkit offers nearly every family
 of the draft: it pairs devices, checks signed requests, serves the read
 routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
 invitations, rating caps and the administration API, shows each account
 its devices and what they did, carries messages between accounts and
-administrators, keeps the telemetry its users agreed to, sends events, makes grants, keeps
-sync, chunk indexes for differential updates, and the answers a browser's
+administrators, has a line for its files, keeps the telemetry its users agreed to and the games left
+for a console, sends events, makes grants, keeps
+sync, chunk indexes for differential updates, permits for when it is away, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
-+app_backups +deltas +account +messages +telemetry**, every level of the draft,
-in the specification's conformance suite, its peer passes the suite's
++app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of
+the specification's conformance suite, whose checks of the line for files (§ 25) it passes too, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
-[What is not there yet](#what-is-not-there-yet). Nothing is published on
-PyPI before the first release.
+[What is not there yet](#what-is-not-there-yet). The versions are
+on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on PyPI yet.
+
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | ✓ | ✓ |
+| `telemetry` | ✓ | ✓ |
+| `pickups` | ✓ | ✓ |
+| `queue` | ✓ | ✓ |
+| `companions` | – | – |
+| `offline` | ✓ | ✓ |
+<!-- families:end -->
 
 ## Installing
 
 Python 3.11 or later. The core needs nothing but the standard library;
-extras add what they say:
+extras add what they say. It is not on PyPI yet: take
+`lantern_protocol-<version>-py3-none-any.whl` from
+[the releases page](https://github.com/boreale-labs/lantern-sdk/releases).
 
 ```sh
-pip install lantern-protocol              # the core: models, checks, a stdlib client
-pip install "lantern-protocol[httpx]"     # an httpx transport, and the async client
-pip install "lantern-protocol[flask]"     # the Flask adapter
-pip install "lantern-protocol[fastapi]"   # the FastAPI adapter
-pip install "lantern-protocol[crypto]"    # ed25519 by `cryptography`, and encrypted saves (XChaCha20-Poly1305)
-pip install "lantern-protocol[dnssd]"     # DNS-SD discovery and advertising (zeroconf)
-pip install "lantern-protocol[keyring]"   # the device key in the system's keyring
-pip install "lantern-protocol[zstd]"      # zstd before Python 3.14 (3.14 has it already)
+WHEEL="./lantern_protocol-<version>-py3-none-any.whl"
+pip install "$WHEEL"            # the core: models, checks, a stdlib client
+pip install "$WHEEL[httpx]"     # an httpx transport, and the async client
+pip install "$WHEEL[flask]"     # the Flask adapter
+pip install "$WHEEL[fastapi]"   # the FastAPI adapter
+pip install "$WHEEL[crypto]"    # ed25519 by `cryptography`, and encrypted saves (XChaCha20-Poly1305)
+pip install "$WHEEL[dnssd]"     # DNS-SD discovery and advertising (zeroconf)
+pip install "$WHEEL[keyring]"   # the device key in the system's keyring
+pip install "$WHEEL[zstd]"      # zstd before Python 3.14 (3.14 has it already)
 ```
 
 A device that signs its requests should install `crypto`: the pure-Python
@@ -209,9 +249,87 @@ say (L-5.9-21 to L-5.9-23). With the scope `admin`, `iter_admin_messages(user=�
 `send_admin_message(body, client_id=…, user="lea")` (or `everyone=True`) answers; the event `message` says when to
 read again, and never holds the text.
 
+A message of the server may hold more than its text (§ 5.9): a level, a display, blocks, an image, buttons. Say what
+your app can do, and `shown` says what to draw; a part it does not know is never an error, and the text is always
+enough to read the message:
+
+```python
+from lantern.messages import Abilities, link_host, shown
+
+able = Abilities(actions=("open_title", "link", "answer"), screens=(), most="poster", opening=True)
+for message in page.items:
+    s = shown(message, able)  # .level, .badge, .display ("list" … "poster"), .text ("rich" or "body"), .actions, .stop
+    picture = client.message_image(message.image) if message.image else None  # checked; None: show it without
+    ...  # a link: ask first, with link_host(url), and open nothing by yourself (L-5.9-44)
+client.answer_message(message.id, "yes")  # one of the choices of its action "answer"; the last one counts
+
+client.share_views(True)  # only when the user says so: the administrators then see when a message was seen
+client.say_seen([message.id])  # sends nothing, and gives False, while the account did not agree (L-5.9-56)
+```
+
+`playing=True` while a game runs keeps a message out of its way. An administrator's app writes the same parts, with the
+models. What the server does not announce in `hello.limits` raises `LanternError` before anything is sent, since an
+older server would drop it in silence (L-5.9-27):
+
+```python
+from lantern.messages import plain_rich
+from lantern.models import MessageAction, MessageBlock
+
+blocks = [MessageBlock.from_json({"kind": "heading", "runs": [{"text": "Moon Garden is here"}]})]
+choices = [{"id": "yes", "label": "Thanks"}, {"id": "no", "label": "Not mine"}]
+ask = MessageAction.from_json({"kind": "answer", "choices": choices})
+image = client.keep_message_image(Path("poster.jpg").read_bytes())  # PNG or JPEG; its SHA-256
+sent = client.send_admin_message(
+    plain_rich(blocks),
+    client_id=new_client_id(),
+    everyone=True,
+    level="important",
+    display="poster",
+    expires="2027-01-10T00:00:00Z",
+    rich=blocks,
+    image=image,
+    actions=[ask],
+)  # `body` is the plain text of `rich` (L-5.9-34)
+for who in client.iter_admin_message_recipients(sent.id):  # `answer`, and `seen` for those who agreed
+    ...
+```
+
 What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client.server_icon()` gives its icon's bytes once checked, or `None`: then show something of your own. It proves
 nothing of who the server is.
+
+### Games left for a console
+
+A game chosen on a phone, or on the server's page, waits there for a console of the same account (§ 23). It is no order:
+the console, and whoever holds it, has the last word. Ask for the scope `pickups` beside `library` when pairing.
+
+```python
+from lantern.client import new_client_id
+from lantern.pickups import pickup_action
+
+# On the phone. Say that a console takes the game at its next visit, and show `last_used` (L-23.2-6).
+consoles = [c for c in phone.iter_pickup_consoles() if c.accept != "none"]
+left = phone.leave_pickups("switch", ["0100ABCD00010000"], [consoles[0].id], client_id=new_client_id())
+for no in left.refused:  # `title`, `console`, `rating_cap`, `waiting` or `full`: nothing is raised for them
+    print(no.title_id, no.reason)
+
+# On the console, once its user chose, told that the server learns what becomes of each game (L-23.1-3).
+me = console.say_what_pickups_do("ask")  # where a client starts; "auto" is its user's choice alone, made there
+for p in console.iter_pickups(console="current", state="open"):  # at the start, on waking, at the event `pickup`
+    does = pickup_action(p, me.id, accept="ask", capped=capped, held=installed_title_ids)
+    if does == "ask" and screen.asks(p.name or p.title_id, by=p.by):  # what was left, and by whom
+        does = "queue"
+    if does == "queue":
+        queue.add(p.title_id)  # then as if its user had asked for it there: every setting, cap and question (L-23.4-3)
+        console.say_pickup(p.id, "queued")  # later "installed", or "failed" with a reason such as "space"
+```
+
+- `leave_pickups()` without consoles is for all of them; after a cut, send it again with the same `client_id`.
+- `pickup_action()` says `skip` for what is not this console's, or not understood, `decline` once its user takes
+  none, `installed` for a game already there. `accept` is what is kept on the console, never what a server says.
+- `say_pickup()` raises `Conflict` for a step the state does not allow, `NotFound` once the game is withdrawn
+  (`withdraw_pickup()`, from any device of the account): drop it if it had not begun.
+- Delete, move, launch or replace nothing because of one; without room, say `failed` with `space` (L-23.4-4).
 
 ### Events
 
@@ -233,6 +351,76 @@ with `Last-Event-ID`. A server that no longer knows that id raises `Gone`:
 read again what the app shows, and iterate again. `AsyncLanternClient`
 has the same, `async for event in client.events()`.
 
+### A maintenance of the server
+
+A server may say that it is in maintenance (§ 4.4): it still answers, and closes some families for a while.
+
+```python
+import lantern
+from lantern.models import Maintenance
+
+hello = client.handshake()  # never an error, even during one
+if (m := client.maintenance) is not None:  # Maintenance(active, start, end, text, open, retry)
+    screen.banner(m.text, active=m.active, end=m.end)  # plain text; `end` is a hope, not a promise
+
+try:
+    apps = list(client.iter_apps())
+except lantern.InMaintenance as e:  # neither ServerError nor Unauthorized: keep the catalogue, the token, the files
+    screen.pause(e.maintenance, retry=e.retry_after)
+```
+
+- What is closed is not asked for: after a first refusal the calls of those families raise `InMaintenance` at once,
+  and those of the families in `m.open` go on.
+- Once `retry` seconds have passed, the next call reads the handshake first, once for all that waits (threads or
+  tasks). An app that shows the maintenance does it by itself: `client.handshake_due` says in how many seconds (0: now,
+  `None`: nothing asks for it). The event `maintenance` of `client.events()` sets it at random over the time the server
+  gives, so that a thousand consoles do not come back together.
+- A user who presses "try again" is never held back: call `client.handshake()`.
+- A file keeps its `.part` file. `on_maintenance` has downloads wait for the end and go on where they stopped, however
+  long it takes (`patience` does not count here); without it, they raise `InMaintenance`, and the next call resumes:
+
+```python
+def wait(m: Maintenance) -> bool:  # each time the maintenance is still there; the waits also go to `on_pace`
+    screen.pause(m, retry=m.retry)
+    return not screen.cancelled
+
+
+client = LanternClient(url, on_maintenance=wait)
+```
+
+A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+### Waiting one's turn
+
+A server whose bytes are too few for all may serve some while the others wait in a line (§ 25). A file that waits has
+not failed: it begins by itself when its turn comes. An app that shows it gives `on_queue`:
+
+```python
+from lantern.models import QueuePlace
+
+
+def waiting(place: QueuePlace) -> bool:  # each time the server says where this device stands
+    screen.waiting(place.position, place.wait, priority=place.priority)  # "4th in line, about 6 minutes"
+    return not screen.cancelled
+
+
+client = LanternClient(url, on_queue=waiting)
+client.download_app(app, "game.nsp")  # waits however long: `patience` does not count here
+```
+
+- `position` and `wait`, in seconds, are hints: either may be None, and both may grow. `client.place` holds the last
+  one, None when nothing waits.
+- The server is asked again after `place.retry` seconds, or at once when the event `turn` comes to `client.events()`;
+  once for all the downloads of this client (threads or tasks). Only files wait: the catalogue goes on.
+- False gives the place back and raises `Queued`, neither a `ServerError` nor an `Unavailable`; the `.part` file is
+  kept. A task that is cancelled does not say so to the server: call `client.leave_queue()`.
+- **Without `on_queue`** the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+
+`client.queue_place()` says where this device stands before it downloads, on a server that offers `queue`: `free`,
+`full` (a file asked now would wait, about `wait` seconds), `waiting` or `turn`; it takes no place.
+`client.use_queue_pass()` has it go before the others for one of the account's `place.passes`: only when the user
+presses the button, for this wait. `Conflict` says that there is no place, or no pass left.
+
 ### Mirrors and peers
 
 ```python
@@ -251,6 +439,68 @@ peer gets a grant, asked for once (`client.grant()`, checked against the
 handshake's `peers.key` before it leaves), and plain HTTP goes only to a
 private network's address. `browse_dnssd_peers()` finds `_lantern-peer._tcp`
 with the `dnssd` extra.
+
+A server may name, in the answer to a file's grant, mirrors of its own that
+serve it to the holder of that grant (`sources`, § 19.7). After the
+handshake of a server that gives grants, `download_from()`,
+`download_delta()` and `read_checked()` ask for one and try those first, in
+the server's order; `sources=False` leaves them out:
+
+- a source whose address or `spki` is not of its form is skipped (L-19.7-5).
+  Over HTTPS the certificate of the connection is checked before the grant is
+  sent: by its `spki`, which stands in for the CA store, or by that store
+  (L-19.7-6). It gets the grant and nothing else, and no redirect is
+  followed;
+- the file is read as ranges of 64 MiB, and each chunk is checked by the
+  server's index before it is kept, when the file has one; without an index,
+  the whole file is checked at its end;
+- a mirror that lies is left at once, and for an hour for other files; one
+  that refuses, does not hold the file, stops, stays silent for 10 seconds or
+  slows down is left for this file. The next one goes on from the last chunk
+  checked, and the server comes last: nothing is raised but what the server
+  itself answers. A grant is asked for again before it expires, and once
+  after a `403`;
+- for a file of 100 MB or more with an index, the first three sources are
+  measured, each with 4 MiB the file needs anyway, and the first is kept
+  unless another is twice as fast and not under a high load (L-19.7-20,
+  L-19.7-21). `client.mirror_memory` (a `MirrorMemory`, which several
+  clients of one server may share) keeps the rates and who lied for an hour,
+  and tells nobody.
+
+A server or a mirror that answers `429`, or `503` with `Retry-After`, asks to come back later, which is no failure
+(Annex B.2): a mirror is passed by until then and asked again, the server serving meanwhile, and the server itself is
+waited for, the time it says or longer. When it asks for more than `patience` seconds (600) without having given a
+byte, its error is raised, with its `retry_after`, for your app to say when to try again.
+
+What a server says of its own pace (`Lantern-Pace`, § 6.7), and those waits, go to `on_pace`:
+
+```python
+from lantern.transfers import Heard
+
+
+def heard(h: Heard) -> None:  # sha256, source ("server", "mirror", "peer"), pace, wait
+    if h.wait:
+        screen.later(h.wait)  # called each second of a wait; raise here to stop it
+    else:
+        screen.pace = h.pace  # Pace("limited", on="account", ends_in=3600), "busy", "cold", or None
+
+
+client = LanternClient(url, on_pace=heard)
+```
+
+It is a hint for people: show it only once your app saw that the download waits for the network.
+
+An installer that takes a file as it comes (§ 22.5) uses `read_checked()`,
+which gives whole chunks, each already checked by the server's index. It
+raises `UnusableIndex` at once for a file without one, and `IntegrityError`
+at the end if the whole file is not its document's: undo what was installed,
+and make nothing final before the loop ends.
+
+```python
+for chunk in client.read_checked(app):
+    installer.write(chunk)
+installer.commit()  # the whole file was checked too
+```
 
 A peer's certificate is its own, so a client pins it per peer `uid` (§ 19.6),
 before any grant goes to it, over the connection it then uses. A peer that
@@ -303,6 +553,46 @@ and a floor goes on. `download_from()` and `download_delta()` take the same two 
 before it reads the chunk index), and `AsyncLanternClient` too (`on_system` may be a coroutine function).
 (`from lantern.system import check_min_system, system_version_from_packed`.)
 
+### While the server is away
+
+A server may sign in advance what a device may read (`features.offline`, § 27): with this *permit*, mirrors, and
+consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device
+key has one.
+
+```python
+from lantern.offline import KeptPermit, erases
+
+# At each refresh of the catalogue; it asks the server once a day at most, and gives back what is kept otherwise.
+kept = KeptPermit.from_json(store.get("permit"))  # None when it is absent, altered, or of a later schema
+try:
+    kept = client.permit(kept)  # None: this server gives none any more, so erase it
+except LanternError as e:
+    if erases(e):  # the token was revoked, or the account frozen (L-27.6-2)
+        kept = None
+store.save(catalogue, permit=kept.to_json() if kept else None)  # both in one write, where the token is kept
+
+# A file of the catalogue kept, whether the server answers or not.
+client.download_without_server(app, "frostline.nsz", kept, peers=found_peers)
+```
+
+- the server is asked first, always. The permit serves when it cannot be reached, says nothing for 10 seconds, or
+  answers `5xx` other than a waiting line; an answer such as `404` or `401` is raised as usual. While a holder gives,
+  the server is tried again each minute, and goes on with the file from where it stands;
+- the permit's mirrors come first, then two consoles at most, of a private network, over HTTPS. One that drips, or
+  asks to wait for longer than `patience`, is left; a slow one alone is cut now and then to try the server. A mirror is known by
+  its `spki`, or by the CA store (`holder_context=` for one of your own); a console by the card its server signed for
+  its certificate, so it asks the user nothing and changes no pin (L-27.5-7). Until then it is sent no permit;
+- each request is signed by the device key for the certificate the holder shows, so what a holder receives opens
+  nothing elsewhere. It holds no name, token or server address;
+- sizes, hashes and chunk indexes are the server's own, from the catalogue kept: a holder that lies is left, and the next
+  one goes on from the last chunk checked. A clock that drifted is put right by the holder's `Date`, once, for these
+  requests alone (L-27.6-5);
+- without anyone to give the file, the server's own error is raised. `read_without_server()` is the same for an
+  installer, as `read_checked()`.
+
+A console that shares gives its server's *card* (`client.share_card(peer_uid, spki)`, `drop_card()` once it stops),
+and asks each minute what was withdrawn: see [A peer](#a-peer).
+
 ### Differential updates
 
 ```python
@@ -312,14 +602,15 @@ print(client.last_delta)  # DeltaReport(used=True, reused=…, read=…, ranges=
 index = client.chunk_index(app)  # the index `app.chunks` points at, checked; chunk_index_of(sha256, size) by hash
 ```
 
-A newer file is cut into chunks by `lantern-cdc-1` (§ 22.2), and its index
+A newer file is cut into chunks by `lantern-cdc-1` (§ 22.2), or by
+`lantern-fixed-1` (§ 22.4), which finds little to share, and its index
 (`GET <base>/v1/chunks/sha256/{hex}`, or `app.chunks.url`) lists each by its
 size and SHA-256. `download_delta()` checks the index before it uses it
 (its bytes against `chunks.size` and `chunks.sha256`, its schema, its
 chunker, its file, its chunks: `UnusableIndex`, `lantern.chunks.read_index`),
 cuts each seed the same way, takes the chunks it finds there, and reads the
-others as ranges from the mirrors, the peers and then the server (§ 19),
-without a credential for the first two. Each chunk is checked by its SHA-256
+others as ranges from the grant's sources, the mirrors, the peers and then
+the server (§ 19), without a credential for any but the last. Each chunk is checked by its SHA-256
 as it comes, the whole file by the document's before `dest` exists, never
 more is written than the file's size, and never more is read of a source than
 the range asked. Whatever fails (no index, a seed that changed, a source
@@ -497,7 +788,8 @@ APP = "org.example.shelf"  # the app's own homebrew id
 console = kept.console or telemetry.new_console_id()  # drawn at random, never from the hardware: keep it
 agreed = telemetry.Agreement.from_json(kept.agreement) if kept.agreement else None
 plan = client.plan_telemetry(agreed)
-if plan.ask:  # name the server, each section, each use, how long a history is kept; nothing is ticked beforehand
+if plan.ask:  # name the server, each section, each use, how long a history is kept, from how many accounts a game is
+    # ranked; nothing is ticked beforehand
     agreed = plan.answered(*my_screen(plan.ask))  # (sections, uses) they accepted; both empty: refused, for good
     kept.agreement = agreed.to_json()
     plan = client.plan_telemetry(agreed)
@@ -523,13 +815,38 @@ agreed = agreed.without("play")
 ```
 
 - `plan_telemetry()` asks for what is new only: a refused section is not asked again, and a longer history than the
-  one agreed to is asked once. A server that does not announce telemetry gets nothing: `ask` and `send` are `None`.
+  one agreed to is asked once, as are rankings from fewer accounts. A server that does not announce telemetry gets
+  nothing: `ask` and `send` are `None`.
+- With the use `rankings`, the screen gives `plan.ask.rankings_accounts`, and says so when it is 1: a game that one
+  person plays may then show in a list. The rankings themselves are sections (§ 6.5): `telemetry.ranking_of(section)`
+  says which one a shelf is, to title it in the user's language, and nothing for a kind it does not know.
 - `document()` leaves out what was not agreed to, says what was refused, and raises `DocumentError` for what a server
   would not take. A section not given is not known, which is not the same as an empty one.
 - All of it asks for the scope `account`, sending included: ask for it when pairing. `iter_telemetry()` and
   `telemetry_entry(console, homebrew)` give back what the server keeps.
 - What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and
   keeping telemetry out of its own backups.
+
+The section `transfers` says how fast the console downloads from this server and what slows it, without a game, a
+network or a day. The app measures its downloads; `lantern.transfers` picks the cause of each and makes the section:
+
+```python
+from lantern import transfers
+
+done = transfers.Download(
+    bytes=4_200_000_000,  # what this server and its mirrors gave, never a peer (Heard.source says which)
+    seconds=512,  # without the pauses, the console's sleep and the waits the server asked for
+    spent={"limited": 430, "storage": 60},  # by transfers.CAUSES; waiting for bytes is "network" when no pace was said
+    week=transfers.week_of(date.today()),
+    link="wifi",
+    bars=2,
+    storage="card",
+)
+done.slowed_by()  # "limited": 70 % of the time or more
+if done.counts():  # 200 MB and 60 s at least
+    kept.downloads.append(done)  # four weeks of them, on the device
+telemetry.document(plan, client_app, transfers=transfers.section(kept.downloads, date.today()))
+```
 
 ### Static libraries
 
@@ -710,6 +1027,80 @@ It is in the handshake of every caller, with or without a token (§ 4.2): put in
 icon is served at an address that holds its SHA-256, without a token. `motd` and `text` are one text, in `language`,
 or one per language, given in the best the caller accepts.
 
+### A maintenance
+
+```python
+import dataclasses, json, time
+
+app.maintenance.plan(
+    start=time.time() + 3600,  # now without it; planned, it is announced and closes nothing yet
+    end=time.time() + 3 * 3600,  # without it, it ends by itself after `longest` (a day)
+    text={"en": "The shelf moves to a larger disk.", "fr": "Les jeux changent de disque."},
+    open=("events", "saves"),  # the families that go on; `peers` leaves the grants, and so the mirrors
+    spread=900,  # over how many seconds the consoles come back: 60 for a few, 900 for a thousand
+)
+app.maintenance.stop()  # over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed answers `503` with the code `maintenance`
+and a `Retry-After` drawn for each answer (§ 4.4). It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin` (`admin=False` changes it), and
+  `plan()` and `stop()` are calls of your program, which needs no token;
+- **the files begun before it go on** for `grace` seconds (900);
+- **`accounts=False`** says that the accounts cannot be read, while they are restored: a token gets `503`, never a
+  `401` that would have the consoles forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**, and one kept ends at the time it had:
+
+```python
+planned = app.maintenance.planned  # None without one, or once it is over
+Path("maintenance.json").write_text(json.dumps(planned and dataclasses.asdict(planned)))
+
+if kept := json.loads(Path("maintenance.json").read_text()):  # at the next start
+    app.maintenance.plan(**kept)
+```
+
+Each process of a server has its own `Maintenance`: plan it in every one, with the same `start`. A host that adds
+routes, or serves the files itself, calls `app.check_open(request, account, "library", file=app_id, length=size)` once
+it knows the caller: it raises the `503` when the family is closed.
+
+### A line for the files
+
+A server that cannot send its files to everyone at a good speed serves some while the others wait (§ 25). The line is
+yours, and the toolkit decides nothing: it asks before the bytes of an app or of a homebrew, and says what it was told.
+
+```python
+from lantern.models import QueuePlace
+from lantern.server import LineCaller, LineFile
+
+
+class Line:
+    def place(self, caller: LineCaller, file: LineFile) -> QueuePlace | None:
+        if slots.take(caller.key):  # None: it is served now
+            return None
+        position, wait = slots.standing(caller.key)
+        return QueuePlace(state="waiting", position=position, wait=wait, retry=30, keep=900)
+
+    def look(self, caller: LineCaller) -> QueuePlace: ...  # GET /v1/queue: free, full, waiting or turn; takes no place
+
+    def leave(self, caller: LineCaller) -> None: ...  # it gives its place, or its turn, back
+
+    def use_pass(self, caller: LineCaller) -> QueuePlace | None: ...  # None: no place, or no pass left (409)
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", queue=Line())
+app.turn_came(caller_key, hold=60)  # a turn has come: its device hears the event `turn`, and need not ask often
+```
+
+- `caller.key` names the device, whatever it opens, and holds no address nor token; `caller.user` is whose places are
+  served in turn. A device has one place.
+- `file.can_wait` is False for a client older than the line: it takes its place like another, but its bytes are sent,
+  with `Lantern-Pace: busy`. Holding them back until its turn is your server's, around the answer's body, as for the
+  pace; so is knowing when an answer ends, which frees a turn.
+- What is refused anyway takes no place, a maintenance included; its time does not count in `keep`:
+  `app.maintenance.active` says when there is one.
+- A line that fails is logged, and the file is sent. `app.queue` may be set, or removed, while the server runs.
+
 ### Tokens issued by the toolkit
 
 Rather than an `authenticate` hook over tokens of its own, a server can let
@@ -767,8 +1158,8 @@ the accounts that hold it:
   (`key_required`);
 - signed requests (§ 5.4): every request of a bound token is checked
   (components, parameters, the token's key, the window `skew`, a replay
-  cache of nonces kept twice the window, of which one key may hold a tenth and one network, an IPv6 /64
-  or an IPv4 address, a quarter), then its body against its
+  cache of nonces kept twice the window, `nonce_limit` of them, 200 000 unless told (some 300 bytes each), of which one key may
+  hold a tenth and one network, an IPv6 /64 or an IPv4 address, a quarter or `nonce_network_limit`), then its body against its
   `Content-Digest`; a refusal carries `Accept-Signature`;
 - the approval: the server's own page at `verify` (`pair_page=`, which
   signs the user in and calls `app.desk.approve()`); without it, LanternApp
@@ -781,8 +1172,8 @@ the accounts that hold it:
   listing and answers `404`, as if the server had none;
 - the administration API (§ 5.7): accounts, devices (never their token or
   its hash), waiting pairings, invitations; deleting an account, confirmed
-  by its name, whose devices, invitations, pairings, save backups, requests
-  and sync data go at once.
+  by its name, whose devices, invitations, pairings, save backups, requests,
+  sync data and events go at once: one made again with the name reads none.
 
 Draft 0.5's families, each an option of `LanternApp`:
 
@@ -795,15 +1186,98 @@ Draft 0.5's families, each an option of `LanternApp`:
   MemoryLibrary tells it of its changes (`library`); a server sends its own
   with `app.emit()` or `app.library_changed()`. The Flask and FastAPI
   adapters send a stream as it comes, and free its slot once the client
-  left;
+  left. With FastAPI, streams and long polls wait in the event loop: hundreds
+  of them hold no thread. With Flask, each holds the thread that answers it. An adapter
+  of your own that waits by itself sets `ServerRequest.waits`, and gets a
+  `WaitingResponse` for a long poll with nothing to say yet; it reads a stream
+  by `EventStreamBody.astream()`;
 - grants (§ 19.3), with `grant_seed` (the server's grant key, kept): the
   handshake's `peers`, and `<base>/v1/grants/sha256/{hex}` for the files a
-  caller may read;
+  caller may read; with `sources`, the mirrors that serve them (below);
 - sync (§ 20), with `sync=MemorySync()` (or a store of the server's own,
   `SyncStore`): collections merged by § 20.4's rule, If-Match, generations,
   deletions kept 30 days, `limits.sync_items`; a device writes its own item
   of `installed` only (`d_` and 16 hex digits, the ids MemoryAccounts
   gives).
+
+### What each caller sees
+
+A rating cap hides games by their age. For any other reason to show a part of
+the library to one account and all of it to another, give `view`: a function
+that says what a caller sees, or `None` for all there is.
+
+```python
+from lantern.server import Account, LanternApp, View
+
+
+def view(account: Account) -> View | None:
+    return Lent(frozenset(lent[account.name])) if account.name in lent else None
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", accounts=accounts, view=view)
+app.view_changed(["lou"])  # Lou sees more, or less, from now on
+```
+
+A `View` answers for an app, a title and a homebrew, and for those that left
+(`lantern.server.views` has a whole one). What it hides is, for its caller, a
+game the server does not have: in no list, shelf, change, event or permit, and
+`404` for its sheet, its images, its files, their grants and their chunk
+indexes. The rating cap still holds. After `view_changed()`, the tokens those
+accounts hold of `/v1/changes` are too old (`410`): their clients read the
+library again.
+
+### Mirrors that ask for a grant
+
+```python
+from lantern.models import GrantSource
+from lantern.server import LanternApp, SourceQuery, spread
+
+
+def sources(query: SourceQuery) -> list[GrantSource]:  # sha256, size, platform, address, account
+    held = [m for m in mirrors if query.sha256 in m.checked]  # what each mirror said it checked
+    return spread([GrantSource(url=m.url(query.sha256), spki=m.spki, load=m.load) for m in held], query)
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", grant_seed=SEED, sources=sources)
+```
+
+The server names them in a grant's answer (§ 19.7), in the order you give:
+name only a mirror that holds the file and checked it. `spread()` puts the
+least busy first, and those as busy in an order of each caller's own, so that
+a thousand devices do not all go to the same one. The toolkit leaves out an
+address or an `spki` that is not of its form, gives a private address to a
+caller of a private network alone, names 8 at most, and sends the grant
+without any when your function raises. The server goes on serving every file.
+
+`Peer(..., mirror=True)`, or `python -m lantern.peer --mirror`, is such a
+mirror: what a peer serves, to any network, up to 256 at once.
+
+So that clients check a file as it comes, give it an index by
+`lantern-fixed-1` (§ 22.4), made in the read its SHA-256 needs anyway:
+`MemoryLibrary(deltas=(…), chunker=chunks.FIXED)`,
+`chunks.index_file(path, alg=chunks.FIXED)`, or
+`hash_pending(index, roots, on_index=keep)` for a library of your own, which
+hands `keep(sha256, index_bytes)` before the hash is recorded.
+
+### Saying what slows a file
+
+```python
+from lantern.server import LanternApp, Pace, PaceQuery
+
+
+def pace(query: PaceQuery) -> Pace | None:  # sha256, size, address, account
+    if limits.slows(query.account):  # only what is true of these bytes: a limit not reached slows nobody
+        return Pace("limited", on="account", ends_in=limits.seconds_left(query.account))
+    return Pace("busy") if downloads.many() else None
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", pace=pace)
+```
+
+The toolkit sends it as `Lantern-Pace` (§ 6.7) with the bytes of a file, never with a `HEAD`, shows it to the pages of
+`cors_origins`, and tells whose limit it is to a caller with a token alone. It holds nothing back: the limit is your
+server's. Slow the bytes rather than refuse them; to have a client come back later all the same, raise
+`ProblemError(429, "slow_down", headers={"Retry-After": "30"})` in the function.
 
 ### Differential updates, and browsers
 
@@ -813,8 +1287,8 @@ app = LanternApp(library, uid=SERVER_UID, name="Living room shelf", cors_origins
 ```
 
 - `deltas` (§ 22): each app and package of those sizes carries `chunks`,
-  its index is cut once per SHA-256 by `lantern-cdc-1` and kept in canonical
-  JSON, `GET <base>/v1/chunks/sha256/{hex}` serves its bytes to whoever may
+  its index is cut once per SHA-256 by `lantern-cdc-1` (or the `chunker`
+  given) and kept in canonical JSON, `GET <base>/v1/chunks/sha256/{hex}` serves its bytes to whoever may
   read the file (`404` otherwise, rating caps included), and the handshake
   offers `features.deltas`. A library of the server's own sets the family
   `"deltas"` in its `families`, `chunks` on its apps (`lantern.chunks.ref()`)
@@ -865,7 +1339,7 @@ same rules.
 ### Each account's devices, activity and messages
 
 ```python
-from lantern.server import LanternApp, MessageLimits, SqliteActivity, SqliteMessages
+from lantern.server import LanternApp, MessageLimits, MessageParts, SqliteActivity, SqliteMessages
 
 app = LanternApp(
     library,
@@ -876,6 +1350,7 @@ app = LanternApp(
     activity_days=30,
     messages=SqliteMessages("messages.sqlite3"),  # or MemoryMessages(), or a MessageStore of the server's own
     message_limits=MessageLimits(size=2048, per_minute=10, per_day=100, kept=500, days=90),
+    message_parts=MessageParts(),  # everything beyond a text; without it, text alone
 )
 app.write_message("It arrives on Friday.", user="lea", author="Ada")  # from the server's own pages
 ```
@@ -891,11 +1366,98 @@ app.write_message("It arrives on Friday.", user="lea", author="Ada")  # from the
   old or expired erased, an announcement seen by the accounts there are when it is written. The event `message`
   gives each account its own count of unread ones, and never the text. `every_message()`, `write_message()` and
   `message_counts()` are for the server's own pages;
+- what the administrators may put beyond the text is `message_parts`: `MessageParts(quiet, displays, rich, image,
+  actions, views)` offers everything by default, and `limits` announces each part. A part turned off, which may be
+  done while the server runs, is refused, and left out of the messages written before; turning `views` off erases what
+  was seen. `write_message()` takes the same parts, with the SHA-256 `keep_message_image(data)` gives, and
+  `message_recipients(id)` says who answered, and who saw it among those who agreed. An image is given to those who
+  see a message with it, and erased with the last one. An account with a rating cap gets no button to a game
+  (L-5.9-20). `SqliteMessages` keeps all this in tables of its own, added to a file made before, which an older
+  version still opens;
 - give both scopes to the accounts that should have them: `accounts.update_user("lea", scopes=[…, "account",
   "messages"])`; a device paired before asks for them by pairing again.
 
 `revoke_device(device_id)` signs a device out from the server's side and notes it. Deleting an account erases its
 activity and its messages with the rest.
+
+### Games left for a console, and links from a web site
+
+```python
+from lantern.server import LanternApp, PickupLimits, SqlitePickups
+
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    pickups=SqlitePickups("pickups.sqlite3"),  # or MemoryPickups(), or a PickupStore of the server's own
+    pickup_limits=PickupLimits(days=30, per_console=50, per_account=200),
+    pages=("title",),  # the pages a web site may link to, when the server's own site has them (§ 24)
+)
+app.pickups_on = False  # its owner's switch: the family goes, what was left stays
+```
+
+- it needs the scopes `pickups` and `library`: give the first to the accounts that should have it, and a device
+  paired before asks for it by pairing again. Each account sees its own consoles and pickups alone, and no
+  administrator's route shows them;
+- the toolkit decides each game and console on its own and says why not, applies the rating caps (a hidden game is one
+  the library does not have; `auto` becomes `ask`), keeps one pickup per game and console, holds each state to its
+  steps, answers a request sent again with what it had left, and sends the event `pickup` at each change;
+- what is open expires `days` after its last change, what is over is erased then, and what was left for a device goes
+  when it is revoked or signs out;
+- the server's own pages use the same rules: `app.pickup_consoles(user)`, `app.leave_pickups(user, "switch", title_ids,
+  consoles, client_id=…)`, `app.pickups_of(user)` and `app.withdraw_pickup(user, id)`. They raise `ProblemError` as the
+  routes answer (the family off, an account frozen or without the scopes), and `ValueError` for what is of no form.
+
+`lantern.links` reads and writes the addresses of the two pages, for a server and for a site; the pages are the
+server's own, with what § 24.1 and § 24.2 ask of them:
+
+```python
+from lantern import links
+
+asked = links.read_title_link(request.query_string)  # the query as received: TitleLink(platform, title_ids)
+if asked is None:
+    abort(400)  # and repeat nothing of it (L-24.1-1)
+
+shared = links.read_share_link(request.query_string)  # ShareLink(platform, origin, state)
+if shared is not None and shared.origin in origins_the_owner_allows:  # each one checked with links.site_origin_ok()
+    message = links.shared_titles(shared, title_ids_this_person_sees)  # for postMessage(message, shared.origin)
+
+# A site: what a person typed, the address to open on a click, and what is taken of the window's message.
+server = links.server_address("shelf.example.org")  # "https://shelf.example.org", or None
+links.title_link(server, "switch", ["0100ABCD00010000"])
+links.read_shared_titles(data, origin, from_window, server=server, platform="switch", state=state)  # or None: drop it
+```
+
+### Permits, for when the server is away
+
+```python
+from lantern.offline import OfflineSource
+from lantern.server import LanternApp, OfflineSettings, SqliteOffline
+
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    grant_seed=GRANT_SEED,  # signs the permits too
+    offline=SqliteOffline("offline.sqlite3"),  # what it signed, to take it back: never in memory on a real server
+    offline_settings=OfflineSettings(lifetime=7 * 86400, peers=False),
+    offline_mirrors=lambda q: [OfflineSource("https://north.example.org/lantern", spki=NORTH_SPKI)],
+)
+app.offline_settings.peers = True  # its owner's switches, while it runs
+```
+
+- a permit cannot be called back from a holder that is cut off too: `lifetime` (an hour to 30 days) is the longest that
+  a right taken away can last there. Say so where the owner sets it (L-27.7-1);
+- what is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what
+  each device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file hidden or
+  removed are found there, and mirrors learn of them within a minute;
+- `offline_away` gives the SHA-256 of the files that are away for a moment (a disk unplugged), which are not withdrawn
+  for that; `None` while the library is being read, which answers `503` rather than withdraw everything;
+- `offline_mirrors` is asked at each permit with a `MirrorQuery`: only HTTPS mirrors are named, and one of a private
+  address to a caller of a private network alone;
+- an `OfflineStore` of your own keeps the promises of `OFFLINE_CONTRACT` (`lantern.server.contracts`).
 
 ### Save backups, requests, cheat sets written, sections
 
@@ -912,6 +1474,7 @@ app = LanternApp(
     requests=MemoryRequests(),  # or a RequestStore of the server's own
 )
 app.answer_request(request_id, "done")  # or "declined": the account's devices get the event
+said = app.answer_requests(request_ids, "declined", "Not this year")  # many at once: .answered, .final, .missing
 ```
 
 - save backups (§ 9), with `saves`, to the accounts with the scope `saves`:
@@ -936,7 +1499,15 @@ app.answer_request(request_id, "done")  # or "declined": the account's devices g
   `200`), withdrawn by its account, `done` when an app of its title
   arrives in a MemoryLibrary, `done` or `declined` by `answer_request()`
   (the draft 0.5 has no route for it: the server's own pages call it), and
-  the event `request` on each change; `all_requests()` lists everyone's;
+  the event `request` on each change; `all_requests()` lists everyone's.
+  `answer_requests()` decides many in one write, all or none, then sends
+  their events in one go: 1,000 answers take some 20 ms, whatever the
+  number kept. A request decided already stays as it was and gets no
+  event, so the same call can be made again. Every answer goes through it,
+  `answer_request()`'s too: override that one to add to what an answer
+  does. A `RequestStore` of the server's own has the single write once it
+  has `decide()` (a `RequestDecider`); a subclass of `SqliteRequests` that
+  overrides `set_status()` overrides `decide()` as well;
 - cheat sets written (§ 10), on a library that writes them (a
   `CheatWriter`, as MemoryLibrary is), to the accounts with `cheats.write`:
   `POST` (`409` for a set of the same platform, title, build and source),
@@ -946,7 +1517,7 @@ app.answer_request(request_id, "done")  # or "declined": the account's devices g
 - sections (§ 6.5), on a library that curates them (a `SectionSource`;
   `MemoryLibrary.add_section("new", "New this month", app_ids)`): each
   caller sees the apps of its platform and within its rating cap, and no
-  shelf left empty.
+  shelf left empty. The rankings (below) come after them.
 
 Deleting an account erases its backups, those of its apps, uploads and
 requests with the rest. The Flask and FastAPI adapters read bodies up to `app.body_limit`: a
@@ -1020,6 +1591,8 @@ What consoles say of themselves (§ 5.10), for the accounts that agreed:
 - a document is kept only for the uses and the sections both announced and agreed to; one entry by account, console
   and app, the last document in place of the one before. The server's own pages read it with `use=`, which gives
   nothing to a use that is not in effect;
+- the section `transfers` (what slows a console's downloads) is asked for with the others unless `sections=` leaves it
+  out, and no history holds it (L-5.10-64);
 - `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the
   shorter of the owner's days and the days its user agreed to (`None`: no limit); `StoredTelemetry.history_size` says
   what it weighs;
@@ -1031,7 +1604,52 @@ What consoles say of themselves (§ 5.10), for the accounts that agreed:
 - nothing of a document is logged, or said in an error. An entry past `entries` for one account gets `413`, and none
   is dropped;
 - turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it;
-- choosing the readers of a message by telemetry (§ 5.9) is not there yet: such a message is refused.
+- with the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```python
+  records = app.telemetry
+  chosen = records.entries(use="messages")
+  old = [e for e in chosen if runs_an_old_system(records.document(*e.key, use="messages"))]  # your own condition
+  sent = app.write_to_consoles("System 23.0.1 is out.", old, client_id=kept_with_the_draft)  # one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was
+  chosen, or agreed anew, is left out: compare what was sent with what was asked. Whenever the use stops, by its user,
+  by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted
+  to the route with `targeted` or `targets` is refused (L-5.9-49).
+
+### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (§ 5.10, § 6.5):
+
+```python
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    activity=SqliteActivity("activity.sqlite3"),  # for the most downloaded; without it, the three others
+    telemetry=SqliteTelemetry("telemetry.sqlite3"),
+    telemetry_settings=TelemetrySettings(
+        uses=("view", "rankings"),
+        rankings_accounts=5,  # from how many accounts a game is ranked: 1 or more, 5 by default
+        rankings=("most-played", "rising", "most-installed", "most-downloaded"),  # those the owner wants
+        unranked=(("switch", "0100ABCD00010000"),),  # games the owner leaves out: (platform, title id)
+    ),
+    ranking_titles={"most-played": "Les plus joués"},  # in English by default
+)
+app.rankings()  # every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- a game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are
+  over; it is ranked from `rankings_accounts` of them. No list, page or log says how many, or who;
+- the count is kept with the telemetry and made once a week, by whoever asks first: call `app.rankings()` on Mondays,
+  or the activity, kept for `activity_days`, may no longer hold what the most downloaded need. Raising the number
+  counts again at once; lowering it asks the users again, and counts only those who agreed to it;
+- a list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get
+  them, even where the library is public;
+- turning the use off erases the lists. What a person stops is out of the next count;
+- `lantern.server.rankings.count()` is the rule alone, without a store.
 
 ### A peer
 
@@ -1048,6 +1666,25 @@ python -m lantern.peer --folder /media/games --server https://shelf.example.org/
 
 Discovery listens on the LAN interface by default; `--discovery-host 0.0.0.0`
 makes it hear every interface.
+
+With `--offline`, it also serves on the permits of a server that is away (§ 27):
+
+```sh
+python -m lantern.peer --folder /media/games --server https://shelf.example.org/ --token … --key-file device.key \
+    --host 192.168.1.20 --discovery --tls-cert peer.crt --tls-key peer.key --offline own --state peer.json
+```
+
+- `own` gives to the devices of its own account alone, `all` to every device of the server, `mirror` is a mirror that
+  the server names in `offline_mirrors`. A console needs HTTPS, and a card, which it asks for each day; it stops
+  when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9);
+- each minute it asks what was withdrawn. `--state` keeps the answer, the key, the list of files and their chunk
+  indexes, so that it starts again while its server is away. The token is not in it;
+- a mirror behind a proxy of the same device that holds the certificate listens on loopback, with `--proxied-host
+  north.example.org`.
+
+In a program: `Peer(..., holder=Holder(uid, key, link.ask), card=link.card, indexes=...)`, with an `OfflineLink` over a
+`LanternClient`. `Holder.watch(stop)` asks in the background. One refusal, `403 forbidden`, answers every permit that
+is stolen, altered, expired, withdrawn, signed for another holder or used twice, and never says which.
 
 ### The generator of static libraries
 
@@ -1095,7 +1732,7 @@ What `LanternApp` serves, besides what the previous section says:
   `Cache-Control` and `Vary`.
 
 The families it does not offer (sections without a library that curates
-them; saves and encrypted saves, requests, sync, telemetry and the apps' own
+them, nor rankings; saves and encrypted saves, requests, sync, telemetry and the apps' own
 backups without their store;
 pairing, signatures and admin without `accounts`; peers without a grant
 key) are at 0 in the handshake, and their routes answer `404`; those that
@@ -1140,7 +1777,8 @@ A server's error answer raises the `lantern.ProblemError` of its status:
 (`SignatureRequired`, `SignatureInvalid`, `SignatureExpired`,
 `SignatureReplayed`), `Forbidden` and `AccountFrozen`, `NotFound`, `Conflict`, `Gone` (an expired cursor or token:
 read again from the start), `TooLarge`, `Unprocessable`, `SlowDown`,
-`ServerError` and `Unavailable`, and `PreconditionFailed` (412, a sync
+`ServerError` and `Unavailable`, `InMaintenance` (a `503` that says so, [apart from the
+others](#a-maintenance-of-the-server)), `Queued` ([a file that waits](#waiting-ones-turn)), and `PreconditionFailed` (412, a sync
 write against a revision gone). `e.status` is always there; `e.code` is
 the code when this library knows it, `None` otherwise (act on the status
 alone, SPEC.md § 12); `e.detail` is bounded and without control characters;
@@ -1164,12 +1802,15 @@ download, a wrong `Content-Range`, extra bytes, a forged signature of a
 small-order key, signature refusals that never end, a pairing code that
 points elsewhere, a redirect; and draft 0.5's: a forged or expired grant,
 an event of 64 KiB, a mirror that serves other bytes, a static library of
-a newer schema. `tests/test_hostile.py` proves this client
+a newer schema; messages whose image is not the one said; and a grant whose
+sources lie, stop or lead elsewhere; and a file to come back for in
+thirty years; a maintenance, and a place in a line, that are wrong everywhere. `tests/test_hostile.py` proves this client
 refuses each one. It is shared: any language's CI starts it from the
 command line.
 
 ```sh
 python tools/hostile_server.py --list                  # every scenario, and what a client must do (JSON)
+python tools/hostile_server.py --list --all            # those some libraries have no test for yet too
 python tools/hostile_server.py bad-digest --port 8099  # prints {"url", "token", "pin", "expect", …}, then serves
 ```
 
@@ -1179,11 +1820,12 @@ that a harness checks what its client sent. The TLS scenarios need the
 
 ## What is not there yet
 
-- Event streams, and the locks of saves and requests, live in one process:
+- A family of the draft: companion apps (`companions`, § 26).
+- Event streams, a maintenance, and the locks of saves, requests and pickups, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,
   `SqliteActivity`, `SqliteMessages`, `SqliteTelemetry`, `SqliteRequests`,
-  `SqliteJournal`, `SqliteSyncStore`, which processes share (each counts an account's messages
+  `SqliteJournal`, `SqliteSyncStore`, `SqliteOffline`, which processes share (each counts an account's messages
   a minute and a day on its own).
 - Drawing the QR code of `verify_complete`: the client gives its text; an
   app draws it with its own toolkit (SPEC.md § 5.2 wants no image from the
@@ -1219,7 +1861,7 @@ runs the specification's conformance suite against the demo server
 (`tests/demo.py`), through Flask and FastAPI, anonymously and with a token
 bound to its key, with a peer of the toolkit and LAN discovery: it reaches
 Lantern Core +titles +homebrew +saves +cheats +requests +admin +events
-+peers +sync +encrypted_saves +app_backups +deltas +account +messages +telemetry, every level of the draft 0.11, the
++peers +sync +encrypted_saves +app_backups +deltas +account +messages +telemetry +pickups +offline, the
 origin of a page being allowed for the browser checks (`--origin`); and
 against the static library the generator writes (`--static`): Lantern
 Static. `tests/test_hostile.py` runs the client against the malicious test

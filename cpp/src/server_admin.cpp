@@ -100,7 +100,7 @@ std::expected<Vector<String>, ProblemError> checked_scopes(
             String why(what, state.allocator);
             why.append(
                 " is a list of scopes: library, saves, cheats, cheats.write, requests, admin, sync.read, "
-                "sync.write, account, messages.");
+                "sync.write, account, messages, app_backups.");
             return std::unexpected(detail::bad_request(state, why));
         }
     }
@@ -162,6 +162,78 @@ Answer users_route(const ServerState& state, const ServerRequest& request)
     return user_answer(state, request, account, 201);
 }
 
+// The pairings, the devices and the invitations a request under way gave the account as it was deleted, or
+// that a store that does not administer still has.
+Result<void> forget_ways_in(const ServerState& state, std::string_view name)
+{
+    if (auto forgotten = state.accounts->forget_user(name); !forgotten)
+        return forgotten;
+    const std::int64_t now = state.clock->unix_seconds();
+    const auto devices     = state.accounts->devices(name, now, state.allocator);
+    if (!devices)
+        return std::unexpected(devices.error());
+    for (const PairedDevice& device : *devices)
+    {
+        if (auto revoked = state.accounts->revoke_device(device.id); !revoked)
+            return std::unexpected(revoked.error());
+    }
+    if (!state.accounts->administers()) // it has no invitation
+        return {};
+    const auto invitations = state.accounts->invitations(now, state.allocator);
+    if (!invitations)
+        return std::unexpected(invitations.error());
+    for (const StoredInvitation& invitation : *invitations)
+    {
+        if (invitation.user != name)
+            continue;
+        if (auto revoked = state.accounts->revoke_invitation(invitation.id); !revoked)
+            return std::unexpected(revoked.error());
+    }
+    return {};
+}
+
+// Erases what a deleted account leaves: its save backups, its apps' own (whatever their mode), requests,
+// activity, messages and sync data go with it, at once and whole (L-5.7-7, L-20.5-3). The events last: they
+// may still tell of the rest.
+Result<void> forget_account(const ServerState& state, std::string_view name)
+{
+    if (auto erased = forget_ways_in(state, name); !erased)
+        return erased;
+    if (state.saves != nullptr)
+    {
+        const std::scoped_lock lock(state.saves_mutex);
+        if (auto erased = state.saves->forget(name); !erased)
+            return erased;
+    }
+    if (state.app_backups != nullptr)
+    {
+        const std::scoped_lock lock(state.app_backups_mutex);
+        if (auto erased = state.app_backups->forget(name); !erased)
+            return erased;
+    }
+    if (state.requests != nullptr)
+    {
+        const std::scoped_lock lock(state.requests_mutex);
+        if (auto erased = state.requests->forget(name); !erased)
+            return erased;
+    }
+    if (auto erased = detail::forget_account_data(state, name); !erased)
+        return erased;
+    if (auto erased = detail::forget_sync(state, name); !erased)
+        return erased;
+    return detail::forget_events(state, name);
+}
+
+// All that the server keeps of an account its store has just deleted.
+Result<void> erase_account(const ServerState& state, std::string_view name)
+{
+    // Its streams end and its long polls are answered, whatever can be erased
+    detail::wake_streams(state);
+    // The requests that had read its token end first: what they write is erased with the rest
+    state.underway.settle();
+    return forget_account(state, name);
+}
+
 Answer user_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view name)
 {
@@ -183,23 +255,7 @@ Answer user_route(
             return std::unexpected(detail::internal_error(state));
         if (!*deleted)
             return std::unexpected(detail::not_found(state, "No such account."));
-        // Its save backups, requests, activity, messages and sync data go with it, at once and whole
-        // (L-5.7-7, L-20.5-3)
-        if (state.saves != nullptr)
-        {
-            const std::scoped_lock lock(state.saves_mutex);
-            if (auto erased = state.saves->forget(name); !erased)
-                return std::unexpected(detail::internal_error(state));
-        }
-        if (state.requests != nullptr)
-        {
-            const std::scoped_lock lock(state.requests_mutex);
-            if (auto erased = state.requests->forget(name); !erased)
-                return std::unexpected(detail::internal_error(state));
-        }
-        if (auto erased = detail::forget_account_data(state, name); !erased)
-            return std::unexpected(detail::internal_error(state));
-        if (auto erased = detail::forget_sync(state, name); !erased)
+        if (!erase_account(state, name))
             return std::unexpected(detail::internal_error(state));
         return detail::no_content(state, request);
     }
@@ -232,6 +288,8 @@ Answer user_route(
         return std::unexpected(detail::internal_error(state));
     if (!*changed)
         return std::unexpected(detail::not_found(state, "No such account."));
+    // A frozen account's streams end, its long polls are answered
+    detail::wake_streams(state);
     const auto found = state.accounts->account(name, state.allocator);
     if (!found)
         return std::unexpected(detail::internal_error(state));
@@ -609,5 +667,30 @@ Answer admin_route(const ServerState& state, const ServerRequest& request, const
 }
 
 } // namespace detail
+
+Result<bool> Server::delete_account(std::string_view name) const
+{
+    if (state_->accounts == nullptr)
+        return fail(Category::usage, "the server has no accounts");
+    bool deleted = false;
+    if (state_->accounts->administers())
+    {
+        const auto done = state_->accounts->delete_account(name);
+        if (!done)
+            return done;
+        deleted = *done;
+    }
+    else
+    {
+        const auto found = state_->accounts->account(name, state_->allocator);
+        if (!found)
+            return std::unexpected(found.error());
+        if (*found)
+            return fail(Category::usage, "the account store deletes no account: delete it there first");
+    }
+    if (auto erased = erase_account(*state_, name); !erased)
+        return std::unexpected(erased.error());
+    return deleted;
+}
 
 } // namespace lantern

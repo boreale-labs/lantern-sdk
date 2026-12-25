@@ -22,6 +22,7 @@ use crate::generated::models::{
 use crate::homebrew::{caseless_key, packages_of_mut};
 use crate::limits::{CHEAT_SET, NOTE, TITLES_AT_ONCE, printable};
 use crate::profiles::{profile, title_id_ok};
+use crate::telemetry::ranking_of;
 use crate::transport::Headers;
 use crate::vocabulary::{BUILD_ID, CORE_ID, KINDS, PLATFORM, WORD, is_homebrew_id};
 
@@ -66,12 +67,13 @@ pub(super) fn scope_of(family: &str) -> &str {
     match family {
         "cheats.write" => "cheats.write",
         "saves" | "encrypted_saves" => "saves",
+        "app_backups" => "app_backups",
         "requests" => "requests",
         "sync" => "sync.read",
         "sync.write" => "sync.write",
-        "account.read" => "account",
+        "account.read" | "telemetry" => "account",
         "messages" => "messages",
-        "admin" | "admin.requests" | "admin.messages" => "admin",
+        "admin" | "admin.requests" | "admin.messages" | "admin.messages.image" => "admin",
         _ => "library",
     }
 }
@@ -101,6 +103,10 @@ impl Server {
             "encrypted_saves" => {
                 self.saves.as_ref().is_some_and(|s| s.encrypted) && self.gate.is_some()
             }
+            // Closed to new ones, it stays offered (L-9.5-22).
+            "app_backups" => {
+                self.gate.is_some() && self.app_backups_mode() != super::AppBackupsMode::Off
+            }
             "requests" => self.gate.is_some() && self.requests.is_some(),
             "admin" => self
                 .gate
@@ -110,7 +116,13 @@ impl Server {
             "account" | "account.read" | "sign_out" => self.gate.is_some(),
             "messages" => self.gate.is_some() && self.messages.is_some(),
             "admin.messages" => self.offers("admin") && self.messages.is_some(),
+            "messages.image" => self.offers("messages") && self.parts_now().image > 0,
+            "admin.messages.image" => self.offers("admin.messages") && self.parts_now().image > 0,
+            "telemetry" => self.offers_telemetry(),
+            "sections" => self.curates() || self.ranks(),
             "events" => self.events.is_some(),
+            "queue" => self.queue().is_some(),
+            "offline" => !self.offline_settings().off,
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
             other => self.lib.offers(other),
@@ -157,6 +169,32 @@ impl Server {
                     s.handle_homebrew(r, c, arg(a, 1))
                 })]
             }
+            ["queue"] => vec![
+                route("queue", READ, |s, r, c, _| s.handle_queue(r, c)),
+                route("queue", &["DELETE"], |s, r, c, _| {
+                    s.handle_queue_leave(r, c)
+                }),
+            ],
+            ["queue", "pass"] => vec![route("queue", &["PUT"], |s, r, c, _| {
+                s.handle_queue_pass(r, c)
+            })],
+            ["offline"] => vec![route("offline", READ, |s, r, c, _| s.handle_offline(r, c))],
+            ["offline", "files", root] if !root.is_empty() => {
+                vec![route("offline", READ, |s, r, c, a| {
+                    s.handle_offline_files(r, c, arg(a, 2))
+                })]
+            }
+            ["offline", "withdrawn"] => vec![route("offline", READ, |s, r, c, _| {
+                s.handle_offline_withdrawn(r, c)
+            })],
+            ["offline", "card"] => vec![
+                route("offline", &["PUT"], |s, r, c, _| {
+                    s.handle_offline_card(r, c)
+                }),
+                route("offline", &["DELETE"], |s, r, c, _| {
+                    s.handle_offline_card_drop(r, c)
+                }),
+            ],
             ["sections"] => vec![route("sections", READ, |s, r, c, _| {
                 s.handle_sections(r, c)
             })],
@@ -195,6 +233,24 @@ impl Server {
                 &["HEAD", "PATCH", "DELETE"],
                 |s, r, c, a| s.handle_upload(r, c, arg(a, 1)),
             )],
+            ["app-backups"] => vec![route("app_backups", READ, |s, r, c, _| {
+                s.handle_app_backups(r, c)
+            })],
+            ["app-backups", homebrew] if !homebrew.is_empty() => vec![
+                route("app_backups", &["POST"], |s, r, c, a| {
+                    s.handle_app_backup_post(r, c, arg(a, 1))
+                }),
+                route("app_backups", &["DELETE"], |s, r, c, a| {
+                    s.handle_app_backups_erase(r, c, arg(a, 1))
+                }),
+            ],
+            ["app-backups", homebrew, id] if !homebrew.is_empty() && !id.is_empty() => {
+                vec![route(
+                    "app_backups",
+                    &["GET", "HEAD", "DELETE"],
+                    |s, r, c, a| s.handle_app_backup_one(r, c, arg(a, 1), arg(a, 2)),
+                )]
+            }
             ["requests"] => vec![route("requests", &["GET", "HEAD", "POST"], |s, r, c, _| {
                 s.handle_requests(r, c)
             })],
@@ -203,7 +259,12 @@ impl Server {
                     s.handle_request_delete(r, c, arg(a, 1))
                 })]
             }
-            ["account"] => vec![route("account", READ, |s, r, c, _| s.handle_account(r, c))],
+            ["account"] => vec![
+                route("account", READ, |s, r, c, _| s.handle_account(r, c)),
+                route("messages", &["PATCH"], |s, r, c, _| {
+                    s.handle_account_update(r, c)
+                }),
+            ],
             ["account", "devices"] => vec![route("account.read", READ, |s, r, c, _| {
                 s.handle_account_devices(r, c)
             })],
@@ -229,6 +290,35 @@ impl Server {
             ["messages", id] if !id.is_empty() => {
                 vec![route("messages", &["DELETE"], |s, r, c, a| {
                     s.handle_message_delete(r, c, arg(a, 1))
+                })]
+            }
+            ["messages", id, "answer"] if !id.is_empty() => {
+                vec![route("messages", &["PUT"], |s, r, c, a| {
+                    s.handle_message_answer(r, c, arg(a, 1))
+                })]
+            }
+            ["messages", "images", sha256] if !sha256.is_empty() => {
+                vec![route("messages.image", READ, |s, r, c, a| {
+                    s.handle_message_image(r, c, arg(a, 2))
+                })]
+            }
+            ["telemetry"] => vec![route(
+                "telemetry",
+                &["GET", "HEAD", "DELETE"],
+                |s, r, c, _| s.handle_telemetry(r, c),
+            )],
+            ["telemetry", console, app] if !console.is_empty() && !app.is_empty() => {
+                vec![route(
+                    "telemetry",
+                    &["GET", "HEAD", "PUT", "DELETE"],
+                    |s, r, c, a| s.handle_telemetry_one(r, c, arg(a, 1), arg(a, 2)),
+                )]
+            }
+            ["telemetry", console, app, choice]
+                if !console.is_empty() && !app.is_empty() && !choice.is_empty() =>
+            {
+                vec![route("telemetry", &["DELETE"], |s, r, c, a| {
+                    s.handle_telemetry_choice(r, c, arg(a, 1), arg(a, 2), arg(a, 3))
                 })]
             }
             ["grants", "sha256", sha256] if !sha256.is_empty() => {
@@ -277,7 +367,13 @@ impl Server {
         let journal = self.journal()?;
         // The events first: one that comes in between is told again, not lost. The token is an event's
         // id too (L-18.1-1), for a long poll to start from.
-        let events = self.hub().ok().map(|hub| (hub, hub.state().0));
+        let events = match self.hub() {
+            Ok(hub) => {
+                let (seq, _) = hub.state().map_err(|e| self.store_error(request, &e))?;
+                Some((hub, seq))
+            }
+            Err(_) => None,
+        };
         let current = journal.position();
         let token = match events {
             Some((hub, seq)) => hub.id(&journal.epoch(), current, seq),
@@ -460,12 +556,19 @@ impl Server {
         let q = query(request)?;
         let platform = platform_of(request, &q, false)?;
         let apps = self.visible_apps(request, caller)?;
-        let sections = self
-            .lib
-            .sections(&Self::languages(request))
-            .map_err(|e| self.fail(request, e))?;
+        let sections = if self.curates() {
+            self.lib
+                .sections(&Self::languages(request))
+                .map_err(|e| self.fail(request, e))?
+        } else {
+            Vec::new()
+        };
         let mut shelves: Vec<Section> = Vec::new();
         for section in sections {
+            if ranking_of(&section).is_some() {
+                // Not the library's to make: who agreed to it is known here (L-5.10-57).
+                continue;
+            }
             let mut ids: Vec<String> = Vec::new();
             for id in &section.apps {
                 if !ids.contains(id)
@@ -484,6 +587,7 @@ impl Server {
                 });
             }
         }
+        shelves.extend(self.ranking_sections(request, caller, platform.as_deref())?);
         json_reply(
             request,
             200,

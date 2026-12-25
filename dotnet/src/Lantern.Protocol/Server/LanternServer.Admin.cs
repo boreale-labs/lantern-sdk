@@ -84,6 +84,18 @@ public sealed partial class LanternServer
             return;
         }
 
+        if (rest is ["messages", "images", { Length: > 0 } sha256])
+        {
+            add("admin.messages.image", ["PUT"], (r, _, _, t) => AdminMessageImageAsync(r, sha256, t));
+            return;
+        }
+
+        if (rest is ["messages", { Length: > 0 } message, "recipients"])
+        {
+            add("admin.messages", Read, (r, _, _, t) => AdminMessageRecipientsAsync(r, message, t));
+            return;
+        }
+
         if (rest.Count == 2 && rest[1].Length > 0)
         {
             var id = rest[1];
@@ -210,12 +222,13 @@ public sealed partial class LanternServer
         };
         var account = await admin.UpdateUserAsync(name, frozen, body.Scopes is { } given ? ScopesOf(given, "scopes") : null, ct).ConfigureAwait(false)
             ?? throw ServerProblemException.NotFound("No such account.");
+        _hub?.Wake(); // its streams and long polls look again at what it may read
         return JsonReply(request, 200, (await UserDocAsync(gate, account, Documents.Schema, ct).ConfigureAwait(false)).ToJson());
     }
 
     /// <summary>
     /// <c>DELETE &lt;base&gt;/v1/admin/users/{name}?confirm=&lt;name&gt;</c> (SPEC.md § 5.7): the account, its devices,
-    /// invitations, pairings waiting, save backups, requests, activity, messages and sync data go at once (L-5.7-7).
+    /// invitations, pairings waiting, save backups, requests, activity, messages, sync data and events go at once (L-5.7-7).
     /// </summary>
     private async Task<ServerReply> DeleteUserRouteAsync(ServerRequest request, Caller caller, Gate gate, string name, CancellationToken ct)
     {
@@ -241,8 +254,8 @@ public sealed partial class LanternServer
 
     /// <summary>
     /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations, pairings approved
-    /// and not yet collected, save backups, requests, activity, messages and sync data. For an application's own pages; the administration API's
-    /// <c>DELETE</c> does the same after its checks.
+    /// and not yet collected, save backups, its apps' own backups (whatever their mode), requests, activity, messages,
+    /// telemetry, sync data and events. For an application's own pages; the administration API's <c>DELETE</c> does the same after its checks.
     /// </summary>
     /// <exception cref="ServerProblemException">404 for an unknown account, 409 for one the store will not delete or when this server has no administration of accounts.</exception>
     public async Task DeleteAccountAsync(string name, CancellationToken cancellationToken = default)
@@ -262,6 +275,11 @@ public sealed partial class LanternServer
             throw Conflict("This account is defined by the server's configuration: it is not deleted here.");
         }
 
+        // The account is gone: whoever asked may leave, what is kept of it is erased all the same. A request that had read
+        // its token may still write for it.
+        cancellationToken = CancellationToken.None;
+        await _underway.SettleAsync().ConfigureAwait(false);
+
         // The invitations, the devices and the pairings of the account, at once.
         foreach (var i in (await admin.InvitationsAsync(cancellationToken).ConfigureAwait(false)).Where(i => i.User == name))
         {
@@ -275,6 +293,7 @@ public sealed partial class LanternServer
 
         await RevokePairingTokensOfAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetSavesAsync(name, cancellationToken).ConfigureAwait(false);
+        await ForgetAppBackupsAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetRequestsAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetSyncAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetMessagesAsync(name, cancellationToken).ConfigureAwait(false);
@@ -283,10 +302,18 @@ public sealed partial class LanternServer
             await activity.ForgetAsync(name, cancellationToken).ConfigureAwait(false);
         }
 
-        _hub?.Wake(); // its streams end now
+        if (_telemetry is { } telemetry)
+        {
+            await telemetry.ForgetAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+
+        _hub?.Forget(name); // its streams end now
     }
 
-    /// <summary>Revokes the tokens of <paramref name="account"/> that a pairing approved and no device has collected yet.</summary>
+    /// <summary>
+    /// Refuses the pairings approved for <paramref name="account"/> that no device has collected yet, and revokes their tokens,
+    /// which a store that ties the devices to their account has already let go.
+    /// </summary>
     private async Task RevokePairingTokensOfAsync(string account, CancellationToken ct)
     {
         if (_gate is not { } gate)
@@ -294,24 +321,22 @@ public sealed partial class LanternServer
             return;
         }
 
-        List<(Entry Entry, string Token)> approved;
+        var tokens = new List<string>();
         lock (gate.Table)
         {
-            approved = [.. gate.Table.Entries.Values.Where(e => e.Phase is Approved).Select(e => (e, ((Approved)e.Phase).Token))];
-        }
-
-        foreach (var (entry, token) in approved)
-        {
-            var hash = TokenStore.Hash(token);
-            var record = await gate.Auth.Tokens.FindAsync(hash, ct).ConfigureAwait(false);
-            if (record is not null && record.Account == account)
+            foreach (var entry in gate.Table.Entries.Values)
             {
-                await gate.Auth.Tokens.RevokeAsync(hash, ct).ConfigureAwait(false);
-                lock (gate.Table)
+                if (entry.Phase is Approved approved && approved.Account == account)
                 {
+                    tokens.Add(approved.Token);
                     entry.Phase = Refused.Instance;
                 }
             }
+        }
+
+        foreach (var token in tokens)
+        {
+            await gate.Auth.Tokens.RevokeAsync(TokenStore.Hash(token), ct).ConfigureAwait(false);
         }
     }
 

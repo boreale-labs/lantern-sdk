@@ -120,6 +120,24 @@ describe("TS-4: the limiters", () => {
     assert.equal(seen.length, 1);
     assert.match(seen[0] ?? "", /remote/);
   });
+
+  test("a fetch handler without `remote` says so on the console where there is no Node process", () => {
+    const { process: node } = globalThis;
+    const { warn } = console;
+    const seen: string[] = [];
+    console.warn = (text: string) => void seen.push(text);
+    try {
+      for (const none of [undefined, {}]) {
+        Object.defineProperty(globalThis, "process", { value: none, configurable: true, writable: true });
+        fetchHandler({ bodyLimit: 10 } as unknown as LanternApp);
+      }
+    } finally {
+      Object.defineProperty(globalThis, "process", { value: node, configurable: true, writable: true });
+      console.warn = warn;
+    }
+    assert.equal(seen.length, 2);
+    assert.match(seen[0] ?? "", /remote/);
+  });
 });
 
 describe("nonces per key", () => {

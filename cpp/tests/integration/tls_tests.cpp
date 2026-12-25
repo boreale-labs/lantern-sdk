@@ -4,8 +4,13 @@
 // sends before pairing (SPEC.md § 5.3). Fictional library, as everywhere.
 #include <doctest.h>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -100,6 +105,76 @@ TEST_CASE("tls: the server's key pinned: the library, a download; a wrong pin re
     CHECK(refused.error().category() == Category::refused);
     trust.pin(server_spki());
     CHECK(client->apps(query));
+}
+
+TEST_CASE("tls: a body read a piece at a time, sent whole; its source's error is the one returned")
+{
+    class Counting final : public UploadSource
+    {
+      public:
+        std::uint64_t fails_at = UINT64_MAX;
+        std::size_t largest    = 0;
+        Result<void> read(std::uint64_t offset, std::span<std::byte> out) override
+        {
+            if (offset + out.size() > fails_at)
+                return fail(Category::storage, "the card was taken out");
+            largest = std::max(largest, out.size());
+            for (std::size_t i = 0; i < out.size(); ++i)
+                out[i] = static_cast<std::byte>((offset + i) % 251);
+            return {};
+        }
+    } source;
+    class Answer final : public ResponseHandler
+    {
+      public:
+        std::string body;
+        bool on_status(std::uint16_t) override { return true; }
+        bool on_header(std::string_view, std::string_view) override { return true; }
+        bool on_body(std::span<const std::byte> chunk) override
+        {
+            body.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+            return true;
+        }
+    };
+    constexpr std::size_t size = 3000001;
+    Sha256 hash;
+    for (std::size_t i = 0; i < size; ++i)
+    {
+        const std::array<std::byte, 1> one { static_cast<std::byte>(i % 251) };
+        hash.update(std::span<const std::byte>(one));
+    }
+    const auto expected = to_hex(hash.finish());
+
+    posix::SystemRandom random;
+    ServerTrust trust;
+    trust.pin(server_spki());
+    auto transport = test::make_tls_transport(&trust, {}, random);
+    REQUIRE(transport);
+    CHECK(transport->streams_bodies());
+    const std::string url = env("LANTERN_TEST_TLS_ECHO") + "/";
+    const std::array<Header, 1> headers { Header { "Content-Type", "application/octet-stream" } };
+    Request request;
+    request.method      = Method::post;
+    request.url         = url;
+    request.headers     = headers;
+    request.source      = &source;
+    request.source_size = size;
+    Answer answer;
+    REQUIRE(transport->send(request, answer));
+    CHECK(answer.body == "3000001 " + std::string(expected.data(), expected.size()));
+    CHECK(source.largest <= std::size_t { 64 } * 1024);
+
+    source.fails_at = 1000000;
+    Answer none;
+    const auto failed = transport->send(request, none);
+    REQUIRE_FALSE(failed);
+    CHECK(failed.error().category() == Category::storage);
+    CHECK(none.body.empty());
+    // The transport still serves
+    source.fails_at = UINT64_MAX;
+    Answer again;
+    REQUIRE(transport->send(request, again));
+    CHECK(again.body == answer.body);
 }
 
 TEST_CASE("tls: the adapter offers nothing older than TLS 1.2 (L-2-9)")
@@ -248,4 +323,99 @@ TEST_CASE(
         REQUIRE_FALSE(sent);
         CHECK(sent.error().category() == Category::refused);
     }
+}
+
+TEST_CASE("tls: a mirror's connection asks the CA store, not the server's pin (SPEC.md 19.7, L-19.7-6)")
+{
+    posix::SystemRandom random;
+    // The server's own key pinned: a mirror that shows it is not vouched for by that
+    ServerTrust trust;
+    trust.pin(server_spki());
+    const std::string target = env("LANTERN_TEST_TLS") + "/";
+    const auto ask           = [&](Transport& transport, bool by_ca)
+    {
+        StatusHandler handler;
+        Request request;
+        request.url      = target;
+        request.by_ca    = by_ca;
+        request.patience = std::chrono::seconds(10);
+        const auto sent  = transport.send(request, handler);
+        CHECK(sent.has_value() == (handler.status != 0));
+        return sent.has_value();
+    };
+    const auto nobody = test::make_tls_transport(&trust, {}, random);
+    REQUIRE(nobody);
+    CHECK(ask(*nobody, false)); // the server
+    CHECK_FALSE(ask(*nobody, true)); // a mirror at the same address, over a connection of its own
+    CHECK(ask(*nobody, false));
+
+    // Vouched for by a CA, and another key than the server's
+    Digest other = server_spki();
+    other[0] ^= 0x80U;
+    trust.pin(other);
+    const auto vouched = test::make_tls_transport(&trust, "tls-cert.pem", random);
+    REQUIRE(vouched);
+    CHECK_FALSE(ask(*vouched, false));
+    if (test::tls_checks_ip_names())
+        CHECK(ask(*vouched, true));
+}
+
+namespace
+{
+
+// What a mirror's connection shows once the CA store vouched for it.
+class Witness final : public ConnectionCheck
+{
+  public:
+    bool accepts   = true;
+    unsigned calls = 0;
+    Digest shown {};
+    bool accept(std::span<const std::uint8_t> spki_der) override
+    {
+        ++calls;
+        shown = Sha256::of(std::as_bytes(spki_der));
+        return accepts;
+    }
+};
+
+} // namespace
+
+TEST_CASE("tls: a mirror's key is shown before the request leaves, after the CA store's word (L-27.6-3)")
+{
+    posix::SystemRandom random;
+    ServerTrust trust;
+    trust.pin(server_spki());
+    const std::string target = env("LANTERN_TEST_TLS") + "/";
+    Witness witness;
+    const auto ask = [&](Transport& transport)
+    {
+        StatusHandler handler;
+        Request request;
+        request.url     = target;
+        request.by_ca   = true;
+        request.witness = &witness;
+        const auto sent = transport.send(request, handler);
+        CHECK(sent.has_value() == (handler.status != 0));
+        return sent.has_value();
+    };
+    // Nobody vouches for this key: the witness cannot make up for it
+    const auto nobody = test::make_tls_transport(&trust, {}, random);
+    REQUIRE(nobody);
+    CHECK_FALSE(ask(*nobody));
+
+    if (!test::tls_checks_ip_names())
+        return;
+    const auto vouched = test::make_tls_transport(&trust, "tls-cert.pem", random);
+    REQUIRE(vouched);
+    // At each request, on a connection that was kept too
+    for (unsigned i = 1; i <= 2; ++i)
+    {
+        witness.calls = 0;
+        witness.shown = {};
+        CHECK(ask(*vouched));
+        CHECK(witness.calls == 1);
+        CHECK(witness.shown == server_spki());
+    }
+    witness.accepts = false;
+    CHECK_FALSE(ask(*vouched));
 }

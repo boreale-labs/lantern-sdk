@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-state.json",
+  "title": "What became of a game left for a console",
+  "description": "PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "state": {
+      "enum": [
+        "seen",
+        "queued",
+        "installed",
+        "declined",
+        "failed"
+      ]
+    },
+    "reason": {
+      "$ref": "common.json#/$defs/pickup_reason"
+    }
+  },
+  "required": [
+    "schema",
+    "state"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "properties": {
+          "reason": false
+        }
+      }
+    }
+  ]
+}

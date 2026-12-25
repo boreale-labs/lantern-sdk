@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -29,12 +32,41 @@ struct Transfer
 {
     ResponseHandler* handler = nullptr;
     ServerTrust* trust       = nullptr;
-    ConnectionCheck* check   = nullptr; // a peer's connection (SPEC.md § 19.6)
+    ConnectionCheck* check   = nullptr; // a peer's connection (SPEC.md § 19.6), or a mirror's (§ 27.4)
     CURL* handle             = nullptr;
     bool informational       = false; // headers of a 1xx answer, skipped
     bool stopped             = false; // the handler asked to stop
     bool key_refused         = false;
+    // A body read a piece at a time (Request::source)
+    UploadSource* source      = nullptr;
+    std::uint64_t source_size = 0;
+    std::uint64_t source_at   = 0;
+    std::optional<Error> source_error;
+    // Request::patience, from the first byte of the answer on: since when
+    // nothing whole came of it, neither its headers nor bytes of its body
+    std::chrono::milliseconds patience { 0 };
+    std::optional<std::chrono::steady_clock::time_point> useful;
+    bool dripped = false;
 };
+
+// Called about once a second and at each read: libcurl only counts bytes, so
+// headers or a chunk's line that come one at a time look alive to it.
+int on_progress(
+    void* user, curl_off_t /*down_total*/, curl_off_t /*down*/, curl_off_t /*up_total*/, curl_off_t /*up*/)
+{
+    auto& transfer = *static_cast<Transfer*>(user);
+    const auto now = std::chrono::steady_clock::now();
+    if (!transfer.useful)
+    {
+        curl_off_t first = 0;
+        curl_easy_getinfo(transfer.handle, CURLINFO_STARTTRANSFER_TIME_T, &first);
+        if (first > 0)
+            transfer.useful = now;
+        return 0;
+    }
+    transfer.dripped = now - *transfer.useful > transfer.patience;
+    return transfer.dripped ? 1 : 0;
+}
 
 bool ascii_digit(char c) noexcept
 {
@@ -75,8 +107,13 @@ std::size_t on_header_line(char* data, std::size_t size, std::size_t count, void
         }
         return length;
     }
-    if (transfer.informational || line.empty())
+    if (transfer.informational)
         return length;
+    if (line.empty())
+    {
+        transfer.useful = std::chrono::steady_clock::now(); // the headers are whole
+        return length;
+    }
     const std::size_t colon = line.find(':');
     if (colon == std::string_view::npos)
         return length;
@@ -97,7 +134,36 @@ std::size_t on_body(char* data, std::size_t size, std::size_t count, void* user)
         transfer.stopped = true;
         return 0;
     }
+    transfer.useful = std::chrono::steady_clock::now(); // the app's own time is not the server's
     return length;
+}
+
+std::size_t on_source(char* buffer, std::size_t size, std::size_t count, void* user)
+{
+    auto& transfer    = *static_cast<Transfer*>(user);
+    const auto length = static_cast<std::size_t>(
+        std::min<std::uint64_t>(size * count, transfer.source_size - transfer.source_at));
+    if (length == 0)
+        return 0;
+    if (auto got
+        = transfer.source->read(transfer.source_at, std::as_writable_bytes(std::span(buffer, length)));
+        !got)
+    {
+        transfer.source_error = got.error();
+        return CURL_READFUNC_ABORT;
+    }
+    transfer.source_at += length;
+    return length;
+}
+
+// libcurl sends the body again, from its start, when a connection it reused was closed under it.
+int on_source_seek(void* user, curl_off_t offset, int origin)
+{
+    auto& transfer = *static_cast<Transfer*>(user);
+    if (origin != SEEK_SET || offset < 0 || std::cmp_greater(offset, transfer.source_size))
+        return CURL_SEEKFUNC_FAIL;
+    transfer.source_at = static_cast<std::uint64_t>(offset);
+    return CURL_SEEKFUNC_OK;
 }
 
 // The leaf certificate, in PEM, as libcurl's certinfo gives it.
@@ -124,7 +190,7 @@ int on_connected(
     auto& transfer = *static_cast<Transfer*>(user);
     if (transfer.check != nullptr)
     {
-        // A peer's connection is never a kept one (send() forbids it), so a
+        // Such a connection is never a kept one (send() forbids it), so a
         // certificate is always there to show
         const auto shown = leaf_pem(transfer.handle);
         const auto cert  = shown ? pem_certificate(*shown)
@@ -264,15 +330,18 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
             return fail(Category::memory, "libcurl could not hold the headers");
     }
     // No 100-continue round trip, and no Content-Type of libcurl's own
-    if (!headers.add("Expect:") || (request.body.empty() && !headers.add("Content-Type:")))
+    if (!headers.add("Expect:")
+        || (request.body.empty() && request.source == nullptr && !headers.add("Content-Type:")))
         return fail(Category::memory, "libcurl could not hold the headers");
 
     const std::string target(request.url);
     Transfer transfer;
     transfer.handler = &handler;
-    transfer.trust   = request.check != nullptr ? nullptr : options_.trust;
+    transfer.trust   = request.check != nullptr || request.by_ca ? nullptr : options_.trust;
     transfer.check   = request.check;
-    transfer.handle  = handle;
+    if (transfer.check == nullptr && request.by_ca)
+        transfer.check = request.witness;
+    transfer.handle = handle;
 
     curl_easy_setopt(handle, CURLOPT_URL, target.c_str());
     curl_easy_setopt(handle, CURLOPT_PROTOCOLS_STR, "https,http");
@@ -283,9 +352,22 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     curl_easy_setopt(handle, CURLOPT_HEADERDATA, &transfer);
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &transfer);
-    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(options_.connect_timeout.count()));
+    auto connect_timeout = options_.connect_timeout;
+    auto stall_timeout   = options_.stall_timeout;
+    if (request.patience.count() > 0)
+    {
+        connect_timeout = std::min(connect_timeout, request.patience);
+        stall_timeout   = std::min(stall_timeout, std::chrono::ceil<std::chrono::seconds>(request.patience));
+        transfer.patience = request.patience;
+        curl_easy_setopt(handle, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(handle, CURLOPT_XFERINFOFUNCTION, on_progress);
+        curl_easy_setopt(handle, CURLOPT_XFERINFODATA, &transfer);
+    }
+    if (request.within.count() > 0)
+        curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS, static_cast<long>(request.within.count()));
+    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(connect_timeout.count()));
     curl_easy_setopt(handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(handle, CURLOPT_LOW_SPEED_TIME, static_cast<long>(options_.stall_timeout.count()));
+    curl_easy_setopt(handle, CURLOPT_LOW_SPEED_TIME, static_cast<long>(stall_timeout.count()));
     if (!ca_file_.empty())
         curl_easy_setopt(handle, CURLOPT_CAINFO, ca_file_.c_str());
 
@@ -304,7 +386,19 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
         {
             const std::string method(method_name(request.method));
             curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, method.c_str()); // copied too
-            if (request.method != Method::delete_ || !request.body.empty())
+            if (request.source != nullptr)
+            {
+                transfer.source      = request.source;
+                transfer.source_size = request.source_size;
+                curl_easy_setopt(handle, CURLOPT_POST, 1L);
+                curl_easy_setopt(
+                    handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.source_size));
+                curl_easy_setopt(handle, CURLOPT_READFUNCTION, on_source);
+                curl_easy_setopt(handle, CURLOPT_READDATA, &transfer);
+                curl_easy_setopt(handle, CURLOPT_SEEKFUNCTION, on_source_seek);
+                curl_easy_setopt(handle, CURLOPT_SEEKDATA, &transfer);
+            }
+            else if (request.method != Method::delete_ || !request.body.empty())
             {
                 curl_easy_setopt(
                     handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
@@ -319,12 +413,16 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     // to the TLS library
     curl_easy_setopt(handle, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
 
-    if (request.check != nullptr)
+    if (transfer.check != nullptr)
     {
         // A peer's key (SPEC.md § 19.6): the check decides, whatever the CA
-        // store says, on a connection of its own with a full handshake
-        curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0L);
-        curl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 0L);
+        // store says, on a connection of its own with a full handshake. A
+        // witness is asked once libcurl checked the chain and the name
+        if (request.check != nullptr)
+        {
+            curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0L);
+            curl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 0L);
+        }
         curl_easy_setopt(handle, CURLOPT_CERTINFO, 1L);
         curl_easy_setopt(handle, CURLOPT_SSL_SESSIONID_CACHE, 0L);
         curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, 1L);
@@ -332,7 +430,7 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
         curl_easy_setopt(handle, CURLOPT_PREREQFUNCTION, on_connected);
         curl_easy_setopt(handle, CURLOPT_PREREQDATA, &transfer);
     }
-    else if (options_.trust != nullptr)
+    else if (transfer.trust != nullptr)
     {
         // The server's key (SPEC.md § 5.3)
         const ServerTrust::Mode mode = options_.trust->mode();
@@ -357,11 +455,15 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     const CURLcode code = curl_easy_perform(handle);
     if (transfer.key_refused)
         return fail(Category::refused,
-            request.check != nullptr
+            transfer.check != nullptr
                 ? "the peer's key was not accepted (SPEC.md 19.6)"
                 : "the server's key is not the one pinned, or no CA vouches for it (SPEC.md 5.3)");
+    if (transfer.source_error)
+        return std::unexpected(*transfer.source_error);
     if (transfer.stopped || code == CURLE_OK)
         return {};
+    if (transfer.dripped)
+        return fail(Category::transport, "an answer that drips");
     switch (code)
     {
         case CURLE_PEER_FAILED_VERIFICATION:

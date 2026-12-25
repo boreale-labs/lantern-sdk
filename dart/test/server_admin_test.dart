@@ -282,6 +282,28 @@ void main() {
       expect(answer.json['code'], 'account_frozen');
     });
 
+    test('a device held back is answered as a frozen account', () async {
+      for (final (id, suspended) in [('d_back', true), ('d_other', false)]) {
+        running.tokens.insert(
+          tokenHash('tok_$id'),
+          TokenRecord(
+            id: id,
+            account: 'mila',
+            device: id,
+            scopes: const ['library', 'account'],
+            created: 0,
+            suspended: suspended,
+          ),
+        );
+      }
+      final refused = await call('GET', '/apps', 'tok_d_back');
+      expect(refused.status, 403);
+      expect(refused.json['code'], 'account_frozen');
+      // Its name changes nothing of that, nor its last use
+      expect((await call('GET', '/apps', 'tok_d_back')).status, 403);
+      expect((await call('GET', '/apps', 'tok_d_other')).status, 200);
+    });
+
     test(
       'deleted, take their backups, requests and devices with them',
       () async {

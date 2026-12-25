@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <system_error>
 
 #include <lantern/byte_range.hpp>
@@ -12,27 +13,23 @@
 #include <lantern/discovery.hpp>
 #include <lantern/encoding.hpp>
 #include <lantern/json.hpp>
+#include <lantern/offline.hpp>
+
+#include "statement_internal.hpp"
 
 namespace lantern
 {
+
+using detail::base64url_decode;
+using detail::canonical_number;
+using detail::hex_digits;
+using detail::is_uuid;
+using detail::take;
 
 namespace
 {
 
 constexpr std::string_view purpose = "lantern-grant-1";
-
-bool hex_digits(std::string_view text) noexcept
-{
-    return std::ranges::all_of(text,
-        [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); });
-}
-
-bool is_uuid(std::string_view text) noexcept
-{
-    return text.size() == 36 && text[8] == '-' && text[13] == '-' && text[18] == '-' && text[23] == '-'
-        && hex_digits(text.substr(0, 8)) && hex_digits(text.substr(9, 4)) && hex_digits(text.substr(14, 4))
-        && hex_digits(text.substr(19, 4)) && hex_digits(text.substr(24));
-}
 
 // Four decimal parts of 0 to 255, without leading zeros: an IPv4 address.
 std::optional<std::array<unsigned, 4>> ipv4(std::string_view host) noexcept
@@ -72,62 +69,6 @@ std::optional<unsigned> ipv6_first(std::string_view host) noexcept
     if (result.ec != std::errc {} || result.ptr != first.data() + first.size())
         return std::nullopt;
     return value;
-}
-
-// "123", without sign or leading zero.
-std::optional<std::uint64_t> canonical_number(std::string_view text) noexcept
-{
-    if (text.empty() || text.size() > 20 || (text.size() > 1 && text.front() == '0'))
-        return std::nullopt;
-    std::uint64_t value = 0;
-    const auto result   = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (result.ec != std::errc {} || result.ptr != text.data() + text.size())
-        return std::nullopt;
-    return value;
-}
-
-// base64url without padding into `out`: the bytes written, nothing for a
-// text that is not canonical (bits left over that are not zero) or too long.
-std::optional<std::size_t> base64url_decode(std::string_view text, std::span<std::uint8_t> out) noexcept
-{
-    std::size_t size  = 0;
-    std::uint32_t acc = 0;
-    unsigned bits     = 0;
-    for (const char c : text)
-    {
-        std::uint32_t value = 0;
-        if (c >= 'A' && c <= 'Z')
-            value = static_cast<std::uint32_t>(c - 'A');
-        else if (c >= 'a' && c <= 'z')
-            value = static_cast<std::uint32_t>(c - 'a' + 26);
-        else if (c >= '0' && c <= '9')
-            value = static_cast<std::uint32_t>(c - '0' + 52);
-        else if (c == '-' || c == '_')
-            value = c == '-' ? 62U : 63U;
-        else
-            return std::nullopt;
-        acc = (acc << 6U) | value;
-        bits += 6;
-        if (bits >= 8)
-        {
-            bits -= 8;
-            if (size == out.size())
-                return std::nullopt;
-            out[size++] = static_cast<std::uint8_t>(acc >> bits);
-            acc &= (1U << bits) - 1U;
-        }
-    }
-    if (acc != 0 || bits >= 6)
-        return std::nullopt;
-    return size;
-}
-
-bool take(std::string_view& text, std::string_view prefix) noexcept
-{
-    if (!text.starts_with(prefix))
-        return false;
-    text.remove_prefix(prefix.size());
-    return true;
 }
 
 Error refused(std::string_view why)
@@ -414,6 +355,14 @@ constexpr std::string_view problem_416
 constexpr std::string_view problem_429
     = R"({"schema":1,"type":"https://lantern.boreale.dev/errors/slow-down","title":"Slow down","status":429,"code":"slow_down","detail":"Too many requests or downloads at once.","language":"en"})";
 
+// The same whatever is wrong with a permit (L-27.4-8)
+constexpr std::string_view problem_permit
+    = R"({"schema":1,"type":"https://lantern.boreale.dev/errors/forbidden","title":"Forbidden","status":403,"code":"forbidden","detail":"A permit of this holder's server that lists this file, with its proof, signed by its device for this holder (SPEC.md 27.4).","language":"en"})";
+constexpr std::string_view problem_index
+    = R"({"schema":1,"type":"https://lantern.boreale.dev/errors/not-found","title":"Not found","status":404,"code":"not_found","detail":"This peer has no chunk index of that file.","language":"en"})";
+constexpr std::string_view problem_card
+    = R"({"schema":1,"type":"https://lantern.boreale.dev/errors/not-found","title":"Not found","status":404,"code":"not_found","detail":"This peer has no card of that server.","language":"en"})";
+
 PeerAnswer problem(std::uint16_t status, std::string_view body, std::uint32_t retry_after = 0)
 {
     PeerAnswer answer;
@@ -421,6 +370,35 @@ PeerAnswer problem(std::uint16_t status, std::string_view body, std::uint32_t re
     answer.body        = body;
     answer.retry_after = retry_after;
     return answer;
+}
+
+// "Fri, 25 Dec 2026 08:00:00 GMT" (RFC 9110 § 5.6.7), put where `text` puts it.
+template <typename Text> std::string_view http_date(const Text& text, std::int64_t time)
+{
+    using namespace std::chrono;
+    const sys_seconds at { seconds(time) };
+    const auto day = floor<days>(at);
+    const year_month_day date(day);
+    const hh_mm_ss clock(at - day);
+    constexpr std::string_view names  = "SunMonTueWedThuFriSat";
+    constexpr std::string_view months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    std::array<char, 29> out {};
+    std::ranges::copy(std::string_view("Xxx, 00 Xxx 0000 00:00:00 GMT"), out.begin());
+    const auto put = [&out](std::size_t to, std::string_view what)
+    { std::ranges::copy(what, out.begin() + static_cast<std::ptrdiff_t>(to)); };
+    const auto digits = [&out](std::size_t to, std::size_t width, std::int64_t value)
+    {
+        for (std::size_t i = width; i-- > 0; value /= 10)
+            out[to + i] = static_cast<char>('0' + (value % 10));
+    };
+    put(0, names.substr(std::size_t { weekday(day).c_encoding() } * 3, 3));
+    digits(5, 2, unsigned { date.day() });
+    put(8, months.substr((std::size_t { unsigned { date.month() } } - 1) * 3, 3));
+    digits(12, 4, int { date.year() });
+    digits(17, 2, clock.hours().count());
+    digits(20, 2, clock.minutes().count());
+    digits(23, 2, clock.seconds().count());
+    return text(std::string_view(out.data(), out.size()));
 }
 
 std::size_t write_number(std::span<char> out, std::uint64_t value) noexcept
@@ -451,6 +429,15 @@ std::span<const Header> PeerAnswer::headers() noexcept
         return out;
     };
     const bool file = status == 200 || status == 206 || (status == 416 && size != 0);
+    if (date)
+        headers_[count++] = { "Date", http_date(text, *date) };
+    if (!document.empty() || (index && status == 200))
+    {
+        headers_[count++] = { "Content-Type", "application/json" };
+        headers_[count++] = { "Content-Length", number(document.empty() ? length : document.size()) };
+        headers_[count++] = { "Cache-Control", "no-store" };
+        return { headers_.data(), count };
+    }
     if (!body.empty())
     {
         headers_[count++] = { "Content-Type", "application/problem+json" };
@@ -570,26 +557,117 @@ PeerAnswer PeerGate::handle(const PeerRequest& request)
         return problem(429, problem_429, 1);
     if (request.method != "GET" && request.method != "HEAD")
         return problem(405, problem_405);
-    // <base>/v1/blobs/sha256/<hex>, and nothing else
+    // <base>/v1/blobs/sha256/<hex>, and with a holder the chunk indexes and its card
     std::string_view path = request.target.substr(0, request.target.find('?'));
-    if (!take(path, limits_.base) || !take(path, "/v1/blobs/sha256/"))
+    if (!take(path, limits_.base))
         return problem(404, problem_404);
-    const auto sha256 = digest_from_hex(path);
+    if (offline_ != nullptr && take(path, "/v1/offline/cards/"))
+        return give_card(path);
+    const bool index = offline_ != nullptr && take(path, "/v1/chunks/sha256/");
+    if (!index && !take(path, "/v1/blobs/sha256/"))
+        return problem(404, problem_404);
+    const auto sha256 = path.size() == 64 ? digest_from_hex(path) : std::nullopt;
     if (!sha256)
         return problem(404, problem_404);
+    if (offline_ != nullptr && !request.permit.empty() && request.grant.empty())
+        return on_permit(request, *sha256, index);
     const auto claims = verify_grant(request.grant, *sha256, now, servers_);
     if (!claims)
         return problem(403, problem_403);
     const auto size = files_->size_of(*sha256);
+    if (index)
+        return give_index(request, *sha256);
     if (!size || *size != claims->size)
         return problem(404, problem_404);
+    return give(request, *sha256, *size);
+}
 
+PeerAnswer PeerGate::give_card(std::string_view uid) const
+{
+    const String card = offline_->card();
+    if (card.empty() || uid != offline_->server_uid())
+        return problem(404, problem_card);
     PeerAnswer answer;
-    answer.sha256  = *sha256;
-    answer.size    = *size;
+    answer.status = 200;
+    json::Writer w(answer.document);
+    w.begin_object();
+    w.key("schema");
+    w.number(known_schema);
+    w.key("card");
+    w.string(card);
+    w.end_object();
+    return answer;
+}
+
+PeerAnswer PeerGate::on_permit(const PeerRequest& request, const Digest& sha256, bool index)
+{
+    const auto answer = [&]
+    {
+        // The address it came from, not the Host it names, says whether it
+        // stayed on this device (L-27.4-9)
+        if (!request.tls && !is_loopback_host(request.remote_address))
+            return problem(403, problem_permit);
+        // A proxy on this device, which holds the certificate of that name (L-27.4-11)
+        String url(request.tls || offline_->fronted(request.host) ? "https://" : "http://");
+        url.append(request.host);
+        url.append(request.target);
+        const OfflineRefusal why = offline_->check({
+            .method          = request.method,
+            .url             = url,
+            .sha256          = sha256,
+            .permit          = request.permit,
+            .proof           = request.proof,
+            .holder          = request.holder,
+            .signature_input = request.signature_input,
+            .signature       = request.signature,
+        });
+        if (why == OfflineRefusal::busy)
+            return problem(429, problem_429, 60);
+        if (why != OfflineRefusal::none)
+            return problem(403, problem_permit);
+        // It passed: only now is it told what this holder has
+        if (!index)
+        {
+            const auto size = files_->size_of(sha256);
+            return size ? give(request, sha256, *size) : problem(404, problem_404);
+        }
+        return give_index(request, sha256);
+    };
+    PeerAnswer out = answer();
+    out.date       = offline_->now();
+    return out;
+}
+
+PeerAnswer PeerGate::give_index(const PeerRequest& request, const Digest& sha256)
+{
+    const auto size = files_->index_size_of(sha256);
+    if (!size)
+        return problem(404, problem_index);
+    PeerAnswer out;
+    out.status = 200;
+    out.sha256 = sha256;
+    out.index  = true;
+    out.length = *size;
+    out.size   = *size;
+    if (request.method == "HEAD")
+        return out;
+    // As a file: a client that reads slowly holds what the app read (L-19.4-4)
+    if (active_ >= limits_.slots)
+        return problem(429, problem_429, 5);
+    ++active_;
+    out.slot  = true;
+    out.serve = *size != 0;
+    return out;
+}
+
+PeerAnswer PeerGate::give(const PeerRequest& request, const Digest& sha256, std::uint64_t size)
+{
+    PeerAnswer answer;
+    answer.sha256  = sha256;
+    answer.size    = size;
     answer.status  = 200;
-    answer.length  = *size;
-    const auto hex = to_hex(*sha256);
+    answer.length  = size;
+    const auto hex = to_hex(sha256);
     std::array<char, 34> etag {};
     etag.front() = '"';
     std::copy_n(hex.begin(), 32, etag.begin() + 1);
@@ -597,11 +675,11 @@ PeerAnswer PeerGate::handle(const PeerRequest& request)
     if (!request.range.empty()
         && (request.if_range.empty() || request.if_range == std::string_view(etag.data(), etag.size())))
     {
-        const RangeParse range = parse_range_header(request.range, *size);
+        const RangeParse range = parse_range_header(request.range, size);
         if (range.verdict == RangeVerdict::unsatisfiable)
         {
             PeerAnswer out = problem(416, problem_416);
-            out.size       = *size;
+            out.size       = size;
             return out;
         }
         if (range.verdict == RangeVerdict::satisfiable)

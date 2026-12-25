@@ -42,6 +42,16 @@ pub trait DownloadSink {
     ///
     /// When the sink cannot be cleared.
     fn reset(&mut self) -> Result<()>;
+    /// Keeps the first `size` bytes it holds and drops the others; `false`,
+    /// the default, for a sink that cannot, which is then
+    /// [`reset`](Self::reset) and read again from the start.
+    ///
+    /// # Errors
+    ///
+    /// When the sink cannot be written.
+    fn truncate(&mut self, _size: u64) -> Result<bool> {
+        Ok(false)
+    }
     /// Keeps what it holds as the file.
     ///
     /// # Errors
@@ -92,6 +102,11 @@ impl DownloadSink for MemorySink {
         self.data.clear();
         self.done = false;
         Ok(())
+    }
+    fn truncate(&mut self, size: u64) -> Result<bool> {
+        self.data
+            .truncate(usize::try_from(size).unwrap_or(usize::MAX));
+        Ok(true)
     }
     fn commit(&mut self) -> Result<()> {
         self.done = true;
@@ -152,6 +167,10 @@ impl DownloadSink for FileSink {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io(&e)),
         }
+    }
+    fn truncate(&mut self, size: u64) -> Result<bool> {
+        crate::fsafe::truncate_part(&self.part, size).map_err(|e| io(&e))?;
+        Ok(true)
     }
     fn commit(&mut self) -> Result<()> {
         crate::fsafe::commit(&self.part, &self.path).map_err(|e| io(&e))

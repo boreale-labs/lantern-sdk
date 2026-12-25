@@ -14,7 +14,7 @@ public sealed class StoreSchemaException : LanternException
         Known = known;
     }
 
-    /// <summary>What the file keeps: <c>activity</c> or <c>messages</c>.</summary>
+    /// <summary>What the file keeps: <c>accounts</c>, <c>activity</c>, <c>messages</c>, <c>requests</c>, <c>sync</c> or <c>telemetry</c>.</summary>
     public string What { get; }
 
     /// <summary>The file's schema.</summary>

@@ -56,7 +56,8 @@ class RequestRoutes(AppBase):
             raise bad_request("platform is a platform's name (SPEC.md § 4.3).")
         if not title_id_ok(platform, doc.title_id):
             raise bad_request(f"title_id is not a title id of {platform}.")
-        store = self._request_store()
+        store, view = self._request_store(), self.view_of(account)
+        named = view is None or view.title(platform, doc.title_id)  # else as of a game the library does not have
         with self._requests_lock:
             mine = store.requests(owner)
             same = next(
@@ -73,7 +74,7 @@ class RequestRoutes(AppBase):
                 title_id=doc.title_id,
                 status="open",
                 created=utc(),
-                name=self.title_name(platform, doc.title_id),
+                name=self.title_name(platform, doc.title_id) if named else None,
             )
             store.add(made)
         self._request_event(made)

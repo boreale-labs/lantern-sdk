@@ -12,13 +12,17 @@ folder, then starts reference servers on it (python3 -m server):
   port of its own (SPEC.md § 4.1);
 - a private one, paired as a console would (spec/tools/pair_for_ci.py),
   whose token holds every scope and is bound to a device key (§ 5.4);
+- a copy of it, that knows the same token and key, whose rankings need one
+  account (§ 5.10) and hold nothing yet;
 - a reference peer (spec/server/peer.py, § 19.4) holding the library's
   files, with the public server's grants, answering discovery for peers on
   a UDP port of its own;
 - the library exported as a static library (§ 21), served as plain files
   by `python3 -m http.server`;
 - with --tls, a public one over HTTPS, with a self-signed certificate made
-  for the run (openssl), for the TLS adapters' pinning (§ 5.3);
+  for the run (openssl), for the TLS adapters' pinning (§ 5.3), and two
+  reference peers over HTTPS that take the private server's permits while
+  it is away (§ 27): a mirror, and a console of the same account;
 - with --hostile-server SCRIPT (or LANTERN_HOSTILE_SERVER), the shared
   malicious test server (python/tools/hostile_server.py): its scenarios
   from `SCRIPT --list`, each served alone (`SCRIPT NAME --port 0`, which
@@ -27,12 +31,19 @@ folder, then starts reference servers on it (python3 -m server):
   scenarios over plain HTTP; with it, those over TLS.
 
 The test binary reads LANTERN_TEST_PUBLIC, LANTERN_TEST_PRIVATE,
-LANTERN_TEST_TOKEN, LANTERN_TEST_KEY (the device key's seed, base64),
+LANTERN_TEST_RANKED (the copy of the private one), LANTERN_TEST_TOKEN, LANTERN_TEST_KEY (the device key's seed, base64),
 LANTERN_TEST_DISCOVERY_PORT, LANTERN_TEST_PEER (the peer's origin),
 LANTERN_TEST_PEER_DISCOVERY_PORT, LANTERN_TEST_STATIC (the static
 library's root URL) and LANTERN_TEST_STATIC_DIR (its folder), and with
 --tls LANTERN_TEST_TLS, LANTERN_TEST_TLS_SPKI (the SHA-256 of the
-certificate's SPKI, hex). The test binary runs in a folder made for the
+certificate's SPKI, hex) and LANTERN_TEST_TLS_ECHO (a server of that
+certificate that answers a POST with its body's length and SHA-256),
+LANTERN_TEST_MIRROR (its base URL) and, on a machine with an address on a private
+network, LANTERN_TEST_CONSOLE_HOST, LANTERN_TEST_CONSOLE_PORT and
+LANTERN_TEST_CONSOLE_UID.
+With --swap, when Python's `cryptography` is there, LANTERN_TEST_SWAP is a folder of
+backups of an app (§ 9.5) sealed by python/src/lantern; the test binary
+leaves its own there, which that library then opens. The test binary runs in a folder made for the
 run, where it finds tls-cert.pem (the certificate, PEM). A hostile run
 reads LANTERN_TEST_HOSTILE (the scenario's JSON line) and, in the folder
 made for that scenario, hostile.log (where the server logs each request it
@@ -41,15 +52,20 @@ happens. Standard library only, openssl for --tls, and the `cryptography`
 package for the hostile TLS scenarios.
 """
 import argparse
+import hashlib
+import http.server
+import ipaddress
 import json
 import os
 import random
+import shutil
 import signal
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -85,13 +101,32 @@ def wait_for(origin, process, seconds=30, context=None):
     sys.exit("run_server: the server did not answer in time")
 
 
-def wait_for_port(port, process, seconds=60):
+def lan_address():
+    """An address of this machine on a private network, where alone a console is asked for a file (SPEC.md § 27.5), or
+    None. LANTERN_LAN_ADDRESS names one that the routes do not show."""
+    named = os.environ.get("LANTERN_LAN_ADDRESS")
+    if named:
+        return named
+    for network in ("10.255.255.255", "172.31.255.255", "192.168.255.255"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((network, 9))  # a route, no packet
+                address = s.getsockname()[0]
+        except OSError:
+            continue
+        if any(ipaddress.ip_address(address) in ipaddress.ip_network(n)
+               for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            return address
+    return None
+
+
+def wait_for_port(port, process, seconds=60, host="127.0.0.1"):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if process.poll() is not None:
             sys.exit(f"run_server: a server stopped (exit {process.returncode})")
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1):
+            with socket.create_connection((host, port), timeout=1):
                 return
         except OSError:
             time.sleep(0.2)
@@ -101,9 +136,18 @@ def wait_for_port(port, process, seconds=60):
 def hostile_runs(script, command, env, tls, tmp):
     """Each scenario of the malicious server, served alone, the test binary run against it: the worst exit."""
     python = sys.executable
-    listed = subprocess.run([python, script, "--list"], capture_output=True, text=True, check=True, timeout=60)
+    def names(*options):
+        found = subprocess.run([python, script, "--list", *options], capture_output=True, text=True, check=True,
+                               timeout=60)
+        return json.loads(found.stdout)
+
+    # Those every library tests, and those only some do yet that hostile_tests.cpp answers
+    asked = {scenario["name"] for scenario in names()} | {
+        "message-image", "sources-hostile", "later-for-ever", "maintenance-hostile", "pickups-hostile", "queue-hostile"}
     worst = 0
-    for scenario in json.loads(listed.stdout):
+    for scenario in names("--all"):
+        if scenario["name"] not in asked:
+            continue
         if bool(scenario.get("tls")) != tls:
             continue
         name = scenario["name"]
@@ -139,6 +183,81 @@ def self_signed(folder):
     return cert, key
 
 
+class Echo(http.server.BaseHTTPRequestHandler):
+    """Answers a POST with its body's length and SHA-256: "<length> <hex>"."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        left = length = int(self.headers["Content-Length"])
+        digest = hashlib.sha256()
+        while left:
+            got = self.rfile.read(min(left, 65536))
+            if not got:  # the client stopped
+                self.close_connection = True
+                return
+            digest.update(got)
+            left -= len(got)
+        body = f"{length} {digest.hexdigest()}".encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def echo_over_tls(cert, key):
+    """Serves Echo with that certificate, until this script ends; its origin."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), Echo)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    server.handle_error = lambda *_: None  # a client that goes away is part of the test
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"https://127.0.0.1:{server.server_address[1]}"
+
+
+# What each language seals for the other (SPEC.md § 9.5): fictional, as everywhere.
+SWAP_HOMEBREW = "org.example.frostline"
+SWAP_KEY = bytes(range(32))
+
+
+def swap_content(seed, size):
+    return bytes((i * 31 + seed) % 253 for i in range(size))
+
+
+def python_sdk():
+    """lantern.e2e of this repository's Python library; None when it cannot seal here (no `cryptography`)."""
+    source = Path(__file__).resolve().parents[3] / "python" / "src"
+    try:
+        import cryptography  # noqa: F401
+    except ImportError:
+        return None
+    if not source.is_dir():
+        return None
+    sys.path.insert(0, str(source))
+    from lantern import e2e
+    return e2e
+
+
+def read_swapped(e2e, folder):
+    """Opens with the Python library what the tests sealed with the C++ one: 0, or 1 when one does not open."""
+    for name, size in (("small", 120), ("large", 200000)):
+        path = folder / f"cpp-{name}.bin"
+        try:
+            opened = e2e.decrypt(e2e.SaveKey(SWAP_KEY), path.read_bytes(), homebrew=SWAP_HOMEBREW)
+        except (OSError, e2e.RefusedBackup) as error:
+            sys.stderr.write(f"run_server: the Python library does not open {path.name}: {error}\n")
+            return 1
+        if opened != swap_content(11, size):
+            sys.stderr.write(f"run_server: {path.name} opens to something else\n")
+            return 1
+    print("run_server: the Python library opened the C++ library's backups")
+    return 0
+
+
 def stop(pid):
     try:
         os.killpg(pid, signal.SIGTERM)
@@ -154,6 +273,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Integration tests against the reference server.")
     p.add_argument("--spec", required=True, help="the specification's folder (the submodule spec/)")
     p.add_argument("--tls", action="store_true", help="also a public server over HTTPS, self-signed")
+    p.add_argument("--swap", action="store_true",
+                   help="also exchange an app's backups with the Python library, both ways")
     p.add_argument("--hostile-server", default=os.environ.get("LANTERN_HOSTILE_SERVER"),
                    help="a malicious test server's script, started as python3 SCRIPT --port N")
     args = p.parse_args(argv[:split])
@@ -198,6 +319,7 @@ def main(argv=None):
                 sys.path.insert(0, str(spec))
                 from server import lantern_server
                 env["LANTERN_TEST_TLS"] = f"https://127.0.0.1:{tls_port}"
+                env["LANTERN_TEST_TLS_ECHO"] = echo_over_tls(cert, key)
                 env["LANTERN_TEST_TLS_SPKI"] = lantern_server.spki_sha256(cert.read_text(encoding="ascii"))
             # A peer of the public server, holding the library's files (§ 19.4)
             peer_port, peer_discovery = free_port(), free_port(socket.SOCK_DGRAM)
@@ -240,9 +362,59 @@ def main(argv=None):
             env["LANTERN_TEST_PRIVATE"] = f"http://127.0.0.1:{private_port}"
             env["LANTERN_TEST_TOKEN"] = paired.stdout.strip()
             env["LANTERN_TEST_KEY"] = (private_dir / "device.key").read_text(encoding="ascii").strip()
+            if args.tls:
+                # Two holders of the private server's files, over HTTPS: a mirror and a console (§ 27)
+                for kind, role in (("mirror", "mirror"), ("console", "own")):
+                    host = "127.0.0.1" if kind == "mirror" else lan_address()
+                    if host is None:
+                        continue
+                    port, state, log = free_port(), tmp / f"{kind}.json", tmp / f"{kind}.log"
+                    holder = subprocess.Popen(
+                        [python, "-m", "server.peer", "--folder", str(library), "--server",
+                         env["LANTERN_TEST_PRIVATE"], "--token", env["LANTERN_TEST_TOKEN"], "--key",
+                         str(private_dir / "device.key"), "--host", host, "--port", str(port), "--name",
+                         f"Lea's {kind}", "--offline", role, "--state", str(state), "--tls-cert", str(cert), "--tls-key", str(key), "--quiet"],
+                        cwd=spec, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log.open("ab"),
+                        start_new_session=True)
+                    others.append((holder, log))
+                    wait_for_port(port, holder, host=host)
+                    if kind == "mirror":
+                        env["LANTERN_TEST_MIRROR"] = f"https://127.0.0.1:{port}/lantern"
+                    else:
+                        env["LANTERN_TEST_CONSOLE_HOST"] = host
+                        env["LANTERN_TEST_CONSOLE_PORT"] = str(port)
+                        env["LANTERN_TEST_CONSOLE_UID"] = json.loads(state.read_text(encoding="utf-8"))["peer"]
+            # The same accounts and tokens, from the state as pairing left it
+            ranked_dir, ranked_port = tmp / "ranked", free_port()
+            ranked_dir.mkdir()
+            for name in ("users.json", "state.json"):
+                shutil.copy(private_dir / name, ranked_dir / name)
+            log = tmp / "ranked.log"
+            ranked = subprocess.Popen(
+                [python, "-m", "server", "--library", str(library), "--port", str(ranked_port), "--quiet",
+                 "--users", str(ranked_dir / "users.json"), "--state", str(ranked_dir / "state.json"),
+                 "--saves", str(ranked_dir / "saves"), "--telemetry", "view,rankings", "--rankings-accounts", "1"],
+                cwd=spec, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log.open("ab"),
+                start_new_session=True)
+            others.append((ranked, log))
+            wait_for(f"http://127.0.0.1:{ranked_port}", ranked)
+            env["LANTERN_TEST_RANKED"] = f"http://127.0.0.1:{ranked_port}"
             env["LANTERN_TEST_DISCOVERY_PORT"] = str(discovery_port)
             env["LANTERN_TEST_DNSSD_PORT"] = str(dnssd_port)
+            # Backups of an app sealed by the Python library for the C++ one, then the other way round
+            e2e = python_sdk() if args.swap else None
+            if e2e is not None:
+                swap = tmp / "swap"
+                swap.mkdir()
+                for name, size in (("small", 120), ("large", 200000)):
+                    (swap / f"python-{name}.bin").write_bytes(
+                        e2e.encrypt(e2e.SaveKey(SWAP_KEY), swap_content(7, size), homebrew=SWAP_HOMEBREW))
+                env["LANTERN_TEST_SWAP"] = str(swap)
+            elif args.swap:
+                sys.stderr.write("run_server: no Python library to swap backups with (`cryptography` is missing)\n")
             code = subprocess.run(command, env=env, cwd=tmp).returncode
+            if e2e is not None and not code and not any(o.startswith(("-tc", "--test-case")) for o in command[1:]):
+                code = read_swapped(e2e, swap)
             if args.hostile_server:
                 code = code or hostile_runs(args.hostile_server, command, env, args.tls, tmp)
             return code

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from lantern import ratings
 from lantern._base import SCHEMA, DocumentError, JSONObject
 from lantern._generated.models import (
     Homebrew,
@@ -121,14 +120,17 @@ class TitleRoutes(AppBase):
                 {"schema": SCHEMA, "titles": [], "removed": [], "since": self.since.give("t", "", 0), "more": False},
             )
         current = journal.position()
-        token = self.since.give("t", journal.epoch, current)
+        # The events' position too, once a view may change: it says whether the token is older than that.
+        events = (self.hub.epoch, self.hub.seq) if self.view is not None and self.hub is not None else None
+        token = self.since.give("t", journal.epoch, current, events)
         doc: JSONObject = {"schema": SCHEMA, "titles": [], "removed": [], "since": token, "more": False}
         if since is not None:
+            self._check_view(account, "t", since)
             after = self.since.position("t", since, journal.epoch, journal.oldest(), current)
             titles, removed = journal.title_changes(after, platform, request.languages)
-            hide = self.hides(account)
+            hide, view = self.hides(account), self.view_of(account)
             doc["titles"] = [self._title(t) for t in titles if not hide(t.platform, t.title_id)]
-            doc["removed"] = [r.to_json() for r in removed]
+            doc["removed"] = [r.to_json() for r in removed if view is None or view.title_gone(r.platform, r.title_id)]
         return json_response(request, doc)
 
     # Homebrew (SPEC.md § 8).
@@ -161,10 +163,11 @@ class TitleRoutes(AppBase):
             raise bad_request("genre is a lower-case word, such as adventure or puzzle.")
         if (q.get("sort") or "name") != "name":
             raise bad_request("homebrew is sorted by name.")
+        hide = self.hides_homebrew(account)
         entries = [
             e
             for e in self.library.homebrew(request.languages)
-            if not ratings.hidden(e.ratings, account.rating_cap)
+            if not hide(e)
             and (platform is None or e.platform == platform)
             and (kind is None or e.effective_kind == kind)
             and (genre is None or genre in (e.genres or ()))
@@ -183,12 +186,11 @@ class TitleRoutes(AppBase):
         platform = platform_of(request)
         if not HOMEBREW_ID.match(args[0]):
             raise not_found("No such homebrew.")
+        hide = self.hides_homebrew(account)
         found = [
             e
             for e in self.library.homebrew(request.languages)
-            if e.id == args[0]
-            and (platform is None or e.platform == platform)
-            and not ratings.hidden(e.ratings, account.rating_cap)
+            if e.id == args[0] and (platform is None or e.platform == platform) and not hide(e)
         ]
         entry = _one(found, "homebrew")
         return json_response(request, {"schema": SCHEMA, **entry.to_json()})
@@ -204,13 +206,11 @@ class TitleRoutes(AppBase):
         builds: dict[str, int] = {}
         for i in doc.installed:
             builds[i.id] = max(builds.get(i.id, -1), i.build)
+        hide = self.hides_homebrew(account)
         newer = [
             e
             for e in self.library.homebrew(request.languages)
-            if e.platform == platform
-            and e.id in builds
-            and e.build > builds[e.id]
-            and not ratings.hidden(e.ratings, account.rating_cap)
+            if e.platform == platform and e.id in builds and e.build > builds[e.id] and not hide(e)
         ]
         scope = self.cursors.scope("updates", platform, sorted(builds.items()))
         page = self.cursors.page(

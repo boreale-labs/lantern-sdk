@@ -2,8 +2,8 @@
  * lantern-protocol: the TypeScript library of the Lantern protocol
  * (https://lantern.boreale.dev/), for a browser and Node. This entry holds
  * nothing of Node's: the client over fetch(), the documents and their checks,
- * signatures, pinning, profiles and homebrew rules, events, grants and peers,
- * sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
+ * signatures, pinning, profiles and homebrew rules, events, grants, the mirrors they name
+ * and peers, permits for when the server is away, what slows a download, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
  * adds the Node transport that pins keys, files and discovery;
  * `lantern-protocol/server`, the server toolkit.
  */
@@ -34,6 +34,7 @@ export {
   VERSION,
   whatFits,
 } from "./client/client.ts";
+export type { WithoutServerOptions } from "./client/client_offline.ts";
 export { type DeltaFile, type DeltaReport, deltaDownload } from "./client/delta.ts";
 export {
   blobSource,
@@ -45,6 +46,7 @@ export {
 } from "./client/download.ts";
 export { type Connect, EventStream, type EventStreamOptions } from "./client/events.ts";
 export { checkPairingCode, type InvitationLink, invitationLink, Pairing } from "./client/pairing.ts";
+export { MirrorMemory, type OriginKind, type SourceFailure } from "./client/route.ts";
 export {
   BearerToken,
   type Credentials,
@@ -75,8 +77,24 @@ export * as homebrew from "./homebrew.ts";
 export * as http from "./http.ts";
 export * as icon from "./icon.ts";
 export * as limits from "./limits.ts";
+export * as line from "./line.ts";
+export * as maintenance from "./maintenance.ts";
+export * as messages from "./messages.ts";
+export {
+  type Abilities,
+  linkHost,
+  type MessageButton,
+  type MessageRun,
+  messageImageProblem,
+  plainRich,
+  type RichBlock,
+  type Shown,
+  shown,
+} from "./messages.ts";
 export { type MissingFilters, missing } from "./missing.ts";
 export type { Check } from "./model.ts";
+export * as offline from "./offline.ts";
+export { Holder, type HolderOptions, type HolderState, KeptPermit } from "./offline.ts";
 export type { GrantPayload, Peer } from "./peers.ts";
 export * as peers from "./peers.ts";
 export * from "./pinning.ts";
@@ -86,12 +104,26 @@ export { definition, isValid, names as schemaNames, validate } from "./schema.ts
 export { type Hasher, type HasherFactory, Sha256, sha256, sha256Factory, sha256Hex } from "./sha256.ts";
 export * as signatures from "./signatures.ts";
 export { DeviceKey } from "./signatures.ts";
+export * as sources from "./sources.ts";
 export { CertificateError, checkPin, short, spkiDer, spkiDigest, spkiSha256 } from "./spki.ts";
 export * as staticLibrary from "./static.ts";
 export { type FoundLibrary, findLibrary, HttpStaticSource, StaticLibrary, type StaticSource } from "./static.ts";
 export * as sync from "./sync.ts";
 export { ConsentRequired, GenerationChanged, type SyncState } from "./sync.ts";
 export { checkMinSystem, type SystemCheck, systemVersionFromPacked } from "./system.ts";
+export * as telemetry from "./telemetry.ts";
+export {
+  Agreement,
+  type Choice,
+  minutesPlayed,
+  newConsoleId,
+  Plan,
+  type Played,
+  rankingOf,
+  type TelemetrySections,
+} from "./telemetry.ts";
+export type { Heard, Pace } from "./transfers.ts";
+export * as transfers from "./transfers.ts";
 export * as variants from "./variants.ts";
 export {
   type InstallDecision,

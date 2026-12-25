@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <memory_resource>
+#include <tuple>
+#include <utility>
 
 #include <lantern/hkdf.hpp>
 
@@ -630,10 +633,16 @@ namespace
 constexpr std::array<std::string_view, 3> activity_root { "schema", "seq", "items" };
 constexpr std::array<std::string_view, 11> activity_keys { "id", "user", "kind", "time", "device",
     "device_id", "platform", "title_id", "homebrew", "name", "seq" };
-constexpr std::array<std::string_view, 4> messages_root { "schema", "seq", "messages", "read" };
-constexpr std::array<std::string_view, 17> message_keys { "id", "from", "by", "user", "client_id", "created",
-    "body", "language", "reply_to", "subject", "level", "expires", "author", "device", "seq", "to",
-    "hidden" };
+constexpr std::array<std::string_view, 6> messages_root { "schema", "seq", "messages", "read", "views",
+    "images" };
+constexpr std::array<std::string_view, 25> message_keys { "id", "from", "by", "user", "client_id", "created",
+    "body", "language", "reply_to", "subject", "level", "expires", "author", "device", "seq", "to", "hidden",
+    "display", "rich", "image", "actions", "removed", "known", "targeted", "targets" };
+constexpr std::array<std::string_view, 3> target_keys { "console", "homebrew", "device" };
+constexpr std::array<std::string_view, 4> known_keys { "user", "seen", "choice", "answered" };
+constexpr std::array<std::string_view, 7> image_keys { "sha256", "type", "width", "height", "size", "came",
+    "used" };
+constexpr std::size_t messages_name_limit = 31;
 constexpr std::array<std::string_view, 3> subject_keys { "kind", "platform", "ident" };
 constexpr std::array<std::string_view, 2> read_keys { "user", "seq" };
 
@@ -675,6 +684,60 @@ Result<void> read_texts(const json::Value& object, std::span<const TextMember> m
         *members[i].into = std::move(*text);
     }
     return {};
+}
+
+// A message's blocks or buttons, as their document has them: written again as they were read when they hold
+// what this version does not know.
+template <class T>
+Result<void> read_part(const json::Value& message, std::string_view key, Vector<T>& out,
+    std::string_view path, ExtrasMap& extras, const Allocator& allocator)
+{
+    const json::Value* list = field(message, key);
+    if (list == nullptr)
+        return {};
+    String raw(allocator);
+    json::Writer given(raw);
+    given.value(*list);
+    const DecodeOptions options { detail::file_limits(), allocator.resource() };
+    // No text of a part is longer than what the part is written in
+    Vector<char> scratch(raw.size() + 1, allocator);
+    BindContext c(raw, options, scratch);
+    if (!c.array(out, SIZE_MAX, key, [&](T& item) { return bind(c, item); }))
+        return std::unexpected(malformed(key));
+    String known(allocator);
+    json::Writer w(known);
+    w.begin_array();
+    for (const T& item : out)
+        write(w, item);
+    w.end_array();
+    if (known != raw)
+        extras.keep_raw(path, key, raw);
+    return {};
+}
+
+template <class T>
+void write_part(json::Writer& w, std::string_view key, const Vector<T>& items, std::string_view path,
+    const ExtrasMap& extras)
+{
+    if (extras.has(path))
+    {
+        extras.write(w, path);
+        return;
+    }
+    if (items.empty())
+        return;
+    w.key(key);
+    w.begin_array();
+    for (const T& item : items)
+        write(w, item);
+    w.end_array();
+}
+
+String hex_of(const Digest& sha256, const Allocator& allocator)
+{
+    String out(allocator);
+    detail::hex_encode(sha256, out);
+    return out;
 }
 
 } // namespace
@@ -792,6 +855,17 @@ Result<void> DurableActivityStore::changed()
 
 // The messages.
 
+namespace
+{
+
+// Where what is not known of a message's console is kept.
+String target_path(const String& message, const StoredTarget& target)
+{
+    return message + "/targets:" + target.console + "/" + target.homebrew;
+}
+
+} // namespace
+
 DurableMessageStore::DurableMessageStore(BlobStore& blobs, std::string_view name, const Allocator& allocator)
     : MemoryMessageStore(allocator)
     , blobs_(&blobs)
@@ -834,42 +908,8 @@ Result<void> DurableMessageStore::load()
             return std::unexpected(malformed("messages"));
         for (const json::Value& item : list->items())
         {
-            Kept kept(allocator_);
-            StoredMessage& message = kept.message;
-            String from(allocator_);
-            const std::array<TextMember, 11> texts { { { "id", &message.id }, { "from", &from },
-                { "client_id", &message.client_id }, { "body", &message.body }, { "by", &message.by },
-                { "user", &message.user }, { "language", &message.language },
-                { "reply_to", &message.reply_to }, { "level", &message.level }, { "author", &message.author },
-                { "device", &message.device } } };
-            auto read    = read_texts(item, texts, 4, allocator_);
-            auto created = integer_of(item, "created", 0);
-            auto expires = optional_integer_of(item, "expires");
-            auto seq     = seq_of(item);
-            auto to      = strings_of(item, "to", allocator_);
-            auto hidden  = flag_of(item, "hidden", false);
-            if (!read || !created || !expires || !seq || !to || !hidden
-                || (from != "server" && from != "account"))
-                return std::unexpected(malformed("a message"));
-            message.from_server = from == "server";
-            message.created     = *created;
-            message.expires     = *expires;
-            message.seq         = *seq;
-            kept.to             = std::move(*to);
-            kept.hidden         = *hidden;
-            state_.seq          = std::max(state_.seq, message.seq);
-            const String path   = path_of("message", message.id, allocator_);
-            if (const json::Value* about = item.find("subject"); about != nullptr)
-            {
-                StoredSubject& subject = message.subject.emplace(allocator_);
-                const std::array<TextMember, 3> parts { { { "kind", &subject.kind },
-                    { "platform", &subject.platform }, { "ident", &subject.ident } } };
-                if (!read_texts(*about, parts, 3, allocator_))
-                    return std::unexpected(malformed("a message's subject"));
-                extras_->keep(path + "/subject", *about, subject_keys);
-            }
-            extras_->keep(path, item, message_keys);
-            state_.messages.push_back(std::move(kept));
+            if (auto loaded = load_message(item); !loaded)
+                return loaded;
         }
     }
     if (const json::Value* list = root.find("read"); list != nullptr)
@@ -887,7 +927,279 @@ Result<void> DurableMessageStore::load()
             state_.read.push_back(ReadMark { std::move(*user), *seq });
         }
     }
+    auto views = strings_of(root, "views", allocator_);
+    if (!views)
+        return std::unexpected(views.error());
+    state_.views = std::move(*views);
+    return load_images(root);
+}
+
+Result<void> DurableMessageStore::load_message(const json::Value& item)
+{
+    Kept kept(allocator_);
+    StoredMessage& message = kept.message;
+    String from(allocator_);
+    String image(allocator_);
+    const std::array<TextMember, 13> texts { { { "id", &message.id }, { "from", &from },
+        { "client_id", &message.client_id }, { "body", &message.body }, { "by", &message.by },
+        { "user", &message.user }, { "language", &message.language }, { "reply_to", &message.reply_to },
+        { "level", &message.level }, { "author", &message.author }, { "device", &message.device },
+        { "display", &message.display }, { "image", &image } } };
+    auto read    = read_texts(item, texts, 4, allocator_);
+    auto created = integer_of(item, "created", 0);
+    auto expires = optional_integer_of(item, "expires");
+    auto seq     = seq_of(item);
+    auto to      = strings_of(item, "to", allocator_);
+    auto hidden  = flag_of(item, "hidden", false);
+    auto removed = strings_of(item, "removed", allocator_);
+    if (!read || !created || !expires || !seq || !to || !hidden || !removed
+        || (from != "server" && from != "account")
+        || (!image.empty() && !detail::hex_decode(image, message.image.emplace())))
+        return std::unexpected(malformed("a message"));
+    message.from_server = from == "server";
+    message.created     = *created;
+    message.expires     = *expires;
+    message.seq         = *seq;
+    kept.to             = std::move(*to);
+    kept.hidden         = *hidden;
+    kept.removed        = std::move(*removed);
+    state_.seq          = std::max(state_.seq, message.seq);
+    const String path   = path_of("message", message.id, allocator_);
+    if (const json::Value* about = item.find("subject"); about != nullptr)
+    {
+        StoredSubject& subject = message.subject.emplace(allocator_);
+        const std::array<TextMember, 3> parts { { { "kind", &subject.kind },
+            { "platform", &subject.platform }, { "ident", &subject.ident } } };
+        if (!read_texts(*about, parts, 3, allocator_))
+            return std::unexpected(malformed("a message's subject"));
+        extras_->keep(path + "/subject", *about, subject_keys);
+    }
+    if (auto rich = read_part(item, "rich", message.rich, path + "/rich", *extras_, allocator_); !rich)
+        return rich;
+    if (auto actions = read_part(item, "actions", message.actions, path + "/actions", *extras_, allocator_);
+        !actions)
+        return actions;
+    if (const json::Value* list = item.find("known"); list != nullptr)
+    {
+        if (!list->is_array())
+            return std::unexpected(malformed("a message's accounts"));
+        for (const json::Value& entry : list->items())
+        {
+            StoredRecipient& account = kept.known.emplace_back();
+            const std::array<TextMember, 2> names { { { "user", &account.user },
+                { "choice", &account.choice } } };
+            auto named    = read_texts(entry, names, 1, allocator_);
+            auto seen     = optional_integer_of(entry, "seen");
+            auto answered = integer_of(entry, "answered", 0);
+            if (!named || !seen || !answered)
+                return std::unexpected(malformed("a message's accounts"));
+            account.seen     = *seen;
+            account.answered = *answered;
+            extras_->keep(path + "/known:" + account.user, entry, known_keys);
+        }
+    }
+    auto targeted = flag_of(item, "targeted", false);
+    if (!targeted)
+        return std::unexpected(malformed("a message's consoles"));
+    message.targeted = *targeted;
+    if (const json::Value* list = item.find("targets"); list != nullptr)
+    {
+        if (!list->is_array())
+            return std::unexpected(malformed("a message's consoles"));
+        for (const json::Value& entry : list->items())
+        {
+            StoredTarget& target = message.targets.emplace_back();
+            const std::array<TextMember, 3> parts { { { "console", &target.console },
+                { "homebrew", &target.homebrew }, { "device", &target.device } } };
+            if (!read_texts(entry, parts, 3, allocator_))
+                return std::unexpected(malformed("a message's consoles"));
+            extras_->keep(target_path(path, target), entry, target_keys);
+        }
+    }
+    extras_->keep(path, item, message_keys);
+    state_.messages.push_back(std::move(kept));
     return {};
+}
+
+Result<void> DurableMessageStore::load_images(const json::Value& root)
+{
+    const json::Value* list = root.find("images");
+    if (list == nullptr)
+        return {};
+    if (!list->is_array())
+        return std::unexpected(malformed("images"));
+    for (const json::Value& item : list->items())
+    {
+        KeptImage& kept = state_.images.emplace_back();
+        String sha256(allocator_);
+        const std::array<TextMember, 2> texts { { { "sha256", &sha256 }, { "type", &kept.image.type } } };
+        auto read   = read_texts(item, texts, 2, allocator_);
+        auto width  = integer_of(item, "width", 0);
+        auto height = integer_of(item, "height", 0);
+        auto size   = integer_of(item, "size", 0);
+        auto came   = integer_of(item, "came", 0);
+        auto used   = flag_of(item, "used", false);
+        if (!read || !width || !height || !size || !came || !used || *width < 1 || *height < 1 || *size < 1
+            || !detail::hex_decode(sha256, kept.image.sha256))
+            return std::unexpected(malformed("a message's image"));
+        kept.image.width  = static_cast<std::uint64_t>(*width);
+        kept.image.height = static_cast<std::uint64_t>(*height);
+        kept.image.size   = static_cast<std::uint64_t>(*size);
+        kept.came         = *came;
+        kept.used         = *used;
+        extras_->keep(path_of("image", sha256, allocator_), item, image_keys);
+    }
+    return {};
+}
+
+bool DurableMessageStore::keeps_parts() const noexcept
+{
+    return name_.size() <= messages_name_limit;
+}
+
+String DurableMessageStore::blob_of(const Digest& sha256) const
+{
+    String out(name_, allocator_);
+    out.push_back('.');
+    detail::hex_encode(sha256, out);
+    return out;
+}
+
+// The bytes first: an image the messages' blob names has its own.
+Result<void> DurableMessageStore::keep_bytes(const Digest& sha256, std::span<const std::byte> data)
+{
+    if (auto newer = refuse_newer(blob_state_); !newer)
+        return newer;
+    return blobs_->write(
+        blob_of(sha256), std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
+}
+
+Result<std::optional<Vector<std::byte>>> DurableMessageStore::bytes_of(
+    const Digest& sha256, const Allocator& allocator)
+{
+    const auto held = blobs_->read(blob_of(sha256), message_image_limit, allocator);
+    if (!held)
+        return std::unexpected(held.error());
+    if (!*held)
+        return std::optional<Vector<std::byte>> {};
+    const auto bytes = std::as_bytes(std::span(**held));
+    return std::optional<Vector<std::byte>>(std::in_place, bytes.begin(), bytes.end(), allocator);
+}
+
+void DurableMessageStore::drop_bytes(const Digest& sha256) noexcept
+{
+    // Bytes that could not be erased are named by nothing: the same image sent again takes their place
+    if (!blobs_->remove(blob_of(sha256)))
+        return;
+}
+
+void DurableMessageStore::write_kept(json::Writer& w, const Kept& kept) const
+{
+    const StoredMessage& message = kept.message;
+    const String path            = path_of("message", message.id, allocator_);
+    w.begin_object();
+    w.key("id");
+    w.string(message.id);
+    w.key("from");
+    w.string(message.from_server ? "server" : "account");
+    write_text(w, "by", message.by);
+    write_text(w, "user", message.user);
+    w.key("client_id");
+    w.string(message.client_id);
+    w.key("created");
+    w.number(message.created);
+    w.key("body");
+    w.string(message.body);
+    write_text(w, "language", message.language);
+    write_text(w, "reply_to", message.reply_to);
+    if (message.subject)
+    {
+        w.key("subject");
+        w.begin_object();
+        w.key("kind");
+        w.string(message.subject->kind);
+        w.key("platform");
+        w.string(message.subject->platform);
+        w.key("ident");
+        w.string(message.subject->ident);
+        extras_->write(w, path + "/subject");
+        w.end_object();
+    }
+    write_text(w, "level", message.level);
+    if (message.expires)
+    {
+        w.key("expires");
+        w.number(*message.expires);
+    }
+    write_text(w, "author", message.author);
+    write_text(w, "device", message.device);
+    w.key("seq");
+    w.number(message.seq);
+    if (message.user.empty())
+        write_strings(w, "to", kept.to);
+    if (kept.hidden)
+    {
+        w.key("hidden");
+        w.boolean(true);
+    }
+    write_text(w, "display", message.display);
+    write_part(w, "rich", message.rich, path + "/rich", *extras_);
+    if (message.image)
+        write_text(w, "image", hex_of(*message.image, allocator_));
+    write_part(w, "actions", message.actions, path + "/actions", *extras_);
+    if (!kept.removed.empty())
+        write_strings(w, "removed", kept.removed);
+    if (!kept.known.empty())
+    {
+        w.key("known");
+        w.begin_array();
+        for (const StoredRecipient& account : kept.known)
+        {
+            w.begin_object();
+            w.key("user");
+            w.string(account.user);
+            if (account.seen)
+            {
+                w.key("seen");
+                w.number(*account.seen);
+            }
+            if (!account.choice.empty())
+            {
+                w.key("choice");
+                w.string(account.choice);
+                w.key("answered");
+                w.number(account.answered);
+            }
+            extras_->write(w, path + "/known:" + account.user);
+            w.end_object();
+        }
+        w.end_array();
+    }
+    if (message.targeted)
+    {
+        w.key("targeted");
+        w.boolean(true);
+    }
+    if (!message.targets.empty())
+    {
+        w.key("targets");
+        w.begin_array();
+        for (const StoredTarget& target : message.targets)
+        {
+            w.begin_object();
+            w.key("console");
+            w.string(target.console);
+            w.key("homebrew");
+            w.string(target.homebrew);
+            w.key("device");
+            w.string(target.device);
+            extras_->write(w, target_path(path, target));
+            w.end_object();
+        }
+        w.end_array();
+    }
+    extras_->write(w, path);
+    w.end_object();
 }
 
 Result<void> DurableMessageStore::changed()
@@ -905,57 +1217,7 @@ Result<void> DurableMessageStore::changed()
     w.key("messages");
     w.begin_array();
     for (const Kept& kept : state_.messages)
-    {
-        const StoredMessage& message = kept.message;
-        const String path            = path_of("message", message.id, allocator_);
-        w.begin_object();
-        w.key("id");
-        w.string(message.id);
-        w.key("from");
-        w.string(message.from_server ? "server" : "account");
-        write_text(w, "by", message.by);
-        write_text(w, "user", message.user);
-        w.key("client_id");
-        w.string(message.client_id);
-        w.key("created");
-        w.number(message.created);
-        w.key("body");
-        w.string(message.body);
-        write_text(w, "language", message.language);
-        write_text(w, "reply_to", message.reply_to);
-        if (message.subject)
-        {
-            w.key("subject");
-            w.begin_object();
-            w.key("kind");
-            w.string(message.subject->kind);
-            w.key("platform");
-            w.string(message.subject->platform);
-            w.key("ident");
-            w.string(message.subject->ident);
-            extras_->write(w, path + "/subject");
-            w.end_object();
-        }
-        write_text(w, "level", message.level);
-        if (message.expires)
-        {
-            w.key("expires");
-            w.number(*message.expires);
-        }
-        write_text(w, "author", message.author);
-        write_text(w, "device", message.device);
-        w.key("seq");
-        w.number(message.seq);
-        if (message.user.empty())
-            write_strings(w, "to", kept.to);
-        if (kept.hidden)
-        {
-            w.key("hidden");
-            w.boolean(true);
-        }
-        extras_->write(w, path);
-        w.end_object();
-    }
+        write_kept(w, kept);
     w.end_array();
     w.key("read");
     w.begin_array();
@@ -970,10 +1232,800 @@ Result<void> DurableMessageStore::changed()
         w.end_object();
     }
     w.end_array();
+    if (!state_.views.empty())
+        write_strings(w, "views", state_.views);
+    if (!state_.images.empty())
+    {
+        w.key("images");
+        w.begin_array();
+        for (const KeptImage& kept : state_.images)
+        {
+            const String sha256 = hex_of(kept.image.sha256, allocator_);
+            w.begin_object();
+            w.key("sha256");
+            w.string(sha256);
+            w.key("type");
+            w.string(kept.image.type);
+            w.key("width");
+            w.number(kept.image.width);
+            w.key("height");
+            w.number(kept.image.height);
+            w.key("size");
+            w.number(kept.image.size);
+            w.key("came");
+            w.number(kept.came);
+            w.key("used");
+            w.boolean(kept.used);
+            extras_->write(w, path_of("image", sha256, allocator_));
+            w.end_object();
+        }
+        w.end_array();
+    }
     w.end_object();
     auto saved = detail::write_blob(*blobs_, name_, text);
     if (saved && blob_state_ == DurableState::nothing)
         blob_state_ = DurableState::loaded;
+    return saved;
+}
+
+// The apps' own backups.
+
+namespace
+{
+
+constexpr std::array<std::string_view, 3> backups_root { "schema", "seq", "backups" };
+constexpr std::array<std::string_view, 11> backup_keys { "user", "seq", "platform", "homebrew", "backup_id",
+    "created", "size", "sha256", "device", "device_id", "encryption" };
+constexpr std::array<std::string_view, 2> encryption_keys { "scheme", "key_id" };
+constexpr std::size_t backups_name_limit = 24;
+
+// A blob's bytes, as they were read.
+class StringReader final : public FileReader
+{
+  public:
+    explicit StringReader(String bytes)
+        : bytes_(std::move(bytes))
+    {
+    }
+
+    [[nodiscard]] Result<std::size_t> read(std::uint64_t offset, std::span<std::byte> buffer) override
+    {
+        if (offset >= bytes_.size())
+            return 0;
+        const auto left = std::as_bytes(std::span(bytes_.data(), bytes_.size()))
+                              .subspan(static_cast<std::size_t>(offset));
+        const std::size_t take = std::min(left.size(), buffer.size());
+        std::ranges::copy(left.first(take), buffer.begin());
+        return take;
+    }
+
+  private:
+    String bytes_;
+};
+
+} // namespace
+
+DurableAppBackupStore::DurableAppBackupStore(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : allocator_(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , kept_(allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableAppBackupStore::~DurableAppBackupStore() = default;
+
+Result<std::unique_ptr<DurableAppBackupStore>> DurableAppBackupStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name) || name.size() > backups_name_limit)
+        return fail(Category::usage, "not a blob's name, or one of more than 24 bytes");
+    std::unique_ptr<DurableAppBackupStore> store(new DurableAppBackupStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+String DurableAppBackupStore::blob_of(std::string_view backup_id) const
+{
+    String out(name_, allocator_);
+    out.push_back('.');
+    out.append(backup_id);
+    return out;
+}
+
+Result<void> DurableAppBackupStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the apps' backups", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, backups_root);
+    const std::scoped_lock lock(mutex_);
+    auto last = seq_of(root);
+    if (!last)
+        return std::unexpected(last.error());
+    seq_                    = *last;
+    const json::Value* list = root.find("backups");
+    if (list == nullptr)
+        return {};
+    if (!list->is_array())
+        return std::unexpected(malformed("backups"));
+    for (const json::Value& item : list->items())
+    {
+        Kept kept { String(allocator_), StoredAppBackup(allocator_) };
+        AppBackup& entry = kept.backup.entry;
+        String sha256(allocator_);
+        const std::array<TextMember, 8> texts { { { "user", &kept.user }, { "platform", &entry.platform },
+            { "homebrew", &entry.homebrew }, { "backup_id", &entry.backup_id }, { "created", &entry.created },
+            { "device_id", &entry.device_id }, { "sha256", &sha256 }, { "device", &entry.device } } };
+        const std::array<TextMember, 2> sealing { { { "scheme", &entry.encryption.scheme },
+            { "key_id", &entry.encryption.key_id } } };
+        auto read                     = read_texts(item, texts, texts.size(), allocator_);
+        auto size                     = integer_of(item, "size", -1);
+        auto seq                      = seq_of(item);
+        const json::Value* encryption = field(item, "encryption");
+        if (!read || !size || *size < 0 || !seq || encryption == nullptr
+            || !read_texts(*encryption, sealing, sealing.size(), allocator_)
+            || !detail::hex_decode(sha256, entry.sha256) || !is_blob_name(blob_of(entry.backup_id)))
+            return std::unexpected(malformed("an app's backup"));
+        entry.size      = static_cast<std::uint64_t>(*size);
+        kept.backup.seq = *seq;
+        seq_            = std::max(seq_, *seq);
+        String path     = path_of("backup", entry.backup_id, allocator_);
+        extras_->keep(path, item, backup_keys);
+        path.append("/encryption");
+        extras_->keep(path, *encryption, encryption_keys);
+        kept_.push_back(std::move(kept));
+    }
+    return {};
+}
+
+Result<void> DurableAppBackupStore::save()
+{
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    w.key("seq");
+    w.number(seq_);
+    extras_->write(w, "");
+    w.key("backups");
+    w.begin_array();
+    for (const auto& [user, backup] : kept_)
+    {
+        const AppBackup& entry = backup.entry;
+        String sha256(allocator_);
+        detail::hex_encode(entry.sha256, sha256);
+        String path = path_of("backup", entry.backup_id, allocator_);
+        w.begin_object();
+        w.key("user");
+        w.string(user);
+        w.key("seq");
+        w.number(backup.seq);
+        w.key("platform");
+        w.string(entry.platform);
+        w.key("homebrew");
+        w.string(entry.homebrew);
+        w.key("backup_id");
+        w.string(entry.backup_id);
+        w.key("created");
+        w.string(entry.created);
+        w.key("size");
+        w.number(entry.size);
+        w.key("sha256");
+        w.string(sha256);
+        w.key("device");
+        w.string(entry.device);
+        w.key("device_id");
+        w.string(entry.device_id);
+        extras_->write(w, path);
+        w.key("encryption");
+        w.begin_object();
+        w.key("scheme");
+        w.string(entry.encryption.scheme);
+        w.key("key_id");
+        w.string(entry.encryption.key_id);
+        path.append("/encryption");
+        extras_->write(w, path);
+        w.end_object();
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    auto saved = detail::write_blob(*blobs_, name_, text);
+    if (saved)
+        state_ = DurableState::loaded;
+    return saved;
+}
+
+Result<Vector<StoredAppBackup>> DurableAppBackupStore::backups(
+    std::string_view user, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    Vector<StoredAppBackup> out(allocator);
+    for (const Kept& item : kept_)
+    {
+        if (item.user == user)
+            out.emplace_back(item.backup);
+    }
+    return out;
+}
+
+Result<std::optional<LibraryFile>> DurableAppBackupStore::archive(
+    std::string_view user, std::string_view backup_id, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found = std::ranges::find_if(kept_,
+        [&](const Kept& item) { return item.user == user && item.backup.entry.backup_id == backup_id; });
+    if (found == kept_.end())
+        return std::optional<LibraryFile> {};
+    const AppBackup& entry = found->backup.entry;
+    auto bytes             = blobs_->read(blob_of(backup_id), detail::blob_limit, allocator);
+    if (!bytes)
+        return std::unexpected(bytes.error());
+    if (!*bytes)
+        return std::optional<LibraryFile> {};
+    if ((*bytes)->size() != entry.size)
+        return fail(Category::storage, "an app's backup is not of the size it was kept with");
+    LibraryFile file(allocator);
+    file.size   = entry.size;
+    file.sha256 = entry.sha256;
+    file.reader = std::allocate_shared<StringReader>(
+        std::pmr::polymorphic_allocator<StringReader>(allocator), std::move(**bytes));
+    return std::optional<LibraryFile>(std::move(file));
+}
+
+Result<void> DurableAppBackupStore::keep(
+    std::string_view user, const AppBackup& entry, std::span<const std::byte> bytes)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    // The bytes first: a crash between the two leaves bytes no list names, never an entry without its bytes
+    const String blob = blob_of(entry.backup_id);
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (auto written = detail::write_blob(*blobs_, blob, text); !written)
+        return written;
+    Kept kept { String(user, allocator_), StoredAppBackup(allocator_) };
+    kept.backup.seq   = ++seq_;
+    kept.backup.entry = AppBackup(entry, allocator_);
+    kept_.push_back(std::move(kept));
+    if (auto saved = save(); !saved)
+    {
+        kept_.pop_back(); // what is not saved is not kept
+        std::ignore = blobs_->remove(blob);
+        return saved;
+    }
+    return {};
+}
+
+Result<void> DurableAppBackupStore::drop(std::string_view user, std::span<const std::string_view> backup_ids)
+{
+    return erase(user, backup_ids);
+}
+
+Result<void> DurableAppBackupStore::forget(std::string_view user)
+{
+    return erase(user, std::nullopt);
+}
+
+Result<void> DurableAppBackupStore::erase(
+    std::string_view user, std::optional<std::span<const std::string_view>> backup_ids)
+{
+    const std::scoped_lock lock(mutex_);
+    // Said even when nothing is listed: what a later version kept of this account is still there
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    // The bytes first: a crash between the two leaves an entry to erase again, never bytes. What could not be
+    // erased stays listed, and the call fails once the rest is gone.
+    Result<void> outcome;
+    const std::size_t erased = std::erase_if(kept_,
+        [&](const Kept& item)
+        {
+            const std::string_view id = item.backup.entry.backup_id;
+            if (item.user != user || (backup_ids && std::ranges::find(*backup_ids, id) == backup_ids->end()))
+                return false;
+            if (auto removed = blobs_->remove(blob_of(id)); !removed)
+            {
+                outcome = std::unexpected(removed.error());
+                return false;
+            }
+            extras_->forget(path_of("backup", id, allocator_));
+            return true;
+        });
+    if (erased != 0)
+    {
+        if (auto saved = save(); !saved)
+            return saved;
+    }
+    return outcome;
+}
+
+// The telemetry.
+//
+// The list names every entry before its blob is written, and says that an agreement ended before the blob
+// goes: a crash leaves a name without a blob, which is no entry, or a blob that the list says is over, which
+// load() erases. Never a document that nothing names.
+
+namespace
+{
+
+constexpr std::array<std::string_view, 4> telemetry_root { "schema", "seq", "entries", "rankings" };
+constexpr std::array<std::string_view, 4> telemetry_list_keys { "user", "console", "homebrew", "ended" };
+constexpr std::array<std::string_view, 20> telemetry_keys { "schema", "user", "console", "homebrew",
+    "platform", "consent", "received", "device", "device_id", "uses", "rankings_accounts", "sections",
+    "refused", "stopped", "size", "since", "history_days", "seq", "document", "history" };
+constexpr std::array<std::string_view, 2> telemetry_history_keys { "changes", "play" };
+constexpr std::size_t telemetry_name_limit = 31;
+
+// The words of a list that this version knows; those of a later one are left out: it makes no such use.
+Result<void> read_words(const json::Value& object, std::string_view key, TelemetryUses* uses,
+    TelemetrySections* sections, const Allocator& allocator)
+{
+    const auto words = strings_of(object, key, allocator);
+    if (!words)
+        return std::unexpected(words.error());
+    for (const String& word : *words)
+    {
+        if (const auto use = find_telemetry_use(word); use && uses != nullptr)
+            uses->insert(*use);
+        if (const auto section = find_telemetry_section(word); section && sections != nullptr)
+            sections->insert(*section);
+    }
+    return {};
+}
+
+void write_words(json::Writer& w, std::string_view key, TelemetryUses uses, TelemetrySections sections)
+{
+    w.key(key);
+    w.begin_array();
+    for (const TelemetryUse use : telemetry_uses)
+    {
+        if (uses.contains(use))
+            w.string(telemetry_word(use));
+    }
+    for (const TelemetrySection section : telemetry_sections)
+    {
+        if (sections.contains(section))
+            w.string(telemetry_word(section));
+    }
+    w.end_array();
+}
+
+} // namespace
+
+DurableTelemetryStore::DurableTelemetryStore(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : allocator_(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , kept_(allocator)
+    , rankings_(allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableTelemetryStore::~DurableTelemetryStore() = default;
+
+Result<std::unique_ptr<DurableTelemetryStore>> DurableTelemetryStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name) || name.size() > telemetry_name_limit)
+        return fail(Category::usage, "not a blob's name, or one of more than 31 bytes");
+    std::unique_ptr<DurableTelemetryStore> store(new DurableTelemetryStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+String DurableTelemetryStore::blob_of(const TelemetryKey& key) const
+{
+    String whose(key.user, allocator_);
+    whose.push_back('\n');
+    whose.append(key.console);
+    whose.push_back('\n');
+    whose.append(key.homebrew);
+    String out(name_, allocator_);
+    out.push_back('.');
+    detail::hex_encode(Sha256::of(std::string_view(whose)), out);
+    return out;
+}
+
+Vector<DurableTelemetryStore::Kept>::iterator DurableTelemetryStore::find(const TelemetryKey& key) noexcept
+{
+    return std::ranges::find_if(kept_, [&](const Kept& item) { return item.is(key); });
+}
+
+Result<void> DurableTelemetryStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the telemetry", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, telemetry_root);
+    const std::scoped_lock lock(mutex_);
+    auto last = seq_of(root);
+    if (!last)
+        return std::unexpected(last.error());
+    seq_ = *last;
+    if (const json::Value* rankings = field(root, "rankings"); rankings != nullptr)
+    {
+        json::Writer w(rankings_);
+        w.value(*rankings);
+    }
+    const json::Value* list = root.find("entries");
+    if (list == nullptr)
+        return {};
+    if (!list->is_array())
+        return std::unexpected(malformed("entries"));
+    for (const json::Value& item : list->items())
+    {
+        Kept kept { String(allocator_), String(allocator_), String(allocator_), String(allocator_),
+            String(allocator_), std::nullopt };
+        const std::array<TextMember, 4> texts { { { "user", &kept.user }, { "console", &kept.console },
+            { "homebrew", &kept.homebrew }, { "ended", &kept.ended } } };
+        if (!read_texts(item, texts, 3, allocator_))
+            return std::unexpected(malformed("an entry of telemetry"));
+        kept.blob = blob_of({ kept.user, kept.console, kept.homebrew });
+        extras_->keep(path_of("key", kept.blob, allocator_), item, telemetry_list_keys);
+        if (!kept.ended.empty())
+        {
+            if (auto removed = blobs_->remove(kept.blob); !removed)
+                return removed;
+        }
+        else if (auto loaded = load_entry(kept); !loaded)
+            return loaded;
+        if (kept.entry || kept.newer || !kept.ended.empty())
+            kept_.push_back(std::move(kept));
+    }
+    return {};
+}
+
+Result<void> DurableTelemetryStore::load_entry(Kept& kept)
+{
+    const auto opened = open_blob(*blobs_, kept.blob, "an entry of telemetry", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    kept.newer = opened->found == DurableState::newer;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    StoredTelemetry entry(allocator_);
+    const std::array<TextMember, 8> texts { { { "user", &entry.user }, { "console", &entry.console },
+        { "homebrew", &entry.homebrew }, { "platform", &entry.platform }, { "consent", &entry.consent },
+        { "device", &entry.device }, { "device_id", &entry.device_id }, { "since", &entry.since } } };
+    auto read                  = read_texts(root, texts, 7, allocator_);
+    auto received              = integer_of(root, "received", -1);
+    auto size                  = integer_of(root, "size", -1);
+    auto seq                   = seq_of(root);
+    const json::Value* days    = field(root, "history_days");
+    const json::Value* history = field(root, "history");
+    const json::Value* parts   = field(root, "document");
+    const bool limited         = days != nullptr && days->kind() != json::Kind::null;
+    entry.history_days         = limited ? days->to_u64() : HistoryDays {};
+    if (!read || !received || *received < 0 || !size || *size < 0 || !seq || *seq == 0 || parts == nullptr
+        || !parts->is_object() || (limited && !entry.history_days)
+        || (history != nullptr && !history->is_object())
+        || entry.key() != TelemetryKey { kept.user, kept.console, kept.homebrew }
+        || !read_words(root, "uses", &entry.uses, nullptr, allocator_)
+        || !read_words(root, "sections", nullptr, &entry.sections, allocator_)
+        || !read_words(root, "refused", nullptr, &entry.refused, allocator_)
+        || !read_words(root, "stopped", &entry.stopped_uses, &entry.stopped_sections, allocator_))
+        return std::unexpected(malformed("an entry of telemetry"));
+    if (const json::Value* told = field(root, "rankings_accounts"); told != nullptr && told->is_number())
+        entry.rankings_accounts = told->to_u64();
+    entry.received = *received;
+    entry.size     = static_cast<std::uint64_t>(*size);
+    entry.seq      = *seq;
+    seq_           = std::max(seq_, *seq);
+    String path    = path_of("entry", kept.blob, allocator_);
+    extras_->keep(path, root, telemetry_keys);
+    if (history != nullptr)
+    {
+        String text(allocator_);
+        json::Writer w(text);
+        w.value(*history);
+        entry.history_size = text.size();
+        path.append("/history");
+        extras_->keep(path, *history, telemetry_history_keys);
+    }
+    kept.entry.emplace(std::move(entry));
+    return {};
+}
+
+Result<void> DurableTelemetryStore::save_list()
+{
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    w.key("seq");
+    w.number(seq_);
+    extras_->write(w, "");
+    if (!rankings_.empty())
+    {
+        w.key("rankings");
+        w.raw(rankings_);
+    }
+    w.key("entries");
+    w.begin_array();
+    for (const Kept& kept : kept_)
+    {
+        w.begin_object();
+        w.key("user");
+        w.string(kept.user);
+        w.key("console");
+        w.string(kept.console);
+        w.key("homebrew");
+        w.string(kept.homebrew);
+        write_text(w, "ended", kept.ended);
+        extras_->write(w, path_of("key", kept.blob, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    auto saved = detail::write_blob(*blobs_, name_, text);
+    if (saved)
+        state_ = DurableState::loaded;
+    return saved;
+}
+
+Result<Vector<StoredTelemetry>> DurableTelemetryStore::entries(
+    std::string_view user, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    Vector<StoredTelemetry> out(allocator);
+    for (const Kept& kept : kept_)
+    {
+        if (kept.entry && (user.empty() || kept.user == user))
+            out.emplace_back(*kept.entry);
+    }
+    std::ranges::sort(out, {}, &StoredTelemetry::seq);
+    return out;
+}
+
+Result<std::optional<String>> DurableTelemetryStore::member(
+    const TelemetryKey& key, std::string_view name, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found = find(key);
+    if (found == kept_.end() || !found->entry)
+        return std::optional<String> {};
+    const auto opened = open_blob(*blobs_, found->blob, "an entry of telemetry", allocator);
+    if (!opened)
+        return std::unexpected(opened.error());
+    const json::Value* value = opened->document ? field(opened->document->root(), name) : nullptr;
+    if (value == nullptr)
+        return std::optional<String> {};
+    std::optional<String> out(std::in_place, allocator);
+    json::Writer w(*out);
+    w.value(*value);
+    return out;
+}
+
+Result<std::optional<String>> DurableTelemetryStore::document(
+    const TelemetryKey& key, const Allocator& allocator)
+{
+    return member(key, "document", allocator);
+}
+
+Result<std::optional<TelemetryHistory>> DurableTelemetryStore::history(
+    const TelemetryKey& key, const Allocator& allocator)
+{
+    const auto text = member(key, "history", allocator);
+    if (!text)
+        return std::unexpected(text.error());
+    if (!*text)
+        return std::optional<TelemetryHistory> {};
+    auto history = read_telemetry_history(**text, allocator);
+    if (!history)
+        return std::unexpected(history.error());
+    return std::optional<TelemetryHistory>(std::move(*history));
+}
+
+Result<std::uint64_t> DurableTelemetryStore::save(
+    const StoredTelemetry& entry, std::string_view document, const TelemetryHistory* history)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return std::unexpected(newer.error());
+    const TelemetryKey key = entry.key();
+    auto kept              = find(key);
+    const bool named       = kept != kept_.end();
+    if (named && kept->newer)
+        return std::unexpected(refuse_newer(DurableState::newer).error());
+    if (!named)
+    {
+        kept_.push_back({ String(key.user, allocator_), String(key.console, allocator_),
+            String(key.homebrew, allocator_), blob_of(key), String(allocator_), std::nullopt });
+        kept = std::prev(kept_.end());
+        if (auto saved = save_list(); !saved)
+        {
+            kept_.pop_back(); // what is not saved is not kept
+            return std::unexpected(saved.error());
+        }
+    }
+    StoredTelemetry next(entry, allocator_);
+    if (next.seq == 0)
+        next.seq = ++seq_;
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    const std::array<std::pair<std::string_view, const String*>, 7> texts { { { "user", &next.user },
+        { "console", &next.console }, { "homebrew", &next.homebrew }, { "platform", &next.platform },
+        { "consent", &next.consent }, { "device", &next.device }, { "device_id", &next.device_id } } };
+    for (const auto& [name, value] : texts)
+    {
+        w.key(name);
+        w.string(*value);
+    }
+    w.key("received");
+    w.number(next.received);
+    write_words(w, "uses", next.uses, {});
+    if (next.rankings_accounts)
+    {
+        w.key("rankings_accounts");
+        w.number(*next.rankings_accounts);
+    }
+    write_words(w, "sections", {}, next.sections);
+    write_words(w, "refused", {}, next.refused);
+    write_words(w, "stopped", next.stopped_uses, next.stopped_sections);
+    w.key("size");
+    w.number(next.size);
+    write_text(w, "since", next.since);
+    if (!next.since.empty())
+    {
+        w.key("history_days");
+        if (next.history_days)
+            w.number(*next.history_days);
+        else
+            w.null();
+    }
+    w.key("seq");
+    w.number(next.seq);
+    String path = path_of("entry", kept->blob, allocator_);
+    extras_->write(w, path);
+    w.key("document");
+    w.raw(document);
+    if (history != nullptr)
+    {
+        String held(allocator_);
+        write_telemetry_history(*history, held);
+        path.append("/history");
+        w.key("history");
+        if (extras_->has(path)) // before the closing brace
+        {
+            held.pop_back();
+            String more(allocator_);
+            json::Writer extra(more);
+            extra.begin_object();
+            extras_->write(extra, path);
+            extra.end_object();
+            held.push_back(',');
+            held.append(std::string_view(more).substr(1));
+        }
+        w.raw(held);
+    }
+    w.end_object();
+    if (auto written = detail::write_blob(*blobs_, kept->blob, text); !written)
+    {
+        if (!named)
+            kept_.pop_back();
+        return std::unexpected(written.error());
+    }
+    const std::uint64_t seq = next.seq;
+    seq_                    = std::max(seq_, seq);
+    kept->entry             = std::move(next);
+    if (!kept->ended.empty())
+    {
+        // Last: until then, a crash leaves the agreement ended, and the entry erased
+        String ended = std::move(kept->ended);
+        kept->ended.clear();
+        if (auto saved = save_list(); !saved)
+        {
+            kept->ended = std::move(ended);
+            return std::unexpected(saved.error());
+        }
+    }
+    return seq;
+}
+
+Result<void> DurableTelemetryStore::drop(const TelemetryKey& key, std::string_view ended)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    const auto kept = find(key);
+    if (kept == kept_.end())
+        return {};
+    const String blob = kept->blob;
+    if (!ended.empty())
+    {
+        String before = std::exchange(kept->ended, String(ended, allocator_));
+        if (auto saved = save_list(); !saved)
+        {
+            kept->ended = std::move(before);
+            return saved;
+        }
+    }
+    // An entry whose blob could not be erased stays listed, to be dropped again
+    if (auto removed = blobs_->remove(blob); !removed)
+        return removed;
+    extras_->forget(path_of("entry", blob, allocator_));
+    kept->entry.reset();
+    kept->newer = false;
+    if (!kept->ended.empty())
+        return {};
+    extras_->forget(path_of("key", blob, allocator_));
+    kept_.erase(kept);
+    return save_list();
+}
+
+Result<String> DurableTelemetryStore::ended(const TelemetryKey& key, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto found = find(key);
+    return found != kept_.end() ? String(found->ended, allocator) : String(allocator);
+}
+
+Result<void> DurableTelemetryStore::forget(std::string_view user)
+{
+    const std::scoped_lock lock(mutex_);
+    // Said even when nothing is listed: what a later version kept of this account is still there
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    // The blobs first: what could not be erased stays listed, and the call fails once the rest is gone
+    Result<void> outcome;
+    const std::size_t erased = std::erase_if(kept_,
+        [&](const Kept& kept)
+        {
+            if (kept.user != user)
+                return false;
+            if (auto removed = blobs_->remove(kept.blob); !removed)
+            {
+                outcome = std::unexpected(removed.error());
+                return false;
+            }
+            extras_->forget(path_of("entry", kept.blob, allocator_));
+            extras_->forget(path_of("key", kept.blob, allocator_));
+            return true;
+        });
+    if (erased != 0)
+    {
+        if (auto saved = save_list(); !saved)
+            return saved;
+    }
+    return outcome;
+}
+
+Result<String> DurableTelemetryStore::rankings(const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    return String(rankings_, allocator);
+}
+
+Result<void> DurableTelemetryStore::keep_rankings(std::string_view rankings)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    String before = std::exchange(rankings_, String(rankings, allocator_));
+    auto saved    = save_list();
+    if (!saved)
+        rankings_ = std::move(before); // what is not saved is not kept
     return saved;
 }
 

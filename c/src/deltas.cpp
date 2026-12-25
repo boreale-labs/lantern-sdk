@@ -92,6 +92,8 @@ struct Options
         out.mirrors = mirrors;
         if (o.peer_trust != nullptr)
             out.peer_trust = &o.peer_trust->trust;
+        if (o.sources != nullptr)
+            out.sources = &o.sources->file;
         if (o.has_gap)
             out.gap = o.gap;
         return true;
