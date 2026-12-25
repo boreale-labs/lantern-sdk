@@ -942,8 +942,8 @@
           "server": "no"
         },
         "dotnet": {
-          "client": "no",
-          "server": "no"
+          "client": "yes",
+          "server": "yes"
         }
       }
     },

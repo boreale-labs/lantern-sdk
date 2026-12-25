@@ -103,14 +103,20 @@ public sealed partial class LanternServer
         }
 
         var file = await _library.FileAsync(id, ct).ConfigureAwait(false);
+        long length = 0;
         if (RangeOf(request, file) is not Unsatisfiable and var asked)
         {
-            var length = request.Method == "GET" ? asked is Bytes(var from, var to) ? to - from + 1 : file.Size : 0;
+            length = request.Method == "GET" ? asked is Bytes(var from, var to) ? to - from + 1 : file.Size : 0;
             await OpenAsync(request, caller, "library", id, length, ct).ConfigureAwait(false);
         }
 
         // Asked first: what it refuses opens no file
         var pace = request.Method == "GET" ? await PaceAsync(request, caller, file, ct).ConfigureAwait(false) : null;
+        if (length > 0 && await InLineAsync(request, caller, file, length, ct).ConfigureAwait(false))
+        {
+            pace ??= "busy"; // what the application says of it goes first
+        }
+
         var reply = ServeFile(request, file);
         if (pace is not null)
         {

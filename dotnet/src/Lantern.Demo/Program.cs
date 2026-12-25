@@ -50,6 +50,7 @@ if (mode is not null)
     auth = new ServerAuth(accounts, new MemoryTokens()) { Public = mode == "public", Admin = accounts };
 }
 
+var line = new DemoLine(1000);
 var server = new LanternServer(
     DemoLibrary.Create(),
     new ServerOptions
@@ -74,7 +75,9 @@ var server = new LanternServer(
         Sync = auth is null ? null : new MemorySyncStore(),
         Events = new EventOptions(),
         Peers = new PeersOptions(),
+        Queue = line,
     });
+line.Tell = server.TurnCame;
 var builder = WebApplication.CreateSlimBuilder();
 builder.Logging.ClearProviders();
 builder.WebHost.ConfigureKestrel(kestrel =>

@@ -57,6 +57,13 @@ public sealed record ClientOptions
     /// error is thrown (<see cref="ProblemKind.InMaintenance"/>), and the next call goes on from what is kept.
     /// </summary>
     public MaintenancePrompt? OnMaintenance { get; init; }
+
+    /// <summary>
+    /// Whether a download waits for its turn on a server that has files wait (SPEC.md § 25), however long:
+    /// <see cref="Patience"/> does not count, and <see cref="OnPace"/> is told every second of the time before the server is asked
+    /// again. With none, the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+    /// </summary>
+    public QueuePrompt? OnQueue { get; init; }
 }
 
 /// <summary>
@@ -171,6 +178,7 @@ public sealed partial class LanternClient
         }
 
         _waiting.Keep(null); // what goes on during a maintenance is told to each caller
+        _line.Said(null);
 
         lock (_gate)
         {

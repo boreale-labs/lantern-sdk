@@ -23,6 +23,7 @@ public sealed partial class LanternServer
         ["pairing"] = "admin",
         ["sync"] = "sync.read",
         ["message"] = "messages",
+        ["turn"] = "library",
     };
 
     /// <summary>The scopes of which a caller must hold one to read events (SPEC.md § 18.2).</summary>
@@ -105,7 +106,7 @@ public sealed partial class LanternServer
     }
 
     /// <summary>The events after <paramref name="after"/> that <paramref name="caller"/> may see (SPEC.md § 18.2), each with its data for them.</summary>
-    private async Task<List<(StoredEvent Event, JsonObject Data)>> VisibleAsync(Caller caller, string? platform, int after, CancellationToken ct)
+    private async Task<List<(StoredEvent Event, JsonObject Data)>> VisibleAsync(ServerRequest request, Caller caller, string? platform, int after, CancellationToken ct)
     {
         var found = new List<(StoredEvent, JsonObject)>();
         Hider? hider = null;
@@ -159,6 +160,16 @@ public sealed partial class LanternServer
                 {
                     continue;
                 }
+            }
+
+            if (e.Event == "turn")
+            {
+                if (TurnFor(LineKey(request, caller), e) is { } mine)
+                {
+                    found.Add((e, mine));
+                }
+
+                continue;
             }
 
             if (e.Event == "library")
@@ -373,7 +384,7 @@ public sealed partial class LanternServer
             Maintenance.Follow();
             var position = JournalPosition();
             var top = hub.Seq;
-            foreach (var (e, data) in await VisibleAsync(current, platform, last, ct).ConfigureAwait(false))
+            foreach (var (e, data) in await VisibleAsync(request, current, platform, last, ct).ConfigureAwait(false))
             {
                 if (e.Seq > top)
                 {
@@ -460,7 +471,7 @@ public sealed partial class LanternServer
             {
                 top = hub.Seq;
                 var seen = top;
-                found = [.. (await VisibleAsync(caller, platform, start, ct).ConfigureAwait(false)).Where(f => f.Event.Seq <= seen)];
+                found = [.. (await VisibleAsync(request, caller, platform, start, ct).ConfigureAwait(false)).Where(f => f.Event.Seq <= seen)];
                 var left = limit - Stopwatch.GetElapsedTime(asked);
                 if (found.Count > 0 || left <= TimeSpan.Zero || hub.Stopping is not null)
                 {

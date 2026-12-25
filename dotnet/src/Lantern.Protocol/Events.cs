@@ -32,7 +32,7 @@ public sealed record ServerEvent(string? Id, string Event, JsonElement Data);
 public static class EventRules
 {
     /// <summary>The events of this version (SPEC.md § 18.2); a later one may add others, which a reader skips.</summary>
-    public static IReadOnlyList<string> Known { get; } = ["ready", "library", "request", "pairing", "save", "sync", "message", "maintenance", "shutdown"];
+    public static IReadOnlyList<string> Known { get; } = ["ready", "library", "request", "pairing", "save", "sync", "message", "maintenance", "turn", "shutdown"];
 
     /// <summary>An event's <c>data</c> (SPEC.md § 13), in bytes.</summary>
     public const int DataLimit = 4096;

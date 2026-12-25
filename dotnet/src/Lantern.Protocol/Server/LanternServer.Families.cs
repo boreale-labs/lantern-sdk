@@ -21,7 +21,7 @@ public sealed partial class LanternServer
     private static readonly string[] OfferedFamilies =
     [
         "library", "titles", "changes", "sections", "homebrew", "cheats", "saves", "encrypted_saves", "requests", "admin",
-        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry",
+        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry", "queue",
     ];
 
     // One run of blanks is read by one \s* only: two that share it cost O(N^2) on a line of N blanks then a stray character.
@@ -68,6 +68,7 @@ public sealed partial class LanternServer
         "telemetry" => _telemetry is not null, // and OfferedAsync
         "sections" => _library.Offers(family) || Ranks,
         "events" => _hub is not null,
+        "queue" => Queue is not null,
         "sync" => _gate is not null && _sync is not null,
         "peers" => _grantKey is not null,
         "admin" => _gate?.Auth.Admin is not null,
@@ -244,6 +245,9 @@ public sealed partial class LanternServer
                 case "requests":
                     Add("requests", ["GET", "HEAD", "POST"], (r, c, _, t) => RequestsRouteAsync(r, c, t));
                     break;
+                case "queue":
+                    Add("queue", ["GET", "HEAD", "DELETE"], (r, c, _, t) => QueueAsync(r, c, t));
+                    break;
             }
 
             return routes;
@@ -256,6 +260,9 @@ public sealed partial class LanternServer
             {
                 case "apps" when second == "missing":
                     Add("library", ["POST"], (r, c, _, t) => MissingAsync(r, c, t));
+                    break;
+                case "queue" when second == "pass":
+                    Add("queue", ["PUT"], (r, c, _, t) => QueuePassAsync(r, c, t));
                     break;
                 case "files":
                     Add("library", Read, (r, c, _, t) => FileAsync(r, c, second, t));

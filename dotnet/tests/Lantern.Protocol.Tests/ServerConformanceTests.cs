@@ -36,6 +36,7 @@ public sealed partial class ServerConformanceTests
         "homebrew.updates-platform", "homebrew.unknown", "cheats.sets", "cheats.text", "cheats.unknown", "schema.refused.homebrew",
         "compression.json", "compression.etag", "peers.handshake", "peers.grant", "deltas.index", "deltas.cut", "deltas.route", "deltas.update",
         "cache.immutable", "events.stream", "events.bad-token", "events.limit",
+        "queue.look", "queue.file", "queue.leave", "queue.older", "queue.cleanup",
     ];
 
     /// <summary>The checks that pass only with a token that may write cheat sets, save, ask and administer.</summary>
@@ -172,7 +173,7 @@ public sealed partial class ServerConformanceTests
         var seed = SHA256.HashData("a grant key of the tests"u8);
         await using var blobs = await BlobsAsync(library, seed);
         await using var served = await Served.StartAsync(
-            Served.Options() with { About = DemoAbout.About, Events = new EventOptions(), Peers = Naming(blobs, seed), Pace = Limited }, library);
+            Served.Options() with { About = DemoAbout.About, Events = new EventOptions(), Peers = Naming(blobs, seed), Pace = Limited, Queue = new DemoLine(1000) }, library);
 
         // LAN discovery: the UDP responder and the DNS-SD advertiser, answering on loopback ports the test chooses
         // (no group is joined)
@@ -225,6 +226,7 @@ public sealed partial class ServerConformanceTests
         await using var served = await Served.StartAsync(Served.Options() with
         {
             Auth = new ServerAuth(stores.Accounts, stores.Tokens) { PairInterval = 1, Admin = stores.Admin },
+            Queue = new DemoLine(1000),
             Saves = new SaveOptions(stores.Saves),
             AppBackups = new AppBackupOptions(stores.AppBackups) { Mode = AppBackupsMode.Open },
             Requests = stores.Requests,

@@ -21,7 +21,7 @@ public sealed partial class LanternClient
     internal Func<TimeSpan> Elapsed
     {
         get => _waiting.Clock;
-        set => _waiting.Clock = value;
+        set => _waiting.Clock = _line.Clock = value;
     }
 
     /// <summary>
@@ -119,9 +119,14 @@ public sealed partial class LanternClient
         }
     }
 
-    // What the event `maintenance` asks for, if this is one.
+    // What the events `maintenance` and `turn` ask for, if this is one.
     internal void Announced(ServerEvent item)
     {
+        if (item.Event == "turn")
+        {
+            _line.TurnCame(); // the files that wait are asked for now (L-25.5-2)
+        }
+
         if (item.Event == "maintenance")
         {
             Span<byte> random = stackalloc byte[4];
@@ -181,8 +186,8 @@ public sealed partial class LanternClient
     }
 
     /// <summary>
-    /// The error of an answer of the server's own; its maintenance is kept when it says one. A mirror's or a peer's is never
-    /// the server's.
+    /// The error of an answer of the server's own; its maintenance, or this device's place, is kept when it says one. A mirror's
+    /// or a peer's is never the server's.
     /// </summary>
     private LanternException Refusal(string what, int status, Headers headers, byte[] body)
     {
@@ -190,6 +195,10 @@ public sealed partial class LanternClient
         if (error is ProblemException { Kind: ProblemKind.InMaintenance } said)
         {
             _waiting.Keep(said.Maintenance);
+        }
+        else if (error is ProblemException { Kind: ProblemKind.Queued } queued)
+        {
+            _line.Said(queued.Queue);
         }
 
         return error;

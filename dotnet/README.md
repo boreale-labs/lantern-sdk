@@ -46,7 +46,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | – | – |
-| `queue` | – | – |
+| `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | – | – |
 <!-- families:end -->
@@ -75,6 +75,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.RichMessages`, `Abilities`, `MessageButton`, `TextBlock` | What a message of the server holds beyond its text (SPEC.md § 5.9, below), without input or output: `Abilities.Show` says what to show of it, `ReadRich` and `PlainRich` read its blocks, `MessageButton.Read` a button, `LinkHost` the host of a link, `CheckImage` its image before anything decodes it |
 | `Lantern.Transfers`, `Pace`, `PaceHeard`, `MeasuredDownload` | What slows a download (SPEC.md § 6.7, § 5.10, [below](#what-slows-a-download)): `ReadPace` reads a `Lantern-Pace`, `Section` makes the telemetry section `transfers` |
 | `LanternClient.Maintenance`, `HandshakeDue`, `MaintenanceRules`, `Lantern.Server.ServerMaintenance`, `PlannedMaintenance` | A maintenance of the server, on both sides (SPEC.md § 4.4, [below](#a-maintenance)): what is closed is not asked for, a file waits and goes on where it stopped, and a server plans, says and ends it |
+| `LanternClient.Place`, `QueuePlaceAsync`, `UseQueuePassAsync`, `LeaveQueueAsync`, `QueueRules`, `Lantern.Server.IFileLine` | A line for the files of a server whose bytes are too few for all, on both sides (SPEC.md § 25, [below](#waiting-ones-turn)): a file waits for its turn and begins by itself |
 | `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
@@ -551,6 +552,46 @@ The handshake says it, the streams of events hear of it, and what is closed answ
 - **a restart forgets it, unless you keep it**: `Planned?.ToJson()` gives what to write (`null` once it is over), and `Plan(PlannedMaintenance.FromJson(…))` takes it back at the next start, with the end it had.
 
 Each process of a server has a `ServerMaintenance` of its own (`ServerOptions.Maintenance` takes one you made): plan it in every one, with the same `Start`. An application that adds endpoints, or serves the files itself, begins with `if (!await LanternEndpoints.CheckOpenAsync(server, context, "library", file, size)) return;`, which answers by itself what is closed (`LanternServer.CheckOpenAsync` without ASP.NET Core).
+
+### Waiting one's turn
+
+A server whose bytes are too few for all may serve some while the others wait in a line (SPEC.md § 25). A file that waits has not failed: it begins by itself when its turn comes. An application that shows it gives `ClientOptions.OnQueue`:
+
+```csharp
+var client = new LanternClient(url, transport, new ClientOptions
+{
+    OnQueue = (place, _) =>
+    {
+        screen.Waiting(place.Position, place.Wait, place.Priority); // "4th in line, about 6 minutes"
+        return Task.FromResult(!screen.Cancelled);
+    },
+});
+await client.DownloadAppAsync(app, sink); // waits however long: Patience does not count here
+```
+
+- `Position` and `Wait`, in seconds, are hints: either may be `null`, and both may grow. `client.Place` gives the last one, `null` when nothing waits.
+- The server is asked again after `Retry` seconds, or at once when the event `turn` comes to the client's stream or long poll; once for all the downloads of this client. Only files wait: the catalogue goes on.
+- `false` gives the place back, and the error is a `ProblemKind.Queued`, neither `ServerError` nor `Unavailable`, with the place in `Queue`; what arrived of the file is kept. A cancelled download keeps its place: `LeaveQueueAsync` gives it back.
+- **Without `OnQueue`** the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+
+`QueuePlaceAsync` says where this device stands before it downloads, on a server that offers `queue`: `QueueRules.Free`, `Full` (a file asked now would wait, about `Wait` seconds), `Waiting` or `Turn`; it takes no place. `UseQueuePassAsync` has it go before the others for one of the account's `Passes`: only when the user presses the button, for this wait. `ProblemKind.Conflict` says that there is no place, or no pass left.
+
+The server's side is yours, and the library decides nothing: it asks your `IFileLine` before the bytes of an app or of a homebrew, and says what it was told.
+
+```csharp
+// PlaceAsync, one of the four methods of an IFileLine: null when it is served now
+public Task<QueuePlace?> PlaceAsync(LineCaller caller, LineFile file, CancellationToken cancellationToken) =>
+    Task.FromResult(Take(caller.Key) ? null : Standing(caller.Key)); // new QueuePlace { State = QueueRules.Waiting, Position = …, Wait = …, Retry = …, Keep = … }
+
+var server = new LanternServer(library, new ServerOptions { Uid = uid, Name = "Fleet shelf", Queue = line });
+server.TurnCame(callerKey, 60); // a turn has come: its device hears the event `turn`, and need not ask often
+```
+
+- `LookAsync` answers `GET /v1/queue` and takes no place, `LeaveAsync` gives a place or a turn back, and `UsePassAsync` gives `null` when there is no place, or no pass left (`409`).
+- `LineCaller.Key` names the device, whatever it opens, and holds no address nor token; `Account` is whose places are served in turn. A device has one place.
+- `LineFile.CanWait` is false for a client older than the line: it takes its place like another, but its bytes are sent, with `Lantern-Pace: busy`. Holding them back until its turn is your server's, around the answer's body, as for the pace; so is knowing when an answer ends, which frees a turn.
+- What is refused anyway takes no place, a maintenance included; its time does not count in `Keep`: `server.Maintenance` says when there is one.
+- A line that fails goes to `ServerOptions.OnError`, and the file is sent. `server.Queue` sets it, or removes it, while the server runs.
 
 ### Behind a reverse proxy
 

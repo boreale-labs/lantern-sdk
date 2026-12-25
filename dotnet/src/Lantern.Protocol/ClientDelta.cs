@@ -78,7 +78,8 @@ public sealed partial class LanternClient
     /// <para>
     /// A maintenance of the server (SPEC.md § 4.4) is none of these: it is waited for as
     /// <see cref="ClientOptions.OnMaintenance"/> says; without it its error is thrown, and what was put together stays in the
-    /// sink, which counts as one more seed of the next call.
+    /// sink, which counts as one more seed of the next call. This device's turn (§ 25) is waited for as
+    /// <see cref="ClientOptions.OnQueue"/> says, the same.
     /// </para>
     /// </remarks>
     /// <exception cref="PinMismatchException">The server's key is not the pinned one (at once).</exception>
@@ -154,7 +155,7 @@ public sealed partial class LanternClient
             index = await AwaitedIndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException
-            or ProblemException { Kind: ProblemKind.InMaintenance }))
+            or ProblemException { Kind: ProblemKind.InMaintenance or ProblemKind.Queued }))
 #pragma warning disable CA1031 // no index a client can use: the file is read whole (L-22.3-4)
         {
             return await WholeAsync().ConfigureAwait(false);
@@ -180,7 +181,7 @@ public sealed partial class LanternClient
             throw;
         }
         catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException
-            or ProblemException { Kind: ProblemKind.InMaintenance }))
+            or ProblemException { Kind: ProblemKind.InMaintenance or ProblemKind.Queued }))
 #pragma warning disable CA1031 // a source or a chunk failed: what was written is dropped, and the file is read whole (L-22.3-4)
         {
             await sink.ResetAsync(cancellationToken).ConfigureAwait(false);
