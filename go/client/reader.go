@@ -80,7 +80,7 @@ type watch struct {
 		got    int64
 		waited time.Duration
 	}
-	slow bool
+	slow *slowError // nil while it is not
 }
 
 func (r *route) watch(o *origin) *watch {
@@ -97,7 +97,10 @@ func (w *watch) count(n int, waited time.Duration) {
 	}
 	rate := float64(w.window.got) / w.window.waited.Seconds()
 	w.window.got, w.window.waited = 0, 0
-	w.slow = !w.from.server() && (rate < w.r.c.pace.slowest || rate < w.best/2 && w.r.mayChange())
+	slow := !w.from.server() && (rate < w.r.c.pace.slowest || rate < w.best/2 && w.r.mayChange())
+	if slow && (w.r.near == nil || w.r.near.leaves(rate)) {
+		w.slow = &slowError{rate}
+	}
 	w.best = max(w.best, rate)
 }
 
@@ -122,9 +125,12 @@ func (r *route) pull(ctx context.Context, o *origin, start, end int64, k *collec
 		return err
 	}
 	r.c.hear(r.app.SHA256, o.kind, resp.Header)
+	if r.near != nil {
+		since = r.memory.clock() // what meeting a holder took says nothing of its pace
+	}
 	for asked := end - start + 1; w.got < asked; {
-		if w.slow {
-			return errSlow
+		if w.slow != nil {
+			return w.slow
 		}
 		p := k.room()
 		n, rerr := resp.Body.Read(p[:min(int64(len(p)), asked-w.got)])
@@ -258,6 +264,8 @@ func (f *fileReader) ask() (o *origin, start, end int64, k *collector) {
 		o, limit = f.r.current(), f.r.c.pace.rng
 		if o.server() && !f.r.waiting() {
 			limit = f.r.app.Size
+		} else if f.r.near != nil {
+			limit = f.r.near.longest(o)
 		}
 	}
 	start, k = f.hash.Size(), &collector{}
@@ -342,10 +350,15 @@ func (f *fileReader) blame(ctx context.Context, err error) bool {
 
 // indexOf is an app's chunk index, read and checked (SPEC.md § 22.3, L-22.3-1).
 func (c *Client) indexOf(ctx context.Context, app *lantern.App) (*lantern.ChunkList, error) {
+	return c.indexWithin(ctx, app, 0)
+}
+
+// indexWithin is indexOf, for a server that is waited for no longer than within; 0 for the client's timeout.
+func (c *Client) indexWithin(ctx context.Context, app *lantern.App, within time.Duration) (*lantern.ChunkList, error) {
 	if app.Chunks == nil {
 		return nil, fmt.Errorf("%w: the file has none", lantern.ErrUnusableIndex)
 	}
-	raw, err := c.chunkIndex(ctx, app.Chunks)
+	raw, err := c.chunkIndex(ctx, app.Chunks, within)
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +389,11 @@ func (c *Client) save(ctx context.Context, r *route, path string, progress func(
 		}
 		index = nil
 	}
+	return c.saveBy(ctx, r, index, path, progress)
+}
+
+// saveBy is save with the file's index, nil for none.
+func (c *Client) saveBy(ctx context.Context, r *route, index *lantern.ChunkList, path string, progress func(done, total int64)) (string, error) {
 	part, f := path+".part", newFileReader(r, index)
 	kept := f.resume(part)
 	out, err := fsx.OpenPart(part, 0o600, kept == 0)
@@ -431,15 +449,20 @@ func (c *Client) ReadChecked(ctx context.Context, app *lantern.App, src Sources)
 		}
 		r := c.routeOf(ctx, app, src)
 		defer r.close()
-		stop := errors.New("lantern: the caller stopped")
-		err = newFileReader(r, index).read(ctx, func(chunk []byte) error {
-			if !yield(chunk, nil) {
-				return stop
-			}
-			return nil
-		}, nil) // never restarted: there is an index
-		if err != nil && !errors.Is(err, stop) {
-			yield(nil, err)
+		giveChunks(ctx, r, index, yield)
+	}
+}
+
+// giveChunks gives yield the file that r reads, each chunk checked by its index, then the error if there is one.
+func giveChunks(ctx context.Context, r *route, index *lantern.ChunkList, yield func([]byte, error) bool) {
+	stop := errors.New("lantern: the caller stopped")
+	err := newFileReader(r, index).read(ctx, func(chunk []byte) error {
+		if !yield(chunk, nil) {
+			return stop
 		}
+		return nil
+	}, nil) // never restarted: there is an index
+	if err != nil && !errors.Is(err, stop) {
+		yield(nil, err)
 	}
 }

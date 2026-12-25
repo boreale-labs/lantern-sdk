@@ -156,6 +156,13 @@ Answer file_route(const ServerState& state, const ServerRequest& request, const 
     if (!*found)
         return std::unexpected(detail::not_found(state, "No such file; read the app again."));
     auto served = serve_library_file(state, request, **found);
+    // A file begun before the maintenance goes on: this route looks, not route()
+    if (served)
+    {
+        const std::uint64_t length = served->file ? served->file->length : 0;
+        if (auto closed = check_maintenance(state, request, caller, "library", SentFile { name, length }))
+            return std::unexpected(std::move(*closed));
+    }
     if (state.pace != nullptr && served && request.method == "GET" && served->status < 300)
     {
         if (auto later = say_pace(state, request, caller, **found, *served))

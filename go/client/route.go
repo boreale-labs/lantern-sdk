@@ -176,6 +176,8 @@ type route struct {
 	trial []string
 
 	later map[string]*later // the origins that asked to come back later (Annex B.2)
+
+	near *nearby // for a file that is read while its server may be away (§ 27.6); nil for any other
 }
 
 // routeOf is the way to an app's file: it asks the server for a grant, once, when there are peers, or when the
@@ -197,6 +199,9 @@ func (c *Client) routeOf(ctx context.Context, app *lantern.App, src Sources) *ro
 
 // close ends the connections made for this route alone.
 func (r *route) close() {
+	if r.near != nil {
+		r.near.close()
+	}
 	for _, hc := range r.pinned {
 		hc.CloseIdleConnections()
 	}
@@ -300,6 +305,10 @@ func (r *route) fromTheServer() *origin {
 		if err != nil {
 			return nil, err
 		}
+		within := time.Duration(0)
+		if r.near != nil { // others may give it: a silent server is not waited for
+			within = r.c.silence()
+		}
 		if !r.begun {
 			if err := r.c.enter(ctx, r.c.fileFamily(target), notWaited); err != nil {
 				return nil, err
@@ -307,12 +316,12 @@ func (r *route) fromTheServer() *origin {
 		}
 		who := new(taker)
 		defer r.c.line.release(who)
-		if r.gaveUp, err = r.c.waitTurn(ctx, who, r.app.SHA256, target); err != nil { // each range: a turn may end between two
+		if r.gaveUp, err = r.c.waitTurn(ctx, who, r.app.SHA256, target, r.near != nil); err != nil { // each range: a turn may end between two
 			return nil, err
 		}
 		h := http.Header{"Accept-Encoding": {"identity"}, "Range": {byteRange(start, end)}}
 		r.c.sayWaits(h, target)
-		resp, err := r.c.stream(ctx, &call{method: http.MethodGet, rawURL: target, headers: h, what: "file"})
+		resp, err := r.c.stream(ctx, &call{method: http.MethodGet, rawURL: target, headers: h, what: "file", within: within})
 		if err == nil {
 			r.begun = true
 			r.c.line.served(who)
@@ -324,6 +333,9 @@ func (r *route) fromTheServer() *origin {
 // current is the origin to ask: the same while it serves, else the next one, and the server when none is left. One that
 // asked to come back later is passed by until then; when all did, it is the first that may be asked again.
 func (r *route) current() *origin {
+	if r.near != nil {
+		return r.near.current()
+	}
 	all := r.origins()
 	free := slices.DeleteFunc(slices.Clone(all), func(o *origin) bool { return r.leftOf(o.url) > 0 })
 	if len(free) > 0 {
@@ -346,7 +358,7 @@ func (r *route) leftOf(address string) time.Duration { return r.later[address].l
 
 // waiting is whether a source is only passed by for now: the server is then asked for a range, not for all the rest.
 func (r *route) waiting() bool {
-	return slices.ContainsFunc(r.origins(), func(o *origin) bool { return r.leftOf(o.url) > 0 })
+	return r.near == nil && slices.ContainsFunc(r.origins(), func(o *origin) bool { return r.leftOf(o.url) > 0 })
 }
 
 // wait waits for the origin to ask next, when each one asked to come back later; ctx's error when it ends first.
@@ -360,6 +372,11 @@ func (r *route) wait(ctx context.Context) error {
 		return nil
 	}
 	l := r.later[o.url]
+	if r.near != nil && !o.server() { // never past the time to try the server again
+		if until := r.near.serverAt.Sub(r.memory.clock()); until < left {
+			return r.c.waitFor(ctx, r.app.SHA256, o.kind, l.pace, until)
+		}
+	}
 	l.until = time.Time{}
 	return r.c.waitFor(ctx, r.app.SHA256, o.kind, l.pace, left)
 }
@@ -372,7 +389,7 @@ func (r *route) holds(o *origin, err error) bool {
 		l = &later{}
 	}
 	patience := longestWait
-	if o.server() {
+	if o.server() || r.near != nil {
 		patience = r.c.longestWait
 	}
 	_, held := l.asked(err, r.memory.clock(), patience)
@@ -452,7 +469,18 @@ func (r *route) mayChange() bool {
 // gives err back when the server was the one: nothing comes after it. A maintenance of the server's is waited for as
 // Options.OnMaintenance says, and this device's turn as Options.OnQueue does.
 func (r *route) failed(ctx context.Context, o *origin, err error) error {
-	if said := inMaintenance(err); o.server() && said != nil {
+	if r.near != nil {
+		return r.near.failed(ctx, o, err)
+	}
+	if o.server() {
+		return r.serverSaid(ctx, o, err)
+	}
+	return r.sourceFailed(o, err)
+}
+
+// serverSaid is failed for the server.
+func (r *route) serverSaid(ctx context.Context, o *origin, err error) error {
+	if said := inMaintenance(err); said != nil {
 		if err := r.c.waitOver(ctx, r.app.SHA256, o.url, said); err != nil {
 			return err
 		}
@@ -462,7 +490,7 @@ func (r *route) failed(ctx context.Context, o *origin, err error) error {
 		}
 		return nil
 	}
-	if o.server() && errors.Is(err, lantern.ErrQueued) && r.c.queues(o.url) {
+	if errors.Is(err, lantern.ErrQueued) && r.c.queues(o.url) {
 		if r.gaveUp {
 			return err
 		}
@@ -471,8 +499,13 @@ func (r *route) failed(ctx context.Context, o *origin, err error) error {
 	if r.holds(o, err) {
 		return nil
 	}
-	if o.server() {
-		return err
+	return err
+}
+
+// sourceFailed is failed for any other.
+func (r *route) sourceFailed(o *origin, err error) error {
+	if r.holds(o, err) {
+		return nil
 	}
 	where, _ := lantern.OriginOf(o.url)
 	place := where.Scheme + "://" + where.Host + ":" + strconv.Itoa(where.Port)

@@ -603,13 +603,29 @@ struct lantern_telemetry_store
 // A server, and what it was made of: borrowed, held for as long as it lives.
 struct lantern_server
 {
+    // Tells the app of a maintenance
+    struct Told final : lantern::MaintenanceObserver
+    {
+        void (*told)(void* user, bool active, std::uint32_t spread) = nullptr;
+        void* user                                                  = nullptr;
+
+        void maintenance(bool active, std::uint32_t spread) override
+        {
+            if (told != nullptr)
+                told(user, active, spread);
+        }
+    };
+
     lantern_c::ResourceRef resource;
+    std::shared_ptr<Told> told; // outlives the server below
     lantern::Server server;
     // Whether the store of the messages can erase the images it keeps
     bool images;
 
-    lantern_server(lantern_c::Resource* memory, lantern::Server&& made, bool keeps_images)
+    lantern_server(lantern_c::Resource* memory, std::shared_ptr<Told> observer, lantern::Server&& made,
+        bool keeps_images)
         : resource(memory)
+        , told(std::move(observer))
         , server(std::move(made))
         , images(keeps_images)
     {

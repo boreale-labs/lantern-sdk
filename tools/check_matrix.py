@@ -136,6 +136,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "app_backups": ["AppBackups", "AppBackupsOpen", "SendAppBackup", "OpenAppBackup", "DeleteAppBackup", "DeleteAppBackups"],
         "telemetry": ["PlanTelemetry", "SendTelemetry", "Telemetry", "TelemetryEntry", "StopTelemetry", "StopAllTelemetry"],
         "queue": ["QueuePlace", "UseQueuePass", "LeaveQueue"],
+        "offline": ["Permit", "AskWithdrawn", "ShareCard", "DropCard", "DownloadWithoutServer", "ReadWithoutServer"],
     },
     # The Dart client grows by slice (plans/lantern/sdk-dart.md of the workbench): a family appears with its calls.
     "Dart": {

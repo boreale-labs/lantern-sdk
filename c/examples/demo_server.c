@@ -4,6 +4,7 @@
  *     lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves]
  *                           [--app-backups open|closed|off]
  *                           [--telemetry USES] [--rankings-accounts N] [--state DIR]
+ *                           [--maintenance]
  *     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
  *
  * The same library written as a static library (SPEC.md § 21), as plain
@@ -33,7 +34,8 @@
  * (folder_blobs.h), with the journal of the events and the server's secret, so
  * that a restart finds them.
  * Its handshake says who runs it (`about`, § 4.2), with an icon.
- * `--private` asks for a token on the library. The library is this
+ * `--private` asks for a token on the library; `--maintenance` starts it in
+ * maintenance for an hour, closed to its administrators too (§ 4.4). The library is this
  * file's callbacks, and the HTTP server a few lines of POSIX sockets, one
  * thread per connection, which only read the request, give it to
  * lantern_server_handle() and send what it answers. Plain HTTP on 127.0.0.1;
@@ -1911,6 +1913,7 @@ int main(int argc, char** argv)
     bool with_accounts                 = false;
     bool is_private                    = false;
     bool no_encrypted                  = false;
+    bool in_maintenance                = false;
     lantern_app_backups_mode apps_mode = LANTERN_APP_BACKUPS_OPEN;
     /* What the owner of a server asks telemetry for: here, every use */
     lantern_telemetry_settings telemetry_settings = LANTERN_INIT(lantern_telemetry_settings);
@@ -1955,6 +1958,11 @@ int main(int argc, char** argv)
         {
             with_accounts = true;
             no_encrypted  = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--maintenance") == 0)
+        {
+            in_maintenance = true;
             continue;
         }
         if (strcmp(argv[i], "--state") == 0 && i + 1 < argc)
@@ -2010,7 +2018,7 @@ int main(int argc, char** argv)
             fprintf(stderr,
                 "usage: lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves] "
                 "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] "
-                "[--state DIR]\n");
+                "[--state DIR] [--maintenance]\n");
             return 2;
         }
         port = (unsigned)given;
@@ -2135,6 +2143,15 @@ int main(int argc, char** argv)
     options.cursor_lifetime = 3153600000U;
     if (lantern_server_create(&options, library, random, clock, NULL, &server, &error) != LANTERN_OK)
         return fail_with("server", &error);
+    if (in_maintenance)
+    {
+        lantern_planned_maintenance plan = LANTERN_INIT(lantern_planned_maintenance);
+        plan.end                         = (int64_t)time(NULL) + 3600;
+        plan.text                        = "The shelf moves to a larger disk.";
+        plan.closed_to_admin             = true;
+        if (lantern_server_plan_maintenance(server, &plan, NULL, &error) != LANTERN_OK)
+            return fail_with("maintenance", &error);
+    }
     memset(stores.secret, 0, sizeof(stores.secret)); /* the server has its copy */
 
     /* The mirror: the same files through a library of its own */

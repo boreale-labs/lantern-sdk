@@ -22,7 +22,7 @@ const compressFrom = 512
 // setCaching sets Vary and Cache-Control of an answer to r (SPEC.md § 14).
 func setCaching(h http.Header, r *http.Request) {
 	h.Set("Vary", "Authorization, Lantern-Platform, Accept-Language")
-	if h.Get("Cache-Control") == "no-store" { // set before: a token or a code is never cached
+	if set := h.Get("Cache-Control"); set == "no-store" || strings.HasSuffix(set, "immutable") { // set before: a token or a code is never cached, what its address names always
 		return
 	}
 	if r.Header.Get("Authorization") != "" {

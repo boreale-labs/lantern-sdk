@@ -176,6 +176,8 @@ func (s *Server) offered(family string) bool {
 		return s.grantKey != nil
 	case "queue":
 		return s.Queue() != nil
+	case "offline":
+		return !s.OfflineSettings().Off
 	case "sync", "sync.write":
 		return s.sync != nil
 	case "deltas":
@@ -279,6 +281,9 @@ func (s *Server) allow(c *caller, family string) *Problem {
 		}
 		return NewProblem(403, "forbidden", "This account lacks the scope "+scopeOf[family]+".")
 	}
+	if family == "offline" && (c.key == nil || c.deviceID == "") { // L-27-1
+		return NewProblem(403, "forbidden", "Permits are for a paired device whose token is bound to a key.")
+	}
 	return nil
 }
 
@@ -309,7 +314,7 @@ var scopeOf = map[string]string{
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
 	"messages.image": "messages", "admin.messages": "admin", "admin.messages.image": "admin", "telemetry": "account",
-	"app_backups": "app_backups", "queue": "library",
+	"app_backups": "app_backups", "queue": "library", "offline": "library",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

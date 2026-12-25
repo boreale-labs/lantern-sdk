@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/internal/fsx"
@@ -23,12 +24,12 @@ type DeltaReport struct {
 
 // chunkIndex reads the index an app or package names (SPEC.md § 22.1): its bytes, which
 // lantern.ReadChunkIndex then checks.
-func (c *Client) chunkIndex(ctx context.Context, ref *lantern.ChunksRef) ([]byte, error) {
+func (c *Client) chunkIndex(ctx context.Context, ref *lantern.ChunksRef, within time.Duration) ([]byte, error) {
 	target, err := c.onOrigin(ref.URL, "a chunk index")
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.send(ctx, &call{method: http.MethodGet, rawURL: target, file: true, what: "chunk index"}, lantern.ChunkIndexLimit)
+	resp, err := c.send(ctx, &call{method: http.MethodGet, rawURL: target, file: true, what: "chunk index", within: within}, lantern.ChunkIndexLimit)
 	if err != nil {
 		return nil, err
 	}

@@ -17,8 +17,9 @@
 // Accounts that implements AccountAdmin), `events` (Options.Events: the stream and the long poll), `peers`
 // (Options.GrantKey: grants, the mirrors of an app, and those Options.Sources names in a grant), `account` (an Accounts that implements DeviceKeeper, with
 // Options.Activity), `messages` (Options.Messages), `telemetry` (Options.Telemetry, once
-// Options.TelemetrySettings names a use), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
-// `queue` (Options.Queue: a FileLine) and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks or WithFixedChunks), the rating caps that hide what a
+// Options.TelemetrySettings names a use), `sync` (Options.Sync: a SyncStore, NewMemorySync is one),
+// `queue` (Options.Queue: a FileLine), `offline` (Options.Offline: an OfflineStore, for the devices with a key; a mirror
+// checks its permits with a Holder) and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks or WithFixedChunks), the rating caps that hide what a
 // token's cap hides (SPEC.md § 5.6), and, with Options.Accounts, who may read it:
 //
 //   - without Accounts, everyone, anonymously: the scope `library` for all, no token, no pairing. A
@@ -212,6 +213,17 @@ type Options struct {
 	// bytes of an app or of a homebrew are sent, it says who waits. Server.TurnCame tells a device that its turn has come,
 	// and Server.SetQueue changes the line while the server runs. A server without one sends the files as they are asked.
 	Queue FileLine
+	// Offline is where the server keeps what it signed for when it is away, which offers `offline` (SPEC.md § 27) to the
+	// devices whose token a key binds: permits, with which a client goes on with a mirror or a console nearby. It needs
+	// Accounts and GrantKey. Package sqlitestore keeps it in a file, which a real server needs: one that forgot what it
+	// signed would never withdraw it. OfflineSettings are its owner's, which Server.SetOffline changes while it runs.
+	Offline         OfflineStore
+	OfflineSettings OfflineSettings
+	// OfflineMirrors names the mirrors that take permits (SPEC.md § 27.1), each with a Holder.
+	OfflineMirrors OfflineMirrorNamer
+	// OfflineAway gives the SHA-256 of the files that the library lacks for a moment, on a disk that was unplugged: they
+	// are not withdrawn for that. It fails with Unavailable while what the library holds is not known, during a scan.
+	OfflineAway func(context.Context) ([]string, error)
 }
 
 const hstsMin = 15552000
@@ -295,6 +307,7 @@ type Server struct {
 	sync          SyncStore
 	maintenance   *Maintenance
 	queue         atomic.Pointer[FileLine]
+	permits       *permits
 }
 
 // New is a server over lib.
@@ -414,6 +427,9 @@ func New(lib Library, opts Options) (*Server, error) {
 	if err := s.setupPeers(opts); err != nil {
 		return nil, err
 	}
+	if err := s.setupOffline(opts); err != nil {
+		return nil, err
+	}
 	if opts.Events != nil {
 		eventOpts, err := opts.Events.withDefaults()
 		if err != nil {
@@ -510,6 +526,10 @@ var routes = []route{
 	{"library", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},
 	{"queue", []string{"queue"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleQueue},
 	{"queue", []string{"queue", "pass"}, []string{"PUT"}, (*Server).handleQueuePass},
+	{"offline", []string{"offline"}, []string{"GET", "HEAD"}, (*Server).handleOffline},
+	{"offline", []string{"offline", "files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleOfflineFiles},
+	{"offline", []string{"offline", "withdrawn"}, []string{"GET", "HEAD"}, (*Server).handleOfflineWithdrawn},
+	{"offline", []string{"offline", "card"}, []string{"PUT", "DELETE"}, (*Server).handleOfflineCard},
 	{"changes", []string{"changes"}, []string{"GET", "HEAD"}, (*Server).handleChanges},
 	{"events", []string{"changes"}, []string{"GET", "HEAD"}, (*Server).handleLongPoll},
 	{"events", []string{"events"}, []string{"GET"}, (*Server).handleEvents},

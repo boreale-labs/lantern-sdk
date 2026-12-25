@@ -191,7 +191,8 @@ Result<void> MemorySink::restart()
     return {};
 }
 
-Result<void> Client::download(const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
+Result<void> Client::download(
+    const DownloadTarget& target, DownloadState& state, DownloadSink& sink, const std::atomic<bool>* stop)
 {
     const SystemScope scope(*this);
     if (const auto said = scope.check(target); !said)
@@ -201,11 +202,11 @@ Result<void> Client::download(const DownloadTarget& target, DownloadState& state
         return std::unexpected(url.error());
     Call call;
     call.url = *url;
-    return transfer(call, target, state, sink);
+    return transfer(call, target, state, sink, stop);
 }
 
-Result<void> Client::transfer(
-    const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
+Result<void> Client::transfer(const Call& base, const DownloadTarget& target, DownloadState& state,
+    DownloadSink& sink, const std::atomic<bool>* stop)
 {
     detail::Later later;
     // Only the bytes of an app or of a homebrew wait in the server's line (L-25.1-1)
@@ -219,7 +220,7 @@ Result<void> Client::transfer(
         if (turns && state.received != target.size)
         {
             // A maintenance that began meanwhile is the next answer's to say
-            if (const auto turn = wait_turn(asker, target.sha256);
+            if (const auto turn = wait_turn(asker, target.sha256, stop);
                 !turn && turn.error().code() != Code::maintenance)
                 return std::unexpected(turn.error());
         }
