@@ -14,7 +14,7 @@ The C# library's source is MIT. It depends on NuGet packages outside the base cl
 | Package | Used for | Licence |
 |---|---|---|
 | `Microsoft.Data.Sqlite`, `Microsoft.Data.Sqlite.Core` | The SQLite files of `SqliteActivity` and `SqliteMessages` | MIT, © Microsoft Corporation |
-| `SQLitePCLRaw.bundle_e_sqlite3`, `SQLitePCLRaw.core`, `SQLitePCLRaw.lib.e_sqlite3`, `SQLitePCLRaw.provider.e_sqlite3` | SQLite itself, built for each system, and its bindings | Apache-2.0, Copyright 2014-2024 SourceGear, LLC; SQLite is in the public domain |
+| `SQLitePCLRaw.bundle_e_sqlite3`, `SQLitePCLRaw.core`, `SQLitePCLRaw.config.e_sqlite3`, `SQLitePCLRaw.provider.e_sqlite3`, `SQLite` | SQLite itself (the package `SQLite`), built for each system, and its bindings | Apache-2.0, Copyright 2014-2026 SourceGear, LLC; SQLite is in the public domain |
 
 Their licence text is in each package (`LICENSE.md`), and in the NuGet cache next to the sources. A program
 that builds on this library should carry it with its own notices.
