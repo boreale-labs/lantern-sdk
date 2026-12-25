@@ -67,6 +67,7 @@ use crate::homebrew::caseless_key;
 use crate::limits::{NAME, PAGE_ITEMS, clip, load_json_but};
 use crate::missing::missing;
 use crate::telemetry::RANKINGS;
+use crate::transfers::PACE_HEADER;
 use crate::transport::Headers;
 use crate::variants::{FORMAT_WORD, REQUIRES_TOKEN, WORDS_MAX};
 use crate::vocabulary::{CORE_ID, FAMILIES, WORD, is_platform};
@@ -93,6 +94,7 @@ mod file_saves;
 mod files;
 mod folder;
 mod library;
+mod line;
 mod maintenance;
 pub mod mdns;
 mod message_parts;
@@ -145,6 +147,7 @@ pub use file_saves::FileSaves;
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
 };
+pub use line::{FileLine, LineCaller, LineFile};
 pub use maintenance::{Maintenance, MaintenanceListener, PlannedMaintenance};
 pub use message_parts::MessageParts;
 pub use messages::{
@@ -443,6 +446,12 @@ pub struct Options {
     /// go on for a while; every stream hears when it begins, changes and ends.
     /// A host that adds routes of its own asks [`Server::check_open`] first.
     pub maintenance: Option<Arc<Maintenance>>,
+    /// The application's line for the files of the library, which offers `queue`
+    /// (SPEC.md § 25): asked before the bytes of an app or of a homebrew are sent,
+    /// it says who waits. [`Server::turn_came`] tells a device that its turn has
+    /// come, and [`Server::set_queue`] changes the line while the server runs.
+    /// `None`, the default, sends the files as they are asked.
+    pub queue: Option<Arc<dyn FileLine>>,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -493,6 +502,7 @@ impl Options {
             telemetry_settings: TelemetrySettings::default(),
             ranking_titles: BTreeMap::new(),
             maintenance: None,
+            queue: None,
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -547,6 +557,7 @@ pub struct Server {
     sync: Option<Arc<dyn SyncStore>>,
     underway: underway::Underway,
     maintenance: Arc<Maintenance>,
+    queue: std::sync::RwLock<Option<Arc<dyn FileLine>>>,
     pub(crate) clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -722,6 +733,7 @@ impl Server {
         Ok(Self {
             underway: underway::Underway::default(),
             maintenance,
+            queue: std::sync::RwLock::new(options.queue),
             lib: library,
             uid: options.uid,
             name: clip(&options.name, NAME),
@@ -1079,6 +1091,7 @@ impl Server {
             "peers",
             "sync",
             "telemetry",
+            "queue",
         ] {
             // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
             if self.offers(family) && self.admit(caller, family).is_ok() {
@@ -1395,14 +1408,22 @@ impl Server {
             return Err(Problem::not_found("No such file."));
         }
         let file = self.lib.file(id).map_err(|e| self.fail(request, e))?;
-        if let Some(length) = files::length_of(request, &file) {
+        let length = files::length_of(request, &file);
+        if let Some(length) = length {
             self.go_on(request, caller, "library", Some((id, length)))?;
         }
         let reply = self.serve_file(request, &file)?;
         if request.method != "GET" {
             return Ok(reply);
         }
-        let reply = self.paced(request, caller, &file, reply)?;
+        let mut reply = self.paced(request, caller, &file, reply)?;
+        // What the application says of its pace goes first.
+        if let Some(length) = length.filter(|n| *n > 0)
+            && self.in_line(request, caller, &file, length)?
+            && !reply.headers.contains(PACE_HEADER)
+        {
+            reply.headers.set(PACE_HEADER, "busy");
+        }
         self.note_download(request, caller, id);
         Ok(reply)
     }

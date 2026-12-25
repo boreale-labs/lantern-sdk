@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::demo;
+use common::line::Line;
 use lantern_protocol::client::Entropy;
 use lantern_protocol::generated::models::GrantSource;
 use lantern_protocol::server::axum_adapter::router;
@@ -149,6 +150,11 @@ const REQUIRED: &[&str] = &[
     "deltas.route",
     "deltas.update",
     "values.hex-case",
+    "queue.look",
+    "queue.file",
+    "queue.leave",
+    "queue.older",
+    "queue.cleanup",
 ];
 
 /// What the suite checks besides those, on a server that pairs and takes a token.
@@ -251,6 +257,11 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "schema.refused.saves",
     "schema.refused.requests",
     "events.rating-cap",
+    "queue.look",
+    "queue.file",
+    "queue.leave",
+    "queue.older",
+    "queue.cleanup",
 ];
 
 /// Never the same bytes twice, however many a run draws: two devices of a run must not get one token.
@@ -303,14 +314,13 @@ fn options() -> Options {
     options
 }
 
-fn demo_server(options: Options) -> Arc<Server> {
-    Arc::new(
-        Server::new(
-            Arc::new(demo::library_with(Arc::new(Counter), true).unwrap()),
-            options,
-        )
-        .unwrap(),
-    )
+fn demo_server(mut options: Options) -> Arc<Server> {
+    let line = Arc::new(Line::wide());
+    options.queue = Some(Arc::clone(&line) as _);
+    let library = Arc::new(demo::library_with(Arc::new(Counter), true).unwrap());
+    let server = Arc::new(Server::new(library, options).unwrap());
+    line.joins(&server);
+    server
 }
 
 /// Serves `server` over loopback, with the callers' addresses, and gives the port.

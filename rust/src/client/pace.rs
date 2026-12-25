@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::events::Backoff;
-use crate::generated::models::Maintenance;
+use crate::generated::models::{Maintenance, QueuePlace};
 use crate::problem::{ProblemError, ProblemKind};
 use crate::transfers::{PACE_HEADER, Pace, read_pace};
 use crate::transport::{Headers, Transport};
@@ -64,6 +64,26 @@ pub trait PaceWatch: Send + Sync {
     fn maintenance(&self, now: &Maintenance) -> bool {
         let _ = now;
         false
+    }
+
+    /// Whether the application can wait for its turn, on a server that serves
+    /// so many devices at a time (SPEC.md § 25). `false`, the default, tells the
+    /// server nothing: it sends the bytes, slowly while others wait. `true`
+    /// tells it, and [`queue`](Self::queue) then hears where this device stands.
+    fn can_wait(&self) -> bool {
+        false
+    }
+
+    /// A file waits for its turn, and this is where the device stands: told once
+    /// at first, then each time the server says it anew. `true`, the default,
+    /// waits, however long ([`longest_wait`](super::ClientOptions::longest_wait)
+    /// does not count here), [`heard`](Self::heard) told every second of the time
+    /// before the server is asked again, and the file begins or goes on by
+    /// itself. `false` gives the place back, and the file's error
+    /// ([`ProblemKind::Queued`]): what arrived is kept for the next call.
+    fn queue(&self, place: &QueuePlace) -> bool {
+        let _ = place;
+        true
     }
 }
 
@@ -173,27 +193,42 @@ impl<T: Transport> Client<T> {
         pace: Option<Pace>,
         seconds: f64,
     ) -> Result<()> {
-        let Some(watch) = &self.options.pace else {
+        if self.options.pace.is_none() {
             return Ok(());
-        };
+        }
         let mut wait = Duration::try_from_secs_f64(seconds).unwrap_or_default();
         while !wait.is_zero() {
-            watch.heard(&Heard {
-                sha256,
-                source,
-                pace,
-                wait,
-            });
-            let mut second = wait.min(Duration::from_secs(1));
-            wait -= second;
-            while !second.is_zero() {
-                let step = second.min(STEP);
-                if !watch.pause(step) {
-                    return Err(Error::Stopped("the download was stopped".to_owned()));
-                }
-                second -= step;
-            }
+            wait -= self.wait_second(sha256, source, pace, wait)?;
         }
         Ok(())
+    }
+
+    /// Lets the next second of a `wait` pass, or its end, and gives what passed.
+    pub(super) fn wait_second(
+        &self,
+        sha256: &str,
+        source: Source,
+        pace: Option<Pace>,
+        wait: Duration,
+    ) -> Result<Duration> {
+        let second = wait.min(Duration::from_secs(1));
+        let Some(watch) = &self.options.pace else {
+            return Ok(second);
+        };
+        watch.heard(&Heard {
+            sha256,
+            source,
+            pace,
+            wait,
+        });
+        let mut left = second;
+        while !left.is_zero() {
+            let step = left.min(STEP);
+            if !watch.pause(step) {
+                return Err(Error::Stopped("the download was stopped".to_owned()));
+            }
+            left -= step;
+        }
+        Ok(second)
     }
 }

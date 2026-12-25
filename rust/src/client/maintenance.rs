@@ -14,6 +14,7 @@ use crate::maintenance::{RETRY_LIMIT, event_wait, family_of, may_ask, read_maint
 use crate::problem::{ProblemError, ProblemKind};
 use crate::transport::{Headers, Transport};
 
+use super::line::queued;
 use super::{Call, Client, Source, parse_http_date};
 
 /// What the server said of its maintenance, and when, by the client's clock.
@@ -175,6 +176,7 @@ impl<T: Transport> Client<T> {
                 ..Problem::default()
             }),
             maintenance: Some(said),
+            queue: None,
         }
     }
 
@@ -192,11 +194,14 @@ impl<T: Transport> Client<T> {
         error
     }
 
-    /// Keeps the maintenance that an answer of the server's says.
+    /// Keeps the maintenance, or this device's place, that an answer of the server's says.
     pub(super) fn heed(&mut self, error: &Error) {
         if let Some(said) = in_maintenance(error) {
             self.waiting
                 .keep(said.maintenance.clone(), (self.options.clock)());
+        }
+        if let Some(said) = queued(error) {
+            self.line.keep(said.queue.clone(), (self.options.clock)());
         }
     }
 

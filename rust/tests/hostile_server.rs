@@ -23,7 +23,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ use lantern_protocol::client::{
 };
 use lantern_protocol::download::FileSink;
 use lantern_protocol::error::Error;
-use lantern_protocol::generated::models::{App, Homebrew};
+use lantern_protocol::generated::models::{App, Homebrew, QueuePlace};
 use lantern_protocol::homebrew::{plan_install, signature_ok};
 use lantern_protocol::http_transport::{HttpMirrors, HttpOptions, HttpTransport};
 use lantern_protocol::peers::Peer;
@@ -98,6 +98,13 @@ fn python() -> Option<String> {
 
 fn tool() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/tools/hostile_server.py")
+}
+
+fn options() -> ClientOptions {
+    let mut options = ClientOptions::new(Arc::new(Counter(AtomicU8::new(1))));
+    options.platform = Some("switch".to_owned());
+    options.timeout = Duration::from_secs(20);
+    options
 }
 
 impl Hostile {
@@ -172,9 +179,16 @@ impl Hostile {
         pinned: bool,
         token: bool,
     ) -> Client<HttpTransport> {
-        let mut options = ClientOptions::new(Arc::new(Counter(AtomicU8::new(1))));
-        options.platform = Some("switch".to_owned());
-        options.timeout = Duration::from_secs(20);
+        self.client_of(options(), key, pinned, token)
+    }
+
+    fn client_of(
+        &self,
+        options: ClientOptions,
+        key: Option<DeviceKey>,
+        pinned: bool,
+        token: bool,
+    ) -> Client<HttpTransport> {
         let mut client = Client::new(&self.scenario.url, self.transport(pinned), options).unwrap();
         if token {
             client.set_token(Some(&self.scenario.token), key).unwrap();
@@ -231,6 +245,7 @@ fn case(name: &str) -> Option<fn(&str)> {
         "truncated" => truncated,
         "later-for-ever" => later_for_ever,
         "maintenance-hostile" => maintenance_hostile,
+        "queue-hostile" => queue_hostile,
         "wrong-content-range" => wrong_content_range,
         "small-order-key" => small_order_key,
         "expired-challenge" | "replayed-challenge" => challenges,
@@ -415,6 +430,66 @@ fn maintenance_hostile(name: &str) {
     let count = |what: &str| asked.iter().filter(|r| r.path.contains(what)).count();
     assert_eq!((count("/files/"), count("/apps")), (1, 2), "{asked:?}");
     assert!(asked.iter().all(|r| r.authorization.is_some()), "{asked:?}");
+}
+
+/// Waits in the line, on a clock of the test's, until it was told three times.
+struct Waiting {
+    /// The milliseconds passed.
+    at: Arc<AtomicU64>,
+    told: Mutex<Vec<QueuePlace>>,
+}
+
+impl PaceWatch for Waiting {
+    fn heard(&self, _: &Heard<'_>) {}
+    fn pause(&self, time: Duration) -> bool {
+        let time = u64::try_from(time.as_millis()).unwrap();
+        self.at.fetch_add(time, Ordering::SeqCst);
+        true
+    }
+    fn can_wait(&self) -> bool {
+        true
+    }
+    fn queue(&self, place: &QueuePlace) -> bool {
+        let mut told = self.told.lock().unwrap();
+        told.push(place.clone());
+        told.len() < 3
+    }
+}
+
+/// A place in a line that is wrong everywhere is a wait of a minute, however
+/// often the app asks (L-25.5-2, L-25.5-5).
+fn queue_hostile(name: &str) {
+    let h = Hostile::start(name);
+    let at = Arc::new(AtomicU64::new(1_000_000));
+    let watch = Arc::new(Waiting {
+        at: Arc::clone(&at),
+        told: Mutex::default(),
+    });
+    let mut options = options();
+    options.pace = Some(Arc::clone(&watch) as _);
+    let clock = Arc::clone(&at);
+    options.clock =
+        Arc::new(move || Duration::from_millis(clock.load(Ordering::SeqCst)).as_secs_f64());
+    let mut c = h.client_of(options, None, false, true);
+    let app = first_app(&mut c);
+    let dest = dir(name).join("queue.nsp");
+    let err = c.download_app(&app, &mut FileSink::new(&dest)).unwrap_err();
+    let Error::Problem(problem) = &err else {
+        panic!("{err:?}: {}", h.expect());
+    };
+    assert_eq!(problem.kind, ProblemKind::Queued, "{}", h.expect());
+    assert_eq!(at.load(Ordering::SeqCst), 1_120_000);
+    let told = watch.told.lock().unwrap().clone();
+    assert_eq!(told.len(), 3);
+    for place in told {
+        let place = serde_json::to_value(place).unwrap();
+        let wait =
+            serde_json::json!({"state": "waiting", "retry": 60, "keep": 120, "priority": false});
+        assert_eq!(place, wait);
+    }
+    let asked = h.wait_for(5);
+    let files = asked.iter().filter(|r| r.path.contains("/files/")).count();
+    assert_eq!(files, 3, "{asked:?}");
 }
 
 fn truncated(name: &str) {

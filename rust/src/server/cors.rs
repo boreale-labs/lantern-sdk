@@ -34,6 +34,7 @@ const HEADERS: &[&str] = &[
     "If-Range",
     "Range",
     "Last-Event-ID",
+    crate::line::QUEUE_HEADER,
 ];
 
 const EXPOSED: &str = "Date, ETag, Content-Range, Accept-Ranges, Repr-Digest, Retry-After, \

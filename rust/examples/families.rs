@@ -7,6 +7,8 @@
 
 #[path = "../tests/common/demo.rs"]
 mod demo;
+#[path = "../tests/common/line.rs"]
+mod line;
 
 use std::sync::Arc;
 
@@ -97,6 +99,7 @@ fn main() -> Result<(), String> {
     let mut grant_seed = [0u8; 32];
     entropy.fill(&mut grant_seed);
     options.peers = Some(PeersOptions::new(DeviceKey::from_seed(grant_seed)));
+    options.queue = Some(Arc::new(line::Line::wide()));
     let server = Server::new(Arc::new(library), options).map_err(|e| e.to_string())?;
 
     let mut seed = [0u8; 32];
