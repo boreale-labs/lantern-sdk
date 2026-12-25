@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 50
+#define LANTERN_C_API_VERSION 51
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -5538,6 +5538,95 @@ typedef struct lantern_message_parts
  * set. */
 LANTERN_API void lantern_message_parts_all(lantern_message_parts* out);
 
+/* --------------------- The line for a server's files (§ 25; API 51) */
+
+/* Who asks. Borrowed for the call. */
+typedef struct lantern_line_caller
+{
+    size_t struct_size;
+    /* Names its device, and holds no address nor token: it can be kept, and
+     * given to lantern_server_turn_came(). */
+    lantern_str key;
+    /* Whose places are served in turn (L-25.3-3), and its paired device; empty
+     * for a caller without a token. */
+    lantern_str account;
+    lantern_str device_id;
+    lantern_str address; /* the caller's network address */
+} lantern_line_caller;
+
+/* What it asks for. Borrowed for the call. */
+typedef struct lantern_line_file
+{
+    size_t struct_size;
+    const uint8_t* sha256; /* 32 bytes */
+    uint64_t size;
+    uint64_t length; /* the bytes of it to be sent */
+    /* Whether its client can wait. One older than the line takes its place like
+     * another, but is never told: its bytes are sent, and holding them back until
+     * its turn is the app's, as it reads the file (L-25.1-5). */
+    bool can_wait;
+} lantern_line_file;
+
+/* Where a device stands (§ 25.2). */
+typedef enum lantern_place_state
+{
+    LANTERN_PLACE_FREE    = 0, /* no place, and a file asked now is sent */
+    LANTERN_PLACE_FULL    = 1, /* no place, and a file asked now would wait */
+    LANTERN_PLACE_WAITING = 2,
+    LANTERN_PLACE_TURN    = 3 /* its turn has come */
+} lantern_place_state;
+
+/* What the line says of it. The callbacks are given one that is free and says
+ * nothing. Nothing of the others is told but `position` and `wait`. */
+typedef struct lantern_line_place
+{
+    size_t struct_size;
+    lantern_place_state state;
+    uint64_t position; /* from 1; 0: not said */
+    bool has_wait;
+    uint64_t wait; /* the seconds it may still wait, an estimate */
+    uint32_t retry; /* when to ask again, 1 to 300 seconds (0: 60) */
+    uint32_t keep; /* how long a silent device keeps its place, in seconds (0: twice `retry`) */
+    bool priority; /* it goes before the others, for a pass */
+    bool has_passes;
+    uint32_t passes; /* those its account has left */
+} lantern_line_place;
+
+/* An app's line for its files: who waits, for how long and who goes first are its
+ * own, and the server decides nothing. A device has one place, whatever it opens.
+ * An answer that began goes on to its end, which the app knows by the response it
+ * frees. The callbacks are called from the threads that handle requests, several
+ * at once. One that fails with an `http_status` of 400 or more in `error` gives
+ * the answer: that status, its `detail` and its `retry_after`. */
+typedef struct lantern_file_line_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* Asked when a device wants the bytes of a file. They are sent now unless
+     * `place->state` is WAITING: the device then took a place, and a client that
+     * can wait is told it (503 `queued`). The file is sent too when it fails
+     * without an `http_status`. Required. */
+    lantern_status (*place)(void* user, const lantern_line_caller* caller, const lantern_line_file* file,
+        lantern_line_place* place, lantern_error* error);
+    /* Where a device stands. It takes no place, and keeps the one it has.
+     * Required. */
+    lantern_status (*look)(
+        void* user, const lantern_line_caller* caller, lantern_line_place* place, lantern_error* error);
+    /* Gives its place or its turn back, if it has one. Required. */
+    lantern_status (*leave)(void* user, const lantern_line_caller* caller, lantern_error* error);
+    /* Has its place go before the others, for one of its account's passes, and
+     * none when it does already. LANTERN_ABSENT when it has no place, when its
+     * turn has come, or when no pass is left. NULL: there are no passes. */
+    lantern_status (*use_pass)(
+        void* user, const lantern_line_caller* caller, lantern_line_place* place, lantern_error* error);
+    void (*release)(void* user);
+} lantern_file_line_callbacks;
+
+typedef struct lantern_file_line lantern_file_line;
+LANTERN_API lantern_status lantern_file_line_create(const lantern_file_line_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_file_line** out, lantern_error* error);
+LANTERN_API void lantern_file_line_free(lantern_file_line* line);
+
 /* What a server is: zero (or NULL) members keep the defaults. */
 typedef struct lantern_server_options
 {
@@ -5765,6 +5854,11 @@ typedef struct lantern_server_options
      * must call no function of this server but lantern_server_event_mark(). */
     void (*maintenance_told)(void* user, bool active, uint32_t spread);
     void* maintenance_user;
+    /* Since API 51. The line for the files of the apps and of the homebrews
+     * (§ 25), which offers the family `queue`. NULL: none.
+     * lantern_server_set_line() changes it while the server runs. Borrowed: it
+     * outlives the server. */
+    lantern_file_line* line;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -5897,6 +5991,15 @@ LANTERN_API void lantern_server_follow_maintenance(const lantern_server* server)
 LANTERN_API lantern_status lantern_server_check_open(const lantern_server* server,
     const lantern_server_request* request, lantern_str family, lantern_str file, uint64_t length,
     lantern_server_response** out, lantern_error* error);
+/* Since API 51. The line for the files (§ 25), from the next request on; NULL:
+ * none. Borrowed: the line before outlives the requests that began with it. */
+LANTERN_API void lantern_server_set_line(const lantern_server* server, lantern_file_line* line);
+/* Since API 51. Says that its turn has come to the device the line knows as `key`
+ * (lantern_line_caller): the event `turn`, to it alone, when the server has
+ * events. `hold` is how long the turn waits for it, 10 to 600 seconds
+ * (LANTERN_ERROR_USAGE otherwise). The line's callbacks may call it. */
+LANTERN_API lantern_status lantern_server_turn_came(
+    const lantern_server* server, lantern_str key, uint32_t hold, lantern_error* error);
 /* Since API 18. Events (§ 18), for a server made with the option `events`.
  * The server stops on purpose (L-18.2-2): every stream gives `shutdown` and
  * ends, and the held long polls answer at once; later streams begin with

@@ -70,6 +70,7 @@ if (LANTERN_BUILD_TESTS)
         unit/server_deltas_tests.cpp
         unit/server_events_tests.cpp
         unit/server_homebrew_tests.cpp
+        unit/server_line_tests.cpp
         unit/server_maintenance_tests.cpp
         unit/server_message_parts_tests.cpp
         unit/server_message_targets_tests.cpp
@@ -120,7 +121,7 @@ if (LANTERN_BUILD_TESTS)
     set(LANTERN_UNIT_GROUPS
         "crypto=crypto_tests,signing_tests,encrypted_save_tests"
         "codecs=deflate_tests,inflate_tests,compression_cache_tests,coding_tests"
-        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_maintenance_tests,mirrors_tests,server_message_parts_tests,server_message_targets_tests,server_pace_tests,server_rankings_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_telemetry_tests,server_tests,server_underway_tests,static_export_tests"
+        "server=server_app_backups_tests,server_auth_tests,server_catalog_tests,server_deltas_tests,server_events_tests,server_homebrew_tests,server_line_tests,server_maintenance_tests,mirrors_tests,server_message_parts_tests,server_message_targets_tests,server_pace_tests,server_rankings_tests,server_requests_tests,server_saves_tests,server_sync_tests,server_telemetry_tests,server_tests,server_underway_tests,static_export_tests"
         "client=client_tests,app_backups_tests,v04_client_tests,v05_client_tests,v05_vectors_tests,peer_trust_tests,pickups_tests,telemetry_tests,transfers_tests,maintenance_tests,line_tests,v07_tests,v09_tests,v11_tests")
     set(LANTERN_UNIT_NAMED "")
     foreach (entry IN LISTS LANTERN_UNIT_GROUPS)

@@ -63,10 +63,11 @@ struct Audience
     bool admin    = false;
     bool sync     = false;
     bool messages = false;
+    String line_key; // whose turns it hears of (§ 25.2)
 
-    static Audience of(const ServerState& state, const Caller& caller)
+    static Audience of(const ServerState& state, const Caller& caller, String&& line_key)
     {
-        Audience audience;
+        Audience audience { .line_key = std::move(line_key) };
         audience.library  = !detail::check_scope(state, caller, "library").has_value();
         audience.requests = !detail::check_scope(state, caller, "requests").has_value();
         audience.saves    = !detail::check_scope(state, caller, "saves").has_value();
@@ -187,6 +188,9 @@ std::optional<String> shown(const ServerState& state, const Caller& caller, cons
         w.end_object();
         return out;
     }
+    if (record.event == "turn") // its device's alone, whose key `user` is (L-25.2-5)
+        return record.user == audience.line_key ? std::optional(String(record.data, state.allocator))
+                                                : std::nullopt;
     if (!record.user.empty() && record.user != caller.name && !admin_sees)
         return std::nullopt;
     if (!platform.empty() && !record.platform.empty() && record.platform != platform)
@@ -324,14 +328,15 @@ class StreamBody final : public EventStream
 {
   public:
     StreamBody(std::shared_ptr<const ServerState> state, Caller caller, std::string_view platform,
-        std::string_view authorization, std::string_view slot, std::uint64_t after, std::string_view ready_id)
+        std::string_view authorization, std::string_view slot, String line_key, std::uint64_t after,
+        std::string_view ready_id)
         : state_(std::move(state))
         , caller_(std::move(caller))
         , platform_(platform, state_->allocator)
         , authorization_(authorization, state_->allocator)
         , slot_(slot, state_->allocator)
         , ready_id_(ready_id, state_->allocator)
-        , audience_(Audience::of(*state_, caller_))
+        , audience_(Audience::of(*state_, caller_, std::move(line_key)))
         , last_(after)
     {
     }
@@ -432,7 +437,7 @@ class StreamBody final : public EventStream
         if (!now || now->state != Caller::State::active)
             return false;
         caller_   = std::move(*now);
-        audience_ = Audience::of(*state_, caller_);
+        audience_ = Audience::of(*state_, caller_, std::move(audience_.line_key));
         return true;
     }
 
@@ -991,6 +996,22 @@ void record_sync_event(
     record_event(state, "sync", data, "sync.read", user, {}, {});
 }
 
+void record_turn(const ServerState& state, std::string_view key, std::uint32_t hold)
+{
+    if (!state.events)
+        return;
+    String data(state.allocator);
+    json::Writer w(data);
+    w.begin_object();
+    w.key("schema");
+    w.number(known_schema);
+    w.key("hold");
+    w.number(std::uint64_t { hold });
+    w.end_object();
+    // `key` names a device, not an account: record_event() would find none
+    keep_event(state, "turn", data, "library", key, {}, {}, {}, {});
+}
+
 void record_pairing_event(const ServerState& state, const PendingPairing& pairing)
 {
     if (!state.events)
@@ -1089,7 +1110,8 @@ Answer events_route(const ServerState& state, const ServerRequest& request, cons
     response.headers.set("Vary", "Authorization, Lantern-Platform");
     // From here the stream owns the slot, and frees it
     response.stream = std::make_shared<StreamBody>(state.shared_from_this(), caller,
-        platform->value_or(std::string_view {}), authorization, slot, *start, ready);
+        platform->value_or(std::string_view {}), authorization, slot, line_key(state, request, caller),
+        *start, ready);
     return response;
 }
 
@@ -1135,7 +1157,7 @@ Answer long_poll_route(const ServerState& state, const ServerRequest& request, c
     const auto cap = CapFilter::of(state, caller);
     if (!cap)
         return std::unexpected(cap.error());
-    const Audience audience = Audience::of(state, caller);
+    const Audience audience = Audience::of(state, caller, line_key(state, request, caller));
 
     // The poll holds a slot like a stream does, as many as a stream's and counted apart. A request the server
     // held and asks again has its place already: the response it replaces frees it, so this one is taken past

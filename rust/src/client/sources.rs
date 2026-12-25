@@ -107,13 +107,13 @@ pub trait SourceTransport: Send + Sync {
 /// Where [`Client::download_via`] looks for a file before it asks the server.
 #[derive(Clone, Copy, Default)]
 pub struct Sources<'a> {
-    peers: &'a [Peer],
-    peer_transport: Option<&'a dyn PeerTransport>,
+    pub(super) peers: &'a [Peer],
+    pub(super) peer_transport: Option<&'a dyn PeerTransport>,
     peer_pins: Option<&'a dyn PeerPins>,
     peer_asker: Option<&'a dyn PeerAsker>,
     mirror_transport: Option<&'a dyn Transport>,
     pub(super) system: Option<DeviceSystem<'a>>,
-    named: Option<(&'a dyn SourceTransport, &'a MirrorMemory)>,
+    pub(super) named: Option<(&'a dyn SourceTransport, &'a MirrorMemory)>,
     pub(super) chunks: Option<&'a ChunksRef>,
     pub(super) reading: Reading,
 }
@@ -221,7 +221,7 @@ pub(super) trait Keep {
     fn restart(&mut self) -> Result<()>;
 }
 
-struct IntoSink<'a>(&'a mut dyn DownloadSink);
+pub(super) struct IntoSink<'a>(pub &'a mut dyn DownloadSink);
 
 impl Keep for IntoSink<'_> {
     fn keep(&mut self, body: &[u8]) -> Result<()> {
@@ -257,17 +257,17 @@ pub(super) struct Granted {
 enum Stop {
     /// What takes the bytes failed: no other source would do better.
     Here(Error),
-    /// The source failed, or was too slow.
-    There(Error, bool),
+    /// The source failed, or was too slow at this rate.
+    There(Error, Option<f64>),
 }
 
 fn there(error: Error) -> Stop {
-    Stop::There(error, false)
+    Stop::There(error, None)
 }
 
 /// What a source answered: `429` and `503` with what they say of its pace, and
 /// of when to come back.
-fn asked_failure(what: &str, status: u16, headers: &Headers) -> Error {
+pub(super) fn asked_failure(what: &str, status: u16, headers: &Headers) -> Error {
     if status != 429 && status != 503 {
         return source_failure(what, status, headers, &[]);
     }
@@ -675,7 +675,7 @@ impl<T: Transport> Client<T> {
     }
 
     /// Reads the file to its end, and gives the source of its last bytes.
-    fn read_route(
+    pub(super) fn read_route(
         &mut self,
         reader: &mut FileReader<'_>,
         expected: Expected<'_>,
@@ -719,6 +719,11 @@ impl<T: Transport> Client<T> {
                 Ok(()) => from = Some(ask.place.via.source()),
                 Err(Stop::Here(e)) => return Err(e),
                 Err(Stop::There(e, _))
+                    if ask.place.via == Via::Server && reader.route.goes_on(&e) =>
+                {
+                    reader.route.server_away(e)?;
+                }
+                Err(Stop::There(e, _))
                     if ask.place.via == Via::Server && in_maintenance(&e).is_some() =>
                 {
                     self.wait_over(expected.sha256, &ask.place.url, e)?;
@@ -733,7 +738,7 @@ impl<T: Transport> Client<T> {
                         && queued(&e).is_some()
                         && self.queues(&ask.place.url) => {}
                 Err(Stop::There(e, slow)) => {
-                    let patience = if ask.place.via == Via::Server {
+                    let patience = if ask.place.via == Via::Server || reader.route.near.is_some() {
                         self.patience()
                     } else {
                         self.options.longest_wait.as_secs_f64()
@@ -786,7 +791,7 @@ impl<T: Transport> Client<T> {
                 self.enter(family, None).map_err(there)?;
             }
             // Before each range: a turn may end between two.
-            self.wait_turn(expected.sha256, &ask.place.url)
+            self.wait_turn(expected.sha256, &ask.place.url, reader.route.near.is_some())
                 .map_err(|e| {
                     if queued(&e).is_some() || matches!(e, Error::Stopped(_)) {
                         Stop::Here(e)
@@ -797,6 +802,13 @@ impl<T: Transport> Client<T> {
             let answer = self.open_range(&ask.place.url, expected, ask.start, ask.end);
             reader.route.begun |= answer.is_ok();
             answer
+        } else if let Via::Holder { rank, .. } = ask.place.via {
+            let range = (ask.start, ask.end);
+            self.open_holder(&mut reader.route, rank, expected, range, sources)
+                .and_then(|response| {
+                    check_range(&ask.place.url, &response, range, expected)?;
+                    Ok(response)
+                })
         } else {
             self.ask_source(ask, reader.route.grant(), expected, sources, keys)
         }
@@ -804,6 +816,10 @@ impl<T: Transport> Client<T> {
         let source = ask.place.via.source();
         let pace = pace_of(&response.headers, source);
         self.hear(expected.sha256, source, pace);
+        if reader.route.near.is_some() {
+            // What meeting a holder took says nothing of its pace
+            began = reader.now();
+        }
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             let n = response.body.read(&mut buffer).map_err(|e| {
@@ -816,9 +832,9 @@ impl<T: Transport> Client<T> {
                 break;
             }
             let waited = reader.now() - began;
-            if reader.came(ask, n, waited).map_err(there)? {
+            if let Some(rate) = reader.came(ask, n, waited).map_err(there)? {
                 let slow = Error::Transport(format!("{}: too slow", ask.place.url));
-                return Err(Stop::There(slow, true));
+                return Err(Stop::There(slow, Some(rate)));
             }
             let mut data = buffer.get(..n).unwrap_or(&[]);
             while !data.is_empty() {
@@ -886,7 +902,7 @@ impl<T: Transport> Client<T> {
                 };
                 transport.send(&request, timeout, key.as_deref())?
             }
-            Via::Mirror | Via::Server => sources
+            Via::Mirror | Via::Holder { .. } | Via::Server => sources
                 .mirror_transport
                 .ok_or_else(unreachable)?
                 .send(&request, timeout)?,

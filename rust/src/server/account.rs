@@ -5,6 +5,7 @@ use serde_json::Map;
 
 use super::admin::{no_content, typed_document};
 use super::auth::{AccountInfo, Caller, State, TokenRecord};
+use super::offline::needs_a_key;
 use super::paging::{Key, scope};
 use super::pairing::{client_app, device_name};
 use super::respond::{json_reply, query};
@@ -324,6 +325,10 @@ impl Server {
                 false,
             ));
         }
-        Self::permit(caller, family)
+        Self::permit(caller, family)?;
+        if family == "offline" && caller.key.is_none() {
+            return Err(needs_a_key());
+        }
+        Ok(())
     }
 }

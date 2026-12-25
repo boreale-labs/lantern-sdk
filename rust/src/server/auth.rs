@@ -532,6 +532,8 @@ pub(crate) struct Caller {
     pub(crate) name: Option<String>,
     pub(crate) scopes: Vec<String>,
     pub(crate) bound: bool,
+    /// The key that binds its token.
+    pub(crate) key: Option<[u8; 32]>,
     pub(crate) rating_cap: Option<RatingCap>,
     /// The name of the device the token belongs to.
     pub(crate) device: Option<String>,
@@ -551,6 +553,7 @@ impl Caller {
                 Vec::new()
             },
             bound: false,
+            key: None,
             rating_cap: None,
             device: None,
             device_id: None,
@@ -671,6 +674,7 @@ impl Server {
             name: Some(account.name),
             scopes,
             bound: record.key.is_some(),
+            key: record.key.and_then(|key| key.try_into().ok()),
             rating_cap: stricter_cap(record.rating_cap, account.rating_cap),
             device_id: Some(record.id),
             device: Some(record.device),

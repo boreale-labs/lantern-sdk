@@ -54,6 +54,7 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
     const bool events   = state.events && !check_events(state, caller).has_value();
     const bool peers    = state.peers && reads_library;
     const bool deltas   = state.deltas && reads_library;
+    const bool queue    = state.line.load() != nullptr && reads_library;
     const bool sync     = state.sync != nullptr && !check_scope(state, caller, "sync.read").has_value();
     const bool account  = state.accounts != nullptr && caller.state == Caller::State::active;
     const bool messages = state.messages != nullptr && !check_scope(state, caller, "messages").has_value();
@@ -80,7 +81,7 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
             || (family == "events" && events) || (family == "peers" && peers) || (family == "sync" && sync)
             || (family == "deltas" && deltas) || (family == "account" && account)
             || (family == "messages" && messages) || (family == "app_backups" && app_backups)
-            || (family == "telemetry" && telemetry)
+            || (family == "telemetry" && telemetry) || (family == "queue" && queue)
             || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
     }
     return out;

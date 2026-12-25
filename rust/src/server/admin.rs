@@ -686,6 +686,7 @@ impl Server {
             self.forget_activity(request, name),
             self.forget_messages(request, name),
             self.forget_telemetry(request, name),
+            self.forget_offline(request, name),
             self.forget_events(request, name), // after what may still tell of the account
         ];
         self.wake_streams();
