@@ -204,6 +204,7 @@ constexpr std::array<std::string_view, 22> code_names { {
     "unknown",
     "precondition_failed",
     "maintenance",
+    "queued",
 } };
 
 lantern_code code_of(lantern::Code code) noexcept

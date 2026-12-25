@@ -280,6 +280,11 @@ bool PaceWatch::maintenance(const Maintenance& /*said*/)
     return false;
 }
 
+bool PaceWatch::queued(const QueuePlace& /*place*/)
+{
+    return true; // the app gave a line: it waits
+}
+
 // The waits.
 
 bool Client::wait_for(PaceHeard said, const std::atomic<bool>* stop)

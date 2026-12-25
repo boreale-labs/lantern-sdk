@@ -123,6 +123,9 @@ std::uint64_t feature(const Handshake& handshake, Family family) noexcept
         case Family::telemetry:
             value = f.telemetry;
             break;
+        case Family::queue:
+            value = f.queue;
+            break;
     }
     return value.value_or(0);
 }
@@ -171,6 +174,8 @@ std::string_view family_name(Family family) noexcept
             return "app_backups";
         case Family::telemetry:
             return "telemetry";
+        case Family::queue:
+            return "queue";
     }
     return "";
 }
@@ -449,6 +454,7 @@ Client::Client(Transport& transport, const ClientConfig& config)
               ? nullptr
               : std::allocate_shared<ServerMaintenance>(allocator_, allocator_))
     , maintenance_(config.maintenance != nullptr ? config.maintenance : own_maintenance_.get())
+    , line_(config.line)
     , accept_language_(config.accept_language, allocator_)
     , token_(allocator_)
     , base_(allocator_)
@@ -582,7 +588,7 @@ void Client::update_accept_schema()
     for (const Family family : { Family::library, Family::titles, Family::changes, Family::sections,
              Family::homebrew, Family::saves, Family::cheats, Family::requests, Family::admin, Family::events,
              Family::peers, Family::sync, Family::encrypted_saves, Family::deltas, Family::account,
-             Family::messages, Family::app_backups, Family::telemetry })
+             Family::messages, Family::app_backups, Family::telemetry, Family::queue })
     {
         if (feature(*handshake_, family) > known_schema)
         {
@@ -719,6 +725,8 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         format_digest_field(*body_digest, digest_field);
         headers.push_back({ "Content-Digest", digest_field });
     }
+    if (call.asker != nullptr)
+        headers.push_back({ "Lantern-Queue", "?1" }); // it can wait (§ 25.1)
     for (const Header& header : call.extra)
         headers.push_back(header);
 
@@ -767,7 +775,11 @@ Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
     if (!call.untrusted && !(file && maintenance_->begun(*call.file)))
     {
         if (auto entered = enter(family_at(call.url, file)); !entered)
+        {
+            if (call.asker != nullptr)
+                line_->release(call.asker);
             return entered;
+        }
     }
     const bool signed_request
         = !call.untrusted && (call.poll_signer != nullptr || (signer_ && !token_.empty() && !call.anonymous));
@@ -778,6 +790,8 @@ Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
         maintenance_->began(*call.file);
     else if (file && first.status() == 503)
         maintenance_->stopped(*call.file);
+    if (call.asker != nullptr)
+        turn_answered(call.asker, first.status());
     const std::string_view date = first.date();
     if (call.take_date && !date.empty())
         take_server_date(date);
@@ -856,6 +870,7 @@ Error Client::problem(
     std::uint16_t status, std::string_view body, std::string_view retry_after, bool untrusted)
 {
     std::optional<Maintenance> maintenance;
+    std::optional<QueuePlace> place;
     Error error = Error::from_status(status);
     // § 12: a problem document says the code; one the library cannot read
     // (another schema, another form) leaves the status alone to act on
@@ -872,6 +887,8 @@ Error Client::problem(
             error.set_title(p.title);
             if (p.maintenance)
                 maintenance.emplace(*p.maintenance, allocator_);
+            if (p.queue)
+                place.emplace(*p.queue, allocator_);
         }
     }
     std::uint32_t seconds = 0;
@@ -888,6 +905,14 @@ Error Client::problem(
             error.set_code(Code::unknown, "maintenance");
         else
             error.set_retry_after(maintenance_refused(maintenance, error.retry_after()));
+    }
+    if (error.code() == Code::queued)
+    {
+        // § 25; neither has a line (L-25-1)
+        if (untrusted || status != 503)
+            error.set_code(Code::unknown, "queued");
+        else
+            error.set_retry_after(queued_refused(place, error.retry_after()));
     }
     refine_signature_error(error);
     return error;

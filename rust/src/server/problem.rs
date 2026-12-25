@@ -131,6 +131,7 @@ impl Problem {
             code: self.code.clone(),
             language: Some(PROBLEM_LANGUAGE.to_owned()),
             maintenance: None,
+            queue: None,
             extra: serde_json::Map::new(),
         }
     }

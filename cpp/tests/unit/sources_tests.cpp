@@ -369,7 +369,8 @@ struct Fleet
     }
 
     // Again, with a watch.
-    void connect(PaceWatch* watch = nullptr, ServerMaintenance* maintenance = nullptr)
+    void connect(
+        PaceWatch* watch = nullptr, ServerMaintenance* maintenance = nullptr, ServerLine* line = nullptr)
     {
         ClientConfig config;
         config.origin          = origin;
@@ -379,6 +380,7 @@ struct Fleet
         config.clock           = &clock;
         config.pace            = watch;
         config.maintenance     = maintenance;
+        config.line            = line;
         auto made              = Client::create(transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
@@ -1100,5 +1102,66 @@ TEST_CASE("client: a maintenance of the server leaves its mirrors, and is waited
         read(found);
         CHECK_FALSE(f.client->maintenance());
         CHECK(watch.said.empty());
+    }
+}
+
+TEST_CASE("client: mirrors are asked without a line, and the server left waits its turn (25.5)")
+{
+    Fleet f;
+    lantern::test::TestLine line;
+    lantern::test::Queued watch(line);
+    f.connect(&watch, nullptr, &line);
+    bool full           = true;
+    f.transport.respond = [&](const Recorded& r)
+    {
+        Answer a;
+        if (r.url.ends_with("/v1/queue"))
+        {
+            a.body = full ? R"({"schema":1,"state":"waiting","retry":30,"keep":900})"
+                          : R"({"schema":1,"state":"turn"})";
+            return a;
+        }
+        if (r.url.contains("/files/") && full)
+        {
+            CHECK(r.header("Lantern-Queue") != nullptr);
+            a.status = 503;
+            a.headers.emplace_back("Retry-After", "30");
+            a.body = R"({"schema":1,"status":503,"code":"queued","queue":{"state":"waiting","retry":30}})";
+            return a;
+        }
+        if (!r.url.starts_with(origin))
+            CHECK(r.header("Lantern-Queue") == nullptr);
+        return f.answer(r);
+    };
+    watch.each      = [&] { full = watch.waited < std::chrono::hours(1); };
+    const auto read = [&](std::size_t cut)
+    {
+        f.name("north.example.org",
+            [&f, cut](const Recorded& r)
+            {
+                Answer a = f.ranged(r);
+                if (cut != 0)
+                    a.cut_after = cut;
+                return a;
+            });
+        FileSources found(f.memory, f.target());
+        f.client->find_sources(found, &f.chunks);
+        DownloadState state;
+        Collect sink;
+        const auto done = f.client->download_with_sources(found, state, sink);
+        REQUIRE(done);
+        CHECK(sink.bytes == f.file);
+    };
+    SUBCASE("a mirror that has it all")
+    {
+        read(0);
+        CHECK(watch.waited.count() == 0);
+    }
+    SUBCASE("a mirror that stops")
+    {
+        read(70000);
+        CHECK(watch.waited >= std::chrono::hours(1));
+        CHECK(watch.waited <= std::chrono::hours(1) + std::chrono::seconds(30));
+        CHECK_FALSE(line.place());
     }
 }

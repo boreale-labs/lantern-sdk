@@ -749,6 +749,11 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 44 of the API only added to version 43: a server's line for its files (SPEC.md § 25):
+`lantern_handshake_features_get_queue()`, `lantern_problem_get_queue()` and the accessors of a place
+(`lantern_queue_place_get_state()`…), `LANTERN_CODE_QUEUED` and `LANTERN_EVENT_TURN`. A client of the C API does not
+wait in the line yet, nor tells the server that it could: a full server sends it its files slowly, as before.
+
 Version 43 of the API only added to version 42: `LANTERN_CODE_MAINTENANCE` and `LANTERN_EVENT_MAINTENANCE`. The client
 now acts on a server's maintenance (SPEC.md § 4.4): the calls of the families it closes fail with that code at once,
 without asking the server, until `retry_after` seconds have passed; the next one then reads the handshake first. A

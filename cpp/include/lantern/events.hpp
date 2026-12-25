@@ -113,6 +113,7 @@ enum class EventKind : std::uint8_t
     shutdown,
     message,
     maintenance,
+    turn,
 };
 
 [[nodiscard]] std::optional<EventKind> event_kind(std::string_view name) noexcept;
@@ -250,6 +251,15 @@ struct MaintenanceEvent
     explicit MaintenanceEvent(const allocator_type& /*allocator*/ = {}) { }
 };
 
+// `turn`: this device's turn has come in the line for files (§ 25.2), and waits `hold` seconds for it. A
+// download that waits then asks by itself, with ClientConfig::line.
+struct TurnEvent
+{
+    using allocator_type = Allocator;
+    std::optional<std::uint64_t> hold; // 10 to 600; absent when it is not there or not of its form
+    explicit TurnEvent(const allocator_type& /*allocator*/ = {}) { }
+};
+
 // Each reads an event's document with the `schema` rule: absent for a newer
 // one (an event the client then ignores, L-18.1-5).
 [[nodiscard]] Read<LibraryEvent> read_library_event(std::string_view data, const DecodeOptions& options = {});
@@ -262,6 +272,7 @@ struct MaintenanceEvent
     std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<MaintenanceEvent> read_maintenance_event(
     std::string_view data, const DecodeOptions& options = {});
+[[nodiscard]] Read<TurnEvent> read_turn_event(std::string_view data, const DecodeOptions& options = {});
 
 class EventHandler
 {

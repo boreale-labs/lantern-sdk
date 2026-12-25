@@ -273,6 +273,8 @@ void Client::another_caller() noexcept
 {
     if (maintenance_->said_any())
         maintenance_->read_again(milliseconds(0));
+    if (line_ != nullptr)
+        line_->said(std::nullopt); // another device, for the server
 }
 
 Error Client::in_maintenance() const

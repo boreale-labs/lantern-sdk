@@ -461,7 +461,7 @@ class LanternClient:
                 except (InMaintenance, PinMismatch):
                     raise
                 except (TransportError, ServerError, SlowDown) as e:
-                    line.put_off(max(RETRY, getattr(e, "retry_after", None) or 0))
+                    line.put_off(min(3600, max(RETRY, getattr(e, "retry_after", None) or 0)))
                 except (ProblemError, DocumentError, UnexpectedResponse):
                     return  # it does not say: the file's own answer will
 
