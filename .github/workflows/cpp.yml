@@ -537,7 +537,7 @@ jobs:
           key: switch2
       - name: ounce-devkit install script
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" \
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" \
             "https://raw.githubusercontent.com/ouncebrew/ounce-devkit/$OUNCE_DEVKIT_COMMIT/install.sh"
       # The script calls dkp-pacman itself: the action's run mode gives it the same retries and offline fallback.
       - name: libounce
