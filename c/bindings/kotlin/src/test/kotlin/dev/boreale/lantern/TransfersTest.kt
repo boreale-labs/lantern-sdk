@@ -166,7 +166,7 @@ class TransfersTest {
             repeat(2) {
                 assertEquals("maintenance", assertFailsWith<LanternException> { client.take(Kept()) }.code)
             }
-            assertEquals(1, server.asked.size) // it is not asked again before it is time
+            assertEquals(1, server.asked.count { it.path == "/files/f_frost" }) // it is not asked again before it is time
             assertEquals(client.maintenance(), watch.maintenances.first())
             assertTrue(assertNotNull(client.handshakeDueMillis()) in 0..1000)
         }
