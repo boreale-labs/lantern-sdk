@@ -2,7 +2,7 @@ import { SCHEMA } from "../base.ts";
 import { utf8Length } from "../bytes.ts";
 import type * as chunks from "../chunks.ts";
 import { UnexpectedResponse } from "../errors.ts";
-import type { App, ChunksRef, Encryption, MinSystem } from "../generated/models.ts";
+import type { App, ChunksRef, Encryption, Maintenance, MinSystem } from "../generated/models.ts";
 import { quote } from "../http.ts";
 import type { Check } from "../model.ts";
 import type { Peer, PeerChoice, PeerPin, PeerState } from "../peers.ts";
@@ -108,6 +108,12 @@ export interface ClientOptions {
   onPace?: (heard: Heard) => void;
   /** The seconds a download waits for its server in all, without a byte, before its error is thrown (600). */
   patience?: number;
+  /**
+   * Asked when a maintenance of the server (SPEC.md § 4.4) stops a file, and each time it is still there once
+   * `retryAfter` is over: `true` waits for it (`onPace` hears the seconds left) and goes on where the file stopped;
+   * `false`, or a client without one, throws InMaintenance, and the next call goes on from what is kept.
+   */
+  onMaintenance?: (maintenance: Maintenance) => boolean | Promise<boolean>;
 }
 
 /** What a client tells its user about a peer in a state that asks (SPEC.md § 19.6, L-19.6-3). */

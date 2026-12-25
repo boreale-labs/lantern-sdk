@@ -1,6 +1,6 @@
 import { DocumentError, LanternError } from "../base.ts";
 import * as chunks from "../chunks.ts";
-import { IntegrityError, NewerSchema, ProblemError, TransportError } from "../errors.ts";
+import { InMaintenance, IntegrityError, NewerSchema, ProblemError, TransportError } from "../errors.ts";
 import type { App, ChunksRef, GrantSource, MinSystem, Package } from "../generated/models.ts";
 import { JSON_TYPE } from "../http.ts";
 import { blobUrl, GRANT_HEADER, peerOnLan, usableMirrors } from "../peers.ts";
@@ -61,10 +61,23 @@ export abstract class ClientSources extends ClientPeers {
     }
   }
 
+  /** _chunkIndex(), a maintenance waited for as `onMaintenance` says. */
+  protected async _awaitedIndex(file: DeltaFileArg): Promise<{ raw: Uint8Array; index: chunks.ChunkList } | undefined> {
+    for (;;) {
+      try {
+        return await this._chunkIndex(file);
+      } catch (e) {
+        if (!(e instanceof InMaintenance)) throw e;
+        await this.waitOver(file.sha256, file.chunks?.url ?? "", e);
+      }
+    }
+  }
+
   protected async readIndex(ref: ChunksRef): Promise<Uint8Array> {
     const url = this.onOrigin(ref.url, "chunk index");
     if (!Number.isInteger(ref.size) || ref.size < 0 || ref.size > chunks.INDEX_LIMIT)
       throw new chunks.UnusableIndex(`an index of ${ref.size} bytes`);
+    await this.enter(this.fileFamily(url));
     const request = await this.prepare("GET", url, { headers: { Accept: JSON_TYPE } });
     const response = await this.transport.send(request, { timeout: this.timeout });
     this.lastSpki = response.spki;
@@ -76,7 +89,7 @@ export abstract class ClientSources extends ClientPeers {
         } catch (e) {
           if (!(e instanceof DocumentError)) throw e;
         }
-        throw this.error(url, response.status, response.headers, body);
+        throw this.refusal(url, response.status, response.headers, body);
       }
       // Never more than the document says it is (L-22.3-3): a longer answer is not the index.
       return await readBody(response, ref.size, url);
@@ -107,7 +120,7 @@ export abstract class ClientSources extends ClientPeers {
       const { uid } = this.hello ?? (await this.handshake());
       peers = peers.filter((p) => p.servers.includes(uid) && peerOnLan(p)).slice(0, 2);
     }
-    const route = new Route({
+    const route: Route = new Route({
       file,
       reading: this.reading,
       memory: this.mirrorMemory,
@@ -131,13 +144,19 @@ export abstract class ClientSources extends ClientPeers {
         kind: "server",
         url: this.url(file.file),
         grant: false,
-        open: (start, end) => this.#fromServer(file.file, start, end),
+        open: async (start, end) => {
+          if (!route.begun) await this.enter(this.fileFamily(file.file));
+          const response = await this.#fromServer(file.file, start, end);
+          route.begun = true;
+          return response;
+        },
       },
       failure: (f) => this.onSourceFailure(f),
       patience: this.patience,
       hear: (heard) => this.hear(heard),
       pause: (...wait) => this.pause(...wait),
       stopped: (error) => this.stopped(error),
+      waitOver: (url, error) => this.waitOver(file.sha256, url, error),
     });
     if (peers.length > 0 || (named && this.hello?.peers !== undefined)) await route.renew();
     return route;
@@ -196,7 +215,7 @@ export abstract class ClientSources extends ClientPeers {
       } catch (e) {
         if (!(e instanceof DocumentError)) throw e;
       }
-      throw this.error(url, response.status, response.headers, body);
+      throw this.refusal(url, response.status, response.headers, body);
     } finally {
       await response.cancel();
     }
@@ -265,6 +284,9 @@ export abstract class ClientSources extends ClientPeers {
    *
    * A mirror that asks to come back later (429, or 503 with Retry-After: Annex B.2) is passed by until then, and asked
    * again; the server is waited for when the client has an `onPace`, for `patience` seconds.
+   *
+   * A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are; what only the server gives is waited for
+   * as `onMaintenance` says. Without one, InMaintenance is thrown, and the next call goes on from what the sink holds.
    */
   async downloadFile(
     file: LibraryFile,
@@ -275,6 +297,10 @@ export abstract class ClientSources extends ClientPeers {
     const route = await this.routeOf(file, options);
     const { passed } = route;
     try {
+      while (route.unanswered && route.alone && this.waiting.holds("library") !== undefined) {
+        await this.waitOver(file.sha256, file.file, this.inMaintenance());
+        await route.renew(); // its mirrors spare a server that has just come back
+      }
       if (file.size > 0 && route.sources().length > 0) {
         const from = await this.#save(route, file, sink, options);
         if (from !== undefined) {
@@ -362,7 +388,7 @@ export abstract class ClientSources extends ClientPeers {
       }
     } catch (e) {
       const wrong = e instanceof IntegrityError;
-      if (index === undefined || wrong) await sink.reset();
+      if (wrong || (index === undefined && !(e instanceof InMaintenance))) await sink.reset();
       if (wrong) return undefined;
       throw e;
     }
@@ -381,7 +407,7 @@ export abstract class ClientSources extends ClientPeers {
    */
   async *readChecked(file: LibraryFile, options: SourceOptions = {}): AsyncGenerator<Uint8Array, void, undefined> {
     await this.checkSystem(file, options);
-    const index = this.hello?.features["deltas"] === 0 ? undefined : await this.chunkIndex(file);
+    const index = this.hello?.features["deltas"] === 0 ? undefined : (await this._awaitedIndex(file))?.index;
     if (index === undefined) throw new chunks.UnusableIndex("the file has no chunk index to check it by as it comes");
     const route = await this.routeOf(file, options);
     try {

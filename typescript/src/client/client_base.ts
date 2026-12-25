@@ -1,18 +1,24 @@
 import { DocumentError, LanternError, SCHEMA } from "../base.ts";
 import { schemaOf } from "../documents.ts";
 import {
+  InMaintenance,
   InsecureTransport,
   NewerSchema,
+  PinMismatch,
   problemError,
+  ServerError,
   SignatureExpired,
   SignatureReplayed,
+  SlowDown,
+  TransportError,
   UnexpectedResponse,
   Unsupported,
 } from "../errors.ts";
-import type { Handshake, RatingCap } from "../generated/models.ts";
+import type { Handshake, Maintenance, RatingCap } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import { JSON_TYPE, mediaType, origin, PLATFORM_HEADER, plainHttpAllowed, quote, splitZone } from "../http.ts";
 import { JSON_DOCUMENT, loadJson, printable } from "../limits.ts";
+import { familyOf, understood } from "../maintenance.ts";
 import { MemoryPeerPins, type PeerPins, type ServerRecord } from "../pinning.ts";
 import { type HasherFactory, sha256Factory } from "../sha256.ts";
 import { DeviceKey, SKEW } from "../signatures.ts";
@@ -42,6 +48,7 @@ import {
   type Transport,
   type TransportRequest,
 } from "./transport.ts";
+import { Waiting } from "./waiting.ts";
 
 /** One line for a mirror or a peer left for a file: where and which bytes, never the grant. */
 function logSourceFailure(f: SourceFailure): void {
@@ -91,6 +98,11 @@ export abstract class ClientBase {
   /** The seconds a server is waited for: none without an `onPace`, as nobody could stop the wait. */
   protected readonly patience: number;
   readonly #thrown = new WeakSet<object>();
+  /** What the server said of its maintenance, and when to ask again. */
+  protected readonly waiting = new Waiting();
+  protected readonly onMaintenance: ClientOptions["onMaintenance"];
+  /** The last call that asked whether a maintenance is over: they ask one after the other. */
+  #asking: Promise<void> = Promise.resolve();
   protected sync: SyncState | undefined;
   protected readonly extractable: boolean;
   protected readonly onDeprecation: (d: Deprecation) => void;
@@ -149,6 +161,7 @@ export abstract class ClientBase {
     this.onSourceFailure = options.onSourceFailure ?? logSourceFailure;
     this.onPace = options.onPace;
     this.patience = options.onPace === undefined ? 0 : (options.patience ?? PATIENCE);
+    this.onMaintenance = options.onMaintenance;
     if (zone !== undefined) {
       if (this.transport.useZone === undefined)
         throw new Unsupported(
@@ -191,6 +204,7 @@ export abstract class ClientBase {
 
   /** Set or clear the token of later calls, and the device key it is bound to. */
   setToken(token: string | undefined, key?: DeviceKey): void {
+    this.waiting.keep(undefined); // what goes on during a maintenance is told to each caller
     if (token !== undefined) this.pipeline.credentials = new BearerToken(token);
     else if (key === undefined) this.pipeline.credentials = undefined;
     this._key = key;
@@ -214,6 +228,102 @@ export abstract class ClientBase {
   /** The time to sign with: this device's clock, corrected by its offset to the server's. */
   now(): number {
     return Date.now() / 1000 + this.clockOffset;
+  }
+
+  // Maintenance (SPEC.md § 4.4).
+
+  /**
+   * The server's maintenance (SPEC.md § 4.4), planned or under way, as it last said; undefined without one. Its fields
+   * are the ones it may give: show `end` as a hope and `text` as plain text (L-4.4-14).
+   */
+  get maintenance(): Maintenance | undefined {
+    return this.waiting.said;
+  }
+
+  /**
+   * In how many seconds handshake() is to be called again because of a maintenance, by an app that shows it: 0 when it
+   * is time, undefined when nothing asks for it. Calls that wait do it by themselves.
+   */
+  get handshakeDue(): number | undefined {
+    return this.waiting.due();
+  }
+
+  /**
+   * Before a call of `family`: InMaintenance when it waits (L-4.4-16); the handshake first when it is time, once for
+   * all that waits (L-4.4-17). `seen`: the call waited since that reading, `waiting.reads`.
+   */
+  protected async enter(family: string | undefined, seen?: number): Promise<void> {
+    if (seen === undefined && this.waiting.holds(family) === undefined) return;
+    const asked = this.#asking.then(async () => {
+      if (this.waiting.reads === seen || this.waiting.holds(family) === 0) await this.handshake();
+      if (this.waiting.holds(family) !== undefined) throw this.inMaintenance();
+    });
+    this.#asking = asked.catch(() => undefined);
+    await asked;
+  }
+
+  /** The error of a call that waits for the end of a maintenance, without asking the server. */
+  protected inMaintenance(): InMaintenance {
+    return this.waiting.error(new Date(this.now() * 1000));
+  }
+
+  /**
+   * Waits for the end of the maintenance that stopped the file at `url`, as `onMaintenance` says; throws `error`
+   * otherwise. A server that is off meanwhile is waited for too.
+   */
+  protected async waitOver(sha256: string, url: string, error: InMaintenance): Promise<void> {
+    let said = error;
+    const family = this.fileFamily(url);
+    while (this.onMaintenance !== undefined && (await this.onMaintenance(said.maintenance))) {
+      const seen = this.waiting.reads;
+      const late = this.waiting.holds(family) === 0; // it did not answer: a whole wait again
+      const over = (): boolean => seen !== this.waiting.reads || (!late && this.waiting.holds(family) === 0);
+      for (let left = said.retryAfter; left > 0 && !over(); left -= 1) {
+        this.hear({ sha256, source: "server", pace: undefined, wait: left });
+        await this.sleep(Math.min(left, 1)); // an event may say meanwhile that it is over
+      }
+      try {
+        return await this.enter(family, seen);
+      } catch (e) {
+        if (e instanceof InMaintenance) said = e;
+        else if (e instanceof PinMismatch) throw e;
+        else if (
+          !(
+            e instanceof TransportError ||
+            e instanceof UnexpectedResponse ||
+            e instanceof ServerError ||
+            e instanceof SlowDown
+          )
+        )
+          throw e;
+      }
+    }
+    throw said;
+  }
+
+  /** The family of an address of the server's, undefined for one that no maintenance closes or of another host. */
+  protected family(url: string): string | undefined {
+    const { origin: at, pathname, searchParams } = new URL(url);
+    const prefix = `${this.base ?? ""}/v1/`;
+    if (this.base === undefined || at !== this.root || !pathname.startsWith(prefix)) return undefined;
+    return familyOf(pathname.slice(prefix.length), searchParams.has("wait"));
+  }
+
+  /** The family of the address a document gives for a file: `library` for one that is not below the base. */
+  protected fileFamily(address: string): string | undefined {
+    try {
+      const url = this.url(address);
+      return this.family(url) ?? (new URL(url).origin === this.root ? "library" : undefined);
+    } catch {
+      return undefined; // refused when it is asked
+    }
+  }
+
+  /** The error of an answer of the server's own; its maintenance is kept when it says one. */
+  protected refusal(what: string, status: number, headers: Headers, body: Uint8Array): LanternError {
+    const error = this.error(what, status, headers, body);
+    if (error instanceof InMaintenance) this.waiting.keep(error.maintenance);
+    return error;
   }
 
   // What slows a file (SPEC.md § 6.7, Annex B.2).
@@ -391,6 +501,7 @@ export abstract class ClientBase {
     if (call.query !== undefined && call.query.length > 0) {
       url += `?${call.query.map(([k, v]) => `${quote(k)}=${quote(v).replaceAll("%2C", ",")}`).join("&")}`;
     }
+    if (!call.wellKnown) await this.enter(this.family(url));
     for (let attempt = 0; ; attempt++) {
       const options: Parameters<ClientBase["prepare"]>[2] = {};
       if (call.body !== undefined) options.body = call.body;
@@ -444,11 +555,14 @@ export abstract class ClientBase {
       if (call.wellKnown) {
         this.hello = this.acceptHandshake(result as Handshake);
         this.observeClock(headers);
+        const date = Date.parse(headers.get("Date") ?? "");
+        const now = new Date(Number.isNaN(date) ? this.now() * 1000 : date);
+        this.waiting.keep(understood(this.hello.maintenance, now));
       }
       return result;
     }
     if (call.emptyStatuses?.includes(status) && call.empty !== undefined) return call.empty(status, headers);
-    throw this.error(call.what, status, headers, await body(false));
+    throw this.refusal(call.what, status, headers, await body(false));
   }
 
   protected acceptHandshake(hello: Handshake): Handshake {

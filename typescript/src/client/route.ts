@@ -10,7 +10,7 @@ import { LanternError } from "../base.ts";
 import { toHex } from "../bytes.ts";
 import { ChunkCollector, type ChunkList, ChunkRefused } from "../chunks.ts";
 import { digestSha256 } from "../digest.ts";
-import { IntegrityError, problemError, TransportError, UnexpectedResponse } from "../errors.ts";
+import { InMaintenance, IntegrityError, problemError, TransportError, UnexpectedResponse } from "../errors.ts";
 import type { Grant, GrantSource } from "../generated/models.ts";
 import { origin as originOf } from "../http.ts";
 import type { GrantPayload, Peer } from "../peers.ts";
@@ -160,6 +160,8 @@ export interface RouteHost {
   pause(sha256: string, source: OriginKind, pace: Pace | undefined, seconds: number): Promise<void>;
   /** Whether an error is the app's own, which stops the download. */
   stopped(error: unknown): boolean;
+  /** Waits for the end of the server's maintenance (SPEC.md § 4.4), as the app says; `error` when it does not wait. */
+  waitOver(url: string, error: InMaintenance): Promise<void>;
 }
 
 /** A source that sends too slowly to go on with (Annex B.19). */
@@ -174,6 +176,10 @@ export class Route {
   readonly passed: { url: string; error: unknown }[] = [];
   /** Why the server gave no grant when it was last asked. */
   refusal: unknown;
+  /** A maintenance kept the server from giving a grant: it is asked again once it is over. */
+  unanswered = false;
+  /** The server began to send the file: it goes on for as long as it answers, maintenance or not. */
+  begun = false;
   #grant: (Grant & { payload: GrantPayload }) | undefined;
   readonly #origins = new Map<string, Origin>();
   readonly #left = new Set<string>(); // the origins this file is not read from any more
@@ -200,10 +206,12 @@ export class Route {
 
   /** Asks the server for a grant, whose sources then count (L-19.7-12); none when it gives none. */
   async renew(): Promise<void> {
+    const before = this.#grant;
     this.#due = false;
     this.#grant = undefined;
     this.#renewAt = Number.POSITIVE_INFINITY;
     this.refusal = undefined;
+    this.unanswered = false;
     try {
       const grant = await this.host.askGrant();
       if (grant.size !== this.host.file.size)
@@ -214,7 +222,20 @@ export class Route {
     } catch (e) {
       if (!(e instanceof LanternError)) throw e;
       this.refusal = e;
+      if (e instanceof InMaintenance) {
+        // The server gives no other grant: a mirror goes on for as long as this one lasts.
+        this.unanswered = true;
+        if (before !== undefined && this.host.now() < before.payload.exp) {
+          this.#grant = before;
+          this.#renewAt = before.payload.exp;
+        }
+      }
     }
+  }
+
+  /** Whether the server is all there is to ask. */
+  get alone(): boolean {
+    return this.#before().length === 0;
   }
 
   /** Whether to ask for another grant first (L-19.7-12): this one is about to expire, or a source refused it. */
@@ -338,6 +359,12 @@ export class Route {
    */
   async failed(o: Origin, error: unknown, offset: number): Promise<void> {
     if (this.host.stopped(error)) throw error;
+    if (o.kind === "server" && error instanceof InMaintenance) {
+      await this.host.waitOver(o.url, error);
+      this.begun = false;
+      if (this.unanswered) await this.renew();
+      return;
+    }
     if (this.later.holds(o.url, error, o.kind === "server") !== undefined) return;
     if (o.kind === "server" || !(error instanceof LanternError)) throw error;
     const lied = error instanceof IntegrityError;
@@ -510,6 +537,7 @@ export class FileReader {
   readonly #factory: HasherFactory;
   #hash: Hasher; // of the bytes given
   #next = 0; // the chunk of the index to read next
+  #resumed = false; // what is held was taken unchecked, without an index
   #from = new Map<string, Origin>(); // the origins that gave some of them
   /** The last origin that did. */
   last: Origin | undefined;
@@ -528,9 +556,23 @@ export class FileReader {
     return this.#hash.size;
   }
 
-  /** Takes the chunks an interrupted call left, each checked again: how many bytes of it to keep, 0 without an index. */
+  /**
+   * Takes the chunks an interrupted call left, each checked again: how many bytes of it to keep. Without an index they
+   * are all taken, worth nothing until the end, which starts again when they were not the file's.
+   */
   async resume(held: AsyncIterable<Uint8Array>): Promise<number> {
-    if (this.#index === undefined) return 0;
+    if (this.#index === undefined) {
+      const { size } = this.#route.host.file;
+      for await (const piece of held) {
+        if (this.done + piece.length > size) {
+          this.#hash = this.#factory();
+          return 0;
+        }
+        this.#hash.update(piece);
+      }
+      this.#resumed = this.done > 0;
+      return this.done;
+    }
     const collector = new ChunkCollector(this.#index.chunks, { hash: this.#factory });
     try {
       for await (const piece of held) {
@@ -602,7 +644,9 @@ export class FileReader {
       const got = toHex(this.#hash.digest());
       if (got === file.sha256) return;
       const error = new IntegrityError(`SHA-256 ${got}, the document says ${file.sha256}`);
-      if (this.#index !== undefined || !(await this.#blame(error))) throw error;
+      // What was resumed tells nothing: no telling whether it was what an earlier call left, or a source now.
+      if (this.#index !== undefined || !(this.#resumed || (await this.#blame(error)))) throw error;
+      this.#resumed = false;
       this.#hash = this.#factory();
       this.#next = 0;
       this.#from = new Map();

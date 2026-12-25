@@ -20,6 +20,7 @@ import {
   type DeltaReport,
   type GrantSource,
   type Heard,
+  InMaintenance,
   IntegrityError,
   LanternClient,
   MemorySink,
@@ -198,6 +199,7 @@ class Mirror {
 class Shelf {
   app!: App;
   url = "";
+  server!: LanternApp;
   named: GrantSource[] = [];
   grants = 0;
   /** The requests for the file that the server had. */
@@ -249,6 +251,7 @@ class Shelf {
         },
       },
     });
+    shelf.server = app;
     const served = await listen(app);
     closing.push(async () => {
       app.shutdown(1);
@@ -555,6 +558,46 @@ describe("a file read from the mirrors its grant names (SPEC.md § 19.7)", { tim
       assert.deepEqual(sink.bytes(), DATA);
       assert.equal(good.start(asked), resume ? 2 * PIECE : 0);
     }
+  });
+
+  test("what an interrupted call left without an index is taken, and read again when it was not the file's", async () => {
+    const k = await Shelf.open();
+    delete k.app.chunks;
+    const good = await k.mirror("good");
+    const c = await k.client();
+    const dest = join(folder, "resumed-whole.nsp");
+    for (const [left, starts] of [
+      [DATA.subarray(0, PIECE + 99), [PIECE + 99]],
+      [changed(0).subarray(0, 3 * PIECE), [3 * PIECE, 0]],
+      [Buffer.concat([DATA, DATA]), [0]],
+    ] as const) {
+      const asked = good.seen.length;
+      writeFileSync(`${dest}.part`, left);
+      await c.downloadAppTo(k.app, dest);
+      assert.ok(readFileSync(dest).equals(DATA));
+      assert.equal(good.start(asked), starts[0]);
+      assert.equal(k.whole, 0);
+    }
+  });
+
+  test("[L-4.4-18] a maintenance of the server leaves its mirrors, and what they gave", async () => {
+    const k = await Shelf.open();
+    const mirror = await k.mirror("good");
+    const c = await k.client();
+    k.server.maintenance.plan({ open: ["peers"] });
+    assert.equal(await k.download(c), "source"); // without the index, which is closed
+    assert.ok(k.whole === 0 && mirror.seen.length > 1);
+    k.named = [];
+    await k.mirror("gone later");
+    const dest = join(folder, "maintenance.nsp");
+    const again = await k.client();
+    await assert.rejects(again.downloadAppTo(k.app, dest), InMaintenance);
+    const kept = readFileSync(`${dest}.part`);
+    assert.ok(kept.length > 0 && kept.equals(DATA.subarray(0, kept.length)));
+    k.server.maintenance.stop();
+    await again.handshake();
+    await again.downloadAppTo(k.app, dest);
+    assert.ok(readFileSync(dest).equals(DATA));
   });
 
   test("every source and the server failed: the server's answer, and the checked part kept", async () => {

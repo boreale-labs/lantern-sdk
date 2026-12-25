@@ -1,4 +1,5 @@
 import { DocumentError, LanternError } from "../base.ts";
+import { InMaintenance } from "../errors.ts";
 import type { Hasher } from "../sha256.ts";
 import { ClientBase } from "./client_base.ts";
 import { type DownloadOptions, ERROR_BODY } from "./client_common.ts";
@@ -10,10 +11,10 @@ import { readBody } from "./transport.ts";
 export abstract class ClientFiles extends ClientBase {
   // Files (SPEC.md § 6.6).
 
-  /** A small file, whole in memory, checked against its SHA-256 and size. */
+  /** A small file, whole in memory, checked against its SHA-256 and size; InMaintenance is never waited for. */
   async fetchFile(url: string, file: { sha256: string; size: number }): Promise<Uint8Array> {
     const sink = new MemorySink();
-    await this.download(url, sink, { ...file, resume: false });
+    await this.#patiently(url, sink, { ...file, resume: false }, false);
     return sink.bytes();
   }
 
@@ -23,14 +24,24 @@ export abstract class ClientFiles extends ClientBase {
    * are right. A file that is not throws IntegrityError, and the sink is reset;
    * a cut connection throws TransportError and keeps what arrived for the next try.
    * A server that asks to come back later (429, or 503 with Retry-After: Annex B.2) is waited for when the client has
-   * an `onPace`, for `patience` seconds.
+   * an `onPace`, for `patience` seconds. One in maintenance (SPEC.md § 4.4) is waited for as `onMaintenance` says;
+   * without one, InMaintenance is thrown, and what arrived is kept for the next try.
    */
-  async download(url: string, sink: DownloadSink, options: DownloadOptions): Promise<void> {
+  download(url: string, sink: DownloadSink, options: DownloadOptions): Promise<void> {
+    return this.#patiently(url, sink, options, true);
+  }
+
+  async #patiently(url: string, sink: DownloadSink, options: DownloadOptions, waits: boolean): Promise<void> {
     const later = new Later(this.patience, () => performance.now() / 1000);
     for (;;) {
       try {
+        await this.enter(this.fileFamily(url));
         return await this.#download(url, sink, options);
       } catch (e) {
+        if (e instanceof InMaintenance && waits) {
+          await this.waitOver(options.sha256, url, e);
+          continue;
+        }
         const wait = this.stopped(e) ? undefined : later.holds(url, e, true);
         if (wait === undefined) throw e;
         await this.pause(options.sha256, "server", later.pace(url), wait);
@@ -76,7 +87,7 @@ export abstract class ClientFiles extends ClientBase {
           } catch (e) {
             if (!(e instanceof DocumentError)) throw e;
           }
-          throw this.error(url, response.status, response.headers, body);
+          throw this.refusal(url, response.status, response.headers, body);
         }
         const start = verifier.start(response.status, response.headers, offset);
         this.hear({ sha256: options.sha256, source: "server", pace: paceOf(response.headers, true), wait: 0 });
