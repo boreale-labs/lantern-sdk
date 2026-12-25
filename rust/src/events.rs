@@ -23,8 +23,16 @@ use crate::limits::load_json;
 
 /// The events of this version (SPEC.md § 18.2); a later one may add others,
 /// which a reader skips.
-pub const KNOWN_EVENTS: [&str; 8] = [
-    "ready", "library", "request", "pairing", "save", "sync", "message", "shutdown",
+pub const KNOWN_EVENTS: [&str; 9] = [
+    "ready",
+    "library",
+    "request",
+    "pairing",
+    "save",
+    "sync",
+    "message",
+    "maintenance",
+    "shutdown",
 ];
 /// An event's `data` (SPEC.md § 13), in bytes.
 pub const DATA_LIMIT: usize = 4096;
@@ -53,7 +61,7 @@ pub struct RawEvent {
 pub struct ServerEvent {
     /// A token of `/v1/changes` to resume from.
     pub id: Option<String>,
-    /// `ready`, `library`, `request`, `pairing`, `save`, `sync` or `shutdown`.
+    /// One of [`KNOWN_EVENTS`].
     pub event: String,
     /// The document, with its `schema`; the fields this version does not know
     /// are kept.

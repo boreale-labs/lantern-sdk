@@ -4,7 +4,7 @@
 //! The server does no input or output of its own: whatever listens (the
 //! [`axum_adapter`], or a few lines over any HTTP server) hands it requests.
 //! It draws no random bytes and reads no clock but the ones it is given
-//! ([`Options`]).
+//! ([`Options`]), and starts no thread.
 //!
 //! ```
 //! use std::sync::Arc;
@@ -93,6 +93,7 @@ mod file_saves;
 mod files;
 mod folder;
 mod library;
+mod maintenance;
 pub mod mdns;
 mod message_parts;
 mod messages;
@@ -144,6 +145,7 @@ pub use file_saves::FileSaves;
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
 };
+pub use maintenance::{Maintenance, MaintenanceListener, PlannedMaintenance};
 pub use message_parts::MessageParts;
 pub use messages::{
     MemoryMessages, MessageLimits, MessageStore, NoSuchImage, Recipient, StoredImage,
@@ -152,7 +154,7 @@ pub use messages::{
 pub use pace::{PaceQuery, Pacer};
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
-pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
+pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem, SaidMaintenance};
 pub use proxies::{CallerAddress, TrustedProxies};
 pub use rankings::Rankings;
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
@@ -435,6 +437,12 @@ pub struct Options {
     /// [`RANKINGS`]: each a text or one by language, which says
     /// neither who nor how many. In English for those it does not name.
     pub ranking_titles: BTreeMap<String, Text>,
+    /// What the server's owner plans, starts and ends (SPEC.md § 4.4),
+    /// [`Server::maintenance`] in any case. While it lasts, the handshake says
+    /// so, the routes it closes answer 503 `maintenance`, and the files begun
+    /// go on for a while; every stream hears when it begins, changes and ends.
+    /// A host that adds routes of its own asks [`Server::check_open`] first.
+    pub maintenance: Option<Arc<Maintenance>>,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -484,6 +492,7 @@ impl Options {
             telemetry: None,
             telemetry_settings: TelemetrySettings::default(),
             ranking_titles: BTreeMap::new(),
+            maintenance: None,
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -537,6 +546,7 @@ pub struct Server {
     peers: Option<PeersOptions>,
     sync: Option<Arc<dyn SyncStore>>,
     underway: underway::Underway,
+    maintenance: Arc<Maintenance>,
     pub(crate) clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -693,6 +703,9 @@ impl Server {
             }
             origins.insert(origin.clone());
         }
+        let maintenance = options
+            .maintenance
+            .unwrap_or_else(|| Arc::new(Maintenance::new(Arc::clone(&options.clock))));
         let lifetime = i64::try_from(options.cursor_lifetime.as_secs()).unwrap_or(i64::MAX);
         let events = options.events.map(|opts| {
             Arc::new(Hub::new(
@@ -704,9 +717,11 @@ impl Server {
         if let Some(hub) = &events {
             let epoch = library.journal().map(Journal::epoch).unwrap_or_default();
             library.on_change(events::listener(hub, epoch));
+            maintenance.listen(events::maintenance_listener(hub, &library));
         }
         Ok(Self {
             underway: underway::Underway::default(),
+            maintenance,
             lib: library,
             uid: options.uid,
             name: clip(&options.name, NAME),
@@ -859,11 +874,13 @@ impl Server {
     /// The answer of the route of `request`. With `events`, the stream and the long poll of
     /// events are answered by it, and not by their handlers, which hold the thread; it is told
     /// whether the request is a long poll.
+    #[allow(clippy::too_many_lines)]
     fn route<T: From<Reply>>(
         &self,
         request: &Request,
         events: Option<EventsHandler<T>>,
     ) -> std::result::Result<T, Problem> {
+        self.maintenance.follow(); // what it tells is told before any answer says it (L-4.4-13)
         let path = request.path.as_str();
         let not_found = || Problem::not_found("No such route on this server.");
         if let Some(gate) = &self.gate
@@ -898,19 +915,29 @@ impl Server {
             }
             return self.handle_server_icon(request, name).map(T::from);
         }
-        if self.gate.is_some() {
+        if let Some(gate) = &self.gate {
             // Pairing is for whoever reaches the server (SPEC.md § 4.2): it takes no token.
+            let pairs = || {
+                self.go_on(
+                    request,
+                    &Caller::anonymous(gate.auth.public),
+                    "pairing",
+                    None,
+                )
+            };
             match segments.as_slice() {
                 ["pairing"] => {
                     if request.method != "POST" {
                         return Err(Problem::method_not_allowed(&["POST"]));
                     }
+                    pairs()?;
                     return self.handle_pair_start(request).map(T::from);
                 }
                 ["pairing", poll] if !poll.is_empty() => {
                     if request.method != "GET" {
                         return Err(Problem::method_not_allowed(&["GET"]));
                     }
+                    pairs()?;
                     return self.handle_pair_poll(request, poll).map(T::from);
                 }
                 _ => {}
@@ -957,6 +984,10 @@ impl Server {
             return Err(Problem::method_not_allowed(&allowed));
         };
         self.admit(&caller, family)?;
+        if segments.first() != Some(&"files") {
+            // A file begun before the maintenance goes on: `handle_file` looks.
+            self.go_on(request, &caller, family, None)?;
+        }
         if let Some(events) = events.filter(|_| *family == "events") {
             return events(self, request, &caller, long_poll);
         }
@@ -1027,15 +1058,8 @@ impl Server {
             .collect())
     }
 
-    /// The handshake (SPEC.md § 4.2): the same at `/.well-known/lantern` and at
-    /// `<base>/v1/`, for every caller.
-    #[allow(clippy::too_many_lines)]
-    fn handle_handshake(
-        &self,
-        request: &Request,
-        caller: &Caller,
-    ) -> std::result::Result<Reply, Problem> {
-        let apps = self.apps(request)?;
+    /// The levels of the families this caller is offered, 0 for the others (SPEC.md § 4.2).
+    fn features(&self, caller: &Caller) -> BTreeMap<String, i64> {
         let mut features: BTreeMap<String, i64> =
             FAMILIES.iter().map(|f| ((*f).to_owned(), 0)).collect();
         for family in [
@@ -1073,12 +1097,31 @@ impl Server {
             features.insert("pairing".to_owned(), SCHEMA);
             features.insert("signatures".to_owned(), SCHEMA);
         }
+        features
+    }
+
+    /// The handshake (SPEC.md § 4.2): the same at `/.well-known/lantern` and at
+    /// `<base>/v1/`, for every caller.
+    #[allow(clippy::too_many_lines)]
+    fn handle_handshake(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> std::result::Result<Reply, Problem> {
+        let apps = self.apps(request)?;
+        let features = self.features(caller);
         // One language for both texts (SPEC.md § 4.2).
         let text = Some(&self.motd)
             .filter(|motd| !motd.is_empty())
             .or_else(|| self.about.as_ref().map(about::Presented::text))
             .filter(|text| !text.is_empty());
-        let language = text.map(|t| t.language_for(&Self::languages(request), &self.language));
+        let wanted = Self::languages(request);
+        let language = text.map(|t| t.language_for(&wanted, &self.language));
+        let wanted = language.clone().map_or(wanted, |spoken| vec![spoken]);
+        let (maintenance, language) = match self.maintenance_for(caller, &features, &wanted) {
+            Some((said, words)) => (Some(said), words.or(language)),
+            None => (None, language),
+        };
         let spoken = language.as_deref().unwrap_or(&self.language);
         let mail = self.messages.as_ref().map(|m| m.limits).filter(|_| {
             Self::permit(caller, "messages").is_ok() || Self::permit(caller, "admin").is_ok()
@@ -1191,6 +1234,7 @@ impl Server {
             peers: self.peers_document(),
             telemetry,
             language: language.clone(),
+            maintenance,
             ..Handshake::default()
         };
         let mut reply = json_reply(request, 200, &hello)?;
@@ -1351,6 +1395,9 @@ impl Server {
             return Err(Problem::not_found("No such file."));
         }
         let file = self.lib.file(id).map_err(|e| self.fail(request, e))?;
+        if let Some(length) = files::length_of(request, &file) {
+            self.go_on(request, caller, "library", Some((id, length)))?;
+        }
         let reply = self.serve_file(request, &file)?;
         if request.method != "GET" {
             return Ok(reply);
