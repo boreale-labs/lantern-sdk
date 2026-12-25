@@ -150,6 +150,7 @@ namespace lantern
 class SaveStore;
 class AppBackupStore;
 class RequestStore;
+class FileLine;
 class PaceTeller;
 class SourceNamer;
 class SyncStore;
@@ -1166,6 +1167,9 @@ struct ServerOptions
     // Says what slows the file a caller is about to get, which its answer tells the client (`Lantern-Pace`,
     // § 6.7, pace.hpp); null: nothing. It must outlive the server.
     PaceTeller* pace = nullptr;
+    // The line for the files of the apps and of the homebrews (§ 25, file_line.hpp), which offers the family
+    // `queue`; null: none. Server::set_line() changes it while the server runs. It must outlive the server.
+    FileLine* line = nullptr;
     // Told when a maintenance is planned, begins or ends (§ 4.4, Server::plan_maintenance()), as the streams
     // of events are; null: nobody. It must outlive the server.
     MaintenanceObserver* maintenance_observer = nullptr;
@@ -1446,6 +1450,15 @@ class Server
     // checked. `sent` is a file about to be sent: one begun before the maintenance goes on for a while.
     [[nodiscard]] std::optional<ServerResponse> check_open(const ServerRequest& request,
         std::string_view family, std::optional<SentFile> sent = std::nullopt) const;
+
+    // The line for the files (§ 25), from the next request on; null: none. The line before must outlive the
+    // requests that began with it.
+    [[nodiscard]] FileLine* line() const noexcept;
+    void set_line(FileLine* line) const noexcept;
+    // Says that its turn has come to the device the line knows as `key` (LineCaller::key): the event `turn`,
+    // to it alone, when the server has events. `hold` is how long the turn waits for it, in seconds, from 10
+    // to 600 (Category::usage otherwise). FileLine's methods may call it.
+    [[nodiscard]] Result<void> turn_came(std::string_view key, std::uint32_t hold) const;
 
     // Events (§ 18). The library changed, for a Library that does not tell
     // the server itself (Library::observe()): the event `library` goes to the

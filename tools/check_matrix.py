@@ -56,6 +56,7 @@ CPP_CONFORMANCE = {
     "encrypted_saves": "e2e.upload",
     "app_backups": "app-backups.cycle",
     "telemetry": "telemetry.cycle",
+    "queue": "queue.file",
     "deltas": "features.deltas",
 }
 #: The calls that read each family in the Rust client (`fn name`, under rust/src), the Go client (`func … Name`, under

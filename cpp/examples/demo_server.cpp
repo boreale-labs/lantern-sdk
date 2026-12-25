@@ -25,7 +25,8 @@
 // writes to those who run the server, who answer (§ 5.9): both kept in memory. It keeps the telemetry an
 // account agreed to send, with its history (§ 5.10), and ranks the games of the accounts that agreed to it,
 // among the sections (§ 6.5). An account with the scope admin runs the administration
-// API: accounts, devices, pairings, invitations, requests, messages.
+// API: accounts, devices, pairings, invitations, requests, messages. Its files have a line (§ 25,
+// demo_line.hpp), with room for everyone.
 // `--private` asks for a token on the library; `--no-encrypted-saves` keeps
 // no save encrypted on the device (a 400, § 9.4); `--app-backups closed` takes no new backup of an app, `off`
 // does not offer them. `--telemetry USES` says what telemetry is asked for, as `view,history`, and
@@ -65,6 +66,7 @@
 #include "demo_about.hpp"
 #include "demo_accounts.hpp"
 #include "demo_library.hpp"
+#include "demo_line.hpp"
 #include "posix_blobs.hpp"
 #include "posix_system.hpp"
 #include "server_posix.hpp"
@@ -260,6 +262,7 @@ int main(int argc, char** argv)
     // library announces it for the android app, and the conformance run reads the bytes there
     lantern::posix::SystemRandom random;
     lantern::SystemClock clock;
+    lantern::demo::Line line(1000, 0, clock);
     lantern::MemoryLibrary mirror_library(lantern::demo::base);
     if (auto filled = lantern::demo::fill(mirror_library); !filled)
         return report(filled.error());
@@ -398,6 +401,7 @@ int main(int argc, char** argv)
     options.event_log                            = event_log.get();
     options.grant_seed                           = lantern::demo::grant_seed();
     options.pace                                 = pace.said ? &pace : nullptr;
+    options.line                                 = &line;
     options.sources                              = sources.url.empty() ? nullptr : &sources;
     options.encrypted_saves                      = encrypted;
     options.deltas                               = true;
@@ -411,6 +415,7 @@ int main(int argc, char** argv)
     auto server             = lantern::Server::create(library, options, random, clock);
     if (!server)
         return report(server.error());
+    line.joins(*server);
     if (maintenance)
     {
         lantern::PlannedMaintenance plan;

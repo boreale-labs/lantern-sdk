@@ -30,7 +30,7 @@ which the demo prints as its URL), runs `run.py URL --origin ORIGIN`, and stops
 the demo. It fails when a check fails, when a check of the families the demo
 serves (the library with its titles, changes and sections, homebrew, cheats, saves with the encrypted ones, the
 apps' own backups, requests, the account, messages, telemetry, administration with its invitations and rating caps, events with their long poll,
-grants for peers and the mirrors they name, sync, pairing, signatures) is not a pass, when an unexpected
+grants for peers and the mirrors they name, sync, the line for the files, pairing, signatures) is not a pass, when an unexpected
 warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests,
 +account, +messages, +admin, +events, +peers and +sync (+app_backups and +telemetry where the demo takes them) are not among the levels reached (without one the suite cannot
 check signed requests, nor the saves, which need the scope `saves`, and says so).
@@ -166,6 +166,9 @@ SYNC = [
 # Differential updates (§ 22), read with the scope library: the demo's two updates of one game are large enough
 # for a chunk index, so the indexes, their route and a newer version put together from an older one are checked.
 DELTAS = ["features.deltas", "deltas.index", "deltas.cut", "deltas.route", "deltas.update", "cache.immutable"]
+# The line for the files (§ 25), read with the scope library: where the device stands, a file asked by a client that can
+# wait and by one that cannot, a place given back. The demo's line has room for everyone.
+QUEUE = ["features.queue", "queue.look", "queue.file", "queue.leave", "queue.older", "queue.cleanup"]
 # Pairing (§ 5.2, § 5.4) is offered to every caller, anonymous included.
 PAIRING = [
     "handshake.auth", "pairing.offered", "pairing.code", "pairing.verify-complete", "pairing.waiting",
@@ -192,7 +195,7 @@ IN_MAINTENANCE = ["maintenance.said", "maintenance.closed"]
 # Plain HTTP on loopback, and JSON that the server does not compress (§ 2.1).
 WARNINGS = ["transport.https", "compression.json"]
 
-BASE = LIBRARY + ABOUT + CATALOG + HOMEBREW + CHEATS + DELTAS + PAIRING
+BASE = LIBRARY + ABOUT + CATALOG + HOMEBREW + CHEATS + DELTAS + QUEUE + PAIRING
 CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+requests", "+account",
                "+messages", "+admin", "+events", "+peers", "+sync", "+deltas")
 

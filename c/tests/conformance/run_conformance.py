@@ -79,7 +79,7 @@ cpp = reference()
 TITLES_MORE = ["features.titles", "features.sections", "titles.known", "titles.unknown", "titles.bulk", "titles.bulk-limit", "titles.images",
                "titles.bad-token", "features.changes", "changes.token", "changes.bad-token", "titles.changes"] + cpp.HOMEBREW + cpp.CHEATS
 # The checks that must pass, not be skipped, by what the demo serves: the library alone...
-LIBRARY_ONLY = cpp.LIBRARY + cpp.ABOUT + CORE_MORE + TITLES_MORE + cpp.DELTAS
+LIBRARY_ONLY = cpp.LIBRARY + cpp.ABOUT + CORE_MORE + TITLES_MORE + cpp.DELTAS + cpp.QUEUE
 # ...and, with accounts: pairing, invitations and signatures (the C++ demo's, but for the cheats), the console's
 # token, the save backups (the encrypted ones too), the requests for games, the account and its messages, the
 # telemetry where the demo asks for it, and the administration API, which decides the requests
