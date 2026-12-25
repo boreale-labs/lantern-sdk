@@ -161,6 +161,9 @@ Result<bool> Client::sign_out(CredentialStore* store)
     bool gone = false;
     if (handshake_)
     {
+        // The user asks: what waits for the end of a maintenance is looked at again (§ 4.4)
+        if (maintenance_->holds("account"))
+            static_cast<void>(handshake());
         const auto url = api_url("/account/devices/current");
         Call call;
         call.method     = Method::delete_;

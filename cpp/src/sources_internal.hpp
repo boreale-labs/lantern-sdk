@@ -44,6 +44,8 @@ struct FileSources::Ask
     bool meanwhile = false;
     // The server, which asked to come back later: the time to wait, and what it said
     std::chrono::milliseconds wait { 0 };
+    // In how long the first source passed by may be asked, when `meanwhile`
+    std::chrono::milliseconds passed { 0 };
     std::optional<Pace> pace;
 
     explicit Ask(const allocator_type& allocator = {})
@@ -61,6 +63,7 @@ struct FileSources::Ask
         , rate(other.rate)
         , meanwhile(other.meanwhile)
         , wait(other.wait)
+        , passed(other.passed)
         , pace(other.pace)
     {
     }
@@ -74,6 +77,7 @@ struct FileSources::Ask
         , rate(other.rate)
         , meanwhile(other.meanwhile)
         , wait(other.wait)
+        , passed(other.passed)
         , pace(other.pace)
     {
     }

@@ -107,7 +107,7 @@ extern "C" {
 
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind)
 {
-    if (kind < LANTERN_EVENT_READY || kind > LANTERN_EVENT_MESSAGE)
+    if (kind < LANTERN_EVENT_READY || kind > LANTERN_EVENT_MAINTENANCE)
         return "";
     // event_kind_name() gives views of literals: NUL-terminated
     return lantern::event_kind_name(static_cast<lantern::EventKind>(kind)).data();

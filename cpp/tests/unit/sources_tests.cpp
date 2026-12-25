@@ -369,7 +369,7 @@ struct Fleet
     }
 
     // Again, with a watch.
-    void connect(PaceWatch* watch = nullptr)
+    void connect(PaceWatch* watch = nullptr, ServerMaintenance* maintenance = nullptr)
     {
         ClientConfig config;
         config.origin          = origin;
@@ -378,6 +378,7 @@ struct Fleet
         config.accept_language = "fr";
         config.clock           = &clock;
         config.pace            = watch;
+        config.maintenance     = maintenance;
         auto made              = Client::create(transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
@@ -1014,4 +1015,90 @@ TEST_CASE("client: several clients read one file's chunks from the same sources"
     CHECK(done[1]);
     CHECK(sinks[0].bytes + sinks[1].bytes == f.file);
     CHECK(file.left() == 1);
+}
+
+TEST_CASE("client: a maintenance of the server leaves its mirrors, and is waited for without one (4.4)")
+{
+    Fleet f;
+    lantern::test::TestMaintenance maintenance;
+    lantern::test::Patient watch(maintenance);
+    f.connect(&watch, &maintenance);
+    bool active        = false;
+    const auto refused = [](std::uint16_t status)
+    {
+        Answer a;
+        a.status = status;
+        a.body
+            = R"({"schema":1,"status":503,"code":"maintenance","maintenance":{"active":true,"retry":600}})";
+        a.headers.emplace_back("Retry-After", "600");
+        return a;
+    };
+    f.transport.respond = [&](const Recorded& r)
+    {
+        if (active && r.url.starts_with(std::string(origin) + "/api/"))
+            return refused(503);
+        Answer a = f.answer(r);
+        if (active && r.url.ends_with("/.well-known/lantern"))
+            a.body.insert(1, R"("maintenance":{"active":true,"retry":600},)");
+        return a;
+    };
+    const auto read = [&](FileSources& found)
+    {
+        DownloadState state;
+        Collect sink;
+        const auto done = f.client->download_with_sources(found, state, sink);
+        REQUIRE(done);
+        CHECK(sink.bytes == f.file);
+    };
+
+    SUBCASE("a grant already given is used, and the server asked nothing")
+    {
+        f.name("north.example.org", f.good());
+        FileSources found(f.memory, f.target());
+        f.client->find_sources(found, &f.chunks);
+        active = true;
+        read(found);
+        CHECK(f.asked() == Asked { "north.example.org 0" });
+        CHECK(watch.said.empty());
+    }
+    SUBCASE("a grant refused during it is asked for again once it is over")
+    {
+        f.name("north.example.org", f.good());
+        active = true;
+        FileSources found(f.memory, f.target());
+        watch.each = [&] { active = active && watch.waited < std::chrono::hours(3); };
+        f.client->find_sources(found, &f.chunks); // its index waited for
+        CHECK(watch.waited >= std::chrono::hours(3));
+        read(found);
+        CHECK(f.asked() == Asked { "north.example.org 0" });
+        CHECK(f.grants == 1);
+    }
+    SUBCASE("without a source left, the file goes on where it stopped")
+    {
+        f.name("north.example.org",
+            [&](const Recorded& r)
+            {
+                active      = true;
+                Answer a    = f.ranged(r);
+                a.cut_after = 70000;
+                return a;
+            });
+        FileSources found(f.memory, f.target());
+        f.client->find_sources(found, &f.chunks);
+        watch.each = [&] { active = active && watch.waited < std::chrono::hours(3); };
+        read(found);
+        CHECK(f.asked()
+            == Asked { "north.example.org 0", "shelf.example.org 65536", "shelf.example.org 65536" });
+        CHECK(watch.waited >= std::chrono::hours(3));
+        CHECK(watch.said.size() >= 18);
+    }
+    SUBCASE("a mirror's 503 is its own")
+    {
+        f.name("north.example.org", [&](const Recorded&) { return refused(503); });
+        FileSources found(f.memory, f.target());
+        f.client->find_sources(found, &f.chunks);
+        read(found);
+        CHECK_FALSE(f.client->maintenance());
+        CHECK(watch.said.empty());
+    }
 }

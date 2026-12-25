@@ -121,7 +121,9 @@ static void codes_and_families(void)
     CHECK(lantern_code_from_name("precondition_failed") == LANTERN_CODE_PRECONDITION_FAILED);
     CHECK(strcmp(lantern_code_name(LANTERN_CODE_PRECONDITION_FAILED), "precondition_failed") == 0);
     CHECK(strcmp(lantern_code_name(LANTERN_CODE_UNKNOWN), "unknown") == 0);
-    CHECK(strcmp(lantern_code_name(21), "") == 0);
+    CHECK(strcmp(lantern_code_name(LANTERN_CODE_MAINTENANCE), "maintenance") == 0);
+    CHECK(lantern_code_from_name("maintenance") == LANTERN_CODE_MAINTENANCE);
+    CHECK(strcmp(lantern_code_name(22), "") == 0);
     CHECK(lantern_code_for_status(412) == LANTERN_CODE_PRECONDITION_FAILED);
     CHECK(lantern_code_for_status(410) == LANTERN_CODE_GONE);
 
@@ -202,6 +204,8 @@ static void event_documents(void)
     CHECK(lantern_shutdown_event_get_retry(d, &retry) && retry == 30);
     lantern_shutdown_event_free(d);
     CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_SHUTDOWN), "shutdown") == 0);
+    CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_MAINTENANCE), "maintenance") == 0);
+    CHECK(strcmp(lantern_event_kind_name(9), "") == 0);
     CHECK(strcmp(lantern_event_kind_name(99), "") == 0);
 }
 
