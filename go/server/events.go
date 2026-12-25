@@ -553,8 +553,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 		if !alive() {
 			return nil
 		}
+		over := s.closes(c, "events") // asked first: what announces it is then told, and is among the events read next
 		s.maintenance.Follow()
-		over := s.closes(c, "events") // asked first: what announced it is among the events read next
 		var out []byte
 		kept, err := h.after(r.Context(), last)
 		if err != nil {
