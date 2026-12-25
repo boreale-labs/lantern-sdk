@@ -164,7 +164,9 @@ enum
     /* 412: a sync write whose If-Match is not the collection's rev (§ 20.4); since API 2 */
     LANTERN_CODE_PRECONDITION_FAILED = 20,
     /* 503: the server is in maintenance (§ 4.4), ask again after retry_after seconds; since API 43 */
-    LANTERN_CODE_MAINTENANCE = 21
+    LANTERN_CODE_MAINTENANCE = 21,
+    /* 503: the file waits for its turn (§ 25), ask again after retry_after seconds; since API 46 */
+    LANTERN_CODE_QUEUED = 22
 };
 /* The code's name as § 12 writes it ("account_frozen"); "" for none. */
 LANTERN_API const char* lantern_code_name(lantern_code code);
@@ -1000,8 +1002,10 @@ enum
     LANTERN_FAMILY_TELEMETRY = 19,
     /* Since API 44 */
     LANTERN_FAMILY_PICKUPS = 20,
+    /* Since API 46 */
+    LANTERN_FAMILY_QUEUE = 21,
     /* Since API 47 */
-    LANTERN_FAMILY_OFFLINE = 21
+    LANTERN_FAMILY_OFFLINE = 22
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
@@ -1918,7 +1922,8 @@ enum
     LANTERN_EVENT_SHUTDOWN    = 6,
     LANTERN_EVENT_MESSAGE     = 7, /* since API 27 */
     LANTERN_EVENT_MAINTENANCE = 8, /* since API 43 */
-    LANTERN_EVENT_PICKUP      = 9 /* since API 44: read the games left for this console again (§ 23) */
+    LANTERN_EVENT_PICKUP      = 9, /* since API 44: read the games left for this console again (§ 23) */
+    LANTERN_EVENT_TURN        = 10 /* since API 46 */
 };
 /* "ready", "library"…; "" for another value. */
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind);

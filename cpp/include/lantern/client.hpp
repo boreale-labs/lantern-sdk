@@ -27,6 +27,7 @@
 #include <lantern/error.hpp>
 #include <lantern/events.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/line.hpp>
 #include <lantern/maintenance.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/nearby.hpp>
@@ -123,6 +124,11 @@ struct ClientConfig
     // What the clients of one server, with the same token, share of its maintenance (maintenance.hpp, § 4.4),
     // so that they wait together. It must outlive them. Null: the client has its own.
     ServerMaintenance* maintenance = nullptr;
+    // What the clients of one server, with the same token, share of its line for files (line.hpp, § 25): with
+    // one, and `pace`, the server is told that they can wait, and a download waits for its turn, however long
+    // (`longest_wait` does not count). It must outlive them. Null: the server sends the bytes, slowly while
+    // others wait.
+    ServerLine* line = nullptr;
 };
 
 // § 5.2: how a device asks to pair.
@@ -330,6 +336,7 @@ enum class Family : std::uint8_t
     app_backups,
     telemetry,
     pickups,
+    queue,
     offline,
 };
 
@@ -395,6 +402,16 @@ class Client
     // In how long an app that shows it calls handshake() again: 0 when it is time, nothing when nothing asks
     // for it. The event `maintenance` draws it at random over the time the server gives.
     [[nodiscard]] std::optional<std::chrono::milliseconds> handshake_due() const;
+
+    // § 25.2: where this device stands in the line for the server's files, before a download or during one:
+    // `free`, `full` (a file asked now would wait, about `wait` seconds), `waiting` or `turn`. It takes no
+    // place. Absent for a state this library does not know.
+    [[nodiscard]] Read<QueuePlace> queue_place();
+    // Gives its place, or its turn, back: its downloads were cancelled, or came from elsewhere (L-25.5-6).
+    [[nodiscard]] Result<void> leave_queue();
+    // Has it go before the others, for one of the account's `passes`: only when its user just asked for it,
+    // for this wait (L-25.5-8). Code::conflict without a place, or without a pass left.
+    [[nodiscard]] Read<QueuePlace> use_queue_pass();
 
     // The server's icon (§ 4.2, `about.icon`), checked before anything decodes it: its size, its SHA-256, a
     // PNG or a JPEG that is not animated and is as said (L-4.2-15). Nothing when the server has none, or one
@@ -840,6 +857,7 @@ class Client
     struct Response;
     struct SystemScope;
     struct Call;
+    struct Asker;
     class Collector;
     class Retry;
     class EventReceiver;
@@ -893,6 +911,14 @@ class Client
     void maintenance_announced(std::optional<std::uint64_t> spread);
     [[nodiscard]] Result<void> wait_over(Error error, std::string_view family, const Digest& file,
         const std::atomic<bool>* stop = nullptr, std::optional<std::chrono::milliseconds> at_most = {});
+    // § 25 (line.cpp).
+    [[nodiscard]] Read<QueuePlace> ask_queue(Method method, std::string_view path);
+    [[nodiscard]] bool queues() const noexcept;
+    [[nodiscard]] std::uint32_t queued_refused(
+        const std::optional<QueuePlace>& said, std::uint32_t retry_after);
+    [[nodiscard]] Result<bool> wait_turn(const Asker& asker, const Digest& file,
+        const std::atomic<bool>* stop = nullptr, std::optional<std::chrono::milliseconds> at_most = {});
+    void turn_answered(const void* who, std::uint16_t status);
     // chunk_index(), a maintenance waited for when the watch says so.
     [[nodiscard]] Read<ChunkIndex> chunk_index(
         const AppChunks& chunks, const DownloadTarget& target, std::chrono::milliseconds patience);
@@ -959,6 +985,7 @@ class Client
     std::optional<Pace> last_pace_; // of the last answer
     std::shared_ptr<ServerMaintenance> own_maintenance_; // what copies of this client share too
     ServerMaintenance* maintenance_ = nullptr;
+    ServerLine* line_               = nullptr;
     String accept_language_;
     void wipe_token() noexcept; // overwrites the token before it is dropped
     String token_;

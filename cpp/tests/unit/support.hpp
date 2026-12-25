@@ -157,6 +157,41 @@ class FakeTransport final : public Transport
     }
 };
 
+// The text of the member `key` of the object that says `name`: the vectors of `file` as they are written.
+inline std::string raw_member(const std::string& file, std::string_view name, std::string_view key)
+{
+    const std::string text     = spec_file(file);
+    const std::string_view all = text;
+    std::size_t at             = all.find("\"name\": \"" + std::string(name) + '"');
+    REQUIRE(at != std::string_view::npos);
+    const std::string member = '"' + std::string(key) + "\":";
+    at                       = all.find(member, at) + member.size();
+    int depth                = 0;
+    bool quoted              = false;
+    std::size_t end          = at;
+    for (;; ++end)
+    {
+        const char c = all[end];
+        if (quoted)
+        {
+            if (c == '\\')
+                ++end;
+            else if (c == '"')
+                quoted = false;
+            continue;
+        }
+        if (c == '"')
+            quoted = true;
+        else if (c == '{' || c == '[')
+            ++depth;
+        else if (depth == 0 && (c == ',' || c == '}'))
+            break;
+        else if (c == '}' || c == ']')
+            --depth;
+    }
+    return std::string(all.substr(at, end - at));
+}
+
 // A maintenance whose clock the test moves.
 struct TestMaintenance final : ServerMaintenance
 {
@@ -188,6 +223,43 @@ struct Patient final : PaceWatch
     bool maintenance(const Maintenance& now) override
     {
         said.emplace_back(now.text);
+        return waits;
+    }
+};
+
+// A line whose clock the test moves.
+struct TestLine final : ServerLine
+{
+    Time at { std::chrono::hours(1000) };
+    [[nodiscard]] Time now() const noexcept override { return at; }
+};
+
+// Waits for its turn in no time.
+struct Queued final : PaceWatch
+{
+    explicit Queued(TestLine& of)
+        : line(&of)
+    {
+    }
+    TestLine* line;
+    std::chrono::milliseconds waited { 0 };
+    std::vector<std::uint64_t> positions; // 0: not said
+    std::function<void()> each = [] {}; // after each pause
+    bool waits                 = true;
+    bool goes_on               = true;
+
+    void heard(const PaceHeard& /*said*/) override { }
+    bool pause(std::chrono::milliseconds time) override
+    {
+        waited += time;
+        line->at += time;
+        each();
+        return goes_on;
+    }
+    bool maintenance(const Maintenance& /*now*/) override { return true; }
+    bool queued(const QueuePlace& place) override
+    {
+        positions.push_back(place.position.value_or(0));
         return waits;
     }
 };

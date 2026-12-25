@@ -15,7 +15,7 @@ from hostile_server import FILE, FILE_SHA256, SCENARIOS, HostileServer, message_
 from lantern import homebrew as hb
 from lantern.client import LanternClient
 from lantern.discovery import FoundPeer
-from lantern.models import App
+from lantern.models import App, QueuePlace
 from lantern.pickups import pickup_action
 from lantern.signatures import DeviceKey
 from lantern.static import StaticLibrary
@@ -72,6 +72,7 @@ COVERED = {
     "redirect",
     "later-for-ever",
     "maintenance-hostile",
+    "queue-hostile",
     "pickups-hostile",
     "forged-grant",
     "expired-grant",
@@ -196,6 +197,28 @@ def test_a_maintenance_that_is_wrong_everywhere(hostile: HostileServer, tmp_path
         assert the_app(c) == app
     assert sum("/files/" in r["path"] for r in hostile.requests) == 1
     assert all(r["authorization"] for r in hostile.requests)
+
+
+@pytest.mark.parametrize("hostile", ["queue-hostile"], indirect=True)
+def test_a_place_that_is_wrong_everywhere(hostile: HostileServer, tmp_path: Path) -> None:
+    told: list[QueuePlace] = []
+    clock = [1000.0]
+
+    def place(at: QueuePlace) -> bool:
+        told.append(at)
+        return len(told) < 3
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    with client(hostile, on_queue=place, sleep=sleep) as c:
+        c.core.clock = lambda: clock[0]
+        app = the_app(c)
+        with pytest.raises(lantern.Queued) as e:
+            c.download_app(app, tmp_path / "frost.nsp")
+        assert told == [QueuePlace(state="waiting", retry=60, keep=120, priority=False)] * 3 and e.value.left
+    assert clock[0] == 1120.0
+    assert sum("/files/" in r["path"] for r in hostile.requests) == 3
 
 
 @pytest.mark.parametrize("hostile", ["truncated"], indirect=True)

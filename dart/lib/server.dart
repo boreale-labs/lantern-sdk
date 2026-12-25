@@ -27,6 +27,7 @@ export 'src/server/events.dart'
         MemoryEvents,
         eventScopes;
 export 'src/server/library.dart';
+export 'src/server/maintenance.dart' show PlannedMaintenance, ServerMaintenance;
 export 'src/server/message.dart';
 export 'src/server/message_parts.dart' show MessageParts;
 export 'src/server/messages.dart'

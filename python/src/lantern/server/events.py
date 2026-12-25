@@ -47,6 +47,7 @@ EVENT_SCOPES = {
     "sync": "sync.read",
     "message": "messages",
     "pickup": "pickups",
+    "turn": "library",
 }
 
 

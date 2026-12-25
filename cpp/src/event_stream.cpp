@@ -109,6 +109,8 @@ class Client::EventReceiver final : public ResponseHandler, private SseHandler
         }
         if (*kind == EventKind::maintenance)
             client_.maintenance_event(event.data);
+        if (*kind == EventKind::turn && client_.line_ != nullptr)
+            client_.line_->turn_came();
         StreamEvent out;
         out.kind = *kind;
         out.id   = event.id;
@@ -201,8 +203,12 @@ Read<Changes> Client::wait_changes(std::string_view since, std::uint32_t wait, c
     if (found && *found)
     {
         for (const Event& event : (*found)->events)
+        {
             if (event.event == "maintenance")
                 maintenance_event(event.data);
+            else if (event.event == "turn" && line_ != nullptr)
+                line_->turn_came();
+        }
     }
     return found;
 }

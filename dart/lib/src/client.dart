@@ -26,6 +26,7 @@ import 'http.dart';
 import 'icon.dart';
 import 'later.dart';
 import 'limits.dart';
+import 'maintenance.dart';
 import 'messages.dart';
 import 'pairing.dart';
 import 'peers.dart';
@@ -47,6 +48,7 @@ part 'client_app_backups.dart';
 part 'client_delta.dart';
 part 'client_encrypted.dart';
 part 'client_events.dart';
+part 'client_maintenance.dart';
 part 'client_pace.dart';
 part 'client_pairing.dart';
 part 'client_route.dart';
@@ -148,6 +150,14 @@ final class ClientOptions {
   /// error is thrown: ten minutes by default.
   final Duration patience;
 
+  /// Asked when a maintenance of the server (SPEC.md § 4.4) stops a file, and
+  /// each time it is still there once its `retry` is over: `true` waits for it,
+  /// however long ([patience] does not count, and [onPace] hears the time left
+  /// every second), and goes on where the file stopped; `false` throws its error
+  /// ([ProblemKind.inMaintenance]), as a client without one does, and the next
+  /// call goes on from what is kept.
+  final FutureOr<bool> Function(Maintenance maintenance)? onMaintenance;
+
   /// Options; every one has a default.
   const ClientOptions({
     this.platform,
@@ -159,6 +169,7 @@ final class ClientOptions {
     this.base,
     this.onPace,
     this.patience = const Duration(minutes: 10),
+    this.onMaintenance,
   });
 }
 
@@ -255,6 +266,9 @@ final class _Call {
   final String path;
   String method = 'GET';
   String? url;
+
+  /// Whether [url] is of the library's files, even one not below the base.
+  bool file = false;
   List<(String, String)> query = <(String, String)>[];
   bool wellKnown = false;
   Uint8List? body;
@@ -301,6 +315,12 @@ final class Client {
   double _clockOffset = 0;
   String? _lastSpki;
   final List<Deprecation> _deprecations = <Deprecation>[];
+
+  /// What the server said of its maintenance, and when to ask again.
+  final _Waiting _waiting = _Waiting();
+
+  /// The last call that asked whether a maintenance is over.
+  Future<void> _asking = Future<void>.value();
 
   Client._(this.transport, this._options, this._root, this._server, this._base);
 
@@ -353,6 +373,8 @@ final class Client {
         'token',
       );
     }
+    // What goes on during a maintenance is told to each caller
+    _waiting.keep(null);
     _token = token;
     _key = token == null ? null : key;
   }
@@ -465,7 +487,7 @@ final class Client {
 
   double? _serverOffset(Headers headers) {
     final date = headers['Date'];
-    final when = date == null ? null : _parseHttpDate(date);
+    final when = date == null ? null : parseHttpDate(date);
     return when == null ? null : when - _options.clock();
   }
 
@@ -528,6 +550,7 @@ final class Client {
         body,
         headers['Retry-After'],
         headers[paceHeader],
+        headers['Date'],
       );
     }
     return UnexpectedResponseException('$what: status $status', status);
@@ -563,6 +586,7 @@ final class Client {
   /// client can mend (a clock that was off, a nonce taken twice).
   Future<_Reply> _send(_Call call) async {
     final url = await _callUrl(call);
+    await _enter(_familyOf(call));
     for (var attempt = 0; attempt < 2; attempt++) {
       final request = await _prepare(call, url, anonymous: call.anonymous);
       final response = await transport.send(
@@ -620,7 +644,7 @@ final class Client {
     } on LanternException {
       body = Uint8List(0);
     }
-    throw _error(call.what, status, headers, body);
+    throw _refusal(call.what, status, headers, body);
   }
 
   Future<void> _discard(Response response) async {
@@ -646,6 +670,9 @@ final class Client {
     if (offset != null && offset.abs() >= _skew / 2) {
       _clockOffset = offset;
     }
+    final date = headers['Date'];
+    final said = date == null ? null : parseHttpDate(date);
+    _waiting.keep(readMaintenance(hello.maintenance, said ?? now));
   }
 
   // The handshake (SPEC.md § 4.2).
@@ -850,7 +877,8 @@ final class Client {
   /// says (the sink is reset); a [TransportException] for a cut connection
   /// (what arrived is kept for the next try); any other error of the exchange.
   /// A server that asks to come back later is waited for first, with a
-  /// [ClientOptions.onPace].
+  /// [ClientOptions.onPace]; one in maintenance (SPEC.md § 4.4) as
+  /// [ClientOptions.onMaintenance] says.
   Future<void> download(
     String url,
     DownloadSink sink,
@@ -869,6 +897,10 @@ final class Client {
       try {
         return await _downloadOnce(url, sink, expected, resume);
       } on ProblemException catch (error) {
+        if (_inMaintenance(error)) {
+          await _waitOver(expected.sha256, _join(url, 'download'), error);
+          continue;
+        }
         final wait = later.holds(url, error, server: true);
         if (wait == null) {
           rethrow;
@@ -891,6 +923,7 @@ final class Client {
       expected,
       resume,
       (offset) async {
+        await _enter(_fileFamily(target));
         final call = _Call('download', '')
           ..url = target
           ..headers.add(('Accept', '*/*'));
@@ -905,7 +938,8 @@ final class Client {
         _lastSpki = response.spki;
         return response;
       },
-      _error,
+      (what, status, headers, body) =>
+          _fileRefusal(target, what, status, headers, body),
       needDigest: onOrigin(target, _server),
       opened: (response) => _begins(expected.sha256, Source.server, response),
     );
@@ -982,31 +1016,4 @@ T _document<T>(
   } on FormatException catch (error) {
     throw DocumentException(clip(error.message, 160), what);
   }
-}
-
-/// An HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`) as Unix seconds.
-double? _parseHttpDate(String text) {
-  final parts = text.trim().split(RegExp(r'\s+'));
-  if (parts.length != 6 || parts[5] != 'GMT') {
-    return null;
-  }
-  const months = <String>[
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-  final month = months.indexOf(parts[2]);
-  final clock = parts[4].split(':');
-  final day = int.tryParse(parts[1]);
-  final year = int.tryParse(parts[3]);
-  if (month < 0 || clock.length != 3 || day == null || year == null) {
-    return null;
-  }
-  final h = int.tryParse(clock[0]);
-  final m = int.tryParse(clock[1]);
-  final s = int.tryParse(clock[2]);
-  if (h == null || m == null || s == null) {
-    return null;
-  }
-  final when = DateTime.utc(year, month + 1, day, h, m, s);
-  return when.millisecondsSinceEpoch / 1000;
 }

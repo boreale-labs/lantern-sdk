@@ -752,11 +752,16 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
-Version 47 of the API only added to version 45: a file read, and given, while its server is away
+Version 47 of the API only added to version 46: a file read, and given, while its server is away
 ([below](#while-the-server-is-away)): the permit a client keeps, `lantern_nearby_file`, `lantern_offline_holder`,
 `LANTERN_FAMILY_OFFLINE`, and members at the end of `lantern_request` (`witness`, `within_ms`), of
 `lantern_peer_request`, of `lantern_held_files_callbacks` and of the two structs of a signature. `patience_ms` now
 bounds the headers of an answer too. A gate and a client without a permit do what they did.
+
+Version 46 of the API only added to version 45: a server's line for its files (SPEC.md § 25): `LANTERN_CODE_QUEUED`,
+`LANTERN_EVENT_TURN` and `LANTERN_FAMILY_QUEUE`, beside the accessors of a place that version 45 brought. A client of
+the C API does not wait in the line yet, nor tells the server that it could: a full server sends it its files slowly,
+as before.
 
 Version 45 of the API only added to version 44: the accessors of what a handshake says of permits for when a server is
 away (SPEC.md § 27: `lantern_handshake_get_offline()`), of a waiting line (§ 25: `lantern_problem_get_queue()`) and of

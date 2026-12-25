@@ -357,6 +357,52 @@ void main() {
     timeout: const Timeout(Duration(minutes: 3)),
   );
 
+  // L-4.4-1 to L-4.4-12: closed to its owner too
+  for (final pairs in const [false, true]) {
+    test(
+      'the suite passes in maintenance, with a token: $pairs',
+      () async {
+        final running = await start(
+          pairs: pairs,
+          backups: true,
+          events: const EventOptions(),
+          peers: const PeersOptions(),
+        );
+        addTearDown(running.stop);
+        const token = 'fictional-token-of-mila-0123456789abcdef';
+        running.tokens.insert(
+          tokenHash(token),
+          TokenRecord(
+            id: 'd_1',
+            account: 'mila',
+            device: 'console',
+            scopes: const ['library', 'saves', 'requests', 'admin'],
+            created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ),
+        );
+        running.server.maintenance.plan(
+          PlannedMaintenance(
+            end: DateTime.now().add(const Duration(hours: 1)),
+            text: 'The shelf moves to a larger disk.',
+            admin: false,
+          ),
+        );
+        addTearDown(running.server.maintenance.stop);
+        final out = await _suite([
+          running.url,
+          '--origin',
+          demoOrigin,
+          if (pairs) ...['--token', token],
+        ]);
+        expect(out, matches(RegExp(r'\d+ passed, 0 failed')));
+        expect(out, matches(RegExp(r'PASS\s+§ \S+\s+maintenance\.said\s')));
+        expect(out, matches(RegExp(r'PASS\s+§ \S+\s+maintenance\.closed\s')));
+      },
+      skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
   // L-9.5-1, L-9.5-22
   for (final (mode, check) in const [
     (AppBackupsMode.closed, 'app-backups.closed'),

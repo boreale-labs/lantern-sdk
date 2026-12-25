@@ -30,6 +30,7 @@
 #include <lantern/icon.hpp>
 #include <lantern/inflate.hpp>
 #include <lantern/json.hpp>
+#include <lantern/line.hpp>
 #include <lantern/maintenance.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>

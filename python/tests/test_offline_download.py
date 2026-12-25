@@ -35,9 +35,10 @@ from lantern.client.transport import AsyncResponse, Request, Response
 from lantern.discovery import FoundPeer
 from lantern.errors import AccountFrozen, LanternError, ProblemError, TransportError, Unauthorized
 from lantern.http import Headers
-from lantern.models import App
+from lantern.models import App, QueuePlace
 from lantern.offline import CardPayload, Holder, KeptPermit, OfflineSource, erases, make_card
 from lantern.peer import OfflineLink, Peer
+from lantern.server import LineCaller, LineFile
 from lantern.server.files import FileRef
 from lantern.signatures import DeviceKey, NonceCache
 from lantern.spki import spki_sha256
@@ -311,6 +312,49 @@ def test_a_mirror_gives_the_file_while_the_server_is_away(kind: str, said: Said,
     world.line.said = said
     for app in (world.app, world.plain):
         assert world.right(world.get(kind, north, app=app), app)
+
+
+class Full:
+    """The server's line (§ 25): `looks` looks at one's place, then the turn, or the end of the server."""
+
+    def __init__(self, line: Line, then: Said | object) -> None:
+        self.line, self.then, self.looks, self.left = line, then, 0, False
+
+    def place(self, caller: LineCaller, file: LineFile) -> QueuePlace | None:
+        return QueuePlace(state="waiting", position=1, retry=1) if self.looks < 2 else None
+
+    def look(self, caller: LineCaller) -> QueuePlace:
+        self.looks += 1
+        if self.looks == 2:
+            self.line.said = self.then
+        return QueuePlace(state="waiting", position=1, retry=1) if self.looks < 2 else QueuePlace(state="turn")
+
+    def leave(self, caller: LineCaller) -> None:
+        self.left = True
+
+    def use_pass(self, caller: LineCaller) -> QueuePlace | None:
+        return None
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("then", [ONLINE, None, (503, "maintenance")], ids=["its turn", "gone", "maintenance"])
+def test_a_server_that_has_the_file_wait_is_not_away(
+    kind: str, then: Said | object, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L-27.6-1, L-25.5-1: its line is waited in, and a permit is used only once it no longer answers."""
+    _, north = world.peer()
+    full = Full(world.line, then)
+    monkeypatch.setattr(world.shelf.app, "queue", full)
+    told: list[QueuePlace] = []
+
+    def place(at: QueuePlace) -> bool:
+        told.append(at)
+        return True
+
+    assert world.right(world.get(kind, north, on_queue=place, on_maintenance=lambda m: True))
+    assert told and full.looks == 2 and world.line.said is then
+    if then is ONLINE:
+        assert "/files/" in world.line.asked[-1]  # the server gave it
 
 
 @pytest.mark.parametrize("kind", KINDS)

@@ -414,6 +414,13 @@ mixin _AuthPart on _Core {
       'Unknown, revoked or expired token.',
       invalidToken: true,
     );
+    final unread = maintenance.document();
+    if (unread != null && !unread.planned.accounts && unread.said.active) {
+      // Never 401: nobody can say what the token is worth (L-4.4-5)
+      throw ServerProblem.inMaintenance(
+        Maintenance(active: true, retry: unread.said.retry),
+      );
+    }
     final hash = tokenHash(token);
     final record = await gate.auth.tokens.find(hash);
     if (record == null) {

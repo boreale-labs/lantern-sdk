@@ -156,7 +156,7 @@ struct Device
     Device(const Device&)            = delete;
     Device& operator=(const Device&) = delete;
 
-    explicit Device(const Scenario& s, bool pinned, PaceWatch* watch = nullptr)
+    explicit Device(const Scenario& s, bool pinned, PaceWatch* watch = nullptr, ServerLine* line = nullptr)
     {
         if (pinned)
         {
@@ -177,6 +177,7 @@ struct Device
         config.random     = &random;
         config.trust      = pinned ? &trust : nullptr;
         config.pace       = watch;
+        config.line       = line;
         auto made         = Client::create(*transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
@@ -403,6 +404,49 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         const auto log = server_log();
         CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
             == 1);
+    }
+    else if (s.name == "queue-hostile")
+    {
+        // A place, with nothing of what it says wrong; asked for once
+        ServerLine line;
+        struct Watch final : PaceWatch
+        {
+            std::vector<QueuePlace> told;
+            std::chrono::milliseconds waited { 0 };
+            void heard(const PaceHeard&) override { }
+            bool queued(const QueuePlace& place) override
+            {
+                told.push_back(place);
+                return true;
+            }
+            bool pause(std::chrono::milliseconds time) override
+            {
+                waited += time;
+                return waited < std::chrono::seconds(5);
+            }
+        } watch;
+        Device device(s, false, &watch, &line);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        DownloadState state;
+        Sink sink;
+        const auto done = device->download({ app.file, app.size, app.sha256 }, state, sink);
+        REQUIRE_FALSE(done);
+        CHECK(done.error().category() == Category::usage); // given up by the app
+        REQUIRE_FALSE(watch.told.empty());
+        const QueuePlace& place = watch.told.front();
+        CHECK(place.state == place_waiting);
+        CHECK_FALSE(place.position);
+        CHECK_FALSE(place.wait);
+        CHECK(place.retry == 60);
+        CHECK(place.keep == 120);
+        CHECK(place.priority == false);
+        CHECK_FALSE(place.passes);
+        const auto log = server_log();
+        CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
+            == 1);
+        CHECK(std::ranges::none_of(log,
+            [](const Logged& asked) { return asked.method == "GET" && asked.path.ends_with("/queue"); }));
     }
     else if (s.name == "truncated")
     {

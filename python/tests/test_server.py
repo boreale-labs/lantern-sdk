@@ -93,7 +93,7 @@ def test_handshake(app: LanternApp) -> None:
         "app_backups": 0,
         "telemetry": 0,
         "pickups": 0,
-        "queue": 0,
+        "queue": 1,
         "companions": 0,
         "offline": 0,
     }

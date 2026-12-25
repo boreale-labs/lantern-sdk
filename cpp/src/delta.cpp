@@ -37,6 +37,10 @@ struct Client::RangeSource
     bool untrusted = false;
     // A peer's grant, as the header carries it
     String grant;
+    // Who waits for its turn in the server's line (§ 25); null for all that does not wait
+    const Asker* asker = nullptr;
+    // The app gave that wait up: nothing else is asked for
+    bool given_up = false;
     // Failed: not asked again for this file (L-19.1-3)
     bool dead = false;
     // A source of the grant (§ 19.7): as it was given to ask
@@ -239,6 +243,7 @@ Result<void> Client::fetch_range(DeltaAssembler& assembler, const ByteRange& ran
     call.url       = source.url;
     call.untrusted = source.untrusted;
     call.file      = &target.sha256;
+    call.asker     = source.asker;
     if (source.untrusted)
         call.from = source.peer != nullptr ? BytesFrom::peer : BytesFrom::mirror;
     call.accept = "*/*";
@@ -416,7 +421,25 @@ Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& rang
         if (source.dead)
             continue;
         ++report.requests;
-        auto done = fetch_range(assembler, asking, target, source);
+        // The server's, the last one: each time it has the range wait for its turn (§ 25)
+        const auto fetch = [&]() -> Result<void>
+        {
+            for (;;)
+            {
+                if (source.asker != nullptr)
+                {
+                    if (const auto turn = wait_turn(*source.asker, target.sha256); !turn)
+                    {
+                        source.given_up = turn.error().code() != Code::maintenance;
+                        return std::unexpected(turn.error());
+                    }
+                }
+                auto got = fetch_range(assembler, asking, target, source);
+                if (got || source.asker == nullptr || got.error().code() != Code::queued)
+                    return got;
+            }
+        };
+        auto done = fetch();
         // The chunks verified before a failure are kept: the next source
         // reads from the first that is not
         auto rest = assembler.remaining(range);
@@ -426,11 +449,13 @@ Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& rang
             if (auto over = wait_over(done.error(), family_at(source.url, true), target.sha256); !over)
                 return over;
             asking = *rest;
-            done   = fetch_range(assembler, asking, target, source);
+            done   = fetch();
             rest   = assembler.remaining(range);
         }
         if (!rest)
             return {};
+        if (source.given_up)
+            return done;
         // L-19.1-3: what failed is dropped
         source.dead = true;
         if (!done)
@@ -508,6 +533,7 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
         return whole();
 
     // The grant's sources, peers, then mirrors, then the server
+    const Asker asker(line_);
     Vector<RangeSource> sources(allocator_);
     if (options.sources != nullptr && same_digest(options.sources->target().sha256, target.sha256))
     {
@@ -555,6 +581,7 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
     {
         RangeSource& source = sources.emplace_back();
         source.url          = *url;
+        source.asker        = queues() ? &asker : nullptr;
     }
 
     DeltaReport report;
@@ -562,8 +589,8 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
     {
         if (auto read = read_range(assembler, range, target, sources, report, options.sources); !read)
         {
-            // The whole file would wait as well: what came is kept (§ 4.4)
-            if (read.error().code() == Code::maintenance)
+            // The whole file would wait as well: what came is kept (§ 4.4, § 25)
+            if (read.error().code() == Code::maintenance || (!sources.empty() && sources.back().given_up))
                 return std::unexpected(read.error());
             return whole();
         }

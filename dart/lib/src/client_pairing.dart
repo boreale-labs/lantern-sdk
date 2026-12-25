@@ -66,7 +66,9 @@ extension ClientPairing on Client {
   }
 
   /// One poll: the token once approved (the client then uses it), `null`
-  /// while waiting; a `gone` problem when refused, expired or collected.
+  /// while waiting; a `gone` problem when refused, expired or collected. A
+  /// maintenance ([ProblemKind.inMaintenance]) refuses nothing: poll again after
+  /// its `retryAfter`, the code lives on until it expires.
   Future<PairingToken?> pollPairing(Pairing pairing) async {
     final call = _Call('pairing poll', '')
       ..url = _onOriginUrl(pairing.pollUrl, 'pairing poll')

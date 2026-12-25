@@ -110,6 +110,10 @@ class PaceWatch
     // from where the file stopped; false gives the error back, Code::maintenance: what came is kept, and the
     // next call goes on from it. The waits are heard and paused as the others.
     [[nodiscard]] virtual bool maintenance(const Maintenance& said);
+    // A file waits for its turn (§ 25), with ClientConfig::line: asked each time the server says where this
+    // device stands. True waits, however long, and the file then begins, or goes on from where it stopped, by
+    // itself. False gives the place back and the error Code::queued: what came is kept.
+    [[nodiscard]] virtual bool queued(const QueuePlace& place);
 };
 
 // What slowed a download, in the specification's order.

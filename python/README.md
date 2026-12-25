@@ -22,13 +22,13 @@ routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
 invitations, rating caps and the administration API, shows each account
 its devices and what they did, carries messages between accounts and
-administrators, keeps the telemetry its users agreed to and the games left
+administrators, has a line for its files, keeps the telemetry its users agreed to and the games left
 for a console, sends events, makes grants, keeps
 sync, chunk indexes for differential updates, permits for when it is away, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
-+app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of the draft but
-+queue and +companions, in the specification's conformance suite, its peer passes the suite's
++app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of
+the specification's conformance suite, whose checks of the line for files (§ 25) it passes too, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions are
 on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on PyPI yet.
@@ -63,7 +63,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | ✓ | ✓ |
-| `queue` | – | – |
+| `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | ✓ | ✓ |
 <!-- families:end -->
@@ -389,6 +389,37 @@ client = LanternClient(url, on_maintenance=wait)
 ```
 
 A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+### Waiting one's turn
+
+A server whose bytes are too few for all may serve some while the others wait in a line (§ 25). A file that waits has
+not failed: it begins by itself when its turn comes. An app that shows it gives `on_queue`:
+
+```python
+from lantern.models import QueuePlace
+
+
+def waiting(place: QueuePlace) -> bool:  # each time the server says where this device stands
+    screen.waiting(place.position, place.wait, priority=place.priority)  # "4th in line, about 6 minutes"
+    return not screen.cancelled
+
+
+client = LanternClient(url, on_queue=waiting)
+client.download_app(app, "game.nsp")  # waits however long: `patience` does not count here
+```
+
+- `position` and `wait`, in seconds, are hints: either may be None, and both may grow. `client.place` holds the last
+  one, None when nothing waits.
+- The server is asked again after `place.retry` seconds, or at once when the event `turn` comes to `client.events()`;
+  once for all the downloads of this client (threads or tasks). Only files wait: the catalogue goes on.
+- False gives the place back and raises `Queued`, neither a `ServerError` nor an `Unavailable`; the `.part` file is
+  kept. A task that is cancelled does not say so to the server: call `client.leave_queue()`.
+- **Without `on_queue`** the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+
+`client.queue_place()` says where this device stands before it downloads, on a server that offers `queue`: `free`,
+`full` (a file asked now would wait, about `wait` seconds), `waiting` or `turn`; it takes no place.
+`client.use_queue_pass()` has it go before the others for one of the account's `place.passes`: only when the user
+presses the button, for this wait. `Conflict` says that there is no place, or no pass left.
 
 ### Mirrors and peers
 
@@ -1032,6 +1063,43 @@ if kept := json.loads(Path("maintenance.json").read_text()):  # at the next star
 Each process of a server has its own `Maintenance`: plan it in every one, with the same `start`. A host that adds
 routes, or serves the files itself, calls `app.check_open(request, account, "library", file=app_id, length=size)` once
 it knows the caller: it raises the `503` when the family is closed.
+
+### A line for the files
+
+A server that cannot send its files to everyone at a good speed serves some while the others wait (§ 25). The line is
+yours, and the toolkit decides nothing: it asks before the bytes of an app or of a homebrew, and says what it was told.
+
+```python
+from lantern.models import QueuePlace
+from lantern.server import LineCaller, LineFile
+
+
+class Line:
+    def place(self, caller: LineCaller, file: LineFile) -> QueuePlace | None:
+        if slots.take(caller.key):  # None: it is served now
+            return None
+        position, wait = slots.standing(caller.key)
+        return QueuePlace(state="waiting", position=position, wait=wait, retry=30, keep=900)
+
+    def look(self, caller: LineCaller) -> QueuePlace: ...  # GET /v1/queue: free, full, waiting or turn; takes no place
+
+    def leave(self, caller: LineCaller) -> None: ...  # it gives its place, or its turn, back
+
+    def use_pass(self, caller: LineCaller) -> QueuePlace | None: ...  # None: no place, or no pass left (409)
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", queue=Line())
+app.turn_came(caller_key, hold=60)  # a turn has come: its device hears the event `turn`, and need not ask often
+```
+
+- `caller.key` names the device, whatever it opens, and holds no address nor token; `caller.user` is whose places are
+  served in turn. A device has one place.
+- `file.can_wait` is False for a client older than the line: it takes its place like another, but its bytes are sent,
+  with `Lantern-Pace: busy`. Holding them back until its turn is your server's, around the answer's body, as for the
+  pace; so is knowing when an answer ends, which frees a turn.
+- What is refused anyway takes no place, a maintenance included; its time does not count in `keep`:
+  `app.maintenance.active` says when there is one.
+- A line that fails is logged, and the file is sent. `app.queue` may be set, or removed, while the server runs.
 
 ### Tokens issued by the toolkit
 
@@ -1684,7 +1752,7 @@ A server's error answer raises the `lantern.ProblemError` of its status:
 `SignatureReplayed`), `Forbidden` and `AccountFrozen`, `NotFound`, `Conflict`, `Gone` (an expired cursor or token:
 read again from the start), `TooLarge`, `Unprocessable`, `SlowDown`,
 `ServerError` and `Unavailable`, `InMaintenance` (a `503` that says so, [apart from the
-others](#a-maintenance-of-the-server)), and `PreconditionFailed` (412, a sync
+others](#a-maintenance-of-the-server)), `Queued` ([a file that waits](#waiting-ones-turn)), and `PreconditionFailed` (412, a sync
 write against a revision gone). `e.status` is always there; `e.code` is
 the code when this library knows it, `None` otherwise (act on the status
 alone, SPEC.md § 12); `e.detail` is bounded and without control characters;
@@ -1710,7 +1778,7 @@ points elsewhere, a redirect; and draft 0.5's: a forged or expired grant,
 an event of 64 KiB, a mirror that serves other bytes, a static library of
 a newer schema; messages whose image is not the one said; and a grant whose
 sources lie, stop or lead elsewhere; and a file to come back for in
-thirty years; and a maintenance that is wrong everywhere. `tests/test_hostile.py` proves this client
+thirty years; a maintenance, and a place in a line, that are wrong everywhere. `tests/test_hostile.py` proves this client
 refuses each one. It is shared: any language's CI starts it from the
 command line.
 
@@ -1726,7 +1794,7 @@ that a harness checks what its client sent. The TLS scenarios need the
 
 ## What is not there yet
 
-- Two families of the draft: the waiting line (`queue`, § 25) and companion apps (`companions`, § 26).
+- A family of the draft: companion apps (`companions`, § 26).
 - Event streams, a maintenance, and the locks of saves, requests and pickups, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,

@@ -56,20 +56,28 @@ final class _Reading {
   /// Whether each peer was let in, asked of the user once.
   final Map<Peer, bool> _trusted = <Peer, bool>{};
 
-  _Reading(this.client, this.expected, this.sources, this.route)
-    : tuning = tuningForTests ?? const Tuning();
+  /// A maintenance kept the server from giving a grant: it is asked again once it
+  /// is over.
+  bool _unanswered;
+
+  /// The server began to send the file: it goes on for as long as it answers,
+  /// maintenance or not.
+  bool _begun = false;
+
+  _Reading(
+    this.client,
+    this.expected,
+    this.sources,
+    this.route,
+    this._unanswered,
+  ) : tuning = tuningForTests ?? const Tuning();
 
   /// Reads what [reader] still lacks, and gives the source of its last bytes.
   Future<Source> read(FileReader reader, ChunkWriter keep) async {
     var from = Source.server;
     while (!reader.finished) {
       if (route.needsGrant(client.now)) {
-        final grant = await client._fileGrant(expected);
-        route.granted(
-          grant,
-          client.now,
-          named: sources.sourceTransport != null,
-        );
+        await _renew();
       }
       if (route.wait case (final place, final seconds)) {
         final said = route.later.pace(place.url);
@@ -90,10 +98,40 @@ final class _Reading {
           slow: true,
         );
       } on Exception catch (error) {
+        if (ask.place.via == Via.server &&
+            error is ProblemException &&
+            _inMaintenance(error)) {
+          await client._waitOver(expected.sha256, ask.place.url, error);
+          _begun = false;
+          if (_unanswered) {
+            await _renew(); // its mirrors spare a server that is just back
+          }
+          continue;
+        }
         route.failed(ask.place, error);
       }
     }
     return from;
+  }
+
+  /// Asks the server for a grant (L-19.7-12). In maintenance it gives no other: a
+  /// mirror goes on for as long as the last one lasts.
+  Future<void> _renew() async {
+    final (grant, unanswered) = await client._fileGrant(expected);
+    _unanswered = unanswered;
+    if (!unanswered || !route.keepGrant(client.now)) {
+      route.granted(grant, client.now, named: sources.sourceTransport != null);
+    }
+  }
+
+  Future<Response> _askServer(Ask ask) async {
+    final url = ask.place.url;
+    if (!_begun) {
+      await client._enter(client._fileFamily(url));
+    }
+    final response = await client._openRange(url, expected, ask.start, ask.end);
+    _begun = true;
+    return response;
   }
 
   static Source _sourceOf(Place place) => switch (place.via) {
@@ -109,9 +147,7 @@ final class _Reading {
     final server = place.via == Via.server;
     final timeout = server ? client._options.timeout : _silence;
     var began = reader.now;
-    final response = server
-        ? await client._openRange(place.url, expected, ask.start, ask.end)
-        : await _askSource(ask);
+    final response = server ? await _askServer(ask) : await _askSource(ask);
     client._begins(expected.sha256, _sourceOf(place), response);
     final body = StreamIterator<List<int>>(response.body);
     try {
@@ -272,11 +308,15 @@ void _checkRange(
   }
 }
 
+/// No grant, and no maintenance is why.
+const (Grant?, bool) _noGrant = (null, false);
+
 /// Files read from the mirrors a server names (SPEC.md § 19.7).
 extension ClientRoutes on Client {
   /// The grant of a file, when a source of the caller's needs one, asked of the
-  /// server once; `null` when the server gives none.
-  Future<Grant?> _grantFor(Expected expected, Sources sources) async {
+  /// server once; `null` when the server gives none, and whether a maintenance
+  /// is why.
+  Future<(Grant?, bool)> _grantFor(Expected expected, Sources sources) async {
     var wanted = sources.peers.isNotEmpty && sources.peerTransport != null;
     if (!wanted && sources.sourceTransport != null) {
       if (_hello == null) {
@@ -284,17 +324,18 @@ extension ClientRoutes on Client {
       }
       wanted = _hello?.peers != null;
     }
-    return wanted ? _fileGrant(expected) : null;
+    return wanted ? _fileGrant(expected) : _noGrant;
   }
 
-  Future<Grant?> _fileGrant(Expected expected) async {
+  Future<(Grant?, bool)> _fileGrant(Expected expected) async {
     try {
       final grant = await this.grant(expected.sha256);
-      return grant.size == expected.size ? grant : null;
+      return (grant.size == expected.size ? grant : null, false);
     } on PinMismatchException {
       rethrow;
-    } on Exception {
-      return null; // no grant: what asks for one is passed by
+    } on Exception catch (error) {
+      // No grant: what asks for one is passed by
+      return (null, _inMaintenance(error));
     }
   }
 
@@ -305,8 +346,9 @@ extension ClientRoutes on Client {
     List<Mirror> mirrors,
     Expected expected,
     Sources sources,
-    Grant? grant,
+    (Grant?, bool) asked,
   ) {
+    final (grant, unanswered) = asked;
     final others = <Place>[];
     if (sources.peerTransport != null) {
       for (final peer in sources.peers) {
@@ -333,12 +375,12 @@ extension ClientRoutes on Client {
       sources.memory ?? MirrorMemory(),
       patience: _patience,
     )..granted(grant, now, named: sources.sourceTransport != null);
-    return _Reading(this, expected, sources, route);
+    return _Reading(this, expected, sources, route, unanswered);
   }
 
   /// The file by the sources its grant names, then the others. What was checked
   /// chunk by chunk stays in [sink] for the next call when the server fails
-  /// too, the rest is dropped.
+  /// too, the rest is dropped, but for a maintenance.
   Future<Source> _downloadRoute(
     String url,
     List<Mirror> mirrors,
@@ -358,7 +400,7 @@ extension ClientRoutes on Client {
         index = null; // checked at the end alone
       }
     }
-    final reading = _reading(url, mirrors, expected, sources, grant);
+    final reading = _reading(url, mirrors, expected, sources, (grant, false));
     final reader = FileReader(expected, index, reading.route, reading.tuning);
     await reader.resume(sink);
     try {
@@ -374,8 +416,8 @@ extension ClientRoutes on Client {
       await sink.reset();
       await _download(url, sink, expected);
       return Source.server;
-    } on Object {
-      if (!reader.byChunks) {
+    } on Object catch (error) {
+      if (!reader.byChunks && !_inMaintenance(error)) {
         await sink.reset();
       }
       rethrow;
@@ -406,7 +448,7 @@ extension ClientRoutes on Client {
     if (chunks == null) {
       throw const DocumentException('a file without a chunk index', 'chunks');
     }
-    final index = await _chunkIndex(chunks, expected);
+    final index = await _awaitedIndex(chunks, expected);
     final grant = await _grantFor(expected, sources);
     final reading = _reading(url, mirrors, expected, sources, grant);
     final reader = FileReader(expected, index, reading.route, reading.tuning);

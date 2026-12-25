@@ -77,6 +77,7 @@ std::optional<Error> Client::failure_of(SourceHandler& handler, const Result<voi
 
 Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool server)
 {
+    const Asker asker(line_);
     while (!feed.finished())
     {
         if (const Error* why = feed.stopped())
@@ -135,6 +136,26 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
         }
         call.url = url;
 
+        // A source that is passed by may come back before the server
+        const auto until = ask.meanwhile ? std::optional(ask.passed) : std::nullopt;
+        const auto over  = [&](const Error& error)
+        { return wait_over(error, family_at(url, true), file.target_.sha256, feed.stop_flag(), until); };
+        if (ask.server && queues())
+        {
+            const auto turn = wait_turn(asker, file.target_.sha256, feed.stop_flag(), until);
+            if (!turn && turn.error().code() == Code::maintenance)
+            {
+                if (auto waited = over(turn.error()); !waited)
+                    return waited;
+                continue;
+            }
+            if (!turn)
+                return std::unexpected(turn.error());
+            if (!*turn)
+                continue;
+            call.asker = &asker;
+        }
+
         feed.begin(ask);
         const std::uint64_t before = feed.offset();
         const auto slow            = [&file](std::uint64_t rate, std::uint64_t best)
@@ -154,14 +175,12 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
         }
         if (ask.server && error->code() == Code::maintenance)
         {
-            // A source that is passed by may come back before the server
-            const auto until = ask.meanwhile ? std::optional(ask.passed) : std::nullopt;
-            if (auto over
-                = wait_over(*error, family_at(url, true), file.target_.sha256, feed.stop_flag(), until);
-                !over)
-                return over;
+            if (auto waited = over(*error); !waited)
+                return waited;
             continue;
         }
+        if (call.asker != nullptr && error->code() == Code::queued)
+            continue;
         if (ask.server)
         {
             if (watch_ == nullptr || !file.server_later(*error, last_pace_, longest_wait_))

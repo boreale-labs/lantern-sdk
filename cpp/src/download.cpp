@@ -208,10 +208,24 @@ Result<void> Client::transfer(
     const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
 {
     detail::Later later;
+    // Only the bytes of an app or of a homebrew wait in the server's line (L-25.1-1)
+    const bool turns = !base.untrusted && queues() && family_at(base.url, true) == "library";
+    const Asker asker(line_);
+    Call asking  = base;
+    asking.asker = turns ? &asker : nullptr;
     for (;;)
     {
         const std::uint64_t before = state.received;
-        auto done                  = transfer_once(base, target, state, sink);
+        if (turns && state.received != target.size)
+        {
+            // A maintenance that began meanwhile is the next answer's to say
+            if (const auto turn = wait_turn(asker, target.sha256);
+                !turn && turn.error().code() != Code::maintenance)
+                return std::unexpected(turn.error());
+        }
+        auto done = transfer_once(asking, target, state, sink);
+        if (!done && turns && done.error().code() == Code::queued)
+            continue;
         if (!done && !base.untrusted && done.error().code() == Code::maintenance)
         {
             if (auto over = wait_over(done.error(), family_at(base.url, true), target.sha256); !over)

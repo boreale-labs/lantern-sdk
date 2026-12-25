@@ -59,6 +59,26 @@ struct Client::SystemScope
     bool outer_;
 };
 
+// Who waits for its turn in the server's line, and asks for all that wait (§ 25, wait_turn()), known by its
+// address: whatever ends it, another may ask then.
+struct Client::Asker
+{
+    explicit Asker(ServerLine* of) noexcept
+        : line(of)
+    {
+    }
+    Asker(const Asker&)            = delete;
+    Asker& operator=(const Asker&) = delete;
+    Asker(Asker&&)                 = delete;
+    Asker& operator=(Asker&&)      = delete;
+    ~Asker()
+    {
+        if (line != nullptr)
+            line->release(this);
+    }
+    ServerLine* line;
+};
+
 // One request, as the client's routes describe it.
 struct Client::Call
 {
@@ -100,6 +120,8 @@ struct Client::Call
     // The SHA-256 of the file asked for, and who is asked: the watch hears what they say of its bytes.
     const Digest* file = nullptr;
     BytesFrom from     = BytesFrom::server;
+    // Who waited for the turn of this file (§ 25, wait_turn()); null for all that does not wait.
+    const Asker* asker = nullptr;
     // The most a 2xx answer's body may hold (0: the document limit).
     std::size_t max_body = 0;
 };

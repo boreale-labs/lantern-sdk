@@ -195,6 +195,11 @@ extension ClientSources on Client {
   /// `Retry-After`: Annex B.2) is passed by until then, and asked again; the
   /// server is waited for with a [ClientOptions.onPace].
   ///
+  /// A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are;
+  /// what only the server gives is waited for as [ClientOptions.onMaintenance]
+  /// says. Without one its error is thrown, and the next call goes on from what
+  /// [sink] holds.
+  ///
   /// Throws as [download], when the server's turn comes; a
   /// [PinMismatchException] at once, whatever the source.
   Future<Source> downloadVia(
@@ -216,7 +221,14 @@ extension ClientSources on Client {
     ChunksRef? chunks,
   ) async {
     var tried = false;
-    final grant = await _grantFor(expected, sources);
+    var (grant, unanswered) = await _grantFor(expected, sources);
+    while (unanswered &&
+        (sources.mirrorTransport == null || usableMirrors(mirrors).isEmpty) &&
+        _waiting.holds('library') != null) {
+      await _waitOver(expected.sha256, _join(url, 'download'), _heldBack());
+      // Its mirrors spare a server that has just come back
+      (grant, unanswered) = await _grantFor(expected, sources);
+    }
     final named = sources.sourceTransport == null ? null : grant?.sources;
     if (expected.size > 0 &&
         named != null &&

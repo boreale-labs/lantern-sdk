@@ -58,6 +58,7 @@ enum class Code : std::uint8_t
     unknown,
     precondition_failed, // 412: a sync write whose If-Match is not the collection's (§ 20.4)
     maintenance, // 503: the server is in maintenance (§ 4.4): keep everything, and see Client::maintenance()
+    queued, // 503: the file waits for its turn (§ 25), which is no failure: see ClientConfig::line
 };
 
 // Why a local error came, where an app has something of its own to say of it: the detail is for a log.
