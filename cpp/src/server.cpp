@@ -69,6 +69,8 @@ struct Route
         telemetry,
         telemetry_one, // a console's, for an app
         telemetry_choice, // a use or a section of it
+        queue,
+        queue_pass,
     };
     Kind kind = Kind::none;
     std::string_view allowed; // the methods it takes
@@ -158,6 +160,10 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::app_backup, "GET, HEAD, DELETE", segments[1], segments[2] };
     if (count == 1 && segments[0] == "telemetry")
         return { Route::Kind::telemetry, "GET, HEAD, DELETE", {}, {} };
+    if (count == 1 && segments[0] == "queue")
+        return { Route::Kind::queue, "GET, HEAD, DELETE", {}, {} };
+    if (count == 2 && segments[0] == "queue" && segments[1] == "pass")
+        return { Route::Kind::queue_pass, "PUT", {}, {} };
     if (count == 1 && segments[0] == "events")
         return { Route::Kind::events, "GET", {}, {} };
     if (count == 1 && segments[0] == "sync")
@@ -282,6 +288,9 @@ std::string_view family_of(Route::Kind kind, bool long_poll) noexcept
         case Route::Kind::telemetry_one:
         case Route::Kind::telemetry_choice:
             return "telemetry";
+        case Route::Kind::queue:
+        case Route::Kind::queue_pass:
+            return "queue";
         case Route::Kind::pairing_start:
         case Route::Kind::pairing_poll:
             return "pairing";
@@ -399,6 +408,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
             break;
         case Route::Kind::chunks:
             offered = state.deltas;
+            break;
+        case Route::Kind::queue:
+        case Route::Kind::queue_pass:
+            offered = state.line.load() != nullptr;
             break;
         case Route::Kind::icon:
             offered = state.about && state.about->icon;
@@ -558,6 +571,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return detail::media_route(state, request, *caller, chosen.name);
         case Route::Kind::sections:
             return detail::sections_route(state, request, *caller);
+        case Route::Kind::queue:
+            return detail::queue_route(state, request, *caller);
+        case Route::Kind::queue_pass:
+            return detail::queue_pass_route(state, request, *caller);
         case Route::Kind::homebrew_list:
             return detail::homebrew_list_route(state, request, *caller);
         case Route::Kind::homebrew_updates:
@@ -852,6 +869,7 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->maintenance_observer = options.maintenance_observer;
 
     state->pace   = options.pace;
+    state->line   = options.line;
     state->deltas = options.deltas;
     state->admin  = options.accounts != nullptr && options.admin && options.accounts->administers();
     if (options.secret)
