@@ -245,6 +245,12 @@ typedef struct shelf
     int asked; /* whether it does */
     char said[64];
     uint64_t retry;
+    lantern_server_line* line; /* the line its files wait in; NULL: none */
+    bool leaves; /* the line, once asked */
+    bool silent; /* the app's watch has nothing of a line */
+    int places; /* how many were heard */
+    uint64_t position;
+    uint64_t wait;
 } shelf;
 
 static const char frost[] = "the bytes of Frostline Tales";
@@ -273,6 +279,16 @@ static bool shelf_maintenance(void* user, const lantern_maintenance* said)
     (void)snprintf(s->said, sizeof(s->said), "%s", lantern_maintenance_get_text(said).data);
     (void)lantern_maintenance_get_retry(said, &s->retry);
     return s->waits;
+}
+
+static bool shelf_queued(void* user, const lantern_queue_place* place)
+{
+    shelf* s = user;
+    ++s->places;
+    (void)snprintf(s->said, sizeof(s->said), "%s", lantern_queue_place_get_state(place).data);
+    (void)lantern_queue_place_get_position(place, &s->position);
+    (void)lantern_queue_place_get_wait(place, &s->wait);
+    return !s->leaves;
 }
 
 static void shelf_released(void* user)
@@ -414,7 +430,7 @@ static void a_wait_ends_with_its_user_or_its_time(void)
     "{\"schema\":1,\"uid\":\"3f6c1a52-8d0e-4b7a-9c21-5e4d7a1b2c3d\",\"name\":\"Harbour shelf\","             \
     "\"base\":\"/api/lantern\",\"versions\":[1],\"platforms\":[\"switch\"],"                                 \
     "\"account\":{\"state\":\"active\",\"scopes\":[\"library\"],\"bound\":false},"                           \
-    "\"features\":{\"library\":1,\"titles\":1,\"changes\":1,\"events\":1},"                                  \
+    "\"features\":{\"library\":1,\"titles\":1,\"changes\":1,\"events\":1,\"queue\":1},"                      \
     "\"auth\":{\"bearer_only\":true,\"skew\":300}"
 
 /* The handshake, then the file refused once: its maintenance is over when the handshake is read again */
@@ -536,6 +552,139 @@ static void the_clients_of_a_server_share_its_maintenance(void)
     lantern_server_maintenance_free(NULL);
 }
 
+#define PLACE "\"state\":\"waiting\",\"position\":4,\"wait\":380,\"retry\":1,\"keep\":120,\"passes\":2"
+
+/* A shelf whose files wait in a line, its handshake read; the place is given back in the end */
+static bool shelf_lined(shelf* s, bool silent)
+{
+    if (!shelf_open(s, true, true, 1))
+        return false;
+    lantern_error error = LANTERN_INIT(lantern_error);
+    lantern_client_free(s->client);
+    lantern_pace_watch_free(s->watch);
+    s->client                        = NULL;
+    s->watch                         = NULL;
+    lantern_pace_callbacks callbacks = LANTERN_INIT(lantern_pace_callbacks);
+    callbacks.user                   = s;
+    callbacks.heard                  = shelf_heard;
+    callbacks.pause                  = shelf_pause;
+    callbacks.queued                 = silent ? NULL : shelf_queued;
+    lantern_client_config config     = LANTERN_INIT(lantern_client_config);
+    config.origin                    = ORIGIN;
+    config.user_agent                = "LanternCTests/0.6";
+    config.transport                 = s->transport;
+    config.allocator                 = &s->allocator;
+    config.longest_wait_s            = 1;
+    CHECK_CALL(lantern_server_line_create(&s->allocator, &s->line, &error), LANTERN_OK, &error);
+    CHECK_CALL(lantern_pace_watch_create(&callbacks, &s->allocator, &s->watch, &error), LANTERN_OK, &error);
+    config.pace = s->watch;
+    config.line = s->line;
+    if (!CHECK_CALL(lantern_client_create(&config, &s->client, &error), LANTERN_OK, &error))
+        return false;
+    fake_add(&s->server, "GET", "/.well-known/lantern", 200, OPEN_SHELF "}");
+    lantern_handshake* handshake = NULL;
+    CHECK_CALL(lantern_client_handshake(s->client, &handshake, &error), LANTERN_OK, &error);
+    lantern_handshake_free(handshake);
+    fake_add(&s->server, "DELETE", "/api/lantern/v1/queue", 204, "");
+    CHECK(lantern_client_offers(s->client, LANTERN_FAMILY_QUEUE) == 1);
+    return true;
+}
+
+static void shelf_unlined(shelf* s)
+{
+    lantern_client_free(s->client);
+    s->client = NULL;
+    lantern_server_line_free(s->line);
+    shelf_close(s);
+}
+
+static void queued_once(shelf* s)
+{
+    fake_route* route = fake_problem(&s->server, "GET", "/f_frost", 503,
+        "{\"schema\":1,\"title\":\"Wait\",\"status\":503,\"code\":\"queued\",\"queue\":{" PLACE "}}");
+    route->times      = 1;
+    fake_header(route, "Retry-After", "1");
+    fake_add(&s->server, "GET", "/api/lantern/v1/queue", 200, "{\"schema\":1,\"state\":\"turn\"}");
+}
+
+/* L-25.5-1, L-25.5-2 */
+static void a_file_waits_for_its_turn(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    for (int silent = 0; silent < 2; ++silent)
+    {
+        shelf s;
+        if (shelf_lined(&s, silent != 0))
+        {
+            queued_once(&s);
+            CHECK_CALL(take(&s, &error), LANTERN_OK, &error);
+            CHECK(s.waited >= 800); /* `retry`, and never sooner */
+            CHECK(s.places >= 1 - silent && s.last.wait_ms == 0);
+            if (silent == 0)
+                CHECK(strcmp(s.said, "waiting") == 0 && s.position == 4 && s.wait == 380);
+        }
+        shelf_unlined(&s);
+    }
+}
+
+/* L-25.5-6 */
+static void a_file_that_no_longer_waits_gives_its_place_back(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    shelf s;
+    if (shelf_lined(&s, false))
+    {
+        queued_once(&s);
+        s.leaves         = true;
+        const int before = s.server.requests;
+        CHECK(take(&s, &error) < 0);
+        CHECK(error.code == LANTERN_CODE_QUEUED && error.http_status == 503);
+        CHECK(s.places == 1 && s.waited == 0);
+        CHECK(s.server.requests == before + 2); /* the file, then DELETE */
+    }
+    shelf_unlined(&s);
+}
+
+static void a_place_is_read_and_moved(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    shelf s;
+    if (shelf_lined(&s, false))
+    {
+        lantern_queue_place* place                                                                  = NULL;
+        uint64_t passes                                                                             = 0;
+        fake_add(&s.server, "GET", "/api/lantern/v1/queue", 200, "{\"schema\":1," PLACE "}")->times = 1;
+        CHECK_CALL(lantern_client_queue_place(s.client, &place, &error), LANTERN_OK, &error);
+        CHECK(strcmp(lantern_queue_place_get_state(place).data, "waiting") == 0);
+        CHECK(lantern_queue_place_get_passes(place, &passes) && passes == 2);
+        lantern_queue_place_free(place);
+        fake_add(&s.server, "GET", "/api/lantern/v1/queue", 200, "{\"schema\":1,\"state\":\"asleep\"}");
+        CHECK_STATUS(lantern_client_queue_place(s.client, &place, &error), LANTERN_ABSENT);
+        CHECK(place == NULL);
+
+        fake_add(
+            &s.server, "PUT", "/api/lantern/v1/queue/pass", 200, "{\"schema\":1," PLACE ",\"priority\":true}")
+            ->times
+            = 1;
+        CHECK_CALL(lantern_client_use_queue_pass(s.client, &place, &error), LANTERN_OK, &error);
+        bool priority = false;
+        CHECK(lantern_queue_place_get_priority(place, &priority) && priority);
+        lantern_queue_place_free(place);
+        fake_problem(&s.server, "PUT", "/api/lantern/v1/queue/pass", 409,
+            "{\"schema\":1,\"title\":\"No pass left\",\"status\":409,\"code\":\"conflict\"}");
+        CHECK(lantern_client_use_queue_pass(s.client, &place, &error) < 0);
+        CHECK(place == NULL && error.code == LANTERN_CODE_CONFLICT);
+        CHECK_CALL(lantern_client_leave_queue(s.client, &error), LANTERN_OK, &error);
+
+        CHECK_STATUS(lantern_client_queue_place(s.client, NULL, &error), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_client_use_queue_pass(NULL, &place, &error), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_client_leave_queue(NULL, &error), LANTERN_ERROR_USAGE);
+    }
+    shelf_unlined(&s);
+    CHECK_STATUS(lantern_server_line_create(NULL, NULL, &error), LANTERN_ERROR_USAGE);
+    lantern_server_line_free(NULL);
+}
+
 const test_case transfers_tests[] = {
     { "transfers: what a client reads of Lantern-Pace, by the vectors", the_vectors_of_pace },
     { "transfers: the cause of a download, by the vectors", the_vectors_of_causes },
@@ -549,5 +698,9 @@ const test_case transfers_tests[] = {
     { "client: a maintenance is an error otherwise (L-4.4-16)", a_maintenance_is_an_error_otherwise },
     { "client: the clients of a server share its maintenance",
         the_clients_of_a_server_share_its_maintenance },
+    { "client: a file waits for its turn (L-25.5-2)", a_file_waits_for_its_turn },
+    { "client: a file that no longer waits gives its place back (L-25.5-6)",
+        a_file_that_no_longer_waits_gives_its_place_back },
+    { "client: a place in the line is read and moved", a_place_is_read_and_moved },
 };
 const size_t transfers_test_count = COUNT(transfers_tests);

@@ -41,6 +41,14 @@ private final class Watch: PaceWatch {
         maintenances.append(said)
         return waitsForItsEnd
     }
+
+    var places: [QueuePlace] = []
+    var waitsForItsTurn = true
+
+    func queued(_ place: QueuePlace) -> Bool {
+        places.append(place)
+        return waitsForItsTurn
+    }
 }
 
 /// As an app that only listens: its `pause` is the library's.
@@ -166,6 +174,67 @@ final class TransfersTests: XCTestCase {
         XCTAssertEqual(try client.maintenance(), watch.maintenances.first)
         XCTAssertLessThanOrEqual(try XCTUnwrap(client.handshakeDue), 1)
         XCTAssertEqual(watch.waited, 0)
+    }
+
+    /// Its files wait for a second in the line of who says that it can.
+    private func full() throws -> ScriptedServer {
+        let place = #"{"schema":1,"state":"waiting","position":4,"wait":380,"retry":1,"keep":120,"passes":2}"#
+        var begun: Date?
+        func turn() -> Bool {
+            begun.map { Date().timeIntervalSince($0) > 0.9 } ?? false
+        }
+        return try ScriptedServer { asked in
+            if asked.path == "/queue" {
+                return asked.method == "DELETE" ? nothing : answer(turn() ? #"{"schema":1,"state":"turn"}"# : place)
+            }
+            if asked.path == "/queue/pass" {
+                return refuse(409, "conflict")
+            }
+            if !asked.headers.contains(where: { $0.0 == "Lantern-Queue" }) {
+                return HTTPResponse(status: 200, headers: [("Lantern-Pace", "busy")], body: frost)
+            }
+            if turn() {
+                return HTTPResponse(status: 200, headers: [], body: frost)
+            }
+            begun = begun ?? Date()
+            let problem = #"{"schema":1,"title":"Wait","status":503,"code":"queued","queue":\#(place)}"#
+            return HTTPResponse(status: 503,
+                                headers: [("Content-Type", "application/problem+json"), ("Retry-After", "1")],
+                                body: Data(problem.utf8))
+        }
+    }
+
+    func testAFileWaitsForItsTurn() throws {
+        let watch = Watch()
+        let client = try full().client(pace: watch, longestWait: 1, line: ServerLine())
+        XCTAssertEqual(try take(client), frost)
+        let place = try XCTUnwrap(watch.places.first)
+        XCTAssertEqual(place.state, "waiting")
+        XCTAssertEqual(place.position, 4)
+        XCTAssertEqual(place.wait, 380)
+        XCTAssertEqual(place.passes, 2)
+        XCTAssertFalse(place.priority)
+        XCTAssertGreaterThan(watch.waited, 0.8)
+    }
+
+    func testAFileThatNoLongerWaitsGivesItsPlaceBack() throws {
+        let watch = Watch()
+        watch.waitsForItsTurn = false
+        let server = try full()
+        let client = try server.client(pace: watch, line: ServerLine())
+        XCTAssertThrowsError(try take(client)) { XCTAssertEqual(($0 as? LanternError)?.code, "queued") }
+        XCTAssertEqual(server.asked.filter { $0.method == "DELETE" }.count, 1)
+        XCTAssertEqual(watch.waited, 0)
+    }
+
+    func testWithoutALineTheFileComesSlowly() throws {
+        let watch = Watch()
+        let client = try full().client(pace: watch)
+        XCTAssertEqual(try take(client), frost)
+        XCTAssertTrue(watch.places.isEmpty)
+        XCTAssertEqual(try client.queuePlace()?.state, "waiting")
+        XCTAssertThrowsError(try client.useQueuePass()) { XCTAssertEqual(($0 as? LanternError)?.code, "conflict") }
+        try client.leaveQueue()
     }
 
     func testADownloadHasACause() {

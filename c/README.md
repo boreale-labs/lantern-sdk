@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 48).
+specification's **draft 0.11** (C API version 49).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -62,7 +62,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | – | – |
-| `queue` | – | – |
+| `queue` | ✓ | – |
 | `companions` | – | – |
 | `offline` | ✓ | – |
 <!-- families:end -->
@@ -174,7 +174,7 @@ runs on, the account and its messages, writes one, and signs out. Beside it:
   app's `MirrorTransport` asks the mirrors, apart from its `Transport`.
 - `Transfers.swift`: what the server and its mirrors say of their own pace, to
   the app's `PaceWatch`, which can also cancel the wait for a server that asks
-  to come back later; a `MeasuredDownload`, its cause and what telemetry tells
+  to come back later, or for its turn in the line of a `ServerLine`; a `MeasuredDownload`, its cause and what telemetry tells
   of several.
 - `Telemetry.swift`: what to ask, the agreement as the JSON the app keeps, a
   document with only what was agreed to, and the stop of a use, of a section or
@@ -403,6 +403,7 @@ where it is given a `lantern_error`.
 | `lantern_system_decider` | Told that the device's system is older than an app's `min_system` (§ 6.1), before its download |
 | `lantern_pace_watch` | What slows the files a client reads, and the waits a server asks for ([below](#what-slows-a-download)) |
 | `lantern_server_maintenance` | What the clients of one server and one token share of its maintenance (§ 4.4, [below](#a-maintenance-of-the-server)); without one, each client has its own |
+| `lantern_server_line` | Where the clients of one server and one token stand in the line for its files (§ 25, [below](#waiting-ones-turn)); without one, the server is not told that they can wait |
 | `lantern_deprecation_log` | Each `Deprecation` a server sends (§ 3.4) |
 | `lantern_download_sink`, `lantern_upload_source` | Where a download goes, where an upload reads |
 | `lantern_data_probe` | What a port finds of its data on the device (§ 8.6) |
@@ -753,6 +754,11 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 49 of the API only added to version 48, for a server's line for its files (SPEC.md § 25,
+[below](#waiting-ones-turn)): `lantern_server_line` and `lantern_client_config.line`, the callback `queued` of a
+`lantern_pace_watch`, `lantern_client_queue_place()`, `lantern_client_use_queue_pass()` and
+`lantern_client_leave_queue()`.
+
 Version 48 of the API only added to version 47, for a server's maintenance (SPEC.md § 4.4,
 [below](#a-maintenance-of-the-server)): the callback `maintenance` of a `lantern_pace_watch`, which has a download wait
 for its end, `lantern_client_maintenance()` and `lantern_client_handshake_due()`, and `lantern_server_maintenance`,
@@ -1044,7 +1050,8 @@ config.pace = watch;                             /* borrowed: it outlives the cl
 
 It is a hint for people: show it only once the app saw for itself that it waits
 for the network, and not its own work or the storage. A `lantern_stop` ends a
-wait too. For a server in maintenance, see [below](#a-maintenance-of-the-server).
+wait too. For a server in maintenance, or whose files
+wait for their turn, see [below](#a-maintenance-of-the-server).
 
 An app that measures its downloads has the cause of each, for its own advice,
 and the section `transfers` of [telemetry](#telemetry), for a user who agreed
@@ -1115,6 +1122,45 @@ downloads) gives them one `lantern_server_maintenance`
 `lantern_server_maintenance_create()` and freed after them: one of them reads
 the handshake for all. A `lantern_server` has no maintenance of its own to
 announce yet.
+
+## Waiting one's turn
+
+Since version 49. A server that sends as many files as it can (§ 25) may have
+the others wait for their turn instead of slowing everyone down. It has a client
+wait only if that client says that it can: one with a `lantern_server_line` and
+a `lantern_pace_watch`.
+
+```c
+static bool queued(void* user, const lantern_queue_place* place)       /* `place` is borrowed */
+{
+    uint64_t position = 0;
+    uint64_t wait     = 0;                       /* seconds: an estimate, which may grow */
+    if (lantern_queue_place_get_position(place, &position) && lantern_queue_place_get_wait(place, &wait))
+        screen_waiting(user, position, wait);
+    return true;                                 /* false: LANTERN_CODE_QUEUED, and the place is given back */
+}
+callbacks.queued = queued;                       /* of the lantern_pace_watch, above; NULL waits */
+
+lantern_server_line* line = NULL;                /* one for all the clients of a server and a token */
+lantern_server_line_create(NULL, &line, &error);
+config.line = line;                              /* borrowed: freed after them */
+```
+
+The download then waits, however long (`longest_wait_s` does not count), asks
+where it stands when the server says to and never sooner, and goes on from the
+byte where it stopped once its turn has come. The event `LANTERN_EVENT_TURN`, on
+the stream or in a long poll, ends the wait at once. Of the clients that share a
+line, one asks for all. When the last of them gives up, the place is given back.
+
+`lantern_client_queue_place()` says where the device stands, for a screen that
+shows it outside of a download, `lantern_client_leave_queue()` leaves the line,
+and `lantern_client_use_queue_pass()` uses one of the account's passes
+(`lantern_queue_place_get_passes()`) to go ahead of the others, when the user
+asks for it: `LANTERN_CODE_CONFLICT` when there is none left.
+
+Without a line, nothing is said to the server, and the files of a full one come
+slowly. A `lantern_server` has no line of
+its own yet.
 
 ## The account, its messages and the console
 

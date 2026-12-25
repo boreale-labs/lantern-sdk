@@ -23,6 +23,9 @@ private val measured = MeasuredDownload(
 private const val ENTRY =
     """{"schema":1,"platform":"switch","console":"Q7rT2mXv9KpLw4ZsB1nYcE","homebrew":"org.example.shelf","received":"2026-12-23T10:00:00Z","size":300,"device":"Living room Switch","device_id":"d_4kP9","uses":["view"],"sections":["transfers"],"refused":[],"stopped":[]}"""
 
+private const val PLACE =
+    """{"schema":1,"state":"waiting","position":4,"wait":380,"retry":1,"keep":120,"passes":2}"""
+
 private const val CLOSED =
     """{"active":true,"text":"The shelf moves to a larger disk 📚","end":"2027-01-01T00:00:00Z","retry":1,"open":["events","account"]}"""
 
@@ -47,6 +50,14 @@ private class Watch(private val most: Long = Long.MAX_VALUE) : PaceWatch {
     override fun maintenance(said: Maintenance): Boolean {
         maintenances += said
         return waitsForItsEnd
+    }
+
+    val places = mutableListOf<QueuePlace>()
+    var waitsForItsTurn = true
+
+    override fun queued(place: QueuePlace): Boolean {
+        places += place
+        return waitsForItsTurn
     }
 }
 
@@ -171,6 +182,76 @@ class TransfersTest {
             assertTrue(assertNotNull(client.handshakeDueMillis()) in 0..1000)
         }
         assertEquals(0, watch.waited)
+    }
+
+    /** Its files wait for a second in the line of who says that it can. */
+    private fun full(): ScriptedServer {
+        var begun = 0L
+        fun turn() = begun != 0L && System.nanoTime() - begun > 900_000_000
+        return ScriptedServer {
+            when {
+                it.path == "/queue" && it.method == "DELETE" -> HttpResponse(204, emptyArray(), ByteArray(0))
+                it.path == "/queue" -> answer(if (turn()) """{"schema":1,"state":"turn"}""" else PLACE)
+                it.path == "/queue/pass" -> refuse(409, "conflict")
+                it.path != "/files/f_frost" -> refuse(404, "not_found")
+                "Lantern-Queue" !in it.headers -> HttpResponse(200, arrayOf("Lantern-Pace", "busy"), frost)
+                turn() -> HttpResponse(200, emptyArray(), frost)
+                else -> {
+                    if (begun == 0L) begun = System.nanoTime()
+                    HttpResponse(
+                        503, refuse(503, "queued").headers + arrayOf("Retry-After", "1"),
+                        """{"schema":1,"title":"Wait","status":503,"code":"queued","queue":$PLACE}""".toByteArray(),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aFileWaitsForItsTurn() {
+        val watch = Watch()
+        val sink = Kept()
+        ServerLine().use { line -> full().client(watch, longestWaitSeconds = 1, line = line) { it.take(sink) } }
+        assertContentEquals(frost, sink.bytes)
+        assertEquals(QueuePlace("waiting", position = 4, waitSeconds = 380, passes = 2), watch.places.first())
+        assertTrue(watch.waited >= 800, "${watch.waited}")
+    }
+
+    @Test
+    fun aFileThatNoLongerWaitsGivesItsPlaceBack() {
+        val watch = Watch().apply { waitsForItsTurn = false }
+        val server = full()
+        ServerLine().use { line ->
+            server.client(watch, line = line) { client ->
+                assertEquals("queued", assertFailsWith<LanternException> { client.take(Kept()) }.code)
+            }
+        }
+        assertEquals(1, server.asked.count { it.method == "DELETE" })
+        assertEquals(0, watch.waited)
+    }
+
+    @Test
+    fun withoutALineTheFileComesSlowly() {
+        val watch = Watch()
+        val sink = Kept()
+        full().client(watch) { client ->
+            client.take(sink)
+            assertEquals("waiting", client.queuePlace()?.state)
+            assertEquals("conflict", assertFailsWith<LanternException> { client.useQueuePass() }.code)
+            client.leaveQueue()
+        }
+        assertContentEquals(frost, sink.bytes)
+        assertTrue(watch.places.isEmpty())
+    }
+
+    @Test
+    fun aLineOutlivesItsClients() {
+        val line = ServerLine()
+        full().client(Watch(), line = line) { client ->
+            line.close() // freed once the client is closed
+            client.take(Kept())
+        }
+        assertFailsWith<IllegalStateException> { full().client(Watch(), line = line) { } }
     }
 
     @Test

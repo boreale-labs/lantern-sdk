@@ -224,10 +224,11 @@ func withCStrings<R>(_ strings: [String?], _ body: ([UnsafePointer<CChar>?]) -> 
 /// A lantern_client: one thread at a time. `mirrors` asks the mirrors that a grant names (SPEC.md 19.7); without
 /// it every file comes from the server. `pace` hears what slows a file (Transfers.swift), and lets a download wait
 /// for a server that asks to come back later, `longestWait` seconds in all without a byte; without it such an
-/// answer is thrown at once.
+/// answer is thrown at once. With a `line` as well, a file may wait for its turn (`ServerLine`).
 public final class Client {
     private let box: TransportBox
     private let paceBox: PaceBox?
+    private let line: ServerLine?
     private var transport: OpaquePointer?
     private var watch: OpaquePointer?
     /// The native client and its random, for the extensions of the other files.
@@ -235,10 +236,12 @@ public final class Client {
     private(set) var client: OpaquePointer?
 
     public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport,
-                mirrors: MirrorTransport? = nil, pace: PaceWatch? = nil, longestWait: UInt32 = 600) throws {
+                mirrors: MirrorTransport? = nil, pace: PaceWatch? = nil, longestWait: UInt32 = 600,
+                line: ServerLine? = nil) throws {
         precondition(longestWait > 0, "a wait lasts a second at least")
         box = TransportBox(transport, mirrors)
         paceBox = pace.map { PaceBox($0) }
+        self.line = line
         var callbacks = lantern_transport_callbacks()
         callbacks.struct_size = MemoryLayout<lantern_transport_callbacks>.size
         callbacks.user = Unmanaged.passUnretained(box).toOpaque()
@@ -261,6 +264,7 @@ public final class Client {
         config.random = random
         config.pace = watch
         config.longest_wait_s = longestWait
+        config.line = line?.line
         // The client copies the strings
         let status: lantern_status = origin.withCString { o in
             userAgent.withCString { u in

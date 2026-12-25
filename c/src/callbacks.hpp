@@ -26,6 +26,7 @@
 #include <lantern/encrypted_save.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/line.hpp>
 #include <lantern/maintenance.hpp>
 #include <lantern/messages.hpp>
 #include <lantern/nearby.hpp>
@@ -144,6 +145,7 @@ class PaceCalls final : public lantern::PaceWatch
     void heard(const lantern::PaceHeard& said) override;
     [[nodiscard]] bool pause(std::chrono::milliseconds time) override;
     [[nodiscard]] bool maintenance(const lantern::Maintenance& said) override;
+    [[nodiscard]] bool queued(const lantern::QueuePlace& place) override;
 
   private:
     const lantern_pace_callbacks* callbacks_;
@@ -361,6 +363,17 @@ struct lantern_server_maintenance
     lantern::ServerMaintenance shared;
 
     explicit lantern_server_maintenance(lantern::Allocator allocator)
+        : shared(allocator)
+    {
+    }
+};
+
+// Where the clients of one server stand in its line for files (§ 25).
+struct lantern_server_line
+{
+    lantern::ServerLine shared;
+
+    explicit lantern_server_line(lantern::Allocator allocator)
         : shared(allocator)
     {
     }

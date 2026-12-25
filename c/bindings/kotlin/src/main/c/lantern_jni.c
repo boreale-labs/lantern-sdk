@@ -17,7 +17,7 @@ JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_shortForm(
     JNIEnv* env, jobject self, jbyteArray sha256);
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env, jobject self,
     jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors, jobject pace,
-    jint longest_wait);
+    jint longest_wait, jlong line);
 JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientHandshake(
     JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self, jlong handle,
@@ -259,7 +259,7 @@ JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_shortForm(
 
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env, jobject self,
     jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors, jobject pace,
-    jint longest_wait)
+    jint longest_wait, jlong line)
 {
     (void)self;
     lantern_error error   = LANTERN_INIT(lantern_error);
@@ -293,6 +293,7 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env
         config.random                = native->random;
         config.pace                  = native->lantern_pace;
         config.longest_wait_s        = (uint32_t)longest_wait;
+        config.line                  = (lantern_server_line*)(intptr_t)line;
         /* The client copies the strings */
         status = lantern_client_create(&config, &native->client, &error);
         (*env)->ReleaseStringUTFChars(env, origin, o);
