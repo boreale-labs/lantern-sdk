@@ -42,21 +42,32 @@ public enum HolderRefusal
 /// <param name="Time">The last time its server gave, in Unix seconds.</param>
 /// <param name="Refused">Whether its server refused it the list.</param>
 /// <param name="Withdrawn">That list, as it was signed.</param>
-public sealed record HolderState(long Time = 0, bool Refused = false, JsonElement? Withdrawn = null)
+/// <param name="Card">The card its server gave a console that shares (L-27.5-10).</param>
+public sealed record HolderState(long Time = 0, bool Refused = false, JsonElement? Withdrawn = null, string? Card = null)
 {
     /// <summary>What to keep.</summary>
-    public JsonObject ToJson() => new()
+    public JsonObject ToJson()
     {
-        ["time"] = Time,
-        ["refused"] = Refused,
-        ["withdrawn"] = Withdrawn is { ValueKind: JsonValueKind.Object } list ? JsonObject.Create(list) : null,
-    };
+        var kept = new JsonObject
+        {
+            ["time"] = Time,
+            ["refused"] = Refused,
+            ["withdrawn"] = Withdrawn is { ValueKind: JsonValueKind.Object } list ? JsonObject.Create(list) : null,
+        };
+        if (Card is not null)
+        {
+            kept["card"] = Card;
+        }
+
+        return kept;
+    }
 
     /// <summary>What <see cref="ToJson"/> gave; a holder reads the list's signature again.</summary>
     public static HolderState FromJson(JsonElement document) => new(
         OfflineRules.Member(document, "time") is { } time ? OfflineRules.Count(time) ?? 0 : 0,
         OfflineRules.Member(document, "refused") is { ValueKind: JsonValueKind.True },
-        OfflineRules.Member(document, "withdrawn") is { ValueKind: JsonValueKind.Object } list ? list.Clone() : null);
+        OfflineRules.Member(document, "withdrawn") is { ValueKind: JsonValueKind.Object } list ? list.Clone() : null,
+        OfflineRules.Member(document, "card") is { ValueKind: JsonValueKind.String } card ? card.GetString() : null);
 }
 
 /// <summary>What a <see cref="Holder"/> goes by.</summary>
@@ -173,6 +184,27 @@ public sealed class Holder
             lock (_gate)
             {
                 return _kept;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The card that its server gave a console that shares, by which clients know it (§ 27.5), for
+    /// <c>GET &lt;origin&gt;/v1/offline/cards/{uid}</c>, after a restart too (L-27.5-10); <c>null</c> without one: 404.
+    /// </summary>
+    /// <remarks>
+    /// Set what <see cref="LanternClient.ShareCardAsync"/> gave, each day, and <c>null</c> once that server refuses one.
+    /// <see cref="HolderOptions.Save"/> has it with the next question, a minute later at most, and <see cref="State"/> at once.
+    /// The <c>uid</c> and the certificate that it names are the console's to keep.
+    /// </remarks>
+    public string? Card
+    {
+        get => State.Card;
+        set
+        {
+            lock (_gate)
+            {
+                _kept = _kept with { Card = value };
             }
         }
     }

@@ -1390,11 +1390,13 @@ without `tls` it speaks plain HTTP: on the internet, put it behind a proxy that 
 With a `holder`, it also gives on the permits of a server that is away (§ 27), once its user said so:
 
 ```ts
-import { Holder, peers } from "lantern-protocol";
+import { Holder, type HolderState } from "lantern-protocol";
 import { OfflineLink, PeerServer } from "lantern-protocol/server";
 
-const link = new OfflineLink(client, { peer: peerUid, spki }); // for a console; a mirror gives no `peer` nor `spki`
-const holder = new Holder({ uid: hello.uid, key: peers.grantKey(hello.peers)!, ask: () => link.ask(), account, spki });
+// `state`: what `save` kept before a restart. A mirror gives no `peer`, `spki` nor `card`
+const link = new OfflineLink(client, { peer: peerUid, spki, card: state?.card });
+const save = (known: HolderState) => keepState({ ...known, card: link.card });
+const holder = new Holder({ uid, key: grantKey, ask: () => link.ask(), account, spki, kept: state, save });
 const peer = new PeerServer({ files, keys, uid: peerUid, holder, card: () => link.card, indexes });
 await peer.listen({ host: "192.168.1.20", tls: { key, cert } });
 const stop = holder.watch(); // asks each minute what was withdrawn
@@ -1403,7 +1405,8 @@ const stop = holder.watch(); // asks each minute what was withdrawn
 - `account` has a console give to the devices of its own account alone. It needs HTTPS and a card, which the link asks
   for each day; it stops when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9);
 - `save` hears what the holder must keep, and `kept` gives it back, so that it starts again while its server is away
-  and never takes an older list; keep `link.card` too;
+  and never takes an older list; keep `link.card` with it, without which no client sends it a permit (L-27.5-10), and the
+  server's `uid` and grant key (`peers.grantKey(hello.peers)`), your `peerUid` and the certificate;
 - a mirror behind a proxy of the same device that holds the certificate listens on loopback, with `hosts:
   ["north.example.org"]`;
 - one refusal, `403 forbidden`, answers every permit that is stolen, altered, expired, withdrawn, signed for another

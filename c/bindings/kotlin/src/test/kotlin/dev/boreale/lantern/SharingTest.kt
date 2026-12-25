@@ -230,7 +230,7 @@ class SharingTest {
         }
     }
 
-    /** L-27.4-7 */
+    /** L-27.4-7, L-27.5-10 */
     @Test
     fun itGoesOnAfterARestartWhileTheServerIsAway() {
         val phone = Phone()

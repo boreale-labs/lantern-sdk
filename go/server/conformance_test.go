@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,31 +116,75 @@ var pairingChecks = []string{
 }
 
 // offlineChecks are the checks of the permits (SPEC.md § 27), and peerChecks those of the demo's peer, which takes them.
-var offlineChecks = []string{"offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder", "features.offline"}
+var offlineChecks = []string{"offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder",
+	"offline.restart", "offline.restart-withdrawn", "offline.restart-card", "features.offline"}
 var peerChecks = []string{"peer.refused", "peer.serves", "peer.rate", "peer.discovery"}
 
-// demoPeer is a peer of the demo's files, over plain HTTP on loopback, that asks the server at address what was withdrawn.
-func demoPeer(t *testing.T, lib *server.MemoryLibrary, address string, creds demo.Credentials) *url.URL {
+// demoPeer is a peer of the demo's files, over plain HTTP on loopback, that asks the server at address what was withdrawn;
+// and the address that has it started again from what it kept, for --peer-restart: POST /up, or /down without its server.
+func demoPeer(t *testing.T, lib *server.MemoryLibrary, address string, creds demo.Credentials) (*url.URL, string) {
 	t.Helper()
 	c, err := client.New(address, client.Options{Token: creds.Token, Key: creds.Key})
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, err := demo.NewPeer(lib)
+	var kept []byte // the file a console keeps, and nothing else goes through a restart
+	var running atomic.Pointer[demo.Peer]
+	start := func(ask func(context.Context) lantern.WithdrawnAnswer) error {
+		var state *server.HolderState
+		if kept != nil {
+			if err := json.Unmarshal(kept, &state); err != nil {
+				return err
+			}
+		}
+		peer, err := demo.NewPeer(lib)
+		if err != nil {
+			return err
+		}
+		peer.Holder, err = server.NewHolder(server.HolderOptions{UID: demo.UID, Key: demo.GrantKey().Public().(ed25519.PublicKey),
+			Ask: ask, Kept: state, Save: func(s server.HolderState) (err error) {
+				kept, err = json.Marshal(s)
+				return err
+			}})
+		if err != nil {
+			return err
+		}
+		peer.Card = peer.Holder.Card
+		running.Store(peer)
+		return nil
+	}
+	away := func(context.Context) lantern.WithdrawnAnswer { return lantern.WithdrawnAnswer{} }
+	if err := start(c.AskWithdrawn); err != nil {
+		t.Fatal(err)
+	}
+	card, err := c.ShareCard(t.Context(), demo.PeerUID, strings.Repeat("ab", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := demo.GrantKey().Public().(ed25519.PublicKey)
-	if peer.Holder, err = server.NewHolder(server.HolderOptions{UID: demo.UID, Key: key, Ask: c.AskWithdrawn}); err != nil {
-		t.Fatal(err)
+	holder := running.Load().Holder
+	if holder.SetCard(card); !holder.Follow(t.Context()) {
+		t.Fatal("the peer's server did not answer it")
 	}
-	ts := httptest.NewServer(peer)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { running.Load().ServeHTTP(w, r) }))
 	t.Cleanup(ts.Close)
 	at, err := url.Parse(ts.URL + demo.Base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return at
+	mux := http.NewServeMux()
+	for path, ask := range map[string]func(context.Context) lantern.WithdrawnAnswer{"POST /up": c.AskWithdrawn, "POST /down": away} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if err := start(ask); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			running.Load().Holder.Follow(r.Context())
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	restarts := httptest.NewServer(mux)
+	t.Cleanup(restarts.Close)
+	return at, restarts.URL
 }
 
 // The chunk indexes by lantern-fixed-1 (SPEC.md § 22.4).
@@ -367,11 +412,11 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 	args = append(args, ts.URL+"/", "--origin", demo.Origin,
 		"--discover", "127.0.0.1", "--discover-port", strconv.Itoa(discoveryPort),
 		"--dns-sd", "127.0.0.1:"+strconv.Itoa(dnssdPort))
-	if paired != nil {
-		peer := demoPeer(t, lib, ts.URL, *paired)
+	if paired != nil && opts.Maintenance == nil { // closed, it gives a console no card
+		peer, restarts := demoPeer(t, lib, ts.URL, *paired)
 		peerPort, _ := strconv.Atoi(peer.Port())
 		announced := udp(func(c net.PacketConn) { demo.Announce(c, peerPort) })
-		args = append(args, "--peer", peer.String(), "--peer-offline", "--peer-discover-port", strconv.Itoa(announced))
+		args = append(args, "--peer", peer.String(), "--peer-offline", "--peer-restart", restarts, "--peer-discover-port", strconv.Itoa(announced))
 	}
 	args = append(args, extra...)
 	cmd := exec.Command(python, args...)

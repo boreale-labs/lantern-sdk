@@ -67,6 +67,9 @@ pub struct HolderState {
     pub refused: bool,
     /// That list, as it was signed.
     pub withdrawn: Option<Value>,
+    /// The card its server gave a console that shares (L-27.5-10).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
 }
 
 /// Asks a holder's server for what was withdrawn: `Client::ask_withdrawn`
@@ -286,6 +289,22 @@ impl Holder {
     #[must_use]
     pub fn keep(&self) -> HolderState {
         held(&self.inner.now).kept.clone()
+    }
+
+    /// Takes the card that its server gave a console that shares, by which
+    /// clients know it (§ 27.5): what `Client::share_card` returned, each day;
+    /// `None` once that server refuses one. `save` has it with the next question,
+    /// a minute later at most, and [`keep`](Self::keep) at once. The uid and the
+    /// certificate that it names are the console's to keep.
+    pub fn set_card(&self, card: Option<String>) {
+        held(&self.inner.now).kept.card = card;
+    }
+
+    /// That card, for `GET <origin>/v1/offline/cards/{uid}`, after a restart too
+    /// (L-27.5-10); `None` without one: 404.
+    #[must_use]
+    pub fn card(&self) -> Option<String> {
+        held(&self.inner.now).kept.card.clone()
     }
 
     /// The time it goes by, in Unix seconds, which the `Date` of its answers

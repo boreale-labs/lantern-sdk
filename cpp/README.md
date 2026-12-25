@@ -961,7 +961,8 @@ own: anonymously, with the console's token and its device key (and
 `--admin-writes`: the suite makes an account of its own and deletes it), with
 the token against `--private --telemetry view,history`, with the token against
 `--no-encrypted-saves --app-backups off --telemetry off --fixed-chunks`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, twice with it against `--state` (on an empty folder, then on
-the folder the first left: a restart), and against `--maintenance`, without and with it (what a maintenance says and closes). No check fails; the two warnings are plain HTTP on
+the folder the first left: a restart), and against `--maintenance`, without and with it (what a maintenance says and closes). In the second, a console that shares the same files (`examples/demo_peer.cpp`: `PeerGate` and
+`OfflineHolder`) gives them on grants and permits, then again once started again from its file while the server is away (L-27.4-7, L-27.5-10). No check fails; the two warnings are plain HTTP on
 loopback and JSON that is not compressed; with the token the run reaches
 **Lantern Core**, +titles, +homebrew, +saves, +cheats (a set written, replaced
 and deleted), +requests, +account (its devices and activity, its own alone, a download

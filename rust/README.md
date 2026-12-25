@@ -1119,9 +1119,14 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
       ```
 
     - A console that shares needs HTTPS and its server's card
-      (`Client::share_card`, asked each day, given at `/v1/offline/cards/{uid}`);
-      it stops when its server refuses one, or says in its handshake that
+      (`Client::share_card`, asked each day: hand it to `Holder::set_card`, and
+      give `Holder::card` at `/v1/offline/cards/{uid}`); it stops when its server refuses one, or says in its handshake that
       consoles give no more (L-27.5-9), and says so with `Client::drop_card`.
+    - `save` hears what the holder must keep, and `kept` gives it back: started
+      again while its server is away, it serves as before, never takes an older
+      list and still gives its card (L-27.4-7, L-27.5-10). The server's `uid`
+      and grant key, and the console's own `uid` and certificate, are yours to
+      keep too.
     - A mirror behind a proxy of the same device that holds the certificate
       listens on loopback, with its name in `HolderOptions::hosts`.
   - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,

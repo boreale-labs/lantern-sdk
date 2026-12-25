@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	// PeerRate is the requests per second that a Peer answers to one address, PeerSlots its downloads at once.
+	// PeerRate is the requests per second that a Peer answers to one address, PeerSlots its downloads at once, PeerUID the
+	// uid it announces.
 	PeerRate  = 30
 	PeerSlots = 2
-	peerUID   = "6b0e2f7a-4c1d-4e5b-9a38-7d2c5f1e0b94"
+	PeerUID   = "6b0e2f7a-4c1d-4e5b-9a38-7d2c5f1e0b94"
 )
 
 // Peer is another console that has the demo's files (SPEC.md § 19.4), below Base: it gives one to who holds a grant of
@@ -171,7 +172,7 @@ func (p *Peer) give(w http.ResponseWriter, r *http.Request, files map[string][]b
 // Announce answers the datagrams that ask for peers (SPEC.md § 19.5), for a Peer that listens on port in plain HTTP,
 // until conn is closed.
 func Announce(conn net.PacketConn, port int) {
-	reply, err := json.Marshal(map[string]any{"schema": lantern.Schema, "lantern": "peer", "uid": peerUID, "name": "Attic",
+	reply, err := json.Marshal(map[string]any{"schema": lantern.Schema, "lantern": "peer", "uid": PeerUID, "name": "Attic",
 		"port": port, "tls": false, "base": Base, "slots": PeerSlots, "servers": []string{UID}})
 	if err != nil {
 		panic(fmt.Sprintf("demo: %v", err)) // a document of this file's

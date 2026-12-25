@@ -221,7 +221,8 @@ if (LANTERN_BUILD_TESTS AND TARGET lantern_demo_server)
     if (Python3_FOUND AND EXISTS "${LANTERN_SPEC_DIR}/conformance/run.py")
         add_test(NAME conformance
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_conformance.py
-                --demo $<TARGET_FILE:lantern_demo_server> --suite ${LANTERN_SPEC_DIR}/conformance/run.py ${LANTERN_CONFORMANCE_COMPRESSED})
+                --demo $<TARGET_FILE:lantern_demo_server> --peer $<TARGET_FILE:lantern_demo_peer>
+                --suite ${LANTERN_SPEC_DIR}/conformance/run.py ${LANTERN_CONFORMANCE_COMPRESSED})
         set_tests_properties(conformance PROPERTIES TIMEOUT 300)
     endif ()
 endif ()

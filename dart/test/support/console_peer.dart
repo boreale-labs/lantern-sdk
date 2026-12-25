@@ -35,7 +35,7 @@ final class ConsolePeer {
   /// Admits who holds a permit; `null` for a peer that takes none.
   Holder? holder;
 
-  /// Its server's word for its certificate.
+  /// Its server's word for its certificate, when its [holder] keeps none.
   String? card;
 
   final Map<String, int> _asked = {};
@@ -144,6 +144,7 @@ final class ConsolePeer {
     final path = request.path.startsWith(v1)
         ? request.path.substring(v1.length)
         : '';
+    final card = holder?.card ?? this.card;
     if (path == 'offline/cards/$demoUid' && card != null) {
       return _answer(
         200,

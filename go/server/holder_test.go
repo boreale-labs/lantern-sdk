@@ -147,6 +147,54 @@ func TestHolderVisits(t *testing.T) {
 	}
 }
 
+// A console that shares still gives its card after a restart while its server is away, until that server refuses it
+// (L-27.5-10).
+func TestHolderKeepsItsCard(t *testing.T) {
+	v := readHolderVectors(t)
+	list := v.Requests[0].Withdrawn
+	said := lantern.WithdrawnAnswer{Status: 200, Document: list}
+	var kept []byte
+	start := func() *Holder {
+		var state *HolderState
+		if kept != nil {
+			if err := json.Unmarshal(kept, &state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		holder, err := NewHolder(HolderOptions{UID: v.UID, Key: v.Key.Public, Kept: state, Save: func(s HolderState) (err error) {
+			kept, err = json.Marshal(s)
+			return err
+		}, Ask: func(context.Context) lantern.WithdrawnAnswer { return said }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return holder
+	}
+	holder := start()
+	holder.Follow(t.Context())
+	if holder.Card() != "" || strings.Contains(string(kept), "card") {
+		t.Errorf("a card that nobody gave: %s", kept)
+	}
+	holder = start()
+	holder.SetCard("a.card")
+	if holder.Keep().Card != "a.card" {
+		t.Error("the card is not kept at once")
+	}
+	holder.Follow(t.Context())
+	said = lantern.WithdrawnAnswer{}
+	for range 2 { // started again twice, its server away
+		if holder = start(); holder.Card() != "a.card" || !holder.Follow(t.Context()) {
+			t.Errorf("after a restart: %q", holder.Card())
+		}
+	}
+	holder = start()
+	holder.SetCard("")
+	holder.Follow(t.Context())
+	if holder = start(); holder.Card() != "" {
+		t.Errorf("a card given back: %q", holder.Card())
+	}
+}
+
 // Every refusal is the same, with the holder's own time and no challenge (L-27.4-3, L-27.4-8), and a request from another
 // device in clear is one, whatever Host it names (L-27.4-9).
 func TestHolderAnswers(t *testing.T) {

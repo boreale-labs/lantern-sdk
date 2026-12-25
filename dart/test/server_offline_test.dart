@@ -724,6 +724,39 @@ void main() {
       });
     }
 
+    // L-27.5-10
+    test('a holder keeps its card', () async {
+      var said = WithdrawnAnswer(status: 200, document: served['withdrawn']);
+      String? kept;
+      Future<Holder> start() => Holder.open(
+        options(
+          {},
+          () => said,
+          kept: kept == null ? null : HolderState.fromJson(jsonDecode(kept!)),
+          save: (state) => kept = jsonEncode(state.toJson()),
+        ),
+      );
+      var holder = await start();
+      expect(await holder.follow(), isTrue);
+      expect(holder.card, isNull);
+      expect(kept, isNot(contains('card')));
+      holder = await start();
+      holder.card = 'a.card';
+      expect(holder.state.card, 'a.card');
+      expect(await holder.follow(), isTrue);
+      said = const WithdrawnAnswer();
+      // Started again twice, its server away
+      for (var i = 0; i < 2; i++) {
+        holder = await start();
+        expect(holder.card, 'a.card');
+        expect(await holder.follow(), isTrue);
+      }
+      holder = await start();
+      holder.card = null;
+      await holder.follow();
+      expect((await start()).card, isNull);
+    });
+
     // L-27.4-3 L-27.4-8 L-27.4-9
     test('every refusal is the same', () async {
       final late = time + 1000;
