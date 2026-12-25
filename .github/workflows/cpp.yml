@@ -238,7 +238,8 @@ jobs:
   sanitizers:
     name: linux (${{ matrix.preset }}, clang)
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # Under ASan on a slow runner: twelve minutes to build without ccache, over eight of tests
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
