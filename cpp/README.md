@@ -1577,7 +1577,9 @@ is none left. A server without a line has them fail with
 `Category::unsupported`.
 
 Without a line in the config, nothing is said to the server, and the files of
-a full one come slowly. `read_range()` never waits.
+a full one come slowly. `read_range()` waits for its turn too, and for nothing
+else; the flag it takes, set by another thread, ends that wait and keeps the
+place, for an app that closes and goes on later.
 
 ## Mirrors and peers
 
