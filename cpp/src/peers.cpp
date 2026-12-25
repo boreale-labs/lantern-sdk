@@ -301,6 +301,39 @@ Result<String> peer_reply_text(const PeerAnnouncement& peer, const Allocator& al
     return out;
 }
 
+Result<Vector<String>> peer_txt(const PeerAnnouncement& peer, const Allocator& allocator)
+{
+    // L-19.5-3: `spki` with `tls=1`, and only then
+    if (peer.tls != peer.spki.has_value())
+        return fail(
+            Category::usage, "a peer gives its spki when it speaks HTTPS, and only then (SPEC.md 19.5)");
+    // L-19.5-4: the peer's own uid, the one of its reply
+    if (!is_peer_uid(peer.uid))
+        return fail(Category::usage, "a peer gives its own uid, a UUID in lower case (SPEC.md 19.5)");
+    Vector<String> out(allocator);
+    const auto add
+        = [&](std::string_view key, std::string_view value) { out.emplace_back(key).append(value); };
+    add("uid=", peer.uid);
+    add("servers=", {});
+    for (const std::string_view server : peer.servers)
+    {
+        if (!out.back().ends_with('='))
+            out.back().push_back(',');
+        out.back().append(server);
+    }
+    add("path=", peer.base);
+    add("v=", "1");
+    add("tls=", peer.tls ? "1" : "0");
+    if (peer.spki)
+    {
+        const auto hex = to_hex(*peer.spki);
+        add("spki=", { hex.data(), hex.size() });
+    }
+    if (std::ranges::any_of(out, [](const String& pair) { return pair.size() > 255; }))
+        return fail(Category::usage, "a TXT pair of 1 to 255 bytes");
+    return out;
+}
+
 bool peer_serves(const PeerReply& reply, std::string_view uid) noexcept
 {
     return std::ranges::any_of(reply.servers, [&](const String& server) { return server == uid; });

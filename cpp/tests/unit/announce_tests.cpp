@@ -386,6 +386,49 @@ TEST_CASE("dnssd responder: a peer is found by the client's browse of _lantern-p
     CHECK(browse(*responder, false).servers.empty());
 }
 
+TEST_CASE("discovery responder: a peer answers what asks for the peers, and nothing else (§ 19.5)")
+{
+    const std::array<std::string_view, 1> servers { uid };
+    const Digest key = Sha256::of(std::string_view("a certificate's key"));
+    lantern::PeerAnnouncement peer { .uid = lantern::test::some_peer_uid,
+        .name                             = "Pocket phone",
+        .port                             = 9443,
+        .tls                              = true,
+        .spki                             = key,
+        .servers                          = servers };
+    auto responder = DiscoveryResponder::for_peer(peer);
+    REQUIRE(responder);
+    const auto reply = responder->reply(bytes_of(discovery_request(true)), "192.168.1.30");
+    REQUIRE(reply);
+    const auto read = lantern::read_peer_datagram(bytes_of(std::string_view(*reply)));
+    REQUIRE(read);
+    REQUIRE(*read);
+    CHECK((*read)->uid == lantern::test::some_peer_uid);
+    CHECK((*read)->name == "Pocket phone");
+    CHECK((*read)->port == 9443);
+    CHECK((*read)->tls);
+    CHECK_FALSE(responder->reply(bytes_of(discovery_request()), "192.168.1.30"));
+    CHECK_FALSE(
+        responder->reply(bytes_of(R"({"schema":1,"lantern":"discover","peers":false})"), "192.168.1.30"));
+    CHECK_FALSE(responder->reply(bytes_of(discovery_request(true)), "8.8.8.8"));
+
+    // The pairs an app gives to the system's own service are the record's
+    const auto txt = lantern::peer_txt(peer);
+    REQUIRE(txt);
+    REQUIRE(txt->size() == 6);
+    CHECK(std::string_view((*txt)[1]) == std::string("servers=") + std::string(uid));
+    CHECK((*txt)[2] == "path=/lantern");
+    CHECK((*txt)[4] == "tls=1");
+    // 7 servers do not fit a TXT pair, and the datagram still names them
+    const std::vector<std::string_view> many(7, uid);
+    peer.servers = many;
+    CHECK_FALSE(lantern::peer_txt(peer));
+    CHECK(DiscoveryResponder::for_peer(peer));
+    peer.spki.reset();
+    CHECK_FALSE(lantern::peer_txt(peer));
+    CHECK_FALSE(DiscoveryResponder::for_peer(peer));
+}
+
 TEST_CASE("dnssd responder: a peer gives its spki when it speaks HTTPS, and only then (L-19.5-3)")
 {
     const std::array<std::string_view, 1> servers { uid };

@@ -347,7 +347,8 @@ std::string_view clip(std::string_view text, std::size_t limit) noexcept
 }
 
 // A request of § 4.1 this server can read: `{"schema":1,"lantern":"discover"}`, any more keys ignored.
-bool is_request(std::string_view text)
+// `peers`: only one that asks for the consoles that share too (§ 19.5)
+bool is_request(std::string_view text, bool peers)
 {
     std::array<char, max_discovery_datagram> scratch {};
     json::Limits limits;
@@ -358,6 +359,7 @@ bool is_request(std::string_view text)
         return false;
     bool schema_ok = false;
     bool discover  = false;
+    bool asks      = false;
     for (;;)
     {
         const json::Event event = reader.next();
@@ -373,10 +375,12 @@ bool is_request(std::string_view text)
             schema_ok = reader.text() == "1";
         else if (key == "lantern" && value == json::Event::string)
             discover = reader.text() == "discover";
+        else if (key == "peers" && value == json::Event::boolean)
+            asks = reader.boolean();
         else if ((value == json::Event::object_begin || value == json::Event::array_begin) && !reader.skip())
             return false;
     }
-    return schema_ok && discover && reader.next() == json::Event::end;
+    return schema_ok && discover && (asks || !peers) && reader.next() == json::Event::end;
 }
 
 } // namespace
@@ -434,6 +438,23 @@ DiscoveryResponder::DiscoveryResponder(const Announced& announced, const Allocat
         reply_ = std::move(json);
 }
 
+DiscoveryResponder::DiscoveryResponder(String&& reply, const Allocator& allocator)
+    : allocator_(allocator)
+    , reply_(std::move(reply))
+    , peer_(true)
+    , sources_(allocator)
+{
+}
+
+Result<DiscoveryResponder> DiscoveryResponder::for_peer(
+    const PeerAnnouncement& peer, const Allocator& allocator)
+{
+    auto reply = peer_reply_text(peer, allocator);
+    if (!reply)
+        return std::unexpected(reply.error());
+    return DiscoveryResponder(std::move(*reply), allocator);
+}
+
 bool DiscoveryResponder::allowed(std::string_view from, Steady::time_point now)
 {
     const auto fresh = [&](Source& source)
@@ -477,7 +498,7 @@ std::optional<String> DiscoveryResponder::reply(
 {
     if (reply_.empty() || datagram.size() > max_discovery_datagram || !is_local_address(from))
         return std::nullopt;
-    if (!is_request(as_text(datagram)) || !allowed(from, now))
+    if (!is_request(as_text(datagram), peer_) || !allowed(from, now))
         return std::nullopt;
     return reply_;
 }
@@ -595,38 +616,22 @@ Result<DnssdResponder> DnssdResponder::for_peer(std::string_view name, std::stri
     const std::optional<Digest>& spki, std::uint16_t port, std::span<const std::string_view> addresses,
     std::string_view host, const Allocator& allocator)
 {
-    // L-19.5-3: `spki` with `tls=1`, and only then
-    if (tls != spki.has_value())
-        return fail(
-            Category::usage, "a peer gives its spki when it speaks HTTPS, and only then (SPEC.md 19.5)");
-    // L-19.5-4: the peer's own uid, the one of its reply
-    if (!is_peer_uid(uid))
-        return fail(Category::usage, "a peer gives its own uid, a UUID in lower case (SPEC.md 19.5)");
-    String uid_txt("uid=", allocator);
-    uid_txt.append(uid);
-    String servers("servers=", allocator);
-    for (const std::string_view server : server_uids)
-    {
-        if (servers.size() > 8)
-            servers.push_back(',');
-        servers.append(server);
-    }
-    String path("path=", allocator);
-    path.append(base);
-    String fingerprint("spki=", allocator);
-    if (spki)
-    {
-        const auto hex = to_hex(*spki);
-        fingerprint.append(hex.data(), hex.size());
-    }
-    const std::array<std::string_view, 6> txt { uid_txt, servers, path, "v=1", tls ? "tls=1" : "tls=0",
-        fingerprint };
+    PeerAnnouncement peer;
+    peer.uid         = uid;
+    peer.base        = base;
+    peer.tls         = tls;
+    peer.spki        = spki;
+    peer.servers     = server_uids;
+    const auto pairs = peer_txt(peer, allocator);
+    if (!pairs)
+        return std::unexpected(pairs.error());
+    const Vector<std::string_view> txt(pairs->begin(), pairs->end(), allocator);
     DnssdAdvertisement advertisement;
     advertisement.service   = dnssd_peer_service;
     advertisement.instance  = name;
     advertisement.host      = host;
     advertisement.port      = port;
-    advertisement.txt       = std::span<const std::string_view>(txt).first(spki ? 6 : 5);
+    advertisement.txt       = txt;
     advertisement.addresses = addresses;
     return create(advertisement, allocator);
 }

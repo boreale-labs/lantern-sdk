@@ -25,18 +25,18 @@ private const val SHELF = "6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14"
 private const val CONSOLE = "0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23"
 
 /** The certificate the holders show: one of the JDK's, for its key alone. */
-private val shown = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
+internal val shown = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
     init(null as KeyStore?)
     trustManagers.filterIsInstance<X509TrustManager>().first().acceptedIssuers.first()
 }
-private val shownKey = sha256(shown.publicKey.encoded)
+internal val shownKey = sha256(shown.publicKey.encoded)
 
-private fun url64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+internal fun url64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
-private class Attic : MirrorTransport {
+internal class Attic : MirrorTransport {
     val file = ByteArray(3 * CHUNK + 1234) { (it * 31 + it / 251).toByte() }
-    private val sha256 = sha256(file)
-    private val index = file.toList().chunked(CHUNK).joinToString(
+    val sha256 = sha256(file)
+    val index = file.toList().chunked(CHUNK).joinToString(
         ",", """{"chunker":{"alg":"lantern-fixed-1","size":$CHUNK},"chunks":[""",
         """],"schema":1,"sha256":"$sha256","size":${file.size}}""",
     ) { """[${it.size},"${sha256(it.toByteArray())}"]""" }.toByteArray()
@@ -45,9 +45,9 @@ private class Attic : MirrorTransport {
         AppChunks("/api/lantern/v1/chunks/sha256/$sha256", index.size.toLong(), sha256(index)),
     )
     private val keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
-    private val device = DeviceKey.generate()
-    private val now = System.currentTimeMillis() / 1000
-    private val root = sha256(byteArrayOf(0) + sha256.chunked(2).map { it.toInt(16).toByte() })
+    val device = DeviceKey.generate()
+    val now = System.currentTimeMillis() / 1000
+    val root = sha256(byteArrayOf(0) + sha256.chunked(2).map { it.toInt(16).toByte() })
 
     var offers = true
     var refusal: HttpResponse? = null
@@ -61,29 +61,47 @@ private class Attic : MirrorTransport {
     /** The console's card, as its server signed it. */
     var card: String? = null
 
+    /** What the server answers before the rest; null: nothing of its own. */
+    var more: (Asked) -> HttpResponse? = { null }
+
+    /** A console of the test's own, in place of the one below. */
+    var gives: ((MirrorRequest) -> HttpResponse)? = null
+
     /** Who was asked for what, "permit" when it was sent one. */
     val asked = mutableListOf<String>()
     val requests = mutableListOf<MirrorRequest>()
 
-    fun signed(payload: String): String {
-        val signature = Signature.getInstance("Ed25519").run {
-            initSign(keys.private)
-            update(payload.toByteArray())
-            sign()
-        }
-        return url64(payload.toByteArray()) + "." + url64(signature)
+    private fun sign(payload: String) = Signature.getInstance("Ed25519").run {
+        initSign(keys.private)
+        update(payload.toByteArray())
+        sign()
     }
+
+    fun signed(payload: String): String = url64(payload.toByteArray()) + "." + url64(sign(payload))
 
     fun cardFor(key: String) = signed(
         """{"exp":${now + DAY},"iat":$now,"peer":"$CONSOLE","purpose":"lantern-card-1","spki":"$key","uid":"$SHELF"}""",
     )
 
-    private fun permit(): String {
+    fun permitOf(device: DeviceKey, account: String = "a_leas-account", ends: Long = now + 7 * DAY): String {
         val key = Base64.getEncoder().encodeToString(device.publicKey)
-        val text = signed(
-            """{"account":"a_leas-account","count":1,"exp":${now + 7 * DAY},"iat":$now,"key":"$key",""" +
+        return signed(
+            """{"account":"$account","count":1,"exp":$ends,"iat":${ends - 7 * DAY},"key":"$key",""" +
                 """"purpose":"lantern-permit-1","root":"$root","uid":"$SHELF"}""",
         )
+    }
+
+    /** What was withdrawn, the permits of `keys` above all, as the server signs it. */
+    fun withdrawn(vararg keys: String): String {
+        val list = keys.joinToString(",") { """["$it",${now + 1}]""" }
+        fun text(signature: String) =
+            """{"files":[],"iat":$now,"keys":[$list],"purpose":"lantern-withdrawn-1","schema":1,$signature"uid":"$SHELF"}"""
+        val signature = Base64.getEncoder().encodeToString(sign(text("")))
+        return text(""""signature":"$signature",""")
+    }
+
+    private fun permit(): String {
+        val text = permitOf(device)
         val spki = named?.let { ""","spki":"$it"""" }.orEmpty()
         return """{"schema":1,"permit":"$text","expires":"2030-01-01T00:00:00Z",
             "files":{"url":"/api/lantern/v1/offline/files/$root"},
@@ -99,6 +117,7 @@ private class Attic : MirrorTransport {
     }
 
     override fun send(request: MirrorRequest): HttpResponse {
+        gives?.let { return it(request) }
         requests += request
         assertTrue(request.limitMillis > 0 || request.patienceMillis > 0)
         if (!forgets && !request.accepts(shown.encoded)) throw IOException("another key")
@@ -127,13 +146,18 @@ private class Attic : MirrorTransport {
     val server = ScriptedServer(::hello) { asked ->
         when {
             refusal != null -> refusal!!
+            else -> more(asked) ?: usual(asked)
+        }
+    }
+
+    private fun usual(asked: Asked): HttpResponse =
+        when {
             asked.path.startsWith("/offline/files/") -> answer("""{"schema":1,"files":["$sha256"]}""")
             asked.path.startsWith("/offline") -> answer(permit())
             asked.path.startsWith("/chunks/") -> HttpResponse(200, json.toTypedArray(), index)
             asked.path == "/files/f_attic" -> give(asked.headers["Range"], file)
             else -> refuse(404, "not_found")
         }
-    }
 
     private fun hello(document: String): String {
         val key = Base64.getEncoder().encodeToString(keys.public.encoded.takeLast(32).toByteArray())

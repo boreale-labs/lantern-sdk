@@ -11,7 +11,7 @@ private let day = 86400
 private let shelf = "6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14"
 private let console = "0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23"
 
-private struct Refused: Error {}
+struct Refused: Error {}
 
 private func text(_ bytes: [UInt8]) -> String {
     bytes.map { String(format: "%02x", $0) }.joined()
@@ -25,12 +25,25 @@ private func der(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] {
 
 /// The key the holders show, and the least certificate that holds it: no other field of it is read.
 private let shownKey = der(0x30, der(0x30, der(0x06, [0x2B, 0x65, 0x70])) + der(0x03, [0] + [UInt8](1...32)))
-private let shown: Data = {
+let shown: Data = {
     let name = der(0x30, [])
     let fields = der(0x02, [1]) + name + name + name + name + shownKey
     return Data(der(0x30, der(0x30, fields) + name + der(0x03, [0])))
 }()
-private let shownDigest = Lantern.sha256(shownKey)
+let shownDigest = Lantern.sha256(shownKey)
+
+func url64(_ bytes: Data) -> String {
+    bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+}
+
+extension DeviceKey {
+    func sign(_ text: String) -> Data {
+        var signature = [UInt8](repeating: 0, count: 64)
+        lend { lantern_device_key_sign($0, [UInt8](text.utf8), text.utf8.count, &signature) }
+        return Data(signature)
+    }
+}
 
 private final class Memory: DownloadSink {
     var bytes = Data()
@@ -40,7 +53,7 @@ private final class Memory: DownloadSink {
     func restart() { bytes.removeAll() }
 }
 
-private final class Attic: MirrorTransport {
+final class Attic: MirrorTransport {
     let file: Data
     let app: AppFile
     let index: Data
@@ -52,13 +65,17 @@ private final class Attic: MirrorTransport {
     var forgets = false
     /// The console's card, as its server signed it.
     var card: String?
+    /// What the server answers before the rest; nil: nothing of its own.
+    var more: (Asked) -> HTTPResponse? = { _ in nil }
+    /// A console of the test's own, in place of the one below.
+    var gives: ((MirrorRequest) throws -> HTTPResponse)?
     /// Who was asked for what.
     var asked: [String] = []
     var requests: [MirrorRequest] = []
     private(set) var server: ScriptedServer!
-    private let device = DeviceKey()
+    let device = DeviceKey()
     private let signer = DeviceKey(seed: [UInt8](repeating: 9, count: 32))
-    private let now = Int(Date().timeIntervalSince1970)
+    let now = Int(Date().timeIntervalSince1970)
     private let root: String
 
     init() throws {
@@ -77,13 +94,7 @@ private final class Attic: MirrorTransport {
     }
 
     private func signed(_ payload: String) -> String {
-        var signature = [UInt8](repeating: 0, count: 64)
-        signer.lend { lantern_device_key_sign($0, [UInt8](payload.utf8), payload.utf8.count, &signature) }
-        func url64(_ bytes: Data) -> String {
-            bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        }
-        return url64(Data(payload.utf8)) + "." + url64(Data(signature))
+        url64(Data(payload.utf8)) + "." + url64(signer.sign(payload))
     }
 
     func card(for key: [UInt8]) -> String {
@@ -91,10 +102,25 @@ private final class Attic: MirrorTransport {
             + #""spki":"\#(text(key))","uid":"\#(shelf)"}"#)
     }
 
-    private func permit() -> String {
+    func permit(of device: DeviceKey, account: String = "a_leas-account", ends: Int? = nil) -> String {
         let key = Data(device.publicKey).base64EncodedString()
-        let permit = signed(#"{"account":"a_leas-account","count":1,"exp":\#(now + 7 * day),"iat":\#(now),"#
+        let end = ends ?? now + 7 * day
+        return signed(#"{"account":"\#(account)","count":1,"exp":\#(end),"iat":\#(end - 7 * day),"#
             + #""key":"\#(key)","purpose":"lantern-permit-1","root":"\#(root)","uid":"\#(shelf)"}"#)
+    }
+
+    /// What was withdrawn, the permits of `keys` above all, as the server signs it.
+    func withdrawn(_ keys: String...) -> String {
+        let list = keys.map { #"["\#($0)",\#(now + 1)]"# }.joined(separator: ",")
+        func text(_ signature: String) -> String {
+            #"{"files":[],"iat":\#(now),"keys":[\#(list)],"purpose":"lantern-withdrawn-1","schema":1,"#
+                + #"\#(signature)"uid":"\#(shelf)"}"#
+        }
+        return text(#""signature":"\#(signer.sign(text("")).base64EncodedString())","#)
+    }
+
+    private func permit() -> String {
+        let permit = permit(of: device)
         let spki = named.map { #","spki":"\#(text($0))""# } ?? ""
         return #"{"schema":1,"permit":"\#(permit)","expires":"2030-01-01T00:00:00Z","#
             + #""files":{"url":"/api/lantern/v1/offline/files/\#(root)"},"#
@@ -113,6 +139,9 @@ private final class Attic: MirrorTransport {
     }
 
     func send(_ request: MirrorRequest) throws -> HTTPResponse {
+        if let gives {
+            return try gives(request)
+        }
         requests.append(request)
         XCTAssertTrue(request.limit != nil || request.patience != nil)
         if !forgets && !request.accepts(certificate: shown) {
@@ -152,6 +181,9 @@ private final class Attic: MirrorTransport {
             server = try ScriptedServer(hello: hello) { [unowned self] asked in
                 if let refusal {
                     return refusal
+                }
+                if let own = more(asked) {
+                    return own
                 }
                 if asked.path.hasPrefix("/offline/files/") {
                     return answer(#"{"schema":1,"files":["\#(text(app.sha256))"]}"#)

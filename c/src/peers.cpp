@@ -9,6 +9,7 @@
 #include <span>
 #include <string_view>
 
+#include <lantern/announce.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
@@ -118,7 +119,46 @@ struct OwnedKeys
     }
 };
 
+// An announcement's servers, as the C++ library reads them.
+struct Announcing
+{
+    lantern::Vector<std::string_view> servers;
+    lantern::PeerAnnouncement peer;
+
+    Announcing(const lantern_peer_announcement& a, lantern::Allocator allocator)
+        : servers(allocator)
+    {
+        servers.reserve(a.server_count);
+        for (std::size_t i = 0; i < a.server_count; ++i)
+            servers.push_back(text(a.servers[i]));
+        peer.uid  = text(a.uid);
+        peer.name = text(a.name);
+        peer.port = a.port;
+        if (a.base != nullptr)
+            peer.base = a.base;
+        peer.tls = a.has_spki;
+        if (a.has_spki)
+            peer.spki = digest_of(a.spki);
+        if (a.slots != 0)
+            peer.slots = a.slots;
+        peer.servers = servers;
+    }
+};
+
 } // namespace
+
+struct lantern_peer_responder
+{
+    Resource* memory;
+    lantern::DiscoveryResponder responder;
+    std::optional<lantern::String> reply;
+
+    lantern_peer_responder(Resource* resource, lantern::DiscoveryResponder&& made)
+        : memory(resource)
+        , responder(std::move(made))
+    {
+    }
+};
 
 lantern::PeerEndpoint lantern_c::endpoint_of(
     const lantern_peer_endpoint& peer, const lantern_peer_identity* identity) noexcept
@@ -450,6 +490,69 @@ LANTERN_API lantern_status lantern_peer_blob_url(const lantern_peer_endpoint* pe
         return fail(error, url.error());
     *out = give_string(resource.get(), std::move(*url));
     return ok(error);
+}
+
+LANTERN_API lantern_status lantern_peer_txt(const lantern_peer_announcement* announcement,
+    const lantern_allocator* allocator, lantern_strings** out, lantern_error* error)
+{
+    if (out == nullptr || announcement == nullptr)
+        return usage(error, "a NULL argument");
+    *out                              = nullptr;
+    const lantern_peer_announcement a = copy_struct(announcement);
+    if (a.servers == nullptr && a.server_count != 0)
+        return usage(error, "a NULL argument");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    const Announcing announcing(a, lantern::Allocator(resource.get()));
+    // The record says no less than the datagram would: the same checks
+    const auto reply = lantern::peer_reply_text(announcing.peer, lantern::Allocator(resource.get()));
+    if (!reply)
+        return fail(error, reply.error());
+    auto pairs = lantern::peer_txt(announcing.peer, lantern::Allocator(resource.get()));
+    if (!pairs)
+        return fail(error, pairs.error());
+    *out = reinterpret_cast<lantern_strings*>(
+        box_new<lantern::Vector<lantern::String>>(resource.get(), std::move(*pairs)));
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_peer_responder_create(const lantern_peer_announcement* announcement,
+    const lantern_allocator* allocator, lantern_peer_responder** out, lantern_error* error)
+{
+    if (out == nullptr || announcement == nullptr)
+        return usage(error, "a NULL argument");
+    *out                              = nullptr;
+    const lantern_peer_announcement a = copy_struct(announcement);
+    if (a.servers == nullptr && a.server_count != 0)
+        return usage(error, "a NULL argument");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    const Announcing announcing(a, lantern::Allocator(resource.get()));
+    auto made = lantern::DiscoveryResponder::for_peer(announcing.peer, lantern::Allocator(resource.get()));
+    if (!made)
+        return fail(error, made.error());
+    *out = box_new<lantern_peer_responder>(resource.get(), resource.get(), std::move(*made));
+    return ok(error);
+}
+
+LANTERN_API void lantern_peer_responder_free(lantern_peer_responder* responder)
+{
+    unbox(responder);
+}
+
+LANTERN_API bool lantern_peer_responder_reply(
+    lantern_peer_responder* responder, const uint8_t* bytes, size_t size, const char* from, lantern_str* out)
+{
+    if (responder == nullptr || out == nullptr || (bytes == nullptr && size != 0))
+        return false;
+    responder->reply = responder->responder.reply(
+        std::as_bytes(std::span(bytes, bytes == nullptr ? 0 : size)), text(from));
+    if (!responder->reply)
+        return false;
+    *out = view(*responder->reply);
+    return true;
 }
 
 LANTERN_API lantern_status lantern_peer_gate_create(const lantern_grant_key* servers, size_t server_count,

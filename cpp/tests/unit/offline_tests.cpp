@@ -647,6 +647,13 @@ TEST_CASE("offline: what a holder kept counts for the same server alone (L-27.4-
     // A newer version's: read as none, and never written over
     CHECK_FALSE(starts(with("\"schema\":1", "\"schema\":2")));
     CHECK(shelf.home.kept.empty());
+    CHECK(shelf.holder->kept().empty());
+    // The card its server gave it stays with the list
+    shelf.options.kept = kept;
+    shelf.make().set_card("a card");
+    const std::string restarted(std::string_view(shelf.holder->kept()));
+    shelf.options.kept = restarted;
+    CHECK(shelf.make().card() == "a card");
 }
 
 TEST_CASE("offline: what a client keeps comes back whole, or not at all (L-27.6-3)")

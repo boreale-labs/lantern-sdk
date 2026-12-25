@@ -150,6 +150,15 @@ LANTERN_API bool lantern_kept_permit_peers(const lantern_kept_permit* kept)
     return kept != nullptr && kept->kept.peers;
 }
 
+LANTERN_API bool lantern_kept_permit_server(const lantern_kept_permit* kept, lantern_grant_key* out)
+{
+    if (kept == nullptr || out == nullptr)
+        return false;
+    out->uid = kept->kept.uid.c_str();
+    std::memcpy(out->key, kept->kept.key.data(), sizeof(out->key));
+    return true;
+}
+
 LANTERN_API lantern_status lantern_client_permit(lantern_client* client, const lantern_kept_permit* kept,
     const char* platform, const lantern_allocator* allocator, lantern_kept_permit** out, lantern_error* error)
 {
@@ -379,6 +388,19 @@ LANTERN_API void lantern_offline_holder_set_card(lantern_offline_holder* holder,
 {
     if (holder != nullptr)
         holder->holder.set_card(text(card));
+}
+
+LANTERN_API lantern_status lantern_offline_holder_kept(const lantern_offline_holder* holder,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error)
+{
+    if (holder == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    *out = give_string(resource.get(), std::string_view(holder->holder.kept()));
+    return ok(error);
 }
 
 LANTERN_API void lantern_offline_holder_set_enabled(lantern_offline_holder* holder, bool enabled)

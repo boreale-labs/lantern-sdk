@@ -249,7 +249,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `servers`, `path`, `v`, `tls`). It probes for the instance's name and takes `Name (2)`
   when another holds it, announces twice, answers a question on the group, one
   that wants a unicast answer and a one-shot question (RFC 6762 § 6.7), and
-  says goodbye. Both work over the `UdpSocket` the app gives, one datagram at
+  says goodbye. `DiscoveryResponder::for_peer()` answers for such a console the
+  requests that ask for the peers, and those alone. Both work over the `UdpSocket` the app gives, one datagram at
   a time (`serve_once()`, called from the app's loop or thread); the POSIX
   adapter's `UdpServerSocket` binds the port and, for mDNS, joins the group on
   each of the device's addresses (`local_ipv4_addresses()`); an IPv6 socket
@@ -1690,8 +1691,10 @@ handshake and before anything else is sent, ignoring the certificate's dates,
 names and chain; both adapters do. `assess_peer` is the table of § 19.6 on its
 own, tested with `vectors/peer-pinning.json`.
 
-A peer announces itself with `peer_reply_text` (the datagram answering a
-discovery request that asks for peers) and `DnssdResponder::for_peer`; a
+A peer announces itself with `DiscoveryResponder::for_peer` (the datagram,
+`peer_reply_text`, answering a discovery request that asks for peers) and
+`DnssdResponder::for_peer`; an app that announces with the system's own service
+gives it the pairs of `peer_txt`. A
 peer that speaks HTTPS gives `spki`, the SHA-256 of its certificate's SPKI
 (`spki_sha256`), in both, and a plain one gives none. A peer's `uid` is its
 own, in its reply and in the `uid=` of its DNS-SD record (§ 19.5): the browse

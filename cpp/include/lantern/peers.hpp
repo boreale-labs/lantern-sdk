@@ -136,6 +136,11 @@ struct PeerAnnouncement
 // (§ 19.5), within § 4.1's limits: Category::usage for an announcement of
 // another form, such as HTTPS without a fingerprint or plain HTTP with one.
 [[nodiscard]] Result<String> peer_reply_text(const PeerAnnouncement& peer, const Allocator& allocator = {});
+// The TXT pairs of its DNS-SD record, "key=value": what DnssdResponder::for_peer
+// writes, for an app that announces with the system's own service (NsdManager,
+// Bonjour). An error for `tls` without `spki` or the reverse, for a `uid` that
+// is not a UUID, and for a pair above DNS-SD's 255 bytes: 6 servers at most.
+[[nodiscard]] Result<Vector<String>> peer_txt(const PeerAnnouncement& peer, const Allocator& allocator = {});
 // Whether a peer takes the grants of the server of `uid`.
 [[nodiscard]] bool peer_serves(const PeerReply& reply, std::string_view uid) noexcept;
 // <scheme>://<host>:<port><base>/v1/blobs/sha256/<hex>; plain HTTP only to

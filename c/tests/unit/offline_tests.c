@@ -445,6 +445,10 @@ static void a_permit_is_kept_and_read_back(void)
         CHECK(lantern_kept_permit_ends(kept) == NOW + 7 * DAY);
         CHECK(lantern_kept_permit_peers(kept));
         CHECK(strcmp(lantern_kept_permit_account(kept).data, "a_leas-account") == 0);
+        lantern_grant_key server;
+        CHECK(lantern_kept_permit_server(kept, &server));
+        CHECK(strcmp(server.uid, UID) == 0);
+        CHECK(!lantern_kept_permit_server(NULL, &server));
         CHECK(lantern_kept_permit_lists(kept, f.sha256, NOW));
         CHECK(!lantern_kept_permit_lists(kept, f.sha256, NOW + 7 * DAY));
         CHECK(!lantern_kept_permit_lists(kept, f.spki, NOW));
@@ -554,6 +558,10 @@ static void a_console_lends_on_a_permit(void)
         lantern_offline_holder_set_card(f.holder, lantern_string_view(card).data);
         CHECK_CALL(downloads(&f, kept, true, &error), LANTERN_OK, &error);
         CHECK(f.permits_sent == 1);
+        lantern_string* state = NULL;
+        CHECK_CALL(lantern_offline_holder_kept(f.holder, &f.allocator, &state, &error), LANTERN_OK, &error);
+        CHECK(strstr(lantern_string_view(state).data, lantern_string_view(card).data) != NULL);
+        lantern_string_free(state);
         f.up = true;
         CHECK_CALL(lantern_client_drop_card(f.client, &error), LANTERN_OK, &error);
         CHECK(strcmp(f.shared, "DELETE ") == 0);
@@ -561,6 +569,58 @@ static void a_console_lends_on_a_permit(void)
         lantern_kept_permit_free(kept);
     }
     attic_close(&f);
+}
+
+/* § 19.5: what the app gives to the system's discovery, or answers itself */
+static void a_device_that_shares_says_so(void)
+{
+    lantern_error error            = LANTERN_INIT(lantern_error);
+    const char* servers[]          = { UID };
+    lantern_peer_announcement says = LANTERN_INIT(lantern_peer_announcement);
+    says.uid                       = PEER;
+    says.name                      = "Pocket phone";
+    says.port                      = 9443;
+    says.has_spki                  = true;
+    memset(says.spki, 0xab, sizeof(says.spki));
+    says.servers      = servers;
+    says.server_count = 1;
+
+    lantern_strings* txt = NULL;
+    CHECK_CALL(lantern_peer_txt(&says, NULL, &txt, &error), LANTERN_OK, &error);
+    CHECK(lantern_strings_count(txt) == 6);
+    CHECK(strcmp(lantern_strings_at(txt, 0).data, "uid=" PEER) == 0);
+    CHECK(strcmp(lantern_strings_at(txt, 1).data, "servers=" UID) == 0);
+    CHECK(strcmp(lantern_strings_at(txt, 2).data, "path=/lantern") == 0);
+    CHECK(strcmp(lantern_strings_at(txt, 4).data, "tls=1") == 0);
+    lantern_strings_free(txt);
+
+    lantern_peer_responder* responder = NULL;
+    CHECK_CALL(lantern_peer_responder_create(&says, NULL, &responder, &error), LANTERN_OK, &error);
+    const lantern_str asks = lantern_discovery_request_peers();
+    lantern_str reply      = { NULL, 0 };
+    CHECK(lantern_peer_responder_reply(
+        responder, (const uint8_t*)asks.data, asks.size, "192.168.1.30", &reply));
+    lantern_peer_reply* read = NULL;
+    CHECK_CALL(lantern_read_peer_datagram((const uint8_t*)reply.data, reply.size, NULL, &read, &error),
+        LANTERN_OK, &error);
+    CHECK(lantern_peer_serves(read, UID));
+    lantern_peer_reply_free(read);
+    /* Neither a server's request, nor a global address */
+    const lantern_str plain = lantern_discovery_request();
+    CHECK(!lantern_peer_responder_reply(
+        responder, (const uint8_t*)plain.data, plain.size, "192.168.1.30", &reply));
+    CHECK(!lantern_peer_responder_reply(
+        responder, (const uint8_t*)asks.data, asks.size, "203.0.113.4", &reply));
+    lantern_peer_responder_free(responder);
+
+    says.name = NULL;
+    CHECK(lantern_peer_txt(&says, NULL, &txt, &error) == LANTERN_ERROR_USAGE);
+    CHECK(txt == NULL);
+    CHECK(lantern_peer_responder_create(&says, NULL, &responder, &error) == LANTERN_ERROR_USAGE);
+    CHECK(responder == NULL);
+    CHECK(lantern_peer_txt(NULL, NULL, &txt, &error) == LANTERN_ERROR_USAGE);
+    CHECK(!lantern_peer_responder_reply(NULL, NULL, 0, NULL, &reply));
+    lantern_peer_responder_free(NULL);
 }
 
 static void what_erases_a_permit(void)
@@ -589,6 +649,7 @@ static void null_arguments_are_told(void)
     CHECK(lantern_client_find_index(NULL, NULL, NULL, &error) == LANTERN_ERROR_USAGE);
     CHECK(lantern_client_drop_card(NULL, &error) == LANTERN_ERROR_USAGE);
     CHECK(!lantern_offline_holder_follow(NULL));
+    CHECK(lantern_offline_holder_kept(NULL, NULL, NULL, &error) == LANTERN_ERROR_USAGE);
     CHECK(lantern_kept_permit_account(NULL).data != NULL);
     lantern_client_ask_withdrawn(NULL, NULL);
     lantern_withdrawn_answer_set(NULL, 200, NULL, 0, NULL);
@@ -605,6 +666,7 @@ const test_case offline_tests[] = {
     { "offline: a file while the server is away", a_file_while_the_server_is_away },
     { "offline: a mirror that shows another key", a_mirror_that_shows_another_key },
     { "offline: a console lends on a permit", a_console_lends_on_a_permit },
+    { "offline: a device that shares says so", a_device_that_shares_says_so },
     { "offline: what erases a permit", what_erases_a_permit },
     { "offline: NULL arguments are told", null_arguments_are_told },
 };

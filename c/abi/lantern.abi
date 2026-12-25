@@ -227,7 +227,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 52
+define LANTERN_C_API_VERSION: 53
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -953,6 +953,7 @@ function lantern_kept_permit_free: void lantern_kept_permit_free(lantern_kept_pe
 function lantern_kept_permit_lists: bool lantern_kept_permit_lists(const lantern_kept_permit*kept, const uint8_t sha256[32], int64_t now)
 function lantern_kept_permit_peers: bool lantern_kept_permit_peers(const lantern_kept_permit*kept)
 function lantern_kept_permit_read: lantern_status lantern_kept_permit_read(const char*json, size_t size, const lantern_allocator*allocator, lantern_kept_permit**out, lantern_error*error)
+function lantern_kept_permit_server: bool lantern_kept_permit_server(const lantern_kept_permit*kept, lantern_grant_key*out)
 function lantern_kept_permit_write: lantern_status lantern_kept_permit_write(const lantern_kept_permit*kept, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_kept_rankings_at: bool lantern_kept_rankings_at(const lantern_kept_rankings*rankings, lantern_ranking ranking, size_t index, lantern_ranked_game*out)
 function lantern_kept_rankings_count: size_t lantern_kept_rankings_count(const lantern_kept_rankings*rankings, lantern_ranking ranking)
@@ -1125,6 +1126,7 @@ function lantern_offline_file_sink_add: lantern_status lantern_offline_file_sink
 function lantern_offline_holder_create: lantern_status lantern_offline_holder_create(const lantern_offline_holder_options*options, const lantern_offline_home_callbacks*home, lantern_clock*clock, const lantern_allocator*allocator, lantern_offline_holder**out, lantern_error*error)
 function lantern_offline_holder_follow: bool lantern_offline_holder_follow(lantern_offline_holder*holder)
 function lantern_offline_holder_free: void lantern_offline_holder_free(lantern_offline_holder*holder)
+function lantern_offline_holder_kept: lantern_status lantern_offline_holder_kept(const lantern_offline_holder*holder, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
 function lantern_offline_holder_set_card: void lantern_offline_holder_set_card(lantern_offline_holder*holder, const char*card)
 function lantern_offline_holder_set_enabled: void lantern_offline_holder_set_enabled(lantern_offline_holder*holder, bool enabled)
 function lantern_offline_mirror_sink_add: lantern_status lantern_offline_mirror_sink_add(lantern_offline_mirror_sink*sink, const char*url, const uint8_t*spki)
@@ -1220,6 +1222,9 @@ function lantern_peer_reply_get_slots: bool lantern_peer_reply_get_slots(const l
 function lantern_peer_reply_get_spki: bool lantern_peer_reply_get_spki(const lantern_peer_reply*value, uint8_t out[32])
 function lantern_peer_reply_get_tls: bool lantern_peer_reply_get_tls(const lantern_peer_reply*value, bool*out)
 function lantern_peer_reply_get_uid: lantern_str lantern_peer_reply_get_uid(const lantern_peer_reply*value)
+function lantern_peer_responder_create: lantern_status lantern_peer_responder_create(const lantern_peer_announcement*announcement, const lantern_allocator*allocator, lantern_peer_responder**out, lantern_error*error)
+function lantern_peer_responder_free: void lantern_peer_responder_free(lantern_peer_responder*responder)
+function lantern_peer_responder_reply: bool lantern_peer_responder_reply(lantern_peer_responder*responder, const uint8_t*bytes, size_t size, const char*from, lantern_str*out)
 function lantern_peer_serves: bool lantern_peer_serves(const lantern_peer_reply*reply, const char*uid)
 function lantern_peer_state_name: const char*lantern_peer_state_name(lantern_peer_state state)
 function lantern_peer_state_words: const char*lantern_peer_state_words(lantern_peer_state state, bool has_uid)
@@ -1227,6 +1232,7 @@ function lantern_peer_trust_create: lantern_status lantern_peer_trust_create(con
 function lantern_peer_trust_end_transfer: void lantern_peer_trust_end_transfer(lantern_peer_trust*trust)
 function lantern_peer_trust_free: void lantern_peer_trust_free(lantern_peer_trust*trust)
 function lantern_peer_trust_last_state: bool lantern_peer_trust_last_state(const lantern_peer_trust*trust, lantern_peer_state*out)
+function lantern_peer_txt: lantern_status lantern_peer_txt(const lantern_peer_announcement*announcement, const lantern_allocator*allocator, lantern_strings**out, lantern_error*error)
 function lantern_pick_for_console: const lantern_package*lantern_pick_for_console(const lantern_homebrew*entry, const char*mine)
 function lantern_pick_package: lantern_status lantern_pick_package(const lantern_homebrew*entry, const char*device_arch, const lantern_package**out, lantern_error*error)
 function lantern_pickup_console_free: void lantern_pickup_console_free(lantern_pickup_console*value)
@@ -2017,6 +2023,7 @@ opaque lantern_pairing_token
 opaque lantern_peer_answer
 opaque lantern_peer_gate
 opaque lantern_peer_reply
+opaque lantern_peer_responder
 opaque lantern_peer_trust
 opaque lantern_pickup
 opaque lantern_pickup_console
@@ -2223,6 +2230,7 @@ struct lantern_page_query: size_t struct_size; uint32_t page_size; const char*cu
 struct lantern_pairing_info: size_t struct_size; const char*poll; const char*id; const char*code; const char*device; const char*const*scopes; size_t scope_count; bool has_key; uint8_t key[32]; int64_t created; int64_t expires; uint32_t interval; lantern_pairing_state state; const char*user; const char*const*granted; size_t granted_count; const char*token; bool has_token_lifetime; int64_t token_lifetime; bool has_polled; int64_t polled; const lantern_client_app_input*app
 struct lantern_pairing_options: size_t struct_size; const char*device; const char*const*scopes; size_t scope_count; const char*invitation; bool bearer_only; const lantern_client_app_input*app
 struct lantern_pairing_poll_info: size_t struct_size; lantern_pairing_poll_kind kind; int64_t retry_after; const char*token; const char*const*scopes; size_t scope_count; bool bound; bool has_token_lifetime; int64_t token_lifetime
+struct lantern_peer_announcement: size_t struct_size; const char*uid; const char*name; uint16_t port; const char*base; bool has_spki; uint8_t spki[32]; uint32_t slots; const char*const*servers; size_t server_count
 struct lantern_peer_endpoint: size_t struct_size; const char*host; uint16_t port; const char*base; bool tls
 struct lantern_peer_identity: size_t struct_size; const char*uid; bool has_spki; uint8_t spki[32]
 struct lantern_peer_limits: size_t struct_size; uint32_t slots; uint32_t per_second; const char*base

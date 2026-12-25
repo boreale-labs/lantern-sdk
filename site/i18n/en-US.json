@@ -68,7 +68,7 @@
   "a_ready": "Yes, if you can follow its changes: until 1.0, a new version may rename or change calls. Each release says what changed.",
   "changelog": "What changed",
   "q_mobile": "Can I write an iPhone or Android app with it?",
-  "a_mobile": "Yes. The C version is made for Swift and Kotlin, and the Dart one works with Flutter.",
+  "a_mobile": "Yes. The C version is made for Swift and Kotlin, and the Dart one works with Flutter. In Swift and Kotlin, a phone can also give its files to the consoles nearby while the server is away.",
   "q_games": "Does it come with games?",
   "a_games": "No. It reads and serves the library of whoever runs the server, and holds none. The games on this page are made up.",
   "q_other": "What if my language is not here?",

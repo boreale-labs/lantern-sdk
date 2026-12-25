@@ -68,7 +68,7 @@
   "a_ready": "Ja, als je de wijzigingen kunt volgen: tot 1.0 kan een nieuwe versie aanroepen hernoemen of veranderen. Elke versie zegt wat er is veranderd.",
   "changelog": "Wat er is veranderd",
   "q_mobile": "Kan ik er een app voor iPhone of Android mee schrijven?",
-  "a_mobile": "Ja. De C-versie is gemaakt voor Swift en Kotlin, en die in Dart werkt met Flutter.",
+  "a_mobile": "Ja. De C-versie is gemaakt voor Swift en Kotlin, en die in Dart werkt met Flutter. In Swift en Kotlin kan een telefoon ook zijn bestanden aan de consoles in de buurt geven terwijl de server weg is.",
   "q_games": "Zitten er spellen bij?",
   "a_games": "Nee. De SDK leest en levert de bibliotheek van wie de server draait, en bevat er zelf geen. De spellen op deze pagina zijn verzonnen.",
   "q_other": "En als mijn taal er niet bij zit?",
