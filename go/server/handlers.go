@@ -459,6 +459,16 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) *Problem {
 		if p := s.sayPace(w, r, file); p != nil {
 			return p
 		}
+		if status, first, last := rangeOf(r, file); status != http.StatusRequestedRangeNotSatisfiable && last >= first {
+			slow, p := s.inLine(r, file, last-first+1)
+			if p != nil {
+				w.Header().Del(lantern.PaceHeader)
+				return p
+			}
+			if slow && w.Header().Get(lantern.PaceHeader) == "" { // what the application says of it goes first
+				w.Header().Set(lantern.PaceHeader, lantern.PaceBusy)
+			}
+		}
 		// noted as the answer begins, so that a client that has read the file finds it in its activity
 		w = &noting{ResponseWriter: w, note: func() { s.noteDownload(r, id) }}
 	}

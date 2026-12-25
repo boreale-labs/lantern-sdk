@@ -91,7 +91,7 @@ func chunksWithin(plan []lantern.PlanEntry, start, end int64) []lantern.ChunkEnt
 //
 // A maintenance of the server (SPEC.md § 4.4) is none of these: it is waited for as Options.OnMaintenance says; without
 // it the error is lantern.ErrInMaintenance, and what was put together stays at path+".part", which counts as one more
-// seed of the next call.
+// seed of the next call. This device's turn (§ 25) is waited for as Options.OnQueue says, the same.
 func (c *Client) DownloadWithSeeds(ctx context.Context, app *lantern.App, path string, seeds [][]byte, progress func(done, total int64)) (*DeltaReport, error) {
 	return c.DownloadWithSeedsVia(ctx, app, path, seeds, Sources{}, progress)
 }
@@ -222,7 +222,7 @@ func (c *Client) deltaDownload(ctx context.Context, app *lantern.App, path strin
 	if err != nil {
 		out.Close()
 	}
-	if errors.Is(err, lantern.ErrInMaintenance) {
+	if errors.Is(err, lantern.ErrInMaintenance) || errors.Is(err, lantern.ErrQueued) {
 		return nil, err // what is there is a seed of the next call
 	}
 	if err != nil {

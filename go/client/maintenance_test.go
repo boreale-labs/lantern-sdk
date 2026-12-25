@@ -37,16 +37,27 @@ type bench struct {
 	m   *server.Maintenance
 	lib *server.MemoryLibrary
 	c   *client.Client
+	// line is the server's line for its files, nil without one.
+	line *demo.Line
+	s    *server.Server
 
-	mu     sync.Mutex
-	at     time.Time
-	slept  time.Duration
-	asked  []string
-	ranges []string // of the files
-	before func(path string)
+	mu      sync.Mutex
+	at      time.Time
+	slept   time.Duration
+	asked   []string
+	ranges  []string // of the files
+	before  func(path string)
+	said    []string // the Lantern-Queue of the files
+	onSleep func()
 }
 
 func newBench(t *testing.T, opts client.Options, library ...server.MemoryOption) *bench {
+	t.Helper()
+	return newBenchOf(t, opts, false, library...)
+}
+
+// newBenchOf is newBench, whose server has a line for its files of one turn and two passes when lined.
+func newBenchOf(t *testing.T, opts client.Options, lined bool, library ...server.MemoryOption) *bench {
 	t.Helper()
 	b := &bench{t: t, at: time.Now(), lib: server.NewMemoryLibrary(demo.Base, library...)}
 	if _, err := b.lib.AddAppBytes(lantern.App{Platform: "switch", TitleID: "0100AB1200010000", AppID: "0100AB1200010000", Type: "base", Format: "nsp"}, sourced); err != nil {
@@ -69,12 +80,18 @@ func newBench(t *testing.T, opts client.Options, library ...server.MemoryOption)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if b.s = s; lined {
+		b.line = demo.NewLine(1, 2, b.now)
+		b.line.Tell = s.TurnCame
+		s.SetQueue(b.line)
+	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, demo.Base+"/v1")
 		b.mu.Lock()
 		b.asked = append(b.asked, path)
 		if strings.HasPrefix(path, "/files/") {
 			b.ranges = append(b.ranges, r.Header.Get("Range"))
+			b.said = append(b.said, r.Header.Get(lantern.QueueHeader))
 		}
 		before := b.before
 		b.mu.Unlock()
@@ -100,11 +117,16 @@ func (b *bench) client(opts client.Options) *client.Client {
 		b.t.Fatal(err)
 	}
 	c.ClockOfMaintenanceForTest(b.now)
+	c.ClockOfLineForTest(b.now)
 	c.SleepForTest(func(ctx context.Context, d time.Duration) error {
 		b.mu.Lock()
-		defer b.mu.Unlock()
 		b.slept += d
 		b.at = b.at.Add(d)
+		onSleep := b.onSleep
+		b.mu.Unlock()
+		if onSleep != nil {
+			onSleep()
+		}
 		return ctx.Err()
 	})
 	return c

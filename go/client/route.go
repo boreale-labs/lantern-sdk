@@ -168,6 +168,7 @@ type route struct {
 	renewAt time.Time
 
 	unanswered bool // a maintenance kept the server from giving a grant: it is asked again once it is over
+	gaveUp     bool // the application does not wait for its turn
 	begun      bool // the server began to send the file: it goes on for as long as it answers, maintenance or not
 
 	first []string // the sources measured, their loads, and those still to measure
@@ -304,9 +305,18 @@ func (r *route) fromTheServer() *origin {
 				return nil, err
 			}
 		}
+		who := new(taker)
+		defer r.c.line.release(who)
+		if r.gaveUp, err = r.c.waitTurn(ctx, who, r.app.SHA256, target); err != nil { // each range: a turn may end between two
+			return nil, err
+		}
 		h := http.Header{"Accept-Encoding": {"identity"}, "Range": {byteRange(start, end)}}
+		r.c.sayWaits(h, target)
 		resp, err := r.c.stream(ctx, &call{method: http.MethodGet, rawURL: target, headers: h, what: "file"})
-		r.begun = r.begun || err == nil
+		if err == nil {
+			r.begun = true
+			r.c.line.served(who)
+		}
 		return resp, err
 	}}
 }
@@ -440,7 +450,7 @@ func (r *route) mayChange() bool {
 // passed by until then, the server too, which is waited for; any other gives nothing more of this file, and nothing
 // of any other for an hour when it gave other bytes than the server's; a 403 first asks for another grant, once. It
 // gives err back when the server was the one: nothing comes after it. A maintenance of the server's is waited for as
-// Options.OnMaintenance says.
+// Options.OnMaintenance says, and this device's turn as Options.OnQueue does.
 func (r *route) failed(ctx context.Context, o *origin, err error) error {
 	if said := inMaintenance(err); o.server() && said != nil {
 		if err := r.c.waitOver(ctx, r.app.SHA256, o.url, said); err != nil {
@@ -451,6 +461,12 @@ func (r *route) failed(ctx context.Context, o *origin, err error) error {
 			r.renew(ctx)
 		}
 		return nil
+	}
+	if o.server() && errors.Is(err, lantern.ErrQueued) && r.c.queues(o.url) {
+		if r.gaveUp {
+			return err
+		}
+		return nil // asked again, it waits first
 	}
 	if r.holds(o, err) {
 		return nil

@@ -38,5 +38,8 @@ func (c *Client) ShiftClockForTest(by time.Duration) {
 	c.clockOffset += by
 }
 
+// ClockOfLineForTest replaces the clock that times the line for the server's files.
+func (c *Client) ClockOfLineForTest(now func() time.Time) { c.line.clock = now }
+
 // ClockOfMaintenanceForTest replaces the clock that times a maintenance of the server.
 func (c *Client) ClockOfMaintenanceForTest(now func() time.Time) { c.waiting.clock = now }

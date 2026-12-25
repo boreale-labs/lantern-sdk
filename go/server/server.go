@@ -18,7 +18,7 @@
 // (Options.GrantKey: grants, the mirrors of an app, and those Options.Sources names in a grant), `account` (an Accounts that implements DeviceKeeper, with
 // Options.Activity), `messages` (Options.Messages), `telemetry` (Options.Telemetry, once
 // Options.TelemetrySettings names a use), `sync` (Options.Sync: a SyncStore, NewMemorySync is one)
-// and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks or WithFixedChunks), the rating caps that hide what a
+// `queue` (Options.Queue: a FileLine) and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks or WithFixedChunks), the rating caps that hide what a
 // token's cap hides (SPEC.md § 5.6), and, with Options.Accounts, who may read it:
 //
 //   - without Accounts, everyone, anonymously: the scope `library` for all, no token, no pairing. A
@@ -208,6 +208,10 @@ type Options struct {
 	// while; every stream hears when it begins, changes and ends. A host that adds routes of its own asks
 	// Server.CheckOpen first.
 	Maintenance *Maintenance
+	// Queue is the application's line for the files of the library, which offers `queue` (SPEC.md § 25): asked before the
+	// bytes of an app or of a homebrew are sent, it says who waits. Server.TurnCame tells a device that its turn has come,
+	// and Server.SetQueue changes the line while the server runs. A server without one sends the files as they are asked.
+	Queue FileLine
 }
 
 const hstsMin = 15552000
@@ -290,6 +294,7 @@ type Server struct {
 	pace          Pacer
 	sync          SyncStore
 	maintenance   *Maintenance
+	queue         atomic.Pointer[FileLine]
 }
 
 // New is a server over lib.
@@ -359,6 +364,7 @@ func New(lib Library, opts Options) (*Server, error) {
 	s.cursors = &cursors{sealer: newSealer(opts.Secret), lifetime: lifetime, now: now}
 	s.cheatWrites = opts.CheatWrites
 	s.now = now
+	s.SetQueue(opts.Queue)
 	if s.maintenance = opts.Maintenance; s.maintenance == nil {
 		s.maintenance = NewMaintenance(now)
 	}
@@ -502,6 +508,8 @@ var routes = []route{
 	{"library", []string{"apps"}, []string{"GET", "HEAD"}, (*Server).handleApps},
 	{"library", []string{"apps", "missing"}, []string{"POST"}, (*Server).handleMissing},
 	{"library", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},
+	{"queue", []string{"queue"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleQueue},
+	{"queue", []string{"queue", "pass"}, []string{"PUT"}, (*Server).handleQueuePass},
 	{"changes", []string{"changes"}, []string{"GET", "HEAD"}, (*Server).handleChanges},
 	{"events", []string{"changes"}, []string{"GET", "HEAD"}, (*Server).handleLongPoll},
 	{"events", []string{"events"}, []string{"GET"}, (*Server).handleEvents},

@@ -96,7 +96,7 @@ type ChangeSource interface {
 // eventScopes are the scopes each event asks for (SPEC.md § 18.2); `ready`, `maintenance` and `shutdown` go to every stream.
 var eventScopes = map[string]string{
 	"library": "library", "request": "requests", "save": "saves", "pairing": "admin", "sync": "sync.read",
-	"message": "messages",
+	"message": "messages", "turn": "library",
 }
 
 // waitingEvent is an event the store has not kept yet, and what makes its id.
@@ -443,6 +443,17 @@ func (s *Server) eventStart(r *http.Request, since string) (int64, string, *Prob
 	return last, s.eventID(tok.E, tok.N, last), nil
 }
 
+// sees is canSee, a turn being told to its own device alone.
+func (s *Server) sees(r *http.Request, c *caller, platform string, hide func(platform, titleID string) bool, rec *StoredEvent) (map[string]any, bool) {
+	if rec.Event != "turn" {
+		return canSee(c, platform, hide, rec)
+	}
+	if !slices.Contains(c.scopes, rec.Scope) {
+		return nil, false
+	}
+	return turnFor(s.lineCaller(r, c).Key, rec)
+}
+
 // hideFor is what the caller's rating cap hides, read when an event needs it.
 func (s *Server) hideFor(r *http.Request, c *caller) func(platform, titleID string) bool {
 	var hide func(string, string) bool
@@ -565,7 +576,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 		}
 		for _, e := range kept {
 			last, lastID = e.Seq, e.ID
-			if data, ok := canSee(c, platform, hide, &e); ok {
+			if data, ok := s.sees(r, c, platform, hide, &e); ok {
 				out = append(out, sseEvent(e.ID, e.Event, data)...)
 			}
 		}
@@ -650,7 +661,7 @@ func (s *Server) handleLongPoll(w http.ResponseWriter, r *http.Request) *Problem
 			if e.Event == "ready" || e.Event == "shutdown" {
 				continue
 			}
-			if data, ok := canSee(c, platform, hide, &e); ok {
+			if data, ok := s.sees(r, c, platform, hide, &e); ok {
 				found = append(found, map[string]any{"id": e.ID, "event": e.Event, "data": data})
 			}
 		}

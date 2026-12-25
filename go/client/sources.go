@@ -268,7 +268,7 @@ type Sources struct {
 //
 // A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are; what only the server gives is waited for as
 // Options.OnMaintenance says. Without it the error is lantern.ErrInMaintenance, and the next call goes on from what is
-// kept.
+// kept. The bytes that the server itself gives wait for this device's turn (§ 25) as Options.OnQueue says.
 func (c *Client) DownloadVia(ctx context.Context, app *lantern.App, path string, src Sources, progress func(done, total int64)) (string, error) {
 	if err := c.checkSystem(ctx, app); err != nil {
 		return "", err

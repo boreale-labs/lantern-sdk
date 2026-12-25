@@ -39,6 +39,7 @@ var (
 	ErrServer             = errors.New("lantern: server error (5xx)")
 	ErrUnavailable        = errors.New("lantern: unavailable (503)")
 	ErrInMaintenance      = errors.New("lantern: the server is in maintenance (503)")
+	ErrQueued             = errors.New("lantern: the file waits for its turn (503)")
 	ErrNewerSchema        = errors.New("lantern: a document of a newer schema")
 	ErrIntegrity          = errors.New("lantern: a download that is not what its document says")
 	ErrTransport          = errors.New("lantern: transport failed")
@@ -50,7 +51,8 @@ var (
 )
 
 // Problem errors form a tree: AccountFrozen is a Forbidden; the signature errors are Unauthorized
-// and SignatureRefused; Unavailable is a ServerError. InMaintenance is neither: it is no failure.
+// and SignatureRefused; Unavailable is a ServerError. InMaintenance and Queued are
+// neither: they are no failure.
 var parents = map[error][]error{
 	ErrSignatureRefused:  {ErrUnauthorized},
 	ErrSignatureRequired: {ErrSignatureRefused},
@@ -81,6 +83,10 @@ const DetailLimit = 512
 // always set, as RetryAfter is: in how many seconds the client asks again. It is no failure, and not shown as one: keep
 // the token, the pinned key, the queue and the library kept (L-4.4-15). A client that knows of a maintenance gives it
 // without asking the server (L-4.4-16).
+//
+// ErrQueued (SPEC.md § 25) says that a file waits for its turn, and Queue where this device stands. It is no failure either
+// (L-25.5-1): a client with an Options.OnQueue waits by itself, and gives it only when that says to stop; what is already
+// there is kept, and the next call goes on from it.
 type ProblemError struct {
 	Status     int
 	Code       string
@@ -89,9 +95,11 @@ type ProblemError struct {
 	Pace       *Pace
 	// Maintenance is the server's, for ErrInMaintenance alone.
 	Maintenance *Maintenance
-	Problem     *Problem
-	Headers     map[string]string
-	Kind        error
+	// Queue is where this device stands in the line for files, for ErrQueued alone, which always waits.
+	Queue   *QueuePlace
+	Problem *Problem
+	Headers map[string]string
+	Kind    error
 }
 
 func (e *ProblemError) Error() string {
@@ -186,6 +194,10 @@ func NewProblemError(status int, body []byte, headers map[string]string) *Proble
 	}
 	if errors.Is(e.Kind, ErrUnavailable) && e.Code == "maintenance" {
 		e.inMaintenance()
+	}
+	if errors.Is(e.Kind, ErrUnavailable) && e.Code == "queued" {
+		e.Kind, e.Queue = ErrQueued, readQueued(e.Problem.Queue, e.RetryAfter)
+		e.RetryAfter = int(*e.Queue.Retry)
 	}
 	return e
 }

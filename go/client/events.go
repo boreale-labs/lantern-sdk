@@ -277,6 +277,9 @@ func (s *EventStream) once(ctx context.Context, yield func(*lantern.ServerEvent,
 			if ev.Event == "maintenance" {
 				s.c.waiting.announced(ev.Data["spread"])
 			}
+			if ev.Event == "turn" { // the files that wait are asked for now (L-25.5-2)
+				s.c.line.turnCame()
+			}
 			if !yield(ev, nil) {
 				return nil, true
 			}
@@ -332,6 +335,9 @@ func (c *Client) PollEvents(ctx context.Context, since string, wait time.Duratio
 	for _, ev := range changes.Events {
 		if ev.Event == "maintenance" && ev.Data.Schema <= lantern.Schema {
 			c.waiting.announced(json.Number(ev.Data.Extra["spread"]))
+		}
+		if ev.Event == "turn" && ev.Data.Schema <= lantern.Schema {
+			c.line.turnCame()
 		}
 	}
 	return changes, nil

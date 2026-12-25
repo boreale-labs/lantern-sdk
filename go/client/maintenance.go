@@ -159,12 +159,15 @@ func (c *Client) heldBack() *lantern.ProblemError {
 	return e
 }
 
-// refusal is the error of an answer of the server's own; its maintenance is kept when it says one. A mirror's or a
+// refusal is the error of an answer of the server's own; its maintenance, or this device's place, is kept when it says one. A mirror's or a
 // peer's is never the server's.
 func (c *Client) refusal(status int, body []byte, h http.Header) *lantern.ProblemError {
 	err := lantern.NewProblemError(status, body, flat(h))
 	if errors.Is(err, lantern.ErrInMaintenance) {
 		c.waiting.keep(err.Maintenance)
+	}
+	if errors.Is(err, lantern.ErrQueued) {
+		c.line.said(err.Queue)
 	}
 	return err
 }

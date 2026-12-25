@@ -402,7 +402,7 @@ func (c *Client) save(ctx context.Context, r *route, path string, progress func(
 	}
 	if err != nil {
 		out.Close()
-		if errors.Is(err, lantern.ErrIntegrity) || index == nil && !errors.Is(err, lantern.ErrInMaintenance) {
+		if errors.Is(err, lantern.ErrIntegrity) || index == nil && !errors.Is(err, lantern.ErrInMaintenance) && !errors.Is(err, lantern.ErrQueued) {
 			os.Remove(part)
 		}
 		return "", err

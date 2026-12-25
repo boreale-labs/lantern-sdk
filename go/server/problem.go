@@ -38,6 +38,8 @@ type Problem struct {
 	Language string
 	// Maintenance is the server's, for the code `maintenance` (SPEC.md § 4.4): Server.CheckOpen gives it.
 	Maintenance *lantern.Maintenance
+	// Queue is where the caller's device stands, for the code `queued` (SPEC.md § 25.1).
+	Queue *lantern.QueuePlace
 }
 
 // NewProblem is an error with status and code, and detail for people.
@@ -69,7 +71,7 @@ func (p *Problem) Document() lantern.Problem {
 	}
 	kind := problemType + strings.ReplaceAll(p.Code, "_", "-")
 	language := p.language()
-	doc := lantern.Problem{Schema: lantern.Schema, Type: &kind, Status: int64(p.Status), Code: p.Code, Language: &language, Maintenance: p.Maintenance}
+	doc := lantern.Problem{Schema: lantern.Schema, Type: &kind, Status: int64(p.Status), Code: p.Code, Language: &language, Maintenance: p.Maintenance, Queue: p.Queue}
 	if title != "" {
 		doc.Title = &title
 	}

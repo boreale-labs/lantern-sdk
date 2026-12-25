@@ -149,6 +149,9 @@ func run(addr, cert, key, discovery, dnssd, mirror string, multicast bool, acc a
 	if err != nil {
 		return err
 	}
+	if line, ok := opts.Queue.(*demo.Line); ok {
+		line.Tell = s.TurnCame
+	}
 	mux := http.NewServeMux()
 	for _, p := range s.Patterns() {
 		mux.Handle(p, s)

@@ -133,6 +133,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "messages": ["Messages", "SendMessage", "MarkMessagesRead", "RemoveMessage", "AdminMessages", "SendAdminMessage"],
         "app_backups": ["AppBackups", "AppBackupsOpen", "SendAppBackup", "OpenAppBackup", "DeleteAppBackup", "DeleteAppBackups"],
         "telemetry": ["PlanTelemetry", "SendTelemetry", "Telemetry", "TelemetryEntry", "StopTelemetry", "StopAllTelemetry"],
+        "queue": ["QueuePlace", "UseQueuePass", "LeaveQueue"],
     },
     # The Dart client grows by slice (plans/lantern/sdk-dart.md of the workbench): a family appears with its calls.
     "Dart": {
