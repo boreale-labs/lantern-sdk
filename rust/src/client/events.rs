@@ -170,6 +170,9 @@ impl<T: Transport> Client<T> {
             if event.event == "maintenance" {
                 self.announced(event.data.get("spread"));
             }
+            if event.event == "turn" {
+                self.turn().came();
+            }
         }
         Ok(changes)
     }
@@ -452,6 +455,9 @@ impl<T: Transport> EventStream<'_, T> {
             if let Some(event) = self.state.pending.pop_front() {
                 if event.event == "maintenance" {
                     self.client.announced(event.data.get("spread"));
+                }
+                if event.event == "turn" {
+                    self.client.turn().came();
                 }
                 return Some(Ok(event));
             }

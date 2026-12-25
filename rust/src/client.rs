@@ -41,6 +41,7 @@ mod downloads;
 mod events;
 mod homebrew;
 mod library;
+mod line;
 mod maintenance;
 mod messages;
 mod pace;
@@ -59,6 +60,7 @@ pub use delta::DeltaReport;
 pub use events::{EventStream, EventsOptions, StopHandle, events_of};
 pub use homebrew::HomebrewOptions;
 pub use library::{AppsOptions, MissingOptions};
+pub use line::Turn;
 pub use messages::AdminMessagesOptions;
 pub use pace::{Heard, PaceWatch};
 pub use saves::{SaveMeta, UploadState};
@@ -220,6 +222,7 @@ pub struct Client<T: Transport> {
     last_spki: Option<String>,
     deprecations: Vec<Deprecation>,
     waiting: maintenance::Waiting,
+    line: line::Line,
     options: ClientOptions,
 }
 
@@ -268,6 +271,7 @@ impl<T: Transport> Client<T> {
             last_spki: None,
             deprecations: Vec::new(),
             waiting: maintenance::Waiting::default(),
+            line: line::Line::default(),
             options,
         })
     }
@@ -313,8 +317,9 @@ impl<T: Transport> Client<T> {
         }
         self.token = token.map(str::to_owned);
         self.key = if token.is_some() { key } else { None };
-        // What the server says of a maintenance is for each caller.
+        // What the server says of a maintenance, and of a place, is for each caller.
         self.waiting.keep(None, (self.options.clock)());
+        self.line.keep(None, (self.options.clock)());
         Ok(())
     }
 

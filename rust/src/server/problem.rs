@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::documents::SCHEMA;
-use crate::generated::models::{Maintenance, Problem as ProblemDocument};
+use crate::generated::models::{Maintenance, Problem as ProblemDocument, QueuePlace};
 
 /// The language of the server's own texts, the titles and details of errors
 /// (SPEC.md § 2.2): English.
@@ -50,6 +50,8 @@ pub struct Problem {
     /// The server's maintenance, for the code `maintenance` (SPEC.md § 4.4):
     /// [`Server::check_open`](super::Server::check_open) gives it.
     pub maintenance: Option<Box<SaidMaintenance>>,
+    /// Where the caller's device stands, for the code `queued` (SPEC.md § 25.1).
+    pub queue: Option<Box<QueuePlace>>,
 }
 
 /// A server's maintenance, as the [`Problem`] of a route it closes says it.
@@ -73,6 +75,7 @@ impl Problem {
             detail: detail.to_owned(),
             headers: Vec::new(),
             maintenance: None,
+            queue: None,
         }
     }
 
@@ -152,7 +155,7 @@ impl Problem {
             code: self.code.clone(),
             language: Some(self.language().to_owned()),
             maintenance: self.maintenance.as_ref().map(|said| said.document.clone()),
-            queue: None,
+            queue: self.queue.as_deref().cloned(),
             extra: serde_json::Map::new(),
         }
     }

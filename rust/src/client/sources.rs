@@ -38,6 +38,7 @@ use crate::transport::{Headers, Request, Response, Transport};
 use std::time::Duration;
 
 use super::delta::check_range;
+use super::line::queued;
 use super::maintenance::in_maintenance;
 use super::pace::pace_of;
 use super::reader::{Ask, FileReader, Place, Reading, Route, Via};
@@ -459,7 +460,8 @@ impl<T: Transport> Client<T> {
     /// are; what only the server gives is waited for as
     /// [`PaceWatch::maintenance`](super::PaceWatch::maintenance) says. Without
     /// it, the call fails with its error, and the next one goes on from what
-    /// `sink` holds.
+    /// `sink` holds. The bytes that the server itself gives wait for this
+    /// device's turn (§ 25) as [`PaceWatch::queue`](super::PaceWatch::queue) says.
     ///
     /// `url` is the file's route on the server, `mirrors` its own mirrors
     /// (those a client may not read are passed by), `expected` its size and
@@ -664,7 +666,7 @@ impl<T: Transport> Client<T> {
                     .map(|()| Source::Server)
             }
             Err(e) => {
-                if !reader.by_chunks() && in_maintenance(&e).is_none() {
+                if !reader.by_chunks() && in_maintenance(&e).is_none() && queued(&e).is_none() {
                     sink.reset()?;
                 }
                 Err(e)
@@ -725,6 +727,11 @@ impl<T: Transport> Client<T> {
                         self.renew(reader, expected, sources);
                     }
                 }
+                // Asked again, it waits first.
+                Err(Stop::There(e, _))
+                    if ask.place.via == Via::Server
+                        && queued(&e).is_some()
+                        && self.queues(&ask.place.url) => {}
                 Err(Stop::There(e, slow)) => {
                     let patience = if ask.place.via == Via::Server {
                         self.patience()
@@ -778,6 +785,15 @@ impl<T: Transport> Client<T> {
                 let family = self.file_family(&ask.place.url);
                 self.enter(family, None).map_err(there)?;
             }
+            // Before each range: a turn may end between two.
+            self.wait_turn(expected.sha256, &ask.place.url)
+                .map_err(|e| {
+                    if queued(&e).is_some() || matches!(e, Error::Stopped(_)) {
+                        Stop::Here(e)
+                    } else {
+                        there(e)
+                    }
+                })?;
             let answer = self.open_range(&ask.place.url, expected, ask.start, ask.end);
             reader.route.begun |= answer.is_ok();
             answer

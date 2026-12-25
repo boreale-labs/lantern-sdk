@@ -14,6 +14,7 @@ use crate::limits::CHUNK_INDEX;
 use crate::sources::MirrorMemory;
 use crate::transport::{Response, Transport, read_body};
 
+use super::line::queued;
 use super::maintenance::in_maintenance;
 use super::reader::FileReader;
 use super::sources::{IntoWriter, PeerKeys};
@@ -149,6 +150,7 @@ impl<T: Transport> Client<T> {
         call.statuses = &[];
         call.headers.push(("Range", format!("bytes={start}-{end}")));
         call.headers.push(("Accept", "*/*".to_owned()));
+        self.say_waits(&mut call, target);
         let request = self.prepare(&call, target)?;
         let mut response = self.transport.send(&request, self.options.timeout)?;
         self.last_spki.clone_from(&response.spki);
@@ -156,6 +158,7 @@ impl<T: Transport> Client<T> {
             let body = read_body(&mut response.body, ERROR_BODY, "file").unwrap_or_default();
             return Err(self.refusal("file", response.status, &response.headers, &body));
         }
+        self.served();
         check_range(target, &response, (start, end), expected)?;
         Ok(response)
     }
@@ -178,7 +181,8 @@ impl<T: Transport> Client<T> {
     /// waited for as [`PaceWatch::maintenance`](super::PaceWatch::maintenance)
     /// says. Without it, the call fails with its error, and what was put
     /// together stays in the sink, where it counts as one more seed of the next
-    /// call.
+    /// call. This device's turn (§ 25) is waited for as
+    /// [`PaceWatch::queue`](super::PaceWatch::queue) says, the same.
     ///
     /// # Errors
     ///
@@ -227,7 +231,7 @@ impl<T: Transport> Client<T> {
             match self.delta_attempt(url, mirrors, chunks, expected, sink, sources, seeds) {
                 Ok(Some(report)) => return Ok(Some(report)),
                 Ok(None) => {}
-                Err(e) if in_maintenance(&e).is_some() => return Err(e),
+                Err(e) if in_maintenance(&e).is_some() || queued(&e).is_some() => return Err(e),
                 Err(e) => {
                     // A source or a chunk failed: what was written is dropped, and
                     // the file is read whole (L-22.3-4).

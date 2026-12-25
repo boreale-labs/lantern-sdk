@@ -111,6 +111,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
             "stop_telemetry",
             "stop_all_telemetry",
         ],
+        "queue": ["queue_place", "use_queue_pass", "leave_queue"],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],

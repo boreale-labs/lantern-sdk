@@ -19,6 +19,8 @@
 
 #[path = "../tests/common/demo.rs"]
 mod demo;
+#[path = "../tests/common/line.rs"]
+mod line;
 
 use std::net::{SocketAddr, UdpSocket};
 use std::process::ExitCode;
@@ -99,7 +101,10 @@ async fn run() -> Result<(), String> {
         options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
         options.telemetry_settings = TelemetrySettings::new(&USES);
     }
+    let line = Arc::new(line::Line::wide());
+    options.queue = Some(Arc::clone(&line) as _);
     let server = Arc::new(Server::new(Arc::new(library), options).map_err(|e| e.to_string())?);
+    line.joins(&server);
     if let Some(udp) = argument("--discovery") {
         let socket = UdpSocket::bind(&udp).map_err(|e| format!("--discovery {udp}: {e}"))?;
         let discovery = Discovery::new(Arc::clone(&server), addr.port());

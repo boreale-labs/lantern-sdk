@@ -121,6 +121,7 @@ impl Server {
             "telemetry" => self.offers_telemetry(),
             "sections" => self.curates() || self.ranks(),
             "events" => self.events.is_some(),
+            "queue" => self.queue().is_some(),
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
             other => self.lib.offers(other),
@@ -167,6 +168,15 @@ impl Server {
                     s.handle_homebrew(r, c, arg(a, 1))
                 })]
             }
+            ["queue"] => vec![
+                route("queue", READ, |s, r, c, _| s.handle_queue(r, c)),
+                route("queue", &["DELETE"], |s, r, c, _| {
+                    s.handle_queue_leave(r, c)
+                }),
+            ],
+            ["queue", "pass"] => vec![route("queue", &["PUT"], |s, r, c, _| {
+                s.handle_queue_pass(r, c)
+            })],
             ["sections"] => vec![route("sections", READ, |s, r, c, _| {
                 s.handle_sections(r, c)
             })],

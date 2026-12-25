@@ -40,7 +40,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | – | – |
-| `queue` | – | – |
+| `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | – | – |
 <!-- families:end -->
@@ -461,6 +461,43 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
       !self.cancelled()
   }
   ```
+
+- **Waiting one's turn** (SPEC.md § 25): a server whose bytes are too few for
+  all may serve some while the others wait in a line. A file that waits has not
+  failed: it begins by itself when its turn comes. An app that shows it says so
+  in its `PaceWatch`:
+
+  ```rust
+  // in `impl PaceWatch for Screen`
+  fn can_wait(&self) -> bool {
+      true
+  }
+  fn queue(&self, place: &QueuePlace) -> bool { // waits however long: `longest_wait` does not count here
+      self.waiting(place.position, place.wait, place.priority); // "4th in line, about 6 minutes"
+      !self.cancelled()
+  }
+  ```
+
+  - `position` and `wait`, in seconds, are hints: either may be `None`, and both
+    may grow. `Client::place` gives the last one, `None` when nothing waits.
+  - The server is asked again after `retry` seconds, or at once when the event
+    `turn` comes to this client's stream or long poll. A client that downloads
+    hears no event: have the one that listens call `came` on the handle that
+    `Client::turn` gave. Only files wait: the catalogue goes on.
+  - `false` gives the place back, and the error is a `ProblemKind::Queued`,
+    neither `ServerError` nor `Unavailable`, with the place in `queue`; what
+    arrived of the file is kept. A download stopped by `pause` keeps its place:
+    `leave_queue` gives it back.
+  - **Without `can_wait`** the server is not told that this client can wait: it
+    sends the bytes, slowly while others wait.
+
+  `Client::queue_place` says where this device stands before it downloads, on a
+  server that offers `queue` (`None` on another): `line::FREE`, `line::FULL` (a
+  file asked now would wait, about `wait` seconds), `line::WAITING` or
+  `line::TURN`; it takes no place. `Client::use_queue_pass` has it go before the
+  others for one of the account's `passes`: only when the user presses the
+  button, for this wait. `ProblemKind::Conflict` says that there is no place, or
+  no pass left.
 
 - **Installing as it reads** (SPEC.md § 22.5): `Client::read_app_checked` (and
   `read_checked`) hands an installer the file a chunk at a time, from the same
@@ -952,6 +989,41 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     your server's. Slow the bytes rather than refuse them; to have a client come
     back later all the same, answer `Problem::new(429, "slow_down", …)` with a
     `Retry-After` in its `headers`.
+  - **A line for the files** (`Options::queue`, `FileLine`; SPEC.md § 25): the
+    crate decides nothing. It asks yours before the bytes of an app or of a
+    homebrew, and says what it was told:
+
+    ```rust
+    impl FileLine for Queue {
+        /// `None` when it is served now.
+        fn place(&self, caller: &LineCaller, file: &LineFile) -> Result<Option<QueuePlace>, StoreError> {
+            if self.take(&caller.key) {
+                return Ok(None);
+            }
+            Ok(Some(self.standing(&caller.key))) // its `state`: `line::WAITING`; `position`, `wait`, `retry`, `keep`
+        }
+        // …
+    }
+
+    options.queue = Some(Arc::new(queue));
+    server.turn_came(&key, 60)?; // a turn has come: its device hears the event `turn`, and need not ask often
+    ```
+
+    - `look` answers `GET /v1/queue` and takes no place, `leave` gives a place or
+      a turn back, and `use_pass` gives `None` when there is no place, or no pass
+      left (`409`).
+    - `LineCaller::key` names the device, whatever it opens, and holds no address
+      nor token; `account` is whose places are served in turn. A device has one
+      place.
+    - `LineFile::can_wait` is false for a client older than the line: it takes
+      its place like another, but its bytes are sent, with `Lantern-Pace: busy`.
+      Holding them back until its turn is your server's, around the answer's
+      body, as for the pace; so is knowing when an answer ends, which frees a
+      turn.
+    - What is refused anyway takes no place, a maintenance included; its time
+      does not count in `keep`: `Server::maintenance` says when there is one.
+    - A line that fails goes to `Options::on_error`, and the file is sent.
+      `Server::set_queue` sets it, or removes it, while the server runs.
   - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,
     scopes `sync.read` and `sync.write`): `wishes` and `installed`, read by
     pages and since a revision (`410` when the deletions that far back are

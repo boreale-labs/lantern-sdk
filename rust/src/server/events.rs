@@ -23,6 +23,7 @@ use super::auth::{
 use super::caps::Hider;
 use super::event_store::{EventStore, MemoryEvents, StoredEvent};
 use super::library::Library;
+use super::line::turn_for;
 use super::paging::Since;
 use super::pairing::slow_down;
 use super::respond::{json_reply, platform_of, query};
@@ -185,7 +186,7 @@ const EVENT_SCOPES: [&str; 6] = [
 /// `shutdown` go to every stream.
 fn event_scope(event: &str) -> &'static str {
     match event {
-        "library" => "library",
+        "library" | "turn" => "library",
         "request" => "requests",
         "save" => "saves",
         "pairing" => "admin",
@@ -494,11 +495,14 @@ struct Seer {
     name: Option<String>,
     scopes: Vec<String>,
     cap: Option<RatingCap>,
+    /// Who the line for files knows its device by.
+    line: String,
 }
 
 impl Seer {
-    fn of(caller: &Caller) -> Self {
+    fn of(caller: &Caller, line: String) -> Self {
         Self {
+            line,
             name: caller.name.clone(),
             scopes: caller.scopes.clone(),
             cap: caller.rating_cap.clone(),
@@ -559,6 +563,9 @@ fn can_see(
     let admin_sees = rec.event == "request" && seer.holds("admin");
     if scope.is_empty() || !(seer.holds(scope) || admin_sees) {
         return None;
+    }
+    if rec.event == "turn" {
+        return turn_for(&seer.line, &rec.data);
     }
     if rec.event == "library" {
         let mut families = std::collections::BTreeSet::new();
@@ -670,6 +677,7 @@ struct Alive {
     tokens: Arc<dyn Tokens>,
     accounts: Arc<dyn Accounts>,
     hash: String,
+    line: String,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     maintenance: Arc<Maintenance>,
 }
@@ -694,6 +702,7 @@ impl Alive {
             scopes: granted(&token, &account),
             cap: stricter_cap(token.rating_cap, account.rating_cap),
             name: Some(account.name),
+            line: self.line.clone(),
         })
     }
 }
@@ -1089,6 +1098,7 @@ impl Server {
             tokens: Arc::clone(&gate.auth.tokens),
             accounts: Arc::clone(&gate.auth.accounts),
             hash: token_hash(token.trim()),
+            line: self.line_caller(request, caller).key,
             clock: Arc::clone(&self.clock),
             maintenance: Arc::clone(&self.maintenance),
         })
@@ -1156,7 +1166,7 @@ impl Server {
             lib: Arc::clone(&self.lib),
             slot,
             maintenance: Arc::clone(&self.maintenance),
-            seer: Seer::of(caller),
+            seer: Seer::of(caller, self.line_caller(request, caller).key),
             platform,
             alive,
             last,
@@ -1285,7 +1295,8 @@ impl Server {
                 Wait::Gone => return Err(events_gone()),
                 Wait::Failed(error) => return Err(self.store_error(request, &error)),
             };
-            let seer = Seer::of(&poll.caller);
+            let line = self.line_caller(request, &poll.caller).key;
+            let seer = Seer::of(&poll.caller, line);
             let mut hiding = Hiding::new(&self.lib, seer.cap.clone());
             for event in events {
                 poll.examined = event.seq;
@@ -1381,6 +1392,14 @@ pub(super) fn maintenance_listener(
         let data = document(&[("active", json!(active)), ("spread", json!(spread))]);
         hub.emit(&epoch, position, event_of("maintenance", data));
     })
+}
+
+/// A turn that has come for the device the line knows by `key`.
+pub(super) fn turn_event(key: &str, hold: u32) -> StoredEvent {
+    event_of(
+        "turn",
+        document(&[("hold", json!(hold)), ("key", json!(key))]),
+    )
 }
 
 /// The data of a request event (SPEC.md § 18.2).

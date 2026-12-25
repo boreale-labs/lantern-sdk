@@ -7,8 +7,9 @@
 
 use std::fmt;
 
-use crate::generated::models::{ERROR_CODES, Maintenance, Problem};
+use crate::generated::models::{ERROR_CODES, Maintenance, Problem, QueuePlace};
 use crate::limits::{load_json, printable};
+use crate::line::{read_queued, retry_of as retry_of_place};
 use crate::maintenance::{RETRY_LIMIT, read_maintenance, retry_of};
 use crate::transfers::Pace;
 
@@ -58,6 +59,12 @@ pub enum ProblemKind {
     /// ask nothing more of what it closes before `retry_after`, always there, as
     /// `maintenance` is.
     InMaintenance,
+    /// 503 `queued`: the file waits for its turn (SPEC.md § 25), and that is no
+    /// failure either (L-25.5-1). A client whose
+    /// [`PaceWatch`](crate::client::PaceWatch) can wait does it by itself, and
+    /// gives this only when the application stops; what is already there is kept,
+    /// and the next call goes on from it. `queue` says where the device stands.
+    Queued,
     /// Any other status.
     Other,
 }
@@ -96,6 +103,9 @@ pub struct ProblemError {
     /// The server's maintenance (SPEC.md § 4.4), of a
     /// [`ProblemKind::InMaintenance`] alone.
     pub maintenance: Option<Maintenance>,
+    /// Where this device stands in the line for files (SPEC.md § 25), of a
+    /// [`ProblemKind::Queued`] alone: it always waits.
+    pub queue: Option<QueuePlace>,
 }
 
 impl fmt::Display for ProblemError {
@@ -140,6 +150,7 @@ fn kind_of(status: u16, code: Option<&str>) -> ProblemKind {
         (422, _) => ProblemKind::Unprocessable,
         (429, _) => ProblemKind::SlowDown,
         (503, Some("maintenance")) => ProblemKind::InMaintenance,
+        (503, Some("queued")) => ProblemKind::Queued,
         (503, _) => ProblemKind::Unavailable,
         (500..=599, _) => ProblemKind::ServerError,
         _ => ProblemKind::Other,
@@ -200,14 +211,19 @@ pub(crate) fn problem_error_at(
     let after = seconds(retry_after);
     let maintenance =
         (kind == ProblemKind::InMaintenance).then(|| maintenance_of(problem.as_ref(), after, now));
+    let queue = (kind == ProblemKind::Queued)
+        .then(|| read_queued(problem.as_ref().and_then(|p| p.queue.as_ref()), after));
+    let own = maintenance.as_ref().map(retry_of);
+    let own = own.or(queue.as_ref().map(|p| retry_of_place(p).as_secs()));
     ProblemError {
         status,
         kind,
         problem,
         code,
         detail,
-        retry_after: maintenance.as_ref().map(retry_of).or(after),
+        retry_after: own.or(after),
         pace: None,
         maintenance,
+        queue,
     }
 }

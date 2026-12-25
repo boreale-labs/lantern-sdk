@@ -4,6 +4,7 @@ use crate::icon::{ICON_LIMIT, icon_problem};
 use crate::system::DeviceSystem;
 use crate::transport::read_body;
 
+use super::line::queued;
 use super::maintenance::in_maintenance;
 use super::pace::{Later, pace_of};
 use super::{
@@ -33,7 +34,9 @@ impl<T: Transport> Client<T> {
     /// [`PaceWatch`](super::PaceWatch), which hears it and may stop it.
     ///
     /// A server in maintenance (SPEC.md § 4.4) is waited for too, for as long as
-    /// [`PaceWatch::maintenance`](super::PaceWatch::maintenance) says.
+    /// [`PaceWatch::maintenance`](super::PaceWatch::maintenance) says; and so is
+    /// this device's turn, on a server that has files wait (§ 25), as
+    /// [`PaceWatch::queue`](super::PaceWatch::queue) says.
     ///
     /// # Errors
     ///
@@ -53,8 +56,16 @@ impl<T: Transport> Client<T> {
         let mut later = Later::default();
         let mut held = 0;
         loop {
-            let Err(error) = self.download_once(url, sink, expected, resume) else {
-                return Ok(());
+            let ready = self
+                .enter(self.file_family(url), None)
+                .and_then(|()| self.wait_turn(expected.sha256, url));
+            let error = match ready {
+                Err(e) if queued(&e).is_some() => return Err(e), // the application does not wait
+                Err(e) => e,
+                Ok(()) => match self.download_once(url, sink, expected, resume) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => e,
+                },
             };
             let now = sink.held_size()?;
             if now > held {
@@ -63,6 +74,9 @@ impl<T: Transport> Client<T> {
             }
             if in_maintenance(&error).is_some() && self.file_family(url).is_some() {
                 self.wait_over(expected.sha256, url, error)?;
+                continue;
+            }
+            if queued(&error).is_some() && self.queues(url) {
                 continue;
             }
             // Its waits are waited for here, whatever the time.
@@ -82,7 +96,6 @@ impl<T: Transport> Client<T> {
         resume: bool,
     ) -> Result<()> {
         let target = self.on_origin_or_absolute(url)?;
-        self.enter(self.file_family(url), None)?;
         let timeout = self.options.timeout;
         let own = on_origin(&target, &self.server);
         let done = run_download(
@@ -98,10 +111,14 @@ impl<T: Transport> Client<T> {
                     call.headers.push(("Range", format!("bytes={offset}-")));
                 }
                 call.headers.push(("Accept", "*/*".to_owned()));
+                self.say_waits(&mut call, &target);
                 let request = self.prepare(&call, &target)?;
                 let response = self.transport.send(&request, timeout)?;
                 self.last_spki.clone_from(&response.spki);
                 if matches!(response.status, 200 | 206) {
+                    if own {
+                        self.served();
+                    }
                     let pace = pace_of(&response.headers, Source::Server);
                     self.hear(expected.sha256, Source::Server, pace);
                 }
