@@ -24,6 +24,7 @@
 #include <lantern/encrypted_save.hpp>
 #include <lantern/error.hpp>
 #include <lantern/events.hpp>
+#include <lantern/file_line.hpp>
 #include <lantern/hkdf.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>

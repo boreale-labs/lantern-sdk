@@ -168,6 +168,11 @@ Answer file_route(const ServerState& state, const ServerRequest& request, const 
         if (auto later = say_pace(state, request, caller, **found, *served))
             return std::unexpected(std::move(*later));
     }
+    if (served)
+    {
+        if (auto waits = check_line(state, request, caller, **found, *served))
+            return std::unexpected(std::move(*waits));
+    }
     if (served && request.method == "GET")
         note_download(state, caller, name);
     return served;

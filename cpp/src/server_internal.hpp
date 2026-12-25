@@ -27,6 +27,7 @@
 #include <lantern/app_backups.hpp>
 #include <lantern/document.hpp>
 #include <lantern/error.hpp>
+#include <lantern/file_line.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
@@ -503,6 +504,8 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     std::uint32_t grant_lifetime = 0;
     SourceNamer* sources         = nullptr; // the mirrors a grant names (§ 19.7)
     PaceTeller* pace             = nullptr; // what slows a file, said with its bytes (§ 6.7)
+    // The line for the files (§ 25), which the app may change while the server runs; null: none.
+    mutable std::atomic<FileLine*> line { nullptr };
     // The maintenance (§ 4.4), and whom the app has told of it.
     mutable MaintenanceRuntime maintenance;
     MaintenanceObserver* maintenance_observer = nullptr;
@@ -580,6 +583,7 @@ struct ProblemError
     String language; // of `detail`; empty: the server's own words
     ResponseHeaders headers;
     std::optional<SaidMaintenance> maintenance; // with Code::maintenance (L-4.4-3)
+    std::optional<QueuePlace> queue; // with Code::queued (L-25.1-2)
 
     explicit ProblemError(const Allocator& allocator)
         : detail(allocator)
@@ -1098,7 +1102,8 @@ inline constexpr std::array served_families { std::string_view { "library" }, st
     std::string_view { "pairing" }, std::string_view { "signatures" }, std::string_view { "admin" },
     std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
     std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
-    std::string_view { "messages" }, std::string_view { "app_backups" }, std::string_view { "telemetry" } };
+    std::string_view { "messages" }, std::string_view { "app_backups" }, std::string_view { "telemetry" },
+    std::string_view { "queue" } };
 struct Offered
 {
     std::array<bool, served_families.size()> on {}; // in the order of `served_families`
@@ -1128,6 +1133,21 @@ void write_maintenance(json::Writer& w, const SaidMaintenance& said);
 [[nodiscard]] std::optional<ProblemError> check_maintenance(const ServerState& state,
     const ServerRequest& request, const Caller& caller, std::string_view family,
     std::optional<SentFile> sent = std::nullopt);
+
+// The line for the files (§ 25). Who it knows a caller by: its device, else its token, else its address.
+[[nodiscard]] String line_key(const ServerState& state, const ServerRequest& request, const Caller& caller);
+// The members of a place, in an object the caller has opened.
+void write_place(json::Writer& w, const QueuePlace& said);
+// Asked before the bytes of `file`, which `response` carries: the 503 that says its place to a client that
+// can wait. One that cannot gets them, and is told that the server is busy (L-25.1-5).
+[[nodiscard]] std::optional<ProblemError> check_line(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, const LibraryFile& file, ServerResponse& response);
+[[nodiscard]] Answer queue_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer queue_pass_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+// The event `turn`, for the caller that line_key() names `key` and nobody else (L-25.2-5).
+void record_turn(const ServerState& state, std::string_view key, std::uint32_t hold);
 
 // What the server says of itself (§ 4.2): `about`, `motd` and `language` of the handshake, checked at
 // create(), and the icon, for whoever reaches the server.

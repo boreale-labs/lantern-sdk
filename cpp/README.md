@@ -57,7 +57,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | ✓ | – |
-| `queue` | ✓ | – |
+| `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | ✓ | – |
 <!-- families:end -->
@@ -1617,6 +1617,44 @@ a full one come slowly. `read_range()` waits for its turn too, and for nothing
 else. The flag that it and `download()` take, set by another thread, ends that
 wait and keeps the place, for an app that closes and goes on later.
 
+A `Server` asks a `FileLine` of yours (`file_line.hpp`), before it sends the
+bytes of an app or of a homebrew, and says what it was told:
+
+```cpp
+class Turns final : public lantern::FileLine
+{
+    // Nothing: the file is sent now. A place that waits: a 503, with where the device stands
+    lantern::Result<std::optional<lantern::QueuePlace>> place(const lantern::LineCaller& caller,
+        const lantern::LineFile& file, const lantern::Allocator& allocator) override
+    {
+        if (serves(caller.key))
+            return std::nullopt;
+        lantern::QueuePlace said(allocator);
+        said.state    = lantern::place_waiting;
+        said.position = join(caller.key, caller.account);
+        said.retry    = 30;                              // when to ask again, in seconds
+        said.keep     = 900;                             // how long a silent device keeps its place
+        return said;
+    }
+    // look(): where a device stands; leave(): it gives its place back; use_pass(): it goes ahead of the others
+};
+
+options.line = &turns;                                   // the family `queue`; set_line() changes it later
+server->turn_came(key, 60);                              // its turn has come, and waits 60 seconds for it
+```
+
+The line is yours, and the server decides nothing:
+
+- **a device has one place**, whatever it opens. `caller.key` names it, and holds no address nor token: keep it, and
+  serve the accounts in turn;
+- **an answer that began goes on to its end**, which you know when its file has been sent;
+- **a client older than the line** is asked for too, with `can_wait` false. It is never told: its bytes are sent, and
+  holding them back until its turn is yours, as you read the file;
+- **`keep`** holds the place of a device that says nothing. The time of a maintenance does not count in it;
+- **a line that fails costs nobody its file**, unless its error has an HTTP status of 400 or more, which is then the answer.
+
+`examples/demo_line.hpp` is a whole one, in memory.
+
 ## Mirrors and peers
 
 ```cpp
@@ -2080,7 +2118,6 @@ if (done)
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
 - **The server's side of § 27**: `lantern::Server` signs no permit; the Python library does.
-- **The server's side of § 25**: `lantern::Server` has no line for its files; the client acts on one.
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 50).
+specification's **draft 0.11** (C API version 51).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -62,7 +62,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | – | – |
-| `queue` | ✓ | – |
+| `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | ✓ | – |
 <!-- families:end -->
@@ -761,6 +761,10 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 51 of the API only added to version 50, for the line of a `lantern_server` for its files (SPEC.md § 25,
+[below](#waiting-ones-turn)): `lantern_file_line` and `lantern_file_line_create()`, `line` in the server's options,
+`lantern_server_set_line()` and `lantern_server_turn_came()`.
+
 Version 50 of the API only added to version 49, for the maintenance of a `lantern_server` (SPEC.md § 4.4,
 [below](#a-maintenance-of-the-server)): `lantern_planned_maintenance`, `lantern_server_plan_maintenance()`,
 `lantern_server_stop_maintenance()`, `lantern_server_planned_maintenance()`, `lantern_server_follow_maintenance()`,
@@ -1212,8 +1216,49 @@ and `lantern_client_use_queue_pass()` uses one of the account's passes
 asks for it: `LANTERN_CODE_CONFLICT` when there is none left.
 
 Without a line, nothing is said to the server, and the files of a full one come
-slowly. A `lantern_server` has no line of
-its own yet.
+slowly.
+
+Since version 51, a `lantern_server` asks a line of yours, before it sends the
+bytes of an app or of a homebrew, and says what it was told:
+
+```c
+static lantern_status place(void* user, const lantern_line_caller* caller, const lantern_line_file* file,
+    lantern_line_place* place, lantern_error* error)
+{
+    turns* mine = user;
+    if (turns_serve(mine, caller->key))
+        return LANTERN_OK;                       /* it is FREE as given: the file is sent now */
+    place->state    = LANTERN_PLACE_WAITING;     /* a 503, with where the device stands */
+    place->position = turns_join(mine, caller->key, caller->account);
+    place->retry    = 30;                        /* when to ask again, in seconds */
+    place->keep     = 900;                       /* how long a silent device keeps its place */
+    return LANTERN_OK;
+}
+
+lantern_file_line_callbacks callbacks = LANTERN_INIT(lantern_file_line_callbacks);
+callbacks.user     = &mine;
+callbacks.place    = place;
+callbacks.look     = look;                       /* where a device stands, without taking a place */
+callbacks.leave    = leave;                      /* it gives its place or its turn back */
+callbacks.use_pass = use_pass;                   /* it goes ahead of the others; NULL: no passes */
+lantern_file_line* line = NULL;
+lantern_file_line_create(&callbacks, NULL, &line, &error);
+options.line = line;                             /* the family `queue`; freed after the server */
+
+lantern_server_turn_came(server, key, 60, &error);  /* its turn has come, and waits 60 seconds for it */
+```
+
+The line is yours, and the server decides nothing:
+
+- **a device has one place**, whatever it opens. `caller->key` names it, and holds no address nor token: keep it, and
+  serve the accounts in turn;
+- **an answer that began goes on to its end**, which you know when its file has been sent;
+- **a client older than the line** is asked for too, with `can_wait` false. It is never told: its bytes are sent, and
+  holding them back until its turn is yours, as you read the file;
+- **`keep`** holds the place of a device that says nothing. The time of a maintenance does not count in it;
+- **a line that fails costs nobody its file**, unless its error has an HTTP status of 400 or more, which is then the answer.
+
+`lantern_server_set_line()` changes the line while the server runs.
 
 ## The account, its messages and the console
 

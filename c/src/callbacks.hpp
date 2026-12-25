@@ -24,6 +24,7 @@
 #include <lantern/download.hpp>
 #include <lantern/durable_stores.hpp>
 #include <lantern/encrypted_save.hpp>
+#include <lantern/file_line.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/line.hpp>
@@ -705,6 +706,9 @@ struct lantern_telemetry_draft
 
 namespace lantern_c
 {
+// The app's line for a server's files; null for none.
+[[nodiscard]] lantern::FileLine* line_of(lantern_file_line* line) noexcept;
+
 [[nodiscard]] lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept;
 // A peer and what it says it is; `identity` null for one that cannot be identified.
 [[nodiscard]] lantern::OfflineHolder* offline_holder_of(lantern_offline_holder* holder) noexcept;

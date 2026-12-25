@@ -44,6 +44,8 @@ mod library;
 mod line;
 mod maintenance;
 mod messages;
+mod nearby;
+mod offline;
 mod pace;
 mod pairing;
 mod reader;
@@ -62,6 +64,7 @@ pub use homebrew::HomebrewOptions;
 pub use library::{AppsOptions, MissingOptions};
 pub use line::Turn;
 pub use messages::AdminMessagesOptions;
+pub use offline::PermitNow;
 pub use pace::{Heard, PaceWatch};
 pub use saves::{SaveMeta, UploadState};
 pub use sources::{PeerTransport, Source, SourceTransport, Sources};
@@ -220,6 +223,8 @@ pub struct Client<T: Transport> {
     key: Option<DeviceKey>,
     clock_offset: f64,
     last_spki: Option<String>,
+    /// The time the last answer gave.
+    last_date: Option<f64>,
     deprecations: Vec<Deprecation>,
     waiting: maintenance::Waiting,
     line: line::Line,
@@ -269,6 +274,7 @@ impl<T: Transport> Client<T> {
             key: None,
             clock_offset: 0.0,
             last_spki: None,
+            last_date: None,
             deprecations: Vec::new(),
             waiting: maintenance::Waiting::default(),
             line: line::Line::default(),
@@ -551,6 +557,7 @@ impl<T: Transport> Client<T> {
                 .transport
                 .send(&request, call.timeout.unwrap_or(self.options.timeout))?;
             self.last_spki.clone_from(&response.spki);
+            self.last_date = response.headers.get("Date").and_then(parse_http_date);
             let signed = request.headers.contains("Signature");
             match self.finish(call, response) {
                 Ok(reply) => return Ok(reply),

@@ -122,6 +122,7 @@ impl Server {
             "sections" => self.curates() || self.ranks(),
             "events" => self.events.is_some(),
             "queue" => self.queue().is_some(),
+            "offline" => !self.offline_settings().off,
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
             other => self.lib.offers(other),
@@ -177,6 +178,23 @@ impl Server {
             ["queue", "pass"] => vec![route("queue", &["PUT"], |s, r, c, _| {
                 s.handle_queue_pass(r, c)
             })],
+            ["offline"] => vec![route("offline", READ, |s, r, c, _| s.handle_offline(r, c))],
+            ["offline", "files", root] if !root.is_empty() => {
+                vec![route("offline", READ, |s, r, c, a| {
+                    s.handle_offline_files(r, c, arg(a, 2))
+                })]
+            }
+            ["offline", "withdrawn"] => vec![route("offline", READ, |s, r, c, _| {
+                s.handle_offline_withdrawn(r, c)
+            })],
+            ["offline", "card"] => vec![
+                route("offline", &["PUT"], |s, r, c, _| {
+                    s.handle_offline_card(r, c)
+                }),
+                route("offline", &["DELETE"], |s, r, c, _| {
+                    s.handle_offline_card_drop(r, c)
+                }),
+            ],
             ["sections"] => vec![route("sections", READ, |s, r, c, _| {
                 s.handle_sections(r, c)
             })],

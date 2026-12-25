@@ -33,6 +33,7 @@ constexpr std::array cors_headers {
     std::string_view { "Signature-Input" },
     std::string_view { "Accept-Schema" },
     std::string_view { "Lantern-Platform" },
+    std::string_view { "Lantern-Queue" },
     std::string_view { "Lantern-Save-Kind" },
     std::string_view { "Lantern-Save-Slot" },
     std::string_view { "Lantern-Game-Version" },
@@ -401,6 +402,13 @@ String problem_document(const ServerState& state, const ProblemError& error)
     w.string(error.language.empty() ? language : std::string_view(error.language));
     if (error.maintenance)
         write_maintenance(w, *error.maintenance);
+    if (error.queue)
+    {
+        w.key("queue");
+        w.begin_object();
+        write_place(w, *error.queue);
+        w.end_object();
+    }
     w.end_object();
     return out;
 }

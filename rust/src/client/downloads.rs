@@ -58,7 +58,7 @@ impl<T: Transport> Client<T> {
         loop {
             let ready = self
                 .enter(self.file_family(url), None)
-                .and_then(|()| self.wait_turn(expected.sha256, url));
+                .and_then(|()| self.wait_turn(expected.sha256, url, false));
             let error = match ready {
                 Err(e) if queued(&e).is_some() => return Err(e), // the application does not wait
                 Err(e) => e,

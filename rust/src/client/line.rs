@@ -194,8 +194,9 @@ impl<T: Transport> Client<T> {
     /// Before the bytes of the file at `url` are asked of the server: waits until
     /// this device may ask (L-25.5-2), however long,
     /// [`PaceWatch::queue`](super::PaceWatch::queue) told of each place it is
-    /// given. [`ProblemKind::Queued`] when that says to stop.
-    pub(super) fn wait_turn(&mut self, sha256: &str, url: &str) -> Result<()> {
+    /// given. [`ProblemKind::Queued`] when that says to stop. `others`: they may
+    /// give the file, and a server that does not answer is not waited for.
+    pub(super) fn wait_turn(&mut self, sha256: &str, url: &str, others: bool) -> Result<()> {
         let Some(watch) = self.options.pace.clone().filter(|_| self.queues(url)) else {
             return Ok(());
         };
@@ -216,6 +217,10 @@ impl<T: Transport> Client<T> {
             }
             said = match self.queue_place() {
                 Ok(_) => true,
+                Err(e @ Error::Transport(_)) if others => return Err(e),
+                Err(Error::Problem(p)) if others && p.status >= 500 => {
+                    return Err(Error::Problem(p));
+                }
                 Err(Error::Transport(_)) => self.put_off(None),
                 Err(Error::Problem(p))
                     if p.kind != ProblemKind::InMaintenance

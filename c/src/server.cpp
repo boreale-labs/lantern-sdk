@@ -1460,6 +1460,7 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     told->told                = given.maintenance_told;
     told->user                = given.maintenance_user;
     made.maintenance_observer = told.get();
+    made.line                 = line_of(given.line);
     library->base.assign(base);
     auto server = lantern::Server::create(*library, made, *random, *clock, memory);
     if (made.secret)
