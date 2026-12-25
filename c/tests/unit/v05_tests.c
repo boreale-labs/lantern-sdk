@@ -123,7 +123,9 @@ static void codes_and_families(void)
     CHECK(strcmp(lantern_code_name(LANTERN_CODE_UNKNOWN), "unknown") == 0);
     CHECK(strcmp(lantern_code_name(LANTERN_CODE_MAINTENANCE), "maintenance") == 0);
     CHECK(lantern_code_from_name("maintenance") == LANTERN_CODE_MAINTENANCE);
-    CHECK(strcmp(lantern_code_name(22), "") == 0);
+    CHECK(strcmp(lantern_code_name(LANTERN_CODE_QUEUED), "queued") == 0);
+    CHECK(lantern_code_from_name("queued") == LANTERN_CODE_QUEUED);
+    CHECK(strcmp(lantern_code_name(LANTERN_CODE_QUEUED + 1), "") == 0);
     CHECK(lantern_code_for_status(412) == LANTERN_CODE_PRECONDITION_FAILED);
     CHECK(lantern_code_for_status(410) == LANTERN_CODE_GONE);
 
@@ -205,7 +207,8 @@ static void event_documents(void)
     lantern_shutdown_event_free(d);
     CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_SHUTDOWN), "shutdown") == 0);
     CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_MAINTENANCE), "maintenance") == 0);
-    CHECK(strcmp(lantern_event_kind_name(9), "") == 0);
+    CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_TURN), "turn") == 0);
+    CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_TURN + 1), "") == 0);
     CHECK(strcmp(lantern_event_kind_name(99), "") == 0);
 }
 
