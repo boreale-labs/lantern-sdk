@@ -9,7 +9,8 @@
  *
  * It offers events (a heartbeat every 5 seconds), grants of a fixed key,
  * sync, save backups (encrypted ones too), the apps' own backups, requests, the accounts' activity,
- * their messages (with all they may hold) and their consoles' telemetry (for every use) in memory, a line for its files, cheat writes and two shelves (sections). It says
+ * their messages (with all they may hold) and their consoles' telemetry (for every use) in memory, permits for when it is
+ * away, a line for its files, cheat writes and two shelves (sections). It says
  * who it is (a provider, a text in two languages, an icon drawn here). Its accounts are the toolkit's own: mira holds every scope it serves, and
  * DEMO_TOKEN, her console's, is bound to the device key DEMO_KEY: every
  * request it carries is signed. `--key-file` writes DEMO_KEY's seed (base64)
@@ -30,7 +31,9 @@ import {
   listen,
   MemoryAccounts,
   MemoryLibrary,
+  MemoryOfflineStore,
   makePackage,
+  OfflineSettings,
   ServerAbout,
   writeZip,
 } from "../src/server/index.ts";
@@ -525,6 +528,13 @@ export async function makeLantern(
   library?: MemoryLibrary,
 ): Promise<LanternApp> {
   const queue = options.queue ?? new DemoLine();
+  // Permits need accounts, and a grant key that is kept.
+  const signs =
+    ("accounts" in options ? options.accounts !== undefined : true) &&
+    ("peers" in options ? options.peers?.seed !== undefined : true);
+  const permits = signs
+    ? { offline: new MemoryOfflineStore(), offlineSettings: new OfflineSettings({ peers: true }) }
+    : {};
   const app = new LanternApp(library ?? (await buildLibrary(extras)), {
     uid: UID,
     name: "Demo shelf",
@@ -545,6 +555,7 @@ export async function makeLantern(
     appBackups: true,
     ...(options.appBackupsMode === undefined ? { appBackupsMode: "open" as const } : {}),
     ...(options.telemetry === undefined ? { telemetry: true, telemetrySettings: { uses: USES } } : {}),
+    ...permits,
     corsOrigins: [DEMO_ORIGIN],
     queue,
     // A cursor says when it was made, to a sixtieth of its lifetime: a page the conformance suite reads twice would

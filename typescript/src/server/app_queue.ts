@@ -1,6 +1,6 @@
 import { SCHEMA } from "../base.ts";
 import type { QueuePlace } from "../generated/models.ts";
-import { AppSync } from "./app_sync.ts";
+import { AppOffline } from "./app_offline.ts";
 import { emptyResponse, HttpProblem, jsonResponse, type ServerRequest, type ServerResponse } from "./http.ts";
 import type { Account } from "./library.ts";
 import { checkHold, type FileLine, placeDocument } from "./line.ts";
@@ -9,7 +9,7 @@ import { checkHold, type FileLine, placeDocument } from "./line.ts";
  * The line for files (SPEC.md § 25): where a device stands, giving its place back, and its passes, the caller's alone
  * (L-25.1-9). A file's own part of it is in `AppLibrary`.
  */
-export abstract class AppQueue extends AppSync {
+export abstract class AppQueue extends AppOffline {
   /**
    * A turn has come for a device, the `key` of its LineCaller, and waits `hold` seconds for it (10 to 600): it learns it
    * by the event `turn` (SPEC.md § 18.2), when it listens, and asks for its file again without waiting.

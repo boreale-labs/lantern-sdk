@@ -13,17 +13,17 @@ scope and names it mirrors.
 route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery (Node), events (a stream over fetch
 and long polls), grants, peers and mirrors, those a grant names included, sync, telemetry once its user
-agreed to it, a place in the line for a server's files, end-to-end encrypted
+agreed to it, a place in the line for a server's files, downloads that go on while the server is away, end-to-end encrypted
 saves, the apps' own backups, static libraries and differential updates (a newer version put
 together from the bytes of an older one, § 22). The server toolkit pairs devices, checks signed
 requests, and serves the read routes, sections, save backups (encrypted ones
 kept as sent), the apps' own backups, cheat writes, requests, invitations, rating caps, the
 administration API (deleting accounts included), each account's devices and
-what they did, messages between accounts and administrators, the telemetry their users agreed to, a line for its files, events, grants and sync,
+what they did, messages between accounts and administrators, the telemetry their users agreed to, a line for its files, permits for when it is away, events, grants and sync,
 chunk indexes and the answers a browser's page needs (CORS), with a peer server and a static library generator beside it; it reaches
 every level of draft 0.11, **Lantern Core +titles +homebrew +saves +cheats
 +requests +account +messages +admin +events +peers +sync +encrypted_saves
-+app_backups +telemetry +deltas**, every level of the
++app_backups +telemetry +deltas +offline**, every level of the
 specification's conformance suite, whose checks of the line for files (§ 25) it passes too, through `node:http` and through web
 Requests, and its static libraries reach **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions
@@ -76,7 +76,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups`         | –      | –      |
 | `queue`           | ✓      | ✓      |
 | `companions`      | –      | –      |
-| `offline`         | –      | –      |
+| `offline`         | ✓      | ✓      |
 <!-- families:end -->
 
 ## Installing
@@ -570,6 +570,47 @@ try {
   throw e; // chunks.UnusableIndex, before any chunk: no index, use downloadApp()
 }
 ```
+
+### While the server is away
+
+A server may sign in advance what a device may read (`features.offline`, § 27): with this _permit_, mirrors, and
+consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device
+key has one.
+
+```ts
+import { KeptPermit, offline } from "lantern-protocol";
+
+// At each refresh of the catalogue; it asks the server once a day at most, and gives back what is kept otherwise.
+let kept = await KeptPermit.fromJSON(store.permit); // undefined when it is absent, altered, or of a later schema
+try {
+  kept = await client.permit(kept); // undefined: this server gives none any more, so erase it
+} catch (e) {
+  if (offline.erases(e)) kept = undefined; // the token was revoked, or the account frozen (L-27.6-2)
+}
+store.save(catalogue, JSON.stringify(kept)); // both in one write, where the token is kept
+
+// A file of the catalogue kept, whether the server answers or not.
+await client.downloadWithoutServer(app, sink, kept, { peers: foundPeers });
+```
+
+- the server is asked first, always. The permit serves when it cannot be reached, says nothing for 10 seconds, or
+  answers `5xx` other than a waiting line; an answer such as `404` or `401` is thrown as usual. While a holder gives,
+  the server is tried again each minute, and goes on with the file from where it stands;
+- the permit's mirrors come first, then two consoles at most, of a private network, over HTTPS. One that drips, or asks
+  to wait for longer than `patience`, is left; a slow one alone is cut now and then to try the server. A mirror is known
+  by its `spki`, or by the CA store; a console by the card its server signed for its certificate, so it asks the user
+  nothing and changes no pin (L-27.5-7). Until then it is sent no permit;
+- each request is signed by the device key for the certificate the holder shows, so what a holder receives opens
+  nothing elsewhere. It holds no name, token or server address;
+- sizes, hashes and chunk indexes are the server's own, from the catalogue kept: a holder that lies is left, and the
+  next one goes on from the last chunk checked. A clock that drifted is put right by the holder's `Date`, once, for
+  these requests alone (L-27.6-5);
+- without anyone to give the file, the server's own error is thrown. `readWithoutServer()` is the same for an
+  installer, as `readChecked()`;
+- in a browser, which shows no certificate, only the mirrors that a CA vouches for are asked, and no console.
+
+A console that shares gives its server's _card_ (`client.shareCard(peerUid, spki)`, `dropCard()` once it stops), and
+asks each minute what was withdrawn: `PeerServer` does it with a `holder`, [below](#adding-lantern-to-a-node-server).
 
 ### Sync
 
@@ -1343,8 +1384,30 @@ requests a second per address (429 beyond), problem+json without
 `WWW-Authenticate`; `peerFiles()` finds which of a folder's files are its
 server's, and `discovery()` answers the datagrams that ask for peers. With
 `mirror: true` it is a mirror its server names (below): any network, up to 256
-`slots`, still a grant for each file, and no answer to discovery. It speaks
-plain HTTP: on the internet, put it behind a proxy that has a certificate.
+`slots`, still a grant for each file, and no answer to discovery. `listen({ tls: { key, cert } })` serves over HTTPS;
+without `tls` it speaks plain HTTP: on the internet, put it behind a proxy that has a certificate.
+
+With a `holder`, it also gives on the permits of a server that is away (§ 27), once its user said so:
+
+```ts
+import { Holder, peers } from "lantern-protocol";
+import { OfflineLink, PeerServer } from "lantern-protocol/server";
+
+const link = new OfflineLink(client, { peer: peerUid, spki }); // for a console; a mirror gives no `peer` nor `spki`
+const holder = new Holder({ uid: hello.uid, key: peers.grantKey(hello.peers)!, ask: () => link.ask(), account, spki });
+const peer = new PeerServer({ files, keys, uid: peerUid, holder, card: () => link.card, indexes });
+await peer.listen({ host: "192.168.1.20", tls: { key, cert } });
+const stop = holder.watch(); // asks each minute what was withdrawn
+```
+
+- `account` has a console give to the devices of its own account alone. It needs HTTPS and a card, which the link asks
+  for each day; it stops when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9);
+- `save` hears what the holder must keep, and `kept` gives it back, so that it starts again while its server is away
+  and never takes an older list; keep `link.card` too;
+- a mirror behind a proxy of the same device that holds the certificate listens on loopback, with `hosts:
+  ["north.example.org"]`;
+- one refusal, `403 forbidden`, answers every permit that is stolen, altered, expired, withdrawn, signed for another
+  holder or used twice, and never says which.
 
 ### Mirrors the server names
 
@@ -1480,6 +1543,37 @@ await app.turnCame(callerKey, 60); // a turn has come: its device hears the even
   `app.maintenance.active` says when there is one.
 - A line that fails goes to `onError`, and the file is sent. `app.queue` may be set, or removed, while the server runs.
 
+### Permits, for when the server is away
+
+```ts
+import { SqliteOfflineStore } from "lantern-protocol/node";
+import { LanternApp, OfflineSettings } from "lantern-protocol/server";
+
+const offlineSettings = new OfflineSettings({ lifetime: 7 * 86400, peers: false });
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  peers: { seed: GRANT_SEED }, // signs the permits too
+  offline: new SqliteOfflineStore("offline.sqlite3"), // what it signed, to take it back: never in memory on a real server
+  offlineSettings,
+  offlineMirrors: () => [{ url: "https://north.example.org/lantern", spki: NORTH_SPKI }],
+});
+offlineSettings.peers = true; // its owner's switches, while it runs
+```
+
+- a permit cannot be called back from a holder that is cut off too: `lifetime` (an hour to 30 days) is the longest that
+  a right taken away can last there. Say so where the owner sets it (L-27.7-1);
+- what is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what
+  each device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file hidden or
+  removed are found there, and mirrors learn of them within a minute;
+- `offlineAway` gives the SHA-256 of the files that are away for a moment (a disk unplugged), which are not withdrawn
+  for that; `undefined` while the library is being read, which answers `503` rather than withdraw everything;
+- `offlineMirrors` is asked at each permit with a `MirrorQuery`: only HTTPS mirrors are named, and one of a private
+  address to a caller of a private network alone;
+- the SQLite file is the one of the Python library, and an `OfflineStore` of your own keeps the same promises: what it
+  was told is on the disk when `changing()` ends.
+
 ### Differential updates and browsers, served
 
 `MemoryLibrary` cuts every app and package of 128 KiB to 64 MiB into chunks
@@ -1568,8 +1662,6 @@ and `GenerationChanged` (sync). All derive from `LanternError`.
 
 ## What is not there yet
 
-- `PeerServer` over TLS (it speaks plain HTTP on a private network, as
-  § 19.4 allows).
 - DNS-SD in a browser, which has no UDP; and, on the responder, the
   tie-break of two probers of one name (RFC 6762 § 8.2) and the watch for a
   conflict once announced (§ 9).

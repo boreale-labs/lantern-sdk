@@ -130,10 +130,22 @@ export {
   sameContent,
   type Target,
 } from "./messages.ts";
+export {
+  type KeptStoredPermit,
+  MemoryOfflineStore,
+  type MirrorNamer,
+  type MirrorQuery,
+  newAccountValue,
+  OfflineSettings,
+  type OfflineState,
+  type OfflineStore,
+  type StoredCard,
+  type StoredPermit,
+} from "./offline.ts";
 export type { PaceQuery, Pacer } from "./pace.ts";
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";
-export { type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
+export { OfflineLink, type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
 export { type Caller, TrustedProxies } from "./proxies.ts";
 export {
   countRankings,

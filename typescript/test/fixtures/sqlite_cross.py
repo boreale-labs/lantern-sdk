@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings|offline PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings|offline PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -27,6 +27,7 @@ from lantern.server.events import LibraryChange  # noqa: E402
 from lantern.server.messages import StoredImage, StoredMessage, Subject, Target  # noqa: E402
 from lantern.server.rankings import Rankings  # noqa: E402
 from lantern.server.sqlite_accounts import SqliteAccounts  # noqa: E402
+from lantern.server.offline import SqliteOffline, StoredCard, StoredPermit  # noqa: E402
 from lantern.server.sqlite_activity import SqliteActivity  # noqa: E402
 from lantern.server.sqlite_events import SqliteEventHub  # noqa: E402
 from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
@@ -363,6 +364,26 @@ def write_rankings(path: str) -> None:
         store.keep_rankings(Rankings("2026-12-21", ("2026-W48", "2026-W51"), 3, found).to_json())
 
 
+def read_offline(path: str) -> object:
+    with SqliteOffline(path) as store, store.changing() as state:
+        permits = [dataclasses.astuple(p) + (state.files(p.root),) for p in state.permits()]
+        gone = state.withdrawn()
+        return {
+            "permits": permits,
+            "withdrawn": [gone.iat, dict(gone.keys), dict(gone.files)],
+            "cards": [dataclasses.astuple(c) for c in state.cards()],
+            "account": state.account("lea"),
+        }
+
+
+def write_offline(path: str) -> None:
+    with SqliteOffline(path) as store, store.changing() as state:
+        state.add(StoredPermit("t1", "switch", "aa" * 32, 100, 200, "bb" * 32), ["11" * 32, "22" * 32])
+        state.add(StoredPermit("t2", None, "cc" * 32, 110, 210, "dd" * 32), [])
+        state.withdraw(150, {"ee" * 32: 200}, {"11" * 32: 210})
+        state.keep_card(StoredCard("0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23", "t1", 300))
+
+
 READ = {
     "activity": read_activity,
     "messages": read_messages,
@@ -375,6 +396,7 @@ READ = {
     "sync": read_sync,
     "telemetry": read_telemetry,
     "rankings": read_rankings,
+    "offline": read_offline,
 }
 WRITE = {
     "activity": write_activity,
@@ -388,6 +410,7 @@ WRITE = {
     "sync": write_sync,
     "telemetry": write_telemetry,
     "rankings": write_rankings,
+    "offline": write_offline,
 }
 
 if __name__ == "__main__":

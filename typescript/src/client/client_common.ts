@@ -160,6 +160,8 @@ export interface Call<T> {
   empty?: (status: number, headers: Headers) => T;
   anonymous?: boolean;
   signer?: RequestSigner;
+  /** Told of the headers of each answer. */
+  heard?: (headers: Headers) => void;
   /** Seconds to wait for the answer, when not the client's (a long poll). */
   timeout?: number;
 }

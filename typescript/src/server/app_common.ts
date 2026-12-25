@@ -21,6 +21,7 @@ import type { FileLine } from "./line.ts";
 import type { Maintenance } from "./maintenance.ts";
 import type { MessageParts } from "./message_parts.ts";
 import type { MessageLimits, MessageStore } from "./messages.ts";
+import type { MirrorNamer, OfflineSettings, OfflineStore } from "./offline.ts";
 import type { Pacer } from "./pace.ts";
 import type { RequestStore } from "./requests.ts";
 import type { SaveStore } from "./saves.ts";
@@ -49,6 +50,7 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   app_backups: "app_backups",
   telemetry: "account",
   queue: "library",
+  offline: "library",
 };
 /** Browsers (SPEC.md § 2.5): an origin's form, what a preflight may ask for and what a page may read of an answer. */
 export const ORIGIN = /^https?:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/;
@@ -114,6 +116,7 @@ export const ACCOUNT_FAMILIES = new Set([
   "messages",
   "app_backups",
   "telemetry",
+  "offline",
 ]);
 /** Save kinds (SPEC.md § 9.1), and a slot's form. */
 export const SAVE_KINDS = ["account", "device", "bcat", "cache", "other"];
@@ -150,6 +153,10 @@ export const ROUTES: Route[] = [
   { pattern: ["queue", "pass"], methods: ["PUT"], family: "queue", handler: "hQueuePass" },
   { pattern: ["grants", "sha256", "{}"], methods: ["GET", "HEAD"], family: "peers", handler: "hGrant" },
   { pattern: ["chunks", "sha256", "{}"], methods: ["GET", "HEAD"], family: "deltas", handler: "hChunks" },
+  { pattern: ["offline"], methods: ["GET", "HEAD"], family: "offline", handler: "hOffline" },
+  { pattern: ["offline", "files", "{}"], methods: ["GET", "HEAD"], family: "offline", handler: "hOfflineFiles" },
+  { pattern: ["offline", "withdrawn"], methods: ["GET", "HEAD"], family: "offline", handler: "hOfflineWithdrawn" },
+  { pattern: ["offline", "card"], methods: ["PUT", "DELETE"], family: "offline", handler: "hOfflineCard" },
   { pattern: ["sync"], methods: ["GET", "HEAD", "DELETE"], family: "sync", handler: "hSync" },
   { pattern: ["sync", "{}"], methods: ["GET", "HEAD", "PATCH", "DELETE"], family: "sync", handler: "hSyncCollection" },
   { pattern: ["media", "{}"], methods: ["GET", "HEAD"], family: "titles", handler: "hMedia" },
@@ -490,6 +497,21 @@ export interface LanternAppOptions {
    * stream hears when it begins, changes and ends. A host that adds routes of its own asks `app.checkOpen()` first.
    */
   maintenance?: Maintenance;
+  /**
+   * Permits, for when the server is away (SPEC.md § 27): where it keeps what it signed (true: MemoryOfflineStore, for
+   * tests and demos; `SqliteOfflineStore` of `lantern-protocol/node` in a file). They need `accounts`, and `peers` with
+   * a `seed` that is kept. Without it, the family is off.
+   */
+  offline?: OfflineStore | true;
+  /** Whether permits are given, for how long, and whether consoles give files on them; it may change meanwhile. */
+  offlineSettings?: OfflineSettings;
+  /** Names the mirrors that take permits (they run a `Holder`), for a caller. */
+  offlineMirrors?: MirrorNamer;
+  /**
+   * The SHA-256 of the files that are away for a moment, on a disk that was unplugged: they are not withdrawn. It gives
+   * undefined while what the server holds is not known, as when it reads its folders: the permits then answer 503.
+   */
+  offlineAway?: () => Iterable<string> | undefined | Promise<Iterable<string> | undefined>;
   /** Sync (SPEC.md § 20): where it is kept (true: MemorySyncStore), and limits.sync_items (10,000). */
   sync?: SyncStore | true;
   syncItems?: number;

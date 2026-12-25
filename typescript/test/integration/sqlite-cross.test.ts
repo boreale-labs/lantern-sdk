@@ -1,7 +1,7 @@
 /**
  * The same SQLite file opens on both sides: what the TypeScript stores of `lantern-protocol/node` write, the
  * Python library's stores read as it is, and the other way round (accounts, activity, journal, messages,
- * requests, sync, telemetry, rankings). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
+ * requests, sync, telemetry, rankings, permits). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
  * `SqliteEventHub`'s table is TypeScript's own, and has no Python side to read.
  */
 
@@ -18,6 +18,7 @@ import {
   SqliteActivityStore,
   SqliteJournal,
   SqliteMessageStore,
+  SqliteOfflineStore,
   SqliteRequestStore,
   SqliteSyncStore,
   SqliteTelemetryStore,
@@ -327,6 +328,50 @@ describe("a file of the TypeScript stores is read by Python's", () => {
       ada: ["m_2"],
       read: 1,
     });
+  });
+
+  test("permits, what was withdrawn, and cards (L-27.3-2)", async () => {
+    const path = file("offline");
+    const [a, b, c, d, e] = ["aa", "bb", "cc", "dd", "ee"].map((x) => x.repeat(32)) as [string, ...string[]];
+    const [one, two] = ["11".repeat(32), "22".repeat(32)];
+    const card = { peer: "0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23", device: "t1", exp: 300 };
+    const first = { device: "t1", platform: "switch", key: a, iat: 100, exp: 200, root: b as string };
+    const second = { device: "t2", platform: undefined, key: c as string, iat: 110, exp: 210, root: d as string };
+    const store = new SqliteOfflineStore(path);
+    const account = await store.changing((state) => {
+      state.add(first, [one, two]);
+      state.add(second, []);
+      state.withdraw(150, new Map([[e as string, 200]]), new Map([[one, 210]]));
+      state.keepCard(card);
+      return state.account("lea");
+    });
+    store.close();
+    assert.deepEqual(await python("read", "offline", path), {
+      permits: [
+        ["t1", "switch", a, 100, 200, b, 1, [one, two]],
+        ["t2", null, c, 110, 210, d, 2, []],
+      ],
+      withdrawn: [150, { [e as string]: 200 }, { [one]: 210 }],
+      cards: [[card.peer, "t1", 300]],
+      account,
+    });
+    const theirs = file("offline-python");
+    await python("write", "offline", theirs);
+    const read = new SqliteOfflineStore(theirs);
+    await read.changing((state) => {
+      assert.deepEqual(state.permits(), [
+        { ...first, id: 1 },
+        { ...second, id: 2 },
+      ]);
+      assert.deepEqual(state.files(b as string), [one, two]);
+      assert.deepEqual(state.withdrawn(), {
+        iat: 150,
+        keys: new Map([[e as string, 200]]),
+        files: new Map([[one, 210]]),
+      });
+      assert.deepEqual(state.cards(), [card]);
+    });
+    read.close();
   });
 
   test("the journal", async () => {

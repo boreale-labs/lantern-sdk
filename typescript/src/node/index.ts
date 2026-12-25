@@ -56,6 +56,7 @@ export { ACTIVITY_SCHEMA, SqliteActivityStore } from "./sqlite-activity.ts";
 export { EVENTS_SCHEMA, SqliteEventHub } from "./sqlite-events.ts";
 export { JOURNAL_SCHEMA, SqliteJournal } from "./sqlite-journal.ts";
 export { MESSAGES_SCHEMA, SqliteMessageStore } from "./sqlite-messages.ts";
+export { OFFLINE_SCHEMA, SqliteOfflineStore } from "./sqlite-offline.ts";
 export { REQUESTS_SCHEMA, SqliteRequestStore } from "./sqlite-requests.ts";
 export { SqliteSyncStore, SYNC_SCHEMA } from "./sqlite-sync.ts";
 export { SqliteTelemetryStore, TELEMETRY_SCHEMA } from "./sqlite-telemetry.ts";

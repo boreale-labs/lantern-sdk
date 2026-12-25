@@ -129,6 +129,8 @@ export interface Origin {
   /** Asked with the grant. */
   grant: boolean;
   load?: string | undefined;
+  /** Its `open` keeps to a time of its own. */
+  bounded?: boolean;
   open(start: number, end: number): Promise<TransportResponse>;
   /** Ends its connections, once it is left. */
   close?(): Promise<void>;
@@ -167,7 +169,15 @@ export interface RouteHost {
 }
 
 /** A source that sends too slowly to go on with (Annex B.19). */
-class TooSlow extends TransportError {}
+export class TooSlow extends TransportError {
+  /** The bytes per second it gave. */
+  readonly rate: number;
+
+  constructor(message: string, rate: number) {
+    super(message);
+    this.rate = rate;
+  }
+}
 
 /** Says where to read one file. It is of one download. */
 export class Route {
@@ -187,7 +197,8 @@ export class Route {
   readonly #left = new Set<string>(); // the origins this file is not read from any more
   readonly #refused = new Set<string>(); // those whose 403 asked for another grant already
   #at: string | undefined;
-  #changed: number | undefined;
+  /** When a source was last left for being slow. */
+  protected changed: number | undefined;
   #due = false;
   #renewAt = Number.POSITIVE_INFINITY;
   #first: { url: string; load: string | undefined }[] = [];
@@ -350,7 +361,17 @@ export class Route {
 
   /** Whether a source may be left for being slower than it was (L-19.7-22). */
   mayChange(): boolean {
-    return this.#changed === undefined || this.host.memory.clock() - this.#changed >= CHANGE;
+    return this.changed === undefined || this.host.memory.clock() - this.changed >= CHANGE;
+  }
+
+  /** Whether an origin that gives `rate` bytes per second is left; `best`: what it gave at its best. */
+  leaves(_o: Origin, rate: number, best: number): boolean {
+    return rate < this.host.reading.slowest || (rate < best / 2 && this.mayChange());
+  }
+
+  /** The most to ask of an origin that is not the server in one request. */
+  longest(_o: Origin): number {
+    return this.host.reading.range;
   }
 
   /**
@@ -381,7 +402,7 @@ export class Route {
       return;
     }
     if (lied && o.kind === "source") this.host.memory.lied(o.url);
-    if (error instanceof TooSlow) this.#changed = this.host.memory.clock();
+    if (error instanceof TooSlow) this.changed = this.host.memory.clock();
     this.#left.add(o.url);
     this.passed.push({ url: o.url, error });
     this.host.failure({ kind: o.kind, url: o.url, lied, sha256: this.host.file.sha256, offset, error });
@@ -410,9 +431,10 @@ export class Route {
     const asked = end - start + 1;
     let since = memory.clock();
     // A peer's first connection may ask the user (§ 19.6): that wait is not the peer's.
-    const opened = o.kind === "peer" ? o.open(start, end) : patient(o.open(start, end), wait, (r) => void r.cancel());
+    const own = o.kind === "peer" || o.bounded === true;
+    const opened = own ? o.open(start, end) : patient(o.open(start, end), wait, (r) => void r.cancel());
     const response = await opened;
-    if (o.kind === "peer") since = memory.clock();
+    if (own) since = memory.clock();
     const body = response.body()[Symbol.asyncIterator]();
     try {
       if (o.kind !== "server" && (response.status === 429 || response.status === 503))
@@ -429,7 +451,7 @@ export class Route {
         if (watch.got > asked) throw new ChunkRefused(`${o.url}: more than the ${asked} bytes asked for`);
         if (collector === undefined) yield data;
         else yield* collector.take(data);
-        if (watch.slow && watch.got < asked) throw new TooSlow(`${o.url}: too slow`);
+        if (watch.slow && watch.got < asked) throw new TooSlow(`${o.url}: too slow`, watch.rate);
         since = memory.clock();
       }
       if (watch.got < asked) throw new TransportError(`${o.url}: ${watch.got} of the ${asked} bytes asked for`);
@@ -443,7 +465,11 @@ export class Route {
 }
 
 /** `promise`, or a TransportError after `seconds` without it; `late` is then given what it resolves to. */
-async function patient<T>(promise: Promise<T>, seconds: number | undefined, late?: (value: T) => void): Promise<T> {
+export async function patient<T>(
+  promise: Promise<T>,
+  seconds: number | undefined,
+  late?: (value: T) => void,
+): Promise<T> {
   if (seconds === undefined) return promise;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
@@ -470,6 +496,8 @@ class Watch {
   readonly #from: Origin;
   got = 0;
   slow = false;
+  /** What it gave in the last window, in bytes per second. */
+  rate = 0;
   #waited = 0;
   #best: number;
   #window = { got: 0, waited: 0 };
@@ -489,7 +517,8 @@ class Watch {
     if (this.#from.kind === "server" || this.#window.waited < reading.silence) return;
     const rate = this.#window.got / this.#window.waited;
     this.#window = { got: 0, waited: 0 };
-    this.slow = rate < reading.slowest || (rate < this.#best / 2 && this.#route.mayChange());
+    this.rate = rate;
+    this.slow = this.#route.leaves(this.#from, rate, this.#best);
     this.#best = Math.max(this.#best, rate);
   }
 
@@ -604,7 +633,7 @@ export class FileReader {
     const trial = this.#route.onTrial();
     const o = trial ?? this.#route.current();
     const rest = o.kind === "server" && !this.#route.waiting();
-    const limit = trial !== undefined ? reading.measure : rest ? file.size : reading.range;
+    const limit = trial !== undefined ? reading.measure : rest ? file.size : this.#route.longest(o);
     const start = this.done;
     if (this.#index === undefined) return { o, start, end: Math.min(start + limit, file.size) - 1, chunks: undefined };
     let end = start;
