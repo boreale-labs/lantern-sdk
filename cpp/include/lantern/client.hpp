@@ -256,11 +256,14 @@ struct PageQuery
 // states of pickups.hpp. Empty: every one.
 struct PickupsQuery
 {
+    // `{}`: GCC warns of a member left out of a designated initialiser otherwise
+    // NOLINTBEGIN(readability-redundant-member-init)
     std::string_view console {};
     std::string_view state {};
     std::string_view platform {}; // overrides Lantern-Platform
     std::optional<std::uint32_t> page_size {};
     std::string_view cursor {};
+    // NOLINTEND(readability-redundant-member-init)
 };
 
 struct AppsQuery

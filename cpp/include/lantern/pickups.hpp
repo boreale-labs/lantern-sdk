@@ -76,8 +76,11 @@ enum class PickupAction : std::uint8_t
 // This console, for a pickup it reads.
 struct PickupConsoleState
 {
+    // `{}`: GCC warns of a member left out of a designated initialiser otherwise
+    // NOLINTBEGIN(readability-redundant-member-init)
     std::string_view console {}; // its id: PickupConsole::id of say_what_pickups_do()
     std::string_view accept {}; // what its user chose on this console, never what the server says
+    // NOLINTEND(readability-redundant-member-init)
     bool capped = false; // its token has a rating cap, which "auto" does not go with
     bool held   = false; // this game is installed
 };
