@@ -59,6 +59,7 @@ const List<String> families = <String>[
   'app_backups',
   'telemetry',
   'pickups',
+  'queue',
 ];
 
 /// The pairing alphabet (SPEC.md § 5.2), also a save key's (§ 9.4): 5 bits a

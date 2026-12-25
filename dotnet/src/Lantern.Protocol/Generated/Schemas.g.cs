@@ -5458,6 +5458,34 @@ internal static class GeneratedSchemas
           "if": {
             "properties": {
               "event": {
+                "const": "turn"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "hold": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 600
+                  }
+                },
+                "required": [
+                  "hold"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
                 "const": "shutdown"
               }
             },
@@ -6904,6 +6932,107 @@ internal static class GeneratedSchemas
           }
         }
       ]
+    },
+    "queue": {
+      "description": "Where the calling device stands in the line for files (SPEC.md § 25).",
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "free",
+            "full",
+            "waiting",
+            "turn"
+          ]
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "Its place, 1 for the next to be served; with full, the one it would get."
+        },
+        "wait": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 604800,
+          "description": "In about how many seconds its turn comes."
+        },
+        "retry": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300,
+          "description": "In how many seconds to ask again."
+        },
+        "keep": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "description": "For how many seconds the place is kept for a device that does not ask."
+        },
+        "priority": {
+          "type": "boolean",
+          "description": "Whether the place goes before the others (SPEC.md § 25.4)."
+        },
+        "passes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "How many times the account may still ask for that."
+        },
+        "waiting": false,
+        "ahead": false
+      },
+      "required": [
+        "state"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "retry",
+              "keep"
+            ]
+          },
+          "else": {
+            "properties": {
+              "retry": false,
+              "keep": false,
+              "priority": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "free",
+                  "turn"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "position": false,
+              "wait": false
+            }
+          }
+        }
+      ]
     }
   }
 }
@@ -7278,6 +7407,10 @@ internal static class GeneratedSchemas
           "minimum": 0
         },
         "pickups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queue": {
           "type": "integer",
           "minimum": 0
         }
@@ -7925,6 +8058,9 @@ internal static class GeneratedSchemas
                 "const": 0
               },
               "pickups": {
+                "const": 0
+              },
+              "queue": {
                 "const": 0
               }
             }
@@ -8950,7 +9086,8 @@ internal static class GeneratedSchemas
         "slow_down",
         "internal",
         "unavailable",
-        "maintenance"
+        "maintenance",
+        "queued"
       ]
     },
     "language": {
@@ -8960,6 +9097,10 @@ internal static class GeneratedSchemas
     "maintenance": {
       "$ref": "common.json#/$defs/maintenance",
       "description": "With the code maintenance: what the handshake gives this caller (SPEC.md § 4.4)."
+    },
+    "queue": {
+      "$ref": "common.json#/$defs/queue",
+      "description": "With the code queued: where the device stands in the line (SPEC.md § 25)."
     }
   },
   "required": [
@@ -8967,33 +9108,88 @@ internal static class GeneratedSchemas
     "status",
     "code"
   ],
-  "if": {
-    "properties": {
-      "code": {
-        "const": "maintenance"
-      }
-    },
-    "required": [
-      "code"
-    ]
-  },
-  "then": {
-    "properties": {
-      "status": {
-        "const": 503
-      },
-      "maintenance": {
+  "allOf": [
+    {
+      "if": {
         "properties": {
-          "active": {
-            "const": true
+          "code": {
+            "const": "maintenance"
           }
-        }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "maintenance": {
+            "properties": {
+              "active": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "maintenance"
+        ]
       }
     },
-    "required": [
-      "maintenance"
-    ]
-  }
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "queued"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "queue": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            }
+          }
+        },
+        "required": [
+          "queue"
+        ]
+      }
+    }
+  ]
+}
+""",
+        ["queue"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/queue.json",
+  "title": "Where a device stands in the line",
+  "description": "GET <base>/v1/queue and PUT <base>/v1/queue/pass (SPEC.md § 25.2, § 25.4).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/queue"
+    }
+  ]
 }
 """,
         ["request-create"] = """

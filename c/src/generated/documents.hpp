@@ -946,6 +946,23 @@ inline lantern_cheat_sets* wrap_mutable(lantern::CheatSets* value) noexcept
     return reinterpret_cast<lantern_cheat_sets*>(value);
 }
 
+inline const lantern::QueuePlace* as(const lantern_queue_place* value) noexcept
+{
+    return reinterpret_cast<const lantern::QueuePlace*>(value);
+}
+inline lantern::QueuePlace* as_mutable(lantern_queue_place* value) noexcept
+{
+    return reinterpret_cast<lantern::QueuePlace*>(value);
+}
+inline const lantern_queue_place* wrap(const lantern::QueuePlace* value) noexcept
+{
+    return reinterpret_cast<const lantern_queue_place*>(value);
+}
+inline lantern_queue_place* wrap_mutable(lantern::QueuePlace* value) noexcept
+{
+    return reinterpret_cast<lantern_queue_place*>(value);
+}
+
 inline const lantern::Problem* as(const lantern_problem* value) noexcept
 {
     return reinterpret_cast<const lantern::Problem*>(value);

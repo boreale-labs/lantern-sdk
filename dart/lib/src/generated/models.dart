@@ -85,6 +85,7 @@ const List<String> errorCodes = <String>[
   'internal',
   'unavailable',
   'maintenance',
+  'queued',
 ];
 
 /// An account's states (SPEC.md § 4.2).
@@ -6725,6 +6726,7 @@ final class Problem {
   final String code;
   final String? language;
   final Maintenance? maintenance;
+  final QueuePlace? queue;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -6737,10 +6739,11 @@ final class Problem {
     required this.code,
     this.language,
     this.maintenance,
+    this.queue,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'type', 'title', 'status', 'detail', 'code', 'language', 'maintenance'};
+  static const Set<String> keys = <String>{'schema', 'type', 'title', 'status', 'detail', 'code', 'language', 'maintenance', 'queue'};
 
   factory Problem.fromJson(Object? data, [String where = 'Problem']) {
     final o = asObject(data, where);
@@ -6753,6 +6756,7 @@ final class Problem {
       code: req<String>(o, 'code', where, asString),
       language: opt<String>(o, 'language', where, asString),
       maintenance: opt<Maintenance>(o, 'maintenance', where, lenient(Maintenance.fromJson)),
+      queue: opt<QueuePlace>(o, 'queue', where, lenient(QueuePlace.fromJson)),
       extra: extras(o, keys),
     );
   }
@@ -6785,6 +6789,92 @@ final class Problem {
     final f7 = maintenance;
     if (f7 != null) {
       out['maintenance'] = f7.toJson();
+    }
+    final f8 = queue;
+    if (f8 != null) {
+      out['queue'] = f8.toJson();
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// Where the calling device stands in the line for files (SPEC.md § 25).
+///
+/// From `common.json#/$defs/queue`.
+final class QueuePlace {
+  final int? schema;
+  final String state;
+  final int? position;
+  final int? wait;
+  final int? retry;
+  final int? keep;
+  final bool? priority;
+  final int? passes;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const QueuePlace({
+    this.schema,
+    required this.state,
+    this.position,
+    this.wait,
+    this.retry,
+    this.keep,
+    this.priority,
+    this.passes,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'state', 'position', 'wait', 'retry', 'keep', 'priority', 'passes'};
+
+  factory QueuePlace.fromJson(Object? data, [String where = 'QueuePlace']) {
+    final o = asObject(data, where);
+    return QueuePlace(
+      schema: opt<int>(o, 'schema', where, asInt),
+      state: req<String>(o, 'state', where, asString),
+      position: opt<int>(o, 'position', where, lenient(asInt)),
+      wait: opt<int>(o, 'wait', where, lenient(asInt)),
+      retry: opt<int>(o, 'retry', where, lenient(asInt)),
+      keep: opt<int>(o, 'keep', where, lenient(asInt)),
+      priority: opt<bool>(o, 'priority', where, lenient(asBool)),
+      passes: opt<int>(o, 'passes', where, lenient(asInt)),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    if (f0 != null) {
+      out['schema'] = f0;
+    }
+    final f1 = state;
+    out['state'] = f1;
+    final f2 = position;
+    if (f2 != null) {
+      out['position'] = f2;
+    }
+    final f3 = wait;
+    if (f3 != null) {
+      out['wait'] = f3;
+    }
+    final f4 = retry;
+    if (f4 != null) {
+      out['retry'] = f4;
+    }
+    final f5 = keep;
+    if (f5 != null) {
+      out['keep'] = f5;
+    }
+    final f6 = priority;
+    if (f6 != null) {
+      out['priority'] = f6;
+    }
+    final f7 = passes;
+    if (f7 != null) {
+      out['passes'] = f7;
     }
     out.addAll(extra);
     return out;
@@ -8947,6 +9037,8 @@ Map<String, Object?>? roundTrip(String document, Object? value) {
       return Pickups.fromJson(value).toJson();
     case 'problem':
       return Problem.fromJson(value).toJson();
+    case 'queue':
+      return QueuePlace.fromJson(value).toJson();
     case 'request':
       return TitleRequest.fromJson(value).toJson();
     case 'request-create':

@@ -113,6 +113,7 @@
   "fam_app_backups": "Sicherungen der Daten einer App",
   "fam_telemetry": "Nutzungszahlen, wenn man zustimmt",
   "fam_pickups": "Für eine Konsole hinterlegte Spiele",
+  "fam_queue": "Auf einem vollen Server an die Reihe kommen",
   "levels_title": "Die Stufe, die jeder Server erreicht",
   "levels_text": "Die Testsuite des Protokolls gibt einem Server seine Stufe. Diese hier erreichen ihre bei jeder Änderung aufs Neue.",
   "levels_link": "Was die Stufen bedeuten",

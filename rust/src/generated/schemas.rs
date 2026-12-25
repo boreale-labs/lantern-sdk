@@ -60,6 +60,7 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("pickup", include_str!("schemas/v1/pickup.json")),
     ("pickups", include_str!("schemas/v1/pickups.json")),
     ("problem", include_str!("schemas/v1/problem.json")),
+    ("queue", include_str!("schemas/v1/queue.json")),
     ("request-create", include_str!("schemas/v1/request-create.json")),
     ("request", include_str!("schemas/v1/request.json")),
     ("requests", include_str!("schemas/v1/requests.json")),

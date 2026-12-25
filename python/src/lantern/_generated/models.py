@@ -89,6 +89,7 @@ ERROR_CODES: tuple[str, ...] = (
     "internal",
     "unavailable",
     "maintenance",
+    "queued",
 )
 
 #: An account's states (SPEC.md § 4.2).
@@ -4813,9 +4814,10 @@ class Problem:
     code: str
     language: str | None = None
     maintenance: Maintenance | None = None
+    queue: QueuePlace | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "type", "title", "status", "detail", "code", "language", "maintenance"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "type", "title", "status", "detail", "code", "language", "maintenance", "queue"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Problem") -> Problem:
@@ -4829,6 +4831,7 @@ class Problem:
             code=_m.req(o, "code", where, _m.as_str),
             language=_m.opt(o, "language", where, _m.as_str),
             maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
+            queue=_m.opt(o, "queue", where, _m.ignoring(QueuePlace.from_json)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -4847,6 +4850,63 @@ class Problem:
             out["language"] = self.language
         if self.maintenance is not None:
             out["maintenance"] = self.maintenance.to_json()
+        if self.queue is not None:
+            out["queue"] = self.queue.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class QueuePlace:
+    """Where the calling device stands in the line for files (SPEC.md § 25).
+
+    From common.json#/$defs/queue.
+    """
+
+    schema: int | None = None
+    state: str
+    position: int | None = None
+    wait: int | None = None
+    retry: int | None = None
+    keep: int | None = None
+    priority: bool | None = None
+    passes: int | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "state", "position", "wait", "retry", "keep", "priority", "passes"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "QueuePlace") -> QueuePlace:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            state=_m.req(o, "state", where, _m.as_str),
+            position=_m.opt(o, "position", where, _m.ignoring(_m.as_int)),
+            wait=_m.opt(o, "wait", where, _m.ignoring(_m.as_int)),
+            retry=_m.opt(o, "retry", where, _m.ignoring(_m.as_int)),
+            keep=_m.opt(o, "keep", where, _m.ignoring(_m.as_int)),
+            priority=_m.opt(o, "priority", where, _m.ignoring(_m.as_bool)),
+            passes=_m.opt(o, "passes", where, _m.ignoring(_m.as_int)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["state"] = self.state
+        if self.position is not None:
+            out["position"] = self.position
+        if self.wait is not None:
+            out["wait"] = self.wait
+        if self.retry is not None:
+            out["retry"] = self.retry
+        if self.keep is not None:
+            out["keep"] = self.keep
+        if self.priority is not None:
+            out["priority"] = self.priority
+        if self.passes is not None:
+            out["passes"] = self.passes
         out.update(self.extra)
         return out
 
@@ -6377,6 +6437,7 @@ DOCUMENTS: dict[str, type[Any]] = {
     "pickup-state": PickupState,
     "pickups": Pickups,
     "problem": Problem,
+    "queue": QueuePlace,
     "request": TitleRequest,
     "request-create": RequestCreate,
     "requests": TitleRequests,
@@ -6504,6 +6565,7 @@ __all__ = [
     "PortStore",
     "PortTitle",
     "Problem",
+    "QueuePlace",
     "REQUEST_STATUSES",
     "Rating",
     "RatingCap",

@@ -62,6 +62,7 @@ const List<String> notStatic = <String>[
   'app_backups',
   'telemetry',
   'pickups',
+  'queue',
 ];
 
 /// The most a path may hold (SPEC.md § 21.1, L-21.1-2).

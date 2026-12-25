@@ -113,6 +113,7 @@
   "fam_app_backups": "應用程式自身資料的備份",
   "fam_telemetry": "使用數據（經使用者同意）",
   "fam_pickups": "留給主機的遊戲",
+  "fam_queue": "在繁忙的伺服器上排隊等候",
   "levels_title": "各伺服器達到的等級",
   "levels_text": "伺服器的等級由協定的測試套件評定。以下伺服器在每次變更時都會重新評定。",
   "levels_link": "各等級的意義",

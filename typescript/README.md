@@ -74,6 +74,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups`     | ✓      | ✓      |
 | `telemetry`       | ✓      | ✓      |
 | `pickups`         | –      | –      |
+| `queue`           | –      | –      |
 <!-- families:end -->
 
 ## Installing

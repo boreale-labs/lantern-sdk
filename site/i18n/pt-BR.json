@@ -113,6 +113,7 @@
   "fam_app_backups": "As cópias dos dados de um aplicativo",
   "fam_telemetry": "Dados de uso, se o usuário aceitar",
   "fam_pickups": "Os jogos deixados para um console",
+  "fam_queue": "Esperar a vez em um servidor cheio",
   "levels_title": "O nível que cada servidor alcança",
   "levels_text": "A suíte de testes do protocolo dá a um servidor o seu nível. Estes voltam a merecê-lo a cada mudança.",
   "levels_link": "O que significam os níveis",

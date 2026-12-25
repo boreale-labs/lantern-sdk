@@ -3584,6 +3584,34 @@
           "if": {
             "properties": {
               "event": {
+                "const": "turn"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "hold": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 600
+                  }
+                },
+                "required": [
+                  "hold"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
                 "const": "shutdown"
               }
             },
@@ -5026,6 +5054,107 @@
           "else": {
             "properties": {
               "expires": false
+            }
+          }
+        }
+      ]
+    },
+    "queue": {
+      "description": "Where the calling device stands in the line for files (SPEC.md § 25).",
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "free",
+            "full",
+            "waiting",
+            "turn"
+          ]
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "Its place, 1 for the next to be served; with full, the one it would get."
+        },
+        "wait": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 604800,
+          "description": "In about how many seconds its turn comes."
+        },
+        "retry": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300,
+          "description": "In how many seconds to ask again."
+        },
+        "keep": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "description": "For how many seconds the place is kept for a device that does not ask."
+        },
+        "priority": {
+          "type": "boolean",
+          "description": "Whether the place goes before the others (SPEC.md § 25.4)."
+        },
+        "passes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "How many times the account may still ask for that."
+        },
+        "waiting": false,
+        "ahead": false
+      },
+      "required": [
+        "state"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "retry",
+              "keep"
+            ]
+          },
+          "else": {
+            "properties": {
+              "retry": false,
+              "keep": false,
+              "priority": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "free",
+                  "turn"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "position": false,
+              "wait": false
             }
           }
         }

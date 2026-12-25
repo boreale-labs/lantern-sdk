@@ -37,6 +37,7 @@ OUT = PACKAGE / "src" / "lantern" / "_generated"
 NAMES = {
     "common#page": "AppsPage",
     "common#source": "GrantSource",
+    "common#queue": "QueuePlace",
     "common#title/players": "Players",
     "common#ratings[]": "Rating",
     "common#title/video": "Video",
@@ -75,7 +76,7 @@ LENIENT = {("Homebrew", "kind")}
 # `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1,
 # vectors/min-system.json), a server is shown without what it says of itself (§ 4.2), and a message without a
 # subject of a later kind (§ 5.9, L-5.9-3) or a part it cannot show (L-5.9-28), a maintenance without what cannot be
-# read of it (§ 4.4, L-4.4-14). The other generators have the same list.
+# read of it (§ 4.4, L-4.4-14), nor a place in a line (§ 25.5, L-25.5-5). The other generators have the same list.
 IGNORED = {
     ("App", "min_system"),
     ("App", "consoles"),
@@ -89,6 +90,13 @@ IGNORED = {
     ("Maintenance", "text"),
     ("Maintenance", "open"),
     ("Maintenance", "retry"),
+    ("Problem", "queue"),
+    ("QueuePlace", "position"),
+    ("QueuePlace", "wait"),
+    ("QueuePlace", "retry"),
+    ("QueuePlace", "keep"),
+    ("QueuePlace", "priority"),
+    ("QueuePlace", "passes"),
     ("Message", "subject"),
     ("Message", "display"),
     ("Message", "rich"),

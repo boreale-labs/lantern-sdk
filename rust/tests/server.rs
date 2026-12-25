@@ -134,7 +134,7 @@ fn handshake_is_the_same_in_both_places_and_anonymous() {
         assert_eq!(a.features[family], 1, "{family}");
     }
     assert_eq!(a.features["saves"], 0);
-    assert_eq!(a.features.len(), 21);
+    assert_eq!(a.features.len(), 22);
     assert_eq!(a.limits.unwrap().page_size, Some(500));
 }
 

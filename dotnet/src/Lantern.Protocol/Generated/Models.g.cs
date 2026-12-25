@@ -6923,10 +6923,12 @@ public sealed class Problem
 
     public Maintenance? Maintenance { get; init; }
 
+    public QueuePlace? Queue { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "type", "title", "status", "detail", "code", "language", "maintenance"];
+    private static readonly HashSet<string> Keys = ["schema", "type", "title", "status", "detail", "code", "language", "maintenance", "queue"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Problem FromJson(JsonElement data, string where = "Problem")
@@ -6942,6 +6944,7 @@ public sealed class Problem
             Code = Read.Required(data, "code", where, Read.String),
             Language = Read.Optional(data, "language", where, Read.String),
             Maintenance = Read.Lenient(data, "maintenance", where, Maintenance.FromJson),
+            Queue = Read.Lenient(data, "queue", where, QueuePlace.FromJson),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -6976,6 +6979,102 @@ public sealed class Problem
         if (Maintenance is { } f7)
         {
             o["maintenance"] = f7.ToJson();
+        }
+
+        if (Queue is { } f8)
+        {
+            o["queue"] = f8.ToJson();
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Where the calling device stands in the line for files (SPEC.md § 25). From `common.json#/$defs/queue`.</summary>
+public sealed class QueuePlace
+{
+    public long? Schema { get; init; }
+
+    public required string State { get; init; }
+
+    public long? Position { get; init; }
+
+    public long? Wait { get; init; }
+
+    public long? Retry { get; init; }
+
+    public long? Keep { get; init; }
+
+    public bool? Priority { get; init; }
+
+    public long? Passes { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "state", "position", "wait", "retry", "keep", "priority", "passes"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static QueuePlace FromJson(JsonElement data, string where = "QueuePlace")
+    {
+        Read.Object(data, where);
+        return new QueuePlace
+        {
+            Schema = Read.OptionalValue(data, "schema", where, Read.Long),
+            State = Read.Required(data, "state", where, Read.String),
+            Position = Read.LenientValue(data, "position", where, Read.Long),
+            Wait = Read.LenientValue(data, "wait", where, Read.Long),
+            Retry = Read.LenientValue(data, "retry", where, Read.Long),
+            Keep = Read.LenientValue(data, "keep", where, Read.Long),
+            Priority = Read.LenientValue(data, "priority", where, Read.Bool),
+            Passes = Read.LenientValue(data, "passes", where, Read.Long),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        if (Schema is { } f0)
+        {
+            o["schema"] = JsonValue.Create(f0);
+        }
+
+        o["state"] = JsonValue.Create(State);
+        if (Position is { } f2)
+        {
+            o["position"] = JsonValue.Create(f2);
+        }
+
+        if (Wait is { } f3)
+        {
+            o["wait"] = JsonValue.Create(f3);
+        }
+
+        if (Retry is { } f4)
+        {
+            o["retry"] = JsonValue.Create(f4);
+        }
+
+        if (Keep is { } f5)
+        {
+            o["keep"] = JsonValue.Create(f5);
+        }
+
+        if (Priority is { } f6)
+        {
+            o["priority"] = JsonValue.Create(f6);
+        }
+
+        if (Passes is { } f7)
+        {
+            o["passes"] = JsonValue.Create(f7);
         }
 
         foreach (var (key, value) in Extra)
@@ -9244,6 +9343,8 @@ public static partial class Documents
                 return Pickups.FromJson(value).ToJson();
             case "problem":
                 return Problem.FromJson(value).ToJson();
+            case "queue":
+                return QueuePlace.FromJson(value).ToJson();
             case "request":
                 return TitleRequest.FromJson(value).ToJson();
             case "request-create":

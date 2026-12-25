@@ -83,6 +83,7 @@ export const ERROR_CODES = [
   "internal",
   "unavailable",
   "maintenance",
+  "queued",
 ] as const;
 
 /** An account's states (SPEC.md § 4.2). */
@@ -2718,6 +2719,7 @@ export interface Problem {
   code: string;
   language?: string;
   maintenance?: Maintenance;
+  queue?: QueuePlace;
 }
 
 export function readProblem(value: unknown, where = "Problem"): Problem {
@@ -2730,7 +2732,37 @@ export function readProblem(value: unknown, where = "Problem"): Problem {
   m.req(o, "code", where, m.str);
   m.opt(o, "language", where, m.str);
   m.lenient(o, "maintenance", where, readMaintenance);
+  m.lenient(o, "queue", where, readQueuePlace);
   return o as unknown as Problem;
+}
+
+/**
+ * Where the calling device stands in the line for files (SPEC.md § 25).
+ *
+ * From common.json#/$defs/queue.
+ */
+export interface QueuePlace {
+  schema?: number;
+  state: string;
+  position?: number;
+  wait?: number;
+  retry?: number;
+  keep?: number;
+  priority?: boolean;
+  passes?: number;
+}
+
+export function readQueuePlace(value: unknown, where = "QueuePlace"): QueuePlace {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "state", where, m.str);
+  m.lenient(o, "position", where, m.int);
+  m.lenient(o, "wait", where, m.int);
+  m.lenient(o, "retry", where, m.int);
+  m.lenient(o, "keep", where, m.int);
+  m.lenient(o, "priority", where, m.bool);
+  m.lenient(o, "passes", where, m.int);
+  return o as unknown as QueuePlace;
 }
 
 /**
@@ -3608,6 +3640,7 @@ export interface Documents {
   "pickup-state": PickupState;
   "pickups": Pickups;
   "problem": Problem;
+  "queue": QueuePlace;
   "request": TitleRequest;
   "request-create": RequestCreate;
   "requests": TitleRequests;
@@ -3686,6 +3719,7 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "pickup-state": readPickupState,
   "pickups": readPickups,
   "problem": readProblem,
+  "queue": readQueuePlace,
   "request": readTitleRequest,
   "request-create": readRequestCreate,
   "requests": readTitleRequests,

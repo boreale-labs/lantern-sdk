@@ -168,6 +168,10 @@
         "pickups": {
           "type": "integer",
           "minimum": 0
+        },
+        "queue": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -813,6 +817,9 @@
                 "const": 0
               },
               "pickups": {
+                "const": 0
+              },
+              "queue": {
                 "const": 0
               }
             }

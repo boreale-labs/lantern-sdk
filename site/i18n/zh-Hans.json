@@ -113,6 +113,7 @@
   "fam_app_backups": "应用自身数据的备份",
   "fam_telemetry": "使用数据（经用户同意）",
   "fam_pickups": "留给主机的游戏",
+  "fam_queue": "在繁忙的服务器上排队等候",
   "levels_title": "各服务器达到的级别",
   "levels_text": "服务器的级别由协议的测试套件评定。以下服务器在每次改动时都会重新评定。",
   "levels_link": "各级别的含义",

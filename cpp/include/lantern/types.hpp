@@ -168,6 +168,7 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> app_backups;
     std::optional<std::uint64_t> telemetry;
     std::optional<std::uint64_t> pickups;
+    std::optional<std::uint64_t> queue;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -197,6 +198,7 @@ struct HandshakeFeatures
           app_backups(other.app_backups),
           telemetry(other.telemetry),
           pickups(other.pickups),
+          queue(other.queue),
           extra(other.extra, allocator)
     {
     }
@@ -222,6 +224,7 @@ struct HandshakeFeatures
           app_backups(other.app_backups),
           telemetry(other.telemetry),
           pickups(other.pickups),
+          queue(other.queue),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -2423,6 +2426,51 @@ struct CheatSets
     ~CheatSets()                          = default;
 };
 
+// Where the calling device stands in the line for files.
+struct QueuePlace
+{
+    using allocator_type = Allocator;
+
+    String state;
+    std::optional<std::uint64_t> position;
+    std::optional<std::uint64_t> wait;
+    std::optional<std::uint64_t> retry;
+    std::optional<std::uint64_t> keep;
+    std::optional<bool> priority;
+    std::optional<std::uint64_t> passes;
+
+    QueuePlace() : QueuePlace(allocator_type{}) {}
+    explicit QueuePlace(const allocator_type& allocator)
+        : state(allocator)
+    {
+    }
+    QueuePlace(const QueuePlace& other, const allocator_type& allocator)
+        : state(other.state, allocator),
+          position(other.position),
+          wait(other.wait),
+          retry(other.retry),
+          keep(other.keep),
+          priority(other.priority),
+          passes(other.passes)
+    {
+    }
+    QueuePlace(QueuePlace&& other, const allocator_type& allocator)
+        : state(std::move(other.state), allocator),
+          position(other.position),
+          wait(other.wait),
+          retry(other.retry),
+          keep(other.keep),
+          priority(other.priority),
+          passes(other.passes)
+    {
+    }
+    QueuePlace(const QueuePlace&)            = default;
+    QueuePlace(QueuePlace&&) noexcept        = default;
+    QueuePlace& operator=(const QueuePlace&) = default;
+    QueuePlace& operator=(QueuePlace&&)      = default;
+    ~QueuePlace()                          = default;
+};
+
 // Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 struct Problem
 {
@@ -2435,6 +2483,7 @@ struct Problem
     String code;
     String language;
     std::optional<Maintenance> maintenance;
+    std::optional<QueuePlace> queue;
 
     Problem() : Problem(allocator_type{}) {}
     explicit Problem(const allocator_type& allocator)
@@ -2452,7 +2501,8 @@ struct Problem
           detail(other.detail, allocator),
           code(other.code, allocator),
           language(other.language, allocator),
-          maintenance(with_allocator(other.maintenance, allocator))
+          maintenance(with_allocator(other.maintenance, allocator)),
+          queue(with_allocator(other.queue, allocator))
     {
     }
     Problem(Problem&& other, const allocator_type& allocator)
@@ -2462,7 +2512,8 @@ struct Problem
           detail(std::move(other.detail), allocator),
           code(std::move(other.code), allocator),
           language(std::move(other.language), allocator),
-          maintenance(with_allocator(std::move(other.maintenance), allocator))
+          maintenance(with_allocator(std::move(other.maintenance), allocator)),
+          queue(with_allocator(std::move(other.queue), allocator))
     {
     }
     Problem(const Problem&)            = default;
@@ -5864,6 +5915,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Saves& out);
 [[nodiscard]] bool bind(BindContext& c, CheatSet& out);
 [[nodiscard]] bool bind(BindContext& c, CheatSets& out);
+[[nodiscard]] bool bind(BindContext& c, QueuePlace& out);
 [[nodiscard]] bool bind(BindContext& c, Problem& out);
 [[nodiscard]] bool bind(BindContext& c, PairingCode& out);
 [[nodiscard]] bool bind(BindContext& c, PairingToken& out);
@@ -5985,6 +6037,8 @@ struct Installed
 [[nodiscard]] Read<CheatSet> read_cheat_set(std::string_view text, const DecodeOptions& options = {});
 // problem.json
 [[nodiscard]] Read<Problem> read_problem(std::string_view text, const DecodeOptions& options = {});
+// queue.json
+[[nodiscard]] Read<QueuePlace> read_queue_place(std::string_view text, const DecodeOptions& options = {});
 // pairing-code.json
 [[nodiscard]] Read<PairingCode> read_pairing_code(std::string_view text, const DecodeOptions& options = {});
 // pairing-token.json

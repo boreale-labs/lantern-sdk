@@ -86,6 +86,7 @@ pub const ERROR_CODES: &[&str] = &[
     "internal",
     "unavailable",
     "maintenance",
+    "queued",
 ];
 
 /// An account's states (SPEC.md § 4.2).
@@ -2272,6 +2273,34 @@ pub struct Problem {
     pub language: Option<String>,
     #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<Maintenance>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueuePlace>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Where the calling device stands in the line for files (SPEC.md § 25).
+///
+/// From `common.json#/$defs/queue`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QueuePlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<i64>,
+    pub state: String,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub wait: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub retry: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub keep: Option<i64>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub priority: Option<bool>,
+    #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
+    pub passes: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2993,6 +3022,7 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "pickup-state" => go::<PickupState>(value),
         "pickups" => go::<Pickups>(value),
         "problem" => go::<Problem>(value),
+        "queue" => go::<QueuePlace>(value),
         "request" => go::<TitleRequest>(value),
         "request-create" => go::<RequestCreate>(value),
         "requests" => go::<TitleRequests>(value),
