@@ -265,6 +265,10 @@ type Sources struct {
 // from the fastest of the first three when it is twice as fast as the first, measured with bytes it
 // needs anyway. One that asks to come back later (429, or 503 with Retry-After) is passed by until then, and asked
 // again; the server is waited for (Options.LongestWait). What was learnt of the mirrors is kept in Options.MirrorMemory.
+//
+// A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are; what only the server gives is waited for as
+// Options.OnMaintenance says. Without it the error is lantern.ErrInMaintenance, and the next call goes on from what is
+// kept.
 func (c *Client) DownloadVia(ctx context.Context, app *lantern.App, path string, src Sources, progress func(done, total int64)) (string, error) {
 	if err := c.checkSystem(ctx, app); err != nil {
 		return "", err
@@ -278,6 +282,15 @@ func (c *Client) downloadVia(ctx context.Context, app *lantern.App, path string,
 	defer r.close()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
+	}
+	for r.unanswered && len(r.origins()) == 0 {
+		if _, held := c.waiting.holds("library"); !held {
+			break
+		}
+		if err := c.waitOver(ctx, app.SHA256, app.File, c.heldBack()); err != nil {
+			return "", err
+		}
+		r.renew(ctx) // its mirrors spare a server that has just come back
 	}
 	if app.Size > 0 && len(r.sources()) > 0 {
 		from, err := c.save(ctx, r, path, progress)

@@ -38,6 +38,7 @@ use crate::transport::{Headers, Request, Response, Transport};
 use std::time::Duration;
 
 use super::delta::check_range;
+use super::maintenance::in_maintenance;
 use super::pace::pace_of;
 use super::reader::{Ask, FileReader, Place, Reading, Route, Via};
 use super::{Call, Client, document};
@@ -242,6 +243,15 @@ impl Keep for IntoWriter<'_> {
     }
 }
 
+/// What the server answered to a client that wants a grant.
+#[derive(Default)]
+pub(super) struct Granted {
+    /// The grant; `None` when the server gave none.
+    pub grant: Option<Grant>,
+    /// A maintenance kept it from answering.
+    pub unanswered: bool,
+}
+
 /// Why a range stopped.
 enum Stop {
     /// What takes the bytes failed: no other source would do better.
@@ -296,9 +306,7 @@ impl<T: Transport> Client<T> {
         let path = format!("/grants/sha256/{sha256}");
         let reply = self.send(&Call::get("grant", &path))?;
         let grant: Grant = document(&reply.body, "grant")?;
-        if self.hello.is_none() {
-            self.handshake()?;
-        }
+        self.known()?;
         let bad = |why: &str| Error::UnexpectedResponse {
             message: format!("grant: {why}"),
             status: None,
@@ -424,7 +432,7 @@ impl<T: Transport> Client<T> {
         let chunks = sources
             .chunks
             .ok_or_else(|| Error::field("a file without a chunk index", "chunks"))?;
-        let index = self.chunk_index(chunks, expected)?;
+        let index = self.awaited_index(chunks, expected)?;
         let grant = self.grant_for(expected, sources)?;
         let fresh = MirrorMemory::new();
         let route = self.route(url, mirrors, expected, sources, grant, &fresh)?;
@@ -447,6 +455,12 @@ impl<T: Transport> Client<T> {
     /// the server, from the last chunk checked (L-19.7-9 to L-19.7-11): only
     /// what the server itself answers is an error.
     ///
+    /// A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they
+    /// are; what only the server gives is waited for as
+    /// [`PaceWatch::maintenance`](super::PaceWatch::maintenance) says. Without
+    /// it, the call fails with its error, and the next one goes on from what
+    /// `sink` holds.
+    ///
     /// `url` is the file's route on the server, `mirrors` its own mirrors
     /// (those a client may not read are passed by), `expected` its size and
     /// SHA-256 from the server's document.
@@ -463,20 +477,27 @@ impl<T: Transport> Client<T> {
         sink: &mut dyn DownloadSink,
         sources: &Sources<'_>,
     ) -> Result<Source> {
-        let grant = self.grant_for(expected, sources)?;
+        let mut granted = self.grant_for(expected, sources)?;
+        let elsewhere = sources.mirror_transport.is_some() && !usable_mirrors(mirrors).is_empty();
+        while granted.unanswered && !elsewhere && self.holds(Some("library")).is_some() {
+            let held = self.held_back().into();
+            self.wait_over(expected.sha256, url, held)?;
+            // Its mirrors spare a server that has just come back.
+            granted = self.grant_for(expected, sources)?;
+        }
         if expected.size > 0
-            && let (Some((_, memory)), Some(granted)) = (sources.named, &grant)
-            && granted
+            && let (Some((_, memory)), Some(grant)) = (sources.named, &granted.grant)
+            && grant
                 .sources
                 .iter()
                 .flatten()
                 .any(|s| !memory.banned(&s.url))
         {
-            return self.download_route(url, mirrors, expected, sink, sources, grant);
+            return self.download_route(url, mirrors, expected, sink, sources, granted);
         }
         let mut tried = false;
         if let (Some(transport), Some(pins), Some(grant)) =
-            (sources.peer_transport, sources.peer_pins, grant)
+            (sources.peer_transport, sources.peer_pins, granted.grant)
         {
             // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not.
             for peer in sources
@@ -544,21 +565,33 @@ impl<T: Transport> Client<T> {
         &mut self,
         expected: Expected<'_>,
         sources: &Sources<'_>,
-    ) -> Result<Option<Grant>> {
+    ) -> Result<Granted> {
         let mut wanted = !sources.peers.is_empty() && sources.peer_transport.is_some();
         if !wanted && sources.named.is_some() {
-            if self.hello.is_none() {
-                self.handshake()?;
+            match self.known() {
+                Err(e) if in_maintenance(&e).is_some() => {
+                    return Ok(Granted {
+                        grant: None,
+                        unanswered: true,
+                    });
+                }
+                known => known?,
             }
             wanted = self.hello.as_ref().is_some_and(|h| h.peers.is_some());
         }
         if !wanted {
-            return Ok(None);
+            return Ok(Granted::default());
         }
         match self.grant(expected.sha256) {
-            Ok(grant) if u64::try_from(grant.size) == Ok(expected.size) => Ok(Some(grant)),
             Err(e @ Error::PinMismatch { .. }) => Err(e),
-            _ => Ok(None),
+            Err(e) => Ok(Granted {
+                grant: None,
+                unanswered: in_maintenance(&e).is_some(),
+            }),
+            Ok(grant) => Ok(Granted {
+                grant: Some(grant).filter(|g| u64::try_from(g.size) == Ok(expected.size)),
+                unanswered: false,
+            }),
         }
     }
 
@@ -570,7 +603,7 @@ impl<T: Transport> Client<T> {
         mirrors: &[Mirror],
         expected: Expected<'_>,
         sources: &Sources<'a>,
-        grant: Option<Grant>,
+        granted: Granted,
         fresh: &'a MirrorMemory,
     ) -> Result<Route<'a>> {
         let mut others = Vec::new();
@@ -595,7 +628,8 @@ impl<T: Transport> Client<T> {
         }
         let memory = sources.named.map_or(fresh, |(_, memory)| memory);
         let mut route = Route::new(self.on_origin_or_absolute(url)?, others, memory);
-        route.granted(grant, sources.named.is_some(), self.now());
+        route.granted(granted.grant, sources.named.is_some(), self.now());
+        route.unanswered = granted.unanswered;
         Ok(route)
     }
 
@@ -609,7 +643,7 @@ impl<T: Transport> Client<T> {
         expected: Expected<'_>,
         sink: &mut dyn DownloadSink,
         sources: &Sources<'_>,
-        grant: Option<Grant>,
+        grant: Granted,
     ) -> Result<Source> {
         let index = sources
             .chunks
@@ -630,7 +664,7 @@ impl<T: Transport> Client<T> {
                     .map(|()| Source::Server)
             }
             Err(e) => {
-                if !reader.by_chunks() {
+                if !reader.by_chunks() && in_maintenance(&e).is_none() {
                     sink.reset()?;
                 }
                 Err(e)
@@ -676,17 +710,21 @@ impl<T: Transport> Client<T> {
                 self.wait_for(expected.sha256, source, pace, seconds)?;
             }
             if reader.route.needs_grant(self.now()) {
-                let grant = self
-                    .grant(expected.sha256)
-                    .ok()
-                    .filter(|g| u64::try_from(g.size) == Ok(expected.size));
-                let now = self.now();
-                reader.route.granted(grant, sources.named.is_some(), now);
+                self.renew(reader, expected, sources);
             }
             let ask = reader.next();
             match self.read_ask(reader, &ask, expected, sources, keys, out) {
                 Ok(()) => from = Some(ask.place.via.source()),
                 Err(Stop::Here(e)) => return Err(e),
+                Err(Stop::There(e, _))
+                    if ask.place.via == Via::Server && in_maintenance(&e).is_some() =>
+                {
+                    self.wait_over(expected.sha256, &ask.place.url, e)?;
+                    reader.route.begun = false;
+                    if reader.route.unanswered {
+                        self.renew(reader, expected, sources);
+                    }
+                }
                 Err(Stop::There(e, slow)) => {
                     let patience = if ask.place.via == Via::Server {
                         self.patience()
@@ -703,6 +741,27 @@ impl<T: Transport> Client<T> {
         Ok(from)
     }
 
+    /// Asks the server for another grant (L-19.7-12).
+    fn renew(
+        &mut self,
+        reader: &mut FileReader<'_>,
+        expected: Expected<'_>,
+        sources: &Sources<'_>,
+    ) {
+        let grant = self.grant(expected.sha256);
+        let now = self.now();
+        if let Err(e) = &grant
+            && in_maintenance(e).is_some()
+        {
+            reader.route.ungranted(now);
+            return;
+        }
+        let grant = grant
+            .ok()
+            .filter(|g| u64::try_from(g.size) == Ok(expected.size));
+        reader.route.granted(grant, sources.named.is_some(), now);
+    }
+
     /// One range of one source, checked and kept as it comes.
     fn read_ask(
         &mut self,
@@ -715,7 +774,13 @@ impl<T: Transport> Client<T> {
     ) -> std::result::Result<(), Stop> {
         let mut began = reader.now();
         let mut response = if ask.place.via == Via::Server {
-            self.open_range(&ask.place.url, expected, ask.start, ask.end)
+            if !reader.route.begun {
+                let family = self.file_family(&ask.place.url);
+                self.enter(family, None).map_err(there)?;
+            }
+            let answer = self.open_range(&ask.place.url, expected, ask.start, ask.end);
+            reader.route.begun |= answer.is_ok();
+            answer
         } else {
             self.ask_source(ask, reader.route.grant(), expected, sources, keys)
         }

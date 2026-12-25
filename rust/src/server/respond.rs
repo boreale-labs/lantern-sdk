@@ -11,7 +11,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::coding_cache::CodingCache;
-use super::problem::PROBLEM_LANGUAGE;
 use super::{Body, Problem, Reply, Request};
 use crate::bytes::to_hex;
 use crate::transport::Headers;
@@ -201,7 +200,7 @@ pub(crate) fn problem_reply(request: &Request, problem: &Problem) -> Reply {
         headers.set(name, value.as_str());
     }
     headers.set("Content-Type", "application/problem+json");
-    headers.set("Content-Language", PROBLEM_LANGUAGE);
+    headers.set("Content-Language", problem.language());
     headers.set("Content-Length", body.len().to_string());
     Reply {
         status: problem.status,

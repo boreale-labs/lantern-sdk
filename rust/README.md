@@ -418,6 +418,47 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   readings.transfers = transfers::section(&kept, &this_week); // then `telemetry::document`
   ```
 
+- **A maintenance of the server** (SPEC.md § 4.4): the server still answers, and
+  closes some families for a while. Their calls fail with
+  `ProblemKind::InMaintenance`, which is neither `ServerError` nor a refused
+  token: keep the catalogue, the token and the files.
+
+  ```rust
+  match client.apps(&query) {
+      Err(Error::Problem(p)) if p.kind == ProblemKind::InMaintenance => {
+          screen.later(p.maintenance.as_ref(), p.retry_after); // always there
+      }
+      other => show(other?),
+  }
+  if let Some(now) = client.maintenance() { // planned or under way, as last said
+      screen.banner(now); // `text` is plain text; `end` is a hope, not a promise
+  }
+  ```
+
+  What is closed is not asked for: after a first refusal the calls of those
+  families fail at once, and those of the families in `open` go on. Once
+  `retry` seconds have passed, the next call reads the handshake first, once
+  for all that waits. An app that shows the maintenance does it by itself:
+  `Client::handshake_due` says when. The event `maintenance`, on the stream or
+  in a long poll, sets it at random over the time the server gives, so that a
+  thousand consoles do not come back together; a stream that a maintenance
+  closes waits for its end. A user who presses "try again" is never held back:
+  call `handshake`.
+
+  A file keeps what arrived of it. `PaceWatch::maintenance` has downloads wait
+  for the end when it gives `true`, and go on where they stopped, however long
+  it takes (`longest_wait` does not count here); `heard` is told the time left
+  every second. Without it they fail with the maintenance, and the next call
+  resumes. A mirror's `503` is never the server's maintenance, and mirrors go
+  on with the grants already given.
+
+  ```rust
+  fn maintenance(&self, now: &Maintenance) -> bool { // in `impl PaceWatch for Screen`
+      self.banner(now); // each time it is still there
+      !self.cancelled()
+  }
+  ```
+
 - **Installing as it reads** (SPEC.md § 22.5): `Client::read_app_checked` (and
   `read_checked`) hands an installer the file a chunk at a time, from the same
   sources, each chunk held whole and checked by the server's index first. It
@@ -850,6 +891,44 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     `spki` that is not one is left out, a private address is named to callers of
     a private network alone (L-19.7-4), 8 at most, and a function that fails
     costs no grant (`Options::on_error` is told).
+  - **A maintenance** (`Server::maintenance`, `PlannedMaintenance`; SPEC.md
+    § 4.4), planned or at once:
+
+    ```rust
+    let mut plan = PlannedMaintenance::default();
+    plan.start = Some(in_an_hour); // Unix seconds; now without it. Planned, it closes nothing yet
+    plan.end = Some(in_three_hours); // without it, it ends by itself after `longest` (a day)
+    plan.text = Text::from("The shelf moves to a larger disk."); // or one in each language
+    plan.open = vec!["events".into(), "saves".into()]; // the families that go on
+    plan.spread = 900; // over how long the consoles come back: 60 s for a few, 900 for a thousand
+    let planned = server.maintenance().plan(plan)?;
+    server.maintenance().stop(); // over, or called off
+    ```
+
+    The handshake says it, the streams of events hear of it, and what is closed
+    answers `503` with the code `maintenance` and a `Retry-After` drawn for each
+    answer. `peers` in `open` leaves the grants, and so the mirrors. It begins
+    and ends by itself, and:
+
+    - **the owner is never locked out**: everything goes on for the scope
+      `admin` (`admin: false` changes it), and `plan` and `stop` are calls of
+      your program, which needs no token;
+    - **the files begun before it go on** for `grace` (15 minutes; 0 for none);
+    - **`accounts: false`** says that the accounts cannot be read, while they are
+      restored: a token gets `503`, never a `401` that would have the consoles
+      forget it. Nobody is known as an administrator then;
+    - **a restart forgets it, unless you keep it**: `planned()` gives what to
+      write with `serde` (`None` once it is over), and `plan` takes it back at
+      the next start, with the end it had.
+
+    Each process of a server has a `Maintenance` of its own
+    (`Options::maintenance` takes one you made): plan it in every one, with the
+    same `start`. The library starts no thread: the time planned is looked at
+    with each request, and while a stream or a long poll is open; a host whose
+    own listener (`listen`) must hear of it with nobody there calls `follow`
+    from a timer. A host that adds routes, or serves the files itself, calls
+    `check_open(&request, "library", Some((sha256, size)))` and answers with
+    `problem_reply` when it gives a `Problem`.
   - **What slows a file** (`Options::pace`, `Pacer`; SPEC.md § 6.7): a
     function asked for each file (`PaceQuery`: its SHA-256, its size, the
     caller's address and account) says what is true of these bytes, or nothing:

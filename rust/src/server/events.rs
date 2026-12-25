@@ -26,7 +26,7 @@ use super::library::Library;
 use super::paging::Since;
 use super::pairing::slow_down;
 use super::respond::{json_reply, platform_of, query};
-use super::{Body, ErrorHook, Problem, Reply, Request, Server};
+use super::{Body, ErrorHook, Maintenance, Problem, Reply, Request, Server};
 use crate::client::Entropy;
 use crate::documents::SCHEMA;
 use crate::generated::models::{App, Changes, Event, Rating, RatingCap};
@@ -181,7 +181,8 @@ const EVENT_SCOPES: [&str; 6] = [
     "messages",
 ];
 
-/// The scope each event asks for (SPEC.md § 18.2); `ready` and `shutdown` go to every stream.
+/// The scope each event asks for (SPEC.md § 18.2); `ready`, `maintenance` and
+/// `shutdown` go to every stream.
 fn event_scope(event: &str) -> &'static str {
     match event {
         "library" => "library",
@@ -547,7 +548,7 @@ fn can_see(
     hiding: &mut Hiding,
     rec: &StoredEvent,
 ) -> Option<Map<String, Value>> {
-    if rec.event == "ready" || rec.event == "shutdown" {
+    if matches!(rec.event.as_str(), "ready" | "maintenance" | "shutdown") {
         return Some(rec.data.clone());
     }
     if rec.event == "message" {
@@ -670,11 +671,15 @@ struct Alive {
     accounts: Arc<dyn Accounts>,
     hash: String,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    maintenance: Arc<Maintenance>,
 }
 
 impl Alive {
     /// What the caller is now, or what refuses its token.
     fn check(&self) -> Result<Seer, Refused> {
+        if let Some(problem) = self.maintenance.accounts_unread() {
+            return Err(Refused::Token(problem));
+        }
         let token = self.tokens.find(&self.hash).map_err(Refused::Store)?;
         let gone = || Refused::Token(Problem::unauthorized(REVOKED, true));
         let token = token
@@ -707,6 +712,7 @@ pub(super) struct EventStream {
     hub: Arc<Hub>,
     lib: Arc<dyn Library>,
     slot: Arc<Slot>,
+    maintenance: Arc<Maintenance>,
     seer: Seer,
     platform: Option<String>,
     alive: Option<Alive>,
@@ -758,7 +764,8 @@ impl EventStream {
                 self.seer = seer;
                 !self.seer.scopes.is_empty()
             }
-            Some(Err(Refused::Token(_))) => false,
+            // A maintenance that keeps the accounts from being read refuses nobody.
+            Some(Err(Refused::Token(problem))) => problem.maintenance.is_some(),
             Some(Err(Refused::Store(error))) => {
                 self.failed(&error);
                 false
@@ -783,12 +790,22 @@ impl EventStream {
             self.pending = out;
             return Step::Done(());
         }
-        let until = self.beat_at.min(self.ends_at);
+        // Asked first: what announces it is then told, and is among the events read next.
+        let over = self.maintenance.closes(&self.seer.scopes, "events");
+        self.maintenance.follow();
+        let mut until = self.beat_at.min(self.ends_at);
+        if let Some(next) = self.maintenance.next() {
+            until = until.min(Instant::now() + next);
+        }
         let found = match self
             .hub
             .look(self.last, until, &self.slot.closed, &mut self.wakes)
         {
             Step::Done(found) => found,
+            Step::Wait(_) if over => {
+                self.done = true;
+                return Step::Done(());
+            }
             Step::Wait(pause) => return Step::Wait(pause),
         };
         match found {
@@ -813,6 +830,9 @@ impl EventStream {
                     self.done = true;
                     return Step::Done(());
                 }
+                if Instant::now() < self.beat_at {
+                    return Step::Done(()); // a maintenance begins or ends
+                }
                 self.pending = b": heartbeat\n\n".to_vec();
                 self.beat_at = Instant::now() + self.beat;
             }
@@ -832,6 +852,7 @@ impl EventStream {
                         out.extend(sse(&event.id, &event.event, &data));
                     }
                 }
+                self.done = over;
                 if !out.is_empty() {
                     self.pending = out;
                     self.beat_at = Instant::now() + self.beat;
@@ -1038,7 +1059,7 @@ impl Server {
     }
 
     /// What a stream's slot is counted against: the token, or an anonymous caller's address.
-    fn stream_key(&self, request: &Request) -> String {
+    pub(super) fn stream_key(&self, request: &Request) -> String {
         match request.headers.get("Authorization") {
             Some(header) if !header.trim().is_empty() => {
                 // The token alone: `Bearer T`, `bearer T` and `Bearer  T` are one caller (the
@@ -1069,6 +1090,7 @@ impl Server {
             accounts: Arc::clone(&gate.auth.accounts),
             hash: token_hash(token.trim()),
             clock: Arc::clone(&self.clock),
+            maintenance: Arc::clone(&self.maintenance),
         })
     }
 
@@ -1133,6 +1155,7 @@ impl Server {
             hub: Arc::clone(hub),
             lib: Arc::clone(&self.lib),
             slot,
+            maintenance: Arc::clone(&self.maintenance),
             seer: Seer::of(caller),
             platform,
             alive,
@@ -1235,7 +1258,12 @@ impl Server {
         let mut found: Vec<Event> = Vec::new();
         let never = AtomicBool::new(false);
         while found.is_empty() {
-            let waited = match hub.look(poll.examined, poll.until, &never, &mut poll.wakes) {
+            self.maintenance.follow();
+            let until = self
+                .maintenance
+                .next()
+                .map_or(poll.until, |next| poll.until.min(Instant::now() + next));
+            let waited = match hub.look(poll.examined, until, &never, &mut poll.wakes) {
                 Step::Done(waited) => waited,
                 Step::Wait(pause) => return Ok(Step::Wait(pause)),
             };
@@ -1252,6 +1280,7 @@ impl Server {
             let events = match waited {
                 Wait::Events(events) => events,
                 Wait::Woken => continue,
+                Wait::Timeout if Instant::now() < poll.until => continue, // a maintenance begins or ends
                 Wait::Closed | Wait::Stopping | Wait::Timeout => break,
                 Wait::Gone => return Err(events_gone()),
                 Wait::Failed(error) => return Err(self.store_error(request, &error)),
@@ -1338,6 +1367,19 @@ pub(super) fn listener(hub: &Arc<Hub>, epoch: String) -> ChangeListener {
         if !changes.is_empty() {
             publish_library(&hub, &epoch, position, changes);
         }
+    })
+}
+
+/// What the server has its maintenance tell: the event `maintenance`, for every stream (L-4.4-13).
+pub(super) fn maintenance_listener(
+    hub: &Arc<Hub>,
+    lib: &Arc<dyn Library>,
+) -> super::MaintenanceListener {
+    let (hub, lib) = (Arc::clone(hub), Arc::clone(lib));
+    Arc::new(move |active, spread| {
+        let (epoch, position) = journal_point(lib.as_ref());
+        let data = document(&[("active", json!(active)), ("spread", json!(spread))]);
+        hub.emit(&epoch, position, event_of("maintenance", data));
     })
 }
 

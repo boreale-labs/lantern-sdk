@@ -539,6 +539,25 @@ pub(crate) struct Caller {
     pub(crate) device_id: Option<String>,
 }
 
+impl Caller {
+    /// Who sends no token, to a server whose library is `public` or not.
+    pub(crate) fn anonymous(public: bool) -> Self {
+        Self {
+            state: State::Anonymous,
+            name: None,
+            scopes: if public {
+                vec!["library".to_owned()]
+            } else {
+                Vec::new()
+            },
+            bound: false,
+            rating_cap: None,
+            device: None,
+            device_id: None,
+        }
+    }
+}
+
 /// The shared state of a server that pairs: the nonces taken, the pairings
 /// waiting and the limits (SPEC.md § 5.2, § 5.4).
 pub(crate) struct Gate {
@@ -579,19 +598,6 @@ impl Server {
     /// as it does a token it does not know (401 with the Bearer challenge,
     /// never one of Basic), the handshake's included (L-4.2-6).
     pub(crate) fn caller(&self, request: &Request) -> Result<Caller, Problem> {
-        let anonymous = |public: bool| Caller {
-            state: State::Anonymous,
-            name: None,
-            scopes: if public {
-                vec!["library".to_owned()]
-            } else {
-                Vec::new()
-            },
-            bound: false,
-            rating_cap: None,
-            device: None,
-            device_id: None,
-        };
         let header = request
             .headers
             .get("Authorization")
@@ -599,7 +605,7 @@ impl Server {
             .filter(|h| !h.is_empty());
         let Some(gate) = &self.gate else {
             let Some(header) = header else {
-                return Ok(anonymous(true));
+                return Ok(Caller::anonymous(true));
             };
             let (scheme, value) = header.split_once(' ').unwrap_or((header, ""));
             if !scheme.eq_ignore_ascii_case("bearer") || value.trim().is_empty() {
@@ -614,7 +620,7 @@ impl Server {
             ));
         };
         let Some(header) = header else {
-            return Ok(anonymous(gate.auth.public));
+            return Ok(Caller::anonymous(gate.auth.public));
         };
         let (scheme, value) = header.split_once(' ').unwrap_or((header, ""));
         let token = value.trim();
@@ -623,6 +629,9 @@ impl Server {
                 "Send a token from pairing: Authorization: Bearer <token>.",
                 false,
             ));
+        }
+        if let Some(problem) = self.maintenance.accounts_unread() {
+            return Err(problem);
         }
         let invalid = || Problem::unauthorized("Unknown, revoked or expired token.", true);
         let record = gate

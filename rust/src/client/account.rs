@@ -136,6 +136,10 @@ impl<T: Transport> Client<T> {
     /// own to erase too.
     #[must_use = "false says that the access may still exist on the server"]
     pub fn sign_out(&mut self) -> bool {
+        if self.holds(Some("account")).is_some() {
+            // It may be over: the user asks, and the token is about to be forgotten.
+            let _ = self.handshake();
+        }
         let asked = self.admin_delete("sign-out", "/account/devices/current", Vec::new());
         self.token = None;
         self.key = None;
