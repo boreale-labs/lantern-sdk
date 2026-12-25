@@ -31,6 +31,7 @@ import 'messages.dart';
 import 'pairing.dart';
 import 'peers.dart';
 import 'problem.dart';
+import 'queue.dart';
 import 'reader.dart';
 import 'release.dart';
 import 'signatures.dart';
@@ -51,6 +52,7 @@ part 'client_events.dart';
 part 'client_maintenance.dart';
 part 'client_pace.dart';
 part 'client_pairing.dart';
+part 'client_queue.dart';
 part 'client_route.dart';
 part 'client_saves.dart';
 part 'client_shelf.dart';
@@ -158,6 +160,15 @@ final class ClientOptions {
   /// call goes on from what is kept.
   final FutureOr<bool> Function(Maintenance maintenance)? onMaintenance;
 
+  /// Asked when a server that serves so many devices at a time has a file wait
+  /// (SPEC.md § 25), and each time it says anew where this one stands: `true`
+  /// waits, however long ([patience] does not count, and [onPace] hears the time
+  /// before it is asked again), and the file begins or goes on by itself;
+  /// `false` gives the place back and throws a [ProblemKind.queued]. Without one
+  /// the server is not told that this client can wait: it sends the bytes, slowly
+  /// while others wait.
+  final FutureOr<bool> Function(QueuePlace place)? onQueue;
+
   /// Options; every one has a default.
   const ClientOptions({
     this.platform,
@@ -170,6 +181,7 @@ final class ClientOptions {
     this.onPace,
     this.patience = const Duration(minutes: 10),
     this.onMaintenance,
+    this.onQueue,
   });
 }
 
@@ -319,6 +331,9 @@ final class Client {
   /// What the server said of its maintenance, and when to ask again.
   final _Waiting _waiting = _Waiting();
 
+  /// This device's place in the line for the server's files.
+  late final _Line _line = _Line(() => _waiting._now);
+
   /// The last call that asked whether a maintenance is over.
   Future<void> _asking = Future<void>.value();
 
@@ -375,6 +390,7 @@ final class Client {
     }
     // What goes on during a maintenance is told to each caller
     _waiting.keep(null);
+    _line.said(null);
     _token = token;
     _key = token == null ? null : key;
   }
@@ -878,7 +894,8 @@ final class Client {
   /// (what arrived is kept for the next try); any other error of the exchange.
   /// A server that asks to come back later is waited for first, with a
   /// [ClientOptions.onPace]; one in maintenance (SPEC.md § 4.4) as
-  /// [ClientOptions.onMaintenance] says.
+  /// [ClientOptions.onMaintenance] says. So is this device's turn, on a server
+  /// that has files wait (§ 25), as [ClientOptions.onQueue] says.
   Future<void> download(
     String url,
     DownloadSink sink,
@@ -893,10 +910,17 @@ final class Client {
     bool resume = true,
   }) async {
     final later = Later(_patience, () => 0);
+    final who = _Taker();
     while (true) {
       try {
-        return await _downloadOnce(url, sink, expected, resume);
+        return await _downloadOnce(url, sink, expected, resume, who);
       } on ProblemException catch (error) {
+        if (_isQueued(error) && _queues(_join(url, 'download'))) {
+          if (identical(error, who.gaveUp)) {
+            rethrow;
+          }
+          continue; // asked again, it waits first
+        }
         if (_inMaintenance(error)) {
           await _waitOver(expected.sha256, _join(url, 'download'), error);
           continue;
@@ -906,6 +930,8 @@ final class Client {
           rethrow;
         }
         await _pause(expected.sha256, Source.server, error.pace, wait);
+      } finally {
+        _line.release(who);
       }
     }
   }
@@ -915,6 +941,7 @@ final class Client {
     DownloadSink sink,
     Expected expected,
     bool resume,
+    _Taker who,
   ) {
     final target = _join(url, 'download');
     return runDownload(
@@ -924,9 +951,13 @@ final class Client {
       resume,
       (offset) async {
         await _enter(_fileFamily(target));
+        await _waitTurn(who, expected.sha256, target);
         final call = _Call('download', '')
           ..url = target
           ..headers.add(('Accept', '*/*'));
+        if (_queues(target)) {
+          call.headers.add((queueHeader, queueCanWait));
+        }
         if (offset > 0) {
           call.headers.add(('Range', 'bytes=$offset-'));
         }
@@ -936,6 +967,9 @@ final class Client {
           timeout: _options.timeout,
         );
         _lastSpki = response.spki;
+        if (response.status < 300) {
+          _line.served(who);
+        }
         return response;
       },
       (what, status, headers, body) =>

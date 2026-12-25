@@ -20,6 +20,7 @@ import 'package:lantern_protocol/server_io.dart';
 import 'package:test/test.dart';
 
 import '../example/_demo_library.dart';
+import '../example/_demo_line.dart';
 import 'support/served.dart';
 
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller
@@ -76,6 +77,11 @@ const List<String> required = [
   'events.stream',
   'events.bad-token',
   'events.limit',
+  'queue.look',
+  'queue.file',
+  'queue.leave',
+  'queue.older',
+  'queue.cleanup',
 ];
 
 /// The checks that pass only with a token that may write cheat sets.
@@ -247,6 +253,7 @@ void main() {
         events: const EventOptions(),
         peers: await _mirrored(library),
         pace: _limited,
+        queue: DemoLine(1000),
       );
       addTearDown(running.stop);
       // LAN discovery: the UDP responder and the DNS-SD advertiser, answering
@@ -311,6 +318,7 @@ void main() {
         sync: true,
         peers: await _mirrored(library),
         pace: _limited,
+        queue: DemoLine(1000),
       );
       addTearDown(running.stop);
       final key = await SigningKey.fromSeed(

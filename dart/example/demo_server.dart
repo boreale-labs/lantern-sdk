@@ -20,6 +20,7 @@ import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol/server_io.dart';
 
 import '_demo_library.dart';
+import '_demo_line.dart';
 
 String? _argument(List<String> arguments, String name) {
   final at = arguments.indexOf(name);
@@ -68,6 +69,7 @@ Future<void> main(List<String> arguments) async {
       admin: accounts,
     );
   }
+  final line = DemoLine(1000);
   final server = LanternServer(
     await demoLibrary(),
     ServerOptions(
@@ -95,8 +97,10 @@ Future<void> main(List<String> arguments) async {
       sync: auth == null ? null : MemorySyncStore(),
       events: const EventOptions(),
       peers: const PeersOptions(),
+      queue: line,
     ),
   );
+  line.tell = server.turnCame;
   final http = await serve(server, address: host, port: port);
   final shown = host.contains(':') ? '[$host]' : host;
   stderr.writeln('demo: serving on http://$shown:${http.port}$demoBase/v1');

@@ -16,6 +16,7 @@ import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol/server_io.dart';
 
 import '../../example/_demo_library.dart';
+import '../../example/_demo_line.dart';
 
 /// A running server and what it was made with.
 final class Running {
@@ -75,6 +76,7 @@ Future<Running> start({
   PeersOptions? peers,
   Pacer? pace,
   ServerMaintenance? maintenance,
+  FileLine? queue,
   ServerAbout? about,
   ActivityStore? activity,
   int activityDays = 30,
@@ -165,11 +167,15 @@ Future<Running> start({
       peers: peers,
       pace: pace,
       maintenance: maintenance,
+      queue: queue,
       clock: clock,
       pageLimit: pageLimit,
       onError: onError,
     ),
   );
+  if (queue is DemoLine) {
+    queue.tell = server.turnCame;
+  }
   final http = await serve(server);
   return Running(server, http, accounts, tokens, auth);
 }

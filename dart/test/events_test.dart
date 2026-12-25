@@ -152,6 +152,7 @@ void main() {
         'sync',
         'message',
         'maintenance',
+        'turn',
         'shutdown',
       ]);
     });

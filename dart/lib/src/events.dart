@@ -38,6 +38,7 @@ const List<String> knownEvents = <String>[
   'sync',
   'message',
   'maintenance',
+  'turn',
   'shutdown',
 ];
 

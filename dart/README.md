@@ -47,7 +47,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | – | – |
-| `queue` | – | – |
+| `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | – | – |
 <!-- families:end -->
@@ -396,6 +396,39 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     },
   ));
   ```
+- **Waiting one's turn** (SPEC.md § 25): a server whose bytes are too few for all
+  may serve some while the others wait in a line. A file that waits has not
+  failed: it begins by itself when its turn comes. An app that shows it gives
+  `ClientOptions.onQueue`:
+
+  ```dart
+  final client = Client(url, transport, ClientOptions(
+    onQueue: (place) {
+      // "4th in line, about 6 minutes"
+      screen.waiting(place.position, place.wait, place.priority);
+      return !screen.cancelled;
+    },
+  ));
+  await client.downloadApp(app, sink); // waits however long: `patience` does not count here
+  ```
+
+  - `position` and `wait`, in seconds, are hints: either may be `null`, and both
+    may grow. `client.place` gives the last one, `null` when nothing waits.
+  - The server is asked again after `retry` seconds, or at once when the event
+    `turn` comes to the client's stream or long poll; once for all the downloads
+    of this client. Only files wait: the catalogue goes on.
+  - `false` gives the place back, and the error is a `ProblemKind.queued`, neither
+    `serverError` nor `unavailable`, with the place in `queue`; what arrived of
+    the file is kept. A download stopped in another way keeps its place:
+    `leaveQueue` gives it back.
+  - **Without `onQueue`** the server is not told that this client can wait: it
+    sends the bytes, slowly while others wait.
+  - `queuePlace` says where this device stands before it downloads, on a server
+    that offers `queue`: `queueFree`, `queueFull` (a file asked now would wait,
+    about `wait` seconds), `queueWaiting` or `queueTurn`; it takes no place.
+    `useQueuePass` has it go before the others for one of the account's `passes`:
+    only when the user presses the button, for this wait. `ProblemKind.conflict`
+    says that there is no place, or no pass left.
 - **Mirrors that ask for a grant** (SPEC.md § 19.7): a server may name, in the
   answer to a file's grant, mirrors that serve it to whoever holds the grant.
   With `Sources.sourceTransport`, `downloadAppVia` tries those first; the server
@@ -788,6 +821,35 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   same `start`. An application that adds routes, or serves the files itself, asks
   `LanternServer.checkOpen` before it answers, or `checkOpen` of `shelf.dart` in a
   handler: `null`, or the answer to give.
+- **A line for the files** (SPEC.md § 25), with `ServerOptions.queue`. Who waits is
+  yours to say, and the library decides nothing: it asks your `FileLine` before
+  the bytes of an app or of a homebrew, and says what it was told.
+
+  ```dart
+  final class Line implements FileLine {
+    @override // null when it is served now
+    QueuePlace? place(LineCaller caller, LineFile file) =>
+        take(caller.key) ? null : standing(caller.key); // QueuePlace(state: queueWaiting, position: …, wait: …, retry: …, keep: …)
+    // and look, leave, usePass
+  }
+
+  final server = LanternServer(library, ServerOptions(uid: uid, name: 'Fleet shelf', queue: line));
+  server.turnCame(callerKey, 60); // a turn has come: its device hears the event `turn`, and need not ask often
+  ```
+
+  - `look` answers `GET /v1/queue` and takes no place, `leave` gives a place or a
+    turn back, and `usePass` gives `null` when there is no place, or no pass left
+    (`409`).
+  - `LineCaller.key` names the device, whatever it opens, and holds no address nor
+    token; `account` is whose places are served in turn. A device has one place.
+  - `LineFile.canWait` is false for a client older than the line: it takes its
+    place like another, but its bytes are sent, with `Lantern-Pace: busy`. Holding
+    them back until its turn is your application's, in what its library streams, as
+    for the pace; so is knowing when an answer ends, which frees a turn.
+  - What is refused anyway takes no place, a maintenance included; its time does
+    not count in `keep`: `server.maintenance` says when there is one.
+  - A line that fails goes to `onError`, and the file is sent. `server.queue` sets
+    it, or removes it, while the server runs.
 - **Behind a reverse proxy.** The limits of pairing, of event streams and of
   remembered signatures count by address, and behind a proxy every client has
   the proxy's. Name it, and they count a client by its `X-Forwarded-For`

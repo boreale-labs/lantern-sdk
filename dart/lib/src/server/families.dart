@@ -131,6 +131,7 @@ extension _Families on LanternServer {
     'events' => _hub != null,
     'sync' => _gate != null && _sync != null,
     'peers' => _grantKey != null,
+    'queue' => queue != null,
     'cheats.write' =>
       _gate != null && _lib.offers('cheats') && _lib.writesCheats,
     'saves' => _gate != null && _saves != null,
@@ -255,6 +256,13 @@ extension _Families on LanternServer {
             'POST',
           ], (r, c, s) => _requestsRoute(r, c)),
         ],
+        'queue' => [
+          route('queue', [
+            'GET',
+            'HEAD',
+            'DELETE',
+          ], (r, c, s) => _queueRoute(r, c)),
+        ],
         _ => const [],
       };
     }
@@ -289,6 +297,9 @@ extension _Families on LanternServer {
         ],
         'saves' => [
           route('saves', ['POST'], (r, c, s) => _savePost(r, c, second)),
+        ],
+        'queue' when second == 'pass' => [
+          route('queue', ['PUT'], (r, c, s) => _queuePass(r, c)),
         ],
         'uploads' => [
           route('saves', [

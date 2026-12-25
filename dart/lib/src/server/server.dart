@@ -55,6 +55,7 @@ import '../messages.dart' show seenAtOnce;
 import '../missing.dart' show missingApps;
 import '../peers.dart' show plainHttpToPeer, signGrant;
 import '../profiles.dart' show profile, titleIdOk;
+import '../queue.dart';
 import '../ratings.dart' show capProblem, hiddenByCap, stricterCap;
 import '../signatures.dart';
 import '../sources.dart' show sourceUsable, sourcesLimit;
@@ -83,6 +84,7 @@ import 'message.dart';
 import 'message_parts.dart';
 import 'messages.dart';
 import 'problem.dart';
+import 'queue.dart';
 import 'rankings.dart';
 import 'requests.dart';
 import 'saves.dart';
@@ -98,6 +100,7 @@ part 'events_routes.dart';
 part 'maintenance_routes.dart';
 part 'messages_routes.dart';
 part 'peers_routes.dart';
+part 'queue_routes.dart';
 part 'sync_routes.dart';
 part 'telemetry_routes.dart';
 part 'families.dart';
@@ -278,6 +281,13 @@ final class ServerOptions {
   /// first.
   final ServerMaintenance? maintenance;
 
+  /// The application's line for the files of the library, which offers `queue`
+  /// (SPEC.md § 25): asked before the bytes of an app or of a homebrew are sent,
+  /// it says who waits. [LanternServer.turnCame] tells a device that its turn has
+  /// come, and [LanternServer.queue] changes the line while the server runs. A
+  /// server without one sends the files as they are asked.
+  final FileLine? queue;
+
   /// Events (SPEC.md § 18): the stream and the long poll, with these limits;
   /// `null`, the default, offers none.
   final EventOptions? events;
@@ -327,6 +337,7 @@ final class ServerOptions {
     this.peers,
     this.pace,
     this.maintenance,
+    this.queue,
     int Function()? clock,
     this.entropy = secureEntropy,
   }) : secret = secret ?? _drawSecret(entropy),
@@ -452,6 +463,10 @@ final class LanternServer extends _Core
   @override
   final ServerMaintenance maintenance;
   void Function()? _unwatched;
+
+  /// The line for the files, [ServerOptions.queue] at first: it may be changed,
+  /// or removed with `null`, while the server runs.
+  FileLine? queue;
 
   /// The path every route lives under.
   @override
@@ -586,6 +601,7 @@ final class LanternServer extends _Core
                     isUtc: true,
                   ),
           ),
+      queue = o.queue,
       _clock = o.clock {
     if (_hub != null) {
       _unwatched = maintenance.listen(_announceMaintenance);
@@ -811,6 +827,20 @@ final class LanternServer extends _Core
     Map<String, Object?> data, {
     EventAudience audience = const EventAudience(),
   }) => _record(type, data, audience);
+
+  /// Says that a turn has come for a device, the [LineCaller.key] of its caller,
+  /// and waits [hold] seconds for it (10 to 600): it learns it by the event
+  /// `turn` (SPEC.md § 18.2), when it listens, and asks for its file again
+  /// without waiting. Nothing without [ServerOptions.events].
+  void turnCame(String key, int hold) {
+    RangeError.checkValueInInterval(
+      hold,
+      queueHoldLeast,
+      queueHoldMost,
+      'hold',
+    );
+    _record('turn', {'schema': docs.schema, 'hold': hold, 'key': key});
+  }
 
   /// The rankings of the week (SPEC.md § 5.10), whole, for the server's own
   /// pages: a caller of `GET /sections` gets of each what it may see. `null`
@@ -1381,17 +1411,21 @@ final class LanternServer extends _Core
     }
     final file = await _lib.file(id);
     final asked = _rangeOf(request, file);
+    var length = 0;
     if (asked is! _Unsatisfiable) {
-      final length = switch (asked) {
+      length = switch (asked) {
         _ when request.method != 'GET' => 0,
         _Bytes(:final first, :final last) => last - first + 1,
         _ => file.size,
       };
       _checkFamily(request, caller, 'library', id, length);
     }
+    final waits = length > 0 && await _inLine(request, caller, file, length);
     final reply = _serveFile(request, file);
     if (request.method == 'GET' && reply.status < 300) {
-      final said = await _saidPace(request, caller, file);
+      // What the application says of it goes first
+      final said =
+          await _saidPace(request, caller, file) ?? (waits ? 'busy' : null);
       if (said != null) {
         reply.headers.set(paceHeader, said);
       }

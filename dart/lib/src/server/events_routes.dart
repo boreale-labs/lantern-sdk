@@ -65,6 +65,7 @@ extension _EventRoutes on LanternServer {
   /// The events after [after] that [caller] may see (SPEC.md § 18.2), each
   /// with its data for them.
   Future<List<(HubEvent, Map<String, Object?>)>> _visible(
+    ServerRequest request,
     Caller caller,
     String? platform,
     int after,
@@ -96,6 +97,13 @@ extension _EventRoutes on LanternServer {
       if (scope == null ||
           !(caller.scopes.contains(scope) || adminSees) ||
           caller.state == CallerState.frozen) {
+        continue;
+      }
+      if (e.event == 'turn') {
+        final mine = _turnFor(_lineKey(request, caller), e);
+        if (mine != null) {
+          out.add((e, mine));
+        }
         continue;
       }
       final user = e.audience.user;
@@ -267,7 +275,12 @@ extension _EventRoutes on LanternServer {
           maintenance.follow();
           final top = hub.seq;
           final now = _token(top);
-          for (final (e, data) in await _visible(current, platform, last)) {
+          for (final (e, data) in await _visible(
+            request,
+            current,
+            platform,
+            last,
+          )) {
             if (e.seq > top) {
               break;
             }
@@ -388,7 +401,7 @@ extension _EventRoutes on LanternServer {
         final top = hub.seq;
         now = _token(top);
         found = [
-          for (final f in await _visible(current, platform, start))
+          for (final f in await _visible(request, current, platform, start))
             if (f.$1.seq <= top) f,
         ];
         final left = deadline.difference(DateTime.now());

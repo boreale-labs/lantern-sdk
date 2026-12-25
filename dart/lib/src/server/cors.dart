@@ -26,6 +26,7 @@ const List<String> _corsHeaders = [
   'If-Range',
   'Range',
   'Last-Event-ID',
+  queueHeader,
 ];
 
 const String _corsExposed =

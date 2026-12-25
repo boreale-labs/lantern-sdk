@@ -8,6 +8,8 @@ library;
 import '../documents.dart' show schema;
 import '../generated/models.dart' as models;
 import '../maintenance.dart' show maintenanceRetry;
+import '../queue.dart' show queueRetry;
+import '../transfers.dart' show paceHeader;
 
 const String _problemType = 'https://lantern.boreale.dev/errors/';
 
@@ -55,6 +57,9 @@ final class ServerProblem implements Exception {
   /// The server's maintenance, for the code `maintenance` (SPEC.md § 4.4).
   final models.Maintenance? maintenance;
 
+  /// Where the caller's device stands, for the code `queued` (SPEC.md § 25.1).
+  final models.QueuePlace? queue;
+
   /// The headers the answer carries (`Retry-After`, `Allow`…).
   final List<(String, String)> headers;
 
@@ -66,6 +71,7 @@ final class ServerProblem implements Exception {
     this.title,
     this.language = problemLanguage,
     this.maintenance,
+    this.queue,
   }) : headers = <(String, String)>[];
 
   /// 404 `not_found`.
@@ -100,6 +106,24 @@ final class ServerProblem implements Exception {
       maintenance: said,
     );
     problem.headers.add(('Retry-After', '${said.retry ?? maintenanceRetry}'));
+    return problem;
+  }
+
+  /// 503 `queued`: the answer to a client that waits in the line for files
+  /// (L-25.1-2), at [place].
+  factory ServerProblem.queued(models.QueuePlace place) {
+    final problem = ServerProblem(
+      503,
+      'queued',
+      'Others are served first. It begins by itself when its turn comes.',
+      title: 'Waiting for its turn',
+      queue: place,
+    );
+    problem.headers.addAll([
+      ('Retry-After', '${place.retry ?? queueRetry}'),
+      (paceHeader, 'busy'),
+      ('Cache-Control', 'no-store'),
+    ]);
     return problem;
   }
 
@@ -154,6 +178,7 @@ final class ServerProblem implements Exception {
     code: code,
     language: language,
     maintenance: maintenance,
+    queue: queue,
   );
 
   @override
