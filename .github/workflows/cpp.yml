@@ -87,7 +87,7 @@ jobs:
       - name: Install the cross compiler
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends g++-aarch64-linux-gnu qemu-user-static
+          sudo apt-get install -y -q --no-install-recommends g++-aarch64-linux-gnu qemu-user
       - name: Known digests
         run: cpp/tools/arm-sha2.sh
 
