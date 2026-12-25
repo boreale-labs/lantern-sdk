@@ -448,12 +448,32 @@ public sealed class ServerMaintenanceTests
         var told = Channel.CreateUnbounded<(bool Active, DateTimeOffset At)>();
         maintenance.Listen((active, _) => told.Writer.TryWrite((active, DateTimeOffset.UtcNow)));
         var start = DateTimeOffset.UtcNow.AddMilliseconds(300);
-        maintenance.Plan(new() { Start = start, End = start.AddMilliseconds(300) });
-        foreach (var (active, at) in new[] { (false, DateTimeOffset.MinValue), (true, start), (false, start.AddMilliseconds(300)) })
+        var end = start.AddSeconds(2); // long enough that a slow machine does not sleep through it
+        maintenance.Plan(new() { Start = start, End = end });
+        foreach (var (active, at) in new[] { (false, DateTimeOffset.MinValue), (true, start), (false, end) })
         {
             var got = await told.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(active, got.Active);
             Assert.True(got.At >= at);
+        }
+    }
+
+    [Fact]
+    public async Task WhatComesWhileTheOthersAreToldIsToldToo()
+    {
+        var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var (start, end) = (now.AddMinutes(1), now.AddHours(1));
+        var maintenance = new ServerMaintenance(() => now);
+        var told = Channel.CreateUnbounded<bool>();
+        maintenance.Listen((active, _) =>
+        {
+            now = active ? end : start; // it begins, then ends, before the next look
+            told.Writer.TryWrite(active);
+        });
+        maintenance.Plan(new() { Start = start, End = end });
+        foreach (var active in new[] { false, true, false })
+        {
+            Assert.Equal(active, await told.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
         }
     }
 

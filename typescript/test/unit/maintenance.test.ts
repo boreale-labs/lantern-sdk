@@ -396,16 +396,29 @@ describe("a server's maintenance", () => {
     });
     m.listen((active) => told.push([active, Date.now() / 1000]));
     const start = Date.now() / 1000 + 0.2;
-    m.plan({ start, end: start + 0.2 });
-    for (let i = 0; i < 200 && told.length < 3; i++) await new Promise((r) => setTimeout(r, 25));
+    m.plan({ start, end: start + 2 }); // long enough that a slow machine does not sleep through it
+    for (let i = 0; i < 400 && told.length < 3; i++) await new Promise((r) => setTimeout(r, 25));
     assert.deepEqual(
       told.map(([active]) => active),
       [false, true, false],
     );
-    assert.ok((told[1]?.[1] ?? 0) >= start && (told[2]?.[1] ?? 0) >= start + 0.2);
+    assert.ok((told[1]?.[1] ?? 0) >= start && (told[2]?.[1] ?? 0) >= start + 2);
     m.plan({ start: Date.now() / 1000 + 60 });
     m.stop();
     assert.equal(told.length, 5);
+  });
+
+  test("what comes while the others are told is told too", async () => {
+    let now = 1000;
+    const told: boolean[] = [];
+    const m = new Maintenance({ clock: () => now });
+    m.listen((active) => {
+      told.push(active);
+      now = active ? 5000 : 1060; // it begins, then ends, before the next look
+    });
+    m.plan({ start: 1060, end: 5000 });
+    for (let i = 0; i < 200 && told.length < 3; i++) await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(told, [false, true, false]);
   });
 
   /** The lines of a stream, as they come. */

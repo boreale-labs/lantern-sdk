@@ -517,8 +517,9 @@ void main() {
     final told = StreamController<(bool, DateTime)>();
     addTearDown(told.close);
     maintenance.listen((active, _) => told.add((active, DateTime.now())));
-    const step = Duration(milliseconds: 300);
-    final start = DateTime.now().add(step);
+    // Long enough that a slow machine does not sleep through it
+    const step = Duration(seconds: 2);
+    final start = DateTime.now().add(const Duration(milliseconds: 300));
     maintenance.plan(PlannedMaintenance(start: start, end: start.add(step)));
     final got = await told.stream
         .take(3)
@@ -527,6 +528,25 @@ void main() {
     expect([for (final g in got) g.$1], [false, true, false]);
     expect(got[1].$2.isBefore(start), isFalse);
     expect(got[2].$2.isBefore(start.add(step)), isFalse);
+  });
+
+  test('what comes while the others are told is told too', () async {
+    var now = DateTime.utc(2026);
+    final start = now.add(const Duration(seconds: 60));
+    final end = start.add(const Duration(hours: 1));
+    final maintenance = ServerMaintenance(clock: () => now);
+    addTearDown(maintenance.stop);
+    final told = StreamController<bool>();
+    addTearDown(told.close);
+    maintenance.listen((active, _) {
+      told.add(active);
+      now = active ? end : start; // it begins, then ends, before the next look
+    });
+    maintenance.plan(PlannedMaintenance(start: start, end: end));
+    expect(
+      await told.stream.take(3).toList().timeout(const Duration(seconds: 10)),
+      [false, true, false],
+    );
   });
 
   // It goes on when the events are open, and outlives accounts that cannot be

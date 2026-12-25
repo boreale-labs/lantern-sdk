@@ -319,12 +319,13 @@ public sealed class ServerMaintenance
             _timer = null;
             var now = _clock();
             var (planned, state) = At(now);
-            if (planned is null || _listeners.Count == 0)
+            var untold = state != _told.State; // it came since the listeners were told
+            if ((planned is null && !untold) || _listeners.Count == 0)
             {
                 return;
             }
 
-            var left = (state == State.Active ? planned.Ends : planned.Start!.Value) - now;
+            var left = planned is null || untold ? TimeSpan.Zero : (state == State.Active ? planned.Ends : planned.Start!.Value) - now;
             var least = TimeSpan.FromMilliseconds(10);
             _timer = new Timer(
                 _ =>

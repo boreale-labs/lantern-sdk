@@ -8,6 +8,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import queue
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -350,16 +351,33 @@ def test_it_begins_and_ends_with_nobody_asking() -> None:
     m.listen(lambda active, spread: told.append((active, time.time())))
     m.listen(lambda active, spread: 1 / 0)  # one that fails keeps nothing from the others
     start = time.time() + 0.3
-    m.plan(start, start + 0.3)
-    for _ in range(100):
+    m.plan(start, start + 2)  # long enough that a slow machine does not sleep through it
+    for _ in range(200):
         if len(told) == 3:
             break
         time.sleep(0.05)
     assert [active for active, _ in told] == [False, True, False]
-    assert told[1][1] >= start and told[2][1] >= start + 0.3
+    assert told[1][1] >= start and told[2][1] >= start + 2
     m.plan(time.time() + 60)  # the thread that ended is started again
     m.stop()
     assert len(told) == 5
+
+
+def test_a_start_between_two_readings_of_the_clock_is_told() -> None:
+    looks: list[float] = []
+
+    def clock() -> float:
+        if threading.current_thread().name != "lantern-maintenance":
+            return 1000.0
+        looks.append(1060.0 if looks else 1000.0)  # it begins once the thread told what there was
+        return looks[-1]
+
+    told: queue.Queue[bool] = queue.Queue()
+    m = Maintenance(clock=clock)
+    m.listen(lambda active, spread: told.put(active))
+    m.plan(1060.0, 5000.0)
+    assert [told.get(timeout=10) for _ in range(2)] == [False, True]
+    m.stop()
 
 
 def stream(app: LanternApp) -> EventStreamBody:

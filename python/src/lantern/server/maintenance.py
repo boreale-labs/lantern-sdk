@@ -181,6 +181,8 @@ class Maintenance:
                     self._watcher = None
                     return
                 now = self._clock()
+                if self._told is not None and self._planned.under_way(now) != self._told[1]:
+                    continue  # it came since the listeners were told
                 due = self._planned.start if now < self._planned.start else self._planned.ends
                 self._changed.wait(min(max(due - now, 0.01), 30.0))  # the clock may be set meanwhile
 

@@ -345,14 +345,20 @@ impl Maintenance {
 
     /// How long until it begins or ends, for what waits to look again then.
     pub(super) fn next(&self) -> Option<Duration> {
-        let (kept, phase) = self.current();
+        let now = (self.clock)();
+        let state = self.lock();
+        let (kept, phase) = state.at(now);
+        if phase != state.told.1 {
+            return Some(Duration::from_millis(10)); // it came since the listeners were told
+        }
+        drop(state);
         let kept = kept?;
         let due = if phase == Phase::Active {
             kept.ends
         } else {
             kept.start
         };
-        let left = due.saturating_sub((self.clock)()).clamp(1, LONGEST_LOOK);
+        let left = due.saturating_sub(now).clamp(1, LONGEST_LOOK);
         Some(Duration::from_secs(left.unsigned_abs()))
     }
 
@@ -592,5 +598,34 @@ impl Server {
         let mut reply = respond::problem_reply(request, problem);
         self.decorate(request, &mut reply);
         reply
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::time::Duration;
+
+    use super::{Maintenance, PlannedMaintenance};
+
+    #[test]
+    fn what_comes_after_the_others_were_told_is_looked_at_soon() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let read = Arc::clone(&now);
+        let maintenance = Maintenance::new(Arc::new(move || read.load(Ordering::SeqCst)));
+        let plan = PlannedMaintenance {
+            start: Some(1020),
+            end: Some(5000),
+            ..PlannedMaintenance::default()
+        };
+        maintenance.plan(plan).unwrap();
+        assert_eq!(maintenance.next(), Some(Duration::from_secs(20)));
+        for (at, after) in [(1020, Some(Duration::from_secs(30))), (5000, None)] {
+            now.store(at, Ordering::SeqCst);
+            assert!(maintenance.next().unwrap() < Duration::from_secs(1));
+            maintenance.follow();
+            assert_eq!(maintenance.next(), after);
+        }
     }
 }
