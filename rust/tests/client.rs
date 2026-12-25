@@ -175,6 +175,7 @@ fn a_bound_token_signs_and_the_server_takes_it() {
                 with_token: headers.authorization.is_some(),
                 with_body: !r.body.is_empty(),
                 nonces: &mut nonces,
+                network: None,
                 skew: 300,
                 now,
             },

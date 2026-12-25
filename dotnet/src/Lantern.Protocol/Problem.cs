@@ -55,11 +55,25 @@ public enum ProblemKind
     /// <summary>500, or another 5xx.</summary>
     ServerError,
 
-    /// <summary>503: scanning or maintenance; <c>retry_after</c> says when to come back.</summary>
+    /// <summary>503: scanning; <c>retry_after</c> says when to come back.</summary>
     Unavailable,
 
     /// <summary>Any other status.</summary>
     Other,
+
+    /// <summary>
+    /// 503 <c>maintenance</c> (SPEC.md § 4.4): what was asked waits for the end of the server's
+    /// <see cref="ProblemException.Maintenance"/>. It is no failure, and not shown as one: keep the token, the pinned key, the
+    /// queue and the library kept (L-4.4-15).
+    /// </summary>
+    InMaintenance,
+
+    /// <summary>
+    /// 503 <c>queued</c> (SPEC.md § 25): the file waits for its turn, and <see cref="ProblemException.Queue"/> says where this
+    /// device stands. It is no failure, and not shown as one (L-25.5-1). A client with a <see cref="ClientOptions.OnQueue"/> waits
+    /// by itself, and throws it only when that says to stop.
+    /// </summary>
+    Queued,
 }
 
 /// <summary>
@@ -103,15 +117,32 @@ public sealed class ProblemException : LanternException
     /// <summary><c>Retry-After</c>, in seconds, when the server said.</summary>
     public long? RetryAfter { get; }
 
+    /// <summary>
+    /// The server's maintenance, always there for <see cref="ProblemKind.InMaintenance"/>, as <see cref="RetryAfter"/> is: in how
+    /// many seconds the client asks again. A client that knows of a maintenance throws it without asking the server
+    /// (L-4.4-16).
+    /// </summary>
+    public Maintenance? Maintenance { get; private init; }
+
+    /// <summary>Where this device stands in the line for files, always there for <see cref="ProblemKind.Queued"/>: it waits.</summary>
+    public QueuePlace? Queue { get; private init; }
+
+    /// <summary>Whether the application chose not to wait for its turn, rather than the server having said it.</summary>
+    internal bool Left { get; private init; }
+
+    /// <summary>What the server said of its pace (<c>Lantern-Pace</c>, SPEC.md § 6.7), when it did.</summary>
+    public Pace? Pace { get; private init; }
+
     /// <summary>Whether this is one of the signature refusals of SPEC.md § 5.4.</summary>
     public bool IsSignature => Kind is ProblemKind.SignatureRequired or ProblemKind.SignatureInvalid
         or ProblemKind.SignatureExpired or ProblemKind.SignatureReplayed;
 
     /// <summary>
     /// The error for an answer: its kind by status, its problem document when the body is one (an unreadable
-    /// body still gives the status). <paramref name="retryAfter"/> is the value of the <c>Retry-After</c> header.
+    /// body still gives the status). <paramref name="retryAfter"/> is the value of the <c>Retry-After</c> header, <paramref name="pace"/> that of <c>Lantern-Pace</c>,
+    /// <paramref name="date"/> that of <c>Date</c>, which a maintenance's <c>end</c> is read by.
     /// </summary>
-    public static ProblemException From(int status, ReadOnlySpan<byte> body, string? retryAfter = null)
+    public static ProblemException From(int status, ReadOnlySpan<byte> body, string? retryAfter = null, string? pace = null, string? date = null)
     {
         Problem? problem;
         try
@@ -125,14 +156,62 @@ public sealed class ProblemException : LanternException
 
         var rawCode = problem?.Code;
         var code = rawCode is not null && Vocabulary.ErrorCodes.Contains(rawCode) ? rawCode : null;
+        if (status == 503 && problem is not null && code == "maintenance")
+        {
+            var now = (date is null ? null : LanternClient.ParseHttpDate(date)) ?? (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
+            var said = MaintenanceRules.Read(problem.Maintenance, now);
+            return InMaintenance(problem, said is { Active: true } ? said : MaintenanceRules.Read(new Maintenance { Active = true, Retry = Seconds(retryAfter) }, now)!);
+        }
+
         var text = problem?.Detail ?? problem?.Title;
+        if (status == 503 && code == "queued")
+        {
+            var place = QueueRules.ReadQueued(problem!.Queue, Seconds(retryAfter));
+            return new ProblemException(
+                status, ProblemKind.Queued, problem, code, string.IsNullOrEmpty(text) ? null : Text.Printable(text, DetailLimit), place.Retry)
+            {
+                Queue = place,
+                Pace = Transfers.ReadPace(pace),
+            };
+        }
+
         return new ProblemException(
             status,
             KindOf(status, rawCode),
             problem,
             code,
             string.IsNullOrEmpty(text) ? null : Text.Printable(text, DetailLimit),
-            Seconds(retryAfter));
+            Seconds(retryAfter))
+        {
+            Pace = Transfers.ReadPace(pace),
+        };
+    }
+
+    /// <summary>The error of a maintenance under way, as <see cref="MaintenanceRules.Read"/> gave it.</summary>
+    internal static ProblemException InMaintenance(Problem problem, Maintenance said)
+    {
+        var text = problem.Detail ?? problem.Title;
+        return new ProblemException(
+            503, ProblemKind.InMaintenance, problem, "maintenance", string.IsNullOrEmpty(text) ? null : Text.Printable(text, DetailLimit), said.Retry)
+        {
+            Maintenance = said,
+        };
+    }
+
+    /// <summary>The error of a file whose application chose not to wait for its turn, without asking the server.</summary>
+    internal static ProblemException GivenUp(QueuePlace place)
+    {
+        const string Title = "Waiting for its turn";
+        var problem = new Problem
+        {
+            Schema = Documents.Schema,
+            Type = "https://lantern.boreale.dev/errors/queued",
+            Title = Title,
+            Status = 503,
+            Code = "queued",
+            Queue = place,
+        };
+        return new ProblemException(503, ProblemKind.Queued, problem, "queued", Title, place.Retry) { Queue = place, Left = true };
     }
 
     private static string Describe(int status, string? code, string? detail)

@@ -30,21 +30,27 @@ export 'src/generated/generated.dart';
 export 'src/homebrew.dart';
 export 'src/http.dart'
     show Origin, isLoopback, jsonType, onOrigin, originOf, plainHttpAllowed;
-export 'src/icon.dart';
+export 'src/icon.dart' hide pictureProblem;
 export 'src/json.dart' show JsonObject;
 export 'src/limits.dart'
     show clip, ijsonProblem, jsonDepth, loadJson, printable, utf8Length;
+export 'src/maintenance.dart';
+export 'src/messages.dart';
 export 'src/missing.dart';
 export 'src/pairing.dart';
 export 'src/peers.dart';
-export 'src/problem.dart';
+export 'src/problem.dart' hide maintenanceError, queuedError;
+export 'src/queue.dart' hide readQueued;
 export 'src/ratings.dart';
 export 'src/release.dart';
 export 'src/signatures.dart';
+export 'src/sources.dart' hide readGrantSources;
 export 'src/spki.dart';
 export 'src/static_library.dart';
 export 'src/sync.dart';
 export 'src/system.dart';
+export 'src/telemetry.dart';
+export 'src/transfers.dart';
 export 'src/transport.dart';
 export 'src/uid.dart';
 export 'src/vocabulary.dart'

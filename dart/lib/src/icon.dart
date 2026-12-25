@@ -21,21 +21,24 @@ const int iconSideMin = 64;
 /// An icon's side, in pixels, at most.
 const int iconSideMax = 512;
 
-/// What is wrong with an icon's bytes.
+/// What is wrong with the bytes of an icon, or of a message's image (SPEC.md
+/// § 5.9), against the document that describes it.
 enum IconProblem {
-  /// Not the size the handshake gives, or above [iconLimit].
+  /// Not the size the document gives, or above the limit ([iconLimit] for an
+  /// icon).
   size,
 
-  /// Not the SHA-256 the handshake gives.
+  /// Not the SHA-256 the document gives.
   sha256,
 
-  /// Not an image of the type the handshake gives (a PNG or a JPEG).
+  /// Not an image of the type the document gives (a PNG or a JPEG).
   type,
 
   /// An animated PNG.
   animated,
 
-  /// Not square, not as wide as the handshake says, or beyond 64 to 512 pixels.
+  /// Not the dimensions the document gives, or out of bounds: an icon is a
+  /// square of 64 to 512 pixels.
   dimensions,
 }
 
@@ -136,18 +139,15 @@ ImageShape? imageShape(List<int> data) => _starts(data, 0, _pngMagic)
 /// anything decodes them; `null` when a client may show it. With a problem it
 /// shows something of its own, and no error.
 IconProblem? iconProblem(ServerIcon icon, List<int> data) {
-  if (data.length != icon.size || data.length > iconLimit) {
-    return IconProblem.size;
-  }
-  if (sha256Hex(data) != icon.sha256) {
-    return IconProblem.sha256;
-  }
-  final shape = imageShape(data);
-  if (shape == null || shape.type != icon.type) {
-    return IconProblem.type;
-  }
-  if (shape.animated) {
-    return IconProblem.animated;
+  final (problem, shape) = pictureProblem(
+    data,
+    size: icon.size,
+    sha256: icon.sha256,
+    type: icon.type,
+    limit: iconLimit,
+  );
+  if (shape == null) {
+    return problem;
   }
   if (shape.width != shape.height ||
       shape.width != icon.width ||
@@ -156,4 +156,27 @@ IconProblem? iconProblem(ServerIcon icon, List<int> data) {
     return IconProblem.dimensions;
   }
   return null;
+}
+
+/// What an icon and a message's image are both checked for, against the
+/// [size], the [sha256] and the [type] their document gives: the first problem,
+/// or their shape, whose dimensions are left to check.
+(IconProblem?, ImageShape?) pictureProblem(
+  List<int> data, {
+  required int size,
+  required String sha256,
+  required String type,
+  required int limit,
+}) {
+  if (data.length != size || data.length > limit) {
+    return (IconProblem.size, null);
+  }
+  if (sha256Hex(data) != sha256) {
+    return (IconProblem.sha256, null);
+  }
+  final shape = imageShape(data);
+  if (shape == null || shape.type != type) {
+    return (IconProblem.type, null);
+  }
+  return shape.animated ? (IconProblem.animated, null) : (null, shape);
 }

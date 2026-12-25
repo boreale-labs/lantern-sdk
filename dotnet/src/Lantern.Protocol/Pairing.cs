@@ -202,6 +202,13 @@ public sealed partial class LanternClient
                 interval = TimeSpan.FromTicks(Math.Max((interval + TimeSpan.FromSeconds(5)).Ticks, retry.Ticks));
                 token = null;
             }
+            catch (ProblemException closed) when (closed.Kind == ProblemKind.InMaintenance)
+            {
+                // The code lives on, if the server is back before it expires
+                var retry = TimeSpan.FromSeconds(closed.RetryAfter ?? 0);
+                await wait(retry > interval ? retry : interval, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
 
             if (token is not null)
             {

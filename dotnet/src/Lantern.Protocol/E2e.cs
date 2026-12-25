@@ -33,6 +33,19 @@ public sealed class SaveKey
     /// <summary>The key that wraps each backup's file key.</summary>
     public byte[] WrappingKey => [.. _wrapping];
 
+    /// <summary>
+    /// The key that wraps each file key of the own backups of the app <paramref name="homebrew"/> (SPEC.md § 9.5): another
+    /// for each, so that a backup of one opens for no other, nor as a save.
+    /// </summary>
+    /// <exception cref="DocumentException">It is not a homebrew's id.</exception>
+    public byte[] AppWrappingKey(string homebrew)
+    {
+        ArgumentNullException.ThrowIfNull(homebrew);
+        return Vocabulary.IsHomebrewId(homebrew)
+            ? E2e.Hkdf(_raw, [.. E2e.InfoAppWrap, .. Encoding.ASCII.GetBytes(homebrew)], E2e.KeySize)
+            : throw new DocumentException("homebrew", "not a homebrew's id");
+    }
+
     /// <summary>A key from its 32 bytes.</summary>
     /// <exception cref="DocumentException">It is not 32 bytes.</exception>
     public static SaveKey FromBytes(ReadOnlySpan<byte> raw)
@@ -146,19 +159,24 @@ public sealed class SaveKey
     /// <summary>The key's id: never the key.</summary>
     public override string ToString() => "SaveKey(id=" + KeyId + ")";
 
-    internal byte[] WrapKey => _wrapping;
+    internal byte[] WrapKey(string? homebrew) => homebrew is null ? _wrapping : AppWrappingKey(homebrew);
 }
 
 /// <summary>
 /// End-to-end encrypted backups, scheme <c>lantern-save-e2e-1</c> (SPEC.md § 9.4): a header of 88 bytes
 /// (<c>LTNE2E01</c>, the key id, a wrap nonce, the file key wrapped by the save key), then the archive in chunks of
 /// 64 KiB, each sealed with XChaCha20-Poly1305 under the file key, the header as associated data, and a nonce of
-/// the chunk's index and a last-chunk flag.
+/// the chunk's index and a last-chunk flag. An app's own backup (<c>lantern-app-e2e-1</c>, § 9.5) is the same under the
+/// same <see cref="SaveKey"/>, but for its first 8 bytes (<c>LTNAPP01</c>) and the key that wraps the file key, which is of
+/// one homebrew: the calls that take a <c>homebrew</c> make and open those.
 /// </summary>
 public static class E2e
 {
     /// <summary>The header's first 8 bytes.</summary>
     public static ReadOnlySpan<byte> Magic => "LTNE2E01"u8;
+
+    /// <summary>The first 8 bytes of an app's own backup (SPEC.md § 9.5).</summary>
+    public static ReadOnlySpan<byte> AppMagic => "LTNAPP01"u8;
 
     /// <summary>The size of the header.</summary>
     public const int HeaderSize = 88;
@@ -184,6 +202,9 @@ public static class E2e
     internal static ReadOnlySpan<byte> InfoId => "lantern-save-e2e-1 key id"u8;
 
     internal static ReadOnlySpan<byte> InfoWrap => "lantern-save-e2e-1 wrap"u8;
+
+    /// <summary>The homebrew's id follows it.</summary>
+    internal static ReadOnlySpan<byte> InfoAppWrap => "lantern-app-e2e-1 wrap "u8;
 
     /// <summary>HKDF-SHA-256 (RFC 5869), <paramref name="length"/> bytes.</summary>
     public static byte[] Hkdf(ReadOnlySpan<byte> ikm, ReadOnlySpan<byte> info, int length, ReadOnlySpan<byte> salt = default)
@@ -266,7 +287,11 @@ public static class E2e
     }
 
     /// <summary>A header for <paramref name="key"/> with the given file key and wrap nonce.</summary>
-    public static byte[] MakeHeader(SaveKey key, byte[] fileKey, byte[] wrapNonce)
+    /// <param name="key">The save key.</param>
+    /// <param name="fileKey">The key of this backup alone, 32 bytes.</param>
+    /// <param name="wrapNonce">24 bytes.</param>
+    /// <param name="homebrew">The id of the app whose own backup it is (SPEC.md § 9.5); <c>null</c> for a save's.</param>
+    public static byte[] MakeHeader(SaveKey key, byte[] fileKey, byte[] wrapNonce, string? homebrew = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (fileKey.Length != KeySize || wrapNonce.Length != NonceSize)
@@ -274,39 +299,49 @@ public static class E2e
             throw new DocumentException("header", "a file key is 32 bytes, a wrap nonce 24");
         }
 
-        byte[] start = [.. Magic, .. Convert.FromHexString(key.KeyId)];
-        return [.. start, .. wrapNonce, .. Seal(key.WrapKey, wrapNonce, fileKey, start)];
+        byte[] start = [.. homebrew is null ? Magic : AppMagic, .. Convert.FromHexString(key.KeyId)];
+        return [.. start, .. wrapNonce, .. Seal(key.WrapKey(homebrew), wrapNonce, fileKey, start)];
     }
 
     /// <summary>A header for <paramref name="key"/> with a new file key and wrap nonce from <paramref name="entropy"/>.</summary>
-    public static byte[] NewHeader(SaveKey key, Action<Span<byte>> entropy)
+    /// <param name="key">The save key.</param>
+    /// <param name="entropy">Where the random bytes come from: <see cref="RandomNumberGenerator.Fill"/>.</param>
+    /// <param name="homebrew">The id of the app whose own backup it is (SPEC.md § 9.5); <c>null</c> for a save's.</param>
+    public static byte[] NewHeader(SaveKey key, Action<Span<byte>> entropy, string? homebrew = null)
     {
         ArgumentNullException.ThrowIfNull(entropy);
         var fileKey = new byte[KeySize];
         var wrapNonce = new byte[NonceSize];
         entropy(fileKey);
         entropy(wrapNonce);
-        return MakeHeader(key, fileKey, wrapNonce);
+        return MakeHeader(key, fileKey, wrapNonce, homebrew);
     }
 
     /// <summary>The key id a backup's header names.</summary>
+    /// <param name="header">The backup, or its first 16 bytes at least.</param>
+    /// <param name="app">Whether it is an app's own backup (SPEC.md § 9.5) rather than a save's.</param>
     /// <exception cref="RefusedBackupException">It does not begin with the header of the scheme.</exception>
-    public static string KeyIdOf(ReadOnlySpan<byte> header)
+    public static string KeyIdOf(ReadOnlySpan<byte> header, bool app = false)
     {
-        if (header.Length >= 16 && header[..8].SequenceEqual(Magic))
+        if (header.Length >= 16 && header[..8].SequenceEqual(app ? AppMagic : Magic))
         {
             return Convert.ToHexStringLower(header[8..16]);
         }
 
-        throw new RefusedBackupException("not a lantern-save-e2e-1 backup: no LTNE2E01 header");
+        throw new RefusedBackupException(app
+            ? "not a lantern-app-e2e-1 backup: no LTNAPP01 header"
+            : "not a lantern-save-e2e-1 backup: no LTNE2E01 header");
     }
 
     /// <summary>Opens a header's wrapped file key.</summary>
+    /// <param name="key">The save key.</param>
+    /// <param name="header">The header.</param>
+    /// <param name="homebrew">The id of the app whose own backup it is (SPEC.md § 9.5); <c>null</c> for a save's.</param>
     /// <exception cref="RefusedBackupException">The header is cut, of another key, or changed.</exception>
-    public static byte[] OpenHeader(SaveKey key, byte[] header)
+    public static byte[] OpenHeader(SaveKey key, byte[] header, string? homebrew = null)
     {
         ArgumentNullException.ThrowIfNull(key);
-        var found = KeyIdOf(header);
+        var found = KeyIdOf(header, homebrew is not null);
         if (header.Length < HeaderSize)
         {
             throw new RefusedBackupException("the header is cut");
@@ -317,8 +352,10 @@ public static class E2e
             throw new RefusedBackupException(Text.Format($"a backup of the key {found}, not of {key.KeyId}"));
         }
 
-        return Open(key.WrapKey, header[16..40], header[40..HeaderSize], header[..16])
-            ?? throw new RefusedBackupException("the file key does not open: another key, or a header changed");
+        return Open(key.WrapKey(homebrew), header[16..40], header[40..HeaderSize], header[..16])
+            ?? throw new RefusedBackupException(homebrew is null
+                ? "the file key does not open: another key, or a header changed"
+                : "the file key does not open: a backup of another homebrew, or a header changed");
     }
 
     /// <summary>
@@ -346,7 +383,7 @@ public static class E2e
     /// a time: the archive and the backup are never both held whole. Returns the bytes written.
     /// </summary>
     /// <exception cref="RefusedBackupException">The header is not <paramref name="key"/>'s.</exception>
-    public static long EncryptStream(SaveKey key, Stream archive, Stream output, byte[] header)
+    public static long EncryptStream(SaveKey key, Stream archive, Stream output, byte[] header, string? homebrew = null)
     {
         ArgumentNullException.ThrowIfNull(archive);
         ArgumentNullException.ThrowIfNull(output);
@@ -357,7 +394,7 @@ public static class E2e
         }
 
         var head = header[..HeaderSize];
-        var fileKey = OpenHeader(key, head);
+        var fileKey = OpenHeader(key, head, homebrew);
         output.Write(head);
         var written = (long)HeaderSize;
         var current = new byte[ChunkSize];
@@ -489,12 +526,16 @@ public static class E2e
     }
 
     /// <summary>Encrypts <paramref name="archive"/> under the file key of <paramref name="header"/>.</summary>
-    public static byte[] Encrypt(SaveKey key, byte[] archive, byte[] header)
+    /// <param name="key">The save key.</param>
+    /// <param name="archive">What to encrypt.</param>
+    /// <param name="header">A new header for each backup (<see cref="NewHeader"/>), made for the same <paramref name="homebrew"/>.</param>
+    /// <param name="homebrew">The id of the app whose own backup it is (SPEC.md § 9.5); <c>null</c> for a save's.</param>
+    public static byte[] Encrypt(SaveKey key, byte[] archive, byte[] header, string? homebrew = null)
     {
         ArgumentNullException.ThrowIfNull(archive);
         using var input = new MemoryStream(archive, writable: false);
         using var output = new MemoryStream(checked((int)EncryptedSize(archive.Length)));
-        EncryptStream(key, input, output, header);
+        EncryptStream(key, input, output, header, homebrew);
         return output.ToArray();
     }
 
@@ -504,7 +545,7 @@ public static class E2e
     /// an archive. Restore nothing of it (L-9.4-1): write to a temporary file and keep it only on success.
     /// </summary>
     /// <exception cref="RefusedBackupException">Another key, a chunk changed, moved or cut, or no last chunk.</exception>
-    public static long DecryptStream(SaveKey key, Stream backup, Stream output)
+    public static long DecryptStream(SaveKey key, Stream backup, Stream output, string? homebrew = null)
     {
         ArgumentNullException.ThrowIfNull(backup);
         ArgumentNullException.ThrowIfNull(output);
@@ -512,11 +553,11 @@ public static class E2e
         var got = Fill(backup, head);
         if (got < HeaderSize)
         {
-            _ = KeyIdOf(head.AsSpan(0, got));
+            _ = KeyIdOf(head.AsSpan(0, got), homebrew is not null);
             throw new RefusedBackupException("the header is cut");
         }
 
-        var fileKey = OpenHeader(key, head);
+        var fileKey = OpenHeader(key, head, homebrew);
         const int size = ChunkSize + TagSize;
         var current = new byte[size];
         var next = new byte[size];
@@ -559,15 +600,16 @@ public static class E2e
 
     /// <summary>Decrypts a backup: every chunk must open, and the last must be marked last.</summary>
     /// <exception cref="RefusedBackupException">Another key, a chunk changed, moved or cut, or no last chunk.</exception>
-    public static byte[] Decrypt(SaveKey key, byte[] data)
+    public static byte[] Decrypt(SaveKey key, byte[] data, string? homebrew = null)
     {
         ArgumentNullException.ThrowIfNull(data);
         using var input = new MemoryStream(data, writable: false);
         using var output = new MemoryStream(data.Length);
-        DecryptStream(key, input, output);
+        DecryptStream(key, input, output, homebrew);
         return output.ToArray();
     }
 
-    /// <summary>The <c>Lantern-Save-Encryption</c> header's value for a key id.</summary>
-    public static string EncryptionHeader(string keyId) => Documents.E2eScheme + "; key_id=" + keyId;
+    /// <summary>The <c>Lantern-Save-Encryption</c> header's value for a key id, of a save's backup or of an <paramref name="app"/>'s own.</summary>
+    public static string EncryptionHeader(string keyId, bool app = false) =>
+        (app ? Documents.E2eAppScheme : Documents.E2eScheme) + "; key_id=" + keyId;
 }

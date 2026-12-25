@@ -7,6 +7,7 @@
 #include <lantern/encoding.hpp>
 #include <lantern/icon.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/rich_messages.hpp>
 
 #include "client_internal.hpp"
 #include "text_internal.hpp"
@@ -37,6 +38,47 @@ bool is_dead_token(const Error& error) noexcept
     return error.status() == 401 && error.code() != Code::signature_required
         && error.code() != Code::signature_invalid && error.code() != Code::signature_expired
         && error.code() != Code::signature_replayed;
+}
+
+Result<void> check_id(std::string_view id)
+{
+    if (id.empty() || id.size() > id_limit)
+        return fail(Category::usage, "a message's id is 1 to 128 characters");
+    return {};
+}
+
+// Refuses what a server of these limits does not announce: an older one would drop it in silence, and what is
+// sent to everyone cannot be taken back (L-5.9-27).
+Result<void> check_parts(
+    const AdminMessageCreate& message, const HandshakeLimits& limits, const Allocator& allocator)
+{
+    if (!message.level.empty())
+    {
+        const bool known = limits.message_levels.empty()
+            ? message.level == "info" || message.level == "important"
+            : std::ranges::contains(limits.message_levels, message.level);
+        if (!known)
+            return fail(Category::usage, "this server does not take that level in a message");
+    }
+    if (!message.display.empty() && !std::ranges::contains(limits.message_displays, message.display))
+        return fail(Category::usage, "this server does not take that display in a message");
+    for (const MessageAction& action : message.actions)
+    {
+        if (!std::ranges::contains(limits.message_actions, action.kind))
+            return fail(Category::usage, "this server does not take a button of that kind");
+    }
+    if (message.image && limits.message_image.value_or(0) == 0)
+        return fail(Category::usage, "this server takes no image in a message");
+    if (!message.rich.empty())
+    {
+        if (message.rich.size() > limits.message_rich.value_or(0))
+            return fail(Category::usage, "this server takes no text in blocks, or not that many of them");
+        if (plain_rich(message.rich, allocator) != message.body)
+            return fail(Category::usage, "body is the plain text of rich: set_rich() writes both");
+    }
+    if ((message.display == "banner" || message.display == "poster") && message.expires.empty())
+        return fail(Category::usage, "a banner or a poster needs expires (SPEC.md 5.9)");
+    return {};
 }
 
 } // namespace
@@ -76,6 +118,18 @@ Read<AccountDetails> Client::account()
     return read<AccountDetails>(Method::get, *url, read_account_details);
 }
 
+Read<AccountDetails> Client::share_views(bool share)
+{
+    if (auto ok = ready(Family::messages); !ok)
+        return std::unexpected(ok.error());
+    AccountUpdate change(allocator_);
+    change.views = share;
+    String body(allocator_);
+    write_account_update(change, body);
+    const auto url = api_url("/account");
+    return read<AccountDetails>(Method::patch, *url, read_account_details, body);
+}
+
 Read<AccountDevices> Client::account_devices(const PageQuery& page)
 {
     if (auto ok = ready(Family::account); !ok)
@@ -107,6 +161,12 @@ Result<bool> Client::sign_out(CredentialStore* store)
     bool gone = false;
     if (handshake_)
     {
+        // The user asks: what waits for the end of a maintenance is looked at again (§ 4.4)
+        if (maintenance_->holds("account"))
+        {
+            const auto looked = handshake(); // what it could not say, the request below does
+            static_cast<void>(looked);
+        }
         const auto url = api_url("/account/devices/current");
         Call call;
         call.method     = Method::delete_;
@@ -204,8 +264,8 @@ Result<void> Client::mark_messages_read(std::string_view up_to)
 {
     if (auto ok = ready(Family::messages); !ok)
         return ok;
-    if (up_to.empty() || up_to.size() > id_limit)
-        return fail(Category::usage, "a message's id is 1 to 128 characters");
+    if (auto ok = check_id(up_to); !ok)
+        return ok;
     MessageRead document(allocator_);
     document.up_to.assign(up_to);
     String body(allocator_);
@@ -224,8 +284,8 @@ Result<void> Client::remove_message(std::string_view id)
 {
     if (auto ok = ready(Family::messages); !ok)
         return ok;
-    if (id.empty() || id.size() > id_limit)
-        return fail(Category::usage, "a message's id is 1 to 128 characters");
+    if (auto ok = check_id(id); !ok)
+        return ok;
     auto url = api_url("/messages/");
     if (auto added = append_segment(*url, id); !added)
         return added;
@@ -235,6 +295,92 @@ Result<void> Client::remove_message(std::string_view id)
     if (auto done = expect(call); !done)
         return std::unexpected(done.error());
     return {};
+}
+
+Result<void> Client::answer_message(std::string_view id, std::string_view choice)
+{
+    if (auto ok = ready(Family::messages); !ok)
+        return ok;
+    if (auto ok = check_id(id); !ok)
+        return ok;
+    if (choice.empty())
+        return fail(Category::usage, "choice is the id of one of the message's choices");
+    MessageAnswer document(allocator_);
+    document.choice.assign(choice);
+    String body(allocator_);
+    write_message_answer(document, body);
+    auto url = api_url("/messages/");
+    if (auto added = append_segment(*url, id); !added)
+        return added;
+    url->append("/answer");
+    Call call;
+    call.method = Method::put;
+    call.url    = *url;
+    call.body   = bytes_of(body);
+    if (auto done = expect(call); !done)
+        return std::unexpected(done.error());
+    return {};
+}
+
+std::optional<Vector<std::byte>> Client::message_image(const MessageImage& image)
+{
+    if (!handshake_ || image.size == 0 || image.size > message_image_limit)
+        return std::nullopt;
+    const auto url = resolve_url(origin(), image.url, allocator_);
+    if (!url)
+        return std::nullopt;
+    const auto parts = split_url(*url);
+    if (!parts || !same_origin(*parts, origin()))
+        return std::nullopt;
+    Call call;
+    call.url          = *url;
+    call.accept       = image.type;
+    call.max_body     = static_cast<std::size_t>(image.size);
+    const auto answer = fetch(call);
+    if (!answer || answer->status != 200)
+        return std::nullopt;
+    const auto data = bytes_of(answer->body);
+    if (message_image_problem(image, data) != IconProblem::none)
+        return std::nullopt;
+    return Vector<std::byte>(data.begin(), data.end(), allocator_);
+}
+
+Result<bool> Client::say_seen(std::span<const std::string_view> ids)
+{
+    if (auto ok = ready(Family::messages); !ok)
+        return std::unexpected(ok.error());
+    Vector<std::string_view> seen(allocator_);
+    for (const std::string_view id : ids)
+    {
+        if (auto ok = check_id(id); !ok)
+            return std::unexpected(ok.error());
+        if (!std::ranges::contains(seen, id))
+            seen.push_back(id);
+    }
+    if (seen.empty())
+        return true;
+    const auto mine = account();
+    if (!mine)
+        return std::unexpected(mine.error());
+    if (!*mine || !(*mine)->views.value_or(false))
+        return false;
+    const auto url = api_url("/messages/read");
+    for (std::size_t from = 0; from < seen.size(); from += message_seen_limit)
+    {
+        MessageRead document(allocator_);
+        document.seen.emplace(allocator_);
+        for (std::size_t i = from; i < std::min(from + message_seen_limit, seen.size()); ++i)
+            document.seen->emplace_back(seen[i]);
+        String body(allocator_);
+        write_message_read(document, body);
+        Call call;
+        call.method = Method::post;
+        call.url    = *url;
+        call.body   = bytes_of(body);
+        if (auto done = expect(call); !done)
+            return std::unexpected(done.error());
+    }
+    return true;
 }
 
 Read<AdminMessages> Client::admin_messages(std::string_view user, const PageQuery& page)
@@ -261,6 +407,10 @@ Read<Message> Client::send_admin_message(const AdminMessageCreate& message)
         return fail(Category::usage, "an announcement answers no message (SPEC.md 5.9)");
     if (auto ok = check_message(message.body, message.client_id); !ok)
         return std::unexpected(ok.error());
+    const HandshakeLimits none(allocator_);
+    const HandshakeLimits& limits = handshake_ && handshake_->limits ? *handshake_->limits : none;
+    if (auto ok = check_parts(message, limits, allocator_); !ok)
+        return std::unexpected(ok.error());
     AdminMessageCreate document(message, allocator_);
     if (!everyone)
         document.everyone.reset(); // true, or left out
@@ -268,6 +418,48 @@ Read<Message> Client::send_admin_message(const AdminMessageCreate& message)
     String body(allocator_);
     write_admin_message_create(document, body);
     return read<Message>(Method::post, *url, read_message, body);
+}
+
+Result<Digest> Client::keep_message_image(std::span<const std::byte> data)
+{
+    if (auto ok = ready(Family::admin); !ok)
+        return std::unexpected(ok.error());
+    const auto announced
+        = handshake_ && handshake_->limits ? handshake_->limits->message_image : std::nullopt;
+    const std::uint64_t most = announced.value_or(0);
+    if (most == 0)
+        return fail(Category::usage, "this server takes no image in a message");
+    if (data.size() > most)
+        return fail(Category::usage, "that image is larger than this server takes");
+    const auto shape = image_shape(data);
+    if (!shape)
+        return fail(Category::usage, "an image is a PNG or a JPEG");
+    const Digest digest = Sha256::of(data);
+    const auto hex      = to_hex(digest);
+    auto url            = api_url("/admin/messages/images/");
+    url->append(hex.data(), hex.size());
+    Call call;
+    call.method       = Method::put;
+    call.url          = *url;
+    call.body         = data;
+    call.content_type = shape->type;
+    if (auto done = expect(call); !done)
+        return std::unexpected(done.error());
+    return digest;
+}
+
+Read<AdminMessageRecipients> Client::admin_message_recipients(std::string_view id, const PageQuery& page)
+{
+    if (auto ok = ready(Family::admin); !ok)
+        return std::unexpected(ok.error());
+    if (auto ok = check_id(id); !ok)
+        return std::unexpected(ok.error());
+    auto url = api_url("/admin/messages/");
+    if (auto added = append_segment(*url, id); !added)
+        return std::unexpected(added.error());
+    url->append("/recipients");
+    add_page(*url, page);
+    return read<AdminMessageRecipients>(Method::get, *url, read_admin_message_recipients);
 }
 
 } // namespace lantern

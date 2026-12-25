@@ -34,7 +34,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"],
 ruzstd = { version = "0.9", default-features = false, features = ["std"], optional = true }
 brotli = { version = "9", default-features = false, features = ["std", "safe"], optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
-tokio = { version = "1", default-features = false, features = ["rt", "net"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
 
@@ -50,7 +50,7 @@ indexing_slicing = "deny"
 panic = "deny"
 
 [features]
-# End-to-end encrypted save backups, lantern-save-e2e-1 (SPEC.md § 9.4)
+# End-to-end encrypted backups: of saves, lantern-save-e2e-1, and of an app's own, lantern-app-e2e-1 (SPEC.md § 9.4, § 9.5)
 e2e = ["dep:chacha20poly1305", "dep:hkdf"]
 # The operating system's random bytes for the client (off by default: the library draws none itself)
 os-entropy = ["dep:getrandom"]
@@ -62,7 +62,8 @@ server = ["dep:hmac", "dep:flate2", "dep:ruzstd", "dep:brotli"]
 # The server over axum (and so tower and tokio): a Router an application mounts
 axum = ["server", "dep:axum", "dep:tokio", "dep:futures-util"]
 
-# The server's activity and messages kept in SQLite files (SQLite is built with the crate)
+# The server's stores in SQLite files: accounts, requests, sync, events, a library's journal, activity, messages and
+# telemetry (SQLite is built with the crate)
 sqlite = ["server", "dep:rusqlite"]
 
 [dev-dependencies]
@@ -88,7 +89,43 @@ name = "server_conformance"
 required-features = ["axum"]
 
 [[test]]
+name = "server_waits"
+required-features = ["axum"]
+
+[[test]]
+name = "server_app_backups"
+required-features = ["server"]
+
+[[test]]
+name = "server_underway"
+required-features = ["server"]
+
+[[test]]
+name = "app_backups_cross"
+required-features = ["axum", "http", "os-entropy"]
+
+[[test]]
+name = "rankings_cross"
+required-features = ["axum", "http", "os-entropy"]
+
+[[test]]
+name = "server_rankings"
+required-features = ["server"]
+
+[[test]]
 name = "server"
+required-features = ["server"]
+
+[[test]]
+name = "client_offline"
+required-features = ["server"]
+
+[[test]]
+name = "server_offline"
+required-features = ["server"]
+
+[[test]]
+name = "server_stores"
 required-features = ["server"]
 
 [[test]]

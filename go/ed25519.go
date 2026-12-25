@@ -103,8 +103,36 @@ func IsPublicKey(raw []byte) bool {
 	return len(raw) == ed25519.PublicKeySize && decodesCanonically(raw) && !smallOrder[string(raw)]
 }
 
-// VerifyEd25519 verifies an Ed25519 signature as SPEC.md § 8.4 and § 5.4 require: the strict
-// checks first, the equation after.
+// canonicalForm reports whether 32 bytes that decode to a point are its canonical encoding: a y below p, and no x = 0
+// (y = 1 or p - 1) with its sign bit set. It does not tell whether they decode.
+func canonicalForm(enc []byte) bool {
+	low, high := enc[0], enc[31]&0x7f
+	same := func(b byte) bool { // the 30 bytes in between
+		for _, c := range enc[1:31] {
+			if c != b {
+				return false
+			}
+		}
+		return true
+	}
+	if high == 0x7f && low >= 0xec && same(0xff) { // p is ed ff ... ff 7f
+		return low == 0xec && enc[31] == 0x7f
+	}
+	return enc[31] != 0x80 || low != 1 || !same(0)
+}
+
+// VerifyEd25519 verifies an Ed25519 signature as SPEC.md § 8.4 and § 5.4 require: what StrictlyEncoded
+// checks, and the equation. It answers as both in turn would, without decoding the points a second time,
+// which cost more than the equation: crypto/ed25519 refuses a key that does not decode, and compares the
+// bytes of R with the canonical encoding of the only R that satisfies the equation, so that an R which
+// does not decode, or not canonically, never verifies. What it takes and must not is refused here: a key
+// in another form than the canonical one, and a key or an R of small order.
 func VerifyEd25519(public, message, signature []byte) bool {
-	return StrictlyEncoded(public, signature) && ed25519.Verify(public, message, signature)
+	if len(public) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize {
+		return false
+	}
+	if !canonicalForm(public) || smallOrder[string(public)] || smallOrder[string(signature[:32])] {
+		return false
+	}
+	return littleEndian(signature[32:]).Cmp(curveL) < 0 && ed25519.Verify(public, message, signature)
 }

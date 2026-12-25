@@ -15,6 +15,9 @@ answers:
     /drop-kept nothing on a connection already used: closes; as / on a new one
     /half-kept the same, after half the answer's status line
     /quit      nothing: the server stops
+    /drip      50 bytes, one each 100 ms
+    /drip-head headers that come the same way, 20 s of them
+    /drip-line the same of the line before a chunk
     /mute-kept nothing on a connection already used, which stays open; as / on a new one
 """
 import hashlib
@@ -24,6 +27,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 connections = itertools.count(1)
@@ -73,6 +77,19 @@ def serve(raw, context):
                     return
                 if path == "/mute-kept" and count > 1:
                     tls.recv(1)  # until the client gives up
+                    return
+                if path == "/drip":
+                    tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n")
+                    for _ in range(50):
+                        tls.sendall(b"x")
+                        time.sleep(0.1)
+                    return
+                if path in ("/drip-head", "/drip-line"):
+                    begins = b"HTTP/1.1 200 OK\r\n"
+                    tls.sendall(begins + (b"X: " if path == "/drip-head" else b"Transfer-Encoding: chunked\r\n\r\n1;x="))
+                    for _ in range(200):
+                        tls.sendall(b"x")
+                        time.sleep(0.1)
                     return
                 tls.sendall(answer(path, f"{number} {count} {method}", method == "HEAD").encode())
                 if path in ("/close", "/leave") or fields.get("connection") == "close":

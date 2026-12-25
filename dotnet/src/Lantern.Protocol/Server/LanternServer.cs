@@ -87,10 +87,13 @@ public sealed partial class LanternServer
     private readonly bool _hsts;
     private readonly int _hstsAge;
     private readonly ErrorHook? _onError;
+    private readonly SourceNamer? _sources;
+    private readonly Pacer? _pace;
     private readonly Func<long> _clock;
     private readonly Sealer _forms;
     private readonly Gate? _gate;
     private readonly SaveOptions? _saves;
+    private readonly AppBackupOptions? _appBackups;
     private readonly IRequestStore? _requests;
     private readonly ISyncStore? _sync;
     private readonly int _syncItems;
@@ -101,6 +104,7 @@ public sealed partial class LanternServer
     private readonly EventOptions? _eventOptions;
     private readonly Dictionary<string, int> _openStreams = new(StringComparer.Ordinal);
     private readonly Serial _savesLock = new();
+    private readonly Serial _appBackupsLock = new();
     private readonly Serial _requestsLock = new();
     private readonly Serial _cheatsLock = new();
     private readonly int _bodyMax;
@@ -171,9 +175,9 @@ public sealed partial class LanternServer
         }
 
         if (options.Auth is null
-            && (options.Saves is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null))
+            && (options.Saves is not null || options.AppBackups is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null || options.Telemetry is not null))
         {
-            throw new DocumentException("auth", "backups, requests, sync, activity and messages belong to accounts: give auth");
+            throw new DocumentException("auth", "backups, the apps' own ones, requests, sync, activity, messages and telemetry belong to accounts: give auth");
         }
 
         if (options.ActivityDays is < 0 or > ActivityDaysLimit)
@@ -184,6 +188,19 @@ public sealed partial class LanternServer
         if (options.MessageLimits.Problem is { } messagesProblem)
         {
             throw new DocumentException(messagesProblem.Name, messagesProblem.Rule);
+        }
+
+        if (options.MessageParts is { } parts)
+        {
+            if (parts.Problem is { } partsProblem)
+            {
+                throw new DocumentException(partsProblem.Name, partsProblem.Rule);
+            }
+
+            if (options.Messages is null)
+            {
+                throw new DocumentException("message_parts", "they are parts of messages: give messages");
+            }
         }
 
         if (options.About?.Problem is { } aboutProblem)
@@ -204,6 +221,30 @@ public sealed partial class LanternServer
             {
                 throw new DocumentException("saves.limits.chunk", Text.Format($"at most {_bodyMax} bytes: a chunk is a request body"));
             }
+        }
+
+        if (options.AppBackups is { } apps)
+        {
+            if (apps.Limits.Problem is { } problem)
+            {
+                throw new DocumentException(problem.Name, problem.Detail);
+            }
+
+            _bodyMax = Math.Max(_bodyMax, apps.Limits.Size);
+        }
+
+        if (options.Telemetry is not null)
+        {
+            _bodyMax = Math.Max(_bodyMax, TelemetrySettings.Most); // a document has its own limit, which its owner may change
+        }
+        else if (options.TelemetrySettings is not null)
+        {
+            throw new DocumentException("telemetry", "the settings of telemetry need a store: give telemetry");
+        }
+
+        if (options.RankingTitles.Keys.FirstOrDefault(k => !TelemetryRules.Rankings.Contains(k)) is { } unknown)
+        {
+            throw new DocumentException("ranking_titles", Text.Format($"\"{unknown}\" is not one of {string.Join(", ", TelemetryRules.Rankings)}"));
         }
 
         if (options.Secret is { Length: 0 })
@@ -266,6 +307,7 @@ public sealed partial class LanternServer
         _activityDays = options.Activity is null ? 0 : options.ActivityDays;
         _messages = options.Messages;
         _messageLimits = options.MessageLimits;
+        _messageParts = options.MessageParts ?? MessageParts.None;
         _messageMinute = new Limiter(_messageLimits.PerMinute, 60);
         _messageDay = new Limiter(_messageLimits.PerDay, 86400);
         _limit = options.PageLimit;
@@ -275,9 +317,17 @@ public sealed partial class LanternServer
         _hsts = options.Hsts;
         _hstsAge = options.HstsMaxAge;
         _onError = options.OnError;
+        _pace = options.Pace;
+        _queue = options.Queue;
         _forms = new Sealer(secret);
         _gate = options.Auth is null ? null : new Gate(options.Auth);
+        _telemetry = options is { Telemetry: { } telemetry, Auth: { } known }
+            ? new TelemetryRecords(telemetry, options.TelemetrySettings ?? new TelemetrySettings(), known, _clock, UnchosenAsync)
+            : null;
+        _rankingTitles = options.RankingTitles;
         _saves = options.Saves;
+        _appBackups = options.AppBackups;
+        _appBackupsMode = options.AppBackups?.Mode ?? AppBackupsMode.Off;
         _requests = options.Requests;
         _sync = options.Sync;
         _syncItems = options.SyncItems;
@@ -292,12 +342,20 @@ public sealed partial class LanternServer
 
             _grantKey = SigningKey.FromSeed(seed);
             _grantLifetime = grants.Lifetime;
+            _sources = grants.Sources;
         }
 
         if (options.Events is { } events)
         {
             _eventOptions = events;
-            _hub = new EventHub(events.Keep, options.Entropy);
+            _hub = new EventHub(events.Store ?? new MemoryEvents(options.Entropy), events.Keep);
+        }
+
+        Maintenance = options.Maintenance
+            ?? new ServerMaintenance(options.Clock is { } clock ? () => DateTimeOffset.FromUnixTimeSeconds(clock()) : null);
+        if (_hub is not null)
+        {
+            Maintenance.Listen(AnnounceMaintenance);
         }
 
         if (_hub is not null || _requests is not null)
@@ -328,9 +386,6 @@ public sealed partial class LanternServer
     /// <summary>The server stops: every stream gets <c>shutdown</c>, then ends (SPEC.md § 18.2, L-18.2-2). A client connects again after <paramref name="retry"/> seconds at least.</summary>
     public void Shutdown(int retry = 30) => _hub?.Shutdown(retry);
 
-    private void Record(string type, JsonObject data, EventAudience? audience = null) =>
-        _hub?.Emit(type, data, audience, position: _library.Journal?.Position ?? 0);
-
     /// <summary>The server's <c>uid</c>.</summary>
     public string Uid { get; }
 
@@ -343,7 +398,7 @@ public sealed partial class LanternServer
     /// <summary>The path of the pairing page (<see cref="ServerAuth.PairPath"/>), or <c>null</c> when the server does not pair: whatever listens hands it requests to this path too.</summary>
     public string? PairPath => _gate?.Auth.PairPath;
 
-    /// <summary>The most a request body may be: a longer one is a 413. Save backups sent in one request may make it longer than <see cref="BodyLimit"/>.</summary>
+    /// <summary>The most a request body may be: a longer one is a 413. Save backups sent in one request, the apps' own ones and telemetry may make it longer than <see cref="BodyLimit"/>.</summary>
     public int RequestBodyLimit => _bodyMax;
 
     /// <summary>The most an unidentified request body may be: a pairing form is the only body a request without credentials can use.</summary>
@@ -435,6 +490,7 @@ public sealed partial class LanternServer
 
     private async Task<ServerReply> RouteAsync(ServerRequest request, CancellationToken ct)
     {
+        Maintenance.Follow(); // what it tells is told before any answer says it (L-4.4-13)
         var path = request.Path;
         var notFound = ServerProblemException.NotFound("No such route on this server.");
         if (_gate is { } page && path == page.Auth.PairPath)
@@ -478,16 +534,24 @@ public sealed partial class LanternServer
             // Pairing is for whoever reaches the server (SPEC.md § 4.2): it takes no token.
             if (segments is ["pairing"])
             {
-                return request.Method == "POST"
-                    ? await PairStartAsync(request, ct).ConfigureAwait(false)
-                    : throw ServerProblemException.MethodNotAllowed(["POST"]);
+                if (request.Method != "POST")
+                {
+                    throw ServerProblemException.MethodNotAllowed(["POST"]);
+                }
+
+                await OpenAsync(request, Anonymous(_gate.Auth.Public), "pairing", null, 0, ct).ConfigureAwait(false);
+                return await PairStartAsync(request, ct).ConfigureAwait(false);
             }
 
             if (segments is ["pairing", { Length: > 0 }])
             {
-                return request.Method == "GET"
-                    ? await PairPollAsync(request, segments[1], ct).ConfigureAwait(false)
-                    : throw ServerProblemException.MethodNotAllowed(["GET"]);
+                if (request.Method != "GET")
+                {
+                    throw ServerProblemException.MethodNotAllowed(["GET"]);
+                }
+
+                await OpenAsync(request, Anonymous(_gate.Auth.Public), "pairing", null, 0, ct).ConfigureAwait(false);
+                return await PairPollAsync(request, segments[1], ct).ConfigureAwait(false);
             }
         }
 
@@ -495,16 +559,36 @@ public sealed partial class LanternServer
         // sets) is one the route does not take.
         var routes = Routes(segments);
         routes.RemoveAll(r => !Offered(r.Family));
+        if (routes.Exists(r => r.Family == "telemetry") && !await OfferedAsync("telemetry", ct).ConfigureAwait(false))
+        {
+            throw notFound;
+        }
+
         if (routes.Count == 0)
         {
             throw notFound;
         }
 
+        // A long poll waits, and writes nothing; deleting an account waits for the others
+        var waits = segments is ["events"] or ["changes"] || (request.Method == "DELETE" && segments is ["admin", "users", _]);
+        using var work = waits ? null : _underway.Begin();
         var who = await CallerOfAsync(request, ct).ConfigureAwait(false);
         await DeviceUsedAsync(who, ct).ConfigureAwait(false);
         var route = routes.Find(r => r.Methods.Contains(request.Method))
             ?? throw ServerProblemException.MethodNotAllowed(routes.SelectMany(r => r.Methods).Distinct());
         Allow(who, ScopeOfFamily(route.Family));
+        if (route.Family == "sections" && !SectionsFor(who))
+        {
+            throw ServerProblemException.Unauthorized("The rankings are for the accounts."); // even of a public library (L-5.10-55)
+        }
+
+        // A file begun before the maintenance goes on: FileAsync looks
+        if (segments is not ["files", _])
+        {
+            var family = MaintenanceRules.FamilyOf(segments[0], segments is ["changes"] && Query(request).ContainsKey("wait")) ?? route.Family;
+            await OpenAsync(request, who, family, null, 0, ct).ConfigureAwait(false);
+        }
+
         return await route.Handler(request, who, segments, ct).ConfigureAwait(false);
     }
 
@@ -512,8 +596,8 @@ public sealed partial class LanternServer
 
     private static void Allow(Caller caller, string family)
     {
-        // An account's own families are never anonymous, a public library's callers included (SPEC.md § 5.8, § 5.9)
-        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages"))
+        // An account's own families are never anonymous, a public library's callers included (SPEC.md § 5.8, § 5.9, § 9.5)
+        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages" or "app_backups" or MessagesOrAdmin))
         {
             throw ServerProblemException.Unauthorized("This server asks for a token: pair this device first.");
         }
@@ -542,6 +626,11 @@ public sealed partial class LanternServer
             }
 
             return;
+        }
+
+        if (family == MessagesOrAdmin)
+        {
+            family = caller.Scopes.Contains("admin") ? "admin" : "messages";
         }
 
         if (!caller.Scopes.Contains(family))
@@ -602,28 +691,18 @@ public sealed partial class LanternServer
     private async Task<ServerReply> HandshakeAsync(ServerRequest request, Caller caller, CancellationToken ct)
     {
         var apps = await AllAppsAsync(ct).ConfigureAwait(false);
-        var features = Vocabulary.Families.ToDictionary(f => f, _ => 0L, StringComparer.Ordinal);
-
-        // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
-        foreach (var family in OfferedFamilies)
-        {
-            if (Offered(family) && Allows(caller, ScopeOfFamily(family)))
-            {
-                features[family] = Documents.Schema;
-            }
-        }
-
-        // Whoever reaches the server may pair, with a key (SPEC.md § 4.2).
-        if (_gate is not null)
-        {
-            features["pairing"] = Documents.Schema;
-            features["signatures"] = Documents.Schema;
-        }
+        var features = await FeaturesAsync(caller, ct).ConfigureAwait(false);
 
         // One language for both texts (SPEC.md § 4.2)
         var text = _motd ?? _about?.Text;
-        var language = text?.LanguageFor(Languages(request), _language) ?? _language;
+        IReadOnlyList<string> languages = Languages(request);
+        var motdLanguage = text?.LanguageFor(languages, _language);
+        var (maintenance, spoken) = await MaintenanceForAsync(caller, motdLanguage is null ? languages : [motdLanguage], features, ct).ConfigureAwait(false);
+        var language = spoken ?? motdLanguage ?? _language;
         var messaging = May(caller, "messages") || May(caller, "admin.messages") ? _messageLimits : null;
+        var parts = messaging is null ? MessageParts.None : MessageParts;
+        var telemetry = features["telemetry"] == Documents.Schema ? _telemetry?.Settings : null;
+        var appBackups = features["app_backups"] == Documents.Schema ? _appBackups?.Limits : null;
         var hello = new Handshake
         {
             Schema = Documents.Schema,
@@ -633,8 +712,8 @@ public sealed partial class LanternServer
             Base = Base,
             Versions = [1],
             Platforms = await PlatformsOfAsync(apps, ct).ConfigureAwait(false),
-            Motd = _motd?.In(language),
-            About = _about?.Document(_iconDocument, language),
+            Motd = _motd?.In(motdLanguage!),
+            About = _about?.Document(_iconDocument, motdLanguage ?? language),
             Account = new Account
             {
                 Name = caller.Name,
@@ -661,14 +740,29 @@ public sealed partial class LanternServer
                 MessagesPerDay = messaging?.PerDay,
                 MessagesKept = messaging?.Kept,
                 MessageDays = messaging?.Days,
+                MessageLevels = parts.Quiet ? parts.Levels : null, // a part that is off is absent (L-5.9-24)
+                MessageDisplays = parts.Displays.Count > 0 ? parts.Displays : null,
+                MessageActions = parts.Actions.Count > 0 ? parts.Actions : null,
+                MessageRich = parts.Rich > 0 ? parts.Rich : null,
+                MessageImage = parts.Image > 0 ? parts.Image : null,
+                MessageViews = parts.Views ? true : null,
+                AppBackupSize = appBackups?.Size,
+                AppBackupsKept = appBackups?.Kept,
+                AppBackupsNew = appBackups is not null && AppBackupsMode == AppBackupsMode.Closed ? false : null, // absent, true (L-9.5-22)
+                TelemetrySize = telemetry?.Size,
+                TelemetryDays = telemetry?.Days,
+                TelemetryHistoryDays = telemetry?.Uses.Contains("history") == true ? telemetry.HistoryDays : null, // absent, no limit (L-5.10-35)
+                RankingsAccounts = telemetry?.Uses.Contains("rankings") == true ? telemetry.RankingsAccounts : null, // L-5.10-46
             },
+            Telemetry = telemetry is null ? null : new HandshakeTelemetry { Sections = telemetry.Sections, Uses = telemetry.Uses },
             Peers = features["peers"] == Documents.Schema && _grantKey is not null
                 ? new HandshakePeers { Key = _grantKey.PublicKeyBase64, GrantLifetime = _grantLifetime }
                 : null,
-            Language = text is null ? null : language,
+            Language = spoken ?? motdLanguage,
+            Maintenance = maintenance,
         };
         var reply = JsonReply(request, 200, hello.ToJson());
-        if (text is not null)
+        if (hello.Language is not null)
         {
             reply.Headers.Set("Content-Language", language);
         }

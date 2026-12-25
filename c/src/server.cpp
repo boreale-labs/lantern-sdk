@@ -49,6 +49,93 @@ lantern_error fresh_error() noexcept
     return error;
 }
 
+constexpr const char* no_images = "images need a message store over blobs with their remove";
+
+// The parts an app chose; what § 5.9 does not know is refused.
+lantern::Result<lantern::MessageParts> message_parts_of(
+    const lantern_message_parts& parts, const lantern::Allocator& allocator)
+{
+    const lantern_message_parts given = copy_struct(&parts);
+    auto displays                     = names_of(given.displays, lantern::message_displays, allocator);
+    auto actions                      = names_of(given.actions, lantern::message_action_kinds, allocator);
+    if (!displays || !actions)
+        return lantern::fail(
+            lantern::Category::usage, "message_parts: a bit of displays or actions that is not known");
+    lantern::MessageParts out;
+    out.quiet    = given.quiet;
+    out.displays = std::move(*displays);
+    out.rich     = given.rich;
+    out.image    = given.image;
+    out.actions  = std::move(*actions);
+    out.views    = given.views;
+    return out;
+}
+
+void give_message_parts(const lantern::MessageParts& parts, lantern_message_parts* out) noexcept
+{
+    lantern_message_parts given {};
+    given.quiet    = parts.quiet;
+    given.displays = bits_of(parts.displays, lantern::message_displays);
+    given.rich     = parts.rich;
+    given.image    = parts.image;
+    given.actions  = bits_of(parts.actions, lantern::message_action_kinds);
+    given.views    = parts.views;
+    give_struct(given, out);
+}
+
+std::optional<lantern::AppBackupsMode> app_backups_mode_of(lantern_app_backups_mode mode) noexcept
+{
+    switch (mode)
+    {
+        case LANTERN_APP_BACKUPS_OFF:
+            return lantern::AppBackupsMode::off;
+        case LANTERN_APP_BACKUPS_OPEN:
+            return lantern::AppBackupsMode::open;
+        case LANTERN_APP_BACKUPS_CLOSED:
+            return lantern::AppBackupsMode::closed;
+        default:
+            return std::nullopt;
+    }
+}
+
+// What an administrator writes from the app's own pages, its texts borrowed.
+lantern::ServerMessage server_message_of(
+    const lantern_server_message& message, const lantern::Allocator& allocator)
+{
+    const lantern_server_message given = copy_struct(&message);
+    lantern::ServerMessage made;
+    made.body      = text(given.body);
+    made.user      = text(given.user);
+    made.everyone  = given.everyone;
+    made.by        = text(given.by);
+    made.client_id = text(given.client_id);
+    made.language  = text(given.language);
+    made.reply_to  = text(given.reply_to);
+    if (!text(given.subject_kind).empty())
+    {
+        lantern::StoredSubject subject(allocator);
+        subject.kind.assign(text(given.subject_kind));
+        subject.platform.assign(text(given.subject_platform));
+        subject.ident.assign(text(given.subject_ident));
+        made.subject = std::move(subject);
+    }
+    if (!text(given.level).empty())
+        made.level = text(given.level);
+    if (given.has_expires)
+        made.expires = given.expires;
+    made.author = text(given.author);
+    if (given.content != nullptr)
+    {
+        made.display = given.content->display;
+        made.rich    = given.content->rich;
+        made.image   = given.content->image;
+        made.actions = given.content->actions;
+        if (given.body == nullptr)
+            made.body = given.content->text;
+    }
+    return made;
+}
+
 // A name in the path of <base>/v1/files/<name>, as a client writes it
 // without any escape.
 bool is_file_name(std::string_view name) noexcept
@@ -673,30 +760,21 @@ lantern::Library& lantern_c::library_of(lantern_library* library) noexcept
     return *library;
 }
 
-// A server, and what it was made of: borrowed, held for as long as it lives.
-struct lantern_server
-{
-    ResourceRef resource;
-    lantern::Server server;
-
-    lantern_server(Resource* memory, lantern::Server&& made)
-        : resource(memory)
-        , server(std::move(made))
-    {
-    }
-};
-
 // An answer: the C++ server core's, read by the HTTP server.
 struct lantern_server_response
 {
     ResourceRef resource;
     lantern::ServerResponse response;
+    // Who is told of a maintenance: a stream may be stepped once the server is freed
+    std::shared_ptr<const void> told;
     // What a stream's last step said
     lantern::String chunk;
 
-    lantern_server_response(Resource* memory, lantern::ServerResponse&& made)
+    lantern_server_response(
+        Resource* memory, std::shared_ptr<const void> observer, lantern::ServerResponse&& made)
         : resource(memory)
         , response(std::move(made))
+        , told(std::move(observer))
         , chunk(lantern::Allocator(memory))
     {
     }
@@ -706,6 +784,22 @@ struct lantern_server_response
 struct lantern_kept_messages
 {
     lantern::Vector<lantern::StoredMessage> items;
+    lantern::Vector<MessageJson> json; // of each
+
+    explicit lantern_kept_messages(lantern::Vector<lantern::StoredMessage>&& kept)
+        : items(std::move(kept))
+        , json(items.get_allocator())
+    {
+        json.reserve(items.size());
+        for (const lantern::StoredMessage& message : items)
+            json.emplace_back(message);
+    }
+};
+
+// Whom a message was written to.
+struct lantern_kept_recipients
+{
+    lantern::Vector<lantern::StoredRecipient> items;
 };
 
 // NOLINTBEGIN(readability-identifier-naming,misc-use-internal-linkage)
@@ -1262,6 +1356,64 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
         made.message_limits.kept = given.messages_kept;
     if (given.message_days != 0)
         made.message_limits.days = given.message_days;
+    if (given.message_parts != nullptr)
+    {
+        auto parts = message_parts_of(*given.message_parts, lantern::Allocator(resource.get()));
+        if (!parts)
+            return fail(error, parts.error());
+        if (parts->image != 0 && given.messages != nullptr && !given.messages->images)
+            return usage(error, no_images);
+        made.message_parts = std::move(*parts);
+    }
+
+    // The apps' own backups (§ 9.5): the app's store, borrowed
+    if (given.app_backups != nullptr && given.accounts == nullptr)
+        return usage(error, "app_backups need accounts");
+    if (given.app_backups != nullptr)
+        made.app_backups = given.app_backups->impl;
+    const auto mode = app_backups_mode_of(given.app_backups_mode);
+    if (!mode)
+        return usage(error, "app_backups_mode is not one of LANTERN_APP_BACKUPS_*");
+    made.app_backups_mode = *mode;
+    if (given.app_backups_kept != 0)
+        made.app_backup_limits.kept = given.app_backups_kept;
+    if (given.app_backup_size != 0)
+        made.app_backup_limits.size = given.app_backup_size;
+    if (given.app_backups_total != 0)
+        made.app_backup_limits.total = given.app_backups_total;
+
+    // Telemetry (§ 5.10): the app's store, borrowed; its settings and the lists' titles, copied by the core
+    if (given.telemetry != nullptr && given.accounts == nullptr)
+        return usage(error, "telemetry needs accounts");
+    if (given.telemetry != nullptr)
+        made.telemetry = given.telemetry->impl;
+    if (given.telemetry_settings != nullptr)
+    {
+        auto settings = telemetry_settings_of(*given.telemetry_settings);
+        if (!settings)
+            return fail(error, settings.error());
+        made.telemetry_settings = std::move(*settings);
+    }
+    if (given.ranking_titles == nullptr && given.ranking_title_count != 0)
+        return usage(error, "ranking_titles is NULL");
+    lantern::Vector<lantern::RankingTitle> titles { lantern::Allocator(resource.get()) };
+    lantern::Vector<lantern::Vector<lantern::LocalizedText>> title_texts { lantern::Allocator(
+        resource.get()) };
+    title_texts.reserve(given.ranking_title_count);
+    for (const lantern_ranking_title& title : std::span(given.ranking_titles, given.ranking_title_count))
+    {
+        std::optional<lantern::Ranking> ranking;
+        for (const lantern::Ranking kind : lantern::ranking_kinds)
+        {
+            if (bits_of(lantern::Rankings { kind }) == title.ranking)
+                ranking = kind;
+        }
+        auto& texts_of = title_texts.emplace_back();
+        if (!ranking || !localized(title.texts, title.text_count, texts_of))
+            return usage(error, "a ranking title without one list, or with a NULL text");
+        titles.push_back({ *ranking, text(title.title), texts_of });
+    }
+    made.ranking_titles = titles;
 
     // Differential updates (§ 22) and peers (§ 19.3)
     made.deltas = given.deltas;
@@ -1288,13 +1440,36 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     if (given.stream_lifetime != 0)
         made.stream_lifetime = given.stream_lifetime;
 
+    // What outlives a restart beside the stores: what the cursors are sealed with, and the events' journal
+    if (given.event_log != nullptr && !given.events)
+        return usage(error, "event_log needs events");
+    if (given.event_log != nullptr)
+        made.event_log = &given.event_log->log;
+    if (given.secret != nullptr)
+    {
+        std::array<std::uint8_t, 32> secret {};
+        std::memcpy(secret.data(), given.secret, secret.size());
+        made.secret = secret;
+        lantern::secure_wipe(secret);
+    }
+
     const lantern::Allocator memory(resource.get());
+    // A maintenance (§ 4.4) tells the app
+    auto told = std::allocate_shared<lantern_server::Told>(
+        std::pmr::polymorphic_allocator<lantern_server::Told>(resource.get()));
+    told->told                = given.maintenance_told;
+    told->user                = given.maintenance_user;
+    made.maintenance_observer = told.get();
+    made.line                 = line_of(given.line);
     library->base.assign(base);
     auto server = lantern::Server::create(*library, made, *random, *clock, memory);
+    if (made.secret)
+        lantern::secure_wipe(*made.secret);
     if (!server)
         return fail(error, server.error());
     library->attached = true;
-    *out              = box_new<lantern_server>(resource.get(), resource.get(), std::move(*server));
+    *out = box_new<lantern_server>(resource.get(), resource.get(), std::move(told), std::move(*server),
+        given.messages != nullptr && given.messages->images);
     return ok(error);
 }
 
@@ -1399,8 +1574,14 @@ LANTERN_API uint64_t lantern_server_event_mark(const lantern_server* server)
     return server == nullptr ? 0 : server->server.event_mark();
 }
 
-LANTERN_API lantern_status lantern_server_handle(const lantern_server* server,
-    const lantern_server_request* request, lantern_server_response** out, lantern_error* error)
+namespace
+{
+
+// Gives `answer` the request as the core reads it. `answer` returns whether there is a response, which it
+// writes in what it is given; without one, `*out` stays NULL.
+template <typename Answer>
+lantern_status answer_with(const lantern_server* server, const lantern_server_request* request,
+    lantern_server_response** out, lantern_error* error, const Answer& answer)
 {
     if (out == nullptr)
         return usage(error, "out is NULL");
@@ -1453,10 +1634,115 @@ LANTERN_API lantern_status lantern_server_handle(const lantern_server* server,
         handed.remote    = view_of(given.remote);
         handed.resumed   = given.resumed;
         handed.waited_ms = given.waited_ms;
-        response         = server->server.handle(handed);
+        if (!answer(handed, response))
+            return ok(error);
     }
-    *out = box_new<lantern_server_response>(memory, memory, std::move(response));
+    *out = box_new<lantern_server_response>(memory, memory, server->told, std::move(response));
     return ok(error);
+}
+
+} // namespace
+
+LANTERN_API lantern_status lantern_server_handle(const lantern_server* server,
+    const lantern_server_request* request, lantern_server_response** out, lantern_error* error)
+{
+    return answer_with(server, request, out, error,
+        [&](const lantern::ServerRequest& handed, lantern::ServerResponse& response) {
+            response = server->server.handle(handed);
+            return true;
+        });
+}
+
+LANTERN_API lantern_status lantern_server_plan_maintenance(const lantern_server* server,
+    const lantern_planned_maintenance* plan, int64_t* start, lantern_error* error)
+{
+    if (server == nullptr || plan == nullptr)
+        return usage(error, "server and plan are required");
+    const lantern_planned_maintenance given = copy_struct(plan);
+    const lantern::Allocator memory(server->resource.get());
+    lantern::Vector<lantern::LocalizedText> texts(memory);
+    if (!localized(given.texts, given.text_count, texts))
+        return usage(error, "texts, or a text of it, is NULL");
+    if (given.open == nullptr && given.open_count != 0)
+        return usage(error, "open is NULL");
+    lantern::PlannedMaintenance made;
+    if (given.start != 0)
+        made.start = given.start;
+    if (given.end != 0)
+        made.end = given.end;
+    made.text  = lantern::String(text(given.text), memory);
+    made.texts = lantern::Vector<lantern::MaintenanceText>(memory);
+    for (const lantern::LocalizedText& words : texts)
+        made.texts.push_back(
+            { lantern::String(words.language, memory), lantern::String(words.text, memory) });
+    if (given.open != nullptr)
+    {
+        made.open = lantern::Vector<lantern::String>(memory);
+        for (const char* family : std::span(given.open, given.open_count))
+            made.open.emplace_back(text(family));
+    }
+    if (given.no_grace)
+        made.grace = 0;
+    else if (given.grace != 0)
+        made.grace = given.grace;
+    if (given.spread != 0)
+        made.spread = given.spread;
+    if (given.longest != 0)
+        made.longest = given.longest;
+    made.admin      = !given.closed_to_admin;
+    made.accounts   = !given.accounts_unread;
+    const auto kept = server->server.plan_maintenance(made, memory);
+    if (!kept)
+        return fail(error, kept.error());
+    if (start != nullptr)
+        *start = kept->start.value_or(0);
+    return ok(error);
+}
+
+LANTERN_API void lantern_server_stop_maintenance(const lantern_server* server)
+{
+    if (server != nullptr)
+        server->server.stop_maintenance();
+}
+
+LANTERN_API bool lantern_server_planned_maintenance(
+    const lantern_server* server, bool* active, int64_t* start, int64_t* end)
+{
+    const auto plan = server == nullptr
+        ? std::nullopt
+        : server->server.planned_maintenance(lantern::Allocator(server->resource.get()));
+    if (active != nullptr)
+        *active = plan && server->server.in_maintenance();
+    if (start != nullptr)
+        *start = plan ? plan->start.value_or(0) : 0;
+    if (end != nullptr)
+        *end = plan ? plan->end.value_or(0) : 0;
+    return plan.has_value();
+}
+
+LANTERN_API void lantern_server_follow_maintenance(const lantern_server* server)
+{
+    if (server != nullptr)
+        server->server.follow_maintenance();
+}
+
+LANTERN_API lantern_status lantern_server_check_open(const lantern_server* server,
+    const lantern_server_request* request, lantern_str family, lantern_str file, uint64_t length,
+    lantern_server_response** out, lantern_error* error)
+{
+    const auto view_of = [](lantern_str value) {
+        return std::string_view(value.data, value.data == nullptr ? 0 : value.size);
+    };
+    std::optional<lantern::SentFile> sent;
+    if (!view_of(file).empty())
+        sent = lantern::SentFile { view_of(file), length };
+    return answer_with(server, request, out, error,
+        [&](const lantern::ServerRequest& handed, lantern::ServerResponse& response) {
+            auto closed = server->server.check_open(handed, view_of(family), sent);
+            if (closed)
+                response = std::move(*closed);
+            return closed.has_value();
+        });
 }
 
 LANTERN_API void lantern_server_response_free(lantern_server_response* response)
@@ -1678,6 +1964,47 @@ LANTERN_API lantern_status lantern_server_revoke_device(
     return *found ? LANTERN_OK : LANTERN_ABSENT;
 }
 
+LANTERN_API lantern_status lantern_server_delete_account(
+    const lantern_server* server, const char* name, lantern_error* error)
+{
+    if (server == nullptr || name == nullptr)
+        return usage(error, "server and name are required");
+    auto found = server->server.delete_account(name);
+    if (!found)
+        return fail(error, found.error());
+    ok(error);
+    return *found ? LANTERN_OK : LANTERN_ABSENT;
+}
+
+LANTERN_API lantern_app_backups_mode lantern_server_app_backups_mode(const lantern_server* server)
+{
+    if (server == nullptr)
+        return LANTERN_APP_BACKUPS_OFF;
+    switch (server->server.app_backups_mode())
+    {
+        case lantern::AppBackupsMode::open:
+            return LANTERN_APP_BACKUPS_OPEN;
+        case lantern::AppBackupsMode::closed:
+            return LANTERN_APP_BACKUPS_CLOSED;
+        case lantern::AppBackupsMode::off:
+            break;
+    }
+    return LANTERN_APP_BACKUPS_OFF;
+}
+
+LANTERN_API lantern_status lantern_server_set_app_backups_mode(
+    const lantern_server* server, lantern_app_backups_mode mode, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    const auto chosen = app_backups_mode_of(mode);
+    if (!chosen)
+        return usage(error, "mode is not one of LANTERN_APP_BACKUPS_*");
+    if (auto set = server->server.set_app_backups_mode(*chosen); !set)
+        return fail(error, set.error());
+    return ok(error);
+}
+
 LANTERN_API size_t lantern_kept_messages_count(const lantern_kept_messages* messages)
 {
     return messages == nullptr ? 0 : messages->items.size();
@@ -1688,7 +2015,7 @@ LANTERN_API bool lantern_kept_messages_at(
 {
     if (messages == nullptr || out == nullptr || index >= messages->items.size())
         return false;
-    give_struct(message_info_of(messages->items[index]), out);
+    give_struct(message_info_of(messages->items[index], messages->json[index]), out);
     return true;
 }
 
@@ -1709,37 +2036,50 @@ LANTERN_API lantern_status lantern_server_write_message(const lantern_server* se
     if (!resource)
         return usage(error, "an allocator without its functions");
     const lantern::Allocator memory(resource.get());
-    const lantern_server_message given = copy_struct(message);
-    lantern::ServerMessage made;
-    made.body      = text(given.body);
-    made.user      = text(given.user);
-    made.everyone  = given.everyone;
-    made.by        = text(given.by);
-    made.client_id = text(given.client_id);
-    made.language  = text(given.language);
-    made.reply_to  = text(given.reply_to);
-    if (!text(given.subject_kind).empty())
-    {
-        lantern::StoredSubject subject(memory);
-        subject.kind.assign(text(given.subject_kind));
-        subject.platform.assign(text(given.subject_platform));
-        subject.ident.assign(text(given.subject_ident));
-        made.subject = std::move(subject);
-    }
-    if (!text(given.level).empty())
-        made.level = text(given.level);
-    if (given.has_expires)
-        made.expires = given.expires;
-    made.author = text(given.author);
-    auto kept   = server->server.write_message(made, memory);
+    auto kept = server->server.write_message(server_message_of(*message, memory), memory);
     if (!kept)
         return fail(error, kept.error());
     if (out != nullptr)
     {
         lantern::Vector<lantern::StoredMessage> items(memory);
         items.push_back(std::move(*kept));
-        *out = box_new<lantern_kept_messages>(resource.get(), lantern_kept_messages { std::move(items) });
+        *out = box_new<lantern_kept_messages>(resource.get(), std::move(items));
     }
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_write_to_consoles(const lantern_server* server,
+    const lantern_server_message* message, const lantern_kept_telemetry* entries, const size_t* chosen,
+    size_t chosen_count, const lantern_allocator* allocator, lantern_kept_messages** out,
+    lantern_error* error)
+{
+    if (out != nullptr)
+        *out = nullptr;
+    if (server == nullptr || message == nullptr || entries == nullptr)
+        return usage(error, "server, message and entries are required");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    const lantern::Allocator memory(resource.get());
+    lantern::Vector<lantern::StoredTelemetry> some(memory);
+    if (chosen != nullptr)
+    {
+        some.reserve(chosen_count);
+        for (const std::size_t index : std::span(chosen, chosen_count))
+        {
+            if (index >= entries->items.size())
+                return usage(error, "chosen has an index beyond the entries");
+            some.push_back(entries->items[index]);
+        }
+    }
+    else if (chosen_count != 0)
+        return usage(error, "chosen is NULL"); // a mistake never writes to everyone
+    auto kept = server->server.write_to_consoles(
+        server_message_of(*message, memory), chosen != nullptr ? some : entries->items, memory);
+    if (!kept)
+        return fail(error, kept.error());
+    if (out != nullptr)
+        *out = box_new<lantern_kept_messages>(resource.get(), std::move(*kept));
     return ok(error);
 }
 
@@ -1757,7 +2097,86 @@ LANTERN_API lantern_status lantern_server_messages(const lantern_server* server,
     auto read = server->server.messages(text(user), lantern::Allocator(resource.get()));
     if (!read)
         return fail(error, read.error());
-    *out = box_new<lantern_kept_messages>(resource.get(), lantern_kept_messages { std::move(*read) });
+    *out = box_new<lantern_kept_messages>(resource.get(), std::move(*read));
     return ok(error);
+}
+
+LANTERN_API void lantern_message_parts_all(lantern_message_parts* out)
+{
+    give_message_parts(lantern::MessageParts::all(), out);
+}
+
+LANTERN_API void lantern_server_message_parts(const lantern_server* server, lantern_message_parts* out)
+{
+    if (server == nullptr)
+    {
+        give_struct(lantern_message_parts {}, out);
+        return;
+    }
+    give_message_parts(server->server.message_parts(lantern::Allocator(server->resource.get())), out);
+}
+
+LANTERN_API lantern_status lantern_server_set_message_parts(
+    const lantern_server* server, const lantern_message_parts* parts, lantern_error* error)
+{
+    if (server == nullptr || parts == nullptr)
+        return usage(error, "server and parts are required");
+    const auto chosen = message_parts_of(*parts, lantern::Allocator(server->resource.get()));
+    if (!chosen)
+        return fail(error, chosen.error());
+    if (chosen->image != 0 && !server->images)
+        return usage(error, no_images);
+    if (auto set = server->server.set_message_parts(*chosen); !set)
+        return fail(error, set.error());
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_keep_message_image(
+    const lantern_server* server, const uint8_t* bytes, size_t size, uint8_t sha256[32], lantern_error* error)
+{
+    if (server == nullptr || bytes == nullptr || sha256 == nullptr)
+        return usage(error, "server, bytes and sha256 are required");
+    const auto kept = server->server.keep_message_image(std::as_bytes(std::span(bytes, size)));
+    if (!kept)
+        return fail(error, kept.error());
+    copy_digest(*kept, sha256);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_message_recipients(const lantern_server* server, const char* id,
+    const lantern_allocator* allocator, lantern_kept_recipients** out, lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    if (server == nullptr || id == nullptr)
+        return usage(error, "server and id are required");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    auto read = server->server.message_recipients(id, lantern::Allocator(resource.get()));
+    if (!read)
+        return fail(error, read.error());
+    *out = box_new<lantern_kept_recipients>(resource.get(), lantern_kept_recipients { std::move(*read) });
+    return ok(error);
+}
+
+LANTERN_API size_t lantern_kept_recipients_count(const lantern_kept_recipients* recipients)
+{
+    return recipients == nullptr ? 0 : recipients->items.size();
+}
+
+LANTERN_API bool lantern_kept_recipients_at(
+    const lantern_kept_recipients* recipients, size_t index, lantern_recipient_info* out)
+{
+    if (recipients == nullptr || out == nullptr || index >= recipients->items.size())
+        return false;
+    give_struct(recipient_info_of(recipients->items[index]), out);
+    return true;
+}
+
+LANTERN_API void lantern_kept_recipients_free(lantern_kept_recipients* recipients)
+{
+    unbox(recipients);
 }
 // NOLINTEND(readability-identifier-naming,misc-use-internal-linkage)

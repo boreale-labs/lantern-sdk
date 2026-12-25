@@ -19,8 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lantern_protocol::chunks::{
-    ByteRange, CHUNKER_SIZES, ChunkList, Piece, assemble, build_chunk_index, chunk_bounds,
-    chunk_size_for, chunks_ref_for, cut_file, delta_plan, gear, ranges_of, read_chunk_index,
+    ByteRange, CHUNKER_SIZES, CheckedChunks, ChunkEntry, ChunkList, Chunker, Piece, assemble,
+    build_chunk_index, chunk_bounds, chunk_size_for, chunks_ref_for, cut_file, delta_plan, gear,
+    index_file, ranges_of, read_chunk_index,
 };
 use lantern_protocol::client::{Client, ClientOptions, Entropy};
 use lantern_protocol::download::MemorySink;
@@ -639,4 +640,113 @@ fn a_package_is_checked_before_a_byte_is_read() {
         .unwrap();
     assert!(report.is_some());
     assert_eq!(sink.bytes(), &data[..]);
+}
+
+/// The bytes a case of `fixed` speaks of.
+fn fixed_file(file: &Value) -> Vec<u8> {
+    match file["zeros"].as_u64() {
+        Some(zeros) => vec![0; zeros as usize],
+        None => stream(
+            file["seed"].as_str().unwrap(),
+            file["size"].as_u64().unwrap() as usize,
+        ),
+    }
+}
+
+fn entries(chunks: &Value) -> Vec<ChunkEntry> {
+    let entry = |c: &Value| ChunkEntry {
+        size: c[0].as_u64().unwrap(),
+        sha256: c[1].as_str().unwrap().to_owned(),
+    };
+    chunks.as_array().unwrap().iter().map(entry).collect()
+}
+
+#[test]
+// L-22.1-1: lantern-fixed-1 (SPEC.md § 22.4), the index made in one read of the file.
+fn files_are_cut_by_the_fixed_chunker() {
+    for case in vectors()["fixed"]["cases"].as_array().unwrap() {
+        let name = &case["name"];
+        let data = fixed_file(&case["file"]);
+        let size = case["chunker"]["size"].as_u64().unwrap();
+        let length = data.len() as u64;
+        let (list, raw) =
+            index_file(&mut data.as_slice(), length, Chunker::Fixed, Some(size)).unwrap();
+        assert_eq!(raw, case["index"].as_str().unwrap().as_bytes(), "{name}");
+        assert_eq!(list.sha256, case["file_sha256"], "{name}");
+        assert_eq!(list.chunks, entries(&case["chunks"]), "{name}");
+        assert_eq!(raw.len() as u64, case["index_size"].as_u64().unwrap());
+        assert_eq!(hex(&raw), case["index_sha256"], "{name}");
+        let reference = chunks_ref_for("v1/chunks/sha256/x", &raw);
+        let read = read_chunk_index(&raw, &reference, &list.sha256, length).unwrap();
+        assert_eq!(read, list, "{name}");
+        // A file that is not of the length said is not indexed.
+        let wrong = index_file(&mut data.as_slice(), length + 1, Chunker::Fixed, Some(size));
+        assert!(wrong.is_err(), "{name}");
+    }
+}
+
+#[test]
+// L-22.4-1
+fn an_index_of_other_fixed_chunks_is_refused() {
+    for case in vectors()["fixed"]["refused"].as_array().unwrap() {
+        let reference: ChunksRef = serde_json::from_value(case["chunks"].clone()).unwrap();
+        let read = read_chunk_index(
+            case["index"].as_str().unwrap().as_bytes(),
+            &reference,
+            case["file_sha256"].as_str().unwrap(),
+            case["file_size"].as_u64().unwrap(),
+        );
+        assert!(read.is_err(), "{}", case["name"]);
+    }
+}
+
+#[test]
+// L-22.5-2 L-22.5-3 L-22.5-4: what an installer is handed as a file comes.
+fn what_an_installer_is_handed() {
+    let vectors = vectors();
+    let given = &vectors["fixed"]["streamed"];
+    for read in given["reads"].as_array().unwrap() {
+        let mut data = fixed_file(&given["file"]);
+        if let Some(at) = read["changed_byte"].as_u64() {
+            data[at as usize] ^= 1;
+        }
+        let index = ChunkList {
+            sha256: given["file_sha256"].as_str().unwrap().to_owned(),
+            size: data.len() as u64,
+            chunker: Chunker::Fixed,
+            chunker_size: given["chunker"]["size"].as_u64().unwrap(),
+            chunks: entries(&read["chunks"]),
+        };
+        let mut checked = CheckedChunks::new(&index);
+        let mut handed = Vec::new();
+        let fed = data.chunks(5000).try_for_each(|part| {
+            checked.feed(part, &mut |chunk| {
+                handed.push(chunk.to_vec());
+                Ok(())
+            })
+        });
+        let last = fed.and_then(|()| checked.finish());
+        assert_eq!(
+            (handed.len() as u64, last.is_ok()),
+            (
+                read["handed_over"].as_u64().unwrap(),
+                read["final"].as_bool().unwrap()
+            ),
+            "{}",
+            read["name"]
+        );
+        assert!(data.starts_with(&handed.concat()));
+    }
+}
+
+#[test]
+fn the_size_of_the_fixed_chunker() {
+    const LARGEST: u64 = 4 << 20;
+    assert_eq!(Chunker::Fixed.size_for(15 << 30), Some(LARGEST));
+    assert_eq!(Chunker::Fixed.longest(LARGEST).unwrap(), LARGEST);
+    assert_eq!(Chunker::Fixed.size_for(100_001 * LARGEST), None);
+    for chunker in [Chunker::Cdc, Chunker::Fixed] {
+        assert_eq!(Chunker::from_name(chunker.name()), Some(chunker));
+    }
+    assert_eq!(Chunker::from_name("lantern-other-1"), None);
 }

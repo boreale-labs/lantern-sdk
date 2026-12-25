@@ -26,6 +26,18 @@ public sealed partial class LanternClient
     public Task<AccountDetails> AccountAsync(CancellationToken cancellationToken = default) =>
         GetAsync(new Call("account", "/account"), AccountDetails.FromJson, cancellationToken);
 
+    /// <summary>
+    /// Says whether the account agrees to tell which messages it saw (<see cref="AccountDetails.Views"/>, <c>false</c> at
+    /// first). Ask its user as for telemetry, naming it, and take no other agreement for it (L-5.9-54, L-5.9-55);
+    /// <c>false</c> erases what the server kept.
+    /// </summary>
+    /// <exception cref="ProblemException">403 for <c>true</c> on a server without <c>limits.message_views</c>.</exception>
+    public Task<AccountDetails> ShareViewsAsync(bool share, CancellationToken cancellationToken = default)
+    {
+        var body = new AccountUpdate { Schema = Documents.Schema, Views = share }.ToJson();
+        return GetAsync(new Call("account", "/account") { Method = "PATCH", Body = Json(body), JsonBody = true }, AccountDetails.FromJson, cancellationToken);
+    }
+
     /// <summary>The account's devices, the last paired first; <c>current</c> is true on this one alone (scope <c>account</c>).</summary>
     public Task<AccountDevices> AccountDevicesAsync(AdminList? list = null, CancellationToken cancellationToken = default) =>
         GetAsync(AdminCall("devices", "/account/devices", list ?? new AdminList()), AccountDevices.FromJson, cancellationToken);
@@ -65,6 +77,11 @@ public sealed partial class LanternClient
     {
         try
         {
+            if (_waiting.Holds("account") is not null)
+            {
+                await HandshakeAsync(cancellationToken).ConfigureAwait(false); // the user asks: the server is looked at again
+            }
+
             await AdminDeleteAsync("sign-out", "/account/devices/current", null, cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -119,19 +136,27 @@ public sealed partial class LanternClient
             return null;
         }
 
+        return await PictureAsync("icon", icon.Url, icon.Type, icon.Size, anonymous: true, d => ServerIcons.Check(icon, d) == IconProblem.None, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>The bytes of an image of this server, from its origin alone, no redirect followed; <c>null</c> when anything of it is not as said.</summary>
+    private async Task<byte[]?> PictureAsync(
+        string what, string address, string type, long size, bool anonymous, Func<byte[], bool> ok, CancellationToken cancellationToken)
+    {
         try
         {
-            var url = OnOriginUrl(icon.Url, "icon");
-            var call = new Call("icon", string.Empty) { Url = url, Anonymous = true };
-            call.Headers.Add(("Accept", icon.Type));
+            var url = OnOriginUrl(address, what);
+            var call = new Call(what, string.Empty) { Url = url, Anonymous = anonymous };
+            call.Headers.Add(("Accept", type));
             using var response = await Transport.SendAsync(Prepare(call, url), _options.Timeout, cancellationToken).ConfigureAwait(false);
             if (response.Status != 200)
             {
                 return null;
             }
 
-            var data = await Bodies.ReadAsync(response.Body, (int)icon.Size, "icon", cancellationToken).ConfigureAwait(false);
-            return ServerIcons.Check(icon, data) == IconProblem.None ? data : null;
+            var data = await Bodies.ReadAsync(response.Body, (int)size, what, cancellationToken).ConfigureAwait(false);
+            return ok(data) ? data : null;
         }
         catch (LanternException)
         {

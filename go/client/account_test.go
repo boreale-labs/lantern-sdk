@@ -4,6 +4,7 @@ package client_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
 	"github.com/boreale-labs/lantern-sdk/go/client"
@@ -223,5 +225,124 @@ func TestTheServersIcon(t *testing.T) {
 		if err != nil || (got != nil) != c.shown {
 			t.Errorf("%s: %d bytes, %v", name, len(got), err)
 		}
+	}
+}
+
+// L-5.9-27: a part the server does not announce is refused here, before anything of the message is sent
+func TestAMessageSaysOnlyWhatTheServerAnnounces(t *testing.T) {
+	limits, sent := map[string]any{}, atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/lantern" {
+			writeJSON(w, 200, helloJSON(map[string]any{"limits": limits}))
+			return
+		}
+		sent.Add(1)
+		var doc map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&doc)
+		doc["id"], doc["from"], doc["created"], doc["read"] = "m_1", "server", "2026-12-04T12:00:00Z", false
+		writeJSON(w, 201, doc)
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	rich := []lantern.MessageBlock{
+		lantern.TextBlock{Kind: "heading", Runs: []lantern.Run{{Text: "Hello"}}}.MessageBlock(),
+		lantern.TextBlock{Kind: "paragraph", Runs: []lantern.Run{{Text: "You"}}}.MessageBlock(),
+	}
+	link := []lantern.MessageAction{lantern.Button{Kind: "link", URL: "https://example.org/"}.MessageAction()}
+	soon := time.Now().Add(time.Hour)
+	send := func(body string, opts client.AdminMessageOptions) error {
+		t.Helper()
+		c, err := client.New(srv.URL, client.Options{Token: "et_secret"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.User = "lea"
+		_, err = c.SendAdminMessage(ctx, client.NewClientID(), body, opts)
+		return err
+	}
+	const text = "Hello\n\nYou"
+	parts := map[string]client.AdminMessageOptions{
+		"a level": {Level: "quiet"}, "a display": {Display: "brief"}, "blocks": {Rich: rich}, "an image": {Image: strings.Repeat("0", 64)}, "a button": {Actions: link},
+	}
+	for name, opts := range parts {
+		if err := send(text, opts); err == nil {
+			t.Errorf("%s: sent", name)
+		}
+	}
+	c, _ := client.New(srv.URL, client.Options{Token: "et_secret"})
+	if _, err := c.KeepMessageImage(ctx, []byte("x")); err == nil {
+		t.Error("an image: sent")
+	}
+	limits = map[string]any{"message_levels": []string{"quiet", "info", "important"}, "message_displays": []string{"list", "brief", "banner"},
+		"message_rich": 2, "message_image": 65536, "message_actions": []string{"link"}}
+	for name, c := range map[string]struct {
+		body string
+		opts client.AdminMessageOptions
+	}{
+		"another display":          {text, client.AdminMessageOptions{Display: "poster", Expires: soon}},
+		"a banner without an end":  {text, client.AdminMessageOptions{Display: "banner"}},
+		"another button":           {text, client.AdminMessageOptions{Actions: []lantern.MessageAction{{Kind: "answer"}}}},
+		"three blocks":             {text, client.AdminMessageOptions{Rich: append(rich[:2:2], rich[0])}},
+		"no block":                 {text, client.AdminMessageOptions{Rich: []lantern.MessageBlock{}}},
+		"a body that says another": {"Hello", client.AdminMessageOptions{Rich: rich}},
+	} {
+		if err := send(c.body, c.opts); err == nil {
+			t.Errorf("%s: sent", name)
+		}
+	}
+	c, _ = client.New(srv.URL, client.Options{Token: "et_secret"})
+	for name, data := range map[string][]byte{"too large": make([]byte, 65537), "no image": []byte("GIF89a")} {
+		if _, err := c.KeepMessageImage(ctx, data); err == nil {
+			t.Errorf("%s: sent", name)
+		}
+	}
+	if n := sent.Load(); n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+	for name, opts := range parts {
+		if err := send(text, opts); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// L-5.9-56: the agreement is read again first, each message is said once, a hundred at a time
+func TestWhatWasSeenIsSaidAHundredAtATime(t *testing.T) {
+	views := false
+	var sizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/lantern":
+			writeJSON(w, 200, helloJSON(nil))
+		case "/api/lantern/v1/account":
+			writeJSON(w, 200, map[string]any{"schema": 1, "name": "lea", "state": "active", "scopes": []string{"messages"}, "device": map[string]any{"id": "d_1", "device": "Console", "scopes": []string{"messages"}, "bound": false, "created": "2026-12-04T12:00:00Z"},
+				"totals": map[string]any{}, "views": views})
+		case "/api/lantern/v1/messages/read":
+			var doc lantern.MessageRead
+			_ = json.NewDecoder(r.Body).Decode(&doc)
+			sizes = append(sizes, len(doc.Seen))
+			w.WriteHeader(204)
+		default:
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	c, err := client.New(srv.URL, client.Options{Token: "et_secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"m_0"}
+	for i := range 150 {
+		ids = append(ids, fmt.Sprintf("m_%d", i))
+	}
+	if ok, err := c.SaySeen(context.Background(), ids...); ok || err != nil || sizes != nil {
+		t.Errorf("not agreed: %v %v %v", ok, err, sizes)
+	}
+	views = true
+	if ok, err := c.SaySeen(context.Background(), ids...); !ok || err != nil || fmt.Sprint(sizes) != "[100 50]" {
+		t.Errorf("agreed: %v %v %v", ok, err, sizes)
+	}
+	if ok, err := c.SaySeen(context.Background()); !ok || err != nil || len(sizes) != 2 {
+		t.Errorf("nothing: %v %v", ok, err)
 	}
 }

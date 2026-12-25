@@ -76,6 +76,11 @@ struct SignedComponents
     std::string_view target_uri; // as target_uri() gives it
     std::string_view authorization; // the header's value; empty when the request has none (a poll)
     std::string_view content_digest; // the header's value; empty when the request has no body
+    // Lantern-Permit, Lantern-Proof and Lantern-Holder of a request on a permit
+    // (§ 27.4), which has neither of the two above.
+    std::string_view permit;
+    std::string_view proof;
+    std::string_view holder;
 };
 
 // The value of the `lantern` member of Signature-Input, which is also the
@@ -121,6 +126,10 @@ class DeviceSigner final : public RequestSigner
     }
 
     [[nodiscard]] Result<void> sign(const SigningInput& request, HeaderSink& headers) override;
+    // Signs `components` as made at `created`, with a new nonce: a request on a
+    // permit, which carries no token (§ 27.4).
+    [[nodiscard]] Result<void> sign(
+        const SignedComponents& components, std::int64_t created, SignatureHeaders& out);
 
     // Seconds added to the clock: the server's Date minus the device's
     // time, so that `created` is within the server's window (§ 5.4, B.9).
@@ -151,6 +160,11 @@ struct SignatureCheck
     std::uint32_t skew = default_skew;
     // The body's SHA-256, to check against its Content-Digest (422 digest_mismatch).
     std::optional<Digest> body_sha256;
+    // A request on a permit (§ 27.4): its three headers, checked in place of
+    // authorization and content_digest.
+    std::string_view permit;
+    std::string_view proof;
+    std::string_view holder;
 };
 
 struct SignatureVerdict

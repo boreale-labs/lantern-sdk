@@ -3,7 +3,9 @@ the demo server built from the toolkit (tests/demo.py), served by Flask and
 by FastAPI, anonymously and with a token. The demo offers every family of
 the draft 0.11: it curates sections, pairs devices, checks signed requests,
 takes cheat sets written, keeps save backups (encrypted ones among them)
-and requests, cuts two versions of an update into chunks (§ 22), allows one page's origin (§ 2.5),
+and requests, has a line for its files (§ 25), cuts two versions of an
+update into chunks (§ 22, by each chunker), names a
+mirror (§ 19.7), allows one page's origin (§ 2.5),
 answers the administration API (an account of the suite's
 own made, then deleted: --admin-writes), streams events, gives grants and
 keeps sync data; a peer of the toolkit (lantern.peer) serves its files, and
@@ -22,6 +24,7 @@ import socket
 import threading
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -39,14 +42,18 @@ from demo import (
     make_lantern,
     serve,
 )
-from lantern import ed25519, static
+from lantern import chunks, ed25519, static
+from lantern.client import LanternClient
 from lantern.homebrew import packages_of
-from lantern.models import Title
+from lantern.models import GrantSource, Title
+from lantern.offline import Asked, Holder
 from lantern.peer import Peer
+from lantern.server import Pace
 from lantern.server.discovery import DiscoveryResponder
 from lantern.server.files import FileRef
 from lantern.server.http import content_coding
 from lantern.server.library import MemoryLibrary
+from lantern.server.sources import SourceQuery
 from lantern.spki import spki_sha256
 
 pytestmark = pytest.mark.conformance
@@ -82,6 +89,12 @@ REQUIRED = [
     "missing.malformed",
     "files.whole",
     "files.ranges",
+    "files.pace",
+    "queue.look",
+    "queue.file",
+    "queue.leave",
+    "queue.older",
+    "queue.cleanup",
     "files.unsatisfiable",
     "files.unknown",
     "changes.token",
@@ -204,6 +217,8 @@ WITH_TOKEN = [
     "peers.handshake",
     "peers.grant",
     "peers.mirrors",
+    "peers.sources",
+    "peers.sources-fetch",
     "peer.refused",
     "peer.serves",
     "peer.discovery",
@@ -219,9 +234,37 @@ WITH_TOKEN = [
     "discovery.reply",
     "invitations.rate-limit",
     "pairing.rate-limit",
+    # Messages, and what they hold beyond a text.
+    "messages.limits",
+    "messages.list",
+    "messages.refused",
+    "messages.write",
+    "messages.admin",
+    "messages.parts",
+    "messages.quiet",
+    "messages.image",
+    "messages.answer",
+    "messages.views",
+    "messages.event",
+    # Games left for a console.
+    "pickups.limits",
+    "pickups.list",
+    "pickups.consoles",
+    "pickups.refused",
+    "pickups.cycle",
+    "pickups.none",
+    "pickups.event",
+    "pickups.cleanup",
+    # Permits, for when the server is away.
+    "offline.handshake",
+    "offline.permit",
+    "offline.files",
+    "offline.withdrawn",
+    "offline.card",
+    "offline.holder",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
-LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas"  # noqa: E501
+LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas +offline"  # noqa: E501
 
 
 def suite() -> ModuleType:
@@ -241,15 +284,15 @@ def free_udp() -> int:
         return port
 
 
-def demo_peer(lib: object) -> Peer:
-    """A peer of the toolkit that holds every app and homebrew package of the demo's library."""
+def demo_peer(lib: object, **options: Any) -> Peer:
+    """A peer of the toolkit that holds every app and homebrew package of the demo's library; or a mirror."""
     files: dict[str, FileRef] = {}
     for a in lib.apps():  # type: ignore[attr-defined]
         files[a.sha256] = lib.file(a.file.rsplit("/", 1)[1])  # type: ignore[attr-defined]
     for e in lib.homebrew(()):  # type: ignore[attr-defined]
         for p in packages_of(e):
             files[p.sha256] = lib.file(p.file.rsplit("/", 1)[1])  # type: ignore[attr-defined]
-    return Peer(("127.0.0.1", 0), files, {UID: ed25519.public_key(GRANT_SEED)}, name="Noor's console")
+    return Peer(("127.0.0.1", 0), files, {UID: ed25519.public_key(GRANT_SEED)}, name="Noor's console", **options)
 
 
 @pytest.mark.parametrize("framework", ["flask", "fastapi"])
@@ -262,9 +305,31 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
     out = io.StringIO()
     key = tmp_path / "demo.key"
     key.write_text(DEMO_KEY.seed_b64(), encoding="ascii")
-    lib = build_library(delta=True)
-    app = make_lantern(lib, accounts=demo_accounts(), cors_origins=[DEMO_ORIGIN])
-    peer = demo_peer(lib)
+    # Each chunker cuts the files of one of the two runs (§ 22.2, § 22.4).
+    lib = build_library(delta=True, chunker=chunks.ALG if framework == "flask" else chunks.FIXED)
+    # A mirror of the server's, which its grants name (§ 19.7).
+    mirror = demo_peer(lib, mirror=True, rate=(1000, 1.0), base="/mirror")
+    threading.Thread(target=mirror.serve_forever, daemon=True).start()
+
+    def sources(query: SourceQuery) -> list[GrantSource]:
+        url = f"http://127.0.0.1:{mirror.port}/mirror/v1/blobs/sha256/{query.sha256}"
+        return [GrantSource(url=url, load="low")]
+
+    app = make_lantern(
+        lib,
+        accounts=demo_accounts(),
+        cors_origins=[DEMO_ORIGIN],
+        sources=sources,
+        pace=lambda _: Pace("limited", "account", 3600),  # told without `on` to a caller who has no account
+    )
+    asking: list[LanternClient] = []
+
+    # The peer holds permits too (§ 27.4), and asks the server what was withdrawn.
+    def ask() -> Asked:
+        return asking[0].ask_withdrawn()
+
+    holder = Holder(UID, ed25519.public_key(GRANT_SEED), ask)
+    peer = demo_peer(lib, holder=holder)
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     peer_port = free_udp()
     peer_sock = peer.discovery(peer_port, "127.0.0.1")
@@ -274,6 +339,7 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
             responder = DiscoveryResponder(
                 app, int(url.rstrip("/").rsplit(":", 1)[1]), port=server_port, host="127.0.0.1"
             ).start()
+            asking.append(LanternClient(url, token=DEMO_TOKEN, key=DEMO_KEY))
             args = [url, "--discover", "127.0.0.1", "--discover-port", str(server_port), "--origin", DEMO_ORIGIN]
             if token:
                 args += [
@@ -282,8 +348,10 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
                     "--key",
                     str(key),
                     "--admin-writes",
+                    "--fetch-mirrors",
                     "--peer",
                     f"http://127.0.0.1:{peer.port}/lantern",
+                    "--peer-offline",
                     "--peer-discover-port",
                     str(peer_port),
                 ]
@@ -291,8 +359,11 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
                 code = run.main(args, out=out)
             finally:
                 responder.stop()
+                asking[0].close()
     finally:
         peer_sock.close()
+        mirror.shutdown()
+        mirror.server_close()
         peer.shutdown()
         peer.server_close()
     report = out.getvalue()

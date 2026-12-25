@@ -29,7 +29,8 @@ public sealed record AdminMessagesOptions
 
 /// <summary>
 /// Messages with the administrators (SPEC.md § 5.9). Show <c>body</c> and <c>author</c> as plain text, open no address
-/// they hold unless the user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23).
+/// they hold unless the user asks, and do nothing because of what they say (L-5.9-21 to L-5.9-23). What a message of the
+/// server holds beyond its text is shown as <see cref="Abilities.Show"/> says.
 /// </summary>
 public sealed partial class LanternClient
 {
@@ -122,6 +123,70 @@ public sealed partial class LanternClient
     }
 
     /// <summary>
+    /// Sends the choice the user picked among those of a message's button <c>answer</c>, in place of the one before, for
+    /// the whole account; the message then gives it as chosen. Say before the press that the administrators see it, with
+    /// the account's name. Nothing else tells the server that a button was pressed (L-5.9-47).
+    /// </summary>
+    public Task AnswerMessageAsync(string id, string choice, CancellationToken cancellationToken = default)
+    {
+        CheckId(id, "id");
+        CheckId(choice, "choice");
+        var body = new MessageAnswer { Schema = Documents.Schema, Choice = choice }.ToJson();
+        return SendAsync(
+            new Call("answer", "/messages/" + Origins.Quote(id) + "/answer") { Method = "PUT", Statuses = [], EmptyStatuses = [204], Body = Json(body), JsonBody = true },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// A message's image, checked before anything decodes it: from this server's origin alone, no redirect followed, its
+    /// size, its SHA-256, its type and its dimensions as said (L-5.9-38). <c>null</c> when anything differs: show the
+    /// message without it, and no error.
+    /// </summary>
+    public async Task<byte[]?> MessageImageAsync(MessageImage image, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (Hello is null)
+        {
+            await HandshakeAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return image.Size is > 0 and <= RichMessages.ImageLimit
+            ? await PictureAsync("image", image.Url, image.Type, image.Size, anonymous: false, d => RichMessages.CheckImage(image, d) == IconProblem.None, cancellationToken)
+                .ConfigureAwait(false)
+            : null;
+    }
+
+    /// <summary>
+    /// Says that these messages were seen: their whole text was on the screen, opened and read to its end, or in a poster;
+    /// never one that was a notice, a banner, a line of the list, or that was seen before its user agreed (L-5.9-52,
+    /// L-5.9-56). The account's <see cref="AccountDetails.Views"/> is read again first: <c>false</c> when it does not share
+    /// them, and nothing was sent; erase those you kept.
+    /// </summary>
+    public async Task<bool> SaySeenAsync(IEnumerable<string> ids, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var once = ids.Distinct(StringComparer.Ordinal).ToList();
+        once.ForEach(id => CheckId(id, "seen"));
+        if (once.Count == 0)
+        {
+            return true;
+        }
+
+        if ((await AccountAsync(cancellationToken).ConfigureAwait(false)).Views is not true)
+        {
+            return false;
+        }
+
+        foreach (var some in once.Chunk(RichMessages.SeenAtOnce))
+        {
+            var body = new MessageRead { Schema = Documents.Schema, Seen = some }.ToJson();
+            await AdminPostAsync("messages seen", "/messages/read", body, [], [204], cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Every conversation and the announcements, the newest first, or the conversation of one account alone (scope
     /// <c>admin</c>).
     /// </summary>
@@ -147,11 +212,120 @@ public sealed partial class LanternClient
     }
 
     /// <summary>
+    /// Whom a message of the server went to, by name, with their answers (scope <c>admin</c>).
+    /// <see cref="MessageRecipient.Views"/> <c>false</c> says that the account does not share what it saw, never that it did
+    /// not see the message (L-5.9-59).
+    /// </summary>
+    public Task<AdminMessageRecipients> AdminMessageRecipientsAsync(string id, AdminList? list = null, CancellationToken cancellationToken = default)
+    {
+        CheckId(id, "id");
+        return GetAsync(
+            AdminCall("recipients", "/admin/messages/" + Origins.Quote(id) + "/recipients", list ?? new AdminList()), AdminMessageRecipients.FromJson, cancellationToken);
+    }
+
+    /// <summary>Every account a message of the server went to, page by page, as they come.</summary>
+    public IAsyncEnumerable<MessageRecipient> AllAdminMessageRecipientsAsync(string id, AdminList? list = null, CancellationToken cancellationToken = default) =>
+        AdminPages<AdminMessageRecipients, MessageRecipient>(
+            "recipients", list ?? new AdminList(), (l, c) => AdminMessageRecipientsAsync(id, l, c), p => (p.Items, p.Next), cancellationToken);
+
+    /// <summary>What the server's handshake announces, read when it was not yet.</summary>
+    private async Task<HandshakeLimits> AnnouncedAsync(CancellationToken cancellationToken) =>
+        (Hello ?? await HandshakeAsync(cancellationToken).ConfigureAwait(false)).Limits ?? new HandshakeLimits();
+
+    /// <summary>
+    /// Sends an image for the messages to come (scope <c>admin</c>), and gives its SHA-256, by which
+    /// <see cref="AdminMessageCreate.Image"/> names it: a PNG or a JPEG, not animated, of 64x64 to 1280x720 pixels,
+    /// <c>limits.message_image</c> bytes at most. The server keeps it for a day at least.
+    /// </summary>
+    /// <exception cref="DocumentException">It is not such an image, or this server takes none: nothing is sent.</exception>
+    public async Task<string> KeepMessageImageAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+    {
+        var most = (await AnnouncedAsync(cancellationToken).ConfigureAwait(false)).MessageImage ?? throw NoImage();
+        if (data.Length > most)
+        {
+            throw new DocumentException("image", Text.Format($"an image is {most} bytes at most on this server"));
+        }
+
+        var shape = ServerIcons.Shape(data.Span);
+        if (shape is null || shape.Animated || !RichMessages.ImageSidesOk(shape.Width, shape.Height))
+        {
+            throw new DocumentException("image", "an image is a PNG or a JPEG, not animated, of 64x64 to 1280x720 pixels");
+        }
+
+        var sha256 = Digests.Sha256Hex(data.Span);
+        var call = new Call("image", "/admin/messages/images/" + sha256) { Method = "PUT", Statuses = [], EmptyStatuses = [204], Body = data.ToArray() };
+        call.Headers.Add(("Content-Type", shape.Type));
+        await SendAsync(call, cancellationToken).ConfigureAwait(false);
+        return sha256;
+    }
+
+    private static DocumentException NoImage() => new("image", "this server takes no image in a message");
+
+    /// <summary>
+    /// Refuses what this server does not announce of what a message holds beyond a text: an older one would drop it in
+    /// silence, and what is sent to everyone cannot be taken back (L-5.9-27).
+    /// </summary>
+    private async Task CheckPartsAsync(AdminMessageCreate message, CancellationToken cancellationToken)
+    {
+        var level = message.Level is null or "info" or "important";
+        if (level && message.Display is null && message.Rich is null && message.Image is null && message.Actions is null)
+        {
+            return; // a text, which every server takes
+        }
+
+        var limits = await AnnouncedAsync(cancellationToken).ConfigureAwait(false);
+        if (!level && limits.MessageLevels?.Contains(message.Level!) is not true)
+        {
+            throw new DocumentException("level", Text.Format($"this server does not take the level \"{message.Level}\" in a message"));
+        }
+
+        if (message.Display is { } display && limits.MessageDisplays?.Contains(display) is not true)
+        {
+            throw new DocumentException("display", Text.Format($"this server does not take the display \"{display}\" in a message"));
+        }
+
+        foreach (var action in message.Actions ?? [])
+        {
+            if (limits.MessageActions?.Contains(action.Kind) is not true)
+            {
+                throw new DocumentException("actions", Text.Format($"this server does not take the button \"{action.Kind}\" in a message"));
+            }
+        }
+
+        if (message.Image is not null && limits.MessageImage is null)
+        {
+            throw NoImage();
+        }
+
+        if (message.Rich is { } rich)
+        {
+            var most = limits.MessageRich ?? throw new DocumentException("rich", "this server takes no text in blocks");
+            if (rich.Count < 1 || rich.Count > most)
+            {
+                throw new DocumentException("rich", Text.Format($"a text is 1 to {most} blocks on this server"));
+            }
+
+            if (RichMessages.PlainRich(rich) != message.Body)
+            {
+                throw new DocumentException("body", "the body is the plain text of rich: see RichMessages.PlainRich()");
+            }
+        }
+
+        if (message.Display is "banner" or "poster" && message.Expires is null)
+        {
+            throw new DocumentException("expires", "a banner or a poster needs expires");
+        }
+    }
+
+    /// <summary>
     /// Writes as the administrators (scope <c>admin</c>), to one account (<see cref="AdminMessageCreate.User"/>) or to
     /// everyone (<see cref="AdminMessageCreate.Everyone"/>); its <c>client_id</c> as in <see cref="SendMessageAsync"/>.
+    /// <see cref="AdminMessageCreate.Display"/>, <see cref="AdminMessageCreate.Rich"/>, <see cref="AdminMessageCreate.Image"/>,
+    /// <see cref="AdminMessageCreate.Actions"/> and the level <c>quiet</c> go only to a server that announces them in
+    /// <c>limits</c> (L-5.9-27). The body says everything: older clients show it alone.
     /// </summary>
-    /// <exception cref="DocumentException">The text is not one, it goes to no one or to both, or an announcement answers a message.</exception>
-    public Task<Message> SendAdminMessageAsync(AdminMessageCreate message, CancellationToken cancellationToken = default)
+    /// <exception cref="DocumentException">The text is not one, it goes to no one or to both, an announcement answers a message, or this server does not take a part of it: nothing is sent.</exception>
+    public async Task<Message> SendAdminMessageAsync(AdminMessageCreate message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
         if (message.Everyone is false || (message.User is null) == (message.Everyone is null))
@@ -165,6 +339,7 @@ public sealed partial class LanternClient
         }
 
         CheckMessage(message.Body, message.ClientId);
-        return PostMessageAsync("/admin/messages", message.ToJson(), cancellationToken);
+        await CheckPartsAsync(message, cancellationToken).ConfigureAwait(false);
+        return await PostMessageAsync("/admin/messages", message.ToJson(), cancellationToken).ConfigureAwait(false);
     }
 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/client.hpp>
 #include <lantern/credentials.hpp>
 #include <lantern/device_key.hpp>
@@ -22,15 +24,20 @@
 #include <lantern/download.hpp>
 #include <lantern/durable_stores.hpp>
 #include <lantern/encrypted_save.hpp>
+#include <lantern/file_line.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/line.hpp>
+#include <lantern/maintenance.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/nearby.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/pinning.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
+#include <lantern/sources.hpp>
 #include <lantern/static_export.hpp>
 #include <lantern/static_library.hpp>
 #include <lantern/sync_store.hpp>
@@ -128,6 +135,30 @@ struct lantern_system_decider final : lantern::SystemDecider, CallbackHolder<lan
     [[nodiscard]] bool proceed(const lantern::SystemCheck& check, const lantern::AppMinSystem& want) override;
 };
 
+// The app's PaceWatch, over the callbacks of the lantern_pace_watch that holds it.
+class PaceCalls final : public lantern::PaceWatch
+{
+  public:
+    explicit PaceCalls(const lantern_pace_callbacks* callbacks) noexcept
+        : callbacks_(callbacks)
+    {
+    }
+    void heard(const lantern::PaceHeard& said) override;
+    [[nodiscard]] bool pause(std::chrono::milliseconds time) override;
+    [[nodiscard]] bool maintenance(const lantern::Maintenance& said) override;
+    [[nodiscard]] bool queued(const lantern::QueuePlace& place) override;
+
+  private:
+    const lantern_pace_callbacks* callbacks_;
+};
+
+// Apart from it: a PaceWatch is no pure interface, it sleeps by itself.
+struct lantern_pace_watch final : CallbackHolder<lantern_pace_callbacks>
+{
+    using CallbackHolder::CallbackHolder;
+    PaceCalls watch { &callbacks() };
+};
+
 // The app's pins and its screen (§ 19.6), and the library's decision over them.
 struct lantern_peer_trust final : lantern::PeerPinStore,
                                   lantern::PeerPrompter,
@@ -183,6 +214,7 @@ struct lantern_udp_socket final : lantern::UdpSocket, CallbackHolder<lantern_udp
 };
 
 // The app's transport, through its callbacks.
+// NOLINTNEXTLINE(misc-multiple-inheritance): the interface is the library's, the holder the callbacks' own
 class CallbackTransport final : public lantern::Transport, public CallbackHolder<lantern_transport_callbacks>
 {
   public:
@@ -326,6 +358,88 @@ struct lantern_client
     }
 };
 
+// What the clients of one server share of its maintenance (§ 4.4).
+struct lantern_server_maintenance
+{
+    lantern::ServerMaintenance shared;
+
+    explicit lantern_server_maintenance(lantern::Allocator allocator)
+        : shared(allocator)
+    {
+    }
+};
+
+// Where the clients of one server stand in its line for files (§ 25).
+struct lantern_server_line
+{
+    lantern::ServerLine shared;
+
+    explicit lantern_server_line(lantern::Allocator allocator)
+        : shared(allocator)
+    {
+    }
+};
+
+struct lantern_source_memory
+{
+    lantern::SourceMemory memory;
+
+    explicit lantern_source_memory(lantern::Allocator allocator)
+        : memory(allocator)
+    {
+    }
+};
+
+// A file's sources, and the `min_system` its target points to.
+struct lantern_file_sources
+{
+    std::optional<lantern::AppMinSystem> min_system;
+    lantern::FileSources file;
+
+    lantern_file_sources(
+        lantern::SourceMemory& memory, const lantern::DownloadTarget& target, lantern::Allocator allocator)
+        : file(memory, keep(target, allocator), allocator)
+    {
+    }
+
+  private:
+    // `min_system` is made before `file`, which is given what it holds
+    lantern::DownloadTarget keep(lantern::DownloadTarget target, lantern::Allocator allocator)
+    {
+        if (target.min_system != nullptr)
+            target.min_system = &min_system.emplace(*target.min_system, allocator);
+        return target;
+    }
+};
+
+// A file read while its server may be away, and the same.
+struct lantern_nearby_file
+{
+    std::optional<lantern::AppMinSystem> min_system;
+    lantern::NearbyFile file;
+
+    lantern_nearby_file(lantern::SourceMemory& memory, lantern::DownloadTarget target,
+        const lantern::KeptPermit* kept, std::span<const lantern::PeerEndpoint> peers, std::int64_t now,
+        lantern::Allocator allocator)
+        : file(memory, keep(target, allocator), kept, peers, now, allocator)
+    {
+    }
+
+  private:
+    // `min_system` is made before `file`, which is given what it holds
+    lantern::DownloadTarget keep(lantern::DownloadTarget target, lantern::Allocator allocator)
+    {
+        if (target.min_system != nullptr)
+            target.min_system = &min_system.emplace(*target.min_system, allocator);
+        return target;
+    }
+};
+
+struct lantern_stop
+{
+    std::atomic<bool> stopped { false };
+};
+
 // A pairing in progress, and its server key's short fingerprint as a
 // NUL-terminated text.
 struct lantern_pairing
@@ -371,21 +485,24 @@ struct lantern_static_library
     lantern::StaticLibrary library;
 };
 
-// An account store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
+// An account store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,
+// freed with it; `state` what a durable one found when it was opened.
 struct lantern_account_store
 {
     lantern::AccountStore* impl;
-    lantern::MemoryAccountStore* memory; // set for the library's own
+    lantern::MemoryAccountStore* memory; // set for the library's own, the durable one included
     void* object;
     void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
 };
 
-// A request store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
+// A request store, as the account store above.
 struct lantern_request_store
 {
     lantern::RequestStore* impl;
     void* object;
     void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
 };
 
 // A save store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
@@ -396,12 +513,23 @@ struct lantern_save_store
     void (*destroy)(void* object) noexcept;
 };
 
-// A sync store: the app's, or the library's own in memory. `object` is the box of `impl`, freed with it.
+// A sync store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,
+// freed with it.
 struct lantern_sync_store
 {
     lantern::SyncStore* impl;
+    lantern::DurableSyncStore* durable; // set for the one over blobs
     void* object;
     void (*destroy)(void* object) noexcept;
+};
+
+// What a callback that gives bytes puts them into, copied at once (blob_store.cpp).
+struct lantern_blob_sink
+{
+    std::optional<lantern::String>* out = nullptr;
+    lantern::Allocator allocator;
+    std::size_t max_bytes = 0;
+    bool over             = false;
 };
 
 // The app's blobs (§ 5.8, § 5.9): what the durable stores need of them, the others unsupported.
@@ -414,6 +542,25 @@ struct lantern_blob_store final : lantern::BlobStore, CallbackHolder<lantern_blo
     [[nodiscard]] lantern::Result<void> write(std::string_view name, std::string_view bytes) override;
     [[nodiscard]] lantern::Result<void> append(std::string_view name, std::string_view bytes) override;
     [[nodiscard]] lantern::Result<void> remove(std::string_view name) override;
+    // A store that keeps one blob per thing needs it.
+    [[nodiscard]] bool removes() const noexcept { return callbacks().remove != nullptr; }
+    // The event log needs it.
+    [[nodiscard]] bool appends() const noexcept { return callbacks().append != nullptr; }
+};
+
+// The journal of a server's events, over the app's blobs.
+struct lantern_event_log
+{
+    lantern::DurableEventLog log;
+
+    lantern_event_log(lantern::BlobStore& blobs, std::string_view name, const lantern::Allocator& allocator)
+        : log(blobs, name, kept_beyond, allocator)
+    {
+    }
+
+  private:
+    // How many events that were dropped may pile up before the blob is written again without them
+    static constexpr std::size_t kept_beyond = 1000;
 };
 
 // An activity store: the app's, or the library's own, in memory or over blobs. `object` is the box of `impl`,
@@ -426,13 +573,70 @@ struct lantern_activity_store
     lantern_durable_state state;
 };
 
-// A message store, as the activity store above.
+// A message store, as the activity store above; `images` whether it can erase those it keeps.
 struct lantern_message_store
 {
     lantern::MessageStore* impl;
     void* object;
     void (*destroy)(void* object) noexcept;
     lantern_durable_state state;
+    bool images;
+};
+
+// A store of the apps' own backups, as the activity store above.
+struct lantern_app_backup_store
+{
+    lantern::AppBackupStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
+};
+
+// A store of the telemetry, as the activity store above.
+struct lantern_telemetry_store
+{
+    lantern::TelemetryStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
+};
+
+// A server, and what it was made of: borrowed, held for as long as it lives.
+struct lantern_server
+{
+    // Tells the app of a maintenance
+    struct Told final : lantern::MaintenanceObserver
+    {
+        void (*told)(void* user, bool active, std::uint32_t spread) = nullptr;
+        void* user                                                  = nullptr;
+
+        void maintenance(bool active, std::uint32_t spread) override
+        {
+            if (told != nullptr)
+                told(user, active, spread);
+        }
+    };
+
+    lantern_c::ResourceRef resource;
+    std::shared_ptr<Told> told; // outlives the server below
+    lantern::Server server;
+    // Whether the store of the messages can erase the images it keeps
+    bool images;
+
+    lantern_server(lantern_c::Resource* memory, std::shared_ptr<Told> observer, lantern::Server&& made,
+        bool keeps_images)
+        : resource(memory)
+        , told(std::move(observer))
+        , server(std::move(made))
+        , images(keeps_images)
+    {
+    }
+};
+
+// The entries a server's own pages read (server_telemetry.cpp).
+struct lantern_kept_telemetry
+{
+    lantern::Vector<lantern::StoredTelemetry> items;
 };
 
 // Where a callback that gives a file puts it (server.cpp): the reader is the app's.
@@ -466,10 +670,48 @@ struct lantern_static_sink final : lantern::StaticSink, CallbackHolder<lantern_s
     [[nodiscard]] lantern::Result<void> end(bool keep) override;
 };
 
+// What a message holds beyond its text, as an app writes it (rich_messages.cpp).
+struct lantern_message_content
+{
+    lantern::String display;
+    lantern::Vector<lantern::MessageBlock> rich;
+    lantern::String text; // the plain text of `rich`
+    std::optional<lantern::Digest> image;
+    lantern::Vector<lantern::MessageAction> actions;
+
+    explicit lantern_message_content(const lantern::Allocator& allocator)
+        : display(allocator)
+        , rich(allocator)
+        , text(allocator)
+        , actions(allocator)
+    {
+    }
+};
+
+// What a user agreed to, a plan and a document an app fills (§ 5.10, telemetry.cpp).
+struct lantern_telemetry_agreement
+{
+    lantern::TelemetryAgreement agreed;
+};
+
+struct lantern_telemetry_plan
+{
+    lantern::TelemetryPlan plan;
+};
+
+struct lantern_telemetry_draft
+{
+    lantern::Telemetry document;
+};
+
 namespace lantern_c
 {
+// The app's line for a server's files; null for none.
+[[nodiscard]] lantern::FileLine* line_of(lantern_file_line* line) noexcept;
+
 [[nodiscard]] lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept;
 // A peer and what it says it is; `identity` null for one that cannot be identified.
+[[nodiscard]] lantern::OfflineHolder* offline_holder_of(lantern_offline_holder* holder) noexcept;
 [[nodiscard]] lantern::PeerEndpoint endpoint_of(
     const lantern_peer_endpoint& peer, const lantern_peer_identity* identity) noexcept;
 [[nodiscard]] lantern_peer_state peer_state_of(lantern::PeerState state) noexcept;
@@ -478,8 +720,48 @@ namespace lantern_c
 // The app a device runs, or nothing for NULL.
 [[nodiscard]] std::optional<lantern::ClientApp> client_app_of(
     const lantern_client_app_input* app, const lantern::Allocator& allocator);
-// A kept message as the app reads it, its texts borrowed.
-[[nodiscard]] lantern_message_info message_info_of(const lantern::StoredMessage& message) noexcept;
+// The blocks and the buttons of a kept message, as the app reads them: JSON arrays, "" for none; and its
+// consoles, their texts borrowed from it.
+struct MessageJson
+{
+    using allocator_type = lantern::Allocator;
+
+    lantern::String rich;
+    lantern::String actions;
+    lantern::Vector<lantern_kept_target> targets;
+
+    MessageJson(const lantern::StoredMessage& message, const lantern::Allocator& allocator);
+    MessageJson(MessageJson&& other, const lantern::Allocator& allocator)
+        : rich(std::move(other.rich), allocator)
+        , actions(std::move(other.actions), allocator)
+        , targets(std::move(other.targets), allocator)
+    {
+    }
+};
+// A kept message as the app reads it, its texts borrowed from both.
+[[nodiscard]] lantern_message_info message_info_of(
+    const lantern::StoredMessage& message, const MessageJson& json) noexcept;
+// An account a message was written to, as the app reads it, its texts borrowed.
+[[nodiscard]] lantern_recipient_info recipient_info_of(const lantern::StoredRecipient& account) noexcept;
+// The ways to be shown and the kinds of buttons, as bits; nothing for a bit that is none of them.
+[[nodiscard]] std::optional<lantern::Vector<std::string_view>> names_of(
+    std::uint32_t bits, std::span<const std::string_view> names, const lantern::Allocator& allocator);
+[[nodiscard]] std::uint32_t bits_of(
+    std::span<const std::string_view> chosen, std::span<const std::string_view> names) noexcept;
+// The sections and the uses of telemetry, as bits; nothing for a bit that is none of them.
+[[nodiscard]] std::uint32_t bits_of(lantern::TelemetrySections sections) noexcept;
+[[nodiscard]] std::uint32_t bits_of(lantern::TelemetryUses uses) noexcept;
+[[nodiscard]] std::optional<lantern::TelemetrySections> sections_of(std::uint32_t bits) noexcept;
+[[nodiscard]] std::optional<lantern::TelemetryUses> uses_of(std::uint32_t bits) noexcept;
+// The lists of games, as bits, the same way.
+[[nodiscard]] std::uint32_t bits_of(lantern::Rankings rankings) noexcept;
+[[nodiscard]] std::optional<lantern::Rankings> rankings_of(std::uint32_t bits) noexcept;
+// The settings an app gave, each 0 the default; Category::usage for a bit that is none, or a missing array.
+[[nodiscard]] lantern::Result<lantern::TelemetrySettings> telemetry_settings_of(
+    const lantern_telemetry_settings& settings);
+// A kept entry as the app reads it, its texts borrowed.
+[[nodiscard]] lantern_telemetry_info telemetry_info_of(const lantern::StoredTelemetry& entry) noexcept;
+[[nodiscard]] lantern_icon_problem icon_problem_of(lantern::IconProblem problem) noexcept;
 // Texts in several languages, borrowed; false when the array, or one of its texts, is missing.
 [[nodiscard]] bool localized(
     const lantern_localized_text* texts, std::size_t count, lantern::Vector<lantern::LocalizedText>& out);

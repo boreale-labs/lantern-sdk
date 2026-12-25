@@ -37,6 +37,19 @@
 //   device kept as sent, never read. A large body reaches the store piece
 //   by piece: an adapter that does not buffer it gives the request a
 //   `BodyReader` (see ServerRequest::stream).
+// - with an AppBackupStore (app_backups.hpp) and accounts, once the server's
+//   owner turns them on (ServerOptions::app_backups_mode): the apps' own
+//   backups of § 9.5, for the scope `app_backups`: the listing, sending one,
+//   its bytes, erasing one or all of a homebrew's. They are encrypted on the
+//   device: the server takes none in clear and cannot read those it has;
+// - with a TelemetryStore (telemetry_store.hpp) and accounts, once the
+//   server's owner says what it is for (ServerOptions::telemetry_settings):
+//   the telemetry of § 5.10, for the scope `account`: an account's entries,
+//   sending one, reading it back, stopping a use, a section or all of it;
+//   the history, and what goes by itself. The server's own pages read it by
+//   use (Server::telemetry()). With the use `rankings`, the games its
+//   accounts play, have and download the most, counted once a week, are
+//   among the sections of those with an account (§ 6.5, Server::rankings());
 // - with a RequestStore (requests.hpp) and accounts: the requests for games of
 //   § 11, for the scope `requests`: the account's own, asking (the same open
 //   title gives the open request), withdrawing; the admin decides them
@@ -49,7 +62,7 @@
 //   the titles, apps, homebrew and cheat sets above its cap, nor their
 //   files), and the administration API of § 5.7, for the scope `admin`:
 //   accounts, devices, the pairings waiting, the invitations, deleting an
-//   account (its save backups and requests included) and deciding requests.
+//   account (its backups and requests included) and deciding requests.
 // - the validators and caching headers of § 14, errors as problem+json
 //   (§ 12), the `schema` rule and the bounds of § 13 on the documents it
 //   reads (§ 3.2), and browsers (§ 2.5): CORS for the origins the app
@@ -71,7 +84,10 @@
 //   the grant key's public half in the handshake (`peers.key`,
 //   `peers.grant_lifetime`) and the grants at <base>/v1/grants/sha256/<hex>,
 //   signed for an app or a homebrew package the caller may read. The peers
-//   themselves (§ 19.4) are consoles, not servers: PeerGate (peers.hpp);
+//   themselves (§ 19.4) are consoles, not servers: PeerGate (peers.hpp). With
+//   ServerOptions::sources, a grant names the mirrors that hold the file
+//   (§ 19.7, mirrors.hpp). ServerOptions::pace says with a file's bytes what
+//   slows them (`Lantern-Pace`, § 6.7, pace.hpp);
 // - with a SyncStore (sync_store.hpp) and accounts: the sync of § 20, for the
 //   scopes `sync.read` and `sync.write`: the overview with the device's id,
 //   the collections `wishes` and `installed` read whole or after a revision
@@ -80,6 +96,11 @@
 //   device writing its own item of `installed` only, and erasing a
 //   collection or all of them. The event `sync` tells the account's devices.
 //
+// - the maintenance of § 4.4, whenever the server's owner plans one
+//   (Server::plan_maintenance()): the handshake says it, the routes of the
+//   families it closes answer 503 `maintenance` with when to come back, the
+//   files begun before it go on for a while, and the streams of events are
+//   told when it begins and ends, by itself or with stop_maintenance();
 // - with ServerOptions::deltas (§ 22), the family `deltas`: the chunk index of
 //   a file at <base>/v1/chunks/sha256/<hex>, for the apps and homebrew
 //   packages a Library gives `chunks` (MemoryLibrary::offer_deltas() writes
@@ -87,15 +108,16 @@
 //
 // Approving a pairing is the app's, or an admin's: the app's own page, once
 // the user is signed in there, calls Server::approve_pairing(); an admin app
-// uses the administration API. Mirrors and the other families are not here yet: a
-// request for one is a route the server does not have (404), and the
-// handshake says so (`features`). Its announcement on the LAN is announce.hpp's. JSON is sent as it is
-// written, never compressed (§ 2.1 asks a server to, as a SHOULD).
+// uses the administration API. A family that is not offered is a route the
+// server does not have (404), and the handshake says so (`features`). Its announcement on the LAN is
+// announce.hpp's. JSON is sent as it is written, never compressed (§ 2.1 asks a server to, as a SHOULD).
 //
 // A Server keeps nothing that a request changes but what the AccountStore
 // keeps, the replay window and the limits per address, which it guards
 // itself: handle() may be called from several threads when the Library's and
-// the AccountStore's methods can be.
+// the AccountStore's methods can be. The one that deletes an account (§ 5.7)
+// waits for the requests being handled in the others, which may be writing for
+// it, then erases what the account had; it never waits for a client.
 #pragma once
 
 #include <array>
@@ -109,13 +131,16 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/chunks.hpp>
 #include <lantern/device_key.hpp>
 #include <lantern/error.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
 #include <lantern/persist.hpp>
+#include <lantern/rankings.hpp>
 #include <lantern/sha256.hpp>
+#include <lantern/telemetry_store.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>
 
@@ -123,7 +148,11 @@ namespace lantern
 {
 
 class SaveStore;
+class AppBackupStore;
 class RequestStore;
+class FileLine;
+class PaceTeller;
+class SourceNamer;
 class SyncStore;
 
 // A request, as the adapter hands it over. It only looks at what the
@@ -163,14 +192,19 @@ struct ServerRequest
     // A body the adapter did not buffer: `body` is then empty, `stream_length`
     // bytes (Content-Length) are to be read from `stream`, which the server
     // reads only on the routes that take a body of that size (the save
-    // uploads of § 9.2 and § 9.3) and answers 413 on every other; nothing
-    // read, the adapter closes the connection after the answer. Null: the
-    // body is `body`.
+    // uploads of § 9.2 and § 9.3, an app's backup of § 9.5, telemetry) and answers 413 on every other;
+    // nothing read, the adapter closes the connection after the answer. Null: the body is `body`.
     BodyReader* stream          = nullptr;
     std::uint64_t stream_length = 0;
     std::string_view scheme; // "https" or "http", the one the request came by; empty: ServerOptions::scheme
     std::string_view target; // the request target as sent, path and query
-    std::string_view remote; // the caller's address, as text
+    // The caller's address, as text: the connection's. Behind a reverse proxy that is the proxy's: name it in
+    // ServerOptions::trusted_proxies, or give here the address it vouches for.
+    std::string_view remote;
+    // `remote` is known to be a proxy's, which many clients share: it has no share of the nonces of its own
+    // (ServerOptions::nonce_network_limit) and is not told of mirrors at private addresses. The server
+    // sees by itself that a proxy is one when it is named, or local and sends X-Forwarded-For or Forwarded.
+    bool remote_shared = false;
     // For a request the server held (ServerResponse::hold_ms), which the
     // adapter calls handle() with again, unchanged: `resumed` is true (the
     // signature of the first call was checked, and its nonce taken once) and
@@ -473,7 +507,8 @@ class Library
     [[nodiscard]] virtual bool offers_sections() { return false; }
     // Every shelf the library curates, its title in the best of `languages`.
     // The server leaves out the apps a caller does not see (another platform)
-    // and the shelves left empty.
+    // and the shelves left empty. A ranking (ranking_of()) is not a shelf to give here, and is left out: the
+    // server makes its own (TelemetryUse::rankings), from the accounts that agreed to it (L-5.10-57).
     [[nodiscard]] virtual Result<Vector<Section>> sections(
         std::string_view /*languages*/, const Allocator& allocator)
     {
@@ -575,6 +610,9 @@ struct ChunkingOptions
     std::uint64_t chunker_size = 0;
     // A file below this many bytes gets no `chunks` (a small one gains nothing).
     std::uint64_t min_file_size = std::uint64_t { 1 } << 20U;
+    // Chunker::fixed: `lantern-fixed-1` (§ 22.4), chunks of `chunker_size` bytes (0: 4 MiB), cheaper to make:
+    // enough to check what a mirror sends, while an update finds little of what a device already holds.
+    Chunker chunker = Chunker::cdc;
 };
 
 // A Library held in memory: a reference to read, the base of tests and
@@ -811,11 +849,13 @@ class EventStream
     // milliseconds from a steady clock of the adapter's (any origin, never
     // going back). The first step gives `retry`, `ready` and the events
     // after the id the client came with; then events as they are recorded,
-    // and a comment at least every `heartbeat` seconds. False once the
+    // and a comment before `heartbeat` seconds of silence (at four fifths
+    // of them). False once the
     // stream is over (the server stops, the token no longer holds, the
     // stream's hour is up): `out` then holds its last bytes, and the adapter
-    // closes the connection. Call it again within a heartbeat at most; every
-    // few tens of milliseconds gives events in good time.
+    // closes the connection. Call it again within a tenth of a heartbeat at
+    // most, or the comment comes too late (L-18.1-6); every few tens of
+    // milliseconds gives events in good time.
     [[nodiscard]] virtual bool step(std::uint64_t now_ms, String& out) = 0;
 };
 
@@ -902,6 +942,27 @@ struct SaveLimits
     std::uint32_t uploads_total = 256;
 };
 
+// What the server's owner says of the apps' own backups (§ 9.5).
+enum class AppBackupsMode : std::uint8_t
+{
+    off, // the family is at 0; what is kept stays, and is given to nobody
+    open,
+    closed, // no new one; those kept are listed, given and erased
+};
+
+// The limits of the apps' own backups (§ 9.5): the handshake's `limits.app_backup_size` and
+// `app_backups_kept`, and what an account keeps in all.
+struct AppBackupLimits
+{
+    // The largest backup, 1 to 64 MiB: an adapter must take a body of that size, buffered or streamed.
+    std::uint64_t size = std::uint64_t { 8 } << 20U;
+    // The backups kept per homebrew, platform and device; the oldest beyond are dropped.
+    std::uint32_t kept = 10;
+    // The bytes one account keeps in all, `size` at least: beyond, a 413, and nothing is dropped to make
+    // room.
+    std::uint64_t total = std::uint64_t { 256 } << 20U;
+};
+
 // A text in one of the languages it is written in: `fr`, `pt-BR`.
 struct LocalizedText
 {
@@ -926,6 +987,79 @@ struct ServerAbout
     // The server's website, and the page where a person signs in to their account: HTTPS addresses.
     std::string_view website;
     std::string_view account_url;
+};
+
+// What a ranking is called (§ 6.5), one line of 512 bytes at most: `title` in ServerOptions::language, or
+// `titles`, one per language.
+struct RankingTitle
+{
+    Ranking ranking = Ranking::most_played;
+    std::string_view title;
+    std::span<const LocalizedText> titles;
+};
+
+// A text of a maintenance, in one language.
+struct MaintenanceText
+{
+    String language;
+    String text;
+
+    friend bool operator==(const MaintenanceText&, const MaintenanceText&) = default;
+};
+
+// A maintenance as the server's owner plans it (§ 4.4, Server::plan_maintenance()). The default is one that
+// starts now, for a day at most, with the events open.
+struct PlannedMaintenance
+{
+    // When it begins, in Unix seconds; now when there is none.
+    std::optional<std::int64_t> start;
+    // When the server expects to be back; none when nobody knows: it then ends `longest` after its start.
+    std::optional<std::int64_t> end;
+    // A few words for the server's people, 512 bytes at most: `text` in ServerOptions::language, or, when
+    // `texts` holds some, one per language.
+    String text;
+    Vector<MaintenanceText> texts;
+    // The families that go on (`peers` leaves the grants, and so the mirrors).
+    Vector<String> open { "events" };
+    // How long after the start the files begun before it still go on, in seconds; 0 for not at all.
+    std::uint32_t grace = 900;
+    // The time over which the consoles come back, 60 to 3600 seconds: a minute suits a few consoles, 15
+    // minutes a thousand.
+    std::uint32_t spread = 60;
+    // How long it lasts without an `end`, in seconds.
+    std::uint32_t longest = 86'400;
+    // Whether everything goes on for the scope `admin`, so that the owner looks before the others come back.
+    bool admin = true;
+    // Whether the accounts can be read. When they cannot (they are being restored), a token is answered 503,
+    // never 401, on the handshake too, and nobody is known to be an administrator (L-4.4-5).
+    bool accounts = true;
+
+    friend bool operator==(const PlannedMaintenance&, const PlannedMaintenance&) = default;
+};
+
+// Told of the server's maintenance (ServerOptions::maintenance_observer).
+class MaintenanceObserver
+{
+  public:
+    MaintenanceObserver()                                      = default;
+    MaintenanceObserver(const MaintenanceObserver&)            = delete;
+    MaintenanceObserver& operator=(const MaintenanceObserver&) = delete;
+    MaintenanceObserver(MaintenanceObserver&&)                 = delete;
+    MaintenanceObserver& operator=(MaintenanceObserver&&)      = delete;
+    virtual ~MaintenanceObserver()                             = default;
+
+    // One is planned, changed, begun, ended or called off, before any answer says so: whether it is under
+    // way, and over how many seconds the consoles come back. From any thread that asks the server something,
+    // one at a time. It must not throw, nor call plan_maintenance(), stop_maintenance(),
+    // follow_maintenance(), check_open() or handle(), which wait for it.
+    virtual void maintenance(bool active, std::uint32_t spread) = 0;
+};
+
+// A file about to be sent, for Server::check_open(): what names it, and how many bytes of it.
+struct SentFile
+{
+    std::string_view file;
+    std::uint64_t length = 0;
 };
 
 struct ServerOptions
@@ -994,9 +1128,20 @@ struct ServerOptions
     // (`auth.skew`), 60 to 900. A nonce is kept twice as long.
     std::uint32_t skew = default_skew;
     // The most nonces kept at once; past it, a signed request is a 429 until
-    // the oldest expire; one device key (`keyid`) holds three quarters of it at most, so that one device
-    // cannot leave the others a 429. A nonce is never forgotten early (L-5.4-9).
-    std::uint32_t nonce_limit = 65536;
+    // the oldest expire; one device key (`keyid`) holds a tenth of it at most, so that one device
+    // that signs without end is refused alone. A nonce is never forgotten early (L-5.4-9). Each takes some
+    // 250 bytes while it is kept: a server with little memory gives less.
+    std::uint32_t nonce_limit = 200'000;
+    // The most of them one network holds, an IPv4 address or an IPv6 /64, so that one who pairs many keys
+    // does not fill the memory alone; 0: a quarter of `nonce_limit`. An address known to be a proxy's
+    // (ServerRequest::remote_shared) has no limit of its own.
+    std::uint32_t nonce_network_limit = 0;
+    // The addresses and networks ("10.0.0.0/8", "192.0.2.7", "::1") of the reverse proxies in front of this
+    // server. The limits of pairing, of event streams and of nonces count by address: from one of these
+    // proxies, the caller is the rightmost address of X-Forwarded-For that is not a proxy's of the list, and
+    // from anyone else the header is not believed. An entry that is neither is a Category::usage. Read
+    // by create(), and not kept.
+    std::span<const std::string_view> trusted_proxies;
     // The approval page (§ 5.2, § 5.3): a path of this server, which then
     // shows the code and the short fingerprint of `spki` and approves
     // nothing, or an absolute URL of the app's own page.
@@ -1016,6 +1161,18 @@ struct ServerOptions
     std::optional<std::array<std::uint8_t, 32>> grant_seed;
     // `peers.grant_lifetime`: the seconds a grant lives, 1 to 900.
     std::uint32_t grant_lifetime = 600;
+    // Names, in the answer to a grant, the mirrors that hold the file (§ 19.7, mirrors.hpp). Needs
+    // `grant_seed`; null: none. It must outlive the server.
+    SourceNamer* sources = nullptr;
+    // Says what slows the file a caller is about to get, which its answer tells the client (`Lantern-Pace`,
+    // § 6.7, pace.hpp); null: nothing. It must outlive the server.
+    PaceTeller* pace = nullptr;
+    // The line for the files of the apps and of the homebrews (§ 25, file_line.hpp), which offers the family
+    // `queue`; null: none. Server::set_line() changes it while the server runs. It must outlive the server.
+    FileLine* line = nullptr;
+    // Told when a maintenance is planned, begins or ends (§ 4.4, Server::plan_maintenance()), as the streams
+    // of events are; null: nobody. It must outlive the server.
+    MaintenanceObserver* maintenance_observer = nullptr;
     // Seconds a new token lives; 0: until it is revoked.
     std::uint32_t token_lifetime = 0;
     // A pairing's code: seconds between two polls (1 to 60), seconds it
@@ -1035,6 +1192,25 @@ struct ServerOptions
     SaveStore* saves = nullptr;
     SaveLimits save_limits;
 
+    // The apps' own backups (§ 9.5), for the accounts with the scope `app_backups`: where they are kept, and
+    // whether the server offers them, which its owner alone decides (L-9.5-1): `off` until they say so.
+    // Server::set_app_backups_mode() changes it while the server runs. Needs `accounts`. Whatever the mode,
+    // an account deleted takes its backups along. It must outlive the server.
+    AppBackupStore* app_backups     = nullptr;
+    AppBackupsMode app_backups_mode = AppBackupsMode::off;
+    AppBackupLimits app_backup_limits;
+
+    // The telemetry of the accounts' consoles, once their user agreed to it (§ 5.10), for the scope
+    // `account`: where it is kept, and what the server's owner decides, each use they make of it above all:
+    // without one it is off, no document is taken, and what is kept is still listed, given and erased by its
+    // user (L-5.10-5). Server::set_telemetry_settings() changes it while the server runs. Needs `accounts`.
+    // It must outlive the server.
+    TelemetryStore* telemetry = nullptr;
+    TelemetrySettings telemetry_settings;
+    // The rankings' titles, "Most played", "Rising", "Most installed" and "Most downloaded" otherwise; an app
+    // may show its own words (ranking_of()). Copied.
+    std::span<const RankingTitle> ranking_titles;
+
     // Requests for games (§ 11), for the accounts with the scope `requests`:
     // where they are kept. Needs `accounts`; without it the server offers no
     // `requests`. It must outlive the server.
@@ -1051,6 +1227,11 @@ struct ServerOptions
     // `messages`. The app's own pages write with Server::write_message(). It must outlive the server.
     MessageStore* messages = nullptr;
     MessageLimits message_limits;
+    // What the administrators' messages may hold beyond a text, and whether the accounts that agree may say
+    // which ones they saw (L-5.9-24): nothing by default, MessageParts::all() for everything.
+    // Server::set_message_parts() changes it while the server runs. Needs `messages`, a store that
+    // keeps_parts(); without `views`, the store's are erased (L-5.9-58).
+    MessageParts message_parts;
 
     // Sync (§ 20), for the accounts with the scopes `sync.read` and `sync.write`: where it is kept. Needs
     // `accounts`; without it the server offers no `sync`. It must outlive the server.
@@ -1107,6 +1288,7 @@ struct ServerState;
 }
 
 // A message the administrators write (Server::write_message()): to one account, `user`, or to `everyone`.
+// With Server::write_to_consoles(), to neither.
 struct ServerMessage
 {
     std::string_view body; // plain text: 1 to `message_limits.size` bytes, not blank
@@ -1117,9 +1299,15 @@ struct ServerMessage
     std::string_view language;
     std::string_view reply_to; // a message of that account's conversation
     std::optional<StoredSubject> subject;
-    std::string_view level = "info"; // or `important`
+    std::string_view level = "info"; // or `important`, or `quiet` where ServerOptions::message_parts has it
     std::optional<std::int64_t> expires; // Unix seconds, in the future
     std::string_view author; // the name to sign with
+    // Beyond the text, of what ServerOptions::message_parts offers (rich_messages.hpp makes them); empty:
+    // none
+    std::string_view display; // the most it is shown: a banner and a poster need `expires`
+    std::span<const MessageBlock> rich; // the text in blocks: `body` is its plain_rich()
+    std::optional<Digest> image; // what Server::keep_message_image() gave
+    std::span<const MessageAction> actions; // 1 to 3 buttons
 };
 
 class Server
@@ -1159,12 +1347,75 @@ class Server
     // Revokes a device's token, at once (§ 5.8): its next request is a 401 and its streams end. Its account's
     // activity says it signed out. For the app's own pages; false when there is no such device.
     [[nodiscard]] Result<bool> revoke_device(std::string_view id) const;
+    // Deletes an account and all that is kept of it (§ 5.7), as DELETE /admin/users/{name} does after its
+    // checks: for the app's own pages, in place of AccountStore::delete_account(), which knows nothing of the
+    // other stores. False for an account the store does not have, what is left of it being erased all the
+    // same: call it after an account was deleted straight in the store or in your database, or again after an
+    // error. Category::usage without `accounts`, and for an account that a store which does not administer
+    // still has. It waits for the requests being handled: never call it from a method of a store or a
+    // library.
+    [[nodiscard]] Result<bool> delete_account(std::string_view name) const;
+
+    // What the server's owner says of the apps' own backups (§ 9.5), from the next request on.
+    // Category::usage for a mode other than `off` without `app_backups`.
+    [[nodiscard]] AppBackupsMode app_backups_mode() const noexcept;
+    [[nodiscard]] Result<void> set_app_backups_mode(AppBackupsMode mode) const;
+
+    // What the server's owner says of telemetry (§ 5.10), from the next request on: what is no longer offered
+    // is erased at once (L-5.10-42). Category::usage for settings a server does not take, or without a store.
+    [[nodiscard]] TelemetrySettings telemetry_settings() const;
+    [[nodiscard]] Result<void> set_telemetry_settings(const TelemetrySettings& settings) const;
+    // Erases what is too old, and what a device that is gone sent. Reading and sending do too: call it once a
+    // day, for a server that nobody asks.
+    [[nodiscard]] Result<void> sweep_telemetry() const;
+    // For the app's own pages, which read telemetry for a use and get only what that use is in effect for
+    // (L-5.10-27): `view` for what is shown console by console, `statistics` for what is counted with the
+    // others', `messages` to choose whom to write to, `rankings` for what they are counted from, `apps` and
+    // `play` alone. The entries of an account, or of everyone when `user`
+    // is empty, the last received first.
+    [[nodiscard]] Result<Vector<StoredTelemetry>> telemetry(
+        TelemetryUse use, std::string_view user = {}, const Allocator& allocator = {}) const;
+    // An entry's document, its uses those in effect, and its history; nothing when there is none for that
+    // use.
+    [[nodiscard]] Read<Telemetry> telemetry_document(
+        TelemetryUse use, const TelemetryKey& key, const Allocator& allocator = {}) const;
+    [[nodiscard]] Read<TelemetryHistory> telemetry_history(
+        TelemetryUse use, const TelemetryKey& key, const Allocator& allocator = {}) const;
+    // The rankings of the week, whole, for the server's own pages: a caller gets of each the 20 first apps
+    // it may see, and none of fewer than 3. Nothing without the use `rankings`. The first call of a week
+    // counts them, here or for a caller: make one each Monday (UTC), or the activity, kept for
+    // `activity_days`, may no longer hold the four weeks that Ranking::most_downloaded needs.
+    [[nodiscard]] Read<GameRankings> rankings(const Allocator& allocator = {}) const;
 
     // Writes as the administrators do (§ 5.9), for the app's own pages; the account's devices and the
     // administrators' get the event `message`. The same `client_id` again gives the message already kept.
     // Category::usage for what POST /admin/messages refuses. Needs `messages`.
     [[nodiscard]] Result<StoredMessage> write_message(
         const ServerMessage& message, const Allocator& allocator = {}) const;
+    // Writes to the accounts of the `consoles` chosen by their telemetry, as write_message() does: one
+    // message for each account, by name, that says it was chosen and for which consoles (L-5.9-48).
+    // `consoles` are entries that telemetry(TelemetryUse::messages) gave: that use is the only agreement to
+    // be chosen. One that stopped it since, or agreed anew, is left out, and an account with none left gets
+    // nothing (L-5.9-51): compare what is given back with what was asked. The same `client_id` again gives
+    // the same messages, and writes those that an error or a cut kept from being written. Category::usage for
+    // a `user`, `everyone` or `reply_to`, and for what write_message() refuses. Needs `telemetry`, and
+    // `messages`, a store that keeps_targets().
+    [[nodiscard]] Result<Vector<StoredMessage>> write_to_consoles(const ServerMessage& message,
+        std::span<const StoredTelemetry> consoles, const Allocator& allocator = {}) const;
+    // What the administrators' messages may hold beyond a text, from the next request on: a part turned off
+    // leaves every message, those written before included (L-5.9-25), and turning `views` off erases every
+    // view and every agreement to give them (L-5.9-58). Category::usage for a part that is not of SPEC.md
+    // § 5.9.
+    [[nodiscard]] MessageParts message_parts(const Allocator& allocator = {}) const;
+    [[nodiscard]] Result<void> set_message_parts(const MessageParts& parts) const;
+    // Keeps an image for the messages to come, for a day at least, and gives its SHA-256, by which a message
+    // names it (L-5.9-36): a PNG or a JPEG, whole, not animated, of 64x64 to 1280x720 pixels.
+    [[nodiscard]] Result<Digest> keep_message_image(std::span<const std::byte> data) const;
+    // Whom a message of the server was written to, of the accounts there still are, by name: their answers,
+    // and what those that agreed say they saw. Never show as "not seen" an account whose `views` is false
+    // (L-5.9-59).
+    [[nodiscard]] Result<Vector<StoredRecipient>> message_recipients(
+        std::string_view id, const Allocator& allocator = {}) const;
     // What the administrators see, the oldest first: every conversation and the announcements when `user` is
     // empty, or that account's conversation. Needs `messages`.
     [[nodiscard]] Result<Vector<StoredMessage>> messages(
@@ -1176,6 +1427,39 @@ class Server
     // changes. Needs `requests`.
     [[nodiscard]] Result<std::size_t> settle_requests() const;
 
+    // Plans a maintenance (§ 4.4), or changes the one there is, and gives it as it is kept: with its start,
+    // its words by language. Keep that, and plan it again when the server starts: a restart neither ends a
+    // maintenance nor makes it longer (L-4.4-11). Each process of a server has its own: plan it in every
+    // one, with the same `start`. Category::usage, and nothing changes, for what § 4.4 does not allow.
+    [[nodiscard]] Result<PlannedMaintenance> plan_maintenance(
+        const PlannedMaintenance& plan, const Allocator& allocator = {}) const;
+    // Says that it is over, or called off. One ends by itself too.
+    void stop_maintenance() const;
+    // The maintenance planned or under way; nothing without one, or once it is over.
+    [[nodiscard]] std::optional<PlannedMaintenance> planned_maintenance(
+        const Allocator& allocator = {}) const;
+    // Whether one is under way.
+    [[nodiscard]] bool in_maintenance() const;
+    // Tells the streams and the MaintenanceObserver what began or ended since. The server does it at each
+    // request, at each step of a stream and while a long poll waits; the core has no timer: an app whose
+    // observer must hear of the time with nobody there calls this from one of its own.
+    void follow_maintenance() const;
+    // For the routes an app adds beside the server's: the answer to send, instead of its own, when a
+    // maintenance closes `family` (one of the handshake's features) to who sent `request`, or when the
+    // server does not know their token; nothing when the route may answer. Ask it once the caller was
+    // checked. `sent` is a file about to be sent: one begun before the maintenance goes on for a while.
+    [[nodiscard]] std::optional<ServerResponse> check_open(const ServerRequest& request,
+        std::string_view family, std::optional<SentFile> sent = std::nullopt) const;
+
+    // The line for the files (§ 25), from the next request on; null: none. The line before must outlive the
+    // requests that began with it.
+    [[nodiscard]] FileLine* line() const noexcept;
+    void set_line(FileLine* line) const noexcept;
+    // Says that its turn has come to the device the line knows as `key` (LineCaller::key): the event `turn`,
+    // to it alone, when the server has events. `hold` is how long the turn waits for it, in seconds, from 10
+    // to 600 (Category::usage otherwise). FileLine's methods may call it.
+    [[nodiscard]] Result<void> turn_came(std::string_view key, std::uint32_t hold) const;
+
     // Events (§ 18). The library changed, for a Library that does not tell
     // the server itself (Library::observe()): the event `library` goes to the
     // callers who may see a change. Nothing without `events`.
@@ -1184,8 +1468,9 @@ class Server
     // and ends, and the held long polls answer at once. Later streams begin
     // with `shutdown`.
     void shutdown() const;
-    // A number that changes whenever an event is recorded or the server shuts
-    // down: the adapter compares it with ServerResponse::hold_mark.
+    // A number that changes whenever an event is recorded, a device is
+    // revoked, an account is changed or deleted, or the server shuts down: the
+    // adapter compares it with ServerResponse::hold_mark.
     [[nodiscard]] std::uint64_t event_mark() const noexcept;
 
   private:

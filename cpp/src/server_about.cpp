@@ -92,6 +92,8 @@ int weight_of(std::string_view params) noexcept
     return 1000;
 }
 
+} // namespace
+
 // The languages a caller accepts, the best first.
 Vector<std::string_view> wanted_languages(std::string_view header, const Allocator& allocator)
 {
@@ -156,8 +158,6 @@ std::string_view in_language(const Vector<ServerText>& texts, std::string_view l
     const auto found = std::ranges::find(texts, language, &ServerText::language);
     return found != texts.end() ? found->text : texts.front().text;
 }
-
-} // namespace
 
 Result<AboutState> about_of(const ServerAbout& given, std::string_view language, const Allocator& allocator)
 {
@@ -240,6 +240,14 @@ void write_about(json::Writer& w, const AboutState& about, std::string_view lang
 Result<void> take_presentation(ServerState& state, const ServerOptions& options)
 {
     state.language = options.language.empty() ? std::string_view("en") : options.language;
+    for (const RankingTitle& given : options.ranking_titles)
+    {
+        auto& [ranking, texts] = state.ranking_titles.emplace_back();
+        ranking                = given.ranking;
+        if (!take_texts(texts, given.title, given.titles, state.language) || texts.empty()
+            || !std::ranges::all_of(texts, [](const ServerText& text) { return is_name_text(text.text); }))
+            return fail(Category::usage, "ranking_titles: one line of 512 bytes at most in each language");
+    }
     if (!take_texts(state.motd, options.motd, options.motds, state.language))
         return fail(Category::usage, "motd: 4096 bytes at most in each language, without control characters");
     if (!options.about)
@@ -261,21 +269,51 @@ Result<void> take_presentation(ServerState& state, const ServerOptions& options)
     return {};
 }
 
-void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request)
+std::string_view ranking_title(const ServerState& state, const ServerRequest& request, Ranking ranking)
 {
-    const bool has_about = state.about && !state.about->texts.empty();
-    std::string_view language;
-    // One language for both, said once
-    if (!state.motd.empty() || has_about)
+    const auto found
+        = std::ranges::find(state.ranking_titles, ranking, [](const auto& item) { return item.first; });
+    if (found != state.ranking_titles.end())
     {
         const auto wanted = wanted_languages(
             request.header("Accept-Language").value_or(std::string_view {}), state.allocator);
-        language = language_of(state.motd.empty() ? state.about->texts : state.motd, wanted, state.language);
+        return in_language(found->second, language_of(found->second, wanted, state.language));
     }
+    switch (ranking)
+    {
+        case Ranking::most_played:
+            return "Most played";
+        case Ranking::rising:
+            return "Rising";
+        case Ranking::most_installed:
+            return "Most installed";
+        case Ranking::most_downloaded:
+            break;
+    }
+    return "Most downloaded";
+}
+
+void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request,
+    const Caller& caller, const Offered& offered)
+{
+    const bool has_about = state.about && !state.about->texts.empty();
+    auto wanted
+        = wanted_languages(request.header("Accept-Language").value_or(std::string_view {}), state.allocator);
+    std::string_view language;
+    // One language for all of them, said once
+    if (!state.motd.empty() || has_about)
+    {
+        language = language_of(state.motd.empty() ? state.about->texts : state.motd, wanted, state.language);
+        wanted.assign(1, language);
+    }
+    const auto maintenance       = maintenance_for(state, caller, offered, wanted);
+    const std::string_view texts = language;
+    if (maintenance && !maintenance->language.empty())
+        language = maintenance->language;
     if (!state.motd.empty())
     {
         w.key("motd");
-        w.string(in_language(state.motd, language));
+        w.string(in_language(state.motd, texts));
     }
     if (!language.empty())
     {
@@ -283,7 +321,9 @@ void write_presentation(json::Writer& w, const ServerState& state, const ServerR
         w.string(language);
     }
     if (state.about)
-        write_about(w, *state.about, language);
+        write_about(w, *state.about, texts);
+    if (maintenance)
+        write_maintenance(w, *maintenance);
 }
 
 Answer icon_route(const ServerState& state, const ServerRequest& request, std::string_view name)

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/queue.json",
+  "title": "Where a device stands in the line",
+  "description": "GET <base>/v1/queue and PUT <base>/v1/queue/pass (SPEC.md § 25.2, § 25.4).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/queue"
+    }
+  ]
+}

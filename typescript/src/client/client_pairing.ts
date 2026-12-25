@@ -1,5 +1,5 @@
 import { SCHEMA } from "../base.ts";
-import { Gone, SlowDown } from "../errors.ts";
+import { Gone, InMaintenance, SlowDown } from "../errors.ts";
 import type { ClientApp, PairingCode, PairingToken } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import type { ServerRecord, ServerStore } from "../pinning.ts";
@@ -85,6 +85,10 @@ export abstract class ClientPairing extends ClientTitles {
       try {
         token = await this.pollPairing(pairing);
       } catch (e) {
+        if (e instanceof InMaintenance) {
+          await sleep(Math.max(interval, e.retryAfter)); // the code lives on, if the server is back before it expires
+          continue;
+        }
         if (!(e instanceof SlowDown)) throw e;
         interval = Math.max(interval + 5, e.retryAfter ?? 0);
       }

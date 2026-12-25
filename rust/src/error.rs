@@ -40,6 +40,10 @@ pub enum Error {
     RefusedBackup(String),
     /// The connection failed, or the server's certificate was refused.
     Transport(String),
+    /// The application gave up a wait a server asked for
+    /// ([`PaceWatch::pause`](crate::client::PaceWatch::pause)): what arrived is
+    /// kept for the next try.
+    Stopped(String),
     /// Reading or writing a stream failed (a file, a pipe): not the protocol's fault.
     Io(String),
     /// The server's key is not the one pinned at pairing (SPEC.md § 5.3): an
@@ -125,7 +129,9 @@ impl fmt::Display for Error {
             ),
             Self::InsecureTransport(message) => write!(f, "insecure transport: {message}"),
             Self::SystemTooOld(says) => f.write_str(says),
-            Self::UnexpectedResponse { message, .. } => f.write_str(message),
+            Self::Stopped(message) | Self::UnexpectedResponse { message, .. } => {
+                f.write_str(message)
+            }
             Self::ConsentRequired(message) => {
                 write!(f, "sync without the user's consent: {message}")
             }

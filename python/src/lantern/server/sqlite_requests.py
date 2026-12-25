@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
+from collections.abc import Iterable
 
 from lantern.server._sqlite import SqliteFile, StoreSchemaError
 from lantern.server.title_requests import StoredRequest
@@ -106,6 +108,27 @@ class SqliteRequests:
             )
             row = db.execute(f"SELECT {_COLUMNS} FROM requests WHERE id = ?", (request_id,)).fetchone()  # noqa: S608
         return _request(row)
+
+    def decide(
+        self, request_ids: Iterable[str], status: str, *, reason: str | None = None, updated: str | None = None
+    ) -> tuple[list[StoredRequest], list[StoredRequest]]:
+        decided: list[StoredRequest] = []
+        final: list[StoredRequest] = []
+        with self._file.transaction() as db:
+            for rid in dict.fromkeys(request_ids):
+                row = db.execute(f"SELECT {_COLUMNS} FROM requests WHERE id = ?", (rid,)).fetchone()  # noqa: S608
+                if row is None:
+                    continue
+                found = _request(row)
+                if found.status != "open":
+                    final.append(found)
+                else:
+                    decided.append(dataclasses.replace(found, status=status, reason=reason, updated=updated))
+            db.executemany(
+                "UPDATE requests SET status = ?, reason = ?, updated = ? WHERE id = ?",
+                [(status, reason, updated, r.id) for r in decided],
+            )
+        return decided, final
 
     def remove(self, user: str, request_id: str) -> StoredRequest | None:
         with self._file.transaction() as db:

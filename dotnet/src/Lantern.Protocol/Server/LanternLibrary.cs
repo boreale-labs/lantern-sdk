@@ -63,9 +63,18 @@ public sealed class LibraryFile
         return new LibraryFile(info.Length, digest, (start, end) => Slice(path, start, end), contentType);
     }
 
-    private static LimitedStream Slice(string path, long start, long end)
+    /// <summary>
+    /// A file that a store wrote, of a size and a digest that it knows; <c>null</c> when it is not there or is a link. It may be
+    /// deleted while it is read.
+    /// </summary>
+    internal static LibraryFile? Kept(string path, long size, string sha256, string contentType = "") =>
+        new FileInfo(path) is { Exists: true, LinkTarget: null }
+            ? new LibraryFile(size, sha256, (start, end) => Slice(path, start, end, FileShare.Read | FileShare.Delete), contentType)
+            : null;
+
+    private static LimitedStream Slice(string path, long start, long end, FileShare share = FileShare.Read)
     {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, share, 1 << 16, useAsync: true);
         stream.Seek(start, SeekOrigin.Begin);
         return new LimitedStream(stream, end - start);
     }
@@ -183,7 +192,11 @@ public abstract class LanternLibrary
     public virtual Task<LibraryFile> CheatFileAsync(string id, CancellationToken cancellationToken = default) =>
         throw ServerProblemException.NotFound("No such cheat set.");
 
-    /// <summary>The shelves it curates (SPEC.md § 6.5), each with the ids of its apps in order.</summary>
+    /// <summary>
+    /// The shelves it curates (SPEC.md § 6.5), each with the ids of its apps in order. A ranking
+    /// (<see cref="TelemetryRules.Rankings"/>) is not one to give here, and is left out: the server makes them, of what its
+    /// telemetry's users agreed to.
+    /// </summary>
     public virtual Task<IReadOnlyList<Section>> SectionsAsync(IReadOnlyList<string> languages, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<Section>>([]);
 
@@ -293,7 +306,7 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
     private readonly List<App> _apps = [];
     private readonly Dictionary<string, LibraryFile> _files = new(StringComparer.Ordinal);
     private readonly List<string> _families;
-    private readonly string _epoch;
+    private readonly IChangeLog _journal;
     private readonly List<ChangeListener> _listeners = [];
     private readonly Dictionary<string, byte[]> _chunks = new(StringComparer.Ordinal);
 
@@ -301,15 +314,18 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
     /// An empty library for a server whose routes live under <paramref name="baseUrl"/>. <paramref name="entropy"/> draws
     /// the ids, <paramref name="clock"/> (Unix seconds) dates what is added. It offers the families
     /// <see cref="MemoryFamilies"/> unless <paramref name="families"/> names fewer; the journal, which <c>changes</c>
-    /// reads, is always kept.
+    /// reads, is always kept: in <paramref name="journal"/>, or in a <see cref="MemoryJournal"/>. In one that survives a restart, an
+    /// app added again at each start is told again: give it the same <see cref="App.Id"/> each time, and record there as
+    /// <c>removed</c> what left meanwhile.
     /// </summary>
-    public MemoryLibrary(string baseUrl, Action<Span<byte>>? entropy = null, Func<long>? clock = null, IReadOnlyList<string>? families = null)
+    public MemoryLibrary(
+        string baseUrl, Action<Span<byte>>? entropy = null, Func<long>? clock = null, IReadOnlyList<string>? families = null, IChangeLog? journal = null)
     {
         Base = baseUrl ?? throw new ArgumentNullException(nameof(baseUrl));
         _entropy = entropy ?? RandomNumberGenerator.Fill;
         _clock = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         _families = [.. MemoryFamilies.Where(f => families is null || families.Contains(f))];
-        _epoch = RandomId(string.Empty, 4);
+        _journal = journal ?? new MemoryJournal(entropy: _entropy);
     }
 
     /// <summary>The families a <see cref="MemoryLibrary"/> offers unless told otherwise.</summary>
@@ -362,7 +378,7 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
             }
 
             added = AppCopy.With(app, id, file.Size, file.Sha256, FilePath(Base, fileId), app.Added ?? ServerTime.FormatRfc3339(_clock()));
-            Record(Change.Added, id, added.Platform);
+            _journal.Record(Added, id, added.Platform);
             _apps.Add(added);
             _files[fileId] = file;
         }
@@ -391,9 +407,9 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
             }
 
             app = _apps[at];
+            _journal.Record(Removed, app.Id, app.Platform);
             _apps.RemoveAt(at);
             _files.Remove(app.File[(app.File.LastIndexOf('/') + 1)..]);
-            Record(Change.Removed, app.Id, app.Platform);
         }
 
         Announce(new LibraryChange("apps", app.Platform, app.TitleId));
@@ -434,7 +450,7 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
 
     /// <summary>
     /// Keeps the chunk index <paramref name="index"/> (SPEC.md § 22.1: the document as served, from
-    /// <see cref="ChunkRules.BuildChunkIndex"/>) of the file with this <paramref name="sha256"/>; the family
+    /// <see cref="ChunkRules.BuildChunkIndex"/> or <see cref="ChunkRules.BuildFixedIndexAsync"/>) of the file with this <paramref name="sha256"/>; the family
     /// <c>deltas</c> is then offered. The index is not checked: a client does.
     /// </summary>
     public void AddChunks(string sha256, ReadOnlySpan<byte> index)
@@ -453,7 +469,27 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
     /// as served is returned; an empty file has none.
     /// </summary>
     /// <exception cref="ArgumentException">An app the library does not hold, or a file no index can describe.</exception>
-    public async Task<App> AddChunkIndexAsync(string id, int? chunkerSize = null, CancellationToken cancellationToken = default)
+    public Task<App> AddChunkIndexAsync(string id, int? chunkerSize = null, CancellationToken cancellationToken = default) =>
+        AddIndexAsync(
+            id,
+            async (stream, ct) =>
+            {
+                using var memory = new MemoryStream();
+                await stream.CopyToAsync(memory, ct).ConfigureAwait(false);
+                return ChunkRules.BuildChunkIndex(memory.GetBuffer().AsSpan(0, (int)memory.Length), chunkerSize);
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// As <see cref="AddChunkIndexAsync"/>, cut as <c>lantern-fixed-1</c> cuts it (SPEC.md § 22.4): chunks of
+    /// <paramref name="chunkerSize"/>, 4 MiB unless told, the last apart, made in one read of the file whatever its size. It
+    /// serves to check a file as it comes from a mirror; a game that is updated does better with the other.
+    /// </summary>
+    /// <exception cref="ArgumentException">An app the library does not hold, or a file no index can describe.</exception>
+    public Task<App> AddFixedChunkIndexAsync(string id, int chunkerSize = ChunkRules.FixedChunkSize, CancellationToken cancellationToken = default) =>
+        AddIndexAsync(id, (stream, ct) => ChunkRules.BuildFixedIndexAsync(stream, chunkerSize, ct), cancellationToken);
+
+    private async Task<App> AddIndexAsync(string id, Func<Stream, CancellationToken, Task<(ChunkList List, byte[] Raw)>> build, CancellationToken cancellationToken)
     {
         App app;
         LibraryFile? file;
@@ -468,22 +504,21 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
             return app;
         }
 
-        byte[] data;
-        await using (var stream = file.Open(0, file.Size))
-        {
-            using var memory = new MemoryStream();
-            await stream.CopyToAsync(memory, cancellationToken).ConfigureAwait(false);
-            data = memory.ToArray();
-        }
-
+        ChunkList list;
         byte[] raw;
         try
         {
-            raw = ChunkRules.BuildChunkIndex(data, chunkerSize).Raw;
+            await using var stream = file.Open(0, file.Size);
+            (list, raw) = await build(stream, cancellationToken).ConfigureAwait(false);
         }
         catch (DocumentException error)
         {
             throw new ArgumentException(error.Message, nameof(id), error);
+        }
+
+        if (list.Sha256 != app.Sha256 || list.Size != app.Size)
+        {
+            throw new ArgumentException(Text.Format($"the file of {id} is not the one it gives the SHA-256 and the size of"), nameof(id));
         }
 
         lock (_lock)

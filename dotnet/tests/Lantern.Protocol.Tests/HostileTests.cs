@@ -46,7 +46,7 @@ public sealed class HostileTests : IDisposable
         return h;
     }
 
-    private LanternClient ClientOf(HostileServer h, bool signs = false, string? pin = null, string? baseRoute = null, ITransport? transport = null)
+    private LanternClient ClientOf(HostileServer h, bool signs = false, string? pin = null, string? baseRoute = null, ITransport? transport = null, ClientOptions? options = null)
     {
         var http = transport ?? new HttpTransport(verify: false, pin: pin);
         if (transport is null)
@@ -54,7 +54,7 @@ public sealed class HostileTests : IDisposable
             _cleanup.Add((HttpTransport)http);
         }
 
-        var client = new LanternClient(h.Url, http, new ClientOptions { Platform = "switch", Base = baseRoute });
+        var client = new LanternClient(h.Url, http, (options ?? new ClientOptions()) with { Platform = "switch", Base = baseRoute });
         client.SetToken(h.Token, signs ? SigningKey.FromSeed(Enumerable.Range(0, 32).Select(i => (byte)i).ToArray()) : null);
         return client;
     }
@@ -370,6 +370,95 @@ public sealed class HostileTests : IDisposable
         Assert.DoesNotContain(seen, r => r.Injected);
     }
 
+    // L-19.7-5, L-19.7-7, L-19.7-8, L-19.7-9, L-19.7-11
+    [Fact]
+    public async Task TheMirrorsOfAGrantThatMisbehaveAreLeftForTheServer()
+    {
+        var h = await Scenario("sources-hostile");
+        var client = ClientOf(h);
+        await client.HandshakeAsync();
+        var app = (await All(client.AppsAsync())).First();
+        using var mirrors = new HttpSourceTransport();
+        var sink = new MemorySink();
+        Assert.Equal(Source.Server, await client.DownloadAppViaAsync(app, sink, new Sources { SourceTransport = mirrors }));
+        Assert.True(sink.Committed);
+        Assert.Equal(app.Sha256, Digests.Sha256Hex(sink.Bytes));
+        var seen = await h.WaitForAsync(7);
+        Assert.DoesNotContain(seen, r => r.Path.StartsWith("/elsewhere/", StringComparison.Ordinal));
+        var asked = seen.Where(r => r.Path.StartsWith("/source/", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["/source/moved", "/source/half", "/source/other"], asked.Select(r => r.Path));
+        Assert.All(asked, r => Assert.True(r.Grant is not null && r.Authorization is null, r.ToString()));
+        Assert.Equal(("/api/lantern/v1/files/f_frost", null), (seen[^1].Path, seen[^1].Grant));
+    }
+
+    // L-6.7-7, Annex B.2
+    [Fact]
+    public async Task AWaitOfYearsIsTheUsersToDecide()
+    {
+        var h = await Scenario("later-for-ever");
+        var client = ClientOf(h);
+        var app = (await All(client.AppsAsync())).First();
+        var error = await Assert.ThrowsAsync<ProblemException>(() => client.DownloadAppAsync(app, new MemorySink()));
+        Assert.Equal((ProblemKind.SlowDown, 999_999_999L, null), (error.Kind, error.RetryAfter, error.Pace));
+        var seen = await h.WaitForAsync(3);
+        Assert.Single(seen, r => r.Path.Contains("/files/", StringComparison.Ordinal));
+    }
+
+    // A maintenance that is wrong everywhere is one, and nothing is forgotten. L-4.4-14, L-4.4-15
+    [Fact]
+    public async Task AMaintenanceThatIsWrongEverywhereIsOne()
+    {
+        var h = await Scenario("maintenance-hostile");
+        var client = ClientOf(h);
+        var app = (await client.AppsPageAsync()).Items[0];
+        for (var i = 0; i < 3; i++)
+        {
+            var error = await Assert.ThrowsAsync<ProblemException>(() => client.DownloadAppAsync(app, new MemorySink()));
+            Assert.Equal(ProblemKind.InMaintenance, error.Kind);
+            Assert.InRange(error.RetryAfter!.Value, 598, 600);
+            var said = error.Maintenance!;
+            Assert.Equal((true, null, null), (said.Active, said.End, said.Text));
+            Assert.Empty(said.Open!);
+        }
+
+        await client.HandshakeAsync(); // the user asks: it says nothing of a maintenance, so that calls go on
+        Assert.Equal(app.Id, (await client.AppsPageAsync()).Items[0].Id);
+        var seen = await h.WaitForAsync(5);
+        Assert.Single(seen, r => r.Path.Contains("/files/", StringComparison.Ordinal));
+        Assert.Equal(2, seen.Count(r => r.Path.EndsWith("/apps", StringComparison.Ordinal)));
+        Assert.All(seen, r => Assert.NotNull(r.Authorization));
+    }
+
+    // A place in a line that is wrong everywhere is a wait of a minute, however often the app asks. L-25.5-2, L-25.5-5
+    [Fact]
+    public async Task APlaceThatIsWrongEverywhereIsAWaitOfAMinute()
+    {
+        var h = await Scenario("queue-hostile");
+        var told = new List<QueuePlace>();
+        var now = TimeSpan.FromSeconds(1000);
+        var client = ClientOf(h, options: new ClientOptions
+        {
+            OnQueue = (place, _) =>
+            {
+                told.Add(place);
+                return Task.FromResult(told.Count < 3);
+            },
+        });
+        client.Elapsed = () => now;
+        client.Sleep = (time, _) =>
+        {
+            now += time;
+            return Task.CompletedTask;
+        };
+        var app = (await client.AppsPageAsync()).Items[0];
+        var error = await Assert.ThrowsAsync<ProblemException>(() => client.DownloadAppAsync(app, new MemorySink()));
+        Assert.Equal(ProblemKind.Queued, error.Kind);
+        Assert.Equal(3, told.Count);
+        Assert.Equal(1120, now.TotalSeconds);
+        Assert.All(told, p => Assert.Equal("""{"state":"waiting","retry":60,"keep":120,"priority":false}""", p.ToJson().ToJsonString()));
+        Assert.Equal(3, (await h.WaitForAsync(5)).Count(r => r.Path.Contains("/files/", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task AFilePathWithAControlCharacterIsRefusedAndSmugglesNoHeader()
     {
@@ -389,18 +478,55 @@ public sealed class HostileTests : IDisposable
         Assert.All(seen, r => Assert.DoesNotContain(r.Path, c => c <= ' ' || c == '\u007f'));
     }
 
+    // L-5.9-38: an image that is not the one said is no image, and no error
+    [Fact]
+    public async Task AMessageImageThatIsNotTheOneSaidIsNotGiven()
+    {
+        var h = await Scenario("message-image");
+        var client = ClientOf(h);
+        var shown = new List<string>();
+        var messages = await All(client.AllMessagesAsync());
+        Assert.Equal(6, messages.Count);
+        foreach (var message in messages)
+        {
+            Assert.NotEmpty(message.Body);
+            if (await client.MessageImageAsync(message.Image!) is not null)
+            {
+                shown.Add(message.Id);
+            }
+        }
+
+        Assert.Equal(["m_right"], shown);
+        var seen = await h.WaitForAsync(7);
+        Assert.Equal(7, seen.Count);
+        Assert.DoesNotContain(seen, r => r.Path.StartsWith("/elsewhere/", StringComparison.Ordinal) || r.Path.Contains("m_elsewhere", StringComparison.Ordinal));
+    }
+
+    private static async Task<List<string>> ListedAsync(params string[] more)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(HostileServer.Python!) { RedirectStandardOutput = true, UseShellExecute = false };
+        foreach (var argument in (string[])[Path.Combine(HostileServer.Root, "python", "tools", "hostile_server.py"), "--list", .. more])
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var run = System.Diagnostics.Process.Start(start)!;
+        var output = await run.StandardOutput.ReadToEndAsync();
+        await run.WaitForExitAsync();
+        return [.. JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetProperty("name").GetString()!)];
+    }
+
     [Fact]
     public async Task EveryScenarioOfTheServerIsTestedOrOwnedByALaterSlice()
     {
         HostileServer.RequirePython();
-        var start = new System.Diagnostics.ProcessStartInfo(HostileServer.Python!) { RedirectStandardOutput = true, UseShellExecute = false };
-        start.ArgumentList.Add(Path.Combine(HostileServer.Root, "python", "tools", "hostile_server.py"));
-        start.ArgumentList.Add("--list");
-        using var run = System.Diagnostics.Process.Start(start)!;
-        var output = await run.StandardOutput.ReadToEndAsync();
-        await run.WaitForExitAsync();
-        var listed = JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetProperty("name").GetString()!).ToList();
+        var listed = await ListedAsync();
         Assert.NotEmpty(listed);
+
+        // Those that some languages do not have yet, and that have their test here, are listed with --all
+        string[] awaited = ["later-for-ever", "maintenance-hostile", "message-image", "queue-hostile", "sources-hostile"];
+        var all = await ListedAsync("--all");
+        Assert.All(awaited, n => Assert.Contains(n, all));
 
         // The scenarios are run by the tests above; this one only checks the names the tests mean to cover.
         string[] tested =
@@ -411,7 +537,7 @@ public sealed class HostileTests : IDisposable
             "small-order-key", "pairing-elsewhere", "pairing-interval", "oversized-event", "forged-grant", "expired-grant", "mirror-wrong-bytes",
             "mirror-url-injection", "file-url-injection", "static-newer-schema", "public-peer", "upload-chunk-size",
         ];
-        var missing = listed.Where(n => !tested.Contains(n) && !Later.ContainsKey(n)).ToList();
+        var missing = listed.Where(n => !awaited.Contains(n) && !tested.Contains(n) && !Later.ContainsKey(n)).ToList();
         Assert.True(missing.Count == 0, "a scenario without a test: " + string.Join(", ", missing));
         var gone = tested.Concat(Later.Keys).Where(n => !listed.Contains(n)).ToList();
         Assert.True(gone.Count == 0, "a scenario that the server no longer lists: " + string.Join(", ", gone));

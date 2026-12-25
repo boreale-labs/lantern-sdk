@@ -12,26 +12,24 @@ final Set<String> _eventScopeSet = <String>{...eventScopes.values};
 /// Events (SPEC.md § 18): the journal the server writes, the stream
 /// (`GET <base>/v1/events`) and the long poll (`GET <base>/v1/changes?wait=`).
 extension _EventRoutes on LanternServer {
-  int _position() => _lib.journal?.position ?? 0;
-
   /// What changed in the library (the event `library`); an open request whose
   /// title now has apps is done (SPEC.md § 11).
   Future<void> _libraryChanged(List<LibraryChange> changes) async {
     if (changes.isEmpty) {
       return;
     }
-    _hub?.emit('library', const {}, changes: changes, position: _position());
+    _hub?.emit('library', const {}, _token, changes: changes);
     final store = _requests;
     if (store != null) {
       await _requestsLock.run(() => _settleRequests(store));
     }
   }
 
-  /// A token of `changes` and of events: the journal's position and the
+  /// A token of `changes` and of events: the journal's position now and the
   /// event's place.
-  String _token(int seq, int position) => _forms.seal('s', {
+  String _token(int seq) => _forms.seal('s', {
     'e': _lib.journal?.epoch ?? '',
-    'n': position,
+    'n': _lib.journal?.position ?? 0,
     'h': _hub?.epoch ?? '',
     'v': seq,
   });
@@ -67,6 +65,7 @@ extension _EventRoutes on LanternServer {
   /// The events after [after] that [caller] may see (SPEC.md § 18.2), each
   /// with its data for them.
   Future<List<(HubEvent, Map<String, Object?>)>> _visible(
+    ServerRequest request,
     Caller caller,
     String? platform,
     int after,
@@ -75,6 +74,10 @@ extension _EventRoutes on LanternServer {
     _Hider? hider;
     for (final e in _hub!.after(after)) {
       if (e.event == 'shutdown' || e.event == 'ready') {
+        continue;
+      }
+      if (e.event == 'maintenance') {
+        out.add((e, e.data)); // whatever the caller's scopes
         continue;
       }
       if (e.event == 'message') {
@@ -94,6 +97,13 @@ extension _EventRoutes on LanternServer {
       if (scope == null ||
           !(caller.scopes.contains(scope) || adminSees) ||
           caller.state == CallerState.frozen) {
+        continue;
+      }
+      if (e.event == 'turn') {
+        final mine = _turnFor(_lineKey(request, caller), e);
+        if (mine != null) {
+          out.add((e, mine));
+        }
         continue;
       }
       final user = e.audience.user;
@@ -158,13 +168,14 @@ extension _EventRoutes on LanternServer {
   /// Whether a stream's caller may still read events (SPEC.md § 18.1,
   /// L-18.1-8): its token not revoked, its account not frozen nor gone. The
   /// signature was checked when the stream opened: it is not checked again.
-  Future<Caller?> _stillAllowed(ServerRequest request) async {
+  Future<Caller?> _stillAllowed(ServerRequest request, Caller known) async {
     try {
       final caller = await _caller(request, signed: false);
       _allow(caller, 'events');
       return caller;
-    } on ServerProblem {
-      return null;
+    } on ServerProblem catch (problem) {
+      // Accounts that cannot be read refuse nobody
+      return problem.maintenance == null ? null : known;
     }
   }
 
@@ -174,7 +185,7 @@ extension _EventRoutes on LanternServer {
     final authorization = request.headers['Authorization'];
     return authorization != null && authorization.isNotEmpty
         ? 't:${sha256Hex(utf8.encode(authorization))}'
-        : 'a:${request.remote}';
+        : 'a:${_unmap(request.remote)}';
   }
 
   /// A slot of `key`, for a stream or a waiting long poll (SPEC.md § 18.4):
@@ -212,11 +223,11 @@ extension _EventRoutes on LanternServer {
     final q = _query(request);
     final platform = _platformOf(request, q, false);
     final lastId = request.headers['Last-Event-ID']?.trim();
-    var last = _eventStart(
-      q['since'] ?? (lastId == null || lastId.isEmpty ? null : lastId),
-    );
+    final since =
+        q['since'] ?? (lastId == null || lastId.isEmpty ? null : lastId);
+    var last = _eventStart(since);
     final release = _takeSlot(_slotKey(request), options);
-    final startPosition = _position();
+    final ready = since ?? _token(last);
     final stop = Completer<void>();
     final controller = StreamController<List<int>>(
       onCancel: () {
@@ -250,51 +261,45 @@ extension _EventRoutes on LanternServer {
       var current = caller;
       try {
         write('retry: ${options.retry * 1000}\n\n');
-        final at = hub.after(last - 1).where((e) => e.seq == last).toList();
-        write(
-          sseEvent(
-            _token(last, at.isEmpty ? startPosition : at.first.position),
-            'ready',
-            {'schema': docs.schema},
-          ),
-        );
+        write(sseEvent(ready, 'ready', {'schema': docs.schema}));
         final ends = DateTime.now().add(Duration(seconds: options.lifetime));
+        // The heartbeat option is the longest silence promised (L-18.1-6): the
+        // line leaves a fifth sooner, which leaves a slow machine and the
+        // network the time to carry it
+        final beating = Duration(seconds: options.heartbeat) * 0.8;
         var beat = DateTime.now();
         while (!stop.isCompleted) {
+          // Asked first: what announces it is then told, and is among the events
+          // read next
+          final over = _closes(current, 'events');
+          maintenance.follow();
           final top = hub.seq;
-          for (final (e, data) in await _visible(current, platform, last)) {
+          final now = _token(top);
+          for (final (e, data) in await _visible(
+            request,
+            current,
+            platform,
+            last,
+          )) {
             if (e.seq > top) {
               break;
             }
-            write(sseEvent(_token(e.seq, e.position), e.event, data));
+            write(sseEvent(e.id, e.event, data));
             beat = DateTime.now();
           }
           last = top;
           if (hub.stopping) {
-            final end = hub
-                .after(0)
-                .where((e) => e.event == 'shutdown')
-                .toList();
             write(
-              sseEvent(
-                _token(
-                  end.isEmpty ? hub.seq : end.last.seq,
-                  end.isEmpty ? 0 : end.last.position,
-                ),
-                'shutdown',
-                end.isEmpty
-                    ? {'schema': docs.schema, 'retry': 30}
-                    : end.last.data,
-              ),
+              sseEvent(now, 'shutdown', {
+                'schema': docs.schema,
+                'retry': hub.retry,
+              }),
             );
             return;
           }
-          final still = await _stillAllowed(request);
-          if (still == null) {
+          if (over) {
             return;
           }
-          current = still;
-          final beating = Duration(seconds: options.heartbeat);
           if (DateTime.now().difference(beat) >= beating) {
             write(': heartbeat\n\n');
             beat = DateTime.now();
@@ -304,11 +309,19 @@ extension _EventRoutes on LanternServer {
           }
           final left = beating - DateTime.now().difference(beat);
           await hub.wait(
+            last,
             left < const Duration(milliseconds: 50)
                 ? const Duration(milliseconds: 50)
                 : left,
             stop.future,
           );
+          // Before what came is written: it may be of an account made again
+          // with the name of the caller's
+          final still = await _stillAllowed(request, current);
+          if (still == null) {
+            return;
+          }
+          current = still;
         }
       } on Object catch (error) {
         if (!stop.isCompleted) {
@@ -360,65 +373,70 @@ extension _EventRoutes on LanternServer {
     }
     final platform = _platformOf(request, q, false);
     final start = _eventStart(since);
+    var current = caller;
+    final journal = _lib.journal;
+    // Of a journal that is gone, the changes since it cannot be told: 410
+    int? changesAfter() =>
+        journal == null || !_allows(current, _scopeOfFamily('changes'))
+        ? null
+        : _sincePosition(
+            's',
+            since,
+            journal.epoch,
+            journal.oldest,
+            journal.position,
+          );
+    changesAfter();
     final seconds = int.parse(wait);
     final deadline = DateTime.now().add(
       Duration(seconds: seconds < options.wait ? seconds : options.wait),
     );
     var found = <(HubEvent, Map<String, Object?>)>[];
-    var top = hub.seq;
+    var now = '';
     // A waiting poll holds a slot like a stream does, as many as a stream's
     // (SPEC.md § 18.4), counted apart.
     final release = _takeSlot('p:${_slotKey(request)}', options);
     try {
       while (true) {
-        top = hub.seq;
+        final top = hub.seq;
+        now = _token(top);
         found = [
-          for (final f in await _visible(caller, platform, start))
+          for (final f in await _visible(request, current, platform, start))
             if (f.$1.seq <= top) f,
         ];
         final left = deadline.difference(DateTime.now());
         if (found.isNotEmpty || left <= Duration.zero || hub.stopping) {
           break;
         }
-        await hub.wait(left);
+        await hub.wait(top, left);
+        // Its token may no longer hold: told nothing of what came since
+        current = await _caller(request, signed: false);
+        _allow(current, 'events');
       }
     } finally {
       release();
     }
     var added = <App>[];
     var removed = <String>[];
-    final journal = _lib.journal;
-    var position = _position();
-    if (journal != null && _allows(caller, _scopeOfFamily('changes'))) {
-      final opened = _forms.open('s', since);
-      final n = opened is Map<String, Object?> ? opened['n'] : null;
-      if (opened is Map<String, Object?> &&
-          opened['e'] == journal.epoch &&
-          n is int &&
-          n >= journal.oldest &&
-          n <= position) {
-        final changes = await journal.appChanges(n, platform);
-        final hider = await _hider(caller);
-        added = [
-          for (final a in changes.added)
-            if (a.platform != 'web' && !hider.hides(a.platform, a.titleId))
-              _complete(a),
-        ];
-        removed = changes.removed;
-      }
-    }
-    if (found.isNotEmpty) {
-      position = found.last.$1.position;
+    if (changesAfter() case final after?) {
+      final changes = await journal!.appChanges(after, platform);
+      final hider = await _hider(current);
+      added = [
+        for (final a in changes.added)
+          if (a.platform != 'web' && !hider.hides(a.platform, a.titleId))
+            _complete(a),
+      ];
+      removed = changes.removed;
     }
     final doc = Changes(
       schema: docs.schema,
       added: added,
       removed: removed,
-      since: _token(found.isEmpty ? top : found.last.$1.seq, position),
+      since: found.isEmpty ? now : found.last.$1.id,
     ).toJson();
     doc['events'] = [
       for (final (e, data) in found)
-        {'id': _token(e.seq, e.position), 'event': e.event, 'data': data},
+        {'id': e.id, 'event': e.event, 'data': data},
     ];
     final reply = await _jsonReply(request, 200, doc);
     reply.headers.set('Cache-Control', 'no-store');

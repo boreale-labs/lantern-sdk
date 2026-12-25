@@ -1,4 +1,4 @@
-// SPEC.md § 9.4: lantern-save-e2e-1.
+// SPEC.md § 9.4: lantern-save-e2e-1; § 9.5: lantern-app-e2e-1.
 #include <lantern/encrypted_save.hpp>
 
 #include <algorithm>
@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <lantern/hkdf.hpp>
+#include <lantern/profiles.hpp>
 
 extern "C"
 {
@@ -20,8 +21,11 @@ namespace
 {
 
 constexpr std::string_view magic        = "LTNE2E01";
+constexpr std::string_view app_magic    = "LTNAPP01";
 constexpr std::string_view info_key_id  = "lantern-save-e2e-1 key id";
 constexpr std::string_view info_wrap    = "lantern-save-e2e-1 wrap";
+constexpr std::string_view info_app     = "lantern-app-e2e-1 wrap "; // then the homebrew's id
+constexpr std::size_t max_homebrew_id   = 128;
 constexpr std::string_view check_prefix = "lantern-save-key";
 constexpr std::string_view qr_prefix    = "LANTERN-SAVE-KEY-1:";
 // The pairing alphabet (§ 5.2): no 0, O, 1 or I
@@ -104,6 +108,42 @@ WrapNonce chunk_nonce(std::uint64_t index, bool last) noexcept
     return nonce;
 }
 
+SaveHeader seal_header(const KeyId& id, const SaveKeyBytes& wrap, bool app, const FileKey& file_key,
+    const WrapNonce& nonce) noexcept
+{
+    SaveHeader header {};
+    std::ranges::copy(app ? app_magic : magic, header.begin());
+    std::ranges::copy(id, header.begin() + 8);
+    std::ranges::copy(nonce, header.begin() + wrap_nonce_at);
+    crypto_aead_lock(header.data() + wrapped_at, header.data() + wrap_tag_at, wrap.data(), nonce.data(),
+        header.data(), clear_header, file_key.data(), file_key.size());
+    return header;
+}
+
+Error not_a_backup(bool app) noexcept
+{
+    return Error::make(Category::unsupported,
+        app ? "not an app's encrypted backup (LTNAPP01, SPEC.md 9.5)"
+            : "not an encrypted backup (LTNE2E01, SPEC.md 9.4)");
+}
+
+Result<KeyIdText> read_key_id(std::span<const std::byte> backup, bool app) noexcept
+{
+    const std::string_view first = app ? app_magic : magic;
+    if (backup.size() < clear_header
+        || !std::equal(first.begin(), first.end(), reinterpret_cast<const char*>(backup.data())))
+        return std::unexpected(not_a_backup(app));
+    static constexpr std::string_view hex = "0123456789abcdef";
+    KeyIdText out {};
+    for (std::size_t i = 0; i < 8; ++i)
+    {
+        const auto byte = static_cast<std::uint8_t>(backup[8 + i]);
+        out[2 * i]      = hex[byte >> 4U];
+        out[2 * i + 1]  = hex[byte & 15U];
+    }
+    return out;
+}
+
 } // namespace
 
 // The key.
@@ -112,6 +152,17 @@ void SaveKey::derive() noexcept
 {
     static_cast<void>(hkdf_sha256({}, key_, bytes_of(info_key_id), id_));
     static_cast<void>(hkdf_sha256({}, key_, bytes_of(info_wrap), wrap_));
+}
+
+Result<void> SaveKey::app_wrapping_key(std::string_view homebrew, SaveKeyBytes& out) const noexcept
+{
+    if (homebrew.size() > max_homebrew_id || !is_homebrew_id(homebrew))
+        return fail(Category::usage, "an app's backup is of a homebrew, by its id (SPEC.md 9.5)");
+    std::array<std::uint8_t, info_app.size() + max_homebrew_id> info {};
+    std::ranges::copy(info_app, info.begin());
+    std::ranges::copy(homebrew, info.begin() + info_app.size());
+    static_cast<void>(hkdf_sha256({}, key_, std::span(info).first(info_app.size() + homebrew.size()), out));
+    return {};
 }
 
 void SaveKey::wipe() noexcept
@@ -275,61 +326,79 @@ std::uint64_t encrypted_save_size(std::uint64_t archive_size) noexcept
 
 SaveHeader make_save_header(const SaveKey& key, const FileKey& file_key, const WrapNonce& nonce) noexcept
 {
-    SaveHeader header {};
-    std::ranges::copy(magic, header.begin());
-    std::ranges::copy(key.id(), header.begin() + 8);
-    std::ranges::copy(nonce, header.begin() + wrap_nonce_at);
-    crypto_aead_lock(header.data() + wrapped_at, header.data() + wrap_tag_at, key.wrapping_key().data(),
-        nonce.data(), header.data(), clear_header, file_key.data(), file_key.size());
+    return seal_header(key.id(), key.wrapping_key(), false, file_key, nonce);
+}
+
+Result<SaveHeader> make_save_header(
+    const SaveKey& key, const FileKey& file_key, const WrapNonce& nonce, std::string_view homebrew) noexcept
+{
+    SaveKeyBytes wrap {};
+    if (auto derived = key.app_wrapping_key(homebrew, wrap); !derived)
+        return std::unexpected(derived.error());
+    const SaveHeader header = seal_header(key.id(), wrap, true, file_key, nonce);
+    secure_wipe(wrap);
     return header;
 }
 
-Result<SaveHeader> make_save_header(const SaveKey& key, RandomSource& random)
+Result<SaveHeader> make_save_header(const SaveKey& key, RandomSource& random, BackupOwner homebrew)
 {
     FileKey file_key {};
     WrapNonce nonce {};
-    if (auto filled = random.fill(file_key); !filled)
-        return std::unexpected(filled.error());
-    if (auto filled = random.fill(nonce); !filled)
+    auto filled = random.fill(file_key);
+    if (filled)
+        filled = random.fill(nonce);
+    if (!filled)
     {
         secure_wipe(file_key);
         return std::unexpected(filled.error());
     }
-    const SaveHeader header = make_save_header(key, file_key, nonce);
+    Result<SaveHeader> header = homebrew ? make_save_header(key, file_key, nonce, *homebrew)
+                                         : Result<SaveHeader>(make_save_header(key, file_key, nonce));
     secure_wipe(file_key);
     return header;
 }
 
 Result<KeyIdText> save_key_id(std::span<const std::byte> backup) noexcept
 {
-    if (backup.size() < clear_header
-        || !std::equal(magic.begin(), magic.end(), reinterpret_cast<const char*>(backup.data())))
-        return fail(Category::unsupported, "not an encrypted backup (LTNE2E01, SPEC.md 9.4)");
-    static constexpr std::string_view hex = "0123456789abcdef";
-    KeyIdText out {};
-    for (std::size_t i = 0; i < 8; ++i)
-    {
-        const auto byte = static_cast<std::uint8_t>(backup[8 + i]);
-        out[2 * i]      = hex[byte >> 4U];
-        out[2 * i + 1]  = hex[byte & 15U];
-    }
-    return out;
+    return read_key_id(backup, false);
+}
+
+Result<KeyIdText> app_backup_key_id(std::span<const std::byte> backup) noexcept
+{
+    return read_key_id(backup, true);
 }
 
 // The cipher.
 
-Result<SaveCipher> SaveCipher::open(const SaveKey& key, const SaveHeader& header) noexcept
+Result<SaveCipher> SaveCipher::open(
+    const SaveKey& key, const SaveHeader& header, BackupOwner homebrew) noexcept
 {
-    if (!std::equal(magic.begin(), magic.end(), header.begin()))
-        return fail(Category::unsupported, "not an encrypted backup (LTNE2E01, SPEC.md 9.4)");
-    if (!std::equal(key.id().begin(), key.id().end(), header.begin() + 8))
+    if (!homebrew)
+        return open(key.id(), key.wrapping_key(), false, header);
+    SaveKeyBytes wrap {};
+    if (auto derived = key.app_wrapping_key(*homebrew, wrap); !derived)
+        return std::unexpected(derived.error());
+    auto cipher = open(key.id(), wrap, true, header);
+    secure_wipe(wrap);
+    return cipher;
+}
+
+Result<SaveCipher> SaveCipher::open(
+    const KeyId& id, const SaveKeyBytes& wrap, bool app, const SaveHeader& header) noexcept
+{
+    const std::string_view first = app ? app_magic : magic;
+    if (!std::equal(first.begin(), first.end(), header.begin()))
+        return std::unexpected(not_a_backup(app));
+    if (!std::equal(id.begin(), id.end(), header.begin() + 8))
         return fail(Category::refused, "a backup encrypted with another save key (SPEC.md 9.4)");
     SaveCipher cipher;
     cipher.header_ = header;
-    if (crypto_aead_unlock(cipher.file_key_.data(), header.data() + wrap_tag_at, key.wrapping_key().data(),
+    if (crypto_aead_unlock(cipher.file_key_.data(), header.data() + wrap_tag_at, wrap.data(),
             header.data() + wrap_nonce_at, header.data(), clear_header, header.data() + wrapped_at, 32)
         != 0)
-        return fail(Category::integrity, "a backup's header does not open: it was changed (SPEC.md 9.4)");
+        return fail(Category::integrity,
+            app ? "a backup's header does not open: another homebrew's, or changed (SPEC.md 9.5)"
+                : "a backup's header does not open: it was changed (SPEC.md 9.4)");
     return cipher;
 }
 
@@ -404,9 +473,9 @@ EncryptingSource::EncryptingSource(
 }
 
 Result<EncryptingSource> EncryptingSource::create(const SaveKey& key, const SaveHeader& header,
-    UploadSource& archive, std::uint64_t archive_size, Allocator allocator)
+    UploadSource& archive, std::uint64_t archive_size, Allocator allocator, BackupOwner homebrew)
 {
-    auto cipher = SaveCipher::open(key, header);
+    auto cipher = SaveCipher::open(key, header, homebrew);
     if (!cipher)
         return std::unexpected(cipher.error());
     // The backup's size (88 + n + 16 per chunk) must fit in 64 bits
@@ -538,14 +607,14 @@ Result<Digest> EncryptingSource::digest()
 
 Result<void> EncryptingSource::describe(UploadRequest& request)
 {
+    const auto id = save_key_id(std::as_bytes(std::span(cipher_.header())));
+    if (!id)
+        return std::unexpected(id.error());
     const auto sha256 = digest();
     if (!sha256)
         return std::unexpected(sha256.error());
     request.size   = size();
     request.sha256 = *sha256;
-    const auto id  = save_key_id(std::as_bytes(std::span(cipher_.header())));
-    if (!id)
-        return std::unexpected(id.error());
     SaveEncryption encryption(request.kind.get_allocator());
     encryption.scheme.assign(save_scheme);
     encryption.key_id.assign(id->data(), id->size());
@@ -555,18 +624,28 @@ Result<void> EncryptingSource::describe(UploadRequest& request)
 
 // Decrypting as it downloads.
 
-DecryptingSink::DecryptingSink(SaveKey key, DownloadSink& out, Allocator allocator)
-    : key_(std::move(key))
+DecryptingSink::DecryptingSink(
+    const SaveKey& key, DownloadSink& out, Allocator allocator, BackupOwner homebrew)
+    : id_(key.id())
+    , app_(homebrew.has_value())
     , out_(&out)
     , sealed_(allocator)
     , plain_(allocator)
 {
+    if (!homebrew)
+        wrap_ = key.wrapping_key();
+    else if (auto derived = key.app_wrapping_key(*homebrew, wrap_); !derived)
+    {
+        unusable_ = derived.error();
+        error_    = unusable_;
+    }
     sealed_.reserve(sealed_chunk);
     plain_.resize(save_chunk_size);
 }
 
 DecryptingSink::~DecryptingSink()
 {
+    secure_wipe(wrap_);
     secure_wipe(std::span(plain_));
     secure_wipe(header_);
 }
@@ -616,7 +695,7 @@ Result<void> DecryptingSink::write(std::span<const std::byte> bytes)
             bytes = bytes.subspan(take);
             if (header_size_ == save_header_size)
             {
-                auto cipher = SaveCipher::open(key_, header_);
+                auto cipher = SaveCipher::open(id_, wrap_, app_, header_);
                 if (!cipher)
                     return failed(cipher.error());
                 cipher_.emplace(std::move(*cipher));
@@ -638,7 +717,7 @@ Result<void> DecryptingSink::write(std::span<const std::byte> bytes)
 
 Result<void> DecryptingSink::restart()
 {
-    error_.reset();
+    error_ = unusable_;
     cipher_.reset();
     secure_wipe(header_);
     header_size_ = 0;
@@ -701,10 +780,10 @@ Result<void> xchacha20poly1305_open(const std::array<std::uint8_t, 32>& key, con
     return {};
 }
 
-Result<void> encrypt_save(
-    const SaveKey& key, const SaveHeader& header, std::span<const std::byte> archive, Vector<std::byte>& out)
+Result<void> encrypt_save(const SaveKey& key, const SaveHeader& header, std::span<const std::byte> archive,
+    Vector<std::byte>& out, BackupOwner homebrew)
 {
-    auto cipher = SaveCipher::open(key, header);
+    auto cipher = SaveCipher::open(key, header, homebrew);
     if (!cipher)
         return std::unexpected(cipher.error());
     const std::uint64_t chunks = save_chunk_count(archive.size());
@@ -724,10 +803,10 @@ Result<void> encrypt_save(
     return {};
 }
 
-Result<void> decrypt_save(
-    const SaveKey& key, std::span<const std::byte> backup, DownloadSink& out, Allocator allocator)
+Result<void> decrypt_save(const SaveKey& key, std::span<const std::byte> backup, DownloadSink& out,
+    Allocator allocator, BackupOwner homebrew)
 {
-    DecryptingSink sink(key, out, allocator);
+    DecryptingSink sink(key, out, allocator, homebrew);
     if (auto written = sink.write(backup); !written)
         return written;
     return sink.finish();

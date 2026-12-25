@@ -18,12 +18,89 @@ using detail::ServerState;
 namespace detail
 {
 
+bool Offered::has(std::string_view family) const noexcept
+{
+    const auto place = static_cast<std::size_t>(
+        std::ranges::distance(served_families.begin(), std::ranges::find(served_families, family)));
+    return place < served_families.size() && on[place];
+}
+
+// Per family, the schema it is written in, or 0: `library` and the
+// families the library offers (titles, changes, sections, homebrew) for a
+// caller who may read it, `cheats` for one with that scope, `saves` and
+// `encrypted_saves` for one with the scope `saves` when there is a store,
+// `requests` for one with that scope when there is a store, `admin` for
+// one with that scope when the account store administers, `events` for
+// one who may read any kind of event when the server offers them, and
+// `pairing` and `signatures` for every caller (§ 4.2, L-4.2-5) when the
+// server has accounts, `deltas` for one who reads the library when the server offers them, `account`
+// for every token of an account that is not frozen, and `messages` for one with that scope when there
+// is a store, `app_backups` for one with that scope once the server's owner turned them on (L-9.5-1),
+// `telemetry` for one with the scope `account` once they said what it is for (L-5.10-1)
+std::expected<Offered, ProblemError> offered_to(const ServerState& state, const Caller& caller)
+{
+    const bool reads_library = !check_library(state, caller).has_value();
+    const bool titles        = reads_library && state.library->offers_titles();
+    const bool changes       = reads_library && state.library->journal() != nullptr;
+    // The rankings are for the accounts, even where the library is public (L-5.10-55)
+    const bool sections = reads_library
+        && (state.library->offers_sections()
+            || (caller.state == Caller::State::active && ranks_games(state)));
+    const bool homebrew = reads_library && state.library->offers_homebrew();
+    const bool cheats   = !check_scope(state, caller, "cheats").has_value() && state.library->offers_cheats();
+    const bool saves    = state.saves != nullptr && !check_scope(state, caller, "saves").has_value();
+    const bool requests = state.requests != nullptr && !check_scope(state, caller, "requests").has_value();
+    const bool admin    = state.admin && !check_scope(state, caller, "admin").has_value();
+    const bool events   = state.events && !check_events(state, caller).has_value();
+    const bool peers    = state.peers && reads_library;
+    const bool deltas   = state.deltas && reads_library;
+    const bool queue    = state.line.load() != nullptr && reads_library;
+    const bool sync     = state.sync != nullptr && !check_scope(state, caller, "sync.read").has_value();
+    const bool account  = state.accounts != nullptr && caller.state == Caller::State::active;
+    const bool messages = state.messages != nullptr && !check_scope(state, caller, "messages").has_value();
+    Offered out;
+    out.backups_mode = state.app_backups != nullptr ? state.app_backups_mode.load() : AppBackupsMode::off;
+    const bool app_backups
+        = out.backups_mode != AppBackupsMode::off && !check_scope(state, caller, "app_backups").has_value();
+    bool telemetry = false;
+    if (state.telemetry != nullptr && !check_scope(state, caller, "account").has_value())
+    {
+        const auto offered = offers_telemetry(state);
+        if (!offered)
+            return std::unexpected(internal_error(state));
+        telemetry = *offered;
+    }
+    for (std::size_t i = 0; i < served_families.size(); ++i)
+    {
+        const std::string_view family = served_families[i];
+        out.on[i] = (family == "library" && reads_library) || (family == "titles" && titles)
+            || (family == "changes" && changes) || (family == "sections" && sections)
+            || (family == "homebrew" && homebrew) || (family == "cheats" && cheats)
+            || (family == "saves" && saves) || (family == "encrypted_saves" && saves && state.encrypted_saves)
+            || (family == "requests" && requests) || (family == "admin" && admin)
+            || (family == "events" && events) || (family == "peers" && peers) || (family == "sync" && sync)
+            || (family == "deltas" && deltas) || (family == "account" && account)
+            || (family == "messages" && messages) || (family == "app_backups" && app_backups)
+            || (family == "telemetry" && telemetry) || (family == "queue" && queue)
+            || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
+    }
+    return out;
+}
+
 // The handshake (§ 4.2) for `caller`.
 Answer handshake(const ServerState& state, const ServerRequest& request, const detail::Caller& caller)
 {
     auto platforms = state.library->platforms(state.allocator);
     if (!platforms)
         return std::unexpected(detail::internal_error(state));
+    const auto offered = offered_to(state, caller);
+    if (!offered)
+        return std::unexpected(offered.error());
+    const bool admin       = offered->has("admin");
+    const bool messages    = offered->has("messages");
+    const bool app_backups = offered->has("app_backups");
+    // What it wants and does with it is said to the callers it is offered to alone, from one reading of it
+    const bool telemetry = offered->has("telemetry");
     Vector<String> served(state.allocator);
     for (String& platform : *platforms)
     {
@@ -62,8 +139,7 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     for (const String& platform : served)
         w.string(platform);
     w.end_array();
-    detail::write_presentation(w, state, request);
-    const bool reads_library = !detail::check_library(state, caller).has_value();
+    detail::write_presentation(w, state, request, caller, *offered);
     w.key("account");
     w.begin_object();
     if (!caller.name.empty())
@@ -113,56 +189,13 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         }
     }
     w.end_object();
-    // Per family, the schema it is written in, or 0: `library` and the
-    // families the library offers (titles, changes, sections, homebrew) for a
-    // caller who may read it, `cheats` for one with that scope, `saves` and
-    // `encrypted_saves` for one with the scope `saves` when there is a store,
-    // `requests` for one with that scope when there is a store, `admin` for
-    // one with that scope when the account store administers, `events` for
-    // one who may read any kind of event when the server offers them, and
-    // `pairing` and `signatures` for every caller (§ 4.2, L-4.2-5) when the
-    // server has accounts, `deltas` for one who reads the library when the server offers them, `account`
-    // for every token of an account that is not frozen, and `messages` for one with that scope when there
-    // is a store
-    const bool titles   = reads_library && state.library->offers_titles();
-    const bool changes  = reads_library && state.library->journal() != nullptr;
-    const bool sections = reads_library && state.library->offers_sections();
-    const bool homebrew = reads_library && state.library->offers_homebrew();
-    const bool cheats
-        = !detail::check_scope(state, caller, "cheats").has_value() && state.library->offers_cheats();
-    const bool saves = state.saves != nullptr && !detail::check_scope(state, caller, "saves").has_value();
-    const bool requests
-        = state.requests != nullptr && !detail::check_scope(state, caller, "requests").has_value();
-    const bool admin  = state.admin && !detail::check_scope(state, caller, "admin").has_value();
-    const bool events = state.events && !detail::check_events(state, caller).has_value();
-    const bool peers  = state.peers && reads_library;
-    const bool deltas = state.deltas && reads_library;
-    const bool sync   = state.sync != nullptr && !detail::check_scope(state, caller, "sync.read").has_value();
-    const bool account = state.accounts != nullptr && caller.state == detail::Caller::State::active;
-    const bool messages
-        = state.messages != nullptr && !detail::check_scope(state, caller, "messages").has_value();
+    const TelemetrySettings settings = telemetry ? detail::telemetry_now(state) : TelemetrySettings {};
     w.key("features");
     w.begin_object();
-    constexpr std::array families { std::string_view { "library" }, std::string_view { "titles" },
-        std::string_view { "changes" }, std::string_view { "sections" }, std::string_view { "homebrew" },
-        std::string_view { "saves" }, std::string_view { "cheats" }, std::string_view { "requests" },
-        std::string_view { "pairing" }, std::string_view { "signatures" }, std::string_view { "admin" },
-        std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
-        std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
-        std::string_view { "messages" } };
-    for (const std::string_view family : families)
+    for (std::size_t i = 0; i < served_families.size(); ++i)
     {
-        const bool offered = (family == "library" && reads_library) || (family == "titles" && titles)
-            || (family == "changes" && changes) || (family == "sections" && sections)
-            || (family == "homebrew" && homebrew) || (family == "cheats" && cheats)
-            || (family == "saves" && saves) || (family == "encrypted_saves" && saves && state.encrypted_saves)
-            || (family == "requests" && requests) || (family == "admin" && admin)
-            || (family == "events" && events) || (family == "peers" && peers) || (family == "sync" && sync)
-            || (family == "deltas" && deltas) || (family == "account" && account)
-            || (family == "messages" && messages)
-            || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
-        w.key(family);
-        w.number(offered ? known_schema : std::uint64_t { 0 });
+        w.key(served_families[i]);
+        w.number(offered->on[i] ? known_schema : std::uint64_t { 0 });
     }
     w.end_object();
     if (state.accounts != nullptr)
@@ -186,6 +219,28 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.string(key);
         w.key("grant_lifetime");
         w.number(static_cast<std::uint64_t>(state.grant_lifetime));
+        w.end_object();
+    }
+    if (telemetry)
+    {
+        w.key("telemetry");
+        w.begin_object();
+        w.key("sections");
+        w.begin_array();
+        for (const TelemetrySection section : telemetry_sections)
+        {
+            if (settings.sections.contains(section))
+                w.string(telemetry_word(section));
+        }
+        w.end_array();
+        w.key("uses");
+        w.begin_array();
+        for (const TelemetryUse use : telemetry_uses)
+        {
+            if (settings.uses.contains(use))
+                w.string(telemetry_word(use));
+        }
+        w.end_array();
         w.end_object();
     }
     w.key("limits");
@@ -225,6 +280,67 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.number(static_cast<std::uint64_t>(limits.kept));
         w.key("message_days");
         w.number(static_cast<std::uint64_t>(limits.days));
+        // What a message may hold beyond its text: each part absent when it is off (L-5.9-24)
+        const MessageParts parts = detail::parts_of(detail::parts_now(state), state.allocator);
+        const auto words         = [&](std::string_view key, std::span<const std::string_view> values)
+        {
+            if (values.empty())
+                return;
+            w.key(key);
+            w.begin_array();
+            for (const std::string_view value : values)
+                w.string(value);
+            w.end_array();
+        };
+        if (parts.quiet)
+            words("message_levels", message_levels);
+        words("message_displays", parts.displays);
+        words("message_actions", parts.actions);
+        if (parts.rich > 0)
+        {
+            w.key("message_rich");
+            w.number(static_cast<std::uint64_t>(parts.rich));
+        }
+        if (parts.image > 0)
+        {
+            w.key("message_image");
+            w.number(static_cast<std::uint64_t>(parts.image));
+        }
+        if (parts.views)
+        {
+            w.key("message_views");
+            w.boolean(true);
+        }
+    }
+    if (app_backups)
+    {
+        w.key("app_backup_size");
+        w.number(state.app_backup_limits.size);
+        w.key("app_backups_kept");
+        w.number(static_cast<std::uint64_t>(state.app_backup_limits.kept));
+        if (offered->backups_mode == AppBackupsMode::closed)
+        {
+            w.key("app_backups_new");
+            w.boolean(false);
+        }
+    }
+    if (telemetry)
+    {
+        w.key("telemetry_size");
+        w.number(settings.size);
+        w.key("telemetry_days");
+        w.number(static_cast<std::uint64_t>(settings.days));
+        // Without it, a history has no limit (L-5.10-35)
+        if (settings.uses.contains(TelemetryUse::history) && settings.history_days)
+        {
+            w.key("telemetry_history_days");
+            w.number(*settings.history_days);
+        }
+        if (settings.uses.contains(TelemetryUse::rankings))
+        {
+            w.key("rankings_accounts");
+            w.number(static_cast<std::uint64_t>(settings.rankings_accounts));
+        }
     }
     if (state.events)
     {

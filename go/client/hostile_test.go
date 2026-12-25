@@ -10,9 +10,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -136,8 +138,14 @@ func covers(names ...string) {
 
 func hostileClient(t *testing.T, scenario string) (*client.Client, *hostile) {
 	t.Helper()
+	return hostileClientOf(t, scenario, client.Options{})
+}
+
+func hostileClientOf(t *testing.T, scenario string, opts client.Options) (*client.Client, *hostile) {
+	t.Helper()
 	h := startHostile(t, scenario)
-	c, err := client.New(h.URL, client.Options{Token: h.Token, Platform: "switch"})
+	opts.Token, opts.Platform = h.Token, "switch"
+	c, err := client.New(h.URL, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,6 +509,104 @@ func TestReferenceHostileEvents(t *testing.T) {
 	}
 }
 
+// Nobody waits for thirty years: the application is told, and nothing is written. L-6.7-7
+func TestReferenceHostileLaterForEver(t *testing.T) {
+	covers("later-for-ever")
+	c, h := hostileClient(t, "later-for-ever")
+	ctx := ctx30(t)
+	app := firstApp(t, ctx, c)
+	path := filepath.Join(t.TempDir(), "frost.nsp")
+	_, err := c.DownloadVia(ctx, app, path, client.Sources{}, nil)
+	var p *lantern.ProblemError
+	if !errors.As(err, &p) || p.Status != 429 || p.RetryAfter != 999_999_999 || p.Pace != nil || exists(path) || exists(path+".part") {
+		t.Fatalf("%v: %s", err, h.Expect)
+	}
+	files := 0
+	for _, r := range h.waitFor(t, 2) {
+		if strings.Contains(r.Path, "/files/") {
+			files++
+		}
+	}
+	if files != 1 {
+		t.Errorf("asked %d times for the file", files)
+	}
+}
+
+// A place in a line that is wrong everywhere is a wait of a minute, however often the app asks. L-25.5-2, L-25.5-5
+func TestReferenceHostileQueue(t *testing.T) {
+	covers("queue-hostile")
+	var told []*lantern.QueuePlace
+	c, h := hostileClientOf(t, "queue-hostile", client.Options{OnQueue: func(place *lantern.QueuePlace) bool {
+		told = append(told, place)
+		return len(told) < 3
+	}})
+	now := time.Unix(1000, 0)
+	c.ClockOfLineForTest(func() time.Time { return now })
+	c.SleepForTest(func(ctx context.Context, d time.Duration) error { now = now.Add(d); return ctx.Err() })
+	ctx := ctx30(t)
+	err := c.Download(ctx, firstApp(t, ctx, c), filepath.Join(t.TempDir(), "queue.nsp"), nil)
+	if !errors.Is(err, lantern.ErrQueued) || errors.Is(err, lantern.ErrServer) {
+		t.Fatalf("%v: %s", err, h.Expect)
+	}
+	if len(told) != 3 || now.Unix() != 1120 {
+		t.Errorf("told %d times in %d s", len(told), now.Unix()-1000)
+	}
+	for _, p := range told {
+		if p.State != "waiting" || *p.Retry != 60 || *p.Keep != 120 || *p.Priority || p.Position != nil || p.Wait != nil || p.Passes != nil {
+			t.Errorf("%+v", p)
+		}
+	}
+	files := 0
+	for _, r := range h.waitFor(t, 5) {
+		if strings.Contains(r.Path, "/files/") {
+			files++
+		}
+	}
+	if files != 3 {
+		t.Errorf("asked %d times for the file", files)
+	}
+}
+
+// A maintenance that is wrong everywhere is one, and nothing is forgotten. L-4.4-14, L-4.4-15
+func TestReferenceHostileMaintenance(t *testing.T) {
+	covers("maintenance-hostile")
+	c, h := hostileClient(t, "maintenance-hostile")
+	ctx := ctx30(t)
+	app := firstApp(t, ctx, c)
+	path := filepath.Join(t.TempDir(), "maintenance.nsp")
+	for range 3 {
+		_, err := c.DownloadVia(ctx, app, path, client.Sources{SkipNamed: true}, nil)
+		var p *lantern.ProblemError
+		if !errors.As(err, &p) || !errors.Is(err, lantern.ErrInMaintenance) || p.RetryAfter < 598 || p.RetryAfter > 600 {
+			t.Fatalf("%v: %s", err, h.Expect)
+		}
+		if m := p.Maintenance; !m.Active || m.End != nil || m.Text != nil || len(m.Open) != 0 {
+			t.Errorf("%+v", m)
+		}
+	}
+	if _, err := c.Handshake(ctx); err != nil { // the user asks: it says nothing of a maintenance, so that calls go on
+		t.Fatal(err)
+	}
+	if again := firstApp(t, ctx, c); again.ID != app.ID {
+		t.Errorf("%+v", again)
+	}
+	files, apps := 0, 0
+	for _, r := range h.waitFor(t, 5) {
+		if strings.Contains(r.Path, "/files/") {
+			files++
+		}
+		if strings.HasSuffix(r.Path, "/apps") {
+			apps++
+		}
+		if r.Authorization == nil {
+			t.Errorf("%s without the token", r.Path)
+		}
+	}
+	if files != 1 || apps != 2 {
+		t.Errorf("asked %d times for the file, %d for the apps", files, apps)
+	}
+}
+
 func TestReferenceHostileGrants(t *testing.T) {
 	covers("forged-grant", "expired-grant")
 	for _, scenario := range []string{"forged-grant", "expired-grant"} {
@@ -544,6 +650,41 @@ func TestReferenceHostileMirror(t *testing.T) {
 	from, err := c.DownloadVia(ctx, app, path, client.Sources{Mirrors: true}, nil)
 	if err != nil || from != "server" {
 		t.Fatalf("%q %v: %s", from, err, h.Expect)
+	}
+}
+
+// L-19.7-5, L-19.7-7, L-19.7-8, L-19.7-9, L-19.7-11
+func TestReferenceHostileSources(t *testing.T) {
+	covers("sources-hostile")
+	c, h := hostileClient(t, "sources-hostile")
+	ctx := ctx30(t)
+	if _, err := c.Handshake(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app := firstApp(t, ctx, c)
+	path := filepath.Join(t.TempDir(), "frost.nsp")
+	from, err := c.DownloadVia(ctx, app, path, client.Sources{}, nil)
+	if err != nil || from != "server" || sha256Of(t, path) != app.SHA256 || exists(path+".part") {
+		t.Fatalf("%q %v: %s", from, err, h.Expect)
+	}
+	var asked []string
+	var last seen
+	for _, last = range h.waitFor(t, 7) {
+		if strings.HasPrefix(last.Path, "/elsewhere/") {
+			t.Error("a redirect was followed")
+		}
+		if strings.HasPrefix(last.Path, "/source/") {
+			asked = append(asked, last.Path)
+			if last.Grant == nil || last.Authorization != nil {
+				t.Errorf("%s: grant %v, authorization %v", last.Path, last.Grant, last.Authorization)
+			}
+		}
+	}
+	if !slices.Equal(asked, []string{"/source/moved", "/source/half", "/source/other"}) {
+		t.Errorf("asked %q", asked)
+	}
+	if last.Path != "/api/lantern/v1/files/f_frost" || last.Grant != nil {
+		t.Errorf("the last request: %+v", last)
 	}
 }
 
@@ -625,25 +766,67 @@ func TestReferenceHostilePublicPeer(t *testing.T) {
 	}
 }
 
+// L-5.9-38: an image that is not the one said is no image, and no error
+func TestReferenceHostileMessageImage(t *testing.T) {
+	covers("message-image")
+	c, h := hostileClient(t, "message-image")
+	ctx := ctx30(t)
+	images := map[string]bool{}
+	for m, err := range c.Messages(ctx) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Image == nil || m.Body == "" {
+			t.Fatalf("%+v", m)
+		}
+		data, err := c.MessageImage(ctx, *m.Image)
+		if err != nil {
+			t.Errorf("%s: %v", m.ID, err)
+		}
+		images[m.ID] = data != nil
+	}
+	want := map[string]bool{"m_right": true, "m_bytes": false, "m_long": false, "m_wide": false, "m_redirect": false, "m_elsewhere": false}
+	if !maps.Equal(images, want) {
+		t.Errorf("%v: %s", images, h.Expect)
+	}
+	log := h.waitFor(t, 7)
+	for _, r := range log {
+		if strings.HasPrefix(r.Path, "/elsewhere/") || strings.Contains(r.Path, "m_elsewhere") {
+			t.Errorf("asked: %+v", r)
+		}
+	}
+	if len(log) < 6 {
+		t.Errorf("%d requests", len(log))
+	}
+}
+
 // TestReferenceHostileEveryScenario fails for a scenario the server lists and no test here covers.
 // It is the last of the file: tests run in the order of the source.
 func TestReferenceHostileEveryScenario(t *testing.T) {
-	out, err := exec.Command(hostilePython(t), hostileTool(t), "--list").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var listed []struct {
+	type scenario struct {
 		Name   string `json:"name"`
 		What   string `json:"what"`
 		Expect string `json:"expect"`
 	}
-	if err := json.Unmarshal(out, &listed); err != nil {
-		t.Fatal(err)
+	list := func(more ...string) (listed []scenario) {
+		t.Helper()
+		out, err := exec.Command(hostilePython(t), append([]string{hostileTool(t), "--list"}, more...)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out, &listed); err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) == 0 {
+			t.Fatal("the server lists no scenario")
+		}
+		return listed
 	}
-	if len(listed) == 0 {
-		t.Fatal("the server lists no scenario")
+	// those that some languages do not have yet (`--all`) and that have their test here are listed there
+	if every := list("--all"); !slices.ContainsFunc(every, func(s scenario) bool { return s.Name == "message-image" }) {
+		t.Error("message-image is no longer listed")
 	}
-	for _, s := range listed {
+	for _, s := range list() {
 		if _, ok := tested.Load(s.Name); !ok {
 			t.Errorf("%s has no test: %s A client must: %s", s.Name, s.What, s.Expect)
 		}

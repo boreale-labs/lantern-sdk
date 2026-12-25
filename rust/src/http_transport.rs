@@ -12,6 +12,7 @@
 //! - `verify` false and no pin: any key; the one seen is on the answer
 //!   (`Response::spki`) so that a client pins it (pairing, § 5.3).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,7 +29,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
-use crate::client::PeerTransport;
+use crate::client::{PeerTransport, SourceTransport};
 use crate::error::{Error, Result};
 use crate::limits::clip;
 use crate::peers::Peer;
@@ -331,6 +332,61 @@ impl PeerTransport for HttpPeers {
         }
         self.transport(key.map(str::to_ascii_lowercase))?
             .send(request, timeout)
+    }
+}
+
+/// The mirrors kept connected at once, by the key they are pinned to.
+const MIRRORS: usize = 16;
+
+/// Reaches the mirrors a grant names (SPEC.md § 19.7): each connection is
+/// checked as its handshake ends, before the grant is written, by the `spki`
+/// the server gave, which stands in for the CA store, or by that store
+/// (L-19.7-6). Connections are kept from one range to the next. Feature `http`.
+#[derive(Debug, Default)]
+pub struct HttpMirrors {
+    options: HttpOptions,
+    by_key: Mutex<HashMap<Option<String>, Arc<HttpTransport>>>,
+}
+
+impl HttpMirrors {
+    /// With [`HttpOptions::ca`], [`HttpOptions::timeout`] and
+    /// [`HttpOptions::total`] of `options`; the certificates are always
+    /// checked, and the pin is each mirror's.
+    #[must_use]
+    pub fn new(options: HttpOptions) -> Self {
+        Self {
+            options,
+            by_key: Mutex::default(),
+        }
+    }
+
+    fn transport(&self, spki: Option<&str>) -> Result<Arc<HttpTransport>> {
+        let key = spki.map(str::to_owned);
+        let mut by_key = self.by_key.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(transport) = by_key.get(&key) {
+            return Ok(Arc::clone(transport));
+        }
+        let transport = Arc::new(HttpTransport::new(&HttpOptions {
+            verify: true,
+            pin: key.clone(),
+            ..self.options.clone()
+        })?);
+        if by_key.len() >= MIRRORS {
+            by_key.clear();
+        }
+        by_key.insert(key, Arc::clone(&transport));
+        Ok(transport)
+    }
+}
+
+impl SourceTransport for HttpMirrors {
+    fn send(&self, request: &Request, timeout: Duration, spki: Option<&str>) -> Result<Response> {
+        if spki.is_some() && !request.url.to_ascii_lowercase().starts_with("https:") {
+            return Err(Error::Transport(
+                "a mirror's key is for HTTPS (SPEC.md § 19.7)".to_owned(),
+            ));
+        }
+        self.transport(spki)?.send(request, timeout)
     }
 }
 

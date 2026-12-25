@@ -37,6 +37,33 @@ public sealed record ClientOptions
 
     /// <summary>The server's base path when it is known (otherwise the handshake gives it).</summary>
     public string? Base { get; init; }
+
+    /// <summary>
+    /// Told of what slows a file (SPEC.md § 6.7): what the server or a mirror says of itself as the bytes of each request
+    /// begin, and every second of a wait it asked for.
+    /// </summary>
+    public IProgress<PaceHeard>? OnPace { get; init; }
+
+    /// <summary>
+    /// How long a download waits, in all and without a byte, for a server that asks to come back later (429, or 503 with
+    /// <c>Retry-After</c>: Annex B.2), ten minutes by default. Past that its error is thrown at once, with its
+    /// <see cref="ProblemException.RetryAfter"/>; <see cref="TimeSpan.Zero"/> waits for nothing. Cancelling the call ends a wait.
+    /// </summary>
+    public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Whether a download waits for the end of a maintenance of the server (SPEC.md § 4.4), however long:
+    /// <see cref="Patience"/> does not count, and <see cref="OnPace"/> is told every second of the time left. With none, its
+    /// error is thrown (<see cref="ProblemKind.InMaintenance"/>), and the next call goes on from what is kept.
+    /// </summary>
+    public MaintenancePrompt? OnMaintenance { get; init; }
+
+    /// <summary>
+    /// Whether a download waits for its turn on a server that has files wait (SPEC.md § 25), however long:
+    /// <see cref="Patience"/> does not count, and <see cref="OnPace"/> is told every second of the time before the server is asked
+    /// again. With none, the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+    /// </summary>
+    public QueuePrompt? OnQueue { get; init; }
 }
 
 /// <summary>
@@ -150,6 +177,9 @@ public sealed partial class LanternClient
             throw new DocumentException("token", "a token is opaque text without spaces");
         }
 
+        _waiting.Keep(null); // what goes on during a maintenance is told to each caller
+        _line.Said(null);
+
         lock (_gate)
         {
             _token = token;
@@ -213,6 +243,9 @@ public sealed partial class LanternClient
         internal string Method { get; set; } = "GET";
 
         internal string? Url { get; set; }
+
+        /// <summary>Whether <see cref="Url"/> is of the library's files, even one that is not below the base.</summary>
+        internal bool File { get; set; }
 
         internal List<(string Name, string Value)> Query { get; set; } = [];
 
@@ -372,7 +405,7 @@ public sealed partial class LanternClient
         }
 
         return status >= 400
-            ? ProblemException.From(status, body, headers["Retry-After"])
+            ? ProblemException.From(status, body, headers["Retry-After"], headers[Transfers.PaceHeader], headers["Date"])
             : new UnexpectedResponseException(Text.Format($"{what}: status {status}"), status);
     }
 
@@ -405,6 +438,7 @@ public sealed partial class LanternClient
     internal async Task<Reply> SendAsync(Call call, CancellationToken cancellationToken)
     {
         var url = await CallUrlAsync(call, cancellationToken).ConfigureAwait(false);
+        await EnterAsync(FamilyOf(call), cancellationToken).ConfigureAwait(false);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var request = Prepare(call, url);
@@ -480,7 +514,7 @@ public sealed partial class LanternClient
             error = [];
         }
 
-        throw Error(call.What, status, headers, error);
+        throw Refusal(call.What, status, headers, error);
     }
 
     internal static T Document<T>(byte[] body, string what, Func<JsonElement, string, T> from)
@@ -513,6 +547,8 @@ public sealed partial class LanternClient
                 _clockOffset = o;
             }
         }
+
+        _waiting.Keep(MaintenanceRules.Read(hello.Maintenance, (headers["Date"] is { } date ? ParseHttpDate(date) : null) ?? Now));
     }
 
     /// <summary>

@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lantern_protocol::bytes::from_hex;
-use lantern_protocol::client::{Client, ClientOptions, Entropy, PeerTransport, Source, Sources};
+use lantern_protocol::client::{
+    Client, ClientOptions, Entropy, PeerTransport, Source, SourceTransport, Sources,
+};
 use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::discovery::{discover_peers, peers_of, read_peer_reply};
 use lantern_protocol::download::{Expected, MemorySink};
@@ -33,6 +35,7 @@ use lantern_protocol::peers::{
 };
 use lantern_protocol::problem::ProblemKind;
 use lantern_protocol::signatures::DeviceKey;
+use lantern_protocol::sources::MirrorMemory;
 use lantern_protocol::transport::{Headers, Request, Response, Transport};
 use serde_json::{Value, json};
 
@@ -545,6 +548,64 @@ fn a_file_comes_from_a_peer_with_a_grant_and_nothing_else() {
             .any(|r| r.url.ends_with("/files/x")),
         "the server was not asked for the file"
     );
+}
+
+/// The mirrors a grant names, all lost.
+struct Lost(Fake);
+
+impl SourceTransport for Lost {
+    fn send(&self, request: &Request, timeout: Duration, _: Option<&str>) -> Result<Response> {
+        self.0.send(request, timeout)
+    }
+}
+
+#[test]
+// SPEC.md § 19.7: after the sources of the grant come the peers, then the public mirrors.
+fn the_sources_of_a_grant_come_before_peers_and_mirrors() {
+    let ranged = |request: &Request| {
+        let asked = request.headers.get("Range").unwrap();
+        assert_eq!(asked, format!("bytes=0-{}", BODY.len() - 1));
+        bytes(200, &[], BODY)
+    };
+    for (peer_has_it, from) in [(true, Source::Peer), (false, Source::Mirror)] {
+        let sha = sha256_hex(BODY);
+        let mut doc = grant_doc(&sha, BODY.len() as i64, 1500);
+        doc["sources"] = json!([{"url": "https://north.example.org/x"}]);
+        let w = world(
+            BODY,
+            move |wanted| (wanted == sha256_hex(BODY)).then(|| doc.clone()),
+            move |request, _| {
+                if peer_has_it {
+                    ranged(request)
+                } else {
+                    bytes(404, &[], b"")
+                }
+            },
+            move |request, _| ranged(request),
+        );
+        let lost = Lost(Fake::new(|_, _| bytes(404, &[], b"")));
+        let (peers, memory) = (the_peer(), MirrorMemory::new());
+        let sources = Sources::new()
+            .with_peers(&peers, &w.lan, &w.pins)
+            .with_mirrors(&w.mirror)
+            .with_grant_sources(&lost, &memory);
+        let mut sink = MemorySink::new();
+        let got = client(&w)
+            .download_via(
+                "/files/x",
+                &mirrors(&["https://mirror.example.org/x"]),
+                expected(&w),
+                &mut sink,
+                &sources,
+            )
+            .unwrap();
+        assert_eq!((got, sink.bytes()), (from, BODY));
+        assert_eq!((lost.0.requests().len(), w.peer.requests().len()), (1, 1));
+        for sent in w.mirror.requests() {
+            nothing_of_the_servers(&sent);
+            assert!(!sent.headers.contains("Lantern-Grant"));
+        }
+    }
 }
 
 #[test]

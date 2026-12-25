@@ -53,8 +53,10 @@ final class LanternTests: XCTestCase {
         query.type = "update"
         query.pageSize = 1
         let page = try XCTUnwrap(client.apps(query))
+        let file = AppFile(url: "/api/lantern/v1/files/f_Zk81Qp", size: 734_003_200,
+                           sha256: page.items.first?.file?.sha256 ?? [])
         XCTAssertEqual(page.items, [App(id: "a_9Qx2Lm", appId: "0100ABCD00010800", name: "Frostline Tales",
-                                        versionCode: 196608)])
+                                        versionCode: 196608, file: file)])
         XCTAssertEqual(page.next, "c2")
         let asked = try XCTUnwrap(server.requests.last)
         XCTAssertTrue(asked.contains("type=update") && asked.contains("page_size=1"), asked)

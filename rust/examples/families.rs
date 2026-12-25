@@ -7,17 +7,21 @@
 
 #[path = "../tests/common/demo.rs"]
 mod demo;
+#[path = "../tests/common/line.rs"]
+mod line;
 
 use std::sync::Arc;
 
 use lantern_protocol::client::Entropy;
 use lantern_protocol::generated::models::Handshake;
 use lantern_protocol::server::{
-    AccountInfo, Auth, EventOptions, MemoryAccounts, MemoryActivity, MemoryMessages,
-    MemoryRequests, MemorySaves, MemorySync, MemoryTokens, Options, PeersOptions, Request,
-    SaveOptions, Server,
+    AccountInfo, AppBackupsMode, Auth, EventOptions, MemoryAccounts, MemoryActivity,
+    MemoryAppBackups, MemoryMessages, MemoryOffline, MemoryRequests, MemorySaves, MemorySync,
+    MemoryTelemetry, MemoryTokens, MessageParts, OfflineOptions, Options, PeersOptions, Request,
+    SaveOptions, Server, TelemetrySettings,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
+use lantern_protocol::telemetry::USES;
 use lantern_protocol::transport::Headers;
 use lantern_protocol::vocabulary::FAMILIES;
 
@@ -82,14 +86,21 @@ fn main() -> Result<(), String> {
     auth.public = false;
     options.auth = Some(auth);
     options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+    options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+    options.app_backups_mode = AppBackupsMode::Open;
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(entropy.as_ref()));
     options.sync = Some(Arc::new(MemorySync::new()));
     options.activity = Some(Arc::new(MemoryActivity::new()));
     options.messages = Some(Arc::new(MemoryMessages::new()));
+    options.message_parts = MessageParts::default();
+    options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+    options.telemetry_settings = TelemetrySettings::new(&USES);
     let mut grant_seed = [0u8; 32];
     entropy.fill(&mut grant_seed);
     options.peers = Some(PeersOptions::new(DeviceKey::from_seed(grant_seed)));
+    options.offline = Some(OfflineOptions::new(Arc::new(MemoryOffline::new())));
+    options.queue = Some(Arc::new(line::Line::wide()));
     let server = Server::new(Arc::new(library), options).map_err(|e| e.to_string())?;
 
     let mut seed = [0u8; 32];

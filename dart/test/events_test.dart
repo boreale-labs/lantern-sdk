@@ -151,6 +151,8 @@ void main() {
         'save',
         'sync',
         'message',
+        'maintenance',
+        'turn',
         'shutdown',
       ]);
     });

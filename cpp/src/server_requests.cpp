@@ -396,6 +396,7 @@ Result<std::size_t> settle_open_requests(const ServerState& state)
     auto apps = state.library->apps(filter, state.allocator);
     if (!apps)
         return std::unexpected(apps.error());
+    const Underway::Work work(state.underway);
     const std::scoped_lock lock(state.requests_mutex);
     auto all = state.requests->requests({}, state.allocator);
     if (!all)

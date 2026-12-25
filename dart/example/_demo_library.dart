@@ -82,10 +82,12 @@ App _app(
 /// The demo's library: Switch games (a base, two updates and an add-on, a
 /// second game, variants that need what a device may lack, a package that
 /// includes an update, a name with accents) and an Android app, the sheets of
-/// the games, three homebrew, a cheat set and a shelf.
+/// the games, three homebrew, a cheat set and a shelf. With [fixedChunks], the
+/// games' chunk indexes are the fixed chunker's (SPEC.md § 22.4).
 Future<MemoryLibrary> demoLibrary({
   Entropy entropy = secureEntropy,
   int Function()? clock,
+  bool fixedChunks = false,
 }) async {
   final library = MemoryLibrary(demoBase, entropy: entropy, clock: clock);
   // name, title id, app id, type, version code, version name, format, size
@@ -188,7 +190,7 @@ Future<MemoryLibrary> demoLibrary({
       blob('${appId}v$code', size),
     );
     // Their chunk indexes (SPEC.md § 22.1), for the family `deltas`
-    await library.addChunkIndex(app.id);
+    await library.addChunkIndex(app.id, fixed: fixedChunks);
   }
   library.addAppBytes(
     _app(

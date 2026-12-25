@@ -6,6 +6,7 @@ Python one in tests/test_hostile.py; the C++ one later, through the command
 line below).
 
     python3 tools/hostile_server.py --list                  # the scenarios, as JSON
+    python3 tools/hostile_server.py --list --all            # those some libraries do not have yet too
     python3 tools/hostile_server.py bad-digest --port 8099  # serve one
     python3 tools/hostile_server.py spki-wrong --tls        # one that needs TLS
 
@@ -43,6 +44,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -77,6 +79,9 @@ class Scenario:
     what: str
     expect: str
     tls: bool = False
+    #: Whether some libraries do not have what it attacks yet: `--list` leaves it out, for each of them to run every
+    #: scenario it gives, and `--list --all` gives it. It goes once every library has its test.
+    awaited: bool = False
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -243,6 +248,56 @@ SCENARIOS: dict[str, Scenario] = {
             "A static library at /static/ whose lantern.json and pages are of schema 2 (SPEC.md § 21).",
             "Treat it as absent (NewerSchema), and write nothing back.",
         ),
+        Scenario(
+            "message-image",
+            "Messages (SPEC.md § 5.9) whose images are, in turn, right (`m_right`), other bytes of the same size "
+            "(`m_bytes`), longer than said (`m_long`), of other dimensions (`m_wide`), a redirect to the right one "
+            "(`m_redirect`), and at another origin (`m_elsewhere`).",
+            "Show the image of `m_right` alone, and the five other messages without theirs, each with its whole text "
+            "and no error (L-5.9-38): follow no redirect (no logged request is for /elsewhere/), ask nothing of "
+            "another origin, and stop reading once past the size said.",
+            awaited=True,
+        ),
+        Scenario(
+            "sources-hostile",
+            "A grant that names five sources (SPEC.md § 19.7): plain HTTP at a public address, an `spki` in upper "
+            "case, a mirror that answers 302 (/source/moved), one whose answer stops half-way (/source/half) and one "
+            "that serves other bytes (/source/other). The server's own file is right.",
+            "Take the file from the server, without an error: skip the first two, follow no redirect (no logged "
+            "request is for /elsewhere/), keep none of the wrong bytes, and send the sources the grant alone, no "
+            "token (L-19.7-5, L-19.7-7 to L-19.7-9, L-19.7-11).",
+            awaited=True,
+        ),
+        Scenario(
+            "later-for-ever",
+            "A file answered 429 with a Retry-After of 999999999 seconds and a Lantern-Pace of 300 bytes.",
+            "Read the pace as absent (L-6.7-7), and neither wait for years nor ask at once again: give the user back "
+            "the 429, with its time, after one logged request for the file.",
+            awaited=True,
+        ),
+        Scenario(
+            "maintenance-hostile",
+            "A file answered 503 maintenance whose document is wrong everywhere: a retry of 0 (Retry-After too), an "
+            "end that is past, a text of 3000 bytes, an open of 33 families, library among them.",
+            "Read it as a maintenance without an end, a text or anything open, for 600 seconds (L-4.4-14): keep the "
+            "token, and ask for the file only once, however often the app does (L-4.4-16): one logged request.",
+        ),
+        Scenario(
+            "queue-hostile",
+            "A file answered 503 queued, whoever asks, whose place is wrong everywhere: a position of -1, a wait that "
+            "is a text, a retry of 0 (Retry-After: soon), a keep of a second, a priority `yes`, 100000 passes.",
+            "Read a place that waits 60 seconds, kept 120, and nothing more of it (L-25.5-5): ask for the file again "
+            "only after these 60 seconds, however often the app does (L-25.5-2), until its user gives up.",
+        ),
+        Scenario(
+            "pickups-hostile",
+            "Games left for the console `d_me` (SPEC.md § 23), which accepts them after a question: beside a right one "
+            "(`pk_right`), one without a title_id, one whose title_id is a path, one of the platform `web`, one in a "
+            "state not known, one queued already, one for another console, and one that is no object.",
+            "Read the page without an error, and ask the user for `pk_right` alone (L-23.3-7, L-23.4-1, L-23.4-2): the "
+            "others are skipped, and nothing is asked of the server for them.",
+            awaited=True,
+        ),
     ]
 }
 #: The grant key of the scenarios (its seed), and another one that forges (fictional, the scenarios' own).
@@ -308,7 +363,17 @@ def hello(schema: int = 1) -> dict[str, Any]:
         "versions": [1],
         "platforms": ["switch"],
         "account": {"state": "active", "scopes": ["library", "saves"], "bound": True},
-        "features": {"library": 1, "homebrew": 1, "pairing": 1, "signatures": 1, "events": 1, "peers": 1, "saves": 1},
+        "features": {
+            "library": 1,
+            "homebrew": 1,
+            "pairing": 1,
+            "signatures": 1,
+            "events": 1,
+            "peers": 1,
+            "saves": 1,
+            "messages": 1,
+            "pickups": 1,
+        },
         "auth": {"bearer_only": True, "skew": 300},
         "peers": {"key": base64.b64encode(ed25519.public_key(GRANT_SEED)).decode(), "grant_lifetime": 600},
         "limits": {"page_size": 1000, "heartbeat": 15, "event_streams": 2, "wait": 60},
@@ -331,6 +396,76 @@ def app(name: str = "Frostline Tales", **changes: Any) -> dict[str, Any]:
     }
     doc.update(changes)
     return doc
+
+
+def message_picture() -> bytes:
+    """A grey PNG of 128x72, made here."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    header = (128).to_bytes(4, "big") + (72).to_bytes(4, "big") + b"\x08\0\0\0\0"
+    rows = zlib.compress((b"\0" + b"\x80" * 128) * 72)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", rows) + chunk(b"IEND", b"")
+
+
+def messages() -> dict[str, Any]:
+    """The page of messages of message-image."""
+    picture = message_picture()
+    items = []
+    for name in ("m_right", "m_bytes", "m_long", "m_wide", "m_redirect", "m_elsewhere"):
+        image = {
+            "url": f"{BASE}/v1/messages/images/{name}",
+            "sha256": hashlib.sha256(picture).hexdigest(),
+            "type": "image/png",
+            "width": 1280 if name == "m_wide" else 128,
+            "height": 72,
+            "size": len(picture),
+        }
+        if name == "m_elsewhere":
+            image["url"] = "http://192.0.2.10/image"
+        items.append(
+            {
+                "id": name,
+                "from": "server",
+                "created": "2026-12-22T18:00:00Z",
+                "body": "Frostline Tales 1.3.0 is here.",
+                "level": "info",
+                "read": False,
+                "image": image,
+            }
+        )
+    return {"schema": 1, "items": items, "total": len(items), "next": None, "unread": len(items)}
+
+
+def pickups() -> dict[str, Any]:
+    """The page of `pickups-hostile`: pk_right among those nothing is done for."""
+
+    def one(pickup_id: str, **changes: Any) -> dict[str, Any]:
+        doc = {
+            "id": pickup_id,
+            "platform": "switch",
+            "title_id": "0100ABCD00010000",
+            "name": "Frostline Tales",
+            "console": "d_me",
+            "state": "waiting",
+            "by": "Lea's phone",
+            "created": "2026-12-24T09:12:00Z",
+            "updated": "2026-12-24T09:12:00Z",
+        }
+        return {k: v for k, v in {**doc, **changes}.items() if v is not None}
+
+    items: list[Any] = [
+        one("pk_no_title", title_id=None),
+        one("pk_path", title_id="../../v1/account"),
+        one("pk_web", platform="web", title_id="x"),
+        one("pk_state", state="launch"),
+        one("pk_queued", state="queued"),
+        one("pk_other", console="d_other"),
+        "pk_text",
+        one("pk_right"),
+    ]
+    return {"schema": 1, "items": items, "total": len(items), "next": None}
 
 
 def manifest_entry(path: str, data: bytes = b"lamp") -> dict[str, Any]:
@@ -435,8 +570,8 @@ class Handler(BaseHTTPRequestHandler):
     def doc(self, doc: Any, status: int = 200) -> None:
         self.send(status, json.dumps(doc).encode())
 
-    def problem(self, status: int, code: str, **headers: str) -> None:
-        doc = {"schema": 1, "type": "about:blank", "title": code, "status": status, "code": code}
+    def problem(self, status: int, code: str, more: dict[str, Any] | None = None, /, **headers: str) -> None:
+        doc = {"schema": 1, "type": "about:blank", "title": code, "status": status, "code": code, **(more or {})}
         self.send(status, json.dumps(doc).encode(), "application/problem+json", **headers)
 
     def answer(self) -> None:
@@ -464,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
             self.grant()
         elif path == f"{BASE}/v1/events":
             self.events()
+        elif path.startswith("/source/"):
+            self.source(path.rsplit("/", 1)[1])
         elif path == "/mirror/f_frost":
             self.send(200, bytes(len(FILE)), "application/octet-stream")
         elif path == f"{BASE}/v1/apps":
@@ -474,6 +611,14 @@ class Handler(BaseHTTPRequestHandler):
             self.file()
         elif scenario == "upload-chunk-size" and self.upload():
             return
+        elif scenario == "pickups-hostile" and path == f"{BASE}/v1/pickups":
+            self.doc(pickups())
+        elif scenario == "message-image" and path == f"{BASE}/v1/messages":
+            self.doc(messages())
+        elif scenario == "message-image" and path.startswith(f"{BASE}/v1/messages/images/"):
+            self.message_image(path.rsplit("/", 1)[1])
+        elif path.startswith("/elsewhere/"):
+            self.send(200, message_picture(), "image/png")
         elif path == f"{BASE}/v1/pairing" and self.command == "POST":
             elsewhere = "https://192.0.2.10" if scenario == "pairing-elsewhere" else ""
             host = f"http://{self.headers.get('Host') or '127.0.0.1'}"
@@ -494,6 +639,17 @@ class Handler(BaseHTTPRequestHandler):
             )
         else:
             self.problem(404, "not_found")
+
+    def message_image(self, name: str) -> None:
+        picture = message_picture()
+        if name == "m_redirect":
+            self.send(302, b"", Location="/elsewhere/image")
+        elif name == "m_bytes":
+            self.send(200, picture[:-1] + bytes([picture[-1] ^ 1]), "image/png")
+        elif name == "m_long":
+            self.send(200, picture + bytes(1 << 20), "image/png")
+        else:
+            self.send(200, picture, "image/png")
 
     def upload(self) -> bool:
         """upload-chunk-size: the start of an upload (POST), its state (HEAD), and a chunk (PATCH, never to come)."""
@@ -534,7 +690,37 @@ class Handler(BaseHTTPRequestHandler):
         seed = FORGER_SEED if scenario == "forged-grant" else GRANT_SEED
         grant = make_grant(seed, UID, FILE_SHA256, len(FILE), exp)
         expires = datetime.fromtimestamp(exp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.doc({"schema": 1, "sha256": FILE_SHA256, "size": len(FILE), "grant": grant, "expires": expires})
+        doc = {"schema": 1, "sha256": FILE_SHA256, "size": len(FILE), "grant": grant, "expires": expires}
+        if scenario == "sources-hostile":
+            host = self.headers.get("Host") or "127.0.0.1"
+            doc["sources"] = [
+                {"url": f"http://192.0.2.10/blobs/sha256/{FILE_SHA256}"},
+                {"url": f"https://{host}/source/spki", "spki": "4A" * 32},
+                *({"url": f"http://{host}/source/{name}"} for name in ("moved", "half", "other")),
+            ]
+        self.doc(doc)
+
+    def source(self, name: str) -> None:
+        """A mirror of sources-hostile: a redirect, an answer cut half-way, or other bytes than the file's."""
+        if name == "moved":
+            self.send(302, b"", Location="/elsewhere/f_frost")
+            return
+        start, end = 0, len(FILE) - 1
+        wanted = self.headers.get("Range") or ""
+        if wanted.startswith("bytes="):
+            first, _, last = wanted[6:].partition("-")
+            start, end = int(first or 0), min(int(last or end), end)
+        body = FILE[start : end + 1] if name == "half" else bytes(end - start + 1)
+        headers = {"Content_Range": f"bytes {start}-{end}/{len(FILE)}"} if wanted else {}
+        status = 206 if wanted else 200
+        if name == "half":
+            half = body[: len(body) // 2]
+            self.send(status, half, "application/octet-stream", length=str(len(body)), **headers)
+            self.close_connection = True
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            return
+        self.send(status, body, "application/octet-stream", **headers)
 
     def events(self) -> None:
         """A stream: retry, ready, then (oversized-event) one event of 64 KiB of data, then the end."""
@@ -609,6 +795,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def file(self) -> None:
         scenario = self.server.scenario
+        if scenario == "later-for-ever":
+            self.send(429, b"", Retry_After="999999999", Lantern_Pace="limited;for=60" + ";a=1" * 72)
+            return
+        if scenario == "maintenance-hostile":
+            said = {
+                "active": True,
+                "start": "2026-12-28T21:00:00Z",
+                "end": "2001-01-01T00:00:00Z",
+                "text": "x" * 3000,
+                "open": ["library", *(f"family_{i}" for i in range(32))],
+                "retry": 0,
+            }
+            self.problem(503, "maintenance", {"maintenance": said}, Retry_After="0")
+            return
+        if scenario == "queue-hostile":
+            place = {"state": "waiting", "position": -1, "wait": "6 minutes", "retry": 0, "keep": 1, "priority": "yes"}
+            self.problem(503, "queued", {"queue": {**place, "passes": 100000}}, Retry_After="soon")
+            return
         digest = "sha-256=:" + base64.b64encode(hashlib.sha256(FILE).digest()).decode() + ":"
         data = FILE
         if scenario == "bad-digest":
@@ -744,8 +948,10 @@ class HostileServer:
         }
 
 
-def scenarios() -> Iterator[dict[str, Any]]:
+def scenarios(*, every: bool = False) -> Iterator[dict[str, Any]]:
     for s in SCENARIOS.values():
+        if s.awaited and not every:
+            continue
         yield {"name": s.name, "what": s.what, "expect": s.expect, "tls": s.tls}
 
 
@@ -753,12 +959,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("scenario", nargs="?", help="the scenario to serve")
     parser.add_argument("--list", action="store_true", help="list the scenarios, as JSON, and exit")
+    parser.add_argument("--all", action="store_true", help="with --list, those some libraries do not have yet too")
     parser.add_argument("--port", type=int, default=0, help="TCP port on 127.0.0.1 (0: any)")
     parser.add_argument("--tls", action="store_true", help="serve over TLS (the TLS scenarios always do)")
     parser.add_argument("--rotate-after", type=int, default=1, help="key-changed: connections before the new key")
     args = parser.parse_args(argv)
     if args.list:
-        print(json.dumps(list(scenarios()), indent=1))
+        print(json.dumps(list(scenarios(every=args.all)), indent=1))
         return 0
     if not args.scenario:
         parser.error("name a scenario, or --list")

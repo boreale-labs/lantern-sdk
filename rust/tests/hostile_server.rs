@@ -3,8 +3,9 @@
 //! (`python/tools/hostile_server.py`), started from its command line as any
 //! language's CI does: for each one, the client refuses what it must, and
 //! sends nothing it must not. The scenarios are read from the server's
-//! `--list`: each one listed has its test here, and a scenario this file has
-//! no test for fails by its name, what it does and what a client must do
+//! `--list`: each one listed has its test here, as have those some languages
+//! are still awaited for (`--list --all`) that this file knows, and a scenario
+//! this file has no test for fails by its name, what it does and what a client must do
 //! (`every_scenario_of_the_hostile_server_is_tested`).
 //!
 //! It needs a Python with the `cryptography` package (`LANTERN_PYTHON` names
@@ -22,21 +23,23 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lantern_protocol::client::{
-    AppsOptions, Client, ClientOptions, Entropy, EventsOptions, Source, Sources,
+    AdminList, AppsOptions, Client, ClientOptions, Entropy, EventsOptions, Heard, PaceWatch,
+    Source, Sources,
 };
 use lantern_protocol::download::FileSink;
 use lantern_protocol::error::Error;
-use lantern_protocol::generated::models::{App, Homebrew};
+use lantern_protocol::generated::models::{App, Homebrew, QueuePlace};
 use lantern_protocol::homebrew::{plan_install, signature_ok};
-use lantern_protocol::http_transport::{HttpOptions, HttpTransport};
+use lantern_protocol::http_transport::{HttpMirrors, HttpOptions, HttpTransport};
 use lantern_protocol::peers::Peer;
 use lantern_protocol::problem::ProblemKind;
 use lantern_protocol::signatures::DeviceKey;
+use lantern_protocol::sources::MirrorMemory;
 use lantern_protocol::static_library::{FolderSource, StaticLibrary, TransportSource};
 use serde::Deserialize;
 
@@ -95,6 +98,13 @@ fn python() -> Option<String> {
 
 fn tool() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/tools/hostile_server.py")
+}
+
+fn options() -> ClientOptions {
+    let mut options = ClientOptions::new(Arc::new(Counter(AtomicU8::new(1))));
+    options.platform = Some("switch".to_owned());
+    options.timeout = Duration::from_secs(20);
+    options
 }
 
 impl Hostile {
@@ -169,9 +179,16 @@ impl Hostile {
         pinned: bool,
         token: bool,
     ) -> Client<HttpTransport> {
-        let mut options = ClientOptions::new(Arc::new(Counter(AtomicU8::new(1))));
-        options.platform = Some("switch".to_owned());
-        options.timeout = Duration::from_secs(20);
+        self.client_of(options(), key, pinned, token)
+    }
+
+    fn client_of(
+        &self,
+        options: ClientOptions,
+        key: Option<DeviceKey>,
+        pinned: bool,
+        token: bool,
+    ) -> Client<HttpTransport> {
         let mut client = Client::new(&self.scenario.url, self.transport(pinned), options).unwrap();
         if token {
             client.set_token(Some(&self.scenario.token), key).unwrap();
@@ -226,6 +243,9 @@ fn case(name: &str) -> Option<fn(&str)> {
         "manifest-too-long" => manifest_too_long,
         "bad-digest" | "wrong-bytes" | "extra-bytes" => refused_download,
         "truncated" => truncated,
+        "later-for-ever" => later_for_ever,
+        "maintenance-hostile" => maintenance_hostile,
+        "queue-hostile" => queue_hostile,
         "wrong-content-range" => wrong_content_range,
         "small-order-key" => small_order_key,
         "expired-challenge" | "replayed-challenge" => challenges,
@@ -240,6 +260,8 @@ fn case(name: &str) -> Option<fn(&str)> {
         "public-peer" => public_peer,
         "static-newer-schema" => static_newer_schema,
         "upload-chunk-size" => upload_chunk_size,
+        "message-image" => message_image,
+        "sources-hostile" => sources_hostile,
         _ => return None,
     })
 }
@@ -347,6 +369,127 @@ fn refused_download(name: &str) {
         !dest.exists() && !part(&dest).exists(),
         "something of the refused file is kept"
     );
+}
+
+/// Nobody waits for thirty years: the application is told, and nothing is written.
+fn later_for_ever(name: &str) {
+    struct Never;
+    impl PaceWatch for Never {
+        fn heard(&self, heard: &Heard<'_>) {
+            panic!("{heard:?}");
+        }
+        fn pause(&self, _: Duration) -> bool {
+            panic!("the client waits");
+        }
+    }
+    let h = Hostile::start(name);
+    for watched in [false, true] {
+        let mut options = ClientOptions::new(Arc::new(Counter(AtomicU8::new(1))));
+        if watched {
+            options.pace = Some(Arc::new(Never));
+        }
+        let mut c = Client::new(&h.scenario.url, h.transport(false), options).unwrap();
+        c.set_token(Some(&h.scenario.token), None).unwrap();
+        let app = first_app(&mut c);
+        let dest = dir(name).join("frost.nsp");
+        let err = c.download_app(&app, &mut FileSink::new(&dest)).unwrap_err();
+        let Error::Problem(problem) = &err else {
+            panic!("{err:?}: {}", h.expect());
+        };
+        assert_eq!(problem.status, 429);
+        assert_eq!(problem.retry_after, Some(999_999_999));
+        assert_eq!(problem.pace, None, "a header past its limit");
+        assert!(!dest.exists() && !part(&dest).exists());
+        let asked = h.wait_for(1 + usize::from(watched));
+        let files = asked.iter().filter(|r| r.path == app.file).count();
+        assert_eq!(files, 1 + usize::from(watched), "{asked:?}");
+    }
+}
+
+/// A maintenance that is wrong everywhere is one, and nothing is forgotten (L-4.4-14, L-4.4-15).
+fn maintenance_hostile(name: &str) {
+    let h = Hostile::start(name);
+    let mut c = h.client();
+    let app = first_app(&mut c);
+    let dest = dir(name).join("frost.nsp");
+    for _ in 0..3 {
+        let err = c.download_app(&app, &mut FileSink::new(&dest)).unwrap_err();
+        let Error::Problem(problem) = &err else {
+            panic!("{err:?}: {}", h.expect());
+        };
+        assert_eq!(problem.kind, ProblemKind::InMaintenance, "{}", h.expect());
+        assert!((598..=600).contains(&problem.retry_after.unwrap()));
+        let said = problem.maintenance.as_ref().unwrap();
+        assert!(said.active && said.end.is_none() && said.text.is_none());
+        assert_eq!(said.open.as_deref(), Some(&[][..]));
+    }
+    // The user asks: it says nothing of a maintenance, so that calls go on.
+    c.handshake().unwrap();
+    assert_eq!(first_app(&mut c).id, app.id);
+    let asked = h.wait_for(5);
+    let count = |what: &str| asked.iter().filter(|r| r.path.contains(what)).count();
+    assert_eq!((count("/files/"), count("/apps")), (1, 2), "{asked:?}");
+    assert!(asked.iter().all(|r| r.authorization.is_some()), "{asked:?}");
+}
+
+/// Waits in the line, on a clock of the test's, until it was told three times.
+struct Waiting {
+    /// The milliseconds passed.
+    at: Arc<AtomicU64>,
+    told: Mutex<Vec<QueuePlace>>,
+}
+
+impl PaceWatch for Waiting {
+    fn heard(&self, _: &Heard<'_>) {}
+    fn pause(&self, time: Duration) -> bool {
+        let time = u64::try_from(time.as_millis()).unwrap();
+        self.at.fetch_add(time, Ordering::SeqCst);
+        true
+    }
+    fn can_wait(&self) -> bool {
+        true
+    }
+    fn queue(&self, place: &QueuePlace) -> bool {
+        let mut told = self.told.lock().unwrap();
+        told.push(place.clone());
+        told.len() < 3
+    }
+}
+
+/// A place in a line that is wrong everywhere is a wait of a minute, however
+/// often the app asks (L-25.5-2, L-25.5-5).
+fn queue_hostile(name: &str) {
+    let h = Hostile::start(name);
+    let at = Arc::new(AtomicU64::new(1_000_000));
+    let watch = Arc::new(Waiting {
+        at: Arc::clone(&at),
+        told: Mutex::default(),
+    });
+    let mut options = options();
+    options.pace = Some(Arc::clone(&watch) as _);
+    let clock = Arc::clone(&at);
+    options.clock =
+        Arc::new(move || Duration::from_millis(clock.load(Ordering::SeqCst)).as_secs_f64());
+    let mut c = h.client_of(options, None, false, true);
+    let app = first_app(&mut c);
+    let dest = dir(name).join("queue.nsp");
+    let err = c.download_app(&app, &mut FileSink::new(&dest)).unwrap_err();
+    let Error::Problem(problem) = &err else {
+        panic!("{err:?}: {}", h.expect());
+    };
+    assert_eq!(problem.kind, ProblemKind::Queued, "{}", h.expect());
+    assert_eq!(at.load(Ordering::SeqCst), 1_120_000);
+    let told = watch.told.lock().unwrap().clone();
+    assert_eq!(told.len(), 3);
+    for place in told {
+        let place = serde_json::to_value(place).unwrap();
+        let wait =
+            serde_json::json!({"state": "waiting", "retry": 60, "keep": 120, "priority": false});
+        assert_eq!(place, wait);
+    }
+    let asked = h.wait_for(5);
+    let files = asked.iter().filter(|r| r.path.contains("/files/")).count();
+    assert_eq!(files, 3, "{asked:?}");
 }
 
 fn truncated(name: &str) {
@@ -557,6 +700,35 @@ fn mirror_wrong_bytes(name: &str) {
     assert_eq!(sha256_of(&dest), app.sha256);
 }
 
+fn sources_hostile(name: &str) {
+    let h = Hostile::start(name);
+    let mut c = h.client();
+    let app = first_app(&mut c);
+    let dest = dir(name).join("frost.nsp");
+    let (mirrors, memory) = (HttpMirrors::default(), MirrorMemory::new());
+    let from = c
+        .download_app_via(
+            &app,
+            &mut FileSink::new(&dest),
+            &Sources::new().with_grant_sources(&mirrors, &memory),
+        )
+        .unwrap_or_else(|e| panic!("{e}: {}", h.expect()));
+    assert_eq!(from, Source::Server, "{}", h.expect());
+    assert_eq!(sha256_of(&dest), app.sha256);
+    let got = h.wait_for(1);
+    let asked: Vec<&Seen> = got
+        .iter()
+        .filter(|r| r.path.starts_with("/source/"))
+        .collect();
+    let paths: Vec<&str> = asked.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/source/moved", "/source/half", "/source/other"]);
+    for r in asked {
+        assert!(r.grant.is_some() && r.authorization.is_none(), "{r:?}");
+    }
+    assert!(!got.iter().any(|r| r.path.starts_with("/elsewhere/")));
+    assert_eq!(got.last().unwrap().path, app.file, "{got:?}");
+}
+
 fn mirror_url_injection(name: &str) {
     let h = Hostile::start(name);
     let mut c = h.client();
@@ -652,6 +824,32 @@ fn static_newer_schema(name: &str) {
     );
 }
 
+fn message_image(name: &str) {
+    let h = Hostile::start(name);
+    let mut c = h.client();
+    let page = c.messages(&AdminList::default()).unwrap();
+    assert_eq!(page.items.len(), 6);
+    for message in &page.items {
+        assert!(!message.body.is_empty(), "{}", message.id);
+        let image = c.message_image(message.image.as_ref().unwrap()).unwrap();
+        // the image of `m_right` alone, and no error for the others
+        assert_eq!(
+            image.is_some(),
+            message.id == "m_right",
+            "{}: {}",
+            message.id,
+            h.expect()
+        );
+    }
+    // the handshake, the page, and the five images of this origin
+    let seen = h.wait_for(7);
+    assert!(
+        seen.iter().all(|r| !r.path.starts_with("/elsewhere/")),
+        "{seen:?}: {}",
+        h.expect()
+    );
+}
+
 #[derive(Deserialize)]
 struct Listed {
     name: String,
@@ -670,14 +868,22 @@ fn every_scenario_of_the_hostile_server_is_tested() {
         eprintln!("LANTERN_PYTHON is not set: no hostile server to start");
         return;
     };
-    let output = Command::new(python)
-        .arg(tool())
-        .arg("--list")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let listed: Vec<Listed> = serde_json::from_slice(&output.stdout).unwrap();
+    let list = |more: &[&str]| -> Vec<Listed> {
+        let mut command = Command::new(&python);
+        let output = command.arg(tool()).arg("--list").args(more).output();
+        let output = output.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let mut listed = list(&[]);
     assert!(!listed.is_empty(), "the server lists no scenario");
+    // those awaited in some languages (`--all`), when they have their test here
+    for awaited in list(&["--all"]) {
+        if case(&awaited.name).is_some() && listed.iter().all(|s| s.name != awaited.name) {
+            listed.push(awaited);
+        }
+    }
+    assert!(listed.iter().any(|s| s.name == "message-image"));
     // a scenario this file has no test for fails by its name, what it does and what a client must do
     let missing: Vec<String> = listed
         .iter()

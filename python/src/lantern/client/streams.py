@@ -12,7 +12,8 @@ silent twice `limits.heartbeat`, or after `shutdown`: it waits the server's
 resumes after the last id it read. A server that no longer knows that id
 (410) raises Gone: the app reads again what it shows, and iterates again,
 which connects without an id. Too many streams (429) waits Retry-After.
-Every other refusal raises its error. An event of a type this library does
+In maintenance, a server that closes its streams (SPEC.md § 4.4) is asked again when it
+said, its handshake first. Every other refusal raises its error. An event of a type this library does
 not know, or of a newer schema, is skipped (L-18.1-5); a line or an event
 beyond § 13's bounds raises DocumentError and closes the stream.
 """
@@ -27,9 +28,9 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from lantern._base import LanternError
-from lantern.client.core import ERROR_BODY, retry_signature
+from lantern.client.core import ERROR_BODY, ClientCore, retry_signature
 from lantern.client.transport import AsyncResponse, Request, Response
-from lantern.errors import Gone, ProblemError, SlowDown, TransportError, UnexpectedResponse
+from lantern.errors import Gone, InMaintenance, ProblemError, SlowDown, TransportError, UnexpectedResponse
 from lantern.events import (
     DEFAULT_RETRY,
     MAX_RETRY,
@@ -57,8 +58,8 @@ def _waits_on(error: ProblemError) -> bool:
 class _State:
     """What a stream keeps across its connections."""
 
-    def __init__(self, since: str | None) -> None:
-        self.last_id = since
+    def __init__(self, core: ClientCore, since: str | None) -> None:
+        self.core, self.last_id = core, since
         self.retry = DEFAULT_RETRY
         self.backoff = Backoff()
         self.pending: deque[ServerEvent] = deque()
@@ -78,6 +79,7 @@ class _State:
             event = read_event(raw)
             if event is None:
                 continue
+            self.core.announced(event)
             if event.event == "ready":
                 self.backoff.reset()
             if event.event == "shutdown":
@@ -121,7 +123,7 @@ class EventStream(Iterator[ServerEvent]):
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.client, self.platform, self.reconnect, self.sleep = client, platform, reconnect, sleep
-        self._state = _State(since)
+        self._state = _State(client.core, since)
         self._response: Response | None = None
         self._chunks: Iterator[bytes] | None = None
 
@@ -182,8 +184,15 @@ class EventStream(Iterator[ServerEvent]):
 
     def _connect(self) -> None:
         client, state = self.client, self._state
-        if client.core.base is None:
-            client.handshake()
+        try:
+            if client.core.base is None:
+                client.handshake()
+            client._enter("events")
+        except InMaintenance as e:
+            if not self.reconnect:
+                raise
+            state.refused(e)
+            return
         hello = client.core.hello
         timeout = read_timeout(hello.limits.heartbeat if hello is not None and hello.limits is not None else None)
         for attempt in range(2):
@@ -206,7 +215,7 @@ class EventStream(Iterator[ServerEvent]):
                 return
             body = _read_error(response)
             response.close()
-            error = client.core.error("events", response.status, response.headers, body)
+            error = client.core.refusal("events", response.status, response.headers, body)
             if isinstance(error, ProblemError) and retry_signature(client.core, error, request, attempt):
                 continue
             if isinstance(error, ProblemError) and self.reconnect and _waits_on(error):
@@ -245,7 +254,7 @@ class AsyncEventStream(AsyncIterator[ServerEvent]):
         sleep: Callable[[float], Any] = asyncio.sleep,
     ) -> None:
         self.client, self.platform, self.reconnect, self.sleep = client, platform, reconnect, sleep
-        self._state = _State(since)
+        self._state = _State(client.core, since)
         self._response: AsyncResponse | None = None
         self._chunks: AsyncIterator[bytes] | None = None
 
@@ -305,8 +314,15 @@ class AsyncEventStream(AsyncIterator[ServerEvent]):
 
     async def _connect(self) -> None:
         client, state = self.client, self._state
-        if client.core.base is None:
-            await client.handshake()
+        try:
+            if client.core.base is None:
+                await client.handshake()
+            await client._enter("events")
+        except InMaintenance as e:
+            if not self.reconnect:
+                raise
+            state.refused(e)
+            return
         hello = client.core.hello
         timeout = read_timeout(hello.limits.heartbeat if hello is not None and hello.limits is not None else None)
         for attempt in range(2):
@@ -332,7 +348,7 @@ class AsyncEventStream(AsyncIterator[ServerEvent]):
             except LanternError:
                 body = b""
             await response.close()
-            error = client.core.error("events", response.status, response.headers, body)
+            error = client.core.refusal("events", response.status, response.headers, body)
             if isinstance(error, ProblemError) and retry_signature(client.core, error, request, attempt):
                 continue
             if isinstance(error, ProblemError) and self.reconnect and _waits_on(error):

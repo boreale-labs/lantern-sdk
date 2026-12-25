@@ -34,6 +34,12 @@ type Problem struct {
 	Detail string
 	// Header is added to the response (Retry-After, Allow, WWW-Authenticate, Content-Range).
 	Header http.Header
+	// Language is the Detail's, ProblemLanguage when empty.
+	Language string
+	// Maintenance is the server's, for the code `maintenance` (SPEC.md § 4.4): Server.CheckOpen gives it.
+	Maintenance *lantern.Maintenance
+	// Queue is where the caller's device stands, for the code `queued` (SPEC.md § 25.1).
+	Queue *lantern.QueuePlace
 }
 
 // NewProblem is an error with status and code, and detail for people.
@@ -50,6 +56,13 @@ func (p *Problem) Error() string {
 	return s
 }
 
+func (p *Problem) language() string {
+	if p.Language == "" {
+		return ProblemLanguage
+	}
+	return p.Language
+}
+
 // Document is the problem document (SPEC.md § 12).
 func (p *Problem) Document() lantern.Problem {
 	title := p.Title
@@ -57,8 +70,8 @@ func (p *Problem) Document() lantern.Problem {
 		title = titles[p.Status]
 	}
 	kind := problemType + strings.ReplaceAll(p.Code, "_", "-")
-	language := ProblemLanguage
-	doc := lantern.Problem{Schema: lantern.Schema, Type: &kind, Status: int64(p.Status), Code: p.Code, Language: &language}
+	language := p.language()
+	doc := lantern.Problem{Schema: lantern.Schema, Type: &kind, Status: int64(p.Status), Code: p.Code, Language: &language, Maintenance: p.Maintenance, Queue: p.Queue}
 	if title != "" {
 		doc.Title = &title
 	}
@@ -75,7 +88,7 @@ func NotFound(detail string) *Problem { return NewProblem(404, "not_found", deta
 // Gone is the 410 for something that expired: a file id, a cursor.
 func Gone(detail string) *Problem { return NewProblem(410, "gone", detail) }
 
-// Unavailable is the 503 of a server that scans or is in maintenance, with Retry-After in seconds.
+// Unavailable is the 503 of a server that scans, say, with Retry-After in seconds.
 func Unavailable(detail string, retryAfter int) *Problem {
 	p := NewProblem(503, "unavailable", detail)
 	if retryAfter > 0 {
@@ -104,6 +117,10 @@ func methodNotAllowed(allowed []string) *Problem {
 
 // writeProblem answers a request with an error: the document, never a 2xx, no body for a HEAD.
 func (s *Server) writeProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
+	answerProblem(w, r, p)
+}
+
+func answerProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 	body, err := json.Marshal(p.Document())
 	if err != nil {
 		body = []byte(`{"schema":1,"status":500,"code":"internal"}`)
@@ -115,7 +132,7 @@ func (s *Server) writeProblem(w http.ResponseWriter, r *http.Request, p *Problem
 		h[http.CanonicalHeaderKey(k)] = v
 	}
 	h.Set("Content-Type", "application/problem+json")
-	h.Set("Content-Language", ProblemLanguage)
+	h.Set("Content-Language", p.language())
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(p.Status)
 	if r.Method != http.MethodHead {

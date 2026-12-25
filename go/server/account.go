@@ -19,7 +19,8 @@ func (s *Server) deviceKeeper() DeviceKeeper {
 }
 
 // RevokeDevice revokes a device's token at once: its next request gets 401 and its streams end (L-5.8-6). It is noted
-// in its account's activity. A server's own pages call it, rather than Accounts.Revoke; false when there is no such
+// in its account's activity, and the telemetry it sent goes, as if all of it was stopped (L-5.10-33). A server's own
+// pages call it, rather than Accounts.Revoke; false when there is no such
 // device.
 func (s *Server) RevokeDevice(ctx context.Context, deviceID string) (bool, error) {
 	devices, err := s.accounts.Devices(ctx, "")
@@ -32,9 +33,12 @@ func (s *Server) RevokeDevice(ctx context.Context, deviceID string) (bool, error
 	}
 	if i := slices.IndexFunc(devices, func(d Device) bool { return d.ID == deviceID }); i >= 0 {
 		s.noteActivity(ctx, devices[i].User, deviceID, devices[i].Name, StoredActivity{Kind: "signed_out"})
+		if s.telemetry != nil {
+			err = s.telemetry.deviceGone(ctx, devices[i].User, deviceID)
+		}
 	}
 	s.wakeStreams()
-	return true, nil
+	return true, err
 }
 
 // me is the caller's account, and its devices, as they are now; which of them it is calling with.
@@ -92,6 +96,15 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) *Problem 
 		}
 		doc.Totals.Saves = ptr(int64(len(saves)))
 	}
+	if s.allow(c, "app_backups") == nil {
+		s.appBackupsMu.Lock()
+		backups, err := s.appBackups.Backups(r.Context(), c.name)
+		s.appBackupsMu.Unlock()
+		if err != nil {
+			return s.fail(r, err)
+		}
+		doc.Totals.AppBackups = ptr(int64(len(backups)))
+	}
 	if s.allow(c, "requests") == nil {
 		s.requestsMu.Lock()
 		requests, err := s.requests.Requests(r.Context(), c.name)
@@ -103,15 +116,59 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) *Problem 
 	}
 	if s.allow(c, "messages") == nil {
 		s.messagesMu.Lock()
-		seen, unread, err := s.messageCountsLocked(r.Context(), c.name)
+		n, err := s.messageCountsLocked(r.Context(), c.name)
+		shares := false
+		if err == nil {
+			shares, err = s.messages.SharesViews(r.Context(), c.name)
+		}
 		s.messagesMu.Unlock()
 		if err != nil {
 			return s.fail(r, err)
 		}
-		doc.Totals.Messages, doc.Totals.Unread = &seen, &unread
+		doc.Totals.Messages, doc.Totals.Unread = &n.all, &n.unread
+		parts := s.MessageParts()
+		if parts.Quiet {
+			doc.Totals.UnreadQuiet = &n.quiet
+		}
+		if parts.Views {
+			doc.Views = &shares
+		}
+	}
+	if s.allow(c, "telemetry") == nil {
+		entries, err := s.telemetry.Entries(r.Context(), c.name, "")
+		if err != nil {
+			return s.fail(r, err)
+		}
+		doc.Totals.Telemetry = ptr(int64(len(entries)))
 	}
 	s.writeJSON(w, r, http.StatusOK, doc)
 	return nil
+}
+
+// handleAccountUpdate is PATCH <base>/v1/account: whether the account says which messages it saw (SPEC.md § 5.9), which
+// it alone sets (L-5.9-53). It answers as GET.
+func (s *Server) handleAccountUpdate(w http.ResponseWriter, r *http.Request) *Problem {
+	if _, p := query(r); p != nil {
+		return p
+	}
+	doc, p := adminDocument[lantern.AccountUpdate](r, "A change is {schema, views}, true or false.")
+	if p != nil {
+		return p
+	}
+	s.messagesMu.Lock()
+	offered := s.MessageParts().Views
+	var err error
+	if offered || !doc.Views {
+		err = s.messages.ShareViews(r.Context(), callerOf(r).name, doc.Views)
+	}
+	s.messagesMu.Unlock()
+	if err != nil {
+		return s.fail(r, err)
+	}
+	if doc.Views && !offered {
+		return NewProblem(403, "forbidden", "This server does not keep which messages were seen.")
+	}
+	return s.handleAccount(w, r)
 }
 
 // handleAccountDevices is GET <base>/v1/account/devices: the account's devices, the last paired first.

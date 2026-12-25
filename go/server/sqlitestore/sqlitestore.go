@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-// Package sqlitestore keeps what a server holds in SQLite files: Activity is the server.ActivityStore and Messages the
-// server.MessageStore that survive a restart. The files are those of the Python, TypeScript and Rust libraries: a
-// server may be written again in another language and keep its own.
+// Package sqlitestore keeps what a server holds in SQLite files that survive a restart: Accounts is the server.Accounts
+// (its devices and its invitations with it), Requests the server.RequestStore, Sync the server.SyncStore, Activity the
+// server.ActivityStore, Messages the server.MessageStore, Telemetry the server.TelemetryStore, Offline the
+// server.OfflineStore, Events the server.EventStore, and Journal the server.ChangeLog of a server.MemoryLibrary. The files are those of the Python
+// library, and of the others that have such a store (but the TypeScript library's events, which have a layout of their
+// own): a server may be written again in another language and keep its own. Save backups are files of their own:
+// server.FileSaves keeps them in a folder.
 //
 // A file is made readable by its owner alone (on Unix), and carries the schema it was written with (`user_version`):
 // one of a newer version is refused (SchemaError) and left as it is.
@@ -21,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +36,7 @@ import (
 
 // SchemaError is a file written by a newer version, whose schema this one does not know: it is left as it is.
 type SchemaError struct {
-	// What is what the file keeps: `activity` or `messages`.
+	// What is what the file keeps: `accounts`, `activity`, `events`, `journal`, `messages`, `offline`, `requests`, `sync` or `telemetry`.
 	What string
 	// Found is the file's schema, Known the newest this version knows.
 	Found, Known int
@@ -51,9 +56,10 @@ const patience = 5 * time.Second
 // is kept even when it hung up. Hence no context.
 type file struct{ db *sql.DB }
 
-// open opens path, and makes the tables in a file that has none.
-func open(path, what string, schema int, tables string) (*file, error) {
-	dsn, err := address(path)
+// open opens path, and makes the tables in a file that has none. pragmas are what its connections are set to besides
+// every store's own, and write nothing.
+func open(path, what string, schema int, tables string, pragmas ...string) (*file, error) {
+	dsn, err := address(path, pragmas...)
 	if err != nil {
 		return nil, err
 	}
@@ -73,9 +79,15 @@ func open(path, what string, schema int, tables string) (*file, error) {
 	return f, nil
 }
 
+// synced is the pragma of a store whose commits each reach the disk.
+const synced = "synchronous(FULL)"
+
+// overwritten is the pragma of a store whose file keeps nothing of what is erased.
+const overwritten = "secure_delete(ON)"
+
 // address is the file as the driver opens it, with what each of its connections is set to. None of it writes: a file
 // of a newer version is still as it was when it is refused.
-func address(path string) (string, error) {
+func address(path string, pragmas ...string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -84,15 +96,18 @@ func address(path string) (string, error) {
 	if !strings.HasPrefix(abs, "/") {
 		abs = "/" + abs // C:/…
 	}
+	// One of each: the driver runs them in the order of their names, whatever the one here.
+	if !slices.Contains(pragmas, synced) {
+		// In WAL, NORMAL syncs at checkpoints, not at each commit: a crash may lose the last commits but never
+		// corrupts the file.
+		pragmas = append(pragmas, "synchronous(NORMAL)")
+	}
 	return (&url.URL{Scheme: "file", Path: abs, RawQuery: url.Values{
 		"_txlock": {"immediate"},
-		"_pragma": {
+		"_pragma": append([]string{
 			fmt.Sprintf("busy_timeout(%d)", patience.Milliseconds()),
-			// In WAL, NORMAL syncs at checkpoints, not at each commit: a crash may lose the last commits but never
-			// corrupts the file.
-			"synchronous(NORMAL)",
-			"foreign_keys(ON)", // an announcement's accounts go with it
-		},
+			"foreign_keys(ON)", // an announcement's accounts go with it, an account's devices with it
+		}, pragmas...),
 	}.Encode()}).String(), nil
 }
 
@@ -172,6 +187,16 @@ func (f *file) write(change func(tx *sql.Tx) error) error {
 		return errors.Join(err, tx.Rollback())
 	}
 	return tx.Commit()
+}
+
+// erase is write, once what it erased has left the write-ahead log too: another connection that reads puts that off, no
+// more. The file is opened with overwritten.
+func (f *file) erase(change func(tx *sql.Tx) error) error {
+	if err := f.write(change); err != nil {
+		return err
+	}
+	var busy, logged, moved int
+	return f.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logged, &moved)
 }
 
 // exec is one change, in a transaction of its own.

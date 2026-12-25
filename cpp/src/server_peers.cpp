@@ -2,8 +2,11 @@
 // the caller may read one file, and a peer checks it without asking anyone.
 #include <lantern/consoles.hpp>
 #include <lantern/ed25519.hpp>
+#include <lantern/mirrors.hpp>
 #include <lantern/peers.hpp>
 #include <lantern/sha256.hpp>
+#include <lantern/sources.hpp>
+#include <lantern/url.hpp>
 
 #include "server_internal.hpp"
 
@@ -47,6 +50,62 @@ std::expected<std::optional<std::uint64_t>, ProblemError> readable_size(const Se
     return std::optional<std::uint64_t> {};
 }
 
+bool on_private_network(std::string_view host) noexcept
+{
+    return is_private_host(host) || is_loopback_host(host);
+}
+
+// The sources to name (§ 19.7): those the app gives that a client can use (L-19.7-1), one at a private
+// address for a caller of a private network alone (L-19.7-4), which a proxy's address does not say, 8 at
+// most. A mirror is a hint: the app's failure to name them costs no grant.
+Vector<GrantSource> sources_of(const ServerState& state, const SourceQuery& query, bool shared)
+{
+    Vector<GrantSource> out(state.allocator);
+    auto named = state.sources->sources(query, state.allocator);
+    if (!named)
+        return out;
+    const bool near = !shared && on_private_network(query.address);
+    for (GrantSource& source : *named)
+    {
+        if (out.size() == sources_limit)
+            break;
+        if (!source_usable(source))
+        {
+            state.sources->left_out(source);
+            continue;
+        }
+        const auto url = split_url(source.url);
+        if (url && (near || !on_private_network(url->host)))
+            out.push_back(std::move(source));
+    }
+    return out;
+}
+
+void write_sources(json::Writer& w, std::span<const GrantSource> sources)
+{
+    w.key("sources");
+    w.begin_array();
+    for (const GrantSource& source : sources)
+    {
+        w.begin_object();
+        w.key("url");
+        w.string(source.url);
+        if (source.spki)
+        {
+            const auto spki = to_hex(*source.spki);
+            w.key("spki");
+            w.string(std::string_view(spki.data(), spki.size()));
+        }
+        if (!source.load.empty())
+        {
+            w.key("load");
+            w.string(source.load);
+        }
+        w.end_object();
+    }
+    w.end_array();
+}
+
 } // namespace
 
 Answer grant_route(
@@ -85,6 +144,20 @@ Answer grant_route(
     w.string(*grant);
     w.key("expires");
     w.string(utc_text(exp, state.allocator));
+    if (state.sources != nullptr)
+    {
+        const String address = plain_address(request.remote, state.allocator);
+        SourceQuery query;
+        query.sha256       = *sha256;
+        query.size         = *found;
+        query.platform     = platform->value_or(std::string_view {});
+        query.address      = address;
+        query.account      = caller.name;
+        query.device_id    = caller.device_id;
+        const auto sources = sources_of(state, query, request.remote_shared);
+        if (!sources.empty())
+            write_sources(w, sources);
+    }
     w.end_object();
     ServerResponse response = json_response(state, request, std::move(out), 200, false);
     response.headers.set("Cache-Control", "no-store");

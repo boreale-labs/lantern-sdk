@@ -149,7 +149,8 @@ class SectionSource(Protocol):
 
     def sections(self, languages: Sequence[str]) -> Iterable[Section]:
         """Every shelf, its title in the best of `languages` it has; LanternApp leaves out the apps a caller
-        does not see (another platform, a rating cap) and the shelves left empty."""
+        does not see (another platform, a rating cap) and the shelves left empty. A ranking (lantern.telemetry.RANKINGS)
+        is not a shelf to give here: LanternApp makes them, of what its telemetry's users agreed to."""
         ...
 
 
@@ -200,22 +201,29 @@ class CheatWriter(Protocol):
         ...
 
 
-_CUT: dict[str, bytes] = {}
+_CUT: dict[tuple[str, str], bytes] = {}
 _CUT_LOCK = threading.Lock()
 
 
-def cut_before(file: FileRef) -> bytes:
-    """The canonical chunk index of a file (SPEC.md § 22.1), made once for each SHA-256 in this process (the
-    last 64 are kept): cutting is the slow part of adding a file."""
+def cut_before(file: FileRef, alg: str = cdc.ALG) -> bytes:
+    """The canonical chunk index of a file (SPEC.md § 22.1), made once for each SHA-256 and chunker in this process
+    (the last 64 are kept): cutting is the slow part of adding a file. A file on disk is read a chunk at a time."""
+    key = file.sha256, alg
     with _CUT_LOCK:
-        raw = _CUT.get(file.sha256)
+        raw = _CUT.get(key)
     if raw is None:
-        data = file.data if file.data is not None else Path(file.path).read_bytes()
-        if len(data) != file.size:
+        if file.data is not None:
+            size, found = len(file.data), cdc.build_index(file.data, alg=alg)
+        else:
+            read = cdc.index_file(file.path, alg=alg)
+            if read.cdc is None:
+                raise ValueError(f"{file.path}: too large for a chunk index")
+            size, found = read.size, read.cdc
+        if size != file.size:
             raise ValueError(f"{file.path}: not the {file.size} bytes it was hashed with")
-        _, raw = cdc.build_index(data)
+        raw = found[1]
         with _CUT_LOCK:
-            _CUT[file.sha256] = raw
+            _CUT[key] = raw
             while len(_CUT) > 64:
                 _CUT.pop(next(iter(_CUT)))
     return raw
@@ -323,10 +331,16 @@ class MemoryLibrary:
         families: Iterable[str] = LIBRARY_FAMILIES,
         journal: bool | ChangeLog = True,
         deltas: tuple[int, int] | None = None,
+        chunker: str = cdc.ALG,
     ) -> None:
         """`deltas`: (min, max), the sizes in bytes of the files cut into chunks for differential updates
         (SPEC.md § 22; `DELTAS_MIN` and `DELTAS_MAX` are the reference server's); each app and package of such a
-        size carries `chunks`, and the family `deltas` is offered. None: no file is cut."""
+        size carries `chunks`, and the family `deltas` is offered. None: no file is cut. `chunker` cuts them:
+        chunks.ALG, whose chunks an update finds again in the older version, or chunks.FIXED (§ 22.4), which
+        costs no more than the SHA-256 and serves to check a file read from a mirror as it comes."""
+        if chunker not in cdc.ALGS:
+            raise ValueError(f"chunker is one of {', '.join(cdc.ALGS)}")
+        self.chunker = chunker
         self.base = base.rstrip("/")
         self.deltas = deltas
         self.families = frozenset(families) | ({"deltas"} if deltas is not None else frozenset())
@@ -372,9 +386,11 @@ class MemoryLibrary:
 
     def _cut(self, file: FileRef) -> ChunksRef | None:
         """The `chunks` of a file this library cuts (SPEC.md § 22.1), its index kept; None for a file it does not."""
-        if self.deltas is None or not self.deltas[0] <= file.size <= self.deltas[1] or cdc.size_for(file.size) is None:
+        if self.deltas is None or not self.deltas[0] <= file.size <= self.deltas[1]:
             return None
-        raw = cut_before(file)
+        if cdc.size_for(file.size, self.chunker) is None:
+            return None
+        raw = cut_before(file, self.chunker)
         with self._lock:
             self._indexes[file.sha256] = raw
         return ChunksRef.from_json(cdc.ref(f"{self.base}/v1/chunks/sha256/{file.sha256}", raw))

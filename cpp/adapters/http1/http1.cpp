@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace lantern::http1
 {
@@ -17,6 +19,7 @@ namespace
 constexpr std::size_t max_head       = std::size_t { 64 } * 1024;
 constexpr std::uint64_t max_chunk    = std::uint64_t { 1 } << 40U;
 constexpr std::size_t receive_buffer = std::size_t { 16 } * 1024;
+constexpr std::uint64_t body_piece   = std::uint64_t { 16 } * 1024;
 
 bool equal_ignoring_case(std::string_view a, std::string_view b) noexcept
 {
@@ -99,6 +102,23 @@ bool read_trailers(Stream& stream, std::string& buffer)
     }
 }
 
+// A body read a piece at a time (Request::source).
+Result<void> send_source(Stream& stream, UploadSource& source, std::uint64_t size)
+{
+    std::vector<char> piece(static_cast<std::size_t>(std::min<std::uint64_t>(size, body_piece)));
+    for (std::uint64_t at = 0; at < size;)
+    {
+        const std::span<char> part(
+            piece.data(), static_cast<std::size_t>(std::min<std::uint64_t>(size - at, piece.size())));
+        if (auto got = source.read(at, std::as_writable_bytes(part)); !got)
+            return got;
+        if (auto sent = stream.write(part); !sent)
+            return sent;
+        at += part.size();
+    }
+    return {};
+}
+
 std::span<const std::byte> bytes_of(std::string_view text) noexcept
 {
     return std::as_bytes(std::span(text.data(), text.size()));
@@ -111,9 +131,80 @@ std::span<const char> chars_of(std::string_view text) noexcept
 
 } // namespace
 
-Result<void> exchange(
-    Stream& stream, const UrlParts& url, const Request& request, ResponseHandler& handler, Persistence* keep)
+namespace
 {
+
+// Reads no more past the time a request has in all (Request::within), nor
+// when nothing whole came of the bytes that did for `patience`: headers, or
+// the line before a chunk, a byte at a time.
+class TimedStream final : public Stream
+{
+  public:
+    TimedStream(Stream& stream, std::chrono::milliseconds within, std::chrono::milliseconds patience) noexcept
+        : stream_(stream)
+        , patience_(patience)
+    {
+        if (within.count() > 0)
+            until_ = std::chrono::steady_clock::now() + within;
+    }
+    Result<void> write(std::span<const char> bytes) override { return stream_.write(bytes); }
+    Result<std::size_t> read(std::span<char> buffer) override
+    {
+        if (until_ && std::chrono::steady_clock::now() >= *until_)
+            return transport_error("the answer took longer than the request allows");
+        if (patience_.count() > 0 && useful_ && std::chrono::steady_clock::now() - *useful_ > patience_)
+            return transport_error("an answer that drips");
+        auto got = stream_.read(buffer);
+        if (got && *got != 0 && !useful_)
+            useful();
+        return got;
+    }
+    void useful() { useful_ = std::chrono::steady_clock::now(); }
+
+  private:
+    Stream& stream_;
+    std::chrono::milliseconds patience_;
+    std::optional<std::chrono::steady_clock::time_point> until_;
+    std::optional<std::chrono::steady_clock::time_point> useful_; // from the first byte on
+};
+
+// Tells the stream when something whole came: the headers, bytes of the body.
+class TimedHandler final : public ResponseHandler
+{
+  public:
+    TimedHandler(ResponseHandler& inner, TimedStream& stream) noexcept
+        : inner_(inner)
+        , stream_(stream)
+    {
+    }
+    bool on_status(std::uint16_t status) override
+    {
+        stream_.useful();
+        return inner_.on_status(status);
+    }
+    bool on_header(std::string_view name, std::string_view value) override
+    {
+        return inner_.on_header(name, value);
+    }
+    bool on_body(std::span<const std::byte> bytes) override
+    {
+        const bool more = inner_.on_body(bytes);
+        stream_.useful(); // the app's own time is not the server's
+        return more;
+    }
+
+  private:
+    ResponseHandler& inner_;
+    TimedStream& stream_;
+};
+
+} // namespace
+
+Result<void> exchange(Stream& connection, const UrlParts& url, const Request& request,
+    ResponseHandler& receiver, Persistence* keep)
+{
+    TimedStream stream(connection, request.within, request.patience);
+    TimedHandler handler(receiver, stream);
     if (keep != nullptr)
         *keep = {};
     std::string head;
@@ -132,11 +223,12 @@ Result<void> exchange(
         head.append(header.value);
         head.append("\r\n");
     }
-    if (!request.body.empty() || request.method == Method::post || request.method == Method::put
+    const std::uint64_t body_size = request.source != nullptr ? request.source_size : request.body.size();
+    if (body_size != 0 || request.method == Method::post || request.method == Method::put
         || request.method == Method::patch)
     {
         std::array<char, 24> length {};
-        const auto result = std::to_chars(length.data(), length.data() + length.size(), request.body.size());
+        const auto result = std::to_chars(length.data(), length.data() + length.size(), body_size);
         head.append("Content-Length: ");
         head.append(length.data(), result.ptr);
         head.append("\r\n");
@@ -146,7 +238,12 @@ Result<void> exchange(
 
     if (auto sent = stream.write(chars_of(head)); !sent)
         return sent;
-    if (!request.body.empty())
+    if (request.source != nullptr)
+    {
+        if (auto sent = send_source(stream, *request.source, request.source_size); !sent)
+            return sent;
+    }
+    else if (!request.body.empty())
     {
         const std::span<const char> body(
             reinterpret_cast<const char*>(request.body.data()), request.body.size());

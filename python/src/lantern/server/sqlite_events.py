@@ -11,6 +11,9 @@ and across a restart), and a process waiting for an event looks at the file ever
 that answers it, and `stop()` ends only that process's streams. The processes give the same `secret` to LanternApp,
 or one's `since` tokens are refused by the others.
 
+What is erased, the oldest events and those of an account deleted, is erased from the file too: its pages are
+overwritten, and its log emptied when an account goes.
+
 The change journal (`SqliteJournal`) is another thing: it answers `/v1/changes` for the library's own changes, and
 holds neither the events of requests, saves, pairings and sync, nor a wake for a stream.
 """
@@ -20,18 +23,22 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sqlite3
+import threading
 import time
 from collections.abc import Callable, Sequence
 
 from lantern._base import JSONObject
 from lantern._generated.models import Rating
 from lantern.server._sqlite import SqliteFile, StoreSchemaError
-from lantern.server.events import EventHub, LibraryChange, Recorded
+from lantern.server.events import EventHub, LibraryChange, NewEvent, Recorded, without_account
 
 __all__ = ["SCHEMA", "EventsSchemaError", "SqliteEventHub"]
 
 #: The schema this version writes (SQLite's `user_version`).
 SCHEMA = 1
+#: The seconds the file is still watched after the last wait of a stream or long poll in an event loop.
+WATCH = 5.0
 
 EventsSchemaError = StoreSchemaError
 
@@ -49,6 +56,10 @@ CREATE TABLE events (
     changes TEXT NOT NULL
 )
 """
+
+
+def _compact(data: JSONObject) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
 def _changes(changes: Sequence[LibraryChange]) -> str:
@@ -86,8 +97,8 @@ def _library_changes(text: str) -> tuple[LibraryChange, ...]:
 
 
 class SqliteEventHub(EventHub):
-    """The same hub as `EventHub` (`epoch`, `seq`, `floor`, `emit`, `after`, `wait`, the streams' slots), in a SQLite
-    file the processes of a server share."""
+    """The same hub as `EventHub` (`epoch`, `seq`, `floor`, `emit`, `emit_all`, `after`, `wait`, the streams' slots),
+    in a SQLite file the processes of a server share."""
 
     def __init__(self, path: str | os.PathLike[str], keep: int = 10000, poll: float = 0.2) -> None:
         if keep < 1:
@@ -96,12 +107,17 @@ class SqliteEventHub(EventHub):
             raise ValueError("poll is above 0")
         self.keep, self.poll = keep, poll
         self._file = SqliteFile(path, what="events", schema=SCHEMA, tables=_TABLES, sentinel="meta")
+        self._file.db.execute("PRAGMA secure_delete = ON").fetchall()
         with self._file.transaction() as db:
             db.execute("INSERT OR IGNORE INTO meta VALUES ('epoch', ?)", (secrets.token_hex(4),))
             db.execute("INSERT OR IGNORE INTO meta VALUES ('seq', '0')")
             db.execute("INSERT OR IGNORE INTO meta VALUES ('floor', '0')")
             self.epoch = str(db.execute("SELECT value FROM meta WHERE key = 'epoch'").fetchone()[0])
         self._open_streams()
+        self._closing = threading.Event()
+        self._watcher: threading.Thread | None = None
+        self._waiting = 0  # the waits in event loops, now
+        self._watched = 0.0  # when the last of them began or ended
 
     def _meta(self, key: str) -> int:
         with self._file.lock:
@@ -115,35 +131,30 @@ class SqliteEventHub(EventHub):
     def floor(self) -> int:
         return self._meta("floor")
 
-    def emit(
-        self,
-        event: str,
-        data: JSONObject,
-        token_of: Callable[[int], str],
-        *,
-        scope: str | None = None,
-        user: str | None = None,
-        platform: str | None = None,
-        title_id: str | None = None,
-        changes: Sequence[LibraryChange] = (),
-    ) -> Recorded:
+    def emit_all(self, events: Sequence[NewEvent], token_of: Callable[[int], str]) -> list[Recorded]:
+        if not events:
+            return []
         with self._file.transaction() as db:
-            seq = int(db.execute("SELECT value FROM meta WHERE key = 'seq'").fetchone()[0]) + 1
-            found = Recorded(seq, token_of(seq), event, data, scope, user, platform, title_id, tuple(changes))
-            db.execute(
+            last = int(db.execute("SELECT value FROM meta WHERE key = 'seq'").fetchone()[0])
+            found = [e.at(seq, token_of(seq)) for seq, e in enumerate(events, last + 1)]
+            db.executemany(
                 "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    seq,
-                    found.id,
-                    event,
-                    json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-                    scope,
-                    user,
-                    platform,
-                    title_id,
-                    _changes(changes),
-                ),
+                [
+                    (
+                        e.seq,
+                        e.id,
+                        e.event,
+                        _compact(e.data),
+                        e.scope,
+                        e.user,
+                        e.platform,
+                        e.title_id,
+                        _changes(e.changes),
+                    )
+                    for e in found
+                ],
             )
+            seq = found[-1].seq
             db.execute("UPDATE meta SET value = ? WHERE key = 'seq'", (str(seq),))
             if seq > self.keep:
                 cut = seq - self.keep
@@ -164,6 +175,50 @@ class SqliteEventHub(EventHub):
             for r in rows
         ]
 
+    def forget(self, user: str) -> None:
+        with self._file.transaction() as db:
+            db.execute("DELETE FROM events WHERE user = ?", (user,))
+            for position, text in db.execute("SELECT position, data FROM events WHERE event = 'message'").fetchall():
+                data = json.loads(text)
+                left = without_account(data, user)
+                if left is not data:
+                    db.execute("UPDATE events SET data = ? WHERE position = ?", (_compact(left), position))
+        self._file.empty_log()
+
+    async def changed_since(self, turn: int, timeout: float) -> None:
+        try:
+            self._watch()
+            await super().changed_since(turn, timeout)
+        finally:
+            with self.changed:
+                self._waiting -= 1
+                self._watched = time.monotonic()
+
+    def _watch(self) -> None:
+        """One thread reads the file for every stream and long poll that waits in an event loop, and wakes them at
+        what another process wrote. It ends when none has waited for a while."""
+        with self.changed:
+            self._waiting += 1
+            self._watched = time.monotonic()
+            if (self._watcher is None or not self._watcher.is_alive()) and not self._closing.is_set():
+                self._watcher = threading.Thread(target=self._follow, name="lantern-events", daemon=True)
+                self._watcher.start()
+
+    def _follow(self) -> None:
+        last = -1  # the first look always wakes: what came before it is not known
+        while not self._closing.wait(self.poll):
+            with self.changed:
+                if not self._waiting and time.monotonic() - self._watched > WATCH:
+                    self._watcher = None
+                    return
+            try:
+                seq = self.seq
+            except sqlite3.Error:  # a file busy for a moment: the next look says
+                continue
+            if seq != last:
+                last = seq
+                self.wake()
+
     def wait(self, seq: int, timeout: float) -> None:
         """Waits at most `timeout` seconds for an event after `seq` (of this process, at once; of another,
         within `poll`), or a wake."""
@@ -176,6 +231,11 @@ class SqliteEventHub(EventHub):
                 self.changed.wait(min(left, self.poll))
 
     def close(self) -> None:
+        self._closing.set()
+        with self.changed:
+            watcher = self._watcher
+        if watcher is not None:
+            watcher.join()
         self._file.close()
 
     def __enter__(self) -> SqliteEventHub:

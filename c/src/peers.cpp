@@ -45,6 +45,14 @@ class HeldFiles final : public lantern::HeldFiles
             return std::nullopt;
         return size;
     }
+    [[nodiscard]] std::optional<std::uint64_t> index_size_of(const lantern::Digest& sha256) override
+    {
+        std::uint64_t size = 0;
+        if (callbacks_.index_size_of == nullptr
+            || !callbacks_.index_size_of(callbacks_.user, sha256.data(), &size))
+            return std::nullopt;
+        return size;
+    }
 
   private:
     lantern_held_files_callbacks callbacks_;
@@ -194,7 +202,7 @@ struct lantern_peer_answer
 
     lantern_peer_answer(const lantern::PeerAnswer& given, lantern::Allocator allocator)
         : answer(given)
-        , body(given.body, allocator)
+        , body(given.document.empty() ? given.body : std::string_view(given.document), allocator)
         , texts(allocator)
     {
         const auto lines = answer.headers();
@@ -475,6 +483,12 @@ LANTERN_API void lantern_peer_gate_set_enabled(lantern_peer_gate* gate, bool ena
         gate->gate.set_enabled(enabled);
 }
 
+LANTERN_API void lantern_peer_gate_set_offline(lantern_peer_gate* gate, lantern_offline_holder* holder)
+{
+    if (gate != nullptr)
+        gate->gate.set_offline(offline_holder_of(holder));
+}
+
 LANTERN_API uint32_t lantern_peer_gate_active(const lantern_peer_gate* gate)
 {
     return gate == nullptr ? 0 : gate->gate.active();
@@ -494,6 +508,13 @@ LANTERN_API lantern_status lantern_peer_gate_handle(lantern_peer_gate* gate,
     in.range                         = text(r.range);
     in.if_range                      = text(r.if_range);
     in.remote_address                = text(r.remote_address);
+    in.host                          = text(r.host);
+    in.permit                        = text(r.permit);
+    in.proof                         = text(r.proof);
+    in.holder                        = text(r.holder);
+    in.signature_input               = text(r.signature_input);
+    in.signature                     = text(r.signature);
+    in.tls                           = r.tls;
     const lantern::PeerAnswer answer = gate->gate.handle(in);
     Resource* resource               = gate->memory;
     *out = box_new<lantern_peer_answer>(resource, answer, lantern::Allocator(resource));
@@ -524,6 +545,11 @@ LANTERN_API lantern_str lantern_peer_answer_body(const lantern_peer_answer* answ
 LANTERN_API bool lantern_peer_answer_serve(const lantern_peer_answer* answer)
 {
     return answer != nullptr && answer->answer.serve;
+}
+
+LANTERN_API bool lantern_peer_answer_index(const lantern_peer_answer* answer)
+{
+    return answer != nullptr && answer->answer.index;
 }
 
 LANTERN_API void lantern_peer_answer_sha256(const lantern_peer_answer* answer, uint8_t out[32])

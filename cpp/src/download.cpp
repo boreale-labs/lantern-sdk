@@ -191,7 +191,8 @@ Result<void> MemorySink::restart()
     return {};
 }
 
-Result<void> Client::download(const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
+Result<void> Client::download(
+    const DownloadTarget& target, DownloadState& state, DownloadSink& sink, const std::atomic<bool>* stop)
 {
     const SystemScope scope(*this);
     if (const auto said = scope.check(target); !said)
@@ -201,10 +202,51 @@ Result<void> Client::download(const DownloadTarget& target, DownloadState& state
         return std::unexpected(url.error());
     Call call;
     call.url = *url;
-    return transfer(call, target, state, sink);
+    return transfer(call, target, state, sink, stop);
 }
 
-Result<void> Client::transfer(
+Result<void> Client::transfer(const Call& base, const DownloadTarget& target, DownloadState& state,
+    DownloadSink& sink, const std::atomic<bool>* stop)
+{
+    detail::Later later;
+    // Only the bytes of an app or of a homebrew wait in the server's line (L-25.1-1)
+    const bool turns = !base.untrusted && queues() && family_at(base.url, true) == "library";
+    const Asker asker(line_);
+    Call asking  = base;
+    asking.asker = turns ? &asker : nullptr;
+    for (;;)
+    {
+        const std::uint64_t before = state.received;
+        if (turns && state.received != target.size)
+        {
+            // A maintenance that began meanwhile is the next answer's to say
+            if (const auto turn = wait_turn(asker, target.sha256, stop);
+                !turn && turn.error().code() != Code::maintenance)
+                return std::unexpected(turn.error());
+        }
+        auto done = transfer_once(asking, target, state, sink);
+        if (!done && turns && done.error().code() == Code::queued)
+            continue;
+        if (!done && !base.untrusted && done.error().code() == Code::maintenance)
+        {
+            if (auto over = wait_over(done.error(), family_at(base.url, true), target.sha256); !over)
+                return over;
+            continue;
+        }
+        if (done || base.untrusted || watch_ == nullptr)
+            return done;
+        if (state.received != before)
+            later = {};
+        const auto now = std::chrono::steady_clock::now();
+        later.until.reset(); // that wait is over
+        if (!later.asked(done.error(), last_pace_, now, longest_wait_))
+            return done;
+        if (!wait_for({ target.sha256, base.from, last_pace_, later.left(now) }))
+            return fail(Category::usage, "the download was stopped");
+    }
+}
+
+Result<void> Client::transfer_once(
     const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink)
 {
     if (state.received > target.size)
@@ -251,6 +293,7 @@ Result<void> Client::transfer(
     DownloadHandler handler(target, state, sink, max_error_body_, allocator_);
     Call call       = base;
     call.method     = Method::get;
+    call.file       = &target.sha256;
     call.accept     = base.untrusted ? std::string_view("*/*") : base.accept;
     call.extra      = std::span(extra.data(), extras);
     const auto sent = exchange(call, handler);
@@ -264,7 +307,8 @@ Result<void> Client::transfer(
     {
         if (handler.status() == 416)
             state.reset();
-        return std::unexpected(problem(handler.status(), handler.error_body(), handler.retry_after()));
+        return std::unexpected(
+            problem(handler.status(), handler.error_body(), handler.retry_after(), base.untrusted));
     }
     if (!sent)
         return std::unexpected(sent.error());

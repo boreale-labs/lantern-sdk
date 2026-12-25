@@ -5,14 +5,17 @@
 // from its command line as every language's CI does: for each one, the client
 // refuses what it must, and sends nothing it must not. The scenarios are read
 // from the server's --list: each one has its test here, or is named in
-// [later] (the file that owns it); one that is neither fails by its name.
+// [later] (the file that owns it); one that is neither fails by its name. Those
+// awaited in some languages only (--list --all) are read too, when tested here.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:lantern_protocol/io.dart';
 import 'package:lantern_protocol/lantern_protocol.dart';
+import 'package:lantern_protocol/src/later.dart';
 import 'package:test/test.dart';
 
 import 'support/servers.dart';
@@ -27,6 +30,7 @@ const Map<String, String> later = {
   'mirror-url-injection': 'hostile_events_test.dart',
   'file-url-injection': 'hostile_events_test.dart',
   'public-peer': 'hostile_events_test.dart',
+  'sources-hostile': 'route_test.dart',
   'static-newer-schema': 'hostile_static_test.dart',
 };
 
@@ -43,13 +47,14 @@ Future<(Client, IoTransport)> clientOf(
   bool signs = false,
   String? pin,
   String? base,
+  FutureOr<bool> Function(QueuePlace)? onQueue,
 }) async {
   final transport = IoTransport(pin: pin);
   addTearDown(() => transport.close(force: true));
   final client = Client(
     h.url,
     transport,
-    ClientOptions(platform: 'switch', base: base),
+    ClientOptions(platform: 'switch', base: base, onQueue: onQueue),
   )..setToken(h.token, signs ? await deviceKey() : null);
   return (client, transport);
 }
@@ -179,6 +184,110 @@ void main() {
       expect(sha256Hex(File(dest).readAsBytesSync()), app.sha256);
       final seen = await h.waitFor(2);
       expect(seen.last.path, '/api/lantern/v1/files/f_frost');
+    });
+
+    // L-4.4-14, L-4.4-15
+    test('maintenance-hostile: it is one, and nothing is forgotten', () async {
+      final h = await scenario('maintenance-hostile');
+      final (client, _) = await clientOf(h);
+      final app = (await client.apps()).items.first;
+      for (var i = 0; i < 3; i++) {
+        await expectLater(
+          client.downloadApp(app, MemorySink()),
+          throwsA(
+            isA<ProblemException>()
+                .having((e) => e.kind, 'kind', ProblemKind.inMaintenance)
+                .having(
+                  (e) => e.retryAfter,
+                  'retryAfter',
+                  inInclusiveRange(598, 600),
+                )
+                .having((e) => e.maintenance!.active, 'active', isTrue)
+                .having((e) => e.maintenance!.end, 'end', isNull)
+                .having((e) => e.maintenance!.text, 'text', isNull)
+                .having((e) => e.maintenance!.open, 'open', isEmpty),
+          ),
+          reason: h.expect,
+        );
+      }
+      // The user asks: it says nothing of a maintenance, so that calls go on
+      await client.handshake();
+      expect((await client.apps()).items.first.id, app.id);
+      final seen = await h.waitFor(5);
+      expect(seen.where((r) => r.path.contains('/files/')), hasLength(1));
+      expect(seen.where((r) => r.path.endsWith('/apps')), hasLength(2));
+      expect(seen.every((r) => r.authorization != null), isTrue);
+    });
+
+    // L-25.5-2, L-25.5-5
+    test('queue-hostile: each place is a wait of a minute', () async {
+      final h = await scenario('queue-hostile');
+      var now = 0.0;
+      elapsedForTests = () => now;
+      sleepForTests = (time) async => now += time.inMicroseconds / 1e6;
+      addTearDown(() => elapsedForTests = sleepForTests = null);
+      final told = <QueuePlace>[];
+      final (client, _) = await clientOf(
+        h,
+        onQueue: (place) {
+          told.add(place);
+          return told.length < 3;
+        },
+      );
+      final app = (await client.apps()).items.first;
+      await expectLater(
+        client.downloadApp(app, MemorySink()),
+        throwsA(
+          isA<ProblemException>().having(
+            (e) => e.kind,
+            'kind',
+            ProblemKind.queued,
+          ),
+        ),
+        reason: h.expect,
+      );
+      expect(now, 120);
+      expect(told, hasLength(3));
+      for (final place in told) {
+        expect(place.toJson(), {
+          'state': 'waiting',
+          'retry': 60,
+          'keep': 120,
+          'priority': false,
+        });
+      }
+      final seen = await h.waitFor(5);
+      expect(seen.where((r) => r.path.contains('/files/')), hasLength(3));
+    });
+
+    test('later-for-ever: the app is told, and nobody waits', () async {
+      final h = await scenario('later-for-ever');
+      for (final onPace in [null, (Heard _) => fail('the client waits')]) {
+        final transport = IoTransport();
+        addTearDown(() => transport.close(force: true));
+        final client = Client(
+          h.url,
+          transport,
+          ClientOptions(platform: 'switch', onPace: onPace),
+        )..setToken(h.token);
+        final app = (await client.apps()).items.first;
+        final dest = '${scratch.path}/later.nsp';
+        final before = h.requests.length;
+        await expectLater(
+          client.downloadApp(app, FileSink(dest)),
+          throwsA(
+            isA<ProblemException>()
+                .having((e) => e.kind, 'kind', ProblemKind.slowDown)
+                .having((e) => e.retryAfter, 'retryAfter', 999999999)
+                .having((e) => e.pace, 'pace', isNull),
+          ),
+          reason: h.expect,
+        );
+        expect(File(dest).existsSync(), isFalse);
+        expect(File('$dest.part').existsSync(), isFalse);
+        final seen = (await h.waitFor(before + 1)).skip(before);
+        expect(seen.where((r) => r.path.contains('/files/')), hasLength(1));
+      }
     });
 
     test('wrong-content-range: refused, and nothing is installed', () async {
@@ -319,23 +428,68 @@ void main() {
     });
   }, skip: skipWithoutPython);
 
+  group('the images of the messages', () {
+    test('message-image: the right one alone, every text shown', () async {
+      final h = await scenario('message-image');
+      final (client, _) = await clientOf(h);
+      final page = await client.messages();
+      expect(page.items, hasLength(6));
+      for (final message in page.items) {
+        expect(message.body, isNotEmpty, reason: message.id);
+        final image = message.image;
+        expect(image, isNotNull, reason: message.id);
+        // the image of `m_right` alone, and no error for the others
+        expect(
+          await client.messageImage(image!),
+          message.id == 'm_right' ? isNotNull : isNull,
+          reason: '${message.id}: ${h.expect}',
+        );
+      }
+      // the handshake, the page, and the five images of this origin
+      final seen = await h.waitFor(7);
+      expect(seen, hasLength(7), reason: h.expect);
+      expect(
+        seen.where((r) => r.path.startsWith('/elsewhere/')),
+        isEmpty,
+        reason: h.expect,
+      );
+    });
+  }, skip: skipWithoutPython);
+
   test(
     'every scenario of the server is tested, or owned by a later slice',
     () async {
-      final run = await Process.run(python!, [
-        '../python/tools/hostile_server.py',
-        '--list',
-      ]);
-      final listed = <({String name, String what, String expect})>[
-        for (final entry in jsonDecode('${run.stdout}') as List<Object?>)
-          if (entry is Map<String, Object?>)
-            (
-              name: '${entry['name']}',
-              what: '${entry['what']}',
-              expect: '${entry['expect']}',
-            ),
-      ];
+      Future<List<({String name, String what, String expect})>> list([
+        String? more,
+      ]) async {
+        final run = await Process.run(python!, [
+          '../python/tools/hostile_server.py',
+          '--list',
+          ?more,
+        ]);
+        return [
+          for (final entry in jsonDecode('${run.stdout}') as List<Object?>)
+            if (entry is Map<String, Object?>)
+              (
+                name: '${entry['name']}',
+                what: '${entry['what']}',
+                expect: '${entry['expect']}',
+              ),
+        ];
+      }
+
+      final listed = await list();
       expect(listed, isNotEmpty);
+      // those still awaited in some languages, when they have their test here
+      final known = listed.map((s) => s.name).toSet();
+      listed.addAll(
+        (await list('--all')).where(
+          (s) =>
+              (covered.contains(s.name) || later.containsKey(s.name)) &&
+              !known.contains(s.name),
+        ),
+      );
+      expect(listed.map((s) => s.name), contains('message-image'));
       // the tests above ran first (they run in the order of the source)
       final missing = [
         for (final s in listed)

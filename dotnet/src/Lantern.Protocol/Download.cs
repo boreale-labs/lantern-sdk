@@ -26,13 +26,20 @@ public interface IDownloadSink
     ValueTask CommitAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>A sink that can drop the end of what it holds, so that a part whose first chunks are right is taken again from there.</summary>
+public interface ITruncatingSink : IDownloadSink
+{
+    /// <summary>Keeps the first <paramref name="size"/> bytes of what it holds.</summary>
+    ValueTask TruncateAsync(long size, CancellationToken cancellationToken = default);
+}
+
 /// <summary>What a file must be: its SHA-256 (hex) and its size.</summary>
 /// <param name="Sha256">Its SHA-256, hex.</param>
 /// <param name="Size">Its size, in bytes.</param>
 public sealed record Expected(string Sha256, long Size);
 
 /// <summary>A sink in memory.</summary>
-public sealed class MemorySink : IDownloadSink
+public sealed class MemorySink : ITruncatingSink
 {
     private readonly List<byte> _data = [];
     private readonly long _max;
@@ -89,6 +96,17 @@ public sealed class MemorySink : IDownloadSink
     }
 
     /// <inheritdoc />
+    public ValueTask TruncateAsync(long size, CancellationToken cancellationToken = default)
+    {
+        if (size < _data.Count)
+        {
+            _data.RemoveRange((int)size, _data.Count - (int)size);
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
     public ValueTask ResetAsync(CancellationToken cancellationToken = default)
     {
         _data.Clear();
@@ -108,7 +126,7 @@ public sealed class MemorySink : IDownloadSink
 /// A sink in a file: the download goes to <c>&lt;path&gt;.part</c>, which a cut connection leaves for the next try,
 /// and is renamed to <c>path</c> on commit.
 /// </summary>
-public sealed class FileSink(string path) : IDownloadSink
+public sealed class FileSink(string path) : ITruncatingSink
 {
     private readonly string _path = path ?? throw new ArgumentNullException(nameof(path));
     private readonly string _part = path + ".part";
@@ -161,6 +179,20 @@ public sealed class FileSink(string path) : IDownloadSink
     }
 
     /// <inheritdoc />
+    public ValueTask TruncateAsync(long size, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            SafeFiles.TruncatePart(_part, size);
+            return ValueTask.CompletedTask;
+        }
+        catch (IOException error)
+        {
+            throw Fail(error);
+        }
+    }
+
+    /// <inheritdoc />
     public ValueTask ResetAsync(CancellationToken cancellationToken = default)
     {
         try
@@ -196,6 +228,12 @@ public sealed partial class LanternClient
     /// <paramref name="resume"/>, hashed as it arrives, and kept only once its size and SHA-256 are right
     /// (SPEC.md § 6.6). <paramref name="url"/> is the document's <c>file</c> (on the server's origin, or absolute).
     /// </summary>
+    /// <remarks>
+    /// A server that asks to come back later is waited for (Annex B.2), <see cref="ClientOptions.Patience"/> at most, which
+    /// <see cref="ClientOptions.OnPace"/> is told of. One in maintenance (SPEC.md § 4.4) is waited for as
+    /// <see cref="ClientOptions.OnMaintenance"/> says; without it its error is thrown, and the next call resumes. So is this
+    /// device's turn, on a server that has files wait (§ 25), as <see cref="ClientOptions.OnQueue"/> says.
+    /// </remarks>
     /// <exception cref="IntegrityException">The file is not what its document says (the sink is reset).</exception>
     /// <exception cref="TransportException">The connection was cut: what arrived is kept for the next try.</exception>
     /// <exception cref="InsecureTransportException">Plain HTTP to an address that is not a loopback one.</exception>
@@ -211,7 +249,40 @@ public sealed partial class LanternClient
         ArgumentNullException.ThrowIfNull(expected);
         var target = Join(url, "download");
         var needDigest = Origins.OnOrigin(target, _server);
-        await RunDownloadAsync(
+        var later = NewLater(TimeProvider.System);
+        var who = new Taker();
+        while (true)
+        {
+            try
+            {
+                await ReadWholeAsync().ConfigureAwait(false);
+                return;
+            }
+            catch (ProblemException error) when (error is { Kind: ProblemKind.Queued, Left: false } && Queues(target))
+            {
+                continue; // it waits before it asks
+            }
+            catch (ProblemException error) when (error.Kind == ProblemKind.InMaintenance)
+            {
+                await WaitOverAsync(expected.Sha256, target, error, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+            catch (ProblemException error) when (Later.Asked(error))
+            {
+                if (!later.Holds(target, error, server: true))
+                {
+                    throw;
+                }
+            }
+            finally
+            {
+                _line.Release(who);
+            }
+
+            await PauseAsync(expected.Sha256, Source.Server, later.PaceOf(target), later.Left(target), cancellationToken).ConfigureAwait(false);
+        }
+
+        Task ReadWholeAsync() => RunDownloadAsync(
             url,
             sink,
             expected,
@@ -219,11 +290,18 @@ public sealed partial class LanternClient
             needDigest,
             async (offset, token) =>
             {
+                await EnterAsync(FileFamily(target), token).ConfigureAwait(false);
+                await WaitTurnAsync(who, expected.Sha256, target, token).ConfigureAwait(false);
                 var call = new Call("download", string.Empty) { Url = target };
                 call.Headers.Add(("Accept", "*/*"));
                 if (offset > 0)
                 {
                     call.Headers.Add(("Range", Text.Format($"bytes={offset}-")));
+                }
+
+                if (Queues(target))
+                {
+                    call.Headers.Add((QueueRules.Header, QueueRules.Can));
                 }
 
                 var request = Prepare(call, target);
@@ -233,10 +311,16 @@ public sealed partial class LanternClient
                     _lastSpki = response.Spki;
                 }
 
+                if (response.Status is 200 or 206)
+                {
+                    _line.Served(who);
+                }
+
+                Hear(expected.Sha256, Source.Server, response);
                 return response;
             },
-            Error,
-            cancellationToken).ConfigureAwait(false);
+            (what, status, headers, body) => FileRefusal(target, what, status, headers, body),
+            cancellationToken);
     }
 
     /// <summary>

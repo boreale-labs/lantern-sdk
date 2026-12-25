@@ -1,5 +1,8 @@
 // Fields a client reads without letting a malformed one refuse the document.
 #include <lantern/json.hpp>
+#include <lantern/pickups.hpp>
+#include <lantern/profiles.hpp>
+#include <lantern/sources.hpp>
 #include <lantern/types.hpp>
 
 namespace lantern
@@ -27,6 +30,83 @@ bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out)
     out->version.assign(version->text());
     out->exact = exact->boolean();
     return true;
+}
+
+// SPEC.md § 19.7, vectors/sources.json: of a grant's `sources`, those a client may try, in their order
+// (L-19.7-5). The others are left out, and the grant kept: an address that is not a mirror's (§ 19.2),
+// an `spki` that is not 64 digits of lower-case hex or goes with plain HTTP, never read as if there
+// were none. A `load` this library does not know is dropped, its source kept.
+bool bind_lenient(BindContext& c, Vector<GrantSource>& out)
+{
+    String text(c.allocator());
+    if (!c.raw(text, "Grant.sources"))
+        return false;
+    out.clear();
+    const auto parsed = json::parse(text, {}, c.allocator().resource());
+    if (!parsed || !parsed->root().is_array())
+        return true;
+    std::size_t seen = 0;
+    for (const json::Value& item : parsed->root().items())
+    {
+        if (++seen > sources_limit)
+            break;
+        const json::Value* url = item.is_object() ? item.find("url") : nullptr;
+        if (url == nullptr || !url->is_string())
+            continue;
+        GrantSource source(c.allocator());
+        source.url.assign(url->text());
+        if (const json::Value* spki = item.find("spki"); spki != nullptr)
+        {
+            source.spki = spki->is_string() ? digest_from_hex(spki->text()) : std::nullopt;
+            if (!source.spki)
+                continue;
+        }
+        if (!source_usable(source))
+            continue;
+        const json::Value* load = item.find("load");
+        if (load != nullptr && load->is_string()
+            && (load->text() == "low" || load->text() == "medium" || load->text() == "high"))
+            source.load.assign(load->text());
+        out.push_back(std::move(source));
+    }
+    return true;
+}
+
+// SPEC.md § 23.3, L-23.3-7: of a list of pickups, those that name a game this library can read. Each is read
+// alone, so that one that is not leaves the others; what is wrong in one that names a game is an error, as
+// everywhere.
+bool bind_lenient(BindContext& c, Vector<Pickup>& out)
+{
+    constexpr std::string_view where = "pickups";
+    constexpr std::size_t most       = 1000;
+    if (!c.begin_array(where))
+        return false;
+    const DecodeOptions options { c.limits(), c.allocator().resource() };
+    std::size_t seen = 0;
+    while (c.next_item(where))
+    {
+        if (++seen > most)
+            return c.fail(Category::limit, where, "more items than the limit");
+        String text(c.allocator());
+        if (!c.raw(text, where))
+            return false;
+        const auto parsed = json::parse(text, options.limits, options.memory);
+        if (!parsed)
+            return c.fail(parsed.error().category(), where, "not JSON");
+        const json::Value* platform = parsed->root().is_object() ? parsed->root().find("platform") : nullptr;
+        const json::Value* title_id = parsed->root().is_object() ? parsed->root().find("title_id") : nullptr;
+        if (platform == nullptr || !platform->is_string() || title_id == nullptr || !title_id->is_string()
+            || !is_served_platform(platform->text()) || !is_title_id(platform->text(), title_id->text()))
+            continue;
+        Vector<char> scratch(text.size() + 1, c.allocator());
+        BindContext one(text, options, scratch);
+        if (!c.grow(out))
+            return false;
+        out.emplace_back();
+        if (!bind(one, out.back()))
+            return c.fail(one.error().category(), where, "a pickup that is not of its form");
+    }
+    return !c.failed();
 }
 
 } // namespace lantern

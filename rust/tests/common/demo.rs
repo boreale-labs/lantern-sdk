@@ -44,9 +44,10 @@ pub fn blob(label: &str, size: usize) -> Vec<u8> {
 }
 
 /// Every scope of the specification an account of the demo holds.
-pub const SCOPES: [&str; 8] = [
+pub const SCOPES: [&str; 9] = [
     "library",
     "saves",
+    "app_backups",
     "requests",
     "account",
     "messages",

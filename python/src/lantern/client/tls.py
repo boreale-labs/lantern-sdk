@@ -58,12 +58,12 @@ def check_pin(seen: str | None, pin: str | None, where: str) -> None:
         raise PinMismatch(seen or "0" * 64, pin, where)
 
 
-def fetch_certificate(host: str, port: int, timeout: float) -> bytes:
-    """The DER certificate a server presents, read without checking it."""
+def fetch_certificate(host: str, port: int, timeout: float, context: ssl.SSLContext | None = None) -> bytes:
+    """The DER certificate a server presents, read without checking it, or as `context` checks it."""
     try:
         with (
             socket.create_connection((host, port), timeout=timeout) as raw,
-            unverified_context().wrap_socket(raw, server_hostname=host) as tls,
+            (context or unverified_context()).wrap_socket(raw, server_hostname=host) as tls,
         ):
             der = tls.getpeercert(binary_form=True)
     except OSError as e:

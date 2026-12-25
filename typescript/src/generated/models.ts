@@ -7,6 +7,7 @@
  */
 
 import * as m from "../model.ts";
+import { readSources } from "../sources.ts";
 
 /** Genres of a title or a homebrew (SPEC.md § 7.1). */
 export const GENRES = [
@@ -40,6 +41,7 @@ export const SCOPES = [
   "account",
   "messages",
   "app_backups",
+  "pickups",
 ] as const;
 
 /** A save's kinds (SPEC.md § 9.1). */
@@ -80,6 +82,8 @@ export const ERROR_CODES = [
   "slow_down",
   "internal",
   "unavailable",
+  "maintenance",
+  "queued",
 ] as const;
 
 /** An account's states (SPEC.md § 4.2). */
@@ -1287,7 +1291,7 @@ export function readChunkIndex(value: unknown, where = "ChunkIndex"): ChunkIndex
 }
 
 /**
- * How the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it.
+ * How the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two.
  *
  * From chunk-index/chunker.
  */
@@ -1301,6 +1305,69 @@ export function readChunkIndexChunker(value: unknown, where = "ChunkIndexChunker
   m.req(o, "alg", where, m.str);
   m.req(o, "size", where, m.int);
   return o as unknown as ChunkIndexChunker;
+}
+
+/**
+ * POST <base>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.
+ *
+ * From companion-invitation.
+ */
+export interface CompanionInvitation {
+  schema: number;
+  uid: string;
+  code: string;
+  scopes: string[];
+  rating_cap?: RatingCap;
+  expires: string;
+}
+
+export function readCompanionInvitation(value: unknown, where = "CompanionInvitation"): CompanionInvitation {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "uid", where, m.str);
+  m.req(o, "code", where, m.str);
+  m.req(o, "scopes", where, m.list(m.str));
+  m.opt(o, "rating_cap", where, readRatingCap);
+  m.req(o, "expires", where, m.str);
+  return o as unknown as CompanionInvitation;
+}
+
+/**
+ * GET <base>/v1/companions (SPEC.md § 26.1).
+ *
+ * From companions.
+ */
+export interface Companions {
+  schema: number;
+  items: Companion[];
+}
+
+export function readCompanions(value: unknown, where = "Companions"): Companions {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readCompanion));
+  return o as unknown as Companions;
+}
+
+/**
+ * Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+ *
+ * From common.json#/$defs/companion.
+ */
+export interface Companion {
+  uid: string;
+  name: string;
+  urls: string[];
+  spki?: string;
+}
+
+export function readCompanion(value: unknown, where = "Companion"): Companion {
+  const o = m.obj(value, where);
+  m.req(o, "uid", where, m.str);
+  m.req(o, "name", where, m.str);
+  m.req(o, "urls", where, m.list(m.str));
+  m.opt(o, "spki", where, m.str);
+  return o as unknown as Companion;
 }
 
 /**
@@ -1383,7 +1450,7 @@ export function readDiscoveryRequest(value: unknown, where = "DiscoveryRequest")
 }
 
 /**
- * GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.
+ * GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.
  *
  * From grant.
  */
@@ -1393,6 +1460,7 @@ export interface Grant {
   size: number;
   grant: string;
   expires: string;
+  sources?: GrantSource[];
 }
 
 export function readGrant(value: unknown, where = "Grant"): Grant {
@@ -1402,7 +1470,27 @@ export function readGrant(value: unknown, where = "Grant"): Grant {
   m.req(o, "size", where, m.int);
   m.req(o, "grant", where, m.str);
   m.req(o, "expires", where, m.str);
+  if (o["sources"] !== undefined) o["sources"] = readSources(o["sources"]);
   return o as unknown as Grant;
+}
+
+/**
+ * A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+ *
+ * From common.json#/$defs/source.
+ */
+export interface GrantSource {
+  url: string;
+  spki?: string;
+  load?: string;
+}
+
+export function readGrantSource(value: unknown, where = "GrantSource"): GrantSource {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.opt(o, "spki", where, m.str);
+  m.opt(o, "load", where, m.str);
+  return o as unknown as GrantSource;
 }
 
 /**
@@ -1428,6 +1516,9 @@ export interface Handshake {
   static?: HandshakeStatic;
   about?: About;
   telemetry?: HandshakeTelemetry;
+  maintenance?: Maintenance;
+  pages?: string[];
+  offline?: HandshakeOffline;
 }
 
 export function readHandshake(value: unknown, where = "Handshake"): Handshake {
@@ -1449,6 +1540,9 @@ export function readHandshake(value: unknown, where = "Handshake"): Handshake {
   m.opt(o, "static", where, readHandshakeStatic);
   m.lenient(o, "about", where, readAbout);
   m.opt(o, "telemetry", where, readHandshakeTelemetry);
+  m.lenient(o, "maintenance", where, readMaintenance);
+  m.opt(o, "pages", where, m.list(m.str));
+  m.opt(o, "offline", where, readHandshakeOffline);
   return o as unknown as Handshake;
 }
 
@@ -1524,6 +1618,10 @@ export interface Limits {
   telemetry_size?: number;
   telemetry_days?: number;
   telemetry_history_days?: number;
+  rankings_accounts?: number;
+  pickup_days?: number;
+  pickups_per_console?: number;
+  pickups_per_account?: number;
 }
 
 export function readLimits(value: unknown, where = "Limits"): Limits {
@@ -1554,6 +1652,10 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "telemetry_size", where, m.int);
   m.opt(o, "telemetry_days", where, m.int);
   m.opt(o, "telemetry_history_days", where, m.int);
+  m.opt(o, "rankings_accounts", where, m.int);
+  m.opt(o, "pickup_days", where, m.int);
+  m.opt(o, "pickups_per_console", where, m.int);
+  m.opt(o, "pickups_per_account", where, m.int);
   return o as unknown as Limits;
 }
 
@@ -1686,6 +1788,48 @@ export function readHandshakeTelemetry(value: unknown, where = "HandshakeTelemet
   m.req(o, "sections", where, m.list(m.str));
   m.req(o, "uses", where, m.list(m.str));
   return o as unknown as HandshakeTelemetry;
+}
+
+/**
+ * A server's maintenance, planned or under way (SPEC.md § 4.4).
+ *
+ * From common.json#/$defs/maintenance.
+ */
+export interface Maintenance {
+  active: boolean;
+  start?: string;
+  end?: string;
+  text?: string;
+  open?: string[];
+  retry?: number;
+}
+
+export function readMaintenance(value: unknown, where = "Maintenance"): Maintenance {
+  const o = m.obj(value, where);
+  m.req(o, "active", where, m.bool);
+  m.lenient(o, "start", where, m.str);
+  m.lenient(o, "end", where, m.str);
+  m.lenient(o, "text", where, m.str);
+  m.lenient(o, "open", where, m.list(m.str));
+  m.lenient(o, "retry", where, m.int);
+  return o as unknown as Maintenance;
+}
+
+/**
+ * Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.
+ *
+ * From handshake/offline.
+ */
+export interface HandshakeOffline {
+  lifetime: number;
+  peers?: boolean;
+}
+
+export function readHandshakeOffline(value: unknown, where = "HandshakeOffline"): HandshakeOffline {
+  const o = m.obj(value, where);
+  m.req(o, "lifetime", where, m.int);
+  m.opt(o, "peers", where, m.bool);
+  return o as unknown as HandshakeOffline;
 }
 
 /**
@@ -2345,6 +2489,145 @@ export function readInstalledApp(value: unknown, where = "InstalledApp"): Instal
 }
 
 /**
+ * GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.
+ *
+ * From offline.
+ */
+export interface Offline {
+  schema: number;
+  permit: string;
+  expires: string;
+  files: OfflineList;
+  mirrors?: OfflineMirror[];
+}
+
+export function readOffline(value: unknown, where = "Offline"): Offline {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "permit", where, m.str);
+  m.req(o, "expires", where, m.str);
+  m.req(o, "files", where, readOfflineList);
+  m.opt(o, "mirrors", where, m.list(readOfflineMirror));
+  return o as unknown as Offline;
+}
+
+/**
+ * The list of files that the permit stands for (SPEC.md § 27.2).
+ *
+ * From offline/files.
+ */
+export interface OfflineList {
+  url: string;
+  count: number;
+}
+
+export function readOfflineList(value: unknown, where = "OfflineList"): OfflineList {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.req(o, "count", where, m.int);
+  return o as unknown as OfflineList;
+}
+
+/**
+ * OfflineMirror.
+ *
+ * From offline/mirrors[].
+ */
+export interface OfflineMirror {
+  url: string;
+  spki?: string;
+}
+
+export function readOfflineMirror(value: unknown, where = "OfflineMirror"): OfflineMirror {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.opt(o, "spki", where, m.str);
+  return o as unknown as OfflineMirror;
+}
+
+/**
+ * PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.
+ *
+ * From offline-card.
+ */
+export interface OfflineCard {
+  schema: number;
+  card: string;
+  expires?: string;
+}
+
+export function readOfflineCard(value: unknown, where = "OfflineCard"): OfflineCard {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "card", where, m.str);
+  m.opt(o, "expires", where, m.str);
+  return o as unknown as OfflineCard;
+}
+
+/**
+ * PUT <base>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.
+ *
+ * From offline-card-request.
+ */
+export interface OfflineCardRequest {
+  schema: number;
+  peer: string;
+  spki: string;
+}
+
+export function readOfflineCardRequest(value: unknown, where = "OfflineCardRequest"): OfflineCardRequest {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "peer", where, m.str);
+  m.req(o, "spki", where, m.str);
+  return o as unknown as OfflineCardRequest;
+}
+
+/**
+ * GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.
+ *
+ * From offline-files.
+ */
+export interface OfflineFiles {
+  schema: number;
+  files: string[];
+}
+
+export function readOfflineFiles(value: unknown, where = "OfflineFiles"): OfflineFiles {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "files", where, m.list(m.str));
+  return o as unknown as OfflineFiles;
+}
+
+/**
+ * GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.
+ *
+ * From offline-withdrawn.
+ */
+export interface OfflineWithdrawn {
+  schema: number;
+  purpose: string;
+  uid: string;
+  iat: number;
+  keys: unknown[][];
+  files: unknown[][];
+  signature: string;
+}
+
+export function readOfflineWithdrawn(value: unknown, where = "OfflineWithdrawn"): OfflineWithdrawn {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "purpose", where, m.str);
+  m.req(o, "uid", where, m.str);
+  m.req(o, "iat", where, m.int);
+  m.req(o, "keys", where, m.list(m.list(m.any)));
+  m.req(o, "files", where, m.list(m.list(m.any)));
+  m.req(o, "signature", where, m.str);
+  return o as unknown as OfflineWithdrawn;
+}
+
+/**
  * The answer to a pairing request (SPEC.md § 5.2).
  *
  * From pairing-code.
@@ -2439,6 +2722,211 @@ export function readPairingToken(value: unknown, where = "PairingToken"): Pairin
 }
 
 /**
+ * A game left for a console (SPEC.md § 23).
+ *
+ * From common.json#/$defs/pickup.
+ */
+export interface Pickup {
+  schema?: number;
+  id: string;
+  platform: string;
+  title_id: string;
+  name?: string;
+  console: string;
+  state: string;
+  reason?: string;
+  by?: string;
+  created: string;
+  updated: string;
+  expires?: string;
+}
+
+export function readPickup(value: unknown, where = "Pickup"): Pickup {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "id", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "title_id", where, m.str);
+  m.opt(o, "name", where, m.str);
+  m.req(o, "console", where, m.str);
+  m.req(o, "state", where, m.str);
+  m.opt(o, "reason", where, m.str);
+  m.opt(o, "by", where, m.str);
+  m.req(o, "created", where, m.str);
+  m.req(o, "updated", where, m.str);
+  m.opt(o, "expires", where, m.str);
+  return o as unknown as Pickup;
+}
+
+/**
+ * A console of the account that said what it does with a pickup (SPEC.md § 23.1).
+ *
+ * From common.json#/$defs/pickup_console.
+ */
+export interface PickupConsole {
+  schema?: number;
+  id: string;
+  device: string;
+  platform: string;
+  accept: string;
+  current?: boolean;
+  last_used?: string;
+}
+
+export function readPickupConsole(value: unknown, where = "PickupConsole"): PickupConsole {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "id", where, m.str);
+  m.req(o, "device", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "accept", where, m.str);
+  m.opt(o, "current", where, m.bool);
+  m.opt(o, "last_used", where, m.str);
+  return o as unknown as PickupConsole;
+}
+
+/**
+ * PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).
+ *
+ * From pickup-console-update.
+ */
+export interface PickupConsoleUpdate {
+  schema: number;
+  accept: string;
+}
+
+export function readPickupConsoleUpdate(value: unknown, where = "PickupConsoleUpdate"): PickupConsoleUpdate {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "accept", where, m.str);
+  return o as unknown as PickupConsoleUpdate;
+}
+
+/**
+ * GET <base>/v1/pickups/consoles (SPEC.md § 23.1).
+ *
+ * From pickup-consoles.
+ */
+export interface PickupConsoles {
+  schema: number;
+  items: PickupConsole[];
+  total?: number;
+  next: string | null;
+}
+
+export function readPickupConsoles(value: unknown, where = "PickupConsoles"): PickupConsoles {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readPickupConsole));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as PickupConsoles;
+}
+
+/**
+ * POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.
+ *
+ * From pickup-create.
+ */
+export interface PickupCreate {
+  schema: number;
+  client_id: string;
+  platform: string;
+  title_ids: string[];
+  consoles?: string[];
+  all?: boolean;
+}
+
+export function readPickupCreate(value: unknown, where = "PickupCreate"): PickupCreate {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "client_id", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "title_ids", where, m.list(m.str));
+  m.opt(o, "consoles", where, m.list(m.str));
+  m.opt(o, "all", where, m.bool);
+  return o as unknown as PickupCreate;
+}
+
+/**
+ * The answer to POST <base>/v1/pickups (SPEC.md § 23.2).
+ *
+ * From pickup-created.
+ */
+export interface PickupCreated {
+  schema: number;
+  items: Pickup[];
+  refused: PickupCreatedRefused[];
+}
+
+export function readPickupCreated(value: unknown, where = "PickupCreated"): PickupCreated {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readPickup));
+  m.req(o, "refused", where, m.list(readPickupCreatedRefused));
+  return o as unknown as PickupCreated;
+}
+
+/**
+ * PickupCreatedRefused.
+ *
+ * From pickup-created/refused[].
+ */
+export interface PickupCreatedRefused {
+  title_id: string;
+  console: string;
+  reason: string;
+}
+
+export function readPickupCreatedRefused(value: unknown, where = "PickupCreatedRefused"): PickupCreatedRefused {
+  const o = m.obj(value, where);
+  m.req(o, "title_id", where, m.str);
+  m.req(o, "console", where, m.str);
+  m.req(o, "reason", where, m.str);
+  return o as unknown as PickupCreatedRefused;
+}
+
+/**
+ * PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).
+ *
+ * From pickup-state.
+ */
+export interface PickupState {
+  schema: number;
+  state: string;
+  reason?: string;
+}
+
+export function readPickupState(value: unknown, where = "PickupState"): PickupState {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "state", where, m.str);
+  m.opt(o, "reason", where, m.str);
+  return o as unknown as PickupState;
+}
+
+/**
+ * GET <base>/v1/pickups: the account's, newest first (SPEC.md § 23).
+ *
+ * From pickups.
+ */
+export interface Pickups {
+  schema: number;
+  items: Pickup[];
+  total?: number;
+  next: string | null;
+}
+
+export function readPickups(value: unknown, where = "Pickups"): Pickups {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readPickup));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as Pickups;
+}
+
+/**
  * Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
  *
  * From problem.
@@ -2451,6 +2939,8 @@ export interface Problem {
   detail?: string;
   code: string;
   language?: string;
+  maintenance?: Maintenance;
+  queue?: QueuePlace;
 }
 
 export function readProblem(value: unknown, where = "Problem"): Problem {
@@ -2462,7 +2952,38 @@ export function readProblem(value: unknown, where = "Problem"): Problem {
   m.opt(o, "detail", where, m.str);
   m.req(o, "code", where, m.str);
   m.opt(o, "language", where, m.str);
+  m.lenient(o, "maintenance", where, readMaintenance);
+  m.lenient(o, "queue", where, readQueuePlace);
   return o as unknown as Problem;
+}
+
+/**
+ * Where the calling device stands in the line for files (SPEC.md § 25).
+ *
+ * From common.json#/$defs/queue.
+ */
+export interface QueuePlace {
+  schema?: number;
+  state: string;
+  position?: number;
+  wait?: number;
+  retry?: number;
+  keep?: number;
+  priority?: boolean;
+  passes?: number;
+}
+
+export function readQueuePlace(value: unknown, where = "QueuePlace"): QueuePlace {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "state", where, m.str);
+  m.lenient(o, "position", where, m.int);
+  m.lenient(o, "wait", where, m.int);
+  m.lenient(o, "retry", where, m.int);
+  m.lenient(o, "keep", where, m.int);
+  m.lenient(o, "priority", where, m.bool);
+  m.lenient(o, "passes", where, m.int);
+  return o as unknown as QueuePlace;
 }
 
 /**
@@ -2602,6 +3123,9 @@ export interface Section {
   id: string;
   title: string;
   apps: string[];
+  kind?: string;
+  period?: SectionsSectionsPeriod;
+  calculated?: string;
 }
 
 export function readSection(value: unknown, where = "Section"): Section {
@@ -2609,7 +3133,52 @@ export function readSection(value: unknown, where = "Section"): Section {
   m.req(o, "id", where, m.str);
   m.req(o, "title", where, m.str);
   m.req(o, "apps", where, m.list(m.str));
+  m.opt(o, "kind", where, m.str);
+  m.opt(o, "period", where, readSectionsSectionsPeriod);
+  m.opt(o, "calculated", where, m.str);
   return o as unknown as Section;
+}
+
+/**
+ * The first and the last week counted.
+ *
+ * From sections/sections[]/period.
+ */
+export interface SectionsSectionsPeriod {
+  first_week: string;
+  last_week: string;
+}
+
+export function readSectionsSectionsPeriod(value: unknown, where = "SectionsSectionsPeriod"): SectionsSectionsPeriod {
+  const o = m.obj(value, where);
+  m.req(o, "first_week", where, m.str);
+  m.req(o, "last_week", where, m.str);
+  return o as unknown as SectionsSectionsPeriod;
+}
+
+/**
+ * The message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.
+ *
+ * From shared-titles.
+ */
+export interface SharedTitles {
+  schema: number;
+  lantern: string;
+  state: string;
+  platform: string;
+  title_ids: string[];
+  complete: boolean;
+}
+
+export function readSharedTitles(value: unknown, where = "SharedTitles"): SharedTitles {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "lantern", where, m.str);
+  m.req(o, "state", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "title_ids", where, m.list(m.str));
+  m.req(o, "complete", where, m.bool);
+  return o as unknown as SharedTitles;
 }
 
 /**
@@ -2727,12 +3296,14 @@ export interface Telemetry {
   consent: string;
   uses: string[];
   history_days?: number | null;
+  rankings_accounts?: number;
   refused?: string[];
   app: ClientApp;
   system?: TelemetrySystem;
   apps?: TelemetryApp[];
   homebrew?: TelemetryHomebrew[];
   play?: TelemetryPlay;
+  transfers?: TelemetryTransfers;
 }
 
 export function readTelemetry(value: unknown, where = "Telemetry"): Telemetry {
@@ -2741,12 +3312,14 @@ export function readTelemetry(value: unknown, where = "Telemetry"): Telemetry {
   m.req(o, "consent", where, m.str);
   m.req(o, "uses", where, m.list(m.str));
   m.opt(o, "history_days", where, m.nullable(m.int));
+  m.opt(o, "rankings_accounts", where, m.int);
   m.opt(o, "refused", where, m.list(m.str));
   m.req(o, "app", where, readClientApp);
   m.opt(o, "system", where, readTelemetrySystem);
   m.opt(o, "apps", where, m.list(readTelemetryApp));
   m.opt(o, "homebrew", where, m.list(readTelemetryHomebrew));
   m.opt(o, "play", where, readTelemetryPlay);
+  m.opt(o, "transfers", where, readTelemetryTransfers);
   return o as unknown as Telemetry;
 }
 
@@ -2889,6 +3462,50 @@ export function readTelemetryPlayTitles(value: unknown, where = "TelemetryPlayTi
   m.req(o, "title_id", where, m.str);
   m.req(o, "weeks", where, m.map(m.int));
   return o as unknown as TelemetryPlayTitles;
+}
+
+/**
+ * How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day.
+ *
+ * From common.json#/$defs/telemetry_transfers.
+ */
+export interface TelemetryTransfers {
+  first_week: string;
+  last_week: string;
+  groups: TelemetryTransferGroup[];
+}
+
+export function readTelemetryTransfers(value: unknown, where = "TelemetryTransfers"): TelemetryTransfers {
+  const o = m.obj(value, where);
+  m.req(o, "first_week", where, m.str);
+  m.req(o, "last_week", where, m.str);
+  m.req(o, "groups", where, m.list(readTelemetryTransferGroup));
+  return o as unknown as TelemetryTransfers;
+}
+
+/**
+ * The downloads of one link and one storage, each pair once (SPEC.md § 5.10).
+ *
+ * From common.json#/$defs/telemetry_transfer_group.
+ */
+export interface TelemetryTransferGroup {
+  link?: string;
+  bars?: number;
+  storage?: string;
+  downloads: number;
+  rate: number;
+  slowed_by: Record<string, number>;
+}
+
+export function readTelemetryTransferGroup(value: unknown, where = "TelemetryTransferGroup"): TelemetryTransferGroup {
+  const o = m.obj(value, where);
+  m.opt(o, "link", where, m.str);
+  m.opt(o, "bars", where, m.int);
+  m.opt(o, "storage", where, m.str);
+  m.req(o, "downloads", where, m.int);
+  m.req(o, "rate", where, m.int);
+  m.req(o, "slowed_by", where, m.map(m.int));
+  return o as unknown as TelemetryTransferGroup;
 }
 
 /**
@@ -3214,6 +3831,8 @@ export interface Documents {
   "cheat-write": CheatWrite;
   "cheats": CheatSets;
   "chunk-index": ChunkIndex;
+  "companion-invitation": CompanionInvitation;
+  "companions": Companions;
   "discovery": Discovery;
   "discovery-peer": DiscoveryPeer;
   "discovery-request": DiscoveryRequest;
@@ -3232,16 +3851,31 @@ export interface Documents {
   "message-read": MessageRead;
   "messages": Messages;
   "missing-request": MissingRequest;
+  "offline": Offline;
+  "offline-card": OfflineCard;
+  "offline-card-request": OfflineCardRequest;
+  "offline-files": OfflineFiles;
+  "offline-withdrawn": OfflineWithdrawn;
   "pairing-code": PairingCode;
   "pairing-request": PairingRequest;
   "pairing-token": PairingToken;
+  "pickup": Pickup;
+  "pickup-console": PickupConsole;
+  "pickup-console-update": PickupConsoleUpdate;
+  "pickup-consoles": PickupConsoles;
+  "pickup-create": PickupCreate;
+  "pickup-created": PickupCreated;
+  "pickup-state": PickupState;
+  "pickups": Pickups;
   "problem": Problem;
+  "queue": QueuePlace;
   "request": TitleRequest;
   "request-create": RequestCreate;
   "requests": TitleRequests;
   "save": Save;
   "saves": Saves;
   "sections": Sections;
+  "shared-titles": SharedTitles;
   "sync": Sync;
   "sync-collection": SyncCollection;
   "sync-write": SyncWrite;
@@ -3283,6 +3917,8 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "cheat-write": readCheatWrite,
   "cheats": readCheatSets,
   "chunk-index": readChunkIndex,
+  "companion-invitation": readCompanionInvitation,
+  "companions": readCompanions,
   "discovery": readDiscovery,
   "discovery-peer": readDiscoveryPeer,
   "discovery-request": readDiscoveryRequest,
@@ -3301,16 +3937,31 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "message-read": readMessageRead,
   "messages": readMessages,
   "missing-request": readMissingRequest,
+  "offline": readOffline,
+  "offline-card": readOfflineCard,
+  "offline-card-request": readOfflineCardRequest,
+  "offline-files": readOfflineFiles,
+  "offline-withdrawn": readOfflineWithdrawn,
   "pairing-code": readPairingCode,
   "pairing-request": readPairingRequest,
   "pairing-token": readPairingToken,
+  "pickup": readPickup,
+  "pickup-console": readPickupConsole,
+  "pickup-console-update": readPickupConsoleUpdate,
+  "pickup-consoles": readPickupConsoles,
+  "pickup-create": readPickupCreate,
+  "pickup-created": readPickupCreated,
+  "pickup-state": readPickupState,
+  "pickups": readPickups,
   "problem": readProblem,
+  "queue": readQueuePlace,
   "request": readTitleRequest,
   "request-create": readRequestCreate,
   "requests": readTitleRequests,
   "save": readSave,
   "saves": readSaves,
   "sections": readSections,
+  "shared-titles": readSharedTitles,
   "sync": readSync,
   "sync-collection": readSyncCollection,
   "sync-write": readSyncWrite,
