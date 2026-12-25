@@ -93,12 +93,14 @@ mod file_app_backups;
 mod file_saves;
 mod files;
 mod folder;
+mod holder;
 mod library;
 mod line;
 mod maintenance;
 pub mod mdns;
 mod message_parts;
 mod messages;
+mod offline;
 mod pace;
 mod paging;
 mod pairing;
@@ -116,6 +118,8 @@ mod sqlite;
 mod sqlite_accounts;
 #[cfg(feature = "sqlite")]
 mod sqlite_events;
+#[cfg(feature = "sqlite")]
+mod sqlite_offline;
 #[cfg(feature = "sqlite")]
 mod sqlite_requests;
 #[cfg(feature = "sqlite")]
@@ -144,6 +148,7 @@ pub use event_store::{EventStore, MemoryEvents, StoredEvent};
 pub use events::{ChangeListener, EventOptions, LibraryChange};
 pub use file_app_backups::FileAppBackups;
 pub use file_saves::FileSaves;
+pub use holder::{Holder, HolderAsk, HolderError, HolderOptions, HolderSave, HolderState, Why};
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
 };
@@ -153,6 +158,10 @@ pub use message_parts::MessageParts;
 pub use messages::{
     MemoryMessages, MessageLimits, MessageStore, NoSuchImage, Recipient, StoredImage,
     StoredMessage, Subject, Target,
+};
+pub use offline::{
+    MemoryOffline, OfflineAway, OfflineMirrorNamer, OfflineOptions, OfflineQuery, OfflineSettings,
+    OfflineState, OfflineStore, OfflineWork, StoredCard, StoredPermit,
 };
 pub use pace::{PaceQuery, Pacer};
 pub use pairing::PendingPairing;
@@ -169,6 +178,8 @@ pub use sqlite::{SqliteActivity, SqliteMessages, SqliteTelemetry, StoreSchemaErr
 pub use sqlite_accounts::SqliteAccounts;
 #[cfg(feature = "sqlite")]
 pub use sqlite_events::{SqliteEvents, SqliteJournal};
+#[cfg(feature = "sqlite")]
+pub use sqlite_offline::SqliteOffline;
 #[cfg(feature = "sqlite")]
 pub use sqlite_requests::SqliteRequests;
 #[cfg(feature = "sqlite")]
@@ -452,6 +463,12 @@ pub struct Options {
     /// come, and [`Server::set_queue`] changes the line while the server runs.
     /// `None`, the default, sends the files as they are asked.
     pub queue: Option<Arc<dyn FileLine>>,
+    /// What the server signs for when it is away, which offers `offline` (SPEC.md § 27)
+    /// to the devices whose token a key binds: permits, with which a client goes on with a
+    /// mirror or a console nearby. They need [`Options::auth`] and [`Options::peers`],
+    /// whose grant key signs them. [`Server::set_offline`] changes their settings while the
+    /// server runs; `None`, the default, signs none.
+    pub offline: Option<OfflineOptions>,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -503,6 +520,7 @@ impl Options {
             ranking_titles: BTreeMap::new(),
             maintenance: None,
             queue: None,
+            offline: None,
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -557,6 +575,7 @@ pub struct Server {
     sync: Option<Arc<dyn SyncStore>>,
     underway: underway::Underway,
     maintenance: Arc<Maintenance>,
+    permits: Option<offline::Permits>,
     queue: std::sync::RwLock<Option<Arc<dyn FileLine>>>,
     pub(crate) clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -660,6 +679,18 @@ impl Server {
         if let Some(peers) = &options.peers {
             peers.valid()?;
         }
+        let permits = match (options.offline, &options.auth, &options.peers) {
+            (None, ..) => None,
+            (Some(offline), Some(_), Some(peers)) => {
+                Some(offline::Permits::new(offline, peers.key.clone())?)
+            }
+            _ => {
+                return Err(Error::field(
+                    "permits need auth, whose devices they are for, and peers, whose key signs them",
+                    "offline",
+                ));
+            }
+        };
         if let Some(sync) = &options.sync
             && !(1..=SYNC_ITEMS_LIMIT).contains(&sync.limit())
         {
@@ -791,6 +822,7 @@ impl Server {
             }),
             events,
             peers: options.peers,
+            permits,
             sync: options.sync,
             clock: options.clock,
         })
@@ -1092,6 +1124,7 @@ impl Server {
             "sync",
             "telemetry",
             "queue",
+            "offline",
         ] {
             // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
             if self.offers(family) && self.admit(caller, family).is_ok() {
@@ -1123,6 +1156,8 @@ impl Server {
     ) -> std::result::Result<Reply, Problem> {
         let apps = self.apps(request)?;
         let features = self.features(caller);
+        let offline = (features.get("offline").is_some_and(|level| *level > 0))
+            .then(|| self.offline_document());
         // One language for both texts (SPEC.md § 4.2).
         let text = Some(&self.motd)
             .filter(|motd| !motd.is_empty())
@@ -1244,6 +1279,7 @@ impl Server {
                     .map(|_| false),
                 ..Limits::default()
             }),
+            offline,
             peers: self.peers_document(),
             telemetry,
             language: language.clone(),

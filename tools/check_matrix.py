@@ -112,6 +112,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
             "stop_all_telemetry",
         ],
         "queue": ["queue_place", "use_queue_pass", "leave_queue"],
+        "offline": ["permit", "ask_withdrawn", "share_card", "drop_card", "download_without_server", "read_without_server"],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],

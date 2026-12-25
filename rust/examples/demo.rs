@@ -30,8 +30,8 @@ use lantern_protocol::client::{Entropy, OsEntropy};
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::{
     AccountInfo, AppBackupsMode, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryAppBackups,
-    MemoryMessages, MemoryTelemetry, MemoryTokens, MessageParts, Options, PeersOptions, Server,
-    TelemetrySettings,
+    MemoryMessages, MemoryOffline, MemoryTelemetry, MemoryTokens, MessageParts, OfflineOptions,
+    Options, PeersOptions, Server, TelemetrySettings,
 };
 use lantern_protocol::signatures::DeviceKey;
 use lantern_protocol::telemetry::USES;
@@ -98,6 +98,7 @@ async fn run() -> Result<(), String> {
         options.message_parts = MessageParts::default();
         options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
         options.app_backups_mode = AppBackupsMode::Open;
+        options.offline = Some(OfflineOptions::new(Arc::new(MemoryOffline::new())));
         options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
         options.telemetry_settings = TelemetrySettings::new(&USES);
     }

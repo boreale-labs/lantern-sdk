@@ -31,6 +31,7 @@ pub mod line;
 pub mod maintenance;
 pub mod messages;
 pub mod missing;
+pub mod offline;
 pub mod pairing;
 pub mod peer_trust;
 pub mod peers;

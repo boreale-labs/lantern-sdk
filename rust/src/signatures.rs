@@ -209,6 +209,22 @@ impl DeviceKey {
         created: u64,
         nonce: &str,
     ) -> Result<SignedHeaders> {
+        self.sign_naming(method, url, &[], authorization, body, created, nonce)
+    }
+
+    /// As [`Self::sign_request`], for a kind of request that also covers `named`, each a
+    /// header's name in lower case and its value, after the address (a permit's, SPEC.md § 27.4).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sign_naming(
+        &self,
+        method: &str,
+        url: &str,
+        named: &[(&str, &str)],
+        authorization: Option<&str>,
+        body: &[u8],
+        created: u64,
+        nonce: &str,
+    ) -> Result<SignedHeaders> {
         if !NONCE.is_match(nonce) {
             return Err(Error::field(
                 "a nonce is 22 to 64 characters of base64url",
@@ -218,14 +234,15 @@ impl DeviceKey {
         let with_body = !body.is_empty();
         let digest = with_body.then(|| content_digest(body));
         let params = signature_params(
-            &components(authorization.is_some(), with_body),
+            &components_naming(named, authorization.is_some(), with_body),
             created,
             nonce,
             &self.keyid,
         );
-        let base = signature_base(
+        let base = signature_base_naming(
             &method.to_ascii_uppercase(),
             &target_uri(url)?,
+            named,
             authorization,
             digest.as_deref(),
             &params,
@@ -324,7 +341,16 @@ pub fn received_uri(scheme: &str, host: &str, target: &str) -> Result<String> {
 /// The components a request covers, in their order.
 #[must_use]
 pub fn components(with_token: bool, with_body: bool) -> Vec<&'static str> {
+    components_naming(&[], with_token, with_body)
+}
+
+fn components_naming<'a>(
+    named: &[(&'a str, &str)],
+    with_token: bool,
+    with_body: bool,
+) -> Vec<&'a str> {
     let mut out = vec!["@method", "@target-uri"];
+    out.extend(named.iter().map(|(name, _)| *name));
     if with_token {
         out.push("authorization");
     }
@@ -354,10 +380,26 @@ pub fn signature_base(
     digest: Option<&str>,
     params: &str,
 ) -> String {
+    signature_base_naming(method, uri, &[], authorization, digest, params)
+}
+
+fn signature_base_naming(
+    method: &str,
+    uri: &str,
+    named: &[(&str, &str)],
+    authorization: Option<&str>,
+    digest: Option<&str>,
+    params: &str,
+) -> String {
     let mut lines = vec![
         format!("\"@method\": {method}"),
         format!("\"@target-uri\": {uri}"),
     ];
+    lines.extend(
+        named
+            .iter()
+            .map(|(name, value)| format!("\"{name}\": {value}")),
+    );
     if let Some(a) = authorization {
         lines.push(format!("\"authorization\": {a}"));
     }
@@ -718,6 +760,45 @@ pub fn verify_request(
         keyid: kid,
         created,
         nonce,
+    })
+}
+
+/// Checks the signature, by the key `public_key`, of a request without a token nor a body
+/// that also covers `named` (a permit's, SPEC.md § 27.4). Its time and its nonce are the
+/// caller's to check; `None` when it does not verify.
+#[cfg(feature = "server")]
+pub(crate) fn verify_naming(
+    method: &str,
+    uri: &str,
+    named: &[(&str, &str)],
+    input: &str,
+    value: &str,
+    public_key: &[u8],
+) -> Option<Verified> {
+    let (input, value) = (input.trim(), value.trim());
+    if input.len() > HEADER_LIMIT || value.len() > HEADER_LIMIT {
+        return None;
+    }
+    let (m, v) = (INPUT.captures(input)?, VALUE.captures(value)?);
+    let wanted = components_naming(named, false, false)
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let keyid = keyid(public_key);
+    if m.get(1)?.as_str() != wanted || m.get(4)?.as_str() != keyid {
+        return None;
+    }
+    let params = input.get(LABEL.len() + 1..)?;
+    let base = signature_base_naming(method, uri, named, None, None, params);
+    let signature = from_base64(v.get(1)?.as_str())?;
+    if !ed25519_verify(public_key, base.as_bytes(), &signature) {
+        return None;
+    }
+    Some(Verified {
+        keyid,
+        created: m.get(2)?.as_str().parse().ok()?,
+        nonce: m.get(3)?.as_str().to_owned(),
     })
 }
 

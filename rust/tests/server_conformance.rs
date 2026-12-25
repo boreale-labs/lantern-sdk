@@ -27,9 +27,13 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::ConnectInfo;
 use common::demo;
 use common::line::Line;
-use lantern_protocol::client::Entropy;
+use common::peer::{Peer, announce};
+use lantern_protocol::bytes::to_base64;
+use lantern_protocol::client::{Client, ClientOptions, Entropy};
+use lantern_protocol::error::Error;
 use lantern_protocol::generated::models::GrantSource;
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::mdns::Responder;
@@ -40,26 +44,28 @@ use lantern_protocol::server::static_export::{
 #[cfg(feature = "sqlite")]
 use lantern_protocol::server::{
     AccountAdmin, FileAppBackups, FileSaves, SqliteAccounts, SqliteActivity, SqliteEvents,
-    SqliteMessages, SqliteRequests, SqliteSync, SqliteTelemetry,
+    SqliteMessages, SqliteOffline, SqliteRequests, SqliteSync, SqliteTelemetry,
 };
 use lantern_protocol::server::{
-    AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, MemoryAccounts,
-    MemoryAppBackups, MemoryRequests, MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens,
-    MessageParts, MessageStore, Options, PeersOptions, PlannedMaintenance, SaveOptions, Server,
-    TelemetrySettings, TelemetryStore, TokenRecord, Tokens, spread, token_hash,
+    AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, Holder,
+    HolderOptions, MemoryAccounts, MemoryAppBackups, MemoryOffline, MemoryRequests, MemorySaves,
+    MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore, OfflineOptions, Options,
+    PeersOptions, PlannedMaintenance, Request, SaveOptions, Server, TelemetrySettings,
+    TelemetryStore, TokenRecord, Tokens, spread, token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::telemetry::USES;
 use lantern_protocol::transfers::{Pace, PaceOn};
+use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
 use regex::Regex;
 
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller with a
 /// token that may use saves, requests and the administration: `tools/site_data.py` reads
 /// them from here for the site. Anonymously, it reaches [`ANONYMOUS_LEVELS`].
 #[rustfmt::skip]
-const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas";
+const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
 
 /// The levels reached without a token.
 const ANONYMOUS_LEVELS: &str = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -262,6 +268,17 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "queue.leave",
     "queue.older",
     "queue.cleanup",
+    "offline.handshake",
+    "offline.permit",
+    "offline.files",
+    "offline.withdrawn",
+    "offline.card",
+    "offline.holder",
+    "features.offline",
+    "peer.refused",
+    "peer.serves",
+    "peer.rate",
+    "peer.discovery",
 ];
 
 /// Never the same bytes twice, however many a run draws: two devices of a run must not get one token.
@@ -286,6 +303,11 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+/// The grant key is one of its own, never a device's.
+fn grant_key() -> DeviceKey {
+    DeviceKey::from_seed([0x6c; 32])
+}
+
 fn options() -> Options {
     let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
     options.base = demo::BASE.to_owned();
@@ -302,11 +324,8 @@ fn options() -> Options {
     }));
     options.about = Some(demo::about());
     options.cors_origins = vec![demo::ORIGIN.to_owned()];
-    // The grant key is one of its own, never a device's.
-    let mut seed = [0u8; 32];
-    Counter.fill(&mut seed);
     options.peers = Some(
-        PeersOptions::new(DeviceKey::from_seed(seed)).with_sources(Arc::new(|query| {
+        PeersOptions::new(grant_key()).with_sources(Arc::new(|query| {
             let url = format!("https://north.example.org/{}", query.sha256);
             Ok(spread(vec![GrantSource::new(url)], query))
         })),
@@ -325,10 +344,13 @@ fn demo_server(mut options: Options) -> Arc<Server> {
 
 /// Serves `server` over loopback, with the callers' addresses, and gives the port.
 fn serve(server: &Arc<Server>) -> u16 {
+    serve_app(router(Arc::clone(server), false))
+}
+
+fn serve_app(app: axum::Router) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let app = router(Arc::clone(server), false);
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async move {
@@ -353,6 +375,78 @@ fn discover(server: &Arc<Server>, port: u16) -> u16 {
         let _ = discovery.serve(&socket);
     });
     udp
+}
+
+/// The way of a client to a server of this process.
+struct Direct(Arc<Server>);
+
+impl Transport for Direct {
+    fn send(&self, request: &ClientRequest, _: Duration) -> Result<Response, Error> {
+        let url = url::Url::parse(&request.url).unwrap();
+        let mut headers = request.headers.clone();
+        headers.set("Host", url.authority());
+        let reply = self.0.handle(&Request {
+            method: request.method.clone(),
+            path: url.path().to_owned(),
+            query: url.query().unwrap_or("").to_owned(),
+            headers,
+            body: request.body.clone(),
+            secure: false,
+            remote: Some("127.0.0.1".parse().unwrap()),
+        });
+        let (status, headers) = (reply.status, reply.headers.clone());
+        Ok(Response {
+            status,
+            headers,
+            spki: None,
+            body: Box::new(std::io::Cursor::new(reply.into_bytes().unwrap())),
+        })
+    }
+}
+
+/// Serves a peer of the demo's files, over plain HTTP on loopback, that asks
+/// `server` what was withdrawn as the device of `token`: its port.
+fn serve_peer(server: &Arc<Server>, port: u16, token: &str, key: DeviceKey) -> u16 {
+    let library = demo::library_with(Arc::new(Counter), true).unwrap();
+    let shown = *grant_key().public_key();
+    let mut peer = Peer::new(&library, [(demo::UID.to_owned(), to_base64(&shown))].into());
+    let options = ClientOptions::new(Arc::new(Counter));
+    let address = format!("http://127.0.0.1:{port}");
+    let mut client = Client::new(&address, Direct(Arc::clone(server)), options).unwrap();
+    client.set_token(Some(token), Some(key)).unwrap();
+    let client = std::sync::Mutex::new(client);
+    let ask = Arc::new(move || client.lock().unwrap().ask_withdrawn());
+    peer.holder = Some(Holder::new(HolderOptions::new(demo::UID, &shown, ask)).unwrap());
+    let peer = Arc::new(peer);
+    let answer = move |ConnectInfo(from): ConnectInfo<std::net::SocketAddr>,
+                       request: axum::extract::Request| {
+        let peer = Arc::clone(&peer);
+        async move {
+            let mut headers = Headers::new();
+            for (name, value) in request.headers() {
+                headers.set(name.as_str(), value.to_str().unwrap_or(""));
+            }
+            let asked = Request {
+                method: request.method().to_string(),
+                path: request.uri().path().to_owned(),
+                query: request.uri().query().unwrap_or("").to_owned(),
+                headers,
+                body: Vec::new(),
+                secure: false,
+                remote: Some(from.ip()),
+            };
+            let reply = tokio::task::spawn_blocking(move || peer.handle(&asked))
+                .await
+                .unwrap();
+            let mut response = axum::http::Response::builder().status(reply.status);
+            for (name, value) in reply.headers.iter() {
+                response = response.header(name, value);
+            }
+            let body = axum::body::Body::from(reply.into_bytes().unwrap());
+            response.body(body).unwrap()
+        }
+    };
+    serve_app(axum::Router::new().fallback(answer))
 }
 
 /// Runs the suite with `args` and gives what it reports, without a failure.
@@ -455,6 +549,8 @@ impl Kept {
         options.requests = Some(Arc::new(requests));
         let sync = SqliteSync::open(self.0.join("sync.sqlite3")).unwrap();
         options.sync = Some(Arc::new(sync));
+        let offline = SqliteOffline::open(self.0.join("offline.sqlite3")).unwrap();
+        options.offline = Some(OfflineOptions::new(Arc::new(offline)));
         let events = SqliteEvents::open(self.0.join("events.sqlite3")).unwrap();
         options.events.as_mut().unwrap().store = Some(Arc::new(events));
     }
@@ -578,6 +674,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
+    options.offline = Some(OfflineOptions::new(Arc::new(MemoryOffline::new())));
     let kept = Kept::new();
     kept.others(&mut options);
     options.activity = Some(kept.activity());
@@ -651,7 +748,17 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
         let _ = responder.serve(&socket, Some(&["127.0.0.1".parse().unwrap()]));
     });
 
+    let peer = serve_peer(&server, port, &token, key);
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let announced = socket.local_addr().unwrap().port();
+    std::thread::spawn(move || announce(&socket, peer));
+
     let args: Vec<String> = [
+        "--peer",
+        &format!("http://127.0.0.1:{peer}{}", demo::BASE),
+        "--peer-offline",
+        "--peer-discover-port",
+        &announced.to_string(),
         "--admin-writes",
         "--token",
         &token,
