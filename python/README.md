@@ -22,13 +22,13 @@ routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
 invitations, rating caps and the administration API, shows each account
 its devices and what they did, carries messages between accounts and
-administrators, keeps the telemetry its users agreed to and the games left
+administrators, has a line for its files, keeps the telemetry its users agreed to and the games left
 for a console, sends events, makes grants, keeps
 sync, chunk indexes for differential updates, permits for when it is away, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
-+app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of the draft but
-+queue and +companions, in the specification's conformance suite, its peer passes the suite's
++app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of
+the specification's conformance suite, whose checks of the line for files (§ 25) it passes too, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions are
 on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on PyPI yet.
@@ -1794,7 +1794,7 @@ that a harness checks what its client sent. The TLS scenarios need the
 
 ## What is not there yet
 
-- Two families of the draft: the waiting line (`queue`, § 25) and companion apps (`companions`, § 26).
+- A family of the draft: companion apps (`companions`, § 26).
 - Event streams, a maintenance, and the locks of saves, requests and pickups, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,
