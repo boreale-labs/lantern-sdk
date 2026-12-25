@@ -184,8 +184,11 @@ class Mirror {
     res.writeHead(206, headers);
     if (how === "cut" || how === "stalls") {
       res.write(body.subarray(0, 2 * PIECE + 7), () => {
-        // Once the client has read them: what a closed connection still held is lost to it.
-        if (how === "cut") setTimeout(() => res.destroy(), 100);
+        // Once the client, in this process too, has read them: what a closed connection still held is lost to it. In
+        // short waits, for it to read between them: after a pause of the machine, a single one ends before it could.
+        let waits = 20;
+        const wait = (): unknown => (waits-- > 0 ? setTimeout(wait, 5) : res.destroy());
+        if (how === "cut") wait();
       });
     } else if (how === "drips") {
       let at = 0;
