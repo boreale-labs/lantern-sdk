@@ -17,6 +17,7 @@ import type { Deprecated } from "./deprecation.ts";
 import type { EventHub } from "./events.ts";
 import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerResponse } from "./http.ts";
 import type { Account, Authenticate } from "./library.ts";
+import type { FileLine } from "./line.ts";
 import type { Maintenance } from "./maintenance.ts";
 import type { MessageParts } from "./message_parts.ts";
 import type { MessageLimits, MessageStore } from "./messages.ts";
@@ -47,6 +48,7 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   messages: "messages",
   app_backups: "app_backups",
   telemetry: "account",
+  queue: "library",
 };
 /** Browsers (SPEC.md § 2.5): an origin's form, what a preflight may ask for and what a page may read of an answer. */
 export const ORIGIN = /^https?:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/;
@@ -59,6 +61,7 @@ export const CORS_HEADERS = [
   "Signature-Input",
   "Accept-Schema",
   "Lantern-Platform",
+  "Lantern-Queue",
   "Lantern-Save-Kind",
   "Lantern-Save-Slot",
   "Lantern-Game-Version",
@@ -143,6 +146,8 @@ export const ROUTES: Route[] = [
   { pattern: ["files", "{}"], methods: ["GET", "HEAD"], family: "library", handler: "hFile" },
   { pattern: ["changes"], methods: ["GET", "HEAD"], family: "changes|events", handler: "hChanges" },
   { pattern: ["events"], methods: ["GET"], family: "events", handler: "hEvents" },
+  { pattern: ["queue"], methods: ["GET", "HEAD", "DELETE"], family: "queue", handler: "hQueue" },
+  { pattern: ["queue", "pass"], methods: ["PUT"], family: "queue", handler: "hQueuePass" },
   { pattern: ["grants", "sha256", "{}"], methods: ["GET", "HEAD"], family: "peers", handler: "hGrant" },
   { pattern: ["chunks", "sha256", "{}"], methods: ["GET", "HEAD"], family: "deltas", handler: "hChunks" },
   { pattern: ["sync"], methods: ["GET", "HEAD", "DELETE"], family: "sync", handler: "hSync" },
@@ -473,6 +478,12 @@ export interface LanternAppOptions {
    * (Lantern-Pace, SPEC.md § 6.7).
    */
   pace?: Pacer;
+  /**
+   * The line of the application (SPEC.md § 25), asked before the bytes of a file are sent: who waits is told its place
+   * with a 503 `queued`, and asks again at the time it is given. `app.turnCame()` tells a device that its turn has come.
+   * LanternApp decides nothing. `app.queue` may be set, or removed, while the server runs.
+   */
+  queue?: FileLine;
   /**
    * What the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case. While it lasts, the
    * handshake says so, the routes it closes answer 503 `maintenance`, and the files begun go on for a while; every

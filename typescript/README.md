@@ -13,18 +13,18 @@ scope and names it mirrors.
 route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery (Node), events (a stream over fetch
 and long polls), grants, peers and mirrors, those a grant names included, sync, telemetry once its user
-agreed to it, end-to-end encrypted
+agreed to it, a place in the line for a server's files, end-to-end encrypted
 saves, the apps' own backups, static libraries and differential updates (a newer version put
 together from the bytes of an older one, § 22). The server toolkit pairs devices, checks signed
 requests, and serves the read routes, sections, save backups (encrypted ones
 kept as sent), the apps' own backups, cheat writes, requests, invitations, rating caps, the
 administration API (deleting accounts included), each account's devices and
-what they did, messages between accounts and administrators, the telemetry their users agreed to, events, grants and sync,
+what they did, messages between accounts and administrators, the telemetry their users agreed to, a line for its files, events, grants and sync,
 chunk indexes and the answers a browser's page needs (CORS), with a peer server and a static library generator beside it; it reaches
 every level of draft 0.11, **Lantern Core +titles +homebrew +saves +cheats
 +requests +account +messages +admin +events +peers +sync +encrypted_saves
-+app_backups +telemetry +deltas**, every level of the draft, in the
-specification's conformance suite, through `node:http` and through web
++app_backups +telemetry +deltas**, every level of the
+specification's conformance suite, whose checks of the line for files (§ 25) it passes too, through `node:http` and through web
 Requests, and its static libraries reach **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions
 are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on npm yet (`"private": true` until then).
@@ -74,7 +74,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups`     | ✓      | ✓      |
 | `telemetry`       | ✓      | ✓      |
 | `pickups`         | –      | –      |
-| `queue`           | –      | –      |
+| `queue`           | ✓      | ✓      |
 | `companions`      | –      | –      |
 | `offline`         | –      | –      |
 <!-- families:end -->
@@ -437,6 +437,38 @@ const client = new NodeLanternClient(url, {
 ```
 
 A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+### Waiting one's turn
+
+A server whose bytes are too few for all may serve some while the others wait in a line (§ 25). A file that waits has
+not failed: it begins by itself when its turn comes. An app that shows it gives `onQueue`:
+
+```ts
+import type { QueuePlace } from "lantern-protocol";
+
+const client = new NodeLanternClient(url, {
+  onQueue: (place: QueuePlace) => {
+    screen.waiting(place.position, place.wait, place.priority); // "4th in line, about 6 minutes"
+    return !cancelled;
+  },
+});
+await client.downloadAppTo(app, "game.nsp"); // waits however long: `patience` does not count here
+```
+
+- `position` and `wait`, in seconds, are hints: either may be absent, and both may grow. `client.place` holds the last
+  one, `undefined` when nothing waits.
+- The server is asked again after `place.retry` seconds, or at once when the event `turn` comes to the client's stream
+  or long poll; once for all the downloads of this client. Only files wait: the catalogue goes on.
+- `false` gives the place back and throws `Queued`, neither a `ServerError` nor an `Unavailable`; what arrived of the
+  file is kept.
+- **Without `onQueue`** the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+  Nor is it by `fetchFile()`, for the small files that are read whole.
+
+`client.queuePlace()` says where this device stands before it downloads, on a server that offers `queue`: `free`, `full`
+(a file asked now would wait, about `wait` seconds), `waiting` or `turn`; it takes no place. `client.leaveQueue()` gives
+back the place of this device. `client.useQueuePass()` has it go before the others for one of the account's
+`place.passes`: only when the user presses the button, for this wait. `Conflict` says that there is no place, or no pass
+left.
 
 ### Mirrors, grants and peers
 
@@ -1417,6 +1449,37 @@ one, with the same `start`. A host that adds routes, or serves the files itself,
 `app.checkOpen(request, account, "library", { file: id, length: size })` once it knows the caller: it throws the `503`
 when the family is closed.
 
+### A line for the files
+
+A server that cannot send its files to everyone at a good speed serves some while the others wait (§ 25). The line is
+yours, and the toolkit decides nothing: it asks before the bytes of an app or of a homebrew, and says what it was told.
+
+```ts
+import { type FileLine, LanternApp } from "lantern-protocol/server";
+
+const queue: FileLine = {
+  place: async (caller, file) => {
+    if (slots.take(caller.key)) return undefined; // it is served now
+    const { position, wait } = slots.standing(caller.key);
+    return { state: "waiting", position, wait, retry: 30, keep: 900 };
+  },
+  look: (caller) => slots.look(caller.key), // GET /v1/queue: free, full, waiting or turn; takes no place
+  leave: (caller) => slots.leave(caller.key), // it gives its place, or its turn, back
+  usePass: (caller) => slots.usePass(caller.key, caller.user), // undefined: no place, or no pass left (409)
+};
+const app = new LanternApp(library, { uid, name: "Fleet shelf", queue });
+await app.turnCame(callerKey, 60); // a turn has come: its device hears the event `turn`, and need not ask often
+```
+
+- `caller.key` names the device, whatever it opens, and holds no address nor token; `caller.user` is whose places are
+  served in turn. A device has one place.
+- `file.canWait` is false for a client older than the line: it takes its place like another, but its bytes are sent,
+  with `Lantern-Pace: busy`. Holding them back until its turn is your server's, around the answer's body, as for the
+  pace; so is knowing when an answer ends, which frees a turn.
+- What is refused anyway takes no place, a maintenance included; its time does not count in `keep`:
+  `app.maintenance.active` says when there is one.
+- A line that fails goes to `onError`, and the file is sent. `app.queue` may be set, or removed, while the server runs.
+
 ### Differential updates and browsers, served
 
 `MemoryLibrary` cuts every app and package of 128 KiB to 64 MiB into chunks
@@ -1489,7 +1552,8 @@ A server's error answer throws the `ProblemError` of its status:
 `Conflict`, `Gone` (an expired cursor or token: read again from the start),
 `PreconditionFailed` (a sync write's `If-Match`), `TooLarge`,
 `Unprocessable`, `SlowDown`, `ServerError` and `Unavailable`, and
-`InMaintenance` (a `503` that says so, [apart from the others](#a-maintenance-of-the-server)).
+`InMaintenance` (a `503` that says so, [apart from the others](#a-maintenance-of-the-server)),
+and `Queued` ([a file that waits](#waiting-ones-turn)).
 `e.status` is always there; `e.code` is the code when this library knows it,
 `undefined` otherwise (act on the status alone, SPEC.md § 12); `e.detail` is
 bounded and without control characters; `e.retryAfter` is in seconds.

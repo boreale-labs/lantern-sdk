@@ -4,6 +4,7 @@ import { toBase64 } from "../bytes.ts";
 import * as ed25519 from "../ed25519.ts";
 import type { App, Homebrew, Maintenance as MaintenanceDocument, Rating, Section } from "../generated/models.ts";
 import { packagesOf } from "../homebrew.ts";
+import { canWait, QUEUE_HEADER } from "../line.ts";
 import * as ratings from "../ratings.ts";
 import * as sig from "../signatures.ts";
 import { short } from "../spki.ts";
@@ -66,6 +67,7 @@ import {
   unauthorized,
 } from "./http.ts";
 import type { Account, Authenticate, Library } from "./library.ts";
+import { type FileLine, type LineCaller, type LineFile, queuedProblem } from "./line.ts";
 import { Maintenance } from "./maintenance.ts";
 import { type MessageParts, partsLimits, partsOffered } from "./message_parts.ts";
 import {
@@ -177,6 +179,8 @@ export abstract class AppBase {
   /** Names the mirrors of a grant's answer (SPEC.md § 19.7). */
   protected readonly sourceNamer: SourceNamer | undefined;
   protected readonly pacer: Pacer | undefined;
+  /** Who waits for the bytes of a file (SPEC.md § 25): undefined, nobody does. It may be set while the server runs. */
+  queue: FileLine | undefined;
   protected readonly open = new Map<string, number>();
   onError: (error: unknown) => void;
 
@@ -278,6 +282,7 @@ export abstract class AppBase {
     this.grantKey?.catch(() => undefined);
     this.sourceNamer = options.peers?.sources;
     this.pacer = options.pace;
+    this.queue = options.queue;
     this.saveStore = options.saves === true ? new MemorySaveStore() : options.saves;
     this.saveSize = options.saveSize ?? 1 << 30;
     this.saveBody = options.saveBody ?? Math.min(4 << 20, this.saveSize);
@@ -475,11 +480,15 @@ export abstract class AppBase {
     return v;
   }
 
-  /** The events after `after` this caller may see (§ 18.2), each with its data for it. */
+  /**
+   * The events after `after` this caller may see (§ 18.2), each with its data for it. `key`: the device that listens, as
+   * the line for files names it: a turn is told to it alone.
+   */
   protected async visible(
     account: Account,
     platform: string | undefined,
     after: number,
+    key?: string,
   ): Promise<[HubEvent, Record<string, unknown>][]> {
     const hub = this.hub as EventHub;
     const out: [HubEvent, Record<string, unknown>][] = [];
@@ -495,6 +504,7 @@ export abstract class AppBase {
         if (data !== undefined) out.push([e, data]);
         continue;
       }
+      if (e.audience.caller !== undefined && e.audience.caller !== key) continue;
       const scope = e.audience.scope ?? EVENT_SCOPES[e.event];
       // The event `request` also goes to the scope admin, whoever's request it is (SPEC.md § 11, L-11-6).
       const adminSees = e.event === "request" && account.scopes.has("admin");
@@ -622,7 +632,7 @@ export abstract class AppBase {
           const over = app.closes(caller, "events");
           await app.#maintenanceTold;
           const top = hub.seq;
-          for (const [e, data] of await app.visible(caller, platform, last)) {
+          for (const [e, data] of await app.visible(caller, platform, last, app.lineCaller(request, caller).key)) {
             if (e.seq > top) break;
             yield encoder.encode(sseEvent(app.token(e.seq, e.position), e.event, data));
             beat = Date.now();
@@ -983,6 +993,37 @@ export abstract class AppBase {
     if (found?.said.active) throw AppBase.inMaintenance(found.said, found.language); // it may have just ended
   }
 
+  // The line for files (SPEC.md § 25); its routes are in AppQueue.
+
+  /** Who the line knows a caller by: its device, else its token, else the address it calls from (§ 25.2). */
+  protected lineCaller(request: ServerRequest, account: Account): LineCaller {
+    const hashed = () =>
+      createHash("sha256")
+        .update(`${this.uid} ${this.slotKey(request)}`)
+        .digest("hex");
+    const key = account.device !== undefined ? `d:${account.device}` : `h:${hashed().slice(0, 32)}`;
+    return { key, user: account.name, address: request.remote, account };
+  }
+
+  /**
+   * Asks the application's line before a file is sent: throws `queued` when its device waits, and gives true for one
+   * whose client did not say that it can (L-25.1-3). What is refused was, before (L-25.1-4).
+   */
+  protected async inLine(request: ServerRequest, account: Account, file: Omit<LineFile, "canWait">): Promise<boolean> {
+    if (this.queue === undefined || !this.may(account, "queue")) return false;
+    const waits = canWait(request.header(QUEUE_HEADER));
+    let refusal: HttpProblem | undefined;
+    try {
+      const place = await this.queue.place(this.lineCaller(request, account), { ...file, canWait: waits });
+      if (place?.state === "waiting") refusal = queuedProblem(place);
+    } catch (e) {
+      if (e instanceof HttpProblem) throw e;
+      this.onError(e); // a line that fails never costs the file
+    }
+    if (refusal !== undefined && waits) throw refusal;
+    return refusal !== undefined;
+  }
+
   // Signed requests (SPEC.md § 5.4).
 
   signatureProblem(
@@ -1063,6 +1104,7 @@ export abstract class AppBase {
     // Until the server's owner turns it on, nothing (L-9.5-1).
     if (family === "app_backups") return this.appBackupStore !== undefined && this.appBackupsMode !== "off";
     if (family === "telemetry") return this.telemetry?.offered === true; // off, 0 once nothing is kept (L-5.10-5)
+    if (family === "queue") return this.queue !== undefined && this.library.families.has("library");
     if (family === "icon") return this.about?.iconFile !== undefined;
     if (family === "changes") return this.library.families.has("library") && this.library.journal() !== undefined;
     return this.library.families.has(family);

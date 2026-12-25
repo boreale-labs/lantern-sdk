@@ -2,7 +2,7 @@ import { SCHEMA } from "../base.ts";
 import { utf8Length } from "../bytes.ts";
 import type * as chunks from "../chunks.ts";
 import { UnexpectedResponse } from "../errors.ts";
-import type { App, ChunksRef, Encryption, Maintenance, MinSystem } from "../generated/models.ts";
+import type { App, ChunksRef, Encryption, Maintenance, MinSystem, QueuePlace } from "../generated/models.ts";
 import { quote } from "../http.ts";
 import type { Check } from "../model.ts";
 import type { Peer, PeerChoice, PeerPin, PeerState } from "../peers.ts";
@@ -114,6 +114,13 @@ export interface ClientOptions {
    * `false`, or a client without one, throws InMaintenance, and the next call goes on from what is kept.
    */
   onMaintenance?: (maintenance: Maintenance) => boolean | Promise<boolean>;
+  /**
+   * Asked when a server that serves so many devices at a time has a file wait (SPEC.md § 25), and each time it says
+   * anew where this one stands: `true` waits, however long, and the file begins or goes on by itself; `false` gives the
+   * place back and throws Queued. Without one the server is not told that this client can wait: it sends the bytes,
+   * slowly while others wait.
+   */
+  onQueue?: (place: QueuePlace) => boolean | Promise<boolean>;
 }
 
 /** What a client tells its user about a peer in a state that asks (SPEC.md § 19.6, L-19.6-3). */

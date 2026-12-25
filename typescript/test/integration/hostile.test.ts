@@ -30,6 +30,8 @@ import {
   NewerSchema as Newer,
   NewerSchema,
   PinMismatch,
+  Queued,
+  type QueuePlace,
   SignatureExpired,
   SignatureReplayed,
   SlowDown,
@@ -254,6 +256,33 @@ describe("the malicious test server", () => {
       const seen = requestsOf(server.log);
       assert.equal(seen.filter((r) => r.path.includes("/files/")).length, 1);
       assert.ok(seen.every((r) => r.authorization));
+    });
+  });
+
+  when("queue-hostile", "a place that is wrong everywhere is a wait of a minute", async () => {
+    await scenario("queue-hostile", async (server) => {
+      const told: QueuePlace[] = [];
+      let now = 1000;
+      const c = client(server, { onQueue: (place) => told.push(place) < 3 });
+      c["line"].clock = () => now;
+      Object.assign(c, {
+        sleep: async (s: number) => {
+          now += s;
+        },
+      });
+      const app = (await c.apps()).items[0];
+      assert.ok(app);
+      await assert.rejects(
+        c.downloadAppTo(app, join(folder, "queue.nsp")),
+        (e: unknown) => e instanceof Queued && e.left,
+      );
+      const place = { state: "waiting", retry: 60, keep: 120, priority: false };
+      assert.deepEqual(told, [place, place, place]);
+      assert.equal(now, 1120);
+      await c.close();
+      const files = () => requestsOf(server.log).filter((r) => r.path.includes("/files/")).length;
+      await until(() => files() === 3);
+      assert.equal(files(), 3);
     });
   });
 

@@ -7,7 +7,7 @@ import * as ratings from "../ratings.ts";
 import { caseless } from "../text.ts";
 import { CORE_ID, HOMEBREW_ID, WORD } from "../vocabulary.ts";
 import { one, parse } from "./app_common.ts";
-import { AppSync } from "./app_sync.ts";
+import { AppQueue } from "./app_queue.ts";
 import { fileResponse } from "./files.ts";
 import {
   badRequest,
@@ -24,7 +24,7 @@ import type { Account } from "./library.ts";
 import type { SortKey } from "./paging.ts";
 
 /** The titles and homebrew routes (SPEC.md § 7, § 8). */
-export abstract class AppTitles extends AppSync {
+export abstract class AppTitles extends AppQueue {
   // Titles (SPEC.md § 7).
 
   /** An image of a title, on this origin, content-addressed (SPEC.md § 7.1, L-7.1-2): hidden like the titles that show it. */

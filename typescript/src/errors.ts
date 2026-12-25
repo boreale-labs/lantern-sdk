@@ -9,8 +9,9 @@
  */
 
 import { DocumentError, LanternError, Unsupported } from "./base.ts";
-import { ERROR_CODES, type Maintenance, type Problem, readProblem } from "./generated/models.ts";
+import { ERROR_CODES, type Maintenance, type Problem, type QueuePlace, readProblem } from "./generated/models.ts";
 import { loadJson, printable } from "./limits.ts";
+import { RETRY as QUEUE_RETRY, readQueued } from "./line.ts";
 import { RETRY, RETRY_LIMIT, understood } from "./maintenance.ts";
 import { type AcceptSignature, parseAcceptSignature } from "./signatures.ts";
 import { short } from "./spki.ts";
@@ -130,7 +131,7 @@ export class SlowDown extends ProblemError {
 export class ServerError extends ProblemError {
   override name = "ServerError";
 }
-/** 503: scanning, say; `retryAfter` says when to come back. */
+/** 503: scanning, say; `retryAfter` says when to come back. See InMaintenance and Queued. */
 export class Unavailable extends ServerError {
   override name = "Unavailable";
 }
@@ -156,6 +157,25 @@ export class InMaintenance extends ProblemError {
     }
     this.maintenance = said;
     this.retryAfter = said.retry ?? RETRY;
+  }
+}
+/**
+ * 503 `queued` (SPEC.md § 25): a file waits for its turn, and `place` says where this device stands. It is no failure
+ * (L-25.5-1): a client with an `onQueue` waits by itself, and throws it only when that says to stop (`left`); what is
+ * already there is kept, and the next call goes on from it.
+ */
+export class Queued extends ProblemError {
+  override name = "Queued";
+  readonly place: QueuePlace;
+  override readonly retryAfter: number;
+  /** The app chose not to wait. */
+  readonly left: boolean;
+
+  constructor(status: number, problem?: Problem, headers?: Headers, left = false) {
+    super(status, problem, headers);
+    this.place = readQueued(problem?.queue, seconds(this.headers.get("Retry-After")));
+    this.retryAfter = this.place.retry ?? QUEUE_RETRY;
+    this.left = left;
   }
 }
 
@@ -297,5 +317,6 @@ export function problemError(status: number, body: Uint8Array, headers?: Headers
   if (cls === Forbidden && problem?.code === "account_frozen") cls = AccountFrozen;
   if (cls === Unauthorized && problem?.code !== undefined) cls = SIGNATURE_ERRORS[problem.code] ?? cls;
   if (cls === Unavailable && problem?.code === "maintenance") cls = InMaintenance;
+  if (cls === Unavailable && problem?.code === "queued") cls = Queued;
   return new cls(status, problem, headers);
 }
