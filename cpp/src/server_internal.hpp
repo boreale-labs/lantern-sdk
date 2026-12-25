@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -153,6 +154,72 @@ struct ServerText
     ServerText& operator=(const ServerText&) = default;
     ServerText& operator=(ServerText&&)      = default;
     ~ServerText()                            = default;
+
+    friend bool operator==(const ServerText&, const ServerText&) = default;
+};
+
+// A maintenance as the server keeps it (§ 4.4): PlannedMaintenance checked, with its start and the time it is
+// over.
+struct MaintenancePlan
+{
+    std::int64_t start = 0;
+    std::int64_t ends  = 0;
+    std::optional<std::int64_t> end;
+    Vector<ServerText> texts;
+    Vector<String> open;
+    std::uint32_t grace   = 0;
+    std::uint32_t spread  = 0;
+    std::uint32_t longest = 0;
+    bool admin            = false;
+    bool accounts         = false;
+
+    explicit MaintenancePlan(const Allocator& memory)
+        : texts(memory)
+        , open(memory)
+    {
+    }
+
+    friend bool operator==(const MaintenancePlan&, const MaintenancePlan&) = default;
+};
+
+enum class MaintenancePhase : std::uint8_t
+{
+    none,
+    planned,
+    active,
+};
+
+// The server's maintenance, which changes while it runs, and the files read lately, which may go on when one
+// starts (L-4.4-10).
+struct MaintenanceRuntime
+{
+    struct Reading
+    {
+        std::int64_t until = 0;
+        std::uint64_t turn = 0;
+    };
+
+    // Nothing planned, nothing left to tell: what every request looks at first.
+    std::atomic<bool> idle { true };
+    std::shared_ptr<const MaintenancePlan> planned;
+    std::uint64_t version       = 0; // one more for each change
+    std::uint64_t told_version  = 0; // the version and the phase last told
+    MaintenancePhase told_phase = MaintenancePhase::none;
+    std::uint32_t spread        = 60;
+    // Until when each file is being read, by who reads it, and their turns, the oldest first: they point to
+    // the keys, which stay in place.
+    std::pmr::unordered_map<String, Reading> readings;
+    std::pmr::map<std::uint64_t, const String*> turns;
+    std::uint64_t turn = 0;
+    std::mutex mutex;
+    // Held while the streams and the app are told, and taken before `mutex`
+    std::mutex telling;
+
+    explicit MaintenanceRuntime(const Allocator& memory)
+        : readings(memory)
+        , turns(memory)
+    {
+    }
 };
 
 // The handshake's `about` (§ 4.2), as kept.
@@ -436,6 +503,9 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     std::uint32_t grant_lifetime = 0;
     SourceNamer* sources         = nullptr; // the mirrors a grant names (§ 19.7)
     PaceTeller* pace             = nullptr; // what slows a file, said with its bytes (§ 6.7)
+    // The maintenance (§ 4.4), and whom the app has told of it.
+    mutable MaintenanceRuntime maintenance;
+    MaintenanceObserver* maintenance_observer = nullptr;
     // Differential updates (§ 22): the chunk indexes are served.
     bool deltas = false;
     // The administration API (§ 5.7) and the invitations (§ 5.5): the account store keeps what they need.
@@ -474,6 +544,7 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
         , usage(memory)
         , message_runtime(memory)
         , telemetry_settings { .uses = {}, .unranked = Vector<RankedGame>(memory) }
+        , maintenance(memory)
         , hub(memory)
         , compressed(memory)
     {
@@ -485,6 +556,20 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     ~ServerState();
 };
 
+// `maintenance` as one caller reads it (§ 4.4).
+struct SaidMaintenance
+{
+    Maintenance document;
+    String language; // of its text
+    bool little = false; // that one is under way and when to come back, and nothing else (L-4.4-6)
+
+    explicit SaidMaintenance(const Allocator& allocator)
+        : document(allocator)
+        , language(allocator)
+    {
+    }
+};
+
 // An error a handler answers with (§ 12). `title` is a static text.
 struct ProblemError
 {
@@ -492,10 +577,13 @@ struct ProblemError
     Code code            = Code::internal;
     std::string_view title;
     String detail;
+    String language; // of `detail`; empty: the server's own words
     ResponseHeaders headers;
+    std::optional<SaidMaintenance> maintenance; // with Code::maintenance (L-4.4-3)
 
     explicit ProblemError(const Allocator& allocator)
         : detail(allocator)
+        , language(allocator)
         , headers(allocator)
     {
     }
@@ -1003,6 +1091,44 @@ struct Caller
 void write_client_app(json::Writer& w, const ClientApp& app);
 void write_scopes(json::Writer& w, const Vector<String>& scopes);
 
+// The families of the handshake's `features` that this server knows (§ 4.2), and those a caller is offered.
+inline constexpr std::array served_families { std::string_view { "library" }, std::string_view { "titles" },
+    std::string_view { "changes" }, std::string_view { "sections" }, std::string_view { "homebrew" },
+    std::string_view { "saves" }, std::string_view { "cheats" }, std::string_view { "requests" },
+    std::string_view { "pairing" }, std::string_view { "signatures" }, std::string_view { "admin" },
+    std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
+    std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
+    std::string_view { "messages" }, std::string_view { "app_backups" }, std::string_view { "telemetry" } };
+struct Offered
+{
+    std::array<bool, served_families.size()> on {}; // in the order of `served_families`
+    // One reading of the mode, which may change meanwhile
+    AppBackupsMode backups_mode = AppBackupsMode::off;
+
+    [[nodiscard]] bool has(std::string_view family) const noexcept;
+};
+[[nodiscard]] std::expected<Offered, ProblemError> offered_to(const ServerState& state, const Caller& caller);
+
+// A maintenance (§ 4.4). What began, ended or changed since the streams and the app were last told is told
+// now: at each request, and at each step of a stream.
+void follow_maintenance(const ServerState& state);
+// In how long a held request looks again, because one begins or ends then.
+[[nodiscard]] std::optional<std::uint32_t> next_maintenance_ms(const ServerState& state);
+// Whether one under way closes `family` to the caller.
+[[nodiscard]] bool maintenance_closes(
+    const ServerState& state, const Caller& caller, std::string_view family);
+// The 503 of a token while the accounts cannot be read: nobody can say what it is worth (L-4.4-5).
+[[nodiscard]] std::optional<ProblemError> accounts_unread(const ServerState& state);
+// The handshake's `maintenance` as the caller reads it, in the best of the languages it wants.
+[[nodiscard]] std::optional<SaidMaintenance> maintenance_for(const ServerState& state, const Caller& caller,
+    const Offered& offered, std::span<const std::string_view> wanted);
+void write_maintenance(json::Writer& w, const SaidMaintenance& said);
+// The 503 of one that closes `family` to the caller (L-4.4-3); `sent` is a file about to be sent, which goes
+// on for a while when it was begun before (L-4.4-10), and is noted as begun otherwise.
+[[nodiscard]] std::optional<ProblemError> check_maintenance(const ServerState& state,
+    const ServerRequest& request, const Caller& caller, std::string_view family,
+    std::optional<SentFile> sent = std::nullopt);
+
 // What the server says of itself (§ 4.2): `about`, `motd` and `language` of the handshake, checked at
 // create(), and the icon, for whoever reaches the server.
 // about_of() checks `about` alone, its icon without an address, and write_about() writes it in `language`.
@@ -1013,7 +1139,13 @@ void write_about(json::Writer& w, const AboutState& about, std::string_view lang
 // A ranking's title, in the best language for the caller.
 [[nodiscard]] std::string_view ranking_title(
     const ServerState& state, const ServerRequest& request, Ranking ranking);
-void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request);
+// The languages a caller accepts, the best first; the one its text is given in (L-2.2-1), and that text.
+[[nodiscard]] Vector<std::string_view> wanted_languages(std::string_view header, const Allocator& allocator);
+[[nodiscard]] std::string_view language_of(
+    const Vector<ServerText>& texts, std::span<const std::string_view> wanted, std::string_view server);
+[[nodiscard]] std::string_view in_language(const Vector<ServerText>& texts, std::string_view language);
+void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request,
+    const Caller& caller, const Offered& offered);
 [[nodiscard]] Answer icon_route(
     const ServerState& state, const ServerRequest& request, std::string_view name);
 
@@ -1131,6 +1263,8 @@ void record_sync_event(
     const ServerState& state, std::string_view user, std::string_view collection, std::uint64_t rev);
 // Whether the caller may read any kind of event (§ 18.2): nothing, or the problem.
 [[nodiscard]] std::optional<ProblemError> check_events(const ServerState& state, const Caller& caller);
+// Who a caller is to what counts by caller: its token (a hash of its header), or its address (§ 18.4).
+[[nodiscard]] String slot_key(const ServerState& state, const ServerRequest& request);
 // The stream (§ 18.1) and the long poll of `changes` (§ 18.3).
 [[nodiscard]] Answer events_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller);

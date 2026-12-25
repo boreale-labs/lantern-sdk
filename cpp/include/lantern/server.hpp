@@ -96,6 +96,11 @@
 //   device writing its own item of `installed` only, and erasing a
 //   collection or all of them. The event `sync` tells the account's devices.
 //
+// - the maintenance of § 4.4, whenever the server's owner plans one
+//   (Server::plan_maintenance()): the handshake says it, the routes of the
+//   families it closes answer 503 `maintenance` with when to come back, the
+//   files begun before it go on for a while, and the streams of events are
+//   told when it begins and ends, by itself or with stop_maintenance();
 // - with ServerOptions::deltas (§ 22), the family `deltas`: the chunk index of
 //   a file at <base>/v1/chunks/sha256/<hex>, for the apps and homebrew
 //   packages a Library gives `chunks` (MemoryLibrary::offer_deltas() writes
@@ -992,6 +997,70 @@ struct RankingTitle
     std::span<const LocalizedText> titles;
 };
 
+// A text of a maintenance, in one language.
+struct MaintenanceText
+{
+    String language;
+    String text;
+
+    friend bool operator==(const MaintenanceText&, const MaintenanceText&) = default;
+};
+
+// A maintenance as the server's owner plans it (§ 4.4, Server::plan_maintenance()). The default is one that
+// starts now, for a day at most, with the events open.
+struct PlannedMaintenance
+{
+    // When it begins, in Unix seconds; now when there is none.
+    std::optional<std::int64_t> start;
+    // When the server expects to be back; none when nobody knows: it then ends `longest` after its start.
+    std::optional<std::int64_t> end;
+    // A few words for the server's people, 512 bytes at most: `text` in ServerOptions::language, or, when
+    // `texts` holds some, one per language.
+    String text;
+    Vector<MaintenanceText> texts;
+    // The families that go on (`peers` leaves the grants, and so the mirrors).
+    Vector<String> open { "events" };
+    // How long after the start the files begun before it still go on, in seconds; 0 for not at all.
+    std::uint32_t grace = 900;
+    // The time over which the consoles come back, 60 to 3600 seconds: a minute suits a few consoles, 15
+    // minutes a thousand.
+    std::uint32_t spread = 60;
+    // How long it lasts without an `end`, in seconds.
+    std::uint32_t longest = 86'400;
+    // Whether everything goes on for the scope `admin`, so that the owner looks before the others come back.
+    bool admin = true;
+    // Whether the accounts can be read. When they cannot (they are being restored), a token is answered 503,
+    // never 401, on the handshake too, and nobody is known to be an administrator (L-4.4-5).
+    bool accounts = true;
+
+    friend bool operator==(const PlannedMaintenance&, const PlannedMaintenance&) = default;
+};
+
+// Told of the server's maintenance (ServerOptions::maintenance_observer).
+class MaintenanceObserver
+{
+  public:
+    MaintenanceObserver()                                      = default;
+    MaintenanceObserver(const MaintenanceObserver&)            = delete;
+    MaintenanceObserver& operator=(const MaintenanceObserver&) = delete;
+    MaintenanceObserver(MaintenanceObserver&&)                 = delete;
+    MaintenanceObserver& operator=(MaintenanceObserver&&)      = delete;
+    virtual ~MaintenanceObserver()                             = default;
+
+    // One is planned, changed, begun, ended or called off, before any answer says so: whether it is under
+    // way, and over how many seconds the consoles come back. From any thread that asks the server something,
+    // one at a time. It must not throw, nor call plan_maintenance(), stop_maintenance(),
+    // follow_maintenance(), check_open() or handle(), which wait for it.
+    virtual void maintenance(bool active, std::uint32_t spread) = 0;
+};
+
+// A file about to be sent, for Server::check_open(): what names it, and how many bytes of it.
+struct SentFile
+{
+    std::string_view file;
+    std::uint64_t length = 0;
+};
+
 struct ServerOptions
 {
     // The server's UUID, which never changes: lower case, version 4 or 7 (§ 4.2).
@@ -1097,6 +1166,9 @@ struct ServerOptions
     // Says what slows the file a caller is about to get, which its answer tells the client (`Lantern-Pace`,
     // § 6.7, pace.hpp); null: nothing. It must outlive the server.
     PaceTeller* pace = nullptr;
+    // Told when a maintenance is planned, begins or ends (§ 4.4, Server::plan_maintenance()), as the streams
+    // of events are; null: nobody. It must outlive the server.
+    MaintenanceObserver* maintenance_observer = nullptr;
     // Seconds a new token lives; 0: until it is revoked.
     std::uint32_t token_lifetime = 0;
     // A pairing's code: seconds between two polls (1 to 60), seconds it
@@ -1350,6 +1422,30 @@ class Server
     // ServerOptions::settle_requests does it by itself when the library
     // changes. Needs `requests`.
     [[nodiscard]] Result<std::size_t> settle_requests() const;
+
+    // Plans a maintenance (§ 4.4), or changes the one there is, and gives it as it is kept: with its start,
+    // its words by language. Keep that, and plan it again when the server starts: a restart neither ends a
+    // maintenance nor makes it longer (L-4.4-11). Each process of a server has its own: plan it in every
+    // one, with the same `start`. Category::usage, and nothing changes, for what § 4.4 does not allow.
+    [[nodiscard]] Result<PlannedMaintenance> plan_maintenance(
+        const PlannedMaintenance& plan, const Allocator& allocator = {}) const;
+    // Says that it is over, or called off. One ends by itself too.
+    void stop_maintenance() const;
+    // The maintenance planned or under way; nothing without one, or once it is over.
+    [[nodiscard]] std::optional<PlannedMaintenance> planned_maintenance(
+        const Allocator& allocator = {}) const;
+    // Whether one is under way.
+    [[nodiscard]] bool in_maintenance() const;
+    // Tells the streams and the MaintenanceObserver what began or ended since. The server does it at each
+    // request, at each step of a stream and while a long poll waits; the core has no timer: an app whose
+    // observer must hear of the time with nobody there calls this from one of its own.
+    void follow_maintenance() const;
+    // For the routes an app adds beside the server's: the answer to send, instead of its own, when a
+    // maintenance closes `family` (one of the handshake's features) to who sent `request`, or when the
+    // server does not know their token; nothing when the route may answer. Ask it once the caller was
+    // checked. `sent` is a file about to be sent: one begun before the maintenance goes on for a while.
+    [[nodiscard]] std::optional<ServerResponse> check_open(const ServerRequest& request,
+        std::string_view family, std::optional<SentFile> sent = std::nullopt) const;
 
     // Events (§ 18). The library changed, for a Library that does not tell
     // the server itself (Library::observe()): the event `library` goes to the

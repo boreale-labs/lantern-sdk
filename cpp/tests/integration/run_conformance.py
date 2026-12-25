@@ -3,7 +3,7 @@
 
     python3 run_conformance.py --demo lantern_demo_server --suite spec/conformance/run.py [--origin ORIGIN]
 
-The suite runs seven times, each against a demo server of its own (the
+The suite runs nine times, each against a demo server of its own (the
 pairing and invitation checks leave their address rate limited for a while):
 
 - anonymously, against the public demo;
@@ -21,7 +21,9 @@ pairing and invitation checks leave their address rate limited for a while):
   `rankings`, from one account, whose console sent what it plays before the suite starts;
 - twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores,
   persist.hpp): once on a folder that is empty, once on the folder the first left, as after a restart (the
-  accounts, their messages, their telemetry, the requests and the sync data of the first are there, and the checks still pass).
+  accounts, their messages, their telemetry, the requests and the sync data of the first are there, and the checks still pass);
+- twice against a demo in maintenance, closed to its administrators too (`--maintenance`, § 4.4), anonymously and with the
+  token: the suite then checks what the maintenance says and closes, and leaves the closed families out.
 
 Each run starts the demo (examples/demo_server.cpp, on a free loopback port,
 which the demo prints as its URL), runs `run.py URL --origin ORIGIN`, and stops
@@ -185,6 +187,8 @@ PRIVATE = ["auth.missing"]
 NO_ENCRYPTED = ["e2e.not-offered"]
 # Anonymous callers: writing a cheat set is refused
 ANONYMOUS = ["cheats.write"]
+# A server in maintenance (§ 4.4): what the handshake says of it, and the 503 of the families it closes.
+IN_MAINTENANCE = ["maintenance.said", "maintenance.closed"]
 # Plain HTTP on loopback, and JSON that the server does not compress (§ 2.1).
 WARNINGS = ["transport.https", "compression.json"]
 
@@ -217,6 +221,8 @@ RUNS = [
     ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC),
+    ("in maintenance, anonymous", ["--maintenance"], False, (), IN_MAINTENANCE),
+    ("in maintenance, with a token", ["--maintenance"], True, (), IN_MAINTENANCE),
 ]
 
 
@@ -339,7 +345,8 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
             problems.append(f"levels reached: {levels.group(1)}, but this server runs with {flag} off")
     problems += [f"{check}: {status.get(check, 'absent')}, expected PASS" for check in required
                  if status.get(check) != "PASS"]
-    if args.compressed and status.get("compression.json") != "PASS":
+    # In a maintenance the suite looks at nothing else
+    if args.compressed and "--maintenance" not in flags and status.get("compression.json") != "PASS":
         problems.append(f"compression.json: {status.get('compression.json', 'absent')}, expected PASS (zstd or br)")
     problems += [f"{check}: an unexpected warning" for check, s in status.items()
                  if s == "WARN" and check not in WARNINGS]

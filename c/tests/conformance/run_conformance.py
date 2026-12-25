@@ -11,7 +11,7 @@ the pairing, the invitations, the signed requests and the administration API of 
 (the library's store in memory), which the administration API decides, the account's own page (§ 5.8),
 the messages with the administrators (§ 5.9), the telemetry with its lists of games (§ 5.10, § 6.5), the apps' own backups (§ 9.5) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
 indexes of the two updates of a game, cut at start) and the peers' grants (§ 19.3), and a second server of the same files, with no
-token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs seven times,
+token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs nine times,
 each against a demo of its own (the pairing and invitation checks leave their address rate limited for a while):
 
 - anonymously, with no account store: the library alone;
@@ -26,7 +26,9 @@ each against a demo of its own (the pairing and invitation checks leave their ad
   and still list those it has (L-9.5-22), and which asks for telemetry for the statistics and the lists of games alone,
   ranked from one account: the console's token sends what it played first;
 - twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores, an event
-  log and a kept secret), the second started over what the first left.
+  log and a kept secret), the second started over what the first left;
+- twice against a demo in maintenance, closed to its administrators too (`--maintenance`, § 4.4), without accounts and
+  with the token: what the maintenance says and closes.
 
 This script fails when a check fails, when a check of what the server serves is not a pass, when an unexpected
 warning is raised, or when Lantern Core (and, with accounts, +admin) is not among the levels reached. The families
@@ -109,6 +111,8 @@ RUNS = [
      ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY),
     ("durable state, restarted", ["--state", "{state}"], True, LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY),
+    ("in maintenance, without accounts", ["--maintenance"], False, (), cpp.IN_MAINTENANCE),
+    ("in maintenance, with a token", ["--accounts", "--maintenance"], True, (), cpp.IN_MAINTENANCE),
 ]
 
 
@@ -164,7 +168,8 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
             problems.append(f"levels reached: {levels.group(1)}, but this server runs with {flag} off")
     problems += [f"{check}: {status.get(check, 'absent')}, expected PASS" for check in required
                  if status.get(check) != "PASS"]
-    if args.compressed and status.get("compression.json") != "PASS":
+    # In a maintenance the suite looks at nothing else
+    if args.compressed and "--maintenance" not in flags and status.get("compression.json") != "PASS":
         problems.append(f"compression.json: {status.get('compression.json', 'absent')}, expected PASS (zstd or br)")
     problems += [f"{check}: an unexpected warning" for check, s in status.items()
                  if s == "WARN" and check not in cpp.WARNINGS]
