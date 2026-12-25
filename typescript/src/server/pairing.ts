@@ -120,6 +120,8 @@ export interface Pending {
   granted: string[];
   ratingCap: RatingCap | undefined;
   lifetime: number | undefined;
+  /** The account it was approved for. */
+  user: string | undefined;
   /** The client's name and version, as it says them (SPEC.md § 5.2): shown to who approves, trusted for nothing. */
   app: ClientApp | undefined;
 }
@@ -184,6 +186,7 @@ export class PairingDesk {
       granted: [],
       ratingCap: undefined,
       lifetime: undefined,
+      user: undefined,
       app,
     };
     this.#pending.set(entry.poll, entry);
@@ -241,8 +244,14 @@ export class PairingDesk {
     entry.granted = granted;
     entry.ratingCap = ratingCap;
     entry.lifetime = this.lifetime;
+    entry.user = user;
     await this.paired?.(device);
     return granted;
+  }
+
+  /** An account deleted (SPEC.md § 5.7): the tokens approved for it and not yet collected are dropped. */
+  forgetUser(user: string): void {
+    for (const [poll, e] of this.#pending) if (e.user === user) this.#pending.delete(poll);
   }
 
   refuse(entry: Pending): void {

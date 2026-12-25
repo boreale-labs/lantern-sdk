@@ -116,7 +116,21 @@ extension _Admin on LanternServer {
         _ => const [],
       };
     }
-    return const [];
+    return switch (rest) {
+      ['messages', 'images', final sha] => [
+        route('admin.messages.image', [
+          'PUT',
+        ], (r, c, s) => _adminMessageImage(r, sha)),
+      ],
+      ['messages', final id, 'recipients'] when id.isNotEmpty => [
+        route(
+          'admin.messages',
+          _read,
+          (r, c, s) => _adminMessageRecipients(r, id),
+        ),
+      ],
+      _ => const [],
+    };
   }
 
   AccountAdmin _adminOf(_Gate gate) =>
@@ -270,6 +284,7 @@ extension _Admin on LanternServer {
     if (account == null) {
       throw ServerProblem.notFound('No such account.');
     }
+    _hub?.wake(); // a frozen account's streams and long polls end
     return _jsonReply(
       request,
       200,
@@ -312,13 +327,10 @@ extension _Admin on LanternServer {
     // A copy: the table changes while the loop waits for the store
     for (final entry in gate.pairings.entries.values.toList()) {
       final phase = entry.phase;
-      if (phase is _Approved) {
-        final hash = tokenHash(phase.token);
-        final record = await gate.auth.tokens.find(hash);
-        if (record != null && record.account == account) {
-          await gate.auth.tokens.revoke(hash);
-          entry.phase = const _Refused();
-        }
+      // Refused even when the store has let the token go with its account
+      if (phase is _Approved && phase.account == account) {
+        entry.phase = const _Refused();
+        await gate.auth.tokens.revoke(tokenHash(phase.token));
       }
     }
   }
@@ -667,8 +679,9 @@ Future<_Redeemed?> _redeem(
 extension AccountAdministration on LanternServer {
   /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
   /// devices, invitations, pairings approved and not yet collected, save
-  /// backups, requests, activity and messages. For an application's own pages; the administration
-  /// API's `DELETE` does the same after its checks.
+  /// backups, its apps' own backups (whatever their mode), requests, activity,
+  /// messages, telemetry, sync data and events. For an application's own pages;
+  /// the administration API's `DELETE` does the same after its checks.
   ///
   /// Throws a [ServerProblem] of 404 for an unknown account, of 409 for one
   /// the store will not delete or when this server has no administration of
@@ -692,6 +705,8 @@ extension AccountAdministration on LanternServer {
       }
       rethrow;
     }
+    // A request that had read its token may still write for it
+    await _underway.settle();
     // The invitations, the devices and the pairings of the account, at once.
     for (final i in await admin.invitations()) {
       if (i.user == name) {
@@ -705,18 +720,24 @@ extension AccountAdministration on LanternServer {
     }
     await _revokePairingTokensOf(name);
     await _forgetSaves(name);
+    await _forgetAppBackups(name);
     await _forgetRequests(name);
     await _forgetSync(name);
     await _activity?.forget(name);
     final messages = _messages;
     if (messages != null) {
-      await _messagesLock.run(() async => messages.forget(name));
+      await _messagesLock.run(() async {
+        await messages.forget(name);
+        await _sweepImages(messages);
+      });
     }
-    _hub?.wake(); // its streams end
+    await telemetry?.forget(name);
+    _hub?.forget(name); // last: its streams end
   }
 
   /// Revokes a device's token, at once: its next request gets 401 and its
-  /// streams end (SPEC.md § 5.8, L-5.8-6). Notes it in its account's activity.
+  /// streams end (SPEC.md § 5.8, L-5.8-6), and the telemetry it sent last is
+  /// erased (L-5.10-33). Notes it in its account's activity.
   /// `false` when there is no such device.
   Future<bool> revokeDevice(String id) async {
     final gate = _pairingGate();
@@ -730,6 +751,7 @@ extension AccountAdministration on LanternServer {
       return false;
     }
     _hub?.wake();
+    await telemetry?.deviceGone(gone.account, gone.id);
     await _noteActivity(gone.account, gone.id, gone.device, 'signed_out');
     return true;
   }

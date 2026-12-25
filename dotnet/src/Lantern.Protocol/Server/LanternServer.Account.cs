@@ -39,7 +39,7 @@ public sealed partial class LanternServer
     /// <summary>The app or the homebrew a file is of.</summary>
     private sealed record Deed(string Platform, string? TitleId, string? Homebrew, string? Name);
 
-    private static ServerProblemException UnknownToken() =>
+    internal static ServerProblemException UnknownToken() =>
         ServerProblemException.Unauthorized("Unknown, revoked or expired token.", invalidToken: true);
 
     private static string DeviceNameOf(string value)
@@ -128,6 +128,12 @@ public sealed partial class LanternServer
         if (_activity is not { } store || _gate is not { } gate)
         {
             return;
+        }
+
+        using var work = _underway.Begin();
+        if (await gate.Auth.Accounts.AccountAsync(user, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return; // nothing is kept for an account deleted meanwhile (L-5.7-7)
         }
 
         await PurgeActivityAsync(store, cancellationToken).ConfigureAwait(false);
@@ -254,7 +260,8 @@ public sealed partial class LanternServer
 
     /// <summary>
     /// Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6). Its account's activity
-    /// says so. For an application's own pages too; <c>false</c> when there is no such device.
+    /// says so, and the telemetry it sent goes (L-5.10-33). For an application's own pages too; <c>false</c> when there is no
+    /// such device.
     /// </summary>
     public async Task<bool> RevokeDeviceAsync(string id, CancellationToken cancellationToken = default)
     {
@@ -276,6 +283,11 @@ public sealed partial class LanternServer
 
         await NotedAsync(revoked.Account, revoked.Id, revoked.Device, "signed_out").ConfigureAwait(false);
         _hub?.Wake();
+        if (_telemetry is { } telemetry)
+        {
+            await telemetry.DeviceGoneAsync(revoked.Account, revoked.Id).ConfigureAwait(false);
+        }
+
         return true;
     }
 
@@ -344,7 +356,7 @@ public sealed partial class LanternServer
         Query(request);
         var (account, device, devices) = await MeAsync(PairingGate(), caller, ct).ConfigureAwait(false);
         var reads = May(caller, "account.read");
-        var counts = May(caller, "messages") ? await MessageCountsAsync(account.Name, ct).ConfigureAwait(false) : ((int Seen, int Unread)?)null;
+        var counts = May(caller, "messages") ? await MessageTotalsAsync(account.Name, ct).ConfigureAwait(false) : null;
         return JsonReply(request, 200, new AccountDetails
         {
             Schema = Documents.Schema,
@@ -353,6 +365,7 @@ public sealed partial class LanternServer
             Created = account.Created is { } created ? ServerTime.FormatRfc3339(created) : null,
             Scopes = reads ? [.. Vocabulary.Scopes.Where(account.Scopes.Contains)] : null,
             Device = OwnDevice(caller, account, device),
+            Views = counts?.Views,
             Totals = new AccountTotals
             {
                 Devices = reads ? devices.Count : null,
@@ -360,6 +373,11 @@ public sealed partial class LanternServer
                 Requests = May(caller, "requests") ? (await RequestsOf().RequestsAsync(account.Name, ct).ConfigureAwait(false)).Count : null,
                 Messages = counts?.Seen,
                 Unread = counts?.Unread,
+                UnreadQuiet = counts?.UnreadQuiet,
+                AppBackups = May(caller, "app_backups") ? (await AppBackupsKeptAsync(account.Name, null, null, ct).ConfigureAwait(false)).Count : null,
+                Telemetry = await MayAsync(caller, "telemetry", ct).ConfigureAwait(false)
+                    ? (await TelemetryOf().EntriesAsync(account.Name, cancellationToken: ct).ConfigureAwait(false)).Count
+                    : null,
             },
         }.ToJson());
     }

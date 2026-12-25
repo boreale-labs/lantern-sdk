@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 28).
+specification's **draft 0.11** (C API version 51).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -30,7 +30,42 @@ nothing in the C API (still version 7): `lantern_transport_create_curl()` and
 (below): so far Lantern Core, the library of apps and their files, and, since
 version 10, the accounts of § 5: tokens, pairing, invitations and signed
 requests, and, since version 11, the titles (§ 7) with their images, and the
-sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console).
+sections (§ 6.5), and, since version 12, the change journal (§ 6.4, § 7.3), and, since version 13, the homebrew (§ 8), and, since version 14, the cheat sets (§ 10), and, since version 15, the requests for games (§ 11) with the administration API's decisions on them, and, since version 16, the save backups (§ 9), the encrypted ones too, and, since version 17, the differential updates (§ 22) and the peers' grants (§ 19.3), with the mirrors of an app (§ 19.2), and, since version 18, the events (§ 18), and, since version 19, the sync data (§ 20), and, since version 20, the mirrors and chunk indexes of a homebrew's packages. Since version 9, that library can also be written as a static library. Since version 23, a peer's connection is trusted by the pins the app keeps and the choice of its user (§ 19.6), and an app's `min_system` is said before its download (§ 6.1): [below](#peers-and-the-devices-system). Since version 27, the client and the server have the account of a device (§ 5.8), the messages with the administrators (§ 5.9), what a server says of itself with its icon (§ 4.2) and the console a package is made for (§ 6.1): [below](#the-account-its-messages-and-the-console). Since version 30, the client has an app's own encrypted backups (§ 9.5), and since version 32 the server keeps them: [below](#an-apps-own-encrypted-backups). Since version 34, the client has the telemetry a user agrees to send (§ 5.10), and since version 35 the server takes it, ranks its games and writes to consoles chosen by it: [below](#telemetry-on-a-server). Since version 36, a server's accounts, requests, sync data and events may be kept across a restart: [below](#what-survives-a-restart). Since version 39, the client reads a file from the mirrors its grant names (§ 19.7), whole or by checked chunks (§ 22.5): [below](#the-mirrors-a-grant-names).
+
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. The client wraps the C++ one, and the server (`lantern_server_*`) is a library of callbacks over the C++ server core. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | ✓ | ✓ |
+| `telemetry` | ✓ | ✓ |
+| `pickups` | – | – |
+| `queue` | ✓ | ✓ |
+| `companions` | – | – |
+| `offline` | ✓ | – |
+<!-- families:end -->
 
 ## Building
 
@@ -120,9 +155,37 @@ c/tools/xcframework.sh [build/xcframework]
 
 `bindings/swift` is a Swift package over the library, with a module map
 (`module CLantern`): an example of a binding, built and tested by the CI on
-macOS against the library installed (see its `Package.swift`). An app on
+Linux and macOS against the library installed (see its `Package.swift`). An app on
 iOS brings its own transport (URLSession) and keeps credentials in the
-keychain through the callbacks below.
+keychain through the callbacks below. Its `Client` reads the handshake and the
+server's icon, a page of apps with whether each is for the console the app
+runs on, the account and its messages, writes one, and signs out. Beside it:
+
+- `Messages.swift`: what a message holds beyond its text (blocks, an image,
+  buttons), what this app may show of it (`message.shown()`), an answer, and the
+  views its user agreed to share. A message sent to chosen consoles says so
+  (`targeted`), and `shown().stop` leads to stopping that.
+- `Saves.swift`: a save key and its phrase, an archive sealed on the device,
+  sent, listed and opened again.
+- `Sections.swift`: the shelves, and which of them are lists of games
+  (`ranking`), with their weeks.
+- `Sources.swift`: a file from the mirrors its grant names, then from the
+  server: whole, stopped and resumed, or by the chunks an installer needs. The
+  app's `MirrorTransport` asks the mirrors, apart from its `Transport`.
+- `Transfers.swift`: what the server and its mirrors say of their own pace, to
+  the app's `PaceWatch`, which can also cancel the wait for a server that asks
+  to come back later, or for its turn in the line of a `ServerLine`; a `MeasuredDownload`, its cause and what telemetry tells
+  of several.
+- `Telemetry.swift`: what to ask, the agreement as the JSON the app keeps, a
+  document with only what was agreed to, and the stop of a use, of a section or
+  of all of it.
+
+```swift
+let plan = try client.planTelemetry(kept)              // kept: nil when never asked
+if let ask = plan.ask {                                // show the screen, nothing ticked beforehand
+    kept = try client.answerTelemetry(kept, sections: ticked.sections, uses: ticked.uses)
+}
+```
 
 `LibraryServer.swift` is the server side of it: a `LibraryServer` over a few
 apps held in memory, whose `handle(method:target:headers:body:)` is
@@ -136,9 +199,13 @@ that calls `handle()` in the process. Like the C server, it must not call
 ### Android: JNI
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
-stack, errors as exceptions; the handshake and a page of apps) and
-`lantern_jni.c`, its JNI side, one native method per C call. It is a Gradle
-build too: the CI (`kotlin` in `c.yml`) compiles the file with warnings as
+stack, errors as exceptions), with `Messages.kt`, `Saves.kt`, `Sections.kt`,
+`Sources.kt`, `Transfers.kt` and `Telemetry.kt` for the same calls as the Swift
+files of these names, and its JNI side (`lantern_jni.c`, `lantern_jni_account.c`,
+`lantern_jni_sources.c`, `lantern_jni_telemetry.c`, `lantern_jni_transfers.c`), one native method per call. Names and messages
+cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
+another way. It is a Gradle
+build too: the CI (`kotlin` in `c.yml`) compiles the files with warnings as
 errors and runs `src/test` on the JVM against the real library (the
 specification's examples answered by a Kotlin `Transport`), and builds the JNI
 library with the NDK for `arm64-v8a` and `x86_64`. Nothing of it is published.
@@ -334,16 +401,21 @@ where it is given a `lantern_error`.
 | `lantern_pin_store` | Homebrew authors' keys (§ 8.4) |
 | `lantern_peer_trust` | The peers' pins, by peer uid, and the user's choice for a peer that is not known (§ 19.6); without one, every peer is refused |
 | `lantern_system_decider` | Told that the device's system is older than an app's `min_system` (§ 6.1), before its download |
+| `lantern_pace_watch` | What slows the files a client reads, and the waits a server asks for ([below](#what-slows-a-download)) |
+| `lantern_server_maintenance` | What the clients of one server and one token share of its maintenance (§ 4.4, [below](#a-maintenance-of-the-server)); without one, each client has its own |
+| `lantern_server_line` | Where the clients of one server and one token stand in the line for its files (§ 25, [below](#waiting-ones-turn)); without one, the server is not told that they can wait |
 | `lantern_deprecation_log` | Each `Deprecation` a server sends (§ 3.4) |
 | `lantern_download_sink`, `lantern_upload_source` | Where a download goes, where an upload reads |
 | `lantern_data_probe` | What a port finds of its data on the device (§ 8.6) |
 | `lantern_udp_socket` | Discovery's datagrams (§ 4.1), servers' and peers', and DNS-SD's one-shot question (`lantern_browse_dnssd()`; `lantern_browse_dnssd_dual()` on an IPv4 and an IPv6 socket, `is_ipv6` in the callbacks) |
 | `lantern_event_callbacks` | Each event of a stream (§ 18), for the call of `lantern_client_events()` only |
 | `lantern_held_files_callbacks` | What a console that shares holds whole, for its `lantern_peer_gate` (§ 19.4) |
+| `lantern_offline_home_callbacks` | What a console that shares asks of its app: the server's list of what it withdrew, and to keep it ([below](#while-the-server-is-away)) |
 | `lantern_library` | What a server serves (§ 17): its platforms, apps and files; `apps()` and `platforms()` put what they answer in the sink they are given (`lantern_app_sink_add()`), `file()` a file and its reader (`lantern_file_sink_set()`) |
-| `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own in memory (`lantern_account_store_create_memory()`), or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
+| `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own, in memory (`lantern_account_store_create_memory()`) or kept over a `lantern_blob_store`, or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
 | `lantern_activity_store`, `lantern_message_store` | Where a server keeps what the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own, in memory or kept over a `lantern_blob_store`, or your database |
-| `lantern_blob_store` | Named blobs, read and replaced whole, where those two stores keep their snapshot across a restart |
+| `lantern_app_backup_store` | Where a server keeps the apps' own encrypted backups (§ 9.5): the library's own, in memory or kept over a `lantern_blob_store`, or your disk |
+| `lantern_blob_store` | Named blobs, read, replaced whole, added to and removed, where the library's own stores, the event log and the server's secret are kept across a restart ([below](#what-survives-a-restart)) |
 | `lantern_static_files` | A static library's files (§ 21): the app's own (a USB key, an SD card), pushed into the sink it is lent with `lantern_download_sink_write()`; or `lantern_static_files_create_http()` |
 | `lantern_static_sink` | Where a static library is written (§ 21): a folder, a card, memory; `begin()`, `append()`, `end()` for each file, so that a reader never sees half of one |
 
@@ -409,7 +481,7 @@ puts the set it kept (its id, size, SHA-256 and time) in its sink; `delete_cheat
 whether there was a set. The server calls the four one at a time, but a text it has begun
 to send is read after the call that gave it: keep it, or a copy, until the library is freed.
 Since version 15, `lantern_server_options.requests` is a request store, which also needs
-`accounts`: the library's own in memory (`lantern_request_store_create_memory()`) or the
+`accounts`: the library's own, in memory (`lantern_request_store_create_memory()`) or over blobs, or the
 app's callbacks over its database (`lantern_request_store_create()`: `requests`, `request`,
 `add`, `set_status`, `remove` and `forget`, each putting what it finds with
 `lantern_request_sink_add()` as a `lantern_request_info`). The server does the protocol's
@@ -455,20 +527,22 @@ the app's HTTP server does two things for events, as the C++ POSIX adapter does:
 `lantern_server_response_is_stream()` is stepped (`lantern_server_response_step()`, every few tens of
 milliseconds, writing what it says until it gives false or the client leaves), and one that
 `lantern_server_response_hold()` is a long poll to hold until `lantern_server_event_mark()` changes or its time is
-up, then handed to `lantern_server_handle()` again with `resumed` and `waited_ms` set.
+up, then handed to `lantern_server_handle()` again with `resumed` and `waited_ms` set; its token is looked at
+again, and is a 401 or a 403 once revoked, or its account deleted or frozen.
 `lantern_server_shutdown()` ends the streams (`shutdown`) and frees the held requests before the server stops. The
-events are kept in memory: an id of a previous run is a 410. The demo does all of this (a cheat set written
+events are kept in memory, where an id of a previous run is a 410, or since version 36 in `event_log` too, and those of an account that is deleted are erased
+with it. The demo does all of this (a cheat set written
 or deleted is a `library` event).
 Since version 19, `lantern_server_options.sync` offers the sync data of § 20 for the scopes `sync.read` and `sync.write`:
 the overview with the device's id, the collections `wishes` and `installed` read whole or after a revision, written with
 the merge rule of § 20.4 (`If-Match`, the generation, the limit of items), erased by collection or whole, with `features.sync`
 and `limits.sync_items` in the handshake and the event `sync` for the account's devices. It needs `accounts`. Where it is
-kept is the app's `lantern_sync_store`: the library's own in memory (`lantern_sync_store_create_memory()`: it draws its
-generations from the server's `lantern_random`, which outlives it), or `lantern_sync_callbacks` (an overview, a
+kept is the app's `lantern_sync_store`: the library's own, in memory (`lantern_sync_store_create_memory()`: it draws its
+generations from the server's `lantern_random`, which outlives it) or over blobs, or `lantern_sync_callbacks` (an overview, a
 collection read, items written with the collection's new revision, an erasure that gives the new generation, an account
 forgotten) over the app's disk or database, each answering through a `lantern_sync_sink`. The server does the
 protocol's work; the store keeps each account's items, deletions included. Deleting an account erases its sync data.
-The demo serves it in memory with `--accounts`.
+The demo serves it in memory with `--accounts`, and in files with `--state DIR`.
 Since version 27, `lantern_server_options.activity` and `.messages` offer what an account's devices did and its messages
 with the administrators, `.about` and `.motds` what the server says of itself, and an app or a homebrew's package says the
 consoles it is made for: [below](#on-the-server).
@@ -525,7 +599,7 @@ lantern_server_response_free(response);
 An account store (`lantern_account_store`, passed as `options.accounts`) is
 where the server keeps its accounts, the devices paired to them, the pairings
 waiting for their user and the invitations. Without one the server is anonymous.
-Two kinds:
+Three kinds:
 
 - **The library's own, in memory**, behind a mutex:
   `lantern_account_store_create_memory()`; you set the accounts up with
@@ -534,6 +608,9 @@ Two kinds:
   § 5.4); the server adds the devices and the pairings. All is lost with the
   store, which is for a demo, a test, or a server whose accounts are few and
   set up at start.
+- **The same, kept over blobs**, since version 36: `lantern_account_store_create_durable()`
+  ([What survives a restart](#what-survives-a-restart)). Set the accounts up when
+  `lantern_account_store_state()` is `LANTERN_DURABLE_NOTHING`: a store that is `LOADED` has them.
 - **Your own database**, through `lantern_account_callbacks`: the accounts, the
   devices (by the SHA-256 of their token: the server never keeps a token), the
   pairings and, when you also give the administration callbacks (all of them or
@@ -568,10 +645,10 @@ or `lantern_server_refuse_pairing()`. The token waits for the device's next poll
 The two functions answer `LANTERN_ABSENT` when nothing waits under that code.
 
 `examples/demo_server.c` serves ten fictional apps, and with `--accounts` the
-accounts of the C++ demo (mira, noor and a console's token);  ctest's `c_conformance`
+accounts of the C++ demo (mira, noor and a console's token), kept in files with `--state DIR`;  ctest's `c_conformance`
 starts it and runs the specification's conformance suite against it
 (`tests/conformance/run_conformance.py`): the checks of Lantern Core must
-pass, anonymously, with accounts and with a token on a private server. Every check
+pass, anonymously, with accounts, with a token on a private server, after a restart, and in a maintenance. Every check
 of what it serves passes, the journal's included.
 
 ## Draft 0.5
@@ -677,10 +754,86 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 51 of the API only added to version 50, for the line of a `lantern_server` for its files (SPEC.md § 25,
+[below](#waiting-ones-turn)): `lantern_file_line` and `lantern_file_line_create()`, `line` in the server's options,
+`lantern_server_set_line()` and `lantern_server_turn_came()`.
+
+Version 50 of the API only added to version 49, for the maintenance of a `lantern_server` (SPEC.md § 4.4,
+[below](#a-maintenance-of-the-server)): `lantern_planned_maintenance`, `lantern_server_plan_maintenance()`,
+`lantern_server_stop_maintenance()`, `lantern_server_planned_maintenance()`, `lantern_server_follow_maintenance()`,
+`lantern_server_check_open()`, and `maintenance_told` in the server's options.
+
+Version 49 of the API only added to version 48, for a server's line for its files (SPEC.md § 25,
+[below](#waiting-ones-turn)): `lantern_server_line` and `lantern_client_config.line`, the callback `queued` of a
+`lantern_pace_watch`, `lantern_client_queue_place()`, `lantern_client_use_queue_pass()` and
+`lantern_client_leave_queue()`.
+
+Version 48 of the API only added to version 47, for a server's maintenance (SPEC.md § 4.4,
+[below](#a-maintenance-of-the-server)): the callback `maintenance` of a `lantern_pace_watch`, which has a download wait
+for its end, `lantern_client_maintenance()` and `lantern_client_handshake_due()`, and `lantern_server_maintenance`,
+which the clients of one server share.
+
+Version 47 of the API only added to version 46: a file read, and given, while its server is away
+([below](#while-the-server-is-away)): the permit a client keeps, `lantern_nearby_file`, `lantern_offline_holder`,
+`LANTERN_FAMILY_OFFLINE`, and members at the end of `lantern_request` (`witness`, `within_ms`), of
+`lantern_peer_request`, of `lantern_held_files_callbacks` and of the two structs of a signature. `patience_ms` now
+bounds the headers of an answer too. A gate and a client without a permit do what they did.
+
+Version 46 of the API only added to version 45: a server's line for its files (SPEC.md § 25): `LANTERN_CODE_QUEUED`,
+`LANTERN_EVENT_TURN` and `LANTERN_FAMILY_QUEUE`, beside the accessors of a place that version 45 brought. A client of
+the C API does not wait in the line yet, nor tells the server that it could: a full server sends it its files slowly,
+as before.
+
+Version 45 of the API only added to version 44: the accessors of what a handshake says of permits for when a server is
+away (SPEC.md § 27: `lantern_handshake_get_offline()`), of a waiting line (§ 25: `lantern_problem_get_queue()`) and of
+companion apps (§ 26). The client acts on the permits alone, since version 47.
+
+Version 44 of the API only added to version 43: `LANTERN_FAMILY_PICKUPS`, for `lantern_client_offers()`, and
+`LANTERN_EVENT_PICKUP`, which an event stream gives when a game is left for a console (SPEC.md § 23), and the accessors
+of that family's documents. The client's calls are the C++ library's alone for now.
+
+Version 43 of the API only added to version 42: `LANTERN_CODE_MAINTENANCE` and `LANTERN_EVENT_MAINTENANCE`. The client
+now acts on a server's maintenance (SPEC.md § 4.4): the calls of the families it closes fail with that code at once,
+without asking the server, until `retry_after` seconds have passed; the next one then reads the handshake first. A
+download fails with it too, keeps what it has and goes on from there.
+
+Version 42 of the API only added to version 41: the accessors of what a handshake says of the games left for a console
+(SPEC.md § 23) and of the pages a web site may link to (§ 24): `lantern_handshake_features_get_pickups()`, its three
+limits, and `lantern_handshake_get_pages_count()` with `_at()`.
+
+Version 41 of the API only added to version 40: the accessors of a server's maintenance (SPEC.md § 4.4), which the
+handshake and a problem may hold (`lantern_handshake_get_maintenance()`, `lantern_problem_get_maintenance()`).
+
+Version 35 of the API only added to version 34: telemetry on a server ([below](#telemetry-on-a-server)), with a store
+for it, its owner's settings, what the app's own pages read, the lists of games of the week, and
+`lantern_server_write_to_consoles()`. A message store of yours adds `untarget`, with `targeted` and `targets`, to have
+its messages sent by it; one written before keeps working.
+
+Version 34 of the API only added to version 33: telemetry for a client ([below](#telemetry)), from what to ask the user
+to what is sent and stopped, with the accessors of its documents; and `lantern_section_ranking()`, which list of games a
+section is.
+
+Version 33 of the API only added to version 32: what an administrator's message holds beyond its text, on both sides
+([below](#rich-messages)): what to show of it, its image, its answer and whom it reached for a client;
+`lantern_message_content` to write one; and for a server `lantern_message_parts`, off by default. A message store of
+yours written before it keeps working, and its server offers none of the parts.
+
+Version 32 of the API only added to version 31: the server's side of the apps' own encrypted backups
+([below](#on-a-server)), with `lantern_blob_callbacks.remove`, and `lantern_server_delete_account()`.
+
+Version 31 of the API only added to version 30: the accessors of what a message holds beyond its text (the runs and
+items of its blocks, `lantern_message_rich`, and what each button opens or asks), and whom an administrator's message
+went to (`lantern_read_admin_message_recipients()`).
+
+Version 30 of the API only added to version 29: the client's functions for an app's own encrypted backups
+([below](#an-apps-own-encrypted-backups)), and `LANTERN_FAMILY_APP_BACKUPS`.
+
+Version 29 of the API only added to version 28: the accessors of the apps' own backups' documents
+(`lantern_app_backup`, `lantern_app_backups`), read from their JSON by `lantern_read_…()`.
+
 Version 28 of the API only added to version 27: the accessors of what those documents say of telemetry
 (`features.telemetry`, what the handshake announces of it and its limits, and an account's total)
 and of a message's new parts (its display, rich text, image, actions and targets, with the handshake's limits of them).
-The client and the server of the C API have no functions for telemetry yet.
 
 Version 27 of the API only added to version 26: the client's and the server's functions for the account, the
 messages, the server's icon and the consoles ([below](#the-account-its-messages-and-the-console)), and members
@@ -691,8 +844,7 @@ appended to `lantern_pairing_options`, `lantern_pairing_info` and `lantern_devic
 server offers neither activity nor messages, and a device that renames itself through its own account store gets a 500.
 
 Version 26 of the API only added to version 25: the accessors of what those documents say of the apps' own backups
-(`features.app_backups`, the handshake's three limits of them, and an account's total). The client and the server of
-the C API have no functions for the backups yet.
+(`features.app_backups`, the handshake's three limits of them, and an account's total).
 
 Version 25 of the API only added to version 24: the accounts' and the messages' documents (`lantern_account_details`,
 `lantern_account_devices`, `lantern_account_activity`, `lantern_messages`, `lantern_admin_messages`), read from their
@@ -797,6 +949,310 @@ a static library's downloads: nothing checks those.
 `examples/download_from_peer.c` does all of it: pins in files, the user asked
 on the terminal.
 
+## The mirrors a grant names
+
+Since version 39. A server may name, in the answer to a file's grant, mirrors
+that serve it to the holder of that grant (§ 19.7). Nothing is taken on their
+word, and the server is asked last, so a mirror that lies, stalls or lost the
+file costs time, never an error:
+
+```c
+lantern_source_memory* memory = NULL;   /* one per server, for as long as the app runs */
+lantern_source_memory_create(NULL, &memory, &error);
+
+lantern_file_sources* file = NULL;      /* one per file; `target` as for lantern_client_download() */
+lantern_file_sources_create(memory, &target, NULL, &file, &error);
+lantern_client_find_sources(client, file, lantern_app_get_chunks(app), &error);
+lantern_client_download_with_sources(client, file, state, sink, stop, &error);   /* `stop` may be NULL */
+```
+
+- **What is checked.** A mirror gets the grant, the range and the
+  `User-Agent`, over a connection its `spki` or the CA store vouches for. With
+  the server's chunk index each chunk is checked before the sink gets it;
+  without one the whole file is, at its end, and the sink is emptied
+  (`restart`) if a mirror lied. One that lied is left for an hour, for every
+  file (`lantern_source_memory`).
+- **Chunks as they are needed (§ 22.5).** An installer that reads as it
+  installs asks `lantern_file_sources_chunks_of()` which chunks hold a range of
+  bytes, then `lantern_client_read_chunks()`, from as many clients and threads
+  as it has connections: they share the `lantern_file_sources`. Make nothing
+  final before the whole file's SHA-256 is checked too (L-22.5-3).
+- **Stopping.** `lantern_stop_set()`, from any thread, ends the calls that were
+  given the `lantern_stop`; `lantern_download_state` keeps where a download is.
+- **With the rest.** `lantern_delta_options.sources` gives the same sources to a
+  differential update, `lantern_file_sources_add_mirrors()` tries the document's
+  public mirrors after them, and `lantern_file_sources_read()` says how much
+  came from where. An app that kept a file in a queue, and not its document,
+  makes the `lantern_app_chunks` again with `lantern_app_chunks_create()`.
+- **The app's own transport.** The library's transports do all of it. One of
+  callbacks says what it can judge, and a mirror it cannot is passed by:
+  `checks_peers` for those with an `spki` ([as for a peer](#peers-and-the-devices-system)),
+  `judges_mirrors` for the others. Then, when `lantern_request.by_ca` is true,
+  the connection is one of the CA store's and the host name's, never of the
+  `lantern_trust`'s pin, which is the server's own key. It follows no redirect,
+  and gives up after `patience_ms` without a byte.
+
+## While the server is away
+
+Since version 47. A server may sign in advance what a device may read (§ 27): with this *permit*, mirrors, and
+consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device
+key has one.
+
+```c
+/* At each refresh of the catalogue; the server is asked once a day at most */
+lantern_kept_permit* now = NULL;
+if (lantern_client_permit(client, kept, NULL, NULL, &now, &error) == LANTERN_OK
+    || lantern_offline_erases(&error)) {
+    lantern_kept_permit_free(kept);
+    kept = now;                         /* NULL: erase what is kept */
+}
+/* lantern_kept_permit_write() with the catalogue, in one write; lantern_kept_permit_read() checks it all again */
+
+lantern_nearby_file* file = NULL;       /* `target` as for lantern_client_download() */
+lantern_nearby_file_create(memory, &target, kept, peers, identities, peer_count,
+    lantern_client_server_time(client), NULL, &file, &error);
+lantern_client_find_index(client, file, lantern_app_get_chunks(app), &error);
+lantern_client_download_without_server(client, file, state, sink, stop, &error);
+```
+
+- The server is asked first, and again each minute; the error is its own. Free the `lantern_nearby_file` before its
+  permit.
+- A mirror is known by its `spki` or the CA store, a console by the card the server signed for its certificate: nobody
+  is asked anything (L-27.5-7). Until then it is sent no permit.
+- A transport of callbacks shows the certificate's key to `lantern_request.witness`, with
+  `lantern_connection_check_accept()`, once the CA store vouched for a mirror, and gives up after `within_ms` in all.
+- A console that shares makes a `lantern_offline_holder`, gives it to its gate (`lantern_peer_gate_set_offline()`),
+  its card each day (`lantern_client_share_card()`, `lantern_offline_holder_set_card()`), and calls
+  `lantern_offline_holder_follow()` every few seconds from a thread of its own. It fills the members of
+  `lantern_peer_request` from `host` on, and sends every header of the answer.
+
+[The C++ README](../cpp/README.md#while-the-server-is-away) says more of what is checked, and by whom.
+
+## What slows a download
+
+Since version 40. `lantern_client_config.pace` hears what the server and its
+mirrors say of their own pace (`Lantern-Pace`, § 6.7) as the bytes of each
+request begin. With it, a download also waits for a server that asks to come
+back later (`429`, or `503` with `Retry-After`: Annex B.2), the time it says or
+longer, `longest_wait_s` in all without a byte (ten minutes). Without it, or
+past that, the call fails with `http_status` and `retry_after`, since nobody
+could cancel the wait.
+
+```c
+static void heard(void* user, const lantern_pace_heard* said)    /* on the thread that downloads */
+{
+    screen* s = user;
+    if (said->wait_ms != 0)
+        screen_later(s, said->wait_ms);          /* once a second while it waits */
+    else if (said->from != LANTERN_BYTES_FROM_PEER)
+        s->pace = said->pace;                    /* LANTERN_PACE_NONE when it says nothing */
+}
+
+lantern_pace_callbacks callbacks = LANTERN_INIT(lantern_pace_callbacks);
+callbacks.user  = screen;
+callbacks.heard = heard;
+callbacks.pause = NULL;                          /* it sleeps; yours returns false to give the download up */
+lantern_pace_watch* watch = NULL;
+lantern_pace_watch_create(&callbacks, NULL, &watch, &error);
+config.pace = watch;                             /* borrowed: it outlives the client */
+```
+
+It is a hint for people: show it only once the app saw for itself that it waits
+for the network, and not its own work or the storage. A `lantern_stop` ends a
+wait too. For a server in maintenance, or whose files
+wait for their turn, see [below](#a-maintenance-of-the-server).
+
+An app that measures its downloads has the cause of each, for its own advice,
+and the section `transfers` of [telemetry](#telemetry), for a user who agreed
+to it:
+
+```c
+lantern_measured_download done = { 0 };
+done.bytes     = received;                       /* from this server and its mirrors, never from a peer */
+done.lasted_ms = lasted;                         /* without the pauses, the sleep and the waits asked for */
+done.spent_ms[lantern_slow_cause_of(&screen->pace)] = waiting_for_bytes;
+done.spent_ms[LANTERN_SLOW_PROCESSING]              = decrypting;
+done.spent_ms[LANTERN_SLOW_STORAGE]                 = writing;
+done.week    = week;                             /* lantern_iso_week() of the day it ended */
+done.link    = LANTERN_TRANSFER_LINK_WIFI;
+done.storage = LANTERN_TRANSFER_STORAGE_CARD;
+
+lantern_slow_cause cause;
+if (lantern_download_slowed_by(&done, &cause) && cause == LANTERN_SLOW_STORAGE)
+    advise_another_card();                       /* 70 % of the time or more */
+if (lantern_download_counts(&done))              /* 200 MB and 60 s at least */
+    keep(&done);                                 /* LANTERN_TRANSFER_WEEKS of them, on the device */
+
+lantern_telemetry_draft_set_transfers(draft, this_week, kept, kept_count, &error);
+```
+
+## A maintenance of the server
+
+Since version 48. A server in maintenance (§ 4.4) still answers, and closes some
+families for a while. It is no failure: keep the library on the screen, the
+token and the queue, and say what the server says.
+
+```c
+lantern_maintenance* said = NULL;
+if (lantern_client_maintenance(client, &said, &error) == LANTERN_OK)   /* LANTERN_ABSENT: none */
+{
+    bool active = false;                         /* under way, or only planned */
+    lantern_maintenance_get_active(said, &active);
+    banner(s, active, lantern_maintenance_get_text(said),    /* plain text */
+        lantern_maintenance_get_end(said));                  /* no promise */
+    lantern_maintenance_free(said);
+}
+uint64_t due = 0;                                /* an app that only shows it; and when its user tries again */
+if (lantern_client_handshake_due(client, &due) && due == 0)
+    read_the_handshake_again(client);
+```
+
+The client does the rest. A call of a closed family fails at once with
+`LANTERN_CODE_MAINTENANCE`, without asking the server, until `retry_after`
+seconds have passed; the next call then reads the handshake first by itself. The
+event `LANTERN_EVENT_MAINTENANCE` has it read again at a random moment of the
+time the server gives. What the server leaves open goes on.
+
+A download waits for the end when the app's watch says so, however long
+(`longest_wait_s` does not count), and goes on from the byte where it stopped:
+
+```c
+static bool maintenance(void* user, const lantern_maintenance* said)   /* `said` is borrowed */
+{
+    screen_maintenance(user, lantern_maintenance_get_text(said));
+    return true;                                 /* false: the error, and the next call goes on from there */
+}
+callbacks.maintenance = maintenance;             /* of the lantern_pace_watch, above */
+```
+
+An app with several clients of one server and one token (a list, a queue of
+downloads) gives them one `lantern_server_maintenance`
+(`lantern_client_config.maintenance`), made with
+`lantern_server_maintenance_create()` and freed after them: one of them reads
+the handshake for all.
+
+Since version 50, a `lantern_server` plans its own:
+
+```c
+const lantern_localized_text texts[] = {
+    { "en", "The shelf moves to a larger disk." }, { "fr", "Les jeux changent de disque." } };
+const char* const open[] = { "events", "saves" };        /* the families that go on */
+lantern_planned_maintenance plan = LANTERN_INIT(lantern_planned_maintenance);
+plan.start      = time(NULL) + 3600;                     /* 0: now; planned, it is announced and closes nothing yet */
+plan.end        = time(NULL) + 3 * 3600;                 /* 0: it ends by itself after `longest` (a day) */
+plan.texts      = texts;
+plan.text_count = 2;
+plan.open       = open;                                  /* NULL: the events only */
+plan.open_count = 2;
+plan.spread     = 15 * 60;                               /* over how long the consoles come back */
+int64_t start   = 0;                                     /* when it begins, to keep with the rest */
+if (lantern_server_plan_maintenance(server, &plan, &start, &error) != LANTERN_OK)
+    return fail(&error);
+lantern_server_stop_maintenance(server);                 /* over, or called off */
+```
+
+The handshake says it, the streams of events hear of it, and what is closed
+answers `503` with the code `maintenance` and a `Retry-After` drawn for each
+answer. It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin`
+  (`closed_to_admin` changes it), and the calls above need no token;
+- **the files begun before it go on** for `grace` seconds (0: 15 minutes;
+  `no_grace` for none);
+- **`accounts_unread`** says that the accounts cannot be read, while they are
+  restored: a token gets `503`, never a `401` that would have the consoles
+  forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**: write what you planned, with
+  the start you were given, and plan it again at the next start.
+
+`lantern_server_planned_maintenance()` says where it is, and
+`lantern_server_options.maintenance_told` hears of each change. It moves on
+with the requests, the streams and the long polls: a server that nobody asks
+anything may call `lantern_server_follow_maintenance()` from a timer. Each
+process has its own: plan it in every one, with the same `start`. A host that
+adds routes, or serves the files itself, calls `lantern_server_check_open()`
+and sends the answer it gives, if any.
+
+## Waiting one's turn
+
+Since version 49. A server that sends as many files as it can (§ 25) may have
+the others wait for their turn instead of slowing everyone down. It has a client
+wait only if that client says that it can: one with a `lantern_server_line` and
+a `lantern_pace_watch`.
+
+```c
+static bool queued(void* user, const lantern_queue_place* place)       /* `place` is borrowed */
+{
+    uint64_t position = 0;
+    uint64_t wait     = 0;                       /* seconds: an estimate, which may grow */
+    if (lantern_queue_place_get_position(place, &position) && lantern_queue_place_get_wait(place, &wait))
+        screen_waiting(user, position, wait);
+    return true;                                 /* false: LANTERN_CODE_QUEUED, and the place is given back */
+}
+callbacks.queued = queued;                       /* of the lantern_pace_watch, above; NULL waits */
+
+lantern_server_line* line = NULL;                /* one for all the clients of a server and a token */
+lantern_server_line_create(NULL, &line, &error);
+config.line = line;                              /* borrowed: freed after them */
+```
+
+The download then waits, however long (`longest_wait_s` does not count), asks
+where it stands when the server says to and never sooner, and goes on from the
+byte where it stopped once its turn has come. The event `LANTERN_EVENT_TURN`, on
+the stream or in a long poll, ends the wait at once. Of the clients that share a
+line, one asks for all. When the last of them gives up, the place is given back.
+
+`lantern_client_queue_place()` says where the device stands, for a screen that
+shows it outside of a download, `lantern_client_leave_queue()` leaves the line,
+and `lantern_client_use_queue_pass()` uses one of the account's passes
+(`lantern_queue_place_get_passes()`) to go ahead of the others, when the user
+asks for it: `LANTERN_CODE_CONFLICT` when there is none left.
+
+Without a line, nothing is said to the server, and the files of a full one come
+slowly.
+
+Since version 51, a `lantern_server` asks a line of yours, before it sends the
+bytes of an app or of a homebrew, and says what it was told:
+
+```c
+static lantern_status place(void* user, const lantern_line_caller* caller, const lantern_line_file* file,
+    lantern_line_place* place, lantern_error* error)
+{
+    turns* mine = user;
+    if (turns_serve(mine, caller->key))
+        return LANTERN_OK;                       /* it is FREE as given: the file is sent now */
+    place->state    = LANTERN_PLACE_WAITING;     /* a 503, with where the device stands */
+    place->position = turns_join(mine, caller->key, caller->account);
+    place->retry    = 30;                        /* when to ask again, in seconds */
+    place->keep     = 900;                       /* how long a silent device keeps its place */
+    return LANTERN_OK;
+}
+
+lantern_file_line_callbacks callbacks = LANTERN_INIT(lantern_file_line_callbacks);
+callbacks.user     = &mine;
+callbacks.place    = place;
+callbacks.look     = look;                       /* where a device stands, without taking a place */
+callbacks.leave    = leave;                      /* it gives its place or its turn back */
+callbacks.use_pass = use_pass;                   /* it goes ahead of the others; NULL: no passes */
+lantern_file_line* line = NULL;
+lantern_file_line_create(&callbacks, NULL, &line, &error);
+options.line = line;                             /* the family `queue`; freed after the server */
+
+lantern_server_turn_came(server, key, 60, &error);  /* its turn has come, and waits 60 seconds for it */
+```
+
+The line is yours, and the server decides nothing:
+
+- **a device has one place**, whatever it opens. `caller->key` names it, and holds no address nor token: keep it, and
+  serve the accounts in turn;
+- **an answer that began goes on to its end**, which you know when its file has been sent;
+- **a client older than the line** is asked for too, with `can_wait` false. It is never told: its bytes are sent, and
+  holding them back until its turn is yours, as you read the file;
+- **`keep`** holds the place of a device that says nothing. The time of a maintenance does not count in it;
+- **a line that fails costs nobody its file**, unless its error has an HTTP status of 400 or more, which is then the answer.
+
+`lantern_server_set_line()` changes the line while the server runs.
+
 ## The account, its messages and the console
 
 Since version 27.
@@ -839,6 +1295,83 @@ if (lantern_client_send_message(client, &draft, &sent, &error) == LANTERN_ERROR_
 lantern_message_free(sent);
 ```
 
+### Rich messages
+
+Since version 33. A message of the administrators may ask to be shown in a way, and hold its text in blocks, an image
+and buttons (§ 5.9). `body` is always the whole text: what is not known, not wanted or not well formed is left out, and
+the text stays. `lantern_show_message()` says what an app shows, from what it can do and what its user allows:
+
+```c
+lantern_message_abilities able = LANTERN_INIT(lantern_message_abilities);
+able.actions = LANTERN_MESSAGE_ANSWER | LANTERN_MESSAGE_LINK; /* the buttons this app has */
+able.playing = game_runs;                                     /* nothing is shown over a game */
+lantern_shown_message shown = LANTERN_INIT(lantern_shown_message);
+lantern_show_message(message, &able, &shown); /* level, badge, display, blocks or body, buttons */
+```
+
+- **The image**: `lantern_client_message_image()` gives its bytes once checked, from this server alone.
+  `LANTERN_ABSENT`: show the message without it, and no error.
+- **The buttons**: nothing happens before the user presses one. `lantern_link_host()` is the host to show beside a link,
+  and `lantern_client_answer_message()` sends the choice, which the administrators see.
+- **Who saw it**: `lantern_client_share_views()` when the user agrees, `false` when they take it back; then
+  `lantern_client_say_seen()` for the messages whose whole text was read. An account that does not share is never one
+  that did not see.
+- **To write one**, fill a `lantern_message_content` and give it to `lantern_client_send_admin_message()` or, on the
+  server, to `lantern_server_write_message()`: with no `body`, the plain text of the blocks is sent as such. A client
+  refuses what the server does not announce, because an older one would drop it in silence.
+
+```c
+const lantern_text_run title[]     = { { "Frostline Tales 1.3.0", false } };
+const lantern_text_choice answers[] = { { "yes", "It works" }, { "no", "Still broken" } };
+lantern_message_content* content = NULL;
+lantern_message_content_create(NULL, &content, &error);
+lantern_message_content_add_heading(content, title, 1, &error);
+lantern_message_content_add_answer(content, answers, 2, &error);
+post.content = content; /* a lantern_admin_message_create, or a lantern_server_message */
+```
+
+A server offers none of it until `options.message_parts` says so: `lantern_message_parts_all()` for every part, or
+those its owner chooses, which `lantern_server_set_message_parts()` changes while it runs. An image is kept first
+(`lantern_server_keep_message_image()`), and named by its SHA-256. `lantern_server_message_recipients()` gives whom a
+message reached, with their answers. The library's own message stores keep all of it; over blobs, images need the
+blobs' `remove`. A store of yours gives the last eleven callbacks of `lantern_message_callbacks`, all or none.
+
+### Telemetry
+
+Since version 34. A server may ask what a console is, what it runs and what was played on it (§ 5.10), and none of it
+leaves before its user agreed, section by section and use by use. The app keeps their agreement, for this server, this
+account and this app:
+
+```c
+lantern_telemetry_plan* plan = NULL;
+lantern_client_plan_telemetry(client, agreed, &plan, &error); /* agreed: NULL when they were never asked */
+lantern_telemetry_choice ask = LANTERN_INIT(lantern_telemetry_choice);
+if (lantern_telemetry_plan_ask(plan, &ask)) {
+    /* A screen that names the server, each section, each use, how long the history is kept and from how many
+     * accounts a game is ranked, with nothing ticked; then what they ticked, or 0 and 0 when they refused */
+    lantern_telemetry_plan_answer(plan, sections, uses, random, NULL, &agreed, &error);
+    /* write it (lantern_telemetry_agreement_write()), then plan again */
+}
+bool may_send = false;
+lantern_telemetry_plan_prepare(plan, draft, &may_send, &error);
+if (may_send && lantern_client_send_telemetry(client, console, "org.example.shelf",
+                    lantern_telemetry_draft_document(draft), agreed, NULL, &entry, &error) == LANTERN_OK)
+    lantern_telemetry_agreement_take(agreed, entry); /* what they stopped elsewhere */
+```
+
+- **The document** is a `lantern_telemetry_draft`, filled with what the console could read: a section that is not set is
+  not known, and one set to nothing is empty. `lantern_telemetry_plan_prepare()` removes what the user did not agree to.
+  Send it once a day at most.
+- **How fast it downloads** is the section `transfers`, since version 40, for an app that
+  [measures its downloads](#what-slows-a-download). One that does not leaves it out of what it asks its user for.
+- **To stop** a use, a section or all of it: `lantern_client_stop_telemetry()`, which erases what the server kept, then
+  `lantern_telemetry_agreement_stop()`. `LANTERN_CODE_GONE` to a document that is sent says that they stopped it
+  elsewhere: `lantern_telemetry_agreement_stop_all()`, and nothing asks again.
+- **The console's id** is drawn (`lantern_new_console_id()`) for each server and each account, never made from the
+  hardware. `lantern_iso_week()` gives the week of a day, and `lantern_minutes_played()` what a document says of a game,
+  which may be that it is not known.
+- **The lists of games** come among the sections: `lantern_section_ranking()` says which one a section is.
+
 ### On the server
 
 `options.activity` and `options.messages` need `accounts`, and are borrowed: they outlive the server. Each store is
@@ -846,9 +1379,7 @@ lantern_message_free(sent);
 - the library's own in memory (`lantern_activity_store_create_memory()`, `lantern_message_store_create_memory()`),
   lost with it;
 - the same with a snapshot in a `lantern_blob_store` (`_create_durable()`), written before the change returns and read
-  back at the next start. The app gives two callbacks, `read` and `write`: `write` replaces a blob whole, all or
-  nothing (another file, then a rename), readable by the server alone. A snapshot of a later format is never written
-  over: `_state()` says `LANTERN_DURABLE_NEWER`, and every change fails;
+  back at the next start: [What survives a restart](#what-survives-a-restart);
 - or the app's callbacks over its database (`lantern_activity_store_create()`, `lantern_message_store_create()`).
 
 The server does the protocol's work: the text's form, the limits (`message_size`, `messages_per_minute`,
@@ -862,6 +1393,152 @@ rename themselves and the time each last came.
 icon is a square PNG or JPEG of 64 to 512 pixels, and what no client would read is refused when the server is made.
 `lantern_static_export_options.about` writes it in a static library, without `account_url`. A package's `consoles` are
 what its file states, from `lantern_package_consoles()`, never a guess.
+
+### Telemetry, on a server
+
+Since version 35. A server asks for telemetry once its owner names what it is for, and never before. `options.telemetry`
+says where it is kept, and `options.telemetry_settings` what the owner decided:
+
+```c
+lantern_telemetry_store* store = NULL;
+lantern_telemetry_store_create_durable(blobs, NULL, NULL, &store, &error); /* or _create_memory(), or your callbacks */
+lantern_telemetry_settings settings = LANTERN_INIT(lantern_telemetry_settings);
+settings.uses     = LANTERN_TELEMETRY_USE_VIEW | LANTERN_TELEMETRY_USE_MESSAGES | LANTERN_TELEMETRY_USE_RANKINGS;
+settings.sections = LANTERN_TELEMETRY_SECTION_SYSTEM | LANTERN_TELEMETRY_SECTION_PLAY; /* 0: all of them */
+options.telemetry          = store; /* borrowed: it outlives the server */
+options.telemetry_settings = &settings;
+```
+
+- **The settings** name each use the server makes and none that it does not. `lantern_server_set_telemetry_settings()`
+  changes them while it runs, and erases at once what is no longer offered. Without a use, telemetry is off, and its
+  users still read and erase what is kept. Your HTTP server must take a body of `size` bytes (1 MiB by default).
+- **What slows the consoles' downloads** is the section `LANTERN_TELEMETRY_SECTION_TRANSFERS` (since version 38), asked
+  for with the others when `sections` is 0. A client fills it [from what it measured](#what-slows-a-download).
+- **Your own pages** read for one use, and get only what each user agreed to it: `lantern_server_telemetry()` the
+  entries, `lantern_server_telemetry_document()` a document, `lantern_server_telemetry_history()` what changed. Call
+  `lantern_server_sweep_telemetry()` once a day: it erases what is too old on a server that nobody asks.
+- **To write to some consoles**, give the entries read for `LANTERN_TELEMETRY_USE_MESSAGES`, and which of them, to
+  `lantern_server_write_to_consoles()`. Each account gets one message, that says it was chosen and for which consoles.
+  One that stopped since gets none.
+- **The lists of games** of the week (§ 6.5) come among the sections with the use `RANKINGS`, from
+  `settings.rankings_accounts` accounts (5), without the games of `settings.unranked`, and named by
+  `options.ranking_titles`. `lantern_server_rankings()` gives them whole: call it each Monday (UTC), or the activity may
+  no longer hold the four weeks that the most downloaded need. Each `title_id` is a game of its own: two editions of one
+  game are counted apart, as in the other languages' servers.
+- **A store of yours** (`lantern_telemetry_callbacks`) keeps entries and texts it never reads, and erases for good what
+  it is told to. Without `rankings` and `keep_rankings`, the use `RANKINGS` is refused in the settings.
+
+## An app's own encrypted backups
+
+Since version 30, the client. What an app holds of its user and no game's save does (a play history, its settings,
+§ 9.5) is sealed on the device under the same `lantern_save_key` and phrase as the saves', and kept by the server
+without being able to read it.
+
+```c
+const char* self = "org.example.frostline";       /* this homebrew's own id */
+uint8_t header[LANTERN_SAVE_HEADER_SIZE];
+lantern_app_backup* sent      = NULL;
+lantern_upload_source* sealed = NULL;
+if (lantern_client_app_backups_open(client) && user_agreed(server_name)) /* asked before the first one (L-9.5-12) */
+{
+    lantern_make_app_backup_header(key, random, self, header, &error);   /* kept with the content until it is sent */
+    lantern_app_backup_source_create(key, header, self, content, size, NULL, &sealed, &error);
+    lantern_client_send_app_backup(client, self, sealed, lantern_encrypted_save_size(size), NULL, &sent, &error);
+}
+```
+
+- **After a cut**, make the source again from the same header and content: the same bytes, and the server answers with
+  the entry it has. A new header would make a second backup.
+- **`content`** is an upload source of the app's, in clear; no token and no key belongs in it (L-9.5-13). It is read a
+  chunk of 64 KiB at a time. The library's own transports send the body as it is sealed; a transport of the app's
+  callbacks is given it whole, in memory.
+- **`lantern_client_app_backups()`** lists them, the newest first, from every device.
+  `lantern_client_open_app_backup()` downloads one and gives its content to a sink: a backup of another homebrew,
+  scheme or key is refused before anything is asked, and the sink holds the content only on `LANTERN_OK`. Ask the user
+  before it replaces what the device has (L-9.5-18).
+- **`lantern_client_app_backups_open()`** is false on a server that takes no new one, while
+  `lantern_client_offers(client, LANTERN_FAMILY_APP_BACKUPS)` still says that those it has can be read and erased, with
+  `lantern_client_delete_app_backup()` or, all of a homebrew's, `lantern_client_delete_app_backups()`.
+- **In memory**, `lantern_encrypt_app_backup()` and `lantern_decrypt_app_backup()`, for a backup kept elsewhere than
+  on a server.
+
+### On a server
+
+Since version 32. A server keeps them, for the accounts with the scope `app_backups`, once its owner says so: the
+family is off by default.
+
+```c
+lantern_app_backup_store* apps = NULL;
+lantern_app_backup_store_create_durable(blobs, NULL, NULL, &apps, &error);   /* or _create_memory(), or _create() */
+options.accounts         = accounts;
+options.app_backups      = apps;                       /* borrowed: it outlives the server */
+options.app_backups_mode = LANTERN_APP_BACKUPS_OPEN;   /* the owner's own choice */
+```
+
+- **`lantern_server_set_app_backups_mode()`** changes it while the server runs. `CLOSED` takes no new one, while those
+  kept are listed, given and erased; `OFF` offers none, and erases nothing.
+- **The server checks** that a backup begins with its scheme and its key id, and its Content-Digest; it drops the
+  oldest beyond `app_backups_kept` per homebrew, platform and device, and refuses what is above `app_backup_size` or
+  `app_backups_total`. Your HTTP server must take a body of `app_backup_size` (8 MiB by default).
+- **The store** keeps bytes and entries, and has nothing to open them with: in memory, over a `lantern_blob_store`
+  (a blob per backup, so it needs the blobs' `remove`), or your callbacks (`backups`, `archive`, `keep`, `drop` and
+  `forget`).
+- **An account deleted takes them along**, whatever the mode.
+
+## What survives a restart
+
+The library's own stores are in memory, or kept in a `lantern_blob_store`: named blobs your app reads and writes, in a
+folder, on an SD card or in a database. The C++ library's `BlobStore` is the same thing, and the blobs have the same
+form: a server may be written again in the other language and keep its own.
+
+```c
+lantern_blob_callbacks files = LANTERN_INIT(lantern_blob_callbacks);
+files.read = my_read; files.write = my_write; files.append = my_append; files.remove = my_remove;
+lantern_blob_store* blobs = NULL;
+lantern_blob_store_create(&files, NULL, &blobs, &error);
+
+lantern_account_store_create_durable(blobs, NULL, NULL, &accounts, &error);
+lantern_request_store_create_durable(blobs, NULL, NULL, &requests, &error);
+lantern_sync_store_create_durable(blobs, NULL, random, 0, NULL, &sync, &error);
+lantern_event_log_create_durable(blobs, NULL, NULL, &event_log, &error);
+uint8_t secret[32];
+lantern_durable_secret(blobs, NULL, random, secret, NULL, &error);
+
+options.accounts = accounts; options.requests = requests; options.sync = sync;
+options.events = true; options.event_log = event_log; options.secret = secret;   /* copied */
+```
+
+| What | Made by | Since | Needs |
+|---|---|---|---|
+| The accounts, their devices (a token's SHA-256, never the token) and the invitations | `lantern_account_store_create_durable()` | 36 | |
+| The requests for games | `lantern_request_store_create_durable()` | 36 | |
+| The sync data, a blob per account | `lantern_sync_store_create_durable()` | 36 | `remove` |
+| The journal of the events | `lantern_event_log_create_durable()` | 36 | `append` |
+| What the cursors, the `since` tokens and the event ids are sealed with | `lantern_durable_secret()` | 36 | |
+| What the devices did, the messages | `lantern_activity_store_create_durable()`, `lantern_message_store_create_durable()` | 27 | `remove` for the messages' images |
+| The apps' own backups, the telemetry | `lantern_app_backup_store_create_durable()`, `lantern_telemetry_store_create_durable()` | 32, 35 | `remove` |
+
+- **A change is written before the call that made it returns**; a write that fails makes the request a 500. An event
+  that could not be written fails nothing: only a restart loses it.
+- **`write` replaces a blob whole, all or nothing** (another file, then a rename). The blobs hold people's data, the
+  invitations' codes and the secret: keep them readable by the server alone. `examples/folder_blobs.h` is a folder of
+  files, in plain POSIX.
+- **A blob that a later version wrote is never written over**: `_state()` says `LANTERN_DURABLE_NEWER` and every
+  change fails (for the sync data, `lantern_sync_store_state()` says it account by account). The event log then goes
+  on in memory, and the secret is good for that run alone (`*kept` is false). A blob that is not the library's is an
+  error, and is left as it is.
+- **An event id goes on after a restart** with `event_log` and the same `secret`: a stream or a long poll gives what was
+  missed. `changes` itself answers from your library's journal, which is yours to keep.
+- **Not kept**: the pairings under way (ten minutes at most: the device starts again), the nonces of the signed requests,
+  and the save backups (§ 9), which are in memory or your callbacks'.
+
+## Deleting an account
+
+`lantern_server_delete_account()`, since version 32, deletes an account from the app's own pages with everything the
+server keeps of it, as the administration API does: its devices, requests, saves, sync data, activity, messages,
+telemetry, the apps' backups and events. The account store's own `delete_account` callback knows nothing of the other stores. An
+account that was deleted straight in your database still has all of that: call it then too, before the name is taken
+again; it erases what is left and gives `LANTERN_ABSENT`.
 
 ## An example
 
@@ -1045,12 +1722,14 @@ the reference server.
   specification's examples; the `schema` rule for every document reader
   (absent, newer, an unknown member); `spec/vectors` (signatures byte for
   byte, refused requests with their codes, SPKI fingerprints, paths, and
-  draft 0.5's grants, sync-merge, static-layout and encrypted-saves, and
+  draft 0.5's grants, sync-merge, static-layout and encrypted-saves, app-backups, and
   draft 0.7's canonical-json and chunks, draft 0.9's app-requires, the
   peers' peer-pinning and min-system, draft 0.11's consoles and server-icon) written
   as a C header by `tests/support/vectors.py`; an allocator that counts,
-  back to zero; structs of an older header. Linked once against the shared
-  library (what it exports is enough) and once against the static one.
+  back to zero; structs of an older header; and the mirrors of a grant that
+  serve, lie, refuse or show another key (`sources_tests.c`); what slows a
+  download, by the vectors, and a server that says later (`transfers_tests.c`).
+  Linked once against the shared library (what it exports is enough) and once against the static one.
 - **Integration** (`tests/integration/`): the C API against the
   specification's reference server on loopback, started by
   `cpp/tests/integration/run_server.py`, through a transport of callbacks:
@@ -1058,7 +1737,7 @@ the reference server.
   correction, invitations, saves whole and resumable, cheat sets, requests,
   downloads cut and resumed, homebrew, discovery; and draft 0.5's events and
   long polling, a grant and the reference peer's file (refused, then pinned), a mirror, the peer's
-  discovery, sync, an encrypted backup sent resumably and opened back, an
+  discovery, sync, an encrypted backup sent resumably and opened back, an app's own backup, an
   account deleted, and the library as a static library over HTTP and from
   its folder; and draft 0.7's differential update of the reference library
   (an older package as the seed, the ranges read from the server) and the
@@ -1069,10 +1748,13 @@ the reference server.
   their files over a library of callbacks (whole, a range, HEAD, unknown), errors as
   problems, CORS, a failing library and reader, a misuse, and nothing left
   live or released twice; the account and the messages (`account_messages_tests.c`), the C API's client against its
-  server in one process, over each kind of store; and **the conformance suite** of the specification
+  server in one process, over each kind of store; the apps' own backups (`app_backups_server_tests.c`) and the rich messages (`rich_messages_tests.c`), over each kind too; and **the conformance suite** of the specification
   (`spec/conformance/run.py`) against `examples/demo_server.c`, which must
   reach Lantern Core (`tests/conformance/run_conformance.py`, ctest's
   `c_conformance`).
+- **Telemetry** (`tests/unit/telemetry_tests.c`): the specification's vectors, an agreement from the first question to
+  the last, what a document may hold, and what never leaves; and on a server (`telemetry_server_tests.c`), over each
+  kind of store: sent, read by use, stopped and erased, its owner's settings, the lists of games, a failing store.
 - **The static library's generator** (`tests/unit/static_export_tests.c`): a
   library written into a sink of memory, and again over itself, what is
   never written over (a `v1/` no export wrote, a `lantern.json` of a newer
@@ -1084,8 +1766,9 @@ the reference server.
 - **The header** compiled alone as C11, C17 and C++23 with every warning,
   and **the ABI** (`tools/abi_dump.py --check`, with the library's exports;
   `tools/abi_compare.py` against the base's build).
-- **The bindings**: the Kotlin file compiled and its JVM tests run through
-  the JNI library, the Swift package's tests on macOS, the XCFramework built.
+- **The bindings**: the Kotlin files compiled and their JVM tests run through
+  the JNI library, the Swift package's tests on Linux and macOS, the
+  XCFramework built.
 - **Fuzzing** (`tests/fuzz/`, libFuzzer, the `fuzz` preset): one target,
   `lantern_c_fuzz_readers`, gives the C functions that read bytes they did
   not write (a digest field, an invitation link, a date, discovery and peer
@@ -1099,10 +1782,13 @@ the reference server.
 ## Not there yet
 
 - What the C++ library leaves for later (DNS-SD, Annex B's retries).
-- The server's other slices: a durable event log, and durable account, request and sync stores (all in memory, or your own callbacks; the activity and the messages have theirs); the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
+- The server's other slices: the `chunks` and `mirrors` of homebrew packages; a port's `one_of` data groups.
   Until they are there, `lantern_server_*` offers the families listed above, not these.
 - The Swift and Kotlin bindings are examples, not packages: an app copies
-  the pattern, or a later binding builds on it.
+  the pattern, or a later binding builds on it. Their `LibraryServer` is
+  anonymous, over apps in memory: the server's side of the accounts (messages
+  written to chosen consoles, the telemetry kept, the rankings made) is in the C
+  API alone.
 
 ## Layout
 
@@ -1111,7 +1797,7 @@ the reference server.
 | `include/lantern/lantern.h` | The API; it includes `lantern_documents.h`, generated |
 | `src/` | The library, C++ over `cpp/`; `src/generated/` from `tools/gen_c.py` |
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
-| `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) |
+| `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) and keeps its state in a folder (`--state`, `folder_blobs.h`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, a page of apps), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors, what slows them, telemetry, a small server), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

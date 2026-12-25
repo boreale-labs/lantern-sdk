@@ -41,6 +41,17 @@ internal static class SafeFiles
         return new FileStream(part, options);
     }
 
+    /// <summary>Keeps the first <paramref name="size"/> bytes of the part of a download.</summary>
+    internal static void TruncatePart(string part, long size)
+    {
+        RefuseLink(part);
+        using var file = new FileStream(part, FileMode.Open, FileAccess.Write, FileShare.None);
+        if (size < file.Length)
+        {
+            file.SetLength(size);
+        }
+    }
+
     /// <summary>Makes what <paramref name="part"/> holds durable, then renames it to <paramref name="dest"/>.</summary>
     internal static void Commit(string part, string dest)
     {
@@ -97,6 +108,15 @@ internal static class SafeFiles
     {
         File.Delete(path);
         return Create(path, published);
+    }
+
+    /// <summary>Deletes the file at <paramref name="path"/>, if there is one; a link is deleted, not what it points to.</summary>
+    internal static void Remove(string path)
+    {
+        if (Directory.Exists(Path.GetDirectoryName(path)))
+        {
+            File.Delete(path);
+        }
     }
 
     private static FileStream Create(string path, bool published)

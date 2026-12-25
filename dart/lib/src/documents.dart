@@ -77,3 +77,7 @@ T? parseDocument<T>(
 /// The scheme of end-to-end encrypted save backups (SPEC.md § 9.4), named in a
 /// save's `encryption` and in `Lantern-Save-Encryption`.
 const String e2eScheme = 'lantern-save-e2e-1';
+
+/// The scheme of an app's own backups (SPEC.md § 9.5), always encrypted, named
+/// in their `encryption` and in `Lantern-Save-Encryption`.
+const String e2eAppScheme = 'lantern-app-e2e-1';

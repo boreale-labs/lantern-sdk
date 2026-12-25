@@ -24,6 +24,8 @@ export interface Audience {
   platform?: string;
   /** A title it is of: hidden from a caller whose rating cap hides it (§ 5.6). */
   titleId?: string;
+  /** The one device it is for, by the `key` of its LineCaller: a turn's (§ 25.2). */
+  caller?: string;
 }
 
 /** What changed in a library, for the event `library` (§ 18.2): a family, a platform, the title or ratings it reads by. */
@@ -37,7 +39,7 @@ export interface LibraryChange {
 }
 
 /**
- * An event kept: its place in the journal, its type, its data, and who may see it. The `unread` of a `message` holds
+ * An event kept: its place in the journal, its type, its data, and who may see it. The `unread` and `unread_quiet` of a `message` hold
  * each account's own count, by its name: whoever reads it is given theirs alone (§ 18.2).
  */
 export interface HubEvent {
@@ -50,7 +52,25 @@ export interface HubEvent {
   position: number;
 }
 
-/** The scope each event needs (§ 18.2); `ready` and `shutdown` go to every stream. */
+/**
+ * `event` once `user` is deleted: undefined when it is theirs, without their counts when it is a `message` told to
+ * several, itself when it says nothing of them.
+ */
+export function withoutAccount(event: HubEvent, user: string): HubEvent | undefined {
+  if (event.audience.user === user) return undefined;
+  const data = { ...event.data };
+  let held = false;
+  for (const key of ["unread", "unread_quiet"]) {
+    const counts = data[key];
+    if (event.event !== "message" || typeof counts !== "object" || counts === null || !Object.hasOwn(counts, user))
+      continue;
+    data[key] = Object.fromEntries(Object.entries(counts).filter(([name]) => name !== user));
+    held = true;
+  }
+  return held ? { ...event, data } : event;
+}
+
+/** The scope each event needs (§ 18.2); `ready`, `maintenance` and `shutdown` go to every stream. */
 export const EVENT_SCOPES: Readonly<Record<string, string>> = {
   library: "library",
   request: "requests",
@@ -58,6 +78,7 @@ export const EVENT_SCOPES: Readonly<Record<string, string>> = {
   pairing: "admin",
   sync: "sync.read",
   message: "messages",
+  turn: "library",
 };
 
 /**
@@ -117,6 +138,14 @@ export class EventHub {
   /** The events after `seq`, in order. */
   after(seq: number): HubEvent[] {
     return this.#events.filter((e) => e.seq > seq);
+  }
+
+  /**
+   * Erases what is kept of an account deleted (§ 5.7, L-5.7-7): its events, and its counts in those told to several.
+   * The places, and the ids given, stay good.
+   */
+  forget(user: string): void {
+    this.#events = this.#events.map((e) => withoutAccount(e, user)).filter((e) => e !== undefined);
   }
 
   /** Wakes every stream and long poll: an event came, or an account changed (a stream checks its token again). */

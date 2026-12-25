@@ -9,7 +9,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import quote, urlencode
@@ -51,7 +51,8 @@ class ServerRequest:
     each), the headers and the body (read only for the routes that take one);
     then the scheme it came by, its request target as sent (path and query,
     their percent-encoding unchanged: a signature covers it, SPEC.md § 5.4),
-    and the caller's address (for the limits of pairing, § 5.2)."""
+    and the caller's address (for the limits of pairing, § 5.2). `waits`: the
+    adapter waits for a long poll by itself (`WaitingResponse`)."""
 
     method: str
     path: str
@@ -61,6 +62,7 @@ class ServerRequest:
     scheme: str = "https"
     target: str = ""
     remote: str = ""
+    waits: bool = False
 
     def header(self, name: str) -> str | None:
         return self.headers.get(name)
@@ -175,6 +177,20 @@ class ServerResponse:
             self.body.close()
 
 
+@dataclass
+class WaitingResponse(ServerResponse):
+    """The answer of a long poll (SPEC.md § 18.3) that has nothing to say yet, to an adapter that waits by itself
+    (`ServerRequest.waits`): once `wait()` is over, `again()` gives the answer, or another WaitingResponse. An adapter
+    that gives up calls `close()`, which frees the poll's slot."""
+
+    wait: Callable[[], Awaitable[None]] = field(kw_only=True)
+    again: Callable[[], ServerResponse] = field(kw_only=True)
+    release: Callable[[], None] = field(kw_only=True)
+
+    def close(self) -> None:
+        self.release()
+
+
 class ProblemError(Exception):
     """Raise it in a handler: answered as application/problem+json (SPEC.md § 12)."""
 
@@ -186,11 +202,15 @@ class ProblemError(Exception):
         *,
         title: str | None = None,
         headers: Mapping[str, str] | None = None,
+        language: str | None = None,
+        members: JSONObject | None = None,
     ) -> None:
+        """`language`: the detail's, the toolkit's own (English) without one; `members`: those the code adds."""
         super().__init__(f"{status} {code}: {detail or ''}")
         self.status, self.code, self.detail = status, code, detail
         self.title = title or TITLES.get(status, "Error")
         self.headers = dict(headers or {})
+        self.language, self.members = language or LANGUAGE, dict(members or {})
 
     def document(self) -> JSONObject:
         doc: JSONObject = {
@@ -202,7 +222,8 @@ class ProblemError(Exception):
         }
         if self.detail:
             doc["detail"] = self.detail
-        doc["language"] = LANGUAGE
+        doc["language"] = self.language
+        doc.update(self.members)
         return doc
 
 
@@ -245,7 +266,7 @@ def problem_response(request: ServerRequest, error: ProblemError) -> ServerRespo
     headers = caching_headers(request)
     headers.update(error.headers)
     headers["Content-Type"] = PROBLEM_JSON
-    headers["Content-Language"] = LANGUAGE
+    headers["Content-Language"] = error.language
     headers["Content-Length"] = str(len(body))
     return ServerResponse(error.status, headers, b"" if request.method == "HEAD" else body)
 

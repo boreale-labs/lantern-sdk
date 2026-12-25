@@ -6,15 +6,16 @@
  * Every verification first refuses what § 8.4 (L-8.4-4) refuses: a key or an R
  * that does not decode, is not encoded canonically, or is one of the 8 points
  * of small order, and an S of L or more. Those checks are this module's own,
- * in BigInt arithmetic over public data; only then is the equation checked,
- * by the platform's WebCrypto (Node 22 and later, and the browsers of 2025:
+ * over public data; only then is the equation checked, by the platform's
+ * WebCrypto (Node 22 and later, and the browsers of 2025:
  * Chrome 137, Firefox 129, Safari 17). A platform without Ed25519 in its
  * WebCrypto gets an `Unsupported` error, never a silent fallback: this
  * library carries no Ed25519 of its own for secret keys.
  */
 
 import { Unsupported } from "./base.ts";
-import { buffer, concat } from "./bytes.ts";
+import { buffer, concat, fromHex } from "./bytes.ts";
+import { Recent } from "./recent.ts";
 
 const P = 2n ** 255n - 19n;
 const L = 2n ** 252n + 27742317777372353535851937790883648493n;
@@ -116,6 +117,65 @@ export function isPublicKey(publicKey: Uint8Array): boolean {
   return point !== undefined && !smallOrder(point);
 }
 
+const P_BYTES = fromHex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+const L_BYTES = fromHex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
+
+/** The y of the eight points of small order, encoded without a sign bit: two points for each, but 1 and -1 (x = 0). */
+const SMALL_ORDER_Y = [
+  "0100000000000000000000000000000000000000000000000000000000000000",
+  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "0000000000000000000000000000000000000000000000000000000000000000",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+].map(fromHex);
+
+/** Whether `a` is less than `b`, two little-endian numbers of 32 bytes. */
+function less(a: Uint8Array, b: Uint8Array): boolean {
+  for (let i = 31; i >= 0; i--) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    if (x !== y) return x < y;
+  }
+  return false;
+}
+
+/**
+ * The checks of R and S that the equation does not make, on the bytes alone:
+ * S is reduced, R's y is, and R is neither a point of small order nor one of
+ * the two encodings of x = 0 with a sign bit. What is left of
+ * `strictlyEncoded` is an R that is no point of the curve: the equation holds
+ * for points alone, so no such R verifies, and it is not decoded here, which
+ * would cost more than the rest of a verification.
+ */
+function strictSignature(signature: Uint8Array): boolean {
+  if (signature.length !== 64 || !less(signature.subarray(32), L_BYTES)) return false;
+  const y = signature.slice(0, 32);
+  y[31] = (y[31] ?? 0) & 0x7f;
+  return less(y, P_BYTES) && !SMALL_ORDER_Y.some((small) => small.every((b, i) => b === y[i]));
+}
+
+/** The public keys used last, by their bytes: checked and imported once, as a device signs every request with the same one. */
+const keys = new Recent<CryptoKey>(8192);
+
+/** The key to verify with, or undefined for one that `isPublicKey` refuses, which is never kept. */
+async function verificationKey(publicKey: Uint8Array): Promise<CryptoKey | undefined> {
+  if (publicKey.length !== 32) return undefined;
+  const id = String.fromCharCode(...publicKey);
+  const kept = keys.get(id);
+  if (kept !== undefined) return kept;
+  // Its own copy: the caller's bytes may change while the import runs.
+  const raw = publicKey.slice();
+  if (!isPublicKey(raw)) return undefined;
+  let key: CryptoKey;
+  try {
+    key = await subtle().importKey("raw", buffer(raw), ALGORITHM, false, ["verify"]);
+  } catch (e) {
+    return unsupported(e);
+  }
+  keys.set(id, key);
+  return key;
+}
+
 function subtle(): SubtleCrypto {
   const s = globalThis.crypto?.subtle;
   if (s === undefined) throw new Unsupported("no WebCrypto here (a secure context is needed in a browser)");
@@ -141,16 +201,12 @@ export async function available(): Promise<boolean> {
 
 /**
  * Whether `signature` (64 bytes) is `publicKey`'s (32 bytes) over `message`,
- * after the checks of `strictlyEncoded`. Unsupported when this platform has no Ed25519.
+ * and nothing that `strictlyEncoded` refuses. Unsupported when this platform has no Ed25519.
  */
 export async function verify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
-  if (!strictlyEncoded(publicKey, signature)) return false;
-  let key: CryptoKey;
-  try {
-    key = await subtle().importKey("raw", buffer(publicKey), ALGORITHM, false, ["verify"]);
-  } catch (e) {
-    return unsupported(e);
-  }
+  if (!strictSignature(signature)) return false;
+  const key = await verificationKey(publicKey);
+  if (key === undefined) return false;
   try {
     return await subtle().verify(ALGORITHM, key, buffer(signature), buffer(message));
   } catch {

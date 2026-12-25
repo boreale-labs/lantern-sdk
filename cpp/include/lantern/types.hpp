@@ -167,6 +167,10 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> messages;
     std::optional<std::uint64_t> app_backups;
     std::optional<std::uint64_t> telemetry;
+    std::optional<std::uint64_t> pickups;
+    std::optional<std::uint64_t> queue;
+    std::optional<std::uint64_t> companions;
+    std::optional<std::uint64_t> offline;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -195,6 +199,10 @@ struct HandshakeFeatures
           messages(other.messages),
           app_backups(other.app_backups),
           telemetry(other.telemetry),
+          pickups(other.pickups),
+          queue(other.queue),
+          companions(other.companions),
+          offline(other.offline),
           extra(other.extra, allocator)
     {
     }
@@ -219,6 +227,10 @@ struct HandshakeFeatures
           messages(other.messages),
           app_backups(other.app_backups),
           telemetry(other.telemetry),
+          pickups(other.pickups),
+          queue(other.queue),
+          companions(other.companions),
+          offline(other.offline),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -259,6 +271,10 @@ struct HandshakeLimits
     std::optional<std::uint64_t> telemetry_size;
     std::optional<std::uint64_t> telemetry_days;
     std::optional<std::uint64_t> telemetry_history_days;
+    std::optional<std::uint64_t> rankings_accounts;
+    std::optional<std::uint64_t> pickup_days;
+    std::optional<std::uint64_t> pickups_per_console;
+    std::optional<std::uint64_t> pickups_per_account;
 
     HandshakeLimits() : HandshakeLimits(allocator_type{}) {}
     explicit HandshakeLimits(const allocator_type& allocator)
@@ -293,7 +309,11 @@ struct HandshakeLimits
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
-          telemetry_history_days(other.telemetry_history_days)
+          telemetry_history_days(other.telemetry_history_days),
+          rankings_accounts(other.rankings_accounts),
+          pickup_days(other.pickup_days),
+          pickups_per_console(other.pickups_per_console),
+          pickups_per_account(other.pickups_per_account)
     {
     }
     HandshakeLimits(HandshakeLimits&& other, const allocator_type& allocator)
@@ -322,7 +342,11 @@ struct HandshakeLimits
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
-          telemetry_history_days(other.telemetry_history_days)
+          telemetry_history_days(other.telemetry_history_days),
+          rankings_accounts(other.rankings_accounts),
+          pickup_days(other.pickup_days),
+          pickups_per_console(other.pickups_per_console),
+          pickups_per_account(other.pickups_per_account)
     {
     }
     HandshakeLimits(const HandshakeLimits&)            = default;
@@ -555,6 +579,73 @@ struct HandshakeTelemetry
     ~HandshakeTelemetry()                          = default;
 };
 
+// A server's maintenance, planned or under way.
+struct Maintenance
+{
+    using allocator_type = Allocator;
+
+    bool active = false;
+    String start;
+    String end;
+    String text;
+    Vector<String> open;
+    std::optional<std::uint64_t> retry;
+
+    Maintenance() : Maintenance(allocator_type{}) {}
+    explicit Maintenance(const allocator_type& allocator)
+        : start(allocator),
+          end(allocator),
+          text(allocator),
+          open(allocator)
+    {
+    }
+    Maintenance(const Maintenance& other, const allocator_type& allocator)
+        : active(other.active),
+          start(other.start, allocator),
+          end(other.end, allocator),
+          text(other.text, allocator),
+          open(other.open, allocator),
+          retry(other.retry)
+    {
+    }
+    Maintenance(Maintenance&& other, const allocator_type& allocator)
+        : active(other.active),
+          start(std::move(other.start), allocator),
+          end(std::move(other.end), allocator),
+          text(std::move(other.text), allocator),
+          open(std::move(other.open), allocator),
+          retry(other.retry)
+    {
+    }
+    Maintenance(const Maintenance&)            = default;
+    Maintenance(Maintenance&&) noexcept        = default;
+    Maintenance& operator=(const Maintenance&) = default;
+    Maintenance& operator=(Maintenance&&)      = default;
+    ~Maintenance()                          = default;
+};
+
+// Permits, for when the server is away.
+struct HandshakeOffline
+{
+    using allocator_type = Allocator;
+
+    std::uint64_t lifetime = 0;
+    std::optional<bool> peers;
+
+    HandshakeOffline() : HandshakeOffline(allocator_type{}) {}
+    explicit HandshakeOffline(const allocator_type& /*allocator*/) {}
+    HandshakeOffline(const HandshakeOffline& other, const allocator_type& /*allocator*/)
+        : lifetime(other.lifetime),
+          peers(other.peers)
+    {
+    }
+    HandshakeOffline(const HandshakeOffline&)            = default;
+    HandshakeOffline(HandshakeOffline&&) noexcept        = default;
+    HandshakeOffline& operator=(const HandshakeOffline&) = default;
+    HandshakeOffline& operator=(HandshakeOffline&&)      = default;
+    ~HandshakeOffline()                          = default;
+};
+
 // GET /.well-known/lantern and GET <base>/v1/.
 struct Handshake
 {
@@ -576,6 +667,9 @@ struct Handshake
     std::optional<HandshakeStatic> static_;
     std::optional<About> about;
     std::optional<HandshakeTelemetry> telemetry;
+    std::optional<Maintenance> maintenance;
+    Vector<String> pages;
+    std::optional<HandshakeOffline> offline;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -587,7 +681,8 @@ struct Handshake
           motd(allocator),
           account(allocator),
           features(allocator),
-          language(allocator)
+          language(allocator),
+          pages(allocator)
     {
     }
     Handshake(const Handshake& other, const allocator_type& allocator)
@@ -606,7 +701,10 @@ struct Handshake
           peers(with_allocator(other.peers, allocator)),
           static_(with_allocator(other.static_, allocator)),
           about(with_allocator(other.about, allocator)),
-          telemetry(with_allocator(other.telemetry, allocator))
+          telemetry(with_allocator(other.telemetry, allocator)),
+          maintenance(with_allocator(other.maintenance, allocator)),
+          pages(other.pages, allocator),
+          offline(with_allocator(other.offline, allocator))
     {
     }
     Handshake(Handshake&& other, const allocator_type& allocator)
@@ -625,7 +723,10 @@ struct Handshake
           peers(with_allocator(std::move(other.peers), allocator)),
           static_(with_allocator(std::move(other.static_), allocator)),
           about(with_allocator(std::move(other.about), allocator)),
-          telemetry(with_allocator(std::move(other.telemetry), allocator))
+          telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          maintenance(with_allocator(std::move(other.maintenance), allocator)),
+          pages(std::move(other.pages), allocator),
+          offline(with_allocator(std::move(other.offline), allocator))
     {
     }
     Handshake(const Handshake&)            = default;
@@ -1009,6 +1110,37 @@ struct Changes
     ~Changes()                          = default;
 };
 
+// The first and the last week counted.
+struct SectionPeriod
+{
+    using allocator_type = Allocator;
+
+    String first_week;
+    String last_week;
+
+    SectionPeriod() : SectionPeriod(allocator_type{}) {}
+    explicit SectionPeriod(const allocator_type& allocator)
+        : first_week(allocator),
+          last_week(allocator)
+    {
+    }
+    SectionPeriod(const SectionPeriod& other, const allocator_type& allocator)
+        : first_week(other.first_week, allocator),
+          last_week(other.last_week, allocator)
+    {
+    }
+    SectionPeriod(SectionPeriod&& other, const allocator_type& allocator)
+        : first_week(std::move(other.first_week), allocator),
+          last_week(std::move(other.last_week), allocator)
+    {
+    }
+    SectionPeriod(const SectionPeriod&)            = default;
+    SectionPeriod(SectionPeriod&&) noexcept        = default;
+    SectionPeriod& operator=(const SectionPeriod&) = default;
+    SectionPeriod& operator=(SectionPeriod&&)      = default;
+    ~SectionPeriod()                          = default;
+};
+
 struct Section
 {
     using allocator_type = Allocator;
@@ -1016,24 +1148,35 @@ struct Section
     String id;
     String title;
     Vector<String> apps;
+    String kind;
+    std::optional<SectionPeriod> period;
+    String calculated;
 
     Section() : Section(allocator_type{}) {}
     explicit Section(const allocator_type& allocator)
         : id(allocator),
           title(allocator),
-          apps(allocator)
+          apps(allocator),
+          kind(allocator),
+          calculated(allocator)
     {
     }
     Section(const Section& other, const allocator_type& allocator)
         : id(other.id, allocator),
           title(other.title, allocator),
-          apps(other.apps, allocator)
+          apps(other.apps, allocator),
+          kind(other.kind, allocator),
+          period(with_allocator(other.period, allocator)),
+          calculated(other.calculated, allocator)
     {
     }
     Section(Section&& other, const allocator_type& allocator)
         : id(std::move(other.id), allocator),
           title(std::move(other.title), allocator),
-          apps(std::move(other.apps), allocator)
+          apps(std::move(other.apps), allocator),
+          kind(std::move(other.kind), allocator),
+          period(with_allocator(std::move(other.period), allocator)),
+          calculated(std::move(other.calculated), allocator)
     {
     }
     Section(const Section&)            = default;
@@ -2314,6 +2457,51 @@ struct CheatSets
     ~CheatSets()                          = default;
 };
 
+// Where the calling device stands in the line for files.
+struct QueuePlace
+{
+    using allocator_type = Allocator;
+
+    String state;
+    std::optional<std::uint64_t> position;
+    std::optional<std::uint64_t> wait;
+    std::optional<std::uint64_t> retry;
+    std::optional<std::uint64_t> keep;
+    std::optional<bool> priority;
+    std::optional<std::uint64_t> passes;
+
+    QueuePlace() : QueuePlace(allocator_type{}) {}
+    explicit QueuePlace(const allocator_type& allocator)
+        : state(allocator)
+    {
+    }
+    QueuePlace(const QueuePlace& other, const allocator_type& allocator)
+        : state(other.state, allocator),
+          position(other.position),
+          wait(other.wait),
+          retry(other.retry),
+          keep(other.keep),
+          priority(other.priority),
+          passes(other.passes)
+    {
+    }
+    QueuePlace(QueuePlace&& other, const allocator_type& allocator)
+        : state(std::move(other.state), allocator),
+          position(other.position),
+          wait(other.wait),
+          retry(other.retry),
+          keep(other.keep),
+          priority(other.priority),
+          passes(other.passes)
+    {
+    }
+    QueuePlace(const QueuePlace&)            = default;
+    QueuePlace(QueuePlace&&) noexcept        = default;
+    QueuePlace& operator=(const QueuePlace&) = default;
+    QueuePlace& operator=(QueuePlace&&)      = default;
+    ~QueuePlace()                          = default;
+};
+
 // Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 struct Problem
 {
@@ -2325,6 +2513,8 @@ struct Problem
     String detail;
     String code;
     String language;
+    std::optional<Maintenance> maintenance;
+    std::optional<QueuePlace> queue;
 
     Problem() : Problem(allocator_type{}) {}
     explicit Problem(const allocator_type& allocator)
@@ -2341,7 +2531,9 @@ struct Problem
           status(other.status),
           detail(other.detail, allocator),
           code(other.code, allocator),
-          language(other.language, allocator)
+          language(other.language, allocator),
+          maintenance(with_allocator(other.maintenance, allocator)),
+          queue(with_allocator(other.queue, allocator))
     {
     }
     Problem(Problem&& other, const allocator_type& allocator)
@@ -2350,7 +2542,9 @@ struct Problem
           status(other.status),
           detail(std::move(other.detail), allocator),
           code(std::move(other.code), allocator),
-          language(std::move(other.language), allocator)
+          language(std::move(other.language), allocator),
+          maintenance(with_allocator(std::move(other.maintenance), allocator)),
+          queue(with_allocator(std::move(other.queue), allocator))
     {
     }
     Problem(const Problem&)            = default;
@@ -3305,31 +3499,95 @@ struct MessageSubject
     ~MessageSubject()                          = default;
 };
 
+// A piece of a block's text.
+struct MessageRun
+{
+    using allocator_type = Allocator;
+
+    String text;
+    std::optional<bool> bold;
+
+    MessageRun() : MessageRun(allocator_type{}) {}
+    explicit MessageRun(const allocator_type& allocator)
+        : text(allocator)
+    {
+    }
+    MessageRun(const MessageRun& other, const allocator_type& allocator)
+        : text(other.text, allocator),
+          bold(other.bold)
+    {
+    }
+    MessageRun(MessageRun&& other, const allocator_type& allocator)
+        : text(std::move(other.text), allocator),
+          bold(other.bold)
+    {
+    }
+    MessageRun(const MessageRun&)            = default;
+    MessageRun(MessageRun&&) noexcept        = default;
+    MessageRun& operator=(const MessageRun&) = default;
+    MessageRun& operator=(MessageRun&&)      = default;
+    ~MessageRun()                          = default;
+};
+
+struct MessageBlockItem
+{
+    using allocator_type = Allocator;
+
+    Vector<MessageRun> runs;
+
+    MessageBlockItem() : MessageBlockItem(allocator_type{}) {}
+    explicit MessageBlockItem(const allocator_type& allocator)
+        : runs(allocator)
+    {
+    }
+    MessageBlockItem(const MessageBlockItem& other, const allocator_type& allocator)
+        : runs(other.runs, allocator)
+    {
+    }
+    MessageBlockItem(MessageBlockItem&& other, const allocator_type& allocator)
+        : runs(std::move(other.runs), allocator)
+    {
+    }
+    MessageBlockItem(const MessageBlockItem&)            = default;
+    MessageBlockItem(MessageBlockItem&&) noexcept        = default;
+    MessageBlockItem& operator=(const MessageBlockItem&) = default;
+    MessageBlockItem& operator=(MessageBlockItem&&)      = default;
+    ~MessageBlockItem()                          = default;
+};
+
 // A block of a message's rich text.
-struct MessageRich
+struct MessageBlock
 {
     using allocator_type = Allocator;
 
     String kind;
+    Vector<MessageRun> runs;
+    Vector<MessageBlockItem> items;
 
-    MessageRich() : MessageRich(allocator_type{}) {}
-    explicit MessageRich(const allocator_type& allocator)
-        : kind(allocator)
+    MessageBlock() : MessageBlock(allocator_type{}) {}
+    explicit MessageBlock(const allocator_type& allocator)
+        : kind(allocator),
+          runs(allocator),
+          items(allocator)
     {
     }
-    MessageRich(const MessageRich& other, const allocator_type& allocator)
-        : kind(other.kind, allocator)
+    MessageBlock(const MessageBlock& other, const allocator_type& allocator)
+        : kind(other.kind, allocator),
+          runs(other.runs, allocator),
+          items(other.items, allocator)
     {
     }
-    MessageRich(MessageRich&& other, const allocator_type& allocator)
-        : kind(std::move(other.kind), allocator)
+    MessageBlock(MessageBlock&& other, const allocator_type& allocator)
+        : kind(std::move(other.kind), allocator),
+          runs(std::move(other.runs), allocator),
+          items(std::move(other.items), allocator)
     {
     }
-    MessageRich(const MessageRich&)            = default;
-    MessageRich(MessageRich&&) noexcept        = default;
-    MessageRich& operator=(const MessageRich&) = default;
-    MessageRich& operator=(MessageRich&&)      = default;
-    ~MessageRich()                          = default;
+    MessageBlock(const MessageBlock&)            = default;
+    MessageBlock(MessageBlock&&) noexcept        = default;
+    MessageBlock& operator=(const MessageBlock&) = default;
+    MessageBlock& operator=(MessageBlock&&)      = default;
+    ~MessageBlock()                          = default;
 };
 
 // A message's image.
@@ -3375,6 +3633,36 @@ struct MessageImage
     ~MessageImage()                          = default;
 };
 
+struct MessageChoice
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String label;
+
+    MessageChoice() : MessageChoice(allocator_type{}) {}
+    explicit MessageChoice(const allocator_type& allocator)
+        : id(allocator),
+          label(allocator)
+    {
+    }
+    MessageChoice(const MessageChoice& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          label(other.label, allocator)
+    {
+    }
+    MessageChoice(MessageChoice&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          label(std::move(other.label), allocator)
+    {
+    }
+    MessageChoice(const MessageChoice&)            = default;
+    MessageChoice(MessageChoice&&) noexcept        = default;
+    MessageChoice& operator=(const MessageChoice&) = default;
+    MessageChoice& operator=(MessageChoice&&)      = default;
+    ~MessageChoice()                          = default;
+};
+
 // A button of a message.
 struct MessageAction
 {
@@ -3382,21 +3670,57 @@ struct MessageAction
 
     String kind;
     String name;
+    String platform;
+    String title_id;
+    String homebrew;
+    String app_id;
+    String screen;
+    Vector<MessageChoice> choices;
+    String chosen;
+    String url;
+    String label;
 
     MessageAction() : MessageAction(allocator_type{}) {}
     explicit MessageAction(const allocator_type& allocator)
         : kind(allocator),
-          name(allocator)
+          name(allocator),
+          platform(allocator),
+          title_id(allocator),
+          homebrew(allocator),
+          app_id(allocator),
+          screen(allocator),
+          choices(allocator),
+          chosen(allocator),
+          url(allocator),
+          label(allocator)
     {
     }
     MessageAction(const MessageAction& other, const allocator_type& allocator)
         : kind(other.kind, allocator),
-          name(other.name, allocator)
+          name(other.name, allocator),
+          platform(other.platform, allocator),
+          title_id(other.title_id, allocator),
+          homebrew(other.homebrew, allocator),
+          app_id(other.app_id, allocator),
+          screen(other.screen, allocator),
+          choices(other.choices, allocator),
+          chosen(other.chosen, allocator),
+          url(other.url, allocator),
+          label(other.label, allocator)
     {
     }
     MessageAction(MessageAction&& other, const allocator_type& allocator)
         : kind(std::move(other.kind), allocator),
-          name(std::move(other.name), allocator)
+          name(std::move(other.name), allocator),
+          platform(std::move(other.platform), allocator),
+          title_id(std::move(other.title_id), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          app_id(std::move(other.app_id), allocator),
+          screen(std::move(other.screen), allocator),
+          choices(std::move(other.choices), allocator),
+          chosen(std::move(other.chosen), allocator),
+          url(std::move(other.url), allocator),
+          label(std::move(other.label), allocator)
     {
     }
     MessageAction(const MessageAction&)            = default;
@@ -3457,7 +3781,7 @@ struct Message
     String device;
     String user;
     String display;
-    Vector<MessageRich> rich;
+    Vector<MessageBlock> rich;
     std::optional<MessageImage> image;
     Vector<MessageAction> actions;
     std::optional<bool> targeted;
@@ -3607,6 +3931,1049 @@ struct AdminMessages
     AdminMessages& operator=(const AdminMessages&) = default;
     AdminMessages& operator=(AdminMessages&&)      = default;
     ~AdminMessages()                          = default;
+};
+
+struct MessageRecipientAnswer
+{
+    using allocator_type = Allocator;
+
+    String choice;
+    String time;
+
+    MessageRecipientAnswer() : MessageRecipientAnswer(allocator_type{}) {}
+    explicit MessageRecipientAnswer(const allocator_type& allocator)
+        : choice(allocator),
+          time(allocator)
+    {
+    }
+    MessageRecipientAnswer(const MessageRecipientAnswer& other, const allocator_type& allocator)
+        : choice(other.choice, allocator),
+          time(other.time, allocator)
+    {
+    }
+    MessageRecipientAnswer(MessageRecipientAnswer&& other, const allocator_type& allocator)
+        : choice(std::move(other.choice), allocator),
+          time(std::move(other.time), allocator)
+    {
+    }
+    MessageRecipientAnswer(const MessageRecipientAnswer&)            = default;
+    MessageRecipientAnswer(MessageRecipientAnswer&&) noexcept        = default;
+    MessageRecipientAnswer& operator=(const MessageRecipientAnswer&) = default;
+    MessageRecipientAnswer& operator=(MessageRecipientAnswer&&)      = default;
+    ~MessageRecipientAnswer()                          = default;
+};
+
+struct MessageRecipient
+{
+    using allocator_type = Allocator;
+
+    String user;
+    std::optional<bool> views;
+    String seen;
+    std::optional<MessageRecipientAnswer> answer;
+
+    MessageRecipient() : MessageRecipient(allocator_type{}) {}
+    explicit MessageRecipient(const allocator_type& allocator)
+        : user(allocator),
+          seen(allocator)
+    {
+    }
+    MessageRecipient(const MessageRecipient& other, const allocator_type& allocator)
+        : user(other.user, allocator),
+          views(other.views),
+          seen(other.seen, allocator),
+          answer(with_allocator(other.answer, allocator))
+    {
+    }
+    MessageRecipient(MessageRecipient&& other, const allocator_type& allocator)
+        : user(std::move(other.user), allocator),
+          views(other.views),
+          seen(std::move(other.seen), allocator),
+          answer(with_allocator(std::move(other.answer), allocator))
+    {
+    }
+    MessageRecipient(const MessageRecipient&)            = default;
+    MessageRecipient(MessageRecipient&&) noexcept        = default;
+    MessageRecipient& operator=(const MessageRecipient&) = default;
+    MessageRecipient& operator=(MessageRecipient&&)      = default;
+    ~MessageRecipient()                          = default;
+};
+
+// GET <base>/v1/admin/messages/{id}/recipients.
+struct AdminMessageRecipients
+{
+    using allocator_type = Allocator;
+
+    Vector<MessageRecipient> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    AdminMessageRecipients() : AdminMessageRecipients(allocator_type{}) {}
+    explicit AdminMessageRecipients(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    AdminMessageRecipients(const AdminMessageRecipients& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    AdminMessageRecipients(AdminMessageRecipients&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    AdminMessageRecipients(const AdminMessageRecipients&)            = default;
+    AdminMessageRecipients(AdminMessageRecipients&&) noexcept        = default;
+    AdminMessageRecipients& operator=(const AdminMessageRecipients&) = default;
+    AdminMessageRecipients& operator=(AdminMessageRecipients&&)      = default;
+    ~AdminMessageRecipients()                          = default;
+};
+
+// An app's own backup's metadata.
+struct AppBackupEncryption
+{
+    using allocator_type = Allocator;
+
+    String scheme;
+    String key_id;
+
+    AppBackupEncryption() : AppBackupEncryption(allocator_type{}) {}
+    explicit AppBackupEncryption(const allocator_type& allocator)
+        : scheme(allocator),
+          key_id(allocator)
+    {
+    }
+    AppBackupEncryption(const AppBackupEncryption& other, const allocator_type& allocator)
+        : scheme(other.scheme, allocator),
+          key_id(other.key_id, allocator)
+    {
+    }
+    AppBackupEncryption(AppBackupEncryption&& other, const allocator_type& allocator)
+        : scheme(std::move(other.scheme), allocator),
+          key_id(std::move(other.key_id), allocator)
+    {
+    }
+    AppBackupEncryption(const AppBackupEncryption&)            = default;
+    AppBackupEncryption(AppBackupEncryption&&) noexcept        = default;
+    AppBackupEncryption& operator=(const AppBackupEncryption&) = default;
+    AppBackupEncryption& operator=(AppBackupEncryption&&)      = default;
+    ~AppBackupEncryption()                          = default;
+};
+
+// An app's own backup.
+struct AppBackup
+{
+    using allocator_type = Allocator;
+
+    String platform;
+    String homebrew;
+    String backup_id;
+    String created;
+    std::uint64_t size = 0;
+    Digest sha256{};
+    String device;
+    String device_id;
+    AppBackupEncryption encryption;
+
+    AppBackup() : AppBackup(allocator_type{}) {}
+    explicit AppBackup(const allocator_type& allocator)
+        : platform(allocator),
+          homebrew(allocator),
+          backup_id(allocator),
+          created(allocator),
+          device(allocator),
+          device_id(allocator),
+          encryption(allocator)
+    {
+    }
+    AppBackup(const AppBackup& other, const allocator_type& allocator)
+        : platform(other.platform, allocator),
+          homebrew(other.homebrew, allocator),
+          backup_id(other.backup_id, allocator),
+          created(other.created, allocator),
+          size(other.size),
+          sha256(other.sha256),
+          device(other.device, allocator),
+          device_id(other.device_id, allocator),
+          encryption(other.encryption, allocator)
+    {
+    }
+    AppBackup(AppBackup&& other, const allocator_type& allocator)
+        : platform(std::move(other.platform), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          backup_id(std::move(other.backup_id), allocator),
+          created(std::move(other.created), allocator),
+          size(other.size),
+          sha256(other.sha256),
+          device(std::move(other.device), allocator),
+          device_id(std::move(other.device_id), allocator),
+          encryption(std::move(other.encryption), allocator)
+    {
+    }
+    AppBackup(const AppBackup&)            = default;
+    AppBackup(AppBackup&&) noexcept        = default;
+    AppBackup& operator=(const AppBackup&) = default;
+    AppBackup& operator=(AppBackup&&)      = default;
+    ~AppBackup()                          = default;
+};
+
+// GET <base>/v1/app-backups: the account's, newest first.
+struct AppBackups
+{
+    using allocator_type = Allocator;
+
+    Vector<AppBackup> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    AppBackups() : AppBackups(allocator_type{}) {}
+    explicit AppBackups(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    AppBackups(const AppBackups& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    AppBackups(AppBackups&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    AppBackups(const AppBackups&)            = default;
+    AppBackups(AppBackups&&) noexcept        = default;
+    AppBackups& operator=(const AppBackups&) = default;
+    AppBackups& operator=(AppBackups&&)      = default;
+    ~AppBackups()                          = default;
+};
+
+// The modified system, its name a word of the profile.
+struct TelemetrySystemCustom
+{
+    using allocator_type = Allocator;
+
+    String name;
+    String version;
+
+    TelemetrySystemCustom() : TelemetrySystemCustom(allocator_type{}) {}
+    explicit TelemetrySystemCustom(const allocator_type& allocator)
+        : name(allocator),
+          version(allocator)
+    {
+    }
+    TelemetrySystemCustom(const TelemetrySystemCustom& other, const allocator_type& allocator)
+        : name(other.name, allocator),
+          version(other.version, allocator)
+    {
+    }
+    TelemetrySystemCustom(TelemetrySystemCustom&& other, const allocator_type& allocator)
+        : name(std::move(other.name), allocator),
+          version(std::move(other.version), allocator)
+    {
+    }
+    TelemetrySystemCustom(const TelemetrySystemCustom&)            = default;
+    TelemetrySystemCustom(TelemetrySystemCustom&&) noexcept        = default;
+    TelemetrySystemCustom& operator=(const TelemetrySystemCustom&) = default;
+    TelemetrySystemCustom& operator=(TelemetrySystemCustom&&)      = default;
+    ~TelemetrySystemCustom()                          = default;
+};
+
+// What runs in the background of a console.
+struct TelemetryModule
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String name;
+    String version;
+
+    TelemetryModule() : TelemetryModule(allocator_type{}) {}
+    explicit TelemetryModule(const allocator_type& allocator)
+        : id(allocator),
+          name(allocator),
+          version(allocator)
+    {
+    }
+    TelemetryModule(const TelemetryModule& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          name(other.name, allocator),
+          version(other.version, allocator)
+    {
+    }
+    TelemetryModule(TelemetryModule&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          name(std::move(other.name), allocator),
+          version(std::move(other.version), allocator)
+    {
+    }
+    TelemetryModule(const TelemetryModule&)            = default;
+    TelemetryModule(TelemetryModule&&) noexcept        = default;
+    TelemetryModule& operator=(const TelemetryModule&) = default;
+    TelemetryModule& operator=(TelemetryModule&&)      = default;
+    ~TelemetryModule()                          = default;
+};
+
+// A console's system.
+struct TelemetrySystem
+{
+    using allocator_type = Allocator;
+
+    String model;
+    String version;
+    std::optional<TelemetrySystemCustom> custom;
+    std::optional<Vector<TelemetryModule>> modules;
+
+    TelemetrySystem() : TelemetrySystem(allocator_type{}) {}
+    explicit TelemetrySystem(const allocator_type& allocator)
+        : model(allocator),
+          version(allocator)
+    {
+    }
+    TelemetrySystem(const TelemetrySystem& other, const allocator_type& allocator)
+        : model(other.model, allocator),
+          version(other.version, allocator),
+          custom(with_allocator(other.custom, allocator)),
+          modules(with_allocator(other.modules, allocator))
+    {
+    }
+    TelemetrySystem(TelemetrySystem&& other, const allocator_type& allocator)
+        : model(std::move(other.model), allocator),
+          version(std::move(other.version), allocator),
+          custom(with_allocator(std::move(other.custom), allocator)),
+          modules(with_allocator(std::move(other.modules), allocator))
+    {
+    }
+    TelemetrySystem(const TelemetrySystem&)            = default;
+    TelemetrySystem(TelemetrySystem&&) noexcept        = default;
+    TelemetrySystem& operator=(const TelemetrySystem&) = default;
+    TelemetrySystem& operator=(TelemetrySystem&&)      = default;
+    ~TelemetrySystem()                          = default;
+};
+
+// An app installed on a console.
+struct TelemetryApp
+{
+    using allocator_type = Allocator;
+
+    String title_id;
+    String app_id;
+    String type;
+    std::uint64_t version_code = 0;
+    String version_name;
+
+    TelemetryApp() : TelemetryApp(allocator_type{}) {}
+    explicit TelemetryApp(const allocator_type& allocator)
+        : title_id(allocator),
+          app_id(allocator),
+          type(allocator),
+          version_name(allocator)
+    {
+    }
+    TelemetryApp(const TelemetryApp& other, const allocator_type& allocator)
+        : title_id(other.title_id, allocator),
+          app_id(other.app_id, allocator),
+          type(other.type, allocator),
+          version_code(other.version_code),
+          version_name(other.version_name, allocator)
+    {
+    }
+    TelemetryApp(TelemetryApp&& other, const allocator_type& allocator)
+        : title_id(std::move(other.title_id), allocator),
+          app_id(std::move(other.app_id), allocator),
+          type(std::move(other.type), allocator),
+          version_code(other.version_code),
+          version_name(std::move(other.version_name), allocator)
+    {
+    }
+    TelemetryApp(const TelemetryApp&)            = default;
+    TelemetryApp(TelemetryApp&&) noexcept        = default;
+    TelemetryApp& operator=(const TelemetryApp&) = default;
+    TelemetryApp& operator=(TelemetryApp&&)      = default;
+    ~TelemetryApp()                          = default;
+};
+
+// A homebrew on a console.
+struct TelemetryHomebrew
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String name;
+    String version;
+    std::optional<std::uint64_t> build;
+    String source;
+
+    TelemetryHomebrew() : TelemetryHomebrew(allocator_type{}) {}
+    explicit TelemetryHomebrew(const allocator_type& allocator)
+        : id(allocator),
+          name(allocator),
+          version(allocator),
+          source(allocator)
+    {
+    }
+    TelemetryHomebrew(const TelemetryHomebrew& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          name(other.name, allocator),
+          version(other.version, allocator),
+          build(other.build),
+          source(other.source, allocator)
+    {
+    }
+    TelemetryHomebrew(TelemetryHomebrew&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          name(std::move(other.name), allocator),
+          version(std::move(other.version), allocator),
+          build(other.build),
+          source(std::move(other.source), allocator)
+    {
+    }
+    TelemetryHomebrew(const TelemetryHomebrew&)            = default;
+    TelemetryHomebrew(TelemetryHomebrew&&) noexcept        = default;
+    TelemetryHomebrew& operator=(const TelemetryHomebrew&) = default;
+    TelemetryHomebrew& operator=(TelemetryHomebrew&&)      = default;
+    ~TelemetryHomebrew()                          = default;
+};
+
+struct TelemetryPlayTitle
+{
+    using allocator_type = Allocator;
+
+    String title_id;
+    Vector<std::pair<String, std::uint64_t>> weeks;
+
+    TelemetryPlayTitle() : TelemetryPlayTitle(allocator_type{}) {}
+    explicit TelemetryPlayTitle(const allocator_type& allocator)
+        : title_id(allocator),
+          weeks(allocator)
+    {
+    }
+    TelemetryPlayTitle(const TelemetryPlayTitle& other, const allocator_type& allocator)
+        : title_id(other.title_id, allocator),
+          weeks(other.weeks, allocator)
+    {
+    }
+    TelemetryPlayTitle(TelemetryPlayTitle&& other, const allocator_type& allocator)
+        : title_id(std::move(other.title_id), allocator),
+          weeks(std::move(other.weeks), allocator)
+    {
+    }
+    TelemetryPlayTitle(const TelemetryPlayTitle&)            = default;
+    TelemetryPlayTitle(TelemetryPlayTitle&&) noexcept        = default;
+    TelemetryPlayTitle& operator=(const TelemetryPlayTitle&) = default;
+    TelemetryPlayTitle& operator=(TelemetryPlayTitle&&)      = default;
+    ~TelemetryPlayTitle()                          = default;
+};
+
+// Minutes played, by game and by week.
+struct TelemetryPlay
+{
+    using allocator_type = Allocator;
+
+    String first_week;
+    String last_week;
+    Vector<String> partial;
+    Vector<TelemetryPlayTitle> titles;
+
+    TelemetryPlay() : TelemetryPlay(allocator_type{}) {}
+    explicit TelemetryPlay(const allocator_type& allocator)
+        : first_week(allocator),
+          last_week(allocator),
+          partial(allocator),
+          titles(allocator)
+    {
+    }
+    TelemetryPlay(const TelemetryPlay& other, const allocator_type& allocator)
+        : first_week(other.first_week, allocator),
+          last_week(other.last_week, allocator),
+          partial(other.partial, allocator),
+          titles(other.titles, allocator)
+    {
+    }
+    TelemetryPlay(TelemetryPlay&& other, const allocator_type& allocator)
+        : first_week(std::move(other.first_week), allocator),
+          last_week(std::move(other.last_week), allocator),
+          partial(std::move(other.partial), allocator),
+          titles(std::move(other.titles), allocator)
+    {
+    }
+    TelemetryPlay(const TelemetryPlay&)            = default;
+    TelemetryPlay(TelemetryPlay&&) noexcept        = default;
+    TelemetryPlay& operator=(const TelemetryPlay&) = default;
+    TelemetryPlay& operator=(TelemetryPlay&&)      = default;
+    ~TelemetryPlay()                          = default;
+};
+
+// How many downloads each cause slowed: together, not more than there are.
+struct TelemetrySlowedBy
+{
+    using allocator_type = Allocator;
+
+    std::optional<std::uint64_t> network;
+    std::optional<std::uint64_t> limited;
+    std::optional<std::uint64_t> busy;
+    std::optional<std::uint64_t> cold;
+    std::optional<std::uint64_t> processing;
+    std::optional<std::uint64_t> storage;
+    Vector<std::pair<String, String>> extra;
+
+    TelemetrySlowedBy() : TelemetrySlowedBy(allocator_type{}) {}
+    explicit TelemetrySlowedBy(const allocator_type& allocator)
+        : extra(allocator)
+    {
+    }
+    TelemetrySlowedBy(const TelemetrySlowedBy& other, const allocator_type& allocator)
+        : network(other.network),
+          limited(other.limited),
+          busy(other.busy),
+          cold(other.cold),
+          processing(other.processing),
+          storage(other.storage),
+          extra(other.extra, allocator)
+    {
+    }
+    TelemetrySlowedBy(TelemetrySlowedBy&& other, const allocator_type& allocator)
+        : network(other.network),
+          limited(other.limited),
+          busy(other.busy),
+          cold(other.cold),
+          processing(other.processing),
+          storage(other.storage),
+          extra(std::move(other.extra), allocator)
+    {
+    }
+    TelemetrySlowedBy(const TelemetrySlowedBy&)            = default;
+    TelemetrySlowedBy(TelemetrySlowedBy&&) noexcept        = default;
+    TelemetrySlowedBy& operator=(const TelemetrySlowedBy&) = default;
+    TelemetrySlowedBy& operator=(TelemetrySlowedBy&&)      = default;
+    ~TelemetrySlowedBy()                          = default;
+};
+
+// The downloads of one link and one storage, each pair once.
+struct TelemetryTransferGroup
+{
+    using allocator_type = Allocator;
+
+    String link;
+    std::optional<std::uint64_t> bars;
+    String storage;
+    std::uint64_t downloads = 0;
+    std::uint64_t rate = 0;
+    TelemetrySlowedBy slowed_by;
+
+    TelemetryTransferGroup() : TelemetryTransferGroup(allocator_type{}) {}
+    explicit TelemetryTransferGroup(const allocator_type& allocator)
+        : link(allocator),
+          storage(allocator),
+          slowed_by(allocator)
+    {
+    }
+    TelemetryTransferGroup(const TelemetryTransferGroup& other, const allocator_type& allocator)
+        : link(other.link, allocator),
+          bars(other.bars),
+          storage(other.storage, allocator),
+          downloads(other.downloads),
+          rate(other.rate),
+          slowed_by(other.slowed_by, allocator)
+    {
+    }
+    TelemetryTransferGroup(TelemetryTransferGroup&& other, const allocator_type& allocator)
+        : link(std::move(other.link), allocator),
+          bars(other.bars),
+          storage(std::move(other.storage), allocator),
+          downloads(other.downloads),
+          rate(other.rate),
+          slowed_by(std::move(other.slowed_by), allocator)
+    {
+    }
+    TelemetryTransferGroup(const TelemetryTransferGroup&)            = default;
+    TelemetryTransferGroup(TelemetryTransferGroup&&) noexcept        = default;
+    TelemetryTransferGroup& operator=(const TelemetryTransferGroup&) = default;
+    TelemetryTransferGroup& operator=(TelemetryTransferGroup&&)      = default;
+    ~TelemetryTransferGroup()                          = default;
+};
+
+// How fast a console downloads from this server, and what slows it.
+struct TelemetryTransfers
+{
+    using allocator_type = Allocator;
+
+    String first_week;
+    String last_week;
+    Vector<TelemetryTransferGroup> groups;
+
+    TelemetryTransfers() : TelemetryTransfers(allocator_type{}) {}
+    explicit TelemetryTransfers(const allocator_type& allocator)
+        : first_week(allocator),
+          last_week(allocator),
+          groups(allocator)
+    {
+    }
+    TelemetryTransfers(const TelemetryTransfers& other, const allocator_type& allocator)
+        : first_week(other.first_week, allocator),
+          last_week(other.last_week, allocator),
+          groups(other.groups, allocator)
+    {
+    }
+    TelemetryTransfers(TelemetryTransfers&& other, const allocator_type& allocator)
+        : first_week(std::move(other.first_week), allocator),
+          last_week(std::move(other.last_week), allocator),
+          groups(std::move(other.groups), allocator)
+    {
+    }
+    TelemetryTransfers(const TelemetryTransfers&)            = default;
+    TelemetryTransfers(TelemetryTransfers&&) noexcept        = default;
+    TelemetryTransfers& operator=(const TelemetryTransfers&) = default;
+    TelemetryTransfers& operator=(TelemetryTransfers&&)      = default;
+    ~TelemetryTransfers()                          = default;
+};
+
+// What a console tells a server about itself.
+struct Telemetry
+{
+    using allocator_type = Allocator;
+
+    String consent;
+    Vector<String> uses;
+    std::optional<U64OrNull> history_days;
+    std::optional<std::uint64_t> rankings_accounts;
+    Vector<String> refused;
+    ClientApp app;
+    std::optional<TelemetrySystem> system;
+    std::optional<Vector<TelemetryApp>> apps;
+    std::optional<Vector<TelemetryHomebrew>> homebrew;
+    std::optional<TelemetryPlay> play;
+    std::optional<TelemetryTransfers> transfers;
+
+    Telemetry() : Telemetry(allocator_type{}) {}
+    explicit Telemetry(const allocator_type& allocator)
+        : consent(allocator),
+          uses(allocator),
+          refused(allocator),
+          app(allocator)
+    {
+    }
+    Telemetry(const Telemetry& other, const allocator_type& allocator)
+        : consent(other.consent, allocator),
+          uses(other.uses, allocator),
+          history_days(other.history_days),
+          rankings_accounts(other.rankings_accounts),
+          refused(other.refused, allocator),
+          app(other.app, allocator),
+          system(with_allocator(other.system, allocator)),
+          apps(with_allocator(other.apps, allocator)),
+          homebrew(with_allocator(other.homebrew, allocator)),
+          play(with_allocator(other.play, allocator)),
+          transfers(with_allocator(other.transfers, allocator))
+    {
+    }
+    Telemetry(Telemetry&& other, const allocator_type& allocator)
+        : consent(std::move(other.consent), allocator),
+          uses(std::move(other.uses), allocator),
+          history_days(other.history_days),
+          rankings_accounts(other.rankings_accounts),
+          refused(std::move(other.refused), allocator),
+          app(std::move(other.app), allocator),
+          system(with_allocator(std::move(other.system), allocator)),
+          apps(with_allocator(std::move(other.apps), allocator)),
+          homebrew(with_allocator(std::move(other.homebrew), allocator)),
+          play(with_allocator(std::move(other.play), allocator)),
+          transfers(with_allocator(std::move(other.transfers), allocator))
+    {
+    }
+    Telemetry(const Telemetry&)            = default;
+    Telemetry(Telemetry&&) noexcept        = default;
+    Telemetry& operator=(const Telemetry&) = default;
+    Telemetry& operator=(Telemetry&&)      = default;
+    ~Telemetry()                          = default;
+};
+
+struct TelemetryEntryHistory
+{
+    using allocator_type = Allocator;
+
+    String since;
+    U64OrNull days;
+
+    TelemetryEntryHistory() : TelemetryEntryHistory(allocator_type{}) {}
+    explicit TelemetryEntryHistory(const allocator_type& allocator)
+        : since(allocator)
+    {
+    }
+    TelemetryEntryHistory(const TelemetryEntryHistory& other, const allocator_type& allocator)
+        : since(other.since, allocator),
+          days(other.days)
+    {
+    }
+    TelemetryEntryHistory(TelemetryEntryHistory&& other, const allocator_type& allocator)
+        : since(std::move(other.since), allocator),
+          days(other.days)
+    {
+    }
+    TelemetryEntryHistory(const TelemetryEntryHistory&)            = default;
+    TelemetryEntryHistory(TelemetryEntryHistory&&) noexcept        = default;
+    TelemetryEntryHistory& operator=(const TelemetryEntryHistory&) = default;
+    TelemetryEntryHistory& operator=(TelemetryEntryHistory&&)      = default;
+    ~TelemetryEntryHistory()                          = default;
+};
+
+// The answer to PUT <base>/v1/telemetry/{console}/{homebrew}, and to GET, which adds the document in telemetry.
+struct TelemetryEntry
+{
+    using allocator_type = Allocator;
+
+    std::optional<Telemetry> telemetry;
+    String platform;
+    String console;
+    String homebrew;
+    String received;
+    std::uint64_t size = 0;
+    String device;
+    String device_id;
+    Vector<String> uses;
+    Vector<String> sections;
+    Vector<String> refused;
+    Vector<String> stopped;
+    std::optional<TelemetryEntryHistory> history;
+
+    TelemetryEntry() : TelemetryEntry(allocator_type{}) {}
+    explicit TelemetryEntry(const allocator_type& allocator)
+        : platform(allocator),
+          console(allocator),
+          homebrew(allocator),
+          received(allocator),
+          device(allocator),
+          device_id(allocator),
+          uses(allocator),
+          sections(allocator),
+          refused(allocator),
+          stopped(allocator)
+    {
+    }
+    TelemetryEntry(const TelemetryEntry& other, const allocator_type& allocator)
+        : telemetry(with_allocator(other.telemetry, allocator)),
+          platform(other.platform, allocator),
+          console(other.console, allocator),
+          homebrew(other.homebrew, allocator),
+          received(other.received, allocator),
+          size(other.size),
+          device(other.device, allocator),
+          device_id(other.device_id, allocator),
+          uses(other.uses, allocator),
+          sections(other.sections, allocator),
+          refused(other.refused, allocator),
+          stopped(other.stopped, allocator),
+          history(with_allocator(other.history, allocator))
+    {
+    }
+    TelemetryEntry(TelemetryEntry&& other, const allocator_type& allocator)
+        : telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          platform(std::move(other.platform), allocator),
+          console(std::move(other.console), allocator),
+          homebrew(std::move(other.homebrew), allocator),
+          received(std::move(other.received), allocator),
+          size(other.size),
+          device(std::move(other.device), allocator),
+          device_id(std::move(other.device_id), allocator),
+          uses(std::move(other.uses), allocator),
+          sections(std::move(other.sections), allocator),
+          refused(std::move(other.refused), allocator),
+          stopped(std::move(other.stopped), allocator),
+          history(with_allocator(std::move(other.history), allocator))
+    {
+    }
+    TelemetryEntry(const TelemetryEntry&)            = default;
+    TelemetryEntry(TelemetryEntry&&) noexcept        = default;
+    TelemetryEntry& operator=(const TelemetryEntry&) = default;
+    TelemetryEntry& operator=(TelemetryEntry&&)      = default;
+    ~TelemetryEntry()                          = default;
+};
+
+// GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first.
+struct TelemetryEntries
+{
+    using allocator_type = Allocator;
+
+    Vector<TelemetryEntry> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    TelemetryEntries() : TelemetryEntries(allocator_type{}) {}
+    explicit TelemetryEntries(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    TelemetryEntries(const TelemetryEntries& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    TelemetryEntries(TelemetryEntries&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    TelemetryEntries(const TelemetryEntries&)            = default;
+    TelemetryEntries(TelemetryEntries&&) noexcept        = default;
+    TelemetryEntries& operator=(const TelemetryEntries&) = default;
+    TelemetryEntries& operator=(TelemetryEntries&&)      = default;
+    ~TelemetryEntries()                          = default;
+};
+
+// A game left for a console.
+struct Pickup
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String platform;
+    String title_id;
+    String name;
+    String console;
+    String state;
+    String reason;
+    String by;
+    String created;
+    String updated;
+    String expires;
+
+    Pickup() : Pickup(allocator_type{}) {}
+    explicit Pickup(const allocator_type& allocator)
+        : id(allocator),
+          platform(allocator),
+          title_id(allocator),
+          name(allocator),
+          console(allocator),
+          state(allocator),
+          reason(allocator),
+          by(allocator),
+          created(allocator),
+          updated(allocator),
+          expires(allocator)
+    {
+    }
+    Pickup(const Pickup& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          platform(other.platform, allocator),
+          title_id(other.title_id, allocator),
+          name(other.name, allocator),
+          console(other.console, allocator),
+          state(other.state, allocator),
+          reason(other.reason, allocator),
+          by(other.by, allocator),
+          created(other.created, allocator),
+          updated(other.updated, allocator),
+          expires(other.expires, allocator)
+    {
+    }
+    Pickup(Pickup&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          platform(std::move(other.platform), allocator),
+          title_id(std::move(other.title_id), allocator),
+          name(std::move(other.name), allocator),
+          console(std::move(other.console), allocator),
+          state(std::move(other.state), allocator),
+          reason(std::move(other.reason), allocator),
+          by(std::move(other.by), allocator),
+          created(std::move(other.created), allocator),
+          updated(std::move(other.updated), allocator),
+          expires(std::move(other.expires), allocator)
+    {
+    }
+    Pickup(const Pickup&)            = default;
+    Pickup(Pickup&&) noexcept        = default;
+    Pickup& operator=(const Pickup&) = default;
+    Pickup& operator=(Pickup&&)      = default;
+    ~Pickup()                          = default;
+};
+
+// GET <base>/v1/pickups: the account's, newest first.
+struct Pickups
+{
+    using allocator_type = Allocator;
+
+    Vector<Pickup> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    Pickups() : Pickups(allocator_type{}) {}
+    explicit Pickups(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    Pickups(const Pickups& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    Pickups(Pickups&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    Pickups(const Pickups&)            = default;
+    Pickups(Pickups&&) noexcept        = default;
+    Pickups& operator=(const Pickups&) = default;
+    Pickups& operator=(Pickups&&)      = default;
+    ~Pickups()                          = default;
+};
+
+struct PickupRefusal
+{
+    using allocator_type = Allocator;
+
+    String title_id;
+    String console;
+    String reason;
+
+    PickupRefusal() : PickupRefusal(allocator_type{}) {}
+    explicit PickupRefusal(const allocator_type& allocator)
+        : title_id(allocator),
+          console(allocator),
+          reason(allocator)
+    {
+    }
+    PickupRefusal(const PickupRefusal& other, const allocator_type& allocator)
+        : title_id(other.title_id, allocator),
+          console(other.console, allocator),
+          reason(other.reason, allocator)
+    {
+    }
+    PickupRefusal(PickupRefusal&& other, const allocator_type& allocator)
+        : title_id(std::move(other.title_id), allocator),
+          console(std::move(other.console), allocator),
+          reason(std::move(other.reason), allocator)
+    {
+    }
+    PickupRefusal(const PickupRefusal&)            = default;
+    PickupRefusal(PickupRefusal&&) noexcept        = default;
+    PickupRefusal& operator=(const PickupRefusal&) = default;
+    PickupRefusal& operator=(PickupRefusal&&)      = default;
+    ~PickupRefusal()                          = default;
+};
+
+// The answer to POST <base>/v1/pickups.
+struct PickupCreated
+{
+    using allocator_type = Allocator;
+
+    Vector<Pickup> items;
+    Vector<PickupRefusal> refused;
+
+    PickupCreated() : PickupCreated(allocator_type{}) {}
+    explicit PickupCreated(const allocator_type& allocator)
+        : items(allocator),
+          refused(allocator)
+    {
+    }
+    PickupCreated(const PickupCreated& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          refused(other.refused, allocator)
+    {
+    }
+    PickupCreated(PickupCreated&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          refused(std::move(other.refused), allocator)
+    {
+    }
+    PickupCreated(const PickupCreated&)            = default;
+    PickupCreated(PickupCreated&&) noexcept        = default;
+    PickupCreated& operator=(const PickupCreated&) = default;
+    PickupCreated& operator=(PickupCreated&&)      = default;
+    ~PickupCreated()                          = default;
+};
+
+// A console of the account that said what it does with a pickup.
+struct PickupConsole
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String device;
+    String platform;
+    String accept;
+    std::optional<bool> current;
+    String last_used;
+
+    PickupConsole() : PickupConsole(allocator_type{}) {}
+    explicit PickupConsole(const allocator_type& allocator)
+        : id(allocator),
+          device(allocator),
+          platform(allocator),
+          accept(allocator),
+          last_used(allocator)
+    {
+    }
+    PickupConsole(const PickupConsole& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          device(other.device, allocator),
+          platform(other.platform, allocator),
+          accept(other.accept, allocator),
+          current(other.current),
+          last_used(other.last_used, allocator)
+    {
+    }
+    PickupConsole(PickupConsole&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          device(std::move(other.device), allocator),
+          platform(std::move(other.platform), allocator),
+          accept(std::move(other.accept), allocator),
+          current(other.current),
+          last_used(std::move(other.last_used), allocator)
+    {
+    }
+    PickupConsole(const PickupConsole&)            = default;
+    PickupConsole(PickupConsole&&) noexcept        = default;
+    PickupConsole& operator=(const PickupConsole&) = default;
+    PickupConsole& operator=(PickupConsole&&)      = default;
+    ~PickupConsole()                          = default;
+};
+
+// GET <base>/v1/pickups/consoles.
+struct PickupConsoles
+{
+    using allocator_type = Allocator;
+
+    Vector<PickupConsole> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    PickupConsoles() : PickupConsoles(allocator_type{}) {}
+    explicit PickupConsoles(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    PickupConsoles(const PickupConsoles& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    PickupConsoles(PickupConsoles&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    PickupConsoles(const PickupConsoles&)            = default;
+    PickupConsoles(PickupConsoles&&) noexcept        = default;
+    PickupConsoles& operator=(const PickupConsoles&) = default;
+    PickupConsoles& operator=(PickupConsoles&&)      = default;
+    ~PickupConsoles()                          = default;
 };
 
 struct InstalledApp
@@ -4219,22 +5586,21 @@ struct MessageRead
     using allocator_type = Allocator;
 
     String up_to;
-    Vector<String> seen;
+    std::optional<Vector<String>> seen;
 
     MessageRead() : MessageRead(allocator_type{}) {}
     explicit MessageRead(const allocator_type& allocator)
-        : up_to(allocator),
-          seen(allocator)
+        : up_to(allocator)
     {
     }
     MessageRead(const MessageRead& other, const allocator_type& allocator)
         : up_to(other.up_to, allocator),
-          seen(other.seen, allocator)
+          seen(with_allocator(other.seen, allocator))
     {
     }
     MessageRead(MessageRead&& other, const allocator_type& allocator)
         : up_to(std::move(other.up_to), allocator),
-          seen(std::move(other.seen), allocator)
+          seen(with_allocator(std::move(other.seen), allocator))
     {
     }
     MessageRead(const MessageRead&)            = default;
@@ -4244,30 +5610,51 @@ struct MessageRead
     ~MessageRead()                          = default;
 };
 
-struct AdminMessageCreateRich
+// PUT <base>/v1/messages/{id}/answer.
+struct MessageAnswer
 {
     using allocator_type = Allocator;
 
-    String kind;
+    String choice;
 
-    AdminMessageCreateRich() : AdminMessageCreateRich(allocator_type{}) {}
-    explicit AdminMessageCreateRich(const allocator_type& allocator)
-        : kind(allocator)
+    MessageAnswer() : MessageAnswer(allocator_type{}) {}
+    explicit MessageAnswer(const allocator_type& allocator)
+        : choice(allocator)
     {
     }
-    AdminMessageCreateRich(const AdminMessageCreateRich& other, const allocator_type& allocator)
-        : kind(other.kind, allocator)
+    MessageAnswer(const MessageAnswer& other, const allocator_type& allocator)
+        : choice(other.choice, allocator)
     {
     }
-    AdminMessageCreateRich(AdminMessageCreateRich&& other, const allocator_type& allocator)
-        : kind(std::move(other.kind), allocator)
+    MessageAnswer(MessageAnswer&& other, const allocator_type& allocator)
+        : choice(std::move(other.choice), allocator)
     {
     }
-    AdminMessageCreateRich(const AdminMessageCreateRich&)            = default;
-    AdminMessageCreateRich(AdminMessageCreateRich&&) noexcept        = default;
-    AdminMessageCreateRich& operator=(const AdminMessageCreateRich&) = default;
-    AdminMessageCreateRich& operator=(AdminMessageCreateRich&&)      = default;
-    ~AdminMessageCreateRich()                          = default;
+    MessageAnswer(const MessageAnswer&)            = default;
+    MessageAnswer(MessageAnswer&&) noexcept        = default;
+    MessageAnswer& operator=(const MessageAnswer&) = default;
+    MessageAnswer& operator=(MessageAnswer&&)      = default;
+    ~MessageAnswer()                          = default;
+};
+
+// PATCH <base>/v1/account.
+struct AccountUpdate
+{
+    using allocator_type = Allocator;
+
+    bool views = false;
+
+    AccountUpdate() : AccountUpdate(allocator_type{}) {}
+    explicit AccountUpdate(const allocator_type& /*allocator*/) {}
+    AccountUpdate(const AccountUpdate& other, const allocator_type& /*allocator*/)
+        : views(other.views)
+    {
+    }
+    AccountUpdate(const AccountUpdate&)            = default;
+    AccountUpdate(AccountUpdate&&) noexcept        = default;
+    AccountUpdate& operator=(const AccountUpdate&) = default;
+    AccountUpdate& operator=(AccountUpdate&&)      = default;
+    ~AccountUpdate()                          = default;
 };
 
 // An image sent before.
@@ -4290,36 +5677,6 @@ struct AdminMessageCreateImage
     ~AdminMessageCreateImage()                          = default;
 };
 
-struct AdminMessageCreateAction
-{
-    using allocator_type = Allocator;
-
-    String kind;
-    String screen;
-
-    AdminMessageCreateAction() : AdminMessageCreateAction(allocator_type{}) {}
-    explicit AdminMessageCreateAction(const allocator_type& allocator)
-        : kind(allocator),
-          screen(allocator)
-    {
-    }
-    AdminMessageCreateAction(const AdminMessageCreateAction& other, const allocator_type& allocator)
-        : kind(other.kind, allocator),
-          screen(other.screen, allocator)
-    {
-    }
-    AdminMessageCreateAction(AdminMessageCreateAction&& other, const allocator_type& allocator)
-        : kind(std::move(other.kind), allocator),
-          screen(std::move(other.screen), allocator)
-    {
-    }
-    AdminMessageCreateAction(const AdminMessageCreateAction&)            = default;
-    AdminMessageCreateAction(AdminMessageCreateAction&&) noexcept        = default;
-    AdminMessageCreateAction& operator=(const AdminMessageCreateAction&) = default;
-    AdminMessageCreateAction& operator=(AdminMessageCreateAction&&)      = default;
-    ~AdminMessageCreateAction()                          = default;
-};
-
 // POST <base>/v1/admin/messages.
 struct AdminMessageCreate
 {
@@ -4336,9 +5693,9 @@ struct AdminMessageCreate
     String expires;
     String author;
     String display;
-    Vector<AdminMessageCreateRich> rich;
+    Vector<MessageBlock> rich;
     std::optional<AdminMessageCreateImage> image;
-    Vector<AdminMessageCreateAction> actions;
+    Vector<MessageAction> actions;
 
     AdminMessageCreate() : AdminMessageCreate(allocator_type{}) {}
     explicit AdminMessageCreate(const allocator_type& allocator)
@@ -4396,6 +5753,106 @@ struct AdminMessageCreate
     ~AdminMessageCreate()                          = default;
 };
 
+// POST <base>/v1/pickups.
+struct PickupCreate
+{
+    using allocator_type = Allocator;
+
+    String client_id;
+    String platform;
+    Vector<String> title_ids;
+    Vector<String> consoles;
+    std::optional<bool> all;
+
+    PickupCreate() : PickupCreate(allocator_type{}) {}
+    explicit PickupCreate(const allocator_type& allocator)
+        : client_id(allocator),
+          platform(allocator),
+          title_ids(allocator),
+          consoles(allocator)
+    {
+    }
+    PickupCreate(const PickupCreate& other, const allocator_type& allocator)
+        : client_id(other.client_id, allocator),
+          platform(other.platform, allocator),
+          title_ids(other.title_ids, allocator),
+          consoles(other.consoles, allocator),
+          all(other.all)
+    {
+    }
+    PickupCreate(PickupCreate&& other, const allocator_type& allocator)
+        : client_id(std::move(other.client_id), allocator),
+          platform(std::move(other.platform), allocator),
+          title_ids(std::move(other.title_ids), allocator),
+          consoles(std::move(other.consoles), allocator),
+          all(other.all)
+    {
+    }
+    PickupCreate(const PickupCreate&)            = default;
+    PickupCreate(PickupCreate&&) noexcept        = default;
+    PickupCreate& operator=(const PickupCreate&) = default;
+    PickupCreate& operator=(PickupCreate&&)      = default;
+    ~PickupCreate()                          = default;
+};
+
+// PUT <base>/v1/pickups/{id}/state, from that console.
+struct PickupState
+{
+    using allocator_type = Allocator;
+
+    String state;
+    String reason;
+
+    PickupState() : PickupState(allocator_type{}) {}
+    explicit PickupState(const allocator_type& allocator)
+        : state(allocator),
+          reason(allocator)
+    {
+    }
+    PickupState(const PickupState& other, const allocator_type& allocator)
+        : state(other.state, allocator),
+          reason(other.reason, allocator)
+    {
+    }
+    PickupState(PickupState&& other, const allocator_type& allocator)
+        : state(std::move(other.state), allocator),
+          reason(std::move(other.reason), allocator)
+    {
+    }
+    PickupState(const PickupState&)            = default;
+    PickupState(PickupState&&) noexcept        = default;
+    PickupState& operator=(const PickupState&) = default;
+    PickupState& operator=(PickupState&&)      = default;
+    ~PickupState()                          = default;
+};
+
+// PUT <base>/v1/pickups/consoles/current.
+struct PickupConsoleUpdate
+{
+    using allocator_type = Allocator;
+
+    String accept;
+
+    PickupConsoleUpdate() : PickupConsoleUpdate(allocator_type{}) {}
+    explicit PickupConsoleUpdate(const allocator_type& allocator)
+        : accept(allocator)
+    {
+    }
+    PickupConsoleUpdate(const PickupConsoleUpdate& other, const allocator_type& allocator)
+        : accept(other.accept, allocator)
+    {
+    }
+    PickupConsoleUpdate(PickupConsoleUpdate&& other, const allocator_type& allocator)
+        : accept(std::move(other.accept), allocator)
+    {
+    }
+    PickupConsoleUpdate(const PickupConsoleUpdate&)            = default;
+    PickupConsoleUpdate(PickupConsoleUpdate&&) noexcept        = default;
+    PickupConsoleUpdate& operator=(const PickupConsoleUpdate&) = default;
+    PickupConsoleUpdate& operator=(PickupConsoleUpdate&&)      = default;
+    ~PickupConsoleUpdate()                          = default;
+};
+
 // A peer's answer, unicast, to a discovery request that asks for peers.
 struct PeerReply
 {
@@ -4451,6 +5908,40 @@ struct PeerReply
     ~PeerReply()                          = default;
 };
 
+// A mirror that serves one file to the holder of a grant.
+struct GrantSource
+{
+    using allocator_type = Allocator;
+
+    String url;
+    std::optional<Digest> spki;
+    String load;
+
+    GrantSource() : GrantSource(allocator_type{}) {}
+    explicit GrantSource(const allocator_type& allocator)
+        : url(allocator),
+          load(allocator)
+    {
+    }
+    GrantSource(const GrantSource& other, const allocator_type& allocator)
+        : url(other.url, allocator),
+          spki(other.spki),
+          load(other.load, allocator)
+    {
+    }
+    GrantSource(GrantSource&& other, const allocator_type& allocator)
+        : url(std::move(other.url), allocator),
+          spki(other.spki),
+          load(std::move(other.load), allocator)
+    {
+    }
+    GrantSource(const GrantSource&)            = default;
+    GrantSource(GrantSource&&) noexcept        = default;
+    GrantSource& operator=(const GrantSource&) = default;
+    GrantSource& operator=(GrantSource&&)      = default;
+    ~GrantSource()                          = default;
+};
+
 // GET <base>/v1/grants/sha256/{hex}.
 struct Grant
 {
@@ -4460,25 +5951,29 @@ struct Grant
     std::uint64_t size = 0;
     String grant;
     String expires;
+    Vector<GrantSource> sources;
 
     Grant() : Grant(allocator_type{}) {}
     explicit Grant(const allocator_type& allocator)
         : grant(allocator),
-          expires(allocator)
+          expires(allocator),
+          sources(allocator)
     {
     }
     Grant(const Grant& other, const allocator_type& allocator)
         : sha256(other.sha256),
           size(other.size),
           grant(other.grant, allocator),
-          expires(other.expires, allocator)
+          expires(other.expires, allocator),
+          sources(other.sources, allocator)
     {
     }
     Grant(Grant&& other, const allocator_type& allocator)
         : sha256(other.sha256),
           size(other.size),
           grant(std::move(other.grant), allocator),
-          expires(std::move(other.expires), allocator)
+          expires(std::move(other.expires), allocator),
+          sources(std::move(other.sources), allocator)
     {
     }
     Grant(const Grant&)            = default;
@@ -4754,6 +6249,8 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Website& out);
 [[nodiscard]] bool bind(BindContext& c, About& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeTelemetry& out);
+[[nodiscard]] bool bind(BindContext& c, Maintenance& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeOffline& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);
@@ -4764,6 +6261,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AppsPage& out);
 [[nodiscard]] bool bind(BindContext& c, Event& out);
 [[nodiscard]] bool bind(BindContext& c, Changes& out);
+[[nodiscard]] bool bind(BindContext& c, SectionPeriod& out);
 [[nodiscard]] bool bind(BindContext& c, Section& out);
 [[nodiscard]] bool bind(BindContext& c, Sections& out);
 [[nodiscard]] bool bind(BindContext& c, TitlePlayers& out);
@@ -4795,6 +6293,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Saves& out);
 [[nodiscard]] bool bind(BindContext& c, CheatSet& out);
 [[nodiscard]] bool bind(BindContext& c, CheatSets& out);
+[[nodiscard]] bool bind(BindContext& c, QueuePlace& out);
 [[nodiscard]] bool bind(BindContext& c, Problem& out);
 [[nodiscard]] bool bind(BindContext& c, PairingCode& out);
 [[nodiscard]] bool bind(BindContext& c, PairingToken& out);
@@ -4818,13 +6317,42 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, ActivityItem& out);
 [[nodiscard]] bool bind(BindContext& c, AccountActivity& out);
 [[nodiscard]] bool bind(BindContext& c, MessageSubject& out);
-[[nodiscard]] bool bind(BindContext& c, MessageRich& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRun& out);
+[[nodiscard]] bool bind(BindContext& c, MessageBlockItem& out);
+[[nodiscard]] bool bind(BindContext& c, MessageBlock& out);
 [[nodiscard]] bool bind(BindContext& c, MessageImage& out);
+[[nodiscard]] bool bind(BindContext& c, MessageChoice& out);
 [[nodiscard]] bool bind(BindContext& c, MessageAction& out);
 [[nodiscard]] bool bind(BindContext& c, MessageTarget& out);
 [[nodiscard]] bool bind(BindContext& c, Message& out);
 [[nodiscard]] bool bind(BindContext& c, Messages& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessages& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRecipientAnswer& out);
+[[nodiscard]] bool bind(BindContext& c, MessageRecipient& out);
+[[nodiscard]] bool bind(BindContext& c, AdminMessageRecipients& out);
+[[nodiscard]] bool bind(BindContext& c, AppBackupEncryption& out);
+[[nodiscard]] bool bind(BindContext& c, AppBackup& out);
+[[nodiscard]] bool bind(BindContext& c, AppBackups& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetrySystemCustom& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryModule& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetrySystem& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryApp& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryHomebrew& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryPlayTitle& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryPlay& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetrySlowedBy& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryTransferGroup& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryTransfers& out);
+[[nodiscard]] bool bind(BindContext& c, Telemetry& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryEntryHistory& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryEntry& out);
+[[nodiscard]] bool bind(BindContext& c, TelemetryEntries& out);
+[[nodiscard]] bool bind(BindContext& c, Pickup& out);
+[[nodiscard]] bool bind(BindContext& c, Pickups& out);
+[[nodiscard]] bool bind(BindContext& c, PickupRefusal& out);
+[[nodiscard]] bool bind(BindContext& c, PickupCreated& out);
+[[nodiscard]] bool bind(BindContext& c, PickupConsole& out);
+[[nodiscard]] bool bind(BindContext& c, PickupConsoles& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledApp& out);
 [[nodiscard]] bool bind(BindContext& c, MissingRequest& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledHomebrew& out);
@@ -4843,11 +6371,15 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AccountDeviceUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, MessageCreate& out);
 [[nodiscard]] bool bind(BindContext& c, MessageRead& out);
-[[nodiscard]] bool bind(BindContext& c, AdminMessageCreateRich& out);
+[[nodiscard]] bool bind(BindContext& c, MessageAnswer& out);
+[[nodiscard]] bool bind(BindContext& c, AccountUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreateImage& out);
-[[nodiscard]] bool bind(BindContext& c, AdminMessageCreateAction& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreate& out);
+[[nodiscard]] bool bind(BindContext& c, PickupCreate& out);
+[[nodiscard]] bool bind(BindContext& c, PickupState& out);
+[[nodiscard]] bool bind(BindContext& c, PickupConsoleUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, PeerReply& out);
+[[nodiscard]] bool bind(BindContext& c, GrantSource& out);
 [[nodiscard]] bool bind(BindContext& c, Grant& out);
 [[nodiscard]] bool bind(BindContext& c, SyncStateCollections& out);
 [[nodiscard]] bool bind(BindContext& c, SyncState& out);
@@ -4858,6 +6390,10 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Installed& out);
 // An app's `min_system` (§ 6.1): one that is not {version, exact} is ignored (src/lenient.cpp).
 [[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);
+// A grant's `sources` (§ 19.7): those a client cannot use are left out (src/lenient.cpp).
+[[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);
+// A list of pickups (§ 23.3): those that name no game this library can read are left out (src/lenient.cpp).
+[[nodiscard]] bool bind_lenient(BindContext& c, Vector<Pickup>& out);
 
 // The documents, read with the `schema` rule: an empty optional for a newer schema.
 // handshake.json
@@ -4890,6 +6426,8 @@ struct Installed
 [[nodiscard]] Read<CheatSet> read_cheat_set(std::string_view text, const DecodeOptions& options = {});
 // problem.json
 [[nodiscard]] Read<Problem> read_problem(std::string_view text, const DecodeOptions& options = {});
+// queue.json
+[[nodiscard]] Read<QueuePlace> read_queue_place(std::string_view text, const DecodeOptions& options = {});
 // pairing-code.json
 [[nodiscard]] Read<PairingCode> read_pairing_code(std::string_view text, const DecodeOptions& options = {});
 // pairing-token.json
@@ -4928,6 +6466,28 @@ struct Installed
 [[nodiscard]] Read<Message> read_message(std::string_view text, const DecodeOptions& options = {});
 // admin-messages.json
 [[nodiscard]] Read<AdminMessages> read_admin_messages(std::string_view text, const DecodeOptions& options = {});
+// admin-message-recipients.json
+[[nodiscard]] Read<AdminMessageRecipients> read_admin_message_recipients(std::string_view text, const DecodeOptions& options = {});
+// app-backups.json
+[[nodiscard]] Read<AppBackups> read_app_backups(std::string_view text, const DecodeOptions& options = {});
+// app-backup.json
+[[nodiscard]] Read<AppBackup> read_app_backup(std::string_view text, const DecodeOptions& options = {});
+// telemetry.json
+[[nodiscard]] Read<Telemetry> read_telemetry(std::string_view text, const DecodeOptions& options = {});
+// telemetry-entry.json
+[[nodiscard]] Read<TelemetryEntry> read_telemetry_entry(std::string_view text, const DecodeOptions& options = {});
+// telemetry-entries.json
+[[nodiscard]] Read<TelemetryEntries> read_telemetry_entries(std::string_view text, const DecodeOptions& options = {});
+// pickups.json
+[[nodiscard]] Read<Pickups> read_pickups(std::string_view text, const DecodeOptions& options = {});
+// pickup.json
+[[nodiscard]] Read<Pickup> read_pickup(std::string_view text, const DecodeOptions& options = {});
+// pickup-created.json
+[[nodiscard]] Read<PickupCreated> read_pickup_created(std::string_view text, const DecodeOptions& options = {});
+// pickup-consoles.json
+[[nodiscard]] Read<PickupConsoles> read_pickup_consoles(std::string_view text, const DecodeOptions& options = {});
+// pickup-console.json
+[[nodiscard]] Read<PickupConsole> read_pickup_console(std::string_view text, const DecodeOptions& options = {});
 // discovery-peer.json
 [[nodiscard]] Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options = {});
 // grant.json
@@ -4960,10 +6520,29 @@ void write(json::Writer& w, const AccountDeviceUpdate& value);
 void write(json::Writer& w, const MessageSubject& value);
 void write(json::Writer& w, const MessageCreate& value);
 void write(json::Writer& w, const MessageRead& value);
-void write(json::Writer& w, const AdminMessageCreateRich& value);
+void write(json::Writer& w, const MessageAnswer& value);
+void write(json::Writer& w, const AccountUpdate& value);
+void write(json::Writer& w, const MessageRun& value);
+void write(json::Writer& w, const MessageBlockItem& value);
+void write(json::Writer& w, const MessageBlock& value);
 void write(json::Writer& w, const AdminMessageCreateImage& value);
-void write(json::Writer& w, const AdminMessageCreateAction& value);
+void write(json::Writer& w, const MessageChoice& value);
+void write(json::Writer& w, const MessageAction& value);
 void write(json::Writer& w, const AdminMessageCreate& value);
+void write(json::Writer& w, const TelemetrySystemCustom& value);
+void write(json::Writer& w, const TelemetryModule& value);
+void write(json::Writer& w, const TelemetrySystem& value);
+void write(json::Writer& w, const TelemetryApp& value);
+void write(json::Writer& w, const TelemetryHomebrew& value);
+void write(json::Writer& w, const TelemetryPlayTitle& value);
+void write(json::Writer& w, const TelemetryPlay& value);
+void write(json::Writer& w, const TelemetrySlowedBy& value);
+void write(json::Writer& w, const TelemetryTransferGroup& value);
+void write(json::Writer& w, const TelemetryTransfers& value);
+void write(json::Writer& w, const Telemetry& value);
+void write(json::Writer& w, const PickupCreate& value);
+void write(json::Writer& w, const PickupState& value);
+void write(json::Writer& w, const PickupConsoleUpdate& value);
 void write(json::Writer& w, const SyncItem& value);
 void write(json::Writer& w, const SyncWrite& value);
 void write(json::Writer& w, const Wish& value);
@@ -4999,8 +6578,20 @@ void write_account_device_update(const AccountDeviceUpdate& value, String& out);
 void write_message_create(const MessageCreate& value, String& out);
 // message-read.json
 void write_message_read(const MessageRead& value, String& out);
+// message-answer.json
+void write_message_answer(const MessageAnswer& value, String& out);
+// account-update.json
+void write_account_update(const AccountUpdate& value, String& out);
 // admin-message-create.json
 void write_admin_message_create(const AdminMessageCreate& value, String& out);
+// telemetry.json
+void write_telemetry(const Telemetry& value, String& out);
+// pickup-create.json
+void write_pickup_create(const PickupCreate& value, String& out);
+// pickup-state.json
+void write_pickup_state(const PickupState& value, String& out);
+// pickup-console-update.json
+void write_pickup_console_update(const PickupConsoleUpdate& value, String& out);
 // sync-write.json
 void write_sync_write(const SyncWrite& value, String& out);
 

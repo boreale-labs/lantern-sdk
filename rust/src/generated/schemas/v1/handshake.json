@@ -164,6 +164,22 @@
         "telemetry": {
           "type": "integer",
           "minimum": 0
+        },
+        "pickups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "companions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offline": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -340,6 +356,28 @@
           "type": "integer",
           "minimum": 1,
           "description": "Days a console's history is kept; absent where history is offered, without a limit (SPEC.md § 5.10)."
+        },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts",
+          "description": "The accounts a game needs to be in a ranking; absent, read as 1 (SPEC.md § 5.10)."
+        },
+        "pickup_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "Days an open pickup waits, and a final one is kept (SPEC.md § 23.3)."
+        },
+        "pickups_per_console": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Open pickups for one console (SPEC.md § 23.3)."
+        },
+        "pickups_per_account": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Open pickups of the account (SPEC.md § 23.3)."
         }
       }
     },
@@ -431,6 +469,36 @@
       "required": [
         "sections",
         "uses"
+      ]
+    },
+    "maintenance": {
+      "$ref": "common.json#/$defs/maintenance"
+    },
+    "pages": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      },
+      "description": "The pages a web site may link to: title, share (SPEC.md § 24). A reader skips another name."
+    },
+    "offline": {
+      "type": "object",
+      "description": "Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.",
+      "properties": {
+        "lifetime": {
+          "type": "integer",
+          "minimum": 3600,
+          "maximum": 2592000
+        },
+        "peers": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lifetime"
       ]
     }
   },
@@ -614,6 +682,84 @@
         "properties": {
           "features": {
             "properties": {
+              "pickups": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "pickups"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "pickup_days",
+              "pickups_per_console",
+              "pickups_per_account"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "telemetry": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "rankings"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          }
+        },
+        "required": [
+          "telemetry"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "rankings_accounts"
+            ]
+          },
+          "telemetry": {
+            "properties": {
+              "sections": {
+                "contains": {
+                  "enum": [
+                    "play",
+                    "apps"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
               "peers": {
                 "minimum": 1
               }
@@ -629,6 +775,50 @@
       },
       "then": {
         "required": [
+          "peers"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "offline": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "offline"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "features": {
+            "properties": {
+              "peers": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "peers"
+            ]
+          },
+          "account": {
+            "properties": {
+              "bound": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "offline",
           "peers"
         ]
       }
@@ -694,6 +884,15 @@
               },
               "telemetry": {
                 "const": 0
+              },
+              "pickups": {
+                "const": 0
+              },
+              "queue": {
+                "const": 0
+              },
+              "offline": {
+                "const": 0
               }
             }
           },
@@ -701,7 +900,9 @@
             "properties": {
               "account_url": false
             }
-          }
+          },
+          "pages": false,
+          "offline": false
         }
       }
     }

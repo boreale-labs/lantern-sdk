@@ -1,10 +1,13 @@
 //! Events (SPEC.md § 18): what changed, pushed on a stream (Server-Sent
 //! Events) or read by long polling, to the callers that may see it.
 //!
-//! The server keeps the last [`EventOptions::keep`] events in memory. A
+//! The server keeps the last [`EventOptions::keep`] events in an
+//! [`EventStore`], in memory unless told otherwise. A
 //! stream is a [`Body::Stream`] that blocks, on the thread that reads it, until
-//! there is something to write; an adapter reads it on a thread of its own
-//! (the [`axum_adapter`](super::axum_adapter) does).
+//! there is something to write; an adapter reads it on a thread of its own.
+//! The [`axum_adapter`](super::axum_adapter) holds no thread while a stream or a
+//! long poll has nothing to say: it waits in the event loop, and takes a thread to
+//! look at what came.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
@@ -14,17 +17,21 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::auth::{Accounts, Caller, State as AccountState, Tokens, token_hash};
+use super::auth::{
+    Accounts, Caller, State as AccountState, StoreError, Tokens, granted, token_hash,
+};
 use super::caps::Hider;
+use super::event_store::{EventStore, MemoryEvents, StoredEvent};
 use super::library::Library;
+use super::line::turn_for;
 use super::paging::Since;
 use super::pairing::slow_down;
 use super::respond::{json_reply, platform_of, query};
-use super::{Body, Problem, Reply, Request, Server};
+use super::{Body, ErrorHook, Maintenance, Problem, Reply, Request, Server};
 use crate::client::Entropy;
 use crate::documents::SCHEMA;
 use crate::generated::models::{App, Changes, Event, Rating, RatingCap};
-use crate::ratings::hidden_by_cap;
+use crate::ratings::{hidden_by_cap, stricter_cap};
 use crate::transport::Headers;
 
 /// How long a stream stays open before the server ends it, by default.
@@ -50,6 +57,14 @@ pub struct EventOptions {
     /// The seconds a client waits before it connects again, which the stream and `shutdown`
     /// say (5 by default, 1 to 3600).
     pub retry: u32,
+    /// Where the events are kept: in memory by default. With one that keeps them
+    /// (`SqliteEvents`, feature `sqlite`) and the same
+    /// [`Options::secret`](super::Options::secret), a client resumes after a restart
+    /// from the last id it read.
+    pub store: Option<Arc<dyn EventStore>>,
+    /// How often a stream or a long poll that waits looks at a store that other
+    /// processes write to ([`EventStore::shared`]; 200 ms by default, above zero).
+    pub poll: Duration,
     epoch: String,
 }
 
@@ -67,6 +82,8 @@ impl EventOptions {
             keep: 10_000,
             lifetime: LIFETIME,
             retry: 5,
+            store: None,
+            poll: Duration::from_millis(200),
             epoch: crate::bytes::to_hex(&raw),
         }
     }
@@ -87,6 +104,9 @@ impl EventOptions {
         if !(1..=3600).contains(&self.retry) {
             return Err(("events.retry", "1 to 3600 seconds"));
         }
+        if self.poll.is_zero() {
+            return Err(("events.poll", "a time above zero"));
+        }
         Ok(())
     }
 }
@@ -100,6 +120,7 @@ impl std::fmt::Debug for EventOptions {
             .field("keep", &self.keep)
             .field("lifetime", &self.lifetime)
             .field("retry", &self.retry)
+            .field("poll", &self.poll)
             .finish_non_exhaustive()
     }
 }
@@ -161,10 +182,11 @@ const EVENT_SCOPES: [&str; 6] = [
     "messages",
 ];
 
-/// The scope each event asks for (SPEC.md § 18.2); `ready` and `shutdown` go to every stream.
+/// The scope each event asks for (SPEC.md § 18.2); `ready`, `maintenance` and
+/// `shutdown` go to every stream.
 fn event_scope(event: &str) -> &'static str {
     match event {
-        "library" => "library",
+        "library" | "turn" => "library",
         "request" => "requests",
         "save" => "saves",
         "pairing" => "admin",
@@ -174,56 +196,34 @@ fn event_scope(event: &str) -> &'static str {
     }
 }
 
-/// An event as kept: its sequence number and id, its type and data, and who may see it.
-pub(super) struct Recorded {
-    seq: u64,
-    id: String,
-    event: &'static str,
-    data: Map<String, Value>,
-    user: Option<String>,
-    platform: Option<String>,
-    title_id: Option<String>,
-    changes: Vec<LibraryChange>,
-    /// The `unread` of a `message`: each account's own count, given to it alone (SPEC.md § 18.2).
-    unread: HashMap<String, i64>,
+/// An account's count of the messages of the server it has not read, and of
+/// those of the level `quiet` among them, on a server that has it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Unread {
+    pub all: i64,
+    pub quiet: Option<i64>,
 }
 
-impl Recorded {
-    /// An event of the server's own.
-    pub(super) fn new(event: &'static str, data: Map<String, Value>) -> Self {
-        Self {
-            seq: 0,
-            id: String::new(),
-            event,
-            data,
-            user: None,
-            platform: None,
-            title_id: None,
-            changes: Vec::new(),
-            unread: HashMap::new(),
-        }
-    }
+/// An event of the server's own.
+fn event_of(event: &str, data: Map<String, Value>) -> StoredEvent {
+    let mut stored = StoredEvent::new(event, data);
+    let scope = event_scope(event);
+    stored.scope = (!scope.is_empty()).then(|| scope.to_owned());
+    stored
+}
 
-    /// The account it is about, its platform and its title.
-    pub(super) fn about(
-        mut self,
-        user: Option<&str>,
-        platform: Option<&str>,
-        title_id: Option<&str>,
-    ) -> Self {
-        self.user = user.map(str::to_owned);
-        self.platform = platform.map(str::to_owned);
-        self.title_id = title_id.map(str::to_owned);
-        self
-    }
+/// An event the store has not kept yet, and what its id is made of: the journal's epoch
+/// and position when it came.
+struct Waiting {
+    event: StoredEvent,
+    epoch: String,
+    position: u64,
 }
 
 #[derive(Default)]
 struct HubState {
-    seq: u64,
-    /// The sequence numbers at or below it are gone.
-    floor: u64,
-    events: VecDeque<Arc<Recorded>>,
+    /// Grows with whatever may end a wait: an event, a wake, the stop.
+    version: u64,
     streams: HashMap<String, usize>,
     /// How many times the streams were told to check their tokens.
     wakes: u64,
@@ -231,42 +231,83 @@ struct HubState {
 }
 
 /// A long poll's slot, free again however the poll ends.
-struct PollSlot<'a> {
-    hub: &'a Hub,
+struct PollSlot {
+    hub: Arc<Hub>,
     key: String,
 }
 
-impl Drop for PollSlot<'_> {
+impl Drop for PollSlot {
     fn drop(&mut self) {
         self.hub.release(&self.key);
     }
 }
 
-/// What `wait_for` found.
+/// What a look at the hub found, or what ends a wait.
 enum Wait {
-    Events(Vec<Arc<Recorded>>),
+    Events(Vec<Arc<StoredEvent>>),
     Closed,
     Stopping,
     Timeout,
     /// A token was revoked: a stream checks its own.
     Woken,
+    /// Some of the events asked for were dropped before they were read.
+    Gone,
+    /// The store failed.
+    Failed(StoreError),
 }
 
-/// Keeps the events and wakes the streams and the long polls.
+/// Nothing to say yet: look again once the hub is past `version`, at `until` at the latest.
+#[derive(Clone, Copy)]
+pub(super) struct Pause {
+    version: u64,
+    pub(super) until: Instant,
+}
+
+/// What a stream or a long poll gives, without waiting.
+pub(super) enum Step<T> {
+    Done(T),
+    Wait(Pause),
+}
+
+impl From<Reply> for Step<Reply> {
+    fn from(reply: Reply) -> Self {
+        Self::Done(reply)
+    }
+}
+
+/// Gives the events to the store, and wakes the streams and the long polls.
 pub(super) struct Hub {
     pub(super) opts: EventOptions,
     since: Since,
+    store: Arc<dyn EventStore>,
+    /// An event that the store refused (a full disk) waits here, and is kept before
+    /// anything else is, or is read: what it tells of has happened. Until then, reading the
+    /// events fails, rather than leave one out.
+    waiting: Mutex<VecDeque<Waiting>>,
     state: Mutex<HubState>,
     changed: Condvar,
+    /// The same as `changed`, for those that wait without a thread.
+    #[cfg(feature = "axum")]
+    told: tokio::sync::Notify,
+    on_error: Option<ErrorHook>,
 }
 
 impl Hub {
-    pub(super) fn new(opts: EventOptions, since: Since) -> Self {
+    pub(super) fn new(opts: EventOptions, since: Since, on_error: Option<ErrorHook>) -> Self {
+        let store = opts
+            .store
+            .clone()
+            .unwrap_or_else(|| Arc::new(MemoryEvents::of(opts.epoch.clone())));
         Self {
             opts,
             since,
-            state: Mutex::new(HubState::default()),
+            store,
+            waiting: Mutex::default(),
+            state: Mutex::default(),
             changed: Condvar::new(),
+            #[cfg(feature = "axum")]
+            told: tokio::sync::Notify::new(),
+            on_error,
         }
     }
 
@@ -274,78 +315,132 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Changes the state and ends every wait, each to look again.
+    fn stir(&self, change: impl FnOnce(&mut HubState)) {
+        let mut state = self.lock();
+        state.version += 1;
+        change(&mut state);
+        drop(state);
+        self.changed.notify_all();
+        #[cfg(feature = "axum")]
+        self.told.notify_waiters();
+    }
+
+    /// Ends at the next change after this call, even one that comes before it is awaited: take
+    /// it before the look that may find nothing.
+    #[cfg(feature = "axum")]
+    pub(super) fn told(&self) -> tokio::sync::futures::Notified<'_> {
+        self.told.notified()
+    }
+
     /// The token that is the id of the event `seq` (L-18.1-1): the journal's epoch and
     /// position, and the events' epoch and sequence number.
     pub(super) fn id(&self, epoch: &str, position: u64, seq: u64) -> String {
         self.since
-            .give_event(epoch, position, &self.opts.epoch, seq)
+            .give_event(epoch, position, &self.store.epoch(), seq)
     }
 
     /// Keeps `event`, with the journal at `position` of `epoch`, and wakes whoever waits.
-    pub(super) fn emit(&self, epoch: &str, position: u64, mut event: Recorded) {
-        let mut state = self.lock();
-        state.seq += 1;
-        event.seq = state.seq;
-        event.id = self.id(epoch, position, state.seq);
-        state.events.push_back(Arc::new(event));
-        while state.events.len() > self.opts.keep {
-            if let Some(dropped) = state.events.pop_front() {
-                state.floor = dropped.seq;
-            }
+    pub(super) fn emit(&self, epoch: &str, position: u64, event: StoredEvent) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.push_back(Waiting {
+            event,
+            epoch: epoch.to_owned(),
+            position,
+        });
+        while waiting.len() > self.opts.keep {
+            waiting.pop_front();
         }
-        drop(state);
-        self.changed.notify_all();
+        let _ = self.flush(&mut waiting); // told by the next read
+        drop(waiting);
+        self.stir(|_| ());
     }
 
-    /// The last sequence number and the floor.
-    pub(super) fn state(&self) -> (u64, u64) {
-        let state = self.lock();
-        (state.seq, state.floor)
+    /// Has the store keep what waits.
+    fn flush(&self, waiting: &mut VecDeque<Waiting>) -> Result<(), StoreError> {
+        while let Some(next) = waiting.front() {
+            self.store.add(next.event.clone(), self.opts.keep, &|seq| {
+                self.id(&next.epoch, next.position, seq)
+            })?;
+            waiting.pop_front();
+        }
+        Ok(())
     }
 
-    fn after(state: &HubState, seq: u64) -> Vec<Arc<Recorded>> {
-        let from = state.events.partition_point(|e| e.seq <= seq);
-        state.events.iter().skip(from).cloned().collect()
+    fn settle(&self) -> Result<(), StoreError> {
+        self.flush(&mut self.waiting.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The events after `seq`, once there are some, or what ends the wait first: the
-    /// server stopping, `closed` (nobody reads any more), a wake after the `wakes` seen
-    /// (`None` for who does not check its token), or `until`.
-    fn wait_for(
-        &self,
-        seq: u64,
-        until: Instant,
-        closed: &AtomicBool,
-        mut wakes: Option<&mut u64>,
-    ) -> Wait {
-        let mut state = self.lock();
+    /// The last sequence number and the floor: the numbers at or below it are gone.
+    pub(super) fn state(&self) -> Result<(u64, u64), StoreError> {
+        self.settle()?;
+        self.store.state()
+    }
+
+    /// Erases the events of an account that is deleted, those that wait included.
+    pub(super) fn forget(&self, user: &str) -> Result<(), StoreError> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.retain_mut(|w| {
+            w.event.forget(user);
+            w.event.user.as_deref() != Some(user)
+        });
+        self.store.forget(user)
+    }
+
+    /// The events after `seq` when there are some, or what ends the wait: the server
+    /// stopping, `closed` (nobody reads any more), a wake after the `wakes` seen, or `until`.
+    /// It never waits.
+    fn look(&self, seq: u64, until: Instant, closed: &AtomicBool, wakes: &mut u64) -> Step<Wait> {
         loop {
-            if closed.load(Ordering::SeqCst) {
-                return Wait::Closed;
-            }
-            if let Some(seen) = wakes.as_deref_mut()
-                && *seen != state.wakes
-            {
-                *seen = state.wakes;
-                return Wait::Woken;
-            }
+            let version = {
+                let state = self.lock();
+                if closed.load(Ordering::SeqCst) {
+                    return Step::Done(Wait::Closed);
+                }
+                if *wakes != state.wakes {
+                    *wakes = state.wakes;
+                    return Step::Done(Wait::Woken);
+                }
+                state.version
+            };
             // What happened before the server stopped is told first.
-            let found = Self::after(&state, seq);
-            if !found.is_empty() {
-                return Wait::Events(found);
+            match self.settle().and_then(|()| self.store.after(seq)) {
+                Err(error) => return Step::Done(Wait::Failed(error)),
+                Ok(None) => return Step::Done(Wait::Gone),
+                Ok(Some(found)) if !found.is_empty() => return Step::Done(Wait::Events(found)),
+                Ok(Some(_)) => {}
+            }
+            let state = self.lock();
+            if state.version != version {
+                continue;
             }
             if state.stopping {
-                return Wait::Stopping;
+                return Step::Done(Wait::Stopping);
             }
+            drop(state);
             let now = Instant::now();
             if now >= until {
-                return Wait::Timeout;
+                return Step::Done(Wait::Timeout);
             }
-            state = self
-                .changed
-                .wait_timeout(state, until - now)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            let until = if self.store.shared() {
+                until.min(now + self.opts.poll)
+            } else {
+                until
+            };
+            return Step::Wait(Pause { version, until });
+        }
+    }
+
+    /// Holds the thread until there may be something to say, or `closed`.
+    fn wait(&self, pause: Pause, closed: &AtomicBool) {
+        let state = self.lock();
+        let left = pause.until.saturating_duration_since(Instant::now());
+        if state.version == pause.version && !closed.load(Ordering::SeqCst) {
+            drop(
+                self.changed
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
         }
     }
 
@@ -372,22 +467,20 @@ impl Hub {
     }
 
     /// A slot held for the length of a long poll, as many as a stream's.
-    fn hold<'a>(&'a self, key: &str) -> Option<PollSlot<'a>> {
+    fn hold(self: &Arc<Self>, key: &str) -> Option<PollSlot> {
         self.take(key).then(|| PollSlot {
-            hub: self,
+            hub: Arc::clone(self),
             key: key.to_owned(),
         })
     }
 
     /// Has every stream check that its token still holds.
     pub(super) fn wake(&self) {
-        self.lock().wakes += 1;
-        self.changed.notify_all();
+        self.stir(|state| state.wakes += 1);
     }
 
     pub(super) fn stop(&self) {
-        self.lock().stopping = true;
-        self.changed.notify_all();
+        self.stir(|state| state.stopping = true);
     }
 }
 
@@ -402,11 +495,14 @@ struct Seer {
     name: Option<String>,
     scopes: Vec<String>,
     cap: Option<RatingCap>,
+    /// Who the line for files knows its device by.
+    line: String,
 }
 
 impl Seer {
-    fn of(caller: &Caller) -> Self {
+    fn of(caller: &Caller, line: String) -> Self {
         Self {
+            line,
             name: caller.name.clone(),
             scopes: caller.scopes.clone(),
             cap: caller.rating_cap.clone(),
@@ -454,19 +550,22 @@ fn can_see(
     seer: &Seer,
     platform: Option<&str>,
     hiding: &mut Hiding,
-    rec: &Recorded,
+    rec: &StoredEvent,
 ) -> Option<Map<String, Value>> {
-    if rec.event == "ready" || rec.event == "shutdown" {
+    if matches!(rec.event.as_str(), "ready" | "maintenance" | "shutdown") {
         return Some(rec.data.clone());
     }
     if rec.event == "message" {
         return message_seen(seer, rec);
     }
-    let scope = event_scope(rec.event);
+    let scope = rec.scope.as_deref().unwrap_or_default();
     // An administrator sees every account's requests (SPEC.md § 11, L-11-6).
     let admin_sees = rec.event == "request" && seer.holds("admin");
     if scope.is_empty() || !(seer.holds(scope) || admin_sees) {
         return None;
+    }
+    if rec.event == "turn" {
+        return turn_for(&seer.line, &rec.data);
     }
     if rec.event == "library" {
         let mut families = std::collections::BTreeSet::new();
@@ -523,19 +622,22 @@ fn can_see(
 
 /// The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its
 /// own count; to an administrator, with whose conversation it is, when a message was written.
-fn message_seen(seer: &Seer, rec: &Recorded) -> Option<Map<String, Value>> {
-    let unread = seer
-        .name
-        .as_ref()
-        .filter(|_| seer.holds("messages"))
-        .and_then(|name| rec.unread.get(name));
+fn message_seen(seer: &Seer, rec: &StoredEvent) -> Option<Map<String, Value>> {
+    let own = |count: &str| -> Option<Value> {
+        let name = seer.name.as_ref().filter(|_| seer.holds("messages"))?;
+        rec.data.get(count)?.get(name).cloned()
+    };
+    let unread = own("unread");
     let admin = rec.data.contains_key("id") && seer.holds("admin");
     if unread.is_none() && !admin {
         return None;
     }
     let mut data = rec.data.clone();
-    if let Some(unread) = unread {
-        data.insert("unread".to_owned(), json!(unread));
+    for (count, own) in [("unread", unread), ("unread_quiet", own("unread_quiet"))] {
+        data.remove(count);
+        if let Some(own) = own {
+            data.insert(count.to_owned(), own);
+        }
     }
     if admin && let Some(user) = &rec.user {
         data.insert("user".to_owned(), json!(user));
@@ -575,17 +677,41 @@ struct Alive {
     tokens: Arc<dyn Tokens>,
     accounts: Arc<dyn Accounts>,
     hash: String,
+    line: String,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    maintenance: Arc<Maintenance>,
 }
 
 impl Alive {
-    fn holds(&self) -> bool {
-        self.tokens
-            .find(&self.hash)
+    /// What the caller is now, or what refuses its token.
+    fn check(&self) -> Result<Seer, Refused> {
+        if let Some(problem) = self.maintenance.accounts_unread() {
+            return Err(Refused::Token(problem));
+        }
+        let token = self.tokens.find(&self.hash).map_err(Refused::Store)?;
+        let gone = || Refused::Token(Problem::unauthorized(REVOKED, true));
+        let token = token
             .filter(|r| r.expires.is_none_or(|expires| (self.clock)() < expires))
-            .and_then(|r| self.accounts.account(&r.account))
-            .is_some_and(|account| !account.frozen)
+            .ok_or_else(gone)?;
+        let account = self.accounts.account(&token.account);
+        let account = account.map_err(Refused::Store)?.ok_or_else(gone)?;
+        if account.frozen || token.suspended {
+            return Err(Refused::Token(Server::frozen()));
+        }
+        Ok(Seer {
+            scopes: granted(&token, &account),
+            cap: stricter_cap(token.rating_cap, account.rating_cap),
+            name: Some(account.name),
+            line: self.line.clone(),
+        })
     }
+}
+
+const REVOKED: &str = "Unknown, revoked or expired token.";
+
+enum Refused {
+    Token(Problem),
+    Store(StoreError),
 }
 
 /// The body of a stream: it writes what the hub holds after the last event it wrote, a
@@ -595,12 +721,14 @@ pub(super) struct EventStream {
     hub: Arc<Hub>,
     lib: Arc<dyn Library>,
     slot: Arc<Slot>,
+    maintenance: Arc<Maintenance>,
     seer: Seer,
     platform: Option<String>,
     alive: Option<Alive>,
     last: u64,
+    /// The id of the last event read here.
+    last_id: String,
     wakes: u64,
-    ready: String,
     started: bool,
     done: bool,
     pending: Vec<u8>,
@@ -636,32 +764,71 @@ impl Slot {
 }
 
 impl EventStream {
-    fn holds(&self) -> bool {
-        self.alive.as_ref().is_none_or(Alive::holds)
+    /// Whether the caller's token still holds, for what it gives now; one that cannot be read
+    /// does not.
+    fn holds(&mut self) -> bool {
+        match self.alive.as_ref().map(Alive::check) {
+            None => true,
+            Some(Ok(seer)) => {
+                self.seer = seer;
+                !self.seer.scopes.is_empty()
+            }
+            // A maintenance that keeps the accounts from being read refuses nobody.
+            Some(Err(Refused::Token(problem))) => problem.maintenance.is_some(),
+            Some(Err(Refused::Store(error))) => {
+                self.failed(&error);
+                false
+            }
+        }
     }
 
-    fn advance(&mut self) {
+    fn failed(&self, error: &StoreError) {
+        if let Some(on_error) = &self.hub.on_error {
+            on_error(&Request::internal(), &error.to_string());
+        }
+    }
+
+    /// Reads what there is to write into `pending`, or ends the stream (`done`), or says how
+    /// long there is nothing.
+    fn advance(&mut self) -> Step<()> {
         if !self.started {
             self.started = true;
             let mut out =
                 format!("retry: {}\n\n", u64::from(self.hub.opts.retry) * 1000).into_bytes();
-            out.extend(sse(&self.ready, "ready", &document(&[])));
+            out.extend(sse(&self.last_id, "ready", &document(&[])));
             self.pending = out;
-            return;
+            return Step::Done(());
         }
-        let until = self.beat_at.min(self.ends_at);
-        match self
+        // Asked first: what announces it is then told, and is among the events read next.
+        let over = self.maintenance.closes(&self.seer.scopes, "events");
+        self.maintenance.follow();
+        let mut until = self.beat_at.min(self.ends_at);
+        if let Some(next) = self.maintenance.next() {
+            until = until.min(Instant::now() + next);
+        }
+        let found = match self
             .hub
-            .wait_for(self.last, until, &self.slot.closed, Some(&mut self.wakes))
+            .look(self.last, until, &self.slot.closed, &mut self.wakes)
         {
-            Wait::Closed => self.done = true,
+            Step::Done(found) => found,
+            Step::Wait(_) if over => {
+                self.done = true;
+                return Step::Done(());
+            }
+            Step::Wait(pause) => return Step::Wait(pause),
+        };
+        match found {
+            // A client whose events are gone connects again, and is answered 410.
+            Wait::Closed | Wait::Gone => self.done = true,
+            Wait::Failed(error) => {
+                self.failed(&error);
+                self.done = true;
+            }
             Wait::Woken => self.done = !self.holds(),
             Wait::Stopping => {
-                let (epoch, position) = journal_point(self.lib.as_ref());
-                let (seq, _) = self.hub.state();
-                let id = self.hub.id(&epoch, position, seq);
+                // The last event read here: one that comes since is sent after the restart.
                 self.pending = sse(
-                    &id,
+                    &self.last_id,
                     "shutdown",
                     &document(&[("retry", json!(self.hub.opts.retry))]),
                 );
@@ -670,7 +837,10 @@ impl EventStream {
             Wait::Timeout => {
                 if Instant::now() >= self.ends_at || !self.holds() {
                     self.done = true;
-                    return;
+                    return Step::Done(());
+                }
+                if Instant::now() < self.beat_at {
+                    return Step::Done(()); // a maintenance begins or ends
                 }
                 self.pending = b": heartbeat\n\n".to_vec();
                 self.beat_at = Instant::now() + self.beat;
@@ -678,24 +848,47 @@ impl EventStream {
             Wait::Events(found) => {
                 if !self.holds() {
                     self.done = true;
-                    return;
+                    return Step::Done(());
                 }
                 let mut hiding = Hiding::new(&self.lib, self.seer.cap.clone());
                 let mut out = Vec::new();
                 for event in found {
                     self.last = event.seq;
+                    self.last_id.clone_from(&event.id);
                     if let Some(data) =
                         can_see(&self.seer, self.platform.as_deref(), &mut hiding, &event)
                     {
-                        out.extend(sse(&event.id, event.event, &data));
+                        out.extend(sse(&event.id, &event.event, &data));
                     }
                 }
+                self.done = over;
                 if !out.is_empty() {
                     self.pending = out;
                     self.beat_at = Instant::now() + self.beat;
                 }
             }
         }
+        Step::Done(())
+    }
+
+    /// What the stream writes now, `None` at its end, or how long it has nothing to write: it
+    /// reads the stores, and never waits for an event.
+    #[cfg(feature = "axum")]
+    pub(super) fn step(&mut self) -> Step<Option<Vec<u8>>> {
+        while self.pending.is_empty() {
+            if self.done {
+                return Step::Done(None);
+            }
+            if let Step::Wait(pause) = self.advance() {
+                return Step::Wait(pause);
+            }
+        }
+        Step::Done(Some(std::mem::take(&mut self.pending)))
+    }
+
+    #[cfg(feature = "axum")]
+    pub(super) fn hub(&self) -> Arc<Hub> {
+        Arc::clone(&self.hub)
     }
 }
 
@@ -705,7 +898,9 @@ impl Read for EventStream {
             if self.done {
                 return Ok(0);
             }
-            self.advance();
+            if let Step::Wait(pause) = self.advance() {
+                self.hub.wait(pause, &self.slot.closed);
+            }
         }
         let count = buf.len().min(self.pending.len());
         for (slot, byte) in buf.iter_mut().zip(self.pending.drain(..count)) {
@@ -718,6 +913,25 @@ impl Read for EventStream {
 impl Drop for EventStream {
     fn drop(&mut self) {
         self.slot.free();
+    }
+}
+
+/// A long poll that has its slot, and what it has read so far.
+pub(super) struct LongPoll {
+    slot: PollSlot,
+    caller: Caller,
+    alive: Option<Alive>,
+    platform: Option<String>,
+    since: String,
+    until: Instant,
+    examined: u64,
+    wakes: u64,
+}
+
+impl LongPoll {
+    #[cfg(feature = "axum")]
+    pub(super) fn hub(&self) -> Arc<Hub> {
+        Arc::clone(&self.slot.hub)
     }
 }
 
@@ -735,8 +949,12 @@ impl Server {
 
     /// Keeps an event of the server's own (a request done, a backup kept: SPEC.md § 18.2) for
     /// the streams that may see it. It does nothing without events.
-    pub(super) fn emit(&self, event: Recorded) {
+    pub(super) fn emit(&self, event: StoredEvent) {
         if let Some(hub) = &self.events {
+            let _work = self.underway.begin();
+            if event.user.as_deref().is_some_and(|u| !self.remains(u)) {
+                return;
+            }
             let (epoch, position) = self.journal_point();
             hub.emit(&epoch, position, event);
         }
@@ -763,6 +981,22 @@ impl Server {
         }
     }
 
+    /// Erases the events of an account that is deleted (SPEC.md § 5.7, L-5.7-7).
+    pub(super) fn forget_events(&self, request: &Request, user: &str) -> Result<(), Problem> {
+        let Some(hub) = &self.events else {
+            return Ok(());
+        };
+        hub.forget(user).map_err(|e| self.store_error(request, &e))
+    }
+
+    fn frozen() -> Problem {
+        Problem::new(
+            403,
+            "account_frozen",
+            "This account may do nothing for now.",
+        )
+    }
+
     /// Tells every stream that the server stops (`shutdown`, L-18.2-2) and ends them: call it
     /// before the application stops on purpose. A stream opened after it ends at once.
     pub fn shutdown(&self) {
@@ -786,11 +1020,7 @@ impl Server {
                 "This server asks for a token: pair this device first.",
                 false,
             )),
-            AccountState::Frozen => Err(Problem::new(
-                403,
-                "account_frozen",
-                "This account may do nothing for now.",
-            )),
+            AccountState::Frozen => Err(Self::frozen()),
             _ if !caller
                 .scopes
                 .iter()
@@ -810,9 +1040,13 @@ impl Server {
     /// without one; and the id to answer `ready` with, made again from what the token holds,
     /// never the text the client sent. A token the server never gave is a 400, one too old
     /// (another process, events dropped) a 410 (L-18.1-4).
-    fn event_start(&self, since: Option<&str>) -> Result<(u64, String), Problem> {
+    fn event_start(
+        &self,
+        request: &Request,
+        since: Option<&str>,
+    ) -> Result<(u64, String), Problem> {
         let hub = self.hub()?;
-        let (seq, floor) = hub.state();
+        let (seq, floor) = hub.state().map_err(|e| self.store_error(request, &e))?;
         let Some(since) = since else {
             let (epoch, position) = self.journal_point();
             return Ok((seq, hub.id(&epoch, position, seq)));
@@ -820,14 +1054,10 @@ impl Server {
         let token = hub.since.open_event(since)?;
         let Some(last) = token
             .events
-            .as_deref()
-            .zip(token.last)
-            .filter(|(epoch, last)| *epoch == hub.opts.epoch && *last >= floor)
+            .filter(|(epoch, last)| *epoch == hub.store.epoch() && *last >= floor)
             .map(|(_, last)| last)
         else {
-            return Err(Problem::gone(
-                "This event id is too old for this server: read again, then connect without one.",
-            ));
+            return Err(events_gone());
         };
         if last > seq {
             return Err(Problem::bad_request(
@@ -838,7 +1068,7 @@ impl Server {
     }
 
     /// What a stream's slot is counted against: the token, or an anonymous caller's address.
-    fn stream_key(request: &Request) -> String {
+    pub(super) fn stream_key(&self, request: &Request) -> String {
         match request.headers.get("Authorization") {
             Some(header) if !header.trim().is_empty() => {
                 // The token alone: `Bearer T`, `bearer T` and `Bearer  T` are one caller (the
@@ -851,17 +1081,53 @@ impl Server {
             }
             _ => format!(
                 "a:{}",
-                request.remote.map(|ip| ip.to_string()).unwrap_or_default()
+                self.address_of(request)
+                    .remote
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_default()
             ),
         }
     }
 
-    /// `GET <base>/v1/events` (SPEC.md § 18.1): a stream of Server-Sent Events.
+    /// What checks again, while a stream or a long poll waits, the token it came with; `None`
+    /// for an anonymous caller.
+    fn alive(&self, request: &Request, caller: &Caller) -> Option<Alive> {
+        let gate = self.gate.as_ref().filter(|_| caller.name.is_some())?;
+        let (_, token) = request.headers.get("Authorization")?.split_once(' ')?;
+        Some(Alive {
+            tokens: Arc::clone(&gate.auth.tokens),
+            accounts: Arc::clone(&gate.auth.accounts),
+            hash: token_hash(token.trim()),
+            line: self.line_caller(request, caller).key,
+            clock: Arc::clone(&self.clock),
+            maintenance: Arc::clone(&self.maintenance),
+        })
+    }
+
+    /// `GET <base>/v1/events` (SPEC.md § 18.1): a stream of Server-Sent Events, read by a
+    /// thread that waits.
     pub(super) fn handle_events(
         &self,
         request: &Request,
         caller: &Caller,
     ) -> Result<Reply, Problem> {
+        let (mut reply, stream) = self.open_events(request, caller)?;
+        if request.method != "HEAD" {
+            let slot = Arc::clone(&stream.slot);
+            reply.body = Body::Stream {
+                reader: Box::new(stream),
+                close: Arc::new(move || slot.close()),
+            };
+        }
+        Ok(reply)
+    }
+
+    /// The answer to `GET <base>/v1/events` without its body, and the stream that is its body.
+    pub(super) fn open_events(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<(Reply, EventStream), Problem> {
         let hub = self.hub()?;
         let q = query(request)?;
         let platform = platform_of(request, &q, false)?;
@@ -872,8 +1138,9 @@ impl Server {
                 .map(|h| h.trim().to_owned())
                 .filter(|h| !h.is_empty())
         });
-        let (last, ready) = self.event_start(since.as_deref())?;
-        let key = Self::stream_key(request);
+        let wakes = hub.lock().wakes;
+        let (last, ready) = self.event_start(request, since.as_deref())?;
+        let key = self.stream_key(request);
         if !hub.take(&key) {
             return Err(slow_down(
                 i64::from(hub.opts.heartbeat),
@@ -883,20 +1150,10 @@ impl Server {
                 ),
             ));
         }
-        let alive = match (&self.gate, caller.name.is_some()) {
-            (Some(gate), true) => request
-                .headers
-                .get("Authorization")
-                .and_then(|h| h.split_once(' '))
-                .map(|(_, token)| Alive {
-                    tokens: Arc::clone(&gate.auth.tokens),
-                    accounts: Arc::clone(&gate.auth.accounts),
-                    hash: token_hash(token.trim()),
-                    clock: Arc::clone(&self.clock),
-                }),
-            _ => None,
-        };
-        let beat = Duration::from_secs(u64::from(hub.opts.heartbeat));
+        let alive = self.alive(request, caller);
+        // `heartbeat` is the longest silence promised (L-18.1-6): the line leaves a fifth sooner,
+        // which leaves a slow machine and the network the time to carry it.
+        let beat = Duration::from_secs(u64::from(hub.opts.heartbeat)) * 4 / 5;
         let now = Instant::now();
         let slot = Arc::new(Slot {
             hub: Arc::clone(hub),
@@ -904,17 +1161,17 @@ impl Server {
             held: AtomicBool::new(true),
             closed: AtomicBool::new(false),
         });
-        let close = Arc::clone(&slot);
         let stream = EventStream {
             hub: Arc::clone(hub),
             lib: Arc::clone(&self.lib),
             slot,
-            seer: Seer::of(caller),
+            maintenance: Arc::clone(&self.maintenance),
+            seer: Seer::of(caller, self.line_caller(request, caller).key),
             platform,
             alive,
             last,
-            wakes: 0,
-            ready,
+            last_id: ready,
+            wakes,
             started: false,
             done: false,
             pending: Vec::new(),
@@ -929,29 +1186,37 @@ impl Server {
         // The end of a stream is the end of its connection.
         headers.set("Connection", "close");
         headers.set("Vary", "Authorization, Lantern-Platform");
-        Ok(Reply {
+        let reply = Reply {
             status: 200,
             headers,
-            body: if request.method == "HEAD" {
-                Body::Empty
-            } else {
-                Body::Stream {
-                    reader: Box::new(stream),
-                    close: Arc::new(move || close.close()),
-                }
-            },
-        })
+            body: Body::Empty,
+        };
+        Ok((reply, stream))
     }
 
     /// `GET <base>/v1/changes?since=&wait=` (SPEC.md § 18.3): the changes, and the events
     /// after `since` that the stream would send this caller, once there is one or `wait`
-    /// seconds have passed.
-    #[allow(clippy::too_many_lines)]
+    /// seconds have passed. It holds the thread meanwhile.
     pub(super) fn handle_long_poll(
         &self,
         request: &Request,
         caller: &Caller,
     ) -> Result<Reply, Problem> {
+        let mut poll = self.open_long_poll(request, caller)?;
+        loop {
+            match self.step_long_poll(request, &mut poll)? {
+                Step::Done(reply) => return Ok(reply),
+                Step::Wait(pause) => poll.slot.hub.wait(pause, &AtomicBool::new(false)),
+            }
+        }
+    }
+
+    /// Reads what a long poll asks for, and takes its slot.
+    pub(super) fn open_long_poll(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<LongPoll, Problem> {
         let hub = self.hub()?;
         let q = query(request)?;
         let wait = q.get("wait").map(String::as_str).unwrap_or_default();
@@ -967,10 +1232,11 @@ impl Server {
             ));
         };
         let platform = platform_of(request, &q, false)?;
-        let (start, _) = self.event_start(Some(since))?;
+        let wakes = hub.lock().wakes;
+        let (examined, _) = self.event_start(request, Some(since))?;
         // A waiting poll holds a slot like a stream does, as many as a stream's (SPEC.md § 18.4),
         // counted apart.
-        let Some(_slot) = hub.hold(&format!("p:{}", Self::stream_key(request))) else {
+        let Some(slot) = hub.hold(&format!("p:{}", self.stream_key(request))) else {
             return Err(slow_down(
                 i64::from(hub.opts.heartbeat),
                 &format!(
@@ -979,16 +1245,62 @@ impl Server {
                 ),
             ));
         };
-        let seer = Seer::of(caller);
-        let mut hiding = Hiding::new(&self.lib, caller.rating_cap.clone());
-        let until = Instant::now() + Duration::from_secs(seconds.min(u64::from(hub.opts.wait)));
-        let mut examined = start;
+        Ok(LongPoll {
+            slot,
+            caller: caller.clone(),
+            alive: self.alive(request, caller),
+            platform,
+            since: since.to_owned(),
+            until: Instant::now() + Duration::from_secs(seconds.min(u64::from(hub.opts.wait))),
+            examined,
+            wakes,
+        })
+    }
+
+    /// The answer of a long poll, or how long there is none: it reads the stores, and never
+    /// waits for an event.
+    pub(super) fn step_long_poll(
+        &self,
+        request: &Request,
+        poll: &mut LongPoll,
+    ) -> Result<Step<Reply>, Problem> {
+        let hub = Arc::clone(&poll.slot.hub);
         let mut found: Vec<Event> = Vec::new();
         let never = AtomicBool::new(false);
-        while let Wait::Events(events) = hub.wait_for(examined, until, &never, None) {
+        while found.is_empty() {
+            self.maintenance.follow();
+            let until = self
+                .maintenance
+                .next()
+                .map_or(poll.until, |next| poll.until.min(Instant::now() + next));
+            let waited = match hub.look(poll.examined, until, &never, &mut poll.wakes) {
+                Step::Done(waited) => waited,
+                Step::Wait(pause) => return Ok(Step::Wait(pause)),
+            };
+            // The token may be revoked since, its account frozen, or deleted and made again.
+            match poll.alive.as_ref().map(Alive::check) {
+                None => {}
+                Some(Ok(now)) => {
+                    (poll.caller.scopes, poll.caller.rating_cap) = (now.scopes, now.cap);
+                    Self::allow_events(&poll.caller)?;
+                }
+                Some(Err(Refused::Token(problem))) => return Err(problem),
+                Some(Err(Refused::Store(error))) => return Err(self.store_error(request, &error)),
+            }
+            let events = match waited {
+                Wait::Events(events) => events,
+                Wait::Woken => continue,
+                Wait::Timeout if Instant::now() < poll.until => continue, // a maintenance begins or ends
+                Wait::Closed | Wait::Stopping | Wait::Timeout => break,
+                Wait::Gone => return Err(events_gone()),
+                Wait::Failed(error) => return Err(self.store_error(request, &error)),
+            };
+            let line = self.line_caller(request, &poll.caller).key;
+            let seer = Seer::of(&poll.caller, line);
+            let mut hiding = Hiding::new(&self.lib, seer.cap.clone());
             for event in events {
-                examined = event.seq;
-                if let Some(data) = can_see(&seer, platform.as_deref(), &mut hiding, &event)
+                poll.examined = event.seq;
+                if let Some(data) = can_see(&seer, poll.platform.as_deref(), &mut hiding, &event)
                     && let Ok(event) = serde_json::from_value::<Event>(
                         json!({"id": event.id, "event": event.event, "data": data}),
                     )
@@ -996,10 +1308,19 @@ impl Server {
                     found.push(event);
                 }
             }
-            if !found.is_empty() {
-                break;
-            }
         }
+        self.long_poll_reply(request, poll, found).map(Step::Done)
+    }
+
+    /// The document a long poll answers: the events `found`, and what the library's journal
+    /// says since.
+    fn long_poll_reply(
+        &self,
+        request: &Request,
+        poll: &LongPoll,
+        found: Vec<Event>,
+    ) -> Result<Reply, Problem> {
+        let caller = &poll.caller;
         let (epoch, position) = self.journal_point();
         let mut added: Vec<App> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
@@ -1008,13 +1329,13 @@ impl Server {
         {
             let after = self.since.position(
                 "s",
-                since,
+                &poll.since,
                 &journal.epoch(),
                 journal.oldest(),
                 journal.position(),
             )?;
             let (apps, gone) = journal
-                .app_changes(after, platform.as_deref())
+                .app_changes(after, poll.platform.as_deref())
                 .map_err(|e| self.fail(request, e))?;
             let hider = self.hider(request, caller)?;
             added = apps
@@ -1028,7 +1349,7 @@ impl Server {
             schema: SCHEMA,
             added,
             removed,
-            since: hub.id(&epoch, position, examined),
+            since: poll.slot.hub.id(&epoch, position, poll.examined),
             events: Some(found),
             ..Changes::default()
         };
@@ -1038,9 +1359,13 @@ impl Server {
     }
 }
 
+fn events_gone() -> Problem {
+    Problem::gone("This event id is too old for this server: read again, then connect without one.")
+}
+
 /// Keeps a `library` event of `changes`.
 pub(super) fn publish_library(hub: &Hub, epoch: &str, position: u64, changes: Vec<LibraryChange>) {
-    let mut event = Recorded::new("library", document(&[]));
+    let mut event = event_of("library", document(&[]));
     event.changes = changes;
     hub.emit(epoch, position, event);
 }
@@ -1056,8 +1381,29 @@ pub(super) fn listener(hub: &Arc<Hub>, epoch: String) -> ChangeListener {
     })
 }
 
+/// What the server has its maintenance tell: the event `maintenance`, for every stream (L-4.4-13).
+pub(super) fn maintenance_listener(
+    hub: &Arc<Hub>,
+    lib: &Arc<dyn Library>,
+) -> super::MaintenanceListener {
+    let (hub, lib) = (Arc::clone(hub), Arc::clone(lib));
+    Arc::new(move |active, spread| {
+        let (epoch, position) = journal_point(lib.as_ref());
+        let data = document(&[("active", json!(active)), ("spread", json!(spread))]);
+        hub.emit(&epoch, position, event_of("maintenance", data));
+    })
+}
+
+/// A turn that has come for the device the line knows by `key`.
+pub(super) fn turn_event(key: &str, hold: u32) -> StoredEvent {
+    event_of(
+        "turn",
+        document(&[("hold", json!(hold)), ("key", json!(key))]),
+    )
+}
+
 /// The data of a request event (SPEC.md § 18.2).
-pub(super) fn request_data(id: &str, platform: &str, title_id: &str, status: &str) -> Recorded {
+pub(super) fn request_data(id: &str, platform: &str, title_id: &str, status: &str) -> StoredEvent {
     let mut pairs = vec![
         ("id", json!(id)),
         ("platform", json!(platform)),
@@ -1068,34 +1414,47 @@ pub(super) fn request_data(id: &str, platform: &str, title_id: &str, status: &st
     } else {
         pairs.push(("status", json!(status)));
     }
-    Recorded::new("request", document(&pairs))
+    event_of("request", document(&pairs))
 }
 
 /// The data of a sync event (SPEC.md § 18.2): a collection changed, at its revision `rev`
 /// (0 for one that was erased).
-pub(super) fn sync_data(collection: &str, rev: i64) -> Recorded {
-    Recorded::new(
+pub(super) fn sync_data(collection: &str, rev: i64) -> StoredEvent {
+    event_of(
         "sync",
         document(&[("collection", json!(collection)), ("rev", json!(rev))]),
     )
 }
 
-/// The data of a message event (SPEC.md § 18.2): the id and the side of a message written, or
+/// The data of a message event (SPEC.md § 18.2): the id, the side and the level (of the server's) of a message written, or
 /// nothing when only what is read or removed changed; with each account's count of unread ones.
 pub(super) fn message_data(
-    written: Option<(&str, &str)>,
-    unread: HashMap<String, i64>,
-) -> Recorded {
-    let pairs = written.map_or_else(Vec::new, |(id, from)| {
-        vec![("id", json!(id)), ("from", json!(from))]
+    written: Option<(&str, &str, Option<&str>)>,
+    unread: &HashMap<String, Unread>,
+) -> StoredEvent {
+    let mut pairs = written.map_or_else(Vec::new, |(id, from, level)| {
+        let mut pairs = vec![("id", json!(id)), ("from", json!(from))];
+        pairs.extend(level.map(|level| ("level", json!(level))));
+        pairs
     });
-    let mut event = Recorded::new("message", document(&pairs));
-    event.unread = unread;
-    event
+    // Each account's own count, by its name: given to it alone (SPEC.md § 18.2).
+    let counts = |of: fn(&Unread) -> Option<i64>| -> Map<String, Value> {
+        let counted = unread.iter().filter_map(|(user, u)| Some((user, of(u)?)));
+        counted.map(|(user, n)| (user.clone(), json!(n))).collect()
+    };
+    pairs.push(("unread", Value::Object(counts(|u| Some(u.all)))));
+    let quiet = counts(|u| u.quiet);
+    if !quiet.is_empty() {
+        pairs.push(("unread_quiet", Value::Object(quiet)));
+    }
+    event_of("message", document(&pairs))
 }
 
 /// The data of a save event (SPEC.md § 18.2).
-pub(super) fn save_data(save: &crate::generated::models::Save, device: Option<&str>) -> Recorded {
+pub(super) fn save_data(
+    save: &crate::generated::models::Save,
+    device: Option<&str>,
+) -> StoredEvent {
     let mut pairs = vec![
         ("platform", json!(save.platform)),
         ("title_id", json!(save.title_id)),
@@ -1105,11 +1464,11 @@ pub(super) fn save_data(save: &crate::generated::models::Save, device: Option<&s
     if let Some(device) = device.or(save.device.as_deref()) {
         pairs.push(("device", json!(device)));
     }
-    Recorded::new("save", document(&pairs))
+    event_of("save", document(&pairs))
 }
 
 /// The data of a pairing event (SPEC.md § 18.2): the pairing as § 5.7 lists it.
-pub(super) fn pairing_data(pairing: &super::PendingPairing) -> Recorded {
+pub(super) fn pairing_data(pairing: &super::PendingPairing) -> StoredEvent {
     let mut pairs = vec![
         ("id", json!(pairing.id)),
         ("code", json!(pairing.code)),
@@ -1130,5 +1489,5 @@ pub(super) fn pairing_data(pairing: &super::PendingPairing) -> Recorded {
     if let Some(app) = &pairing.app {
         pairs.push(("app", json!(app)));
     }
-    Recorded::new("pairing", document(&pairs))
+    event_of("pairing", document(&pairs))
 }

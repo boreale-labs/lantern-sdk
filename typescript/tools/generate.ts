@@ -34,6 +34,8 @@ const OUT = join(PACKAGE, "src", "generated");
 // "common#<def>" for a definition, then "/<property>" and "[]" for an array's items.
 const NAMES: Record<string, string> = {
   "common#page": "AppsPage",
+  "common#source": "GrantSource",
+  "common#queue": "QueuePlace",
   "common#title/players": "Players",
   "common#ratings[]": "Rating",
   "common#title/video": "Video",
@@ -59,6 +61,8 @@ const NAMES: Record<string, string> = {
   "account/totals": "AccountTotals",
   "account-activity/items[]": "ActivityItem",
   "common#about/website": "Website",
+  "offline/files": "OfflineList", // OfflineFiles is the list's own document
+  "offline/mirrors[]": "OfflineMirror",
   "admin-message-recipients/items[]": "MessageRecipient",
   "admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 };
@@ -73,6 +77,20 @@ const IGNORED = new Set([
   "Package.consoles",
   "Homebrew.console_packages",
   "Handshake.about",
+  "Handshake.maintenance",
+  "Problem.maintenance",
+  "Maintenance.start",
+  "Maintenance.end",
+  "Maintenance.text",
+  "Maintenance.open",
+  "Maintenance.retry",
+  "Problem.queue",
+  "QueuePlace.position",
+  "QueuePlace.wait",
+  "QueuePlace.retry",
+  "QueuePlace.keep",
+  "QueuePlace.priority",
+  "QueuePlace.passes",
   "Message.subject",
   "Message.display",
   "Message.rich",
@@ -80,6 +98,12 @@ const IGNORED = new Set([
   "Message.actions",
   "Message.targets",
 ]);
+
+/** The fields read by a function of the library's own, not by their type's reader: what replaces the generated line. */
+const OWN_READERS: Readonly<Record<string, string>> = {
+  // A source that cannot be used is skipped, and the others kept (SPEC.md § 19.7, L-19.7-5).
+  "Grant.sources": 'if (o["sources"] !== undefined) o["sources"] = readSources(o["sources"]);',
+};
 // The vocabularies the schemas enumerate, by where they are.
 const VOCABULARIES: Record<string, [string, string[], string]> = {
   GENRES: ["common", ["$defs", "genre", "enum"], "Genres of a title or a homebrew (SPEC.md § 7.1)."],
@@ -244,6 +268,17 @@ class Generator {
     return name;
   }
 
+  /**
+   * Whether a part of an allOf is a definition that only narrows fields by others' values (`if`/`then`): it has no
+   * field of its own to write.
+   */
+  private onlyNarrows(part: Node): boolean {
+    if (typeof part["$ref"] !== "string") return false;
+    const [, target] = this.ref(part["$ref"]);
+    const parts = target["allOf"];
+    return !("properties" in target) && Array.isArray(parts) && parts.every((p) => isNode(p) && "if" in p);
+  }
+
   run(): void {
     for (const name of Object.keys(this.schemas).sort()) {
       if (name === "common") continue;
@@ -254,11 +289,11 @@ class Generator {
       } else if (
         Array.isArray(node["allOf"]) &&
         (Object.keys(node["properties"] ?? {}).every((k) => k === "schema") ||
-          node["allOf"].some((p) => isNode(p) && "$ref" in p))
+          node["allOf"].some((p) => isNode(p) && "$ref" in p && !this.onlyNarrows(p)))
       ) {
         // A document is a definition of common.json (a $ref) or an object of its own, and then the part that
         // adds its `schema`.
-        const parts = (node["allOf"] as unknown[]).filter(isNode);
+        const parts = (node["allOf"] as unknown[]).filter(isNode).filter((p) => !this.onlyNarrows(p));
         const withRef = parts.find((p) => typeof p["$ref"] === "string");
         let model: string;
         if (withRef !== undefined) {
@@ -302,6 +337,7 @@ class Generator {
       " */",
       "",
       'import * as m from "../model.ts";',
+      'import { readSources } from "../sources.ts";',
       "",
     ];
     for (const [name, path] of Object.entries(VOCABULARIES)) {
@@ -346,6 +382,11 @@ class Generator {
     );
     out.push("  const o = m.obj(value, where);");
     for (const f of model.fields) {
+      const own = OWN_READERS[`${model.name}.${f.key}`];
+      if (own !== undefined) {
+        out.push(`  ${own}`);
+        continue;
+      }
       const read = f.required ? "req" : IGNORED.has(`${model.name}.${f.key}`) ? "lenient" : "opt";
       out.push(`  m.${read}(o, ${JSON.stringify(f.key)}, where, ${f.type.check});`);
     }

@@ -78,20 +78,28 @@ func jpegShape(data []byte) (ImageShape, bool) {
 // "size", "sha256", "type", "animated" or "dimensions", in the order a client looks; "" when a client may show it.
 // With a problem it shows something of its own, and no error.
 func IconProblem(icon ServerIcon, data []byte) string {
-	if int64(len(data)) != icon.Size || len(data) > MaxIcon {
-		return "size"
+	shape, problem := pictureProblem(data, icon.Size, MaxIcon, icon.SHA256, icon.Type)
+	if problem == "" && (shape.Width != shape.Height || shape.Width != icon.Width || shape.Width < MinIconSide || shape.Width > MaxIconSide) {
+		return "dimensions"
 	}
-	if SHA256Hex(data) != icon.SHA256 {
-		return "sha256"
+	return problem
+}
+
+// pictureProblem is the first thing wrong with the bytes of an image said to be of size bytes, most at most, of this
+// SHA-256 and this type; its shape when there is none, whose dimensions are left to check.
+func pictureProblem(data []byte, size, most int64, digest, kind string) (ImageShape, string) {
+	if int64(len(data)) != size || size > most {
+		return ImageShape{}, "size"
+	}
+	if SHA256Hex(data) != digest {
+		return ImageShape{}, "sha256"
 	}
 	shape, ok := ImageShapeOf(data)
 	switch {
-	case !ok || shape.Type != icon.Type:
-		return "type"
+	case !ok || shape.Type != kind:
+		return shape, "type"
 	case shape.Animated:
-		return "animated"
-	case shape.Width != shape.Height || shape.Width != icon.Width || shape.Width < MinIconSide || shape.Width > MaxIconSide:
-		return "dimensions"
+		return shape, "animated"
 	}
-	return ""
+	return shape, ""
 }

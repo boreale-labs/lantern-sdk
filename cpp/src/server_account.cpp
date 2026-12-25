@@ -117,6 +117,7 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
     w.begin_object();
     write_own_device(w, *own, own->devices[own->current], allocator);
     w.end_object();
+    std::optional<bool> views;
     w.key("totals");
     w.begin_object();
     if (may("account"))
@@ -142,6 +143,27 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
         w.key("requests");
         w.number(static_cast<std::uint64_t>(requests->size()));
     }
+    if (detail::offers_app_backups(state) && may("app_backups"))
+    {
+        const std::scoped_lock lock(state.app_backups_mutex);
+        const auto backups = state.app_backups->backups(caller.name, allocator);
+        if (!backups)
+            return std::unexpected(detail::internal_error(state));
+        w.key("app_backups");
+        w.number(static_cast<std::uint64_t>(backups->size()));
+    }
+    if (may("account"))
+    {
+        const auto offered = detail::offers_telemetry(state);
+        const auto kept    = offered && *offered ? detail::telemetry_count(state, caller.name) : 0;
+        if (!offered || !kept)
+            return std::unexpected(detail::internal_error(state));
+        if (*offered)
+        {
+            w.key("telemetry");
+            w.number(static_cast<std::uint64_t>(*kept));
+        }
+    }
     if (state.messages != nullptr && may("messages"))
     {
         const auto counts = detail::message_counts(state, caller.name);
@@ -151,10 +173,39 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
         w.number(counts->seen);
         w.key("unread");
         w.number(counts->unread);
+        if (counts->quiet)
+        {
+            w.key("unread_quiet");
+            w.number(*counts->quiet);
+        }
+        const auto shared = detail::shares_views(state, caller.name);
+        if (!shared)
+            return std::unexpected(detail::internal_error(state));
+        views = *shared;
     }
     w.end_object();
+    if (views)
+    {
+        w.key("views");
+        w.boolean(*views);
+    }
     w.end_object();
     return detail::json_response(state, request, std::move(out));
+}
+
+// Whether the account says which messages it saw, which it alone sets (L-5.9-53).
+Answer views_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
+{
+    const auto prepared = detail::request_document(state, request);
+    if (!prepared)
+        return std::unexpected(prepared.error());
+    const auto change = read_document<AccountUpdate>(prepared->text, known_schema, prepared->options,
+        [](BindContext& c, AccountUpdate& value) { return bind(c, value); });
+    if (!change || !*change)
+        return std::unexpected(detail::bad_request(state, "A change is {schema, views}."));
+    if (auto refused = detail::share_views(state, caller.name, (*change)->views))
+        return std::unexpected(std::move(*refused));
+    return details_route(state, request, caller);
 }
 
 Answer devices_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
@@ -395,7 +446,8 @@ Answer account_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view what)
 {
     if (what.empty())
-        return details_route(state, request, caller);
+        return request.method == "PATCH" ? views_route(state, request, caller)
+                                         : details_route(state, request, caller);
     if (what == "devices")
         return devices_route(state, request, caller);
     if (what == "activity")
@@ -432,6 +484,10 @@ void note_used(const ServerState& state, const Caller& caller)
 void note_activity(const ServerState& state, StoredActivity item)
 {
     if (state.activity == nullptr)
+        return;
+    // An account deleted meanwhile keeps nothing (L-5.7-7)
+    const Underway::Work work(state.underway);
+    if (const auto account = state.accounts->account(item.user, state.allocator); !account || !*account)
         return;
     const std::int64_t now = state.clock->unix_seconds();
     bool purges            = false;
@@ -547,6 +603,8 @@ Result<bool> revoke_device(const ServerState& state, std::string_view id, std::s
         return revoked;
     if (!item.user.empty())
         note_activity(state, std::move(item));
+    // What it sent last goes (L-5.10-33); left by a store that failed, it goes when next read
+    std::ignore = telemetry_device_gone(state, id);
     wake_streams(state);
     return true;
 }
@@ -558,10 +616,14 @@ Result<void> forget_account_data(const ServerState& state, std::string_view user
         if (auto erased = state.activity->forget(user); !erased)
             return erased;
     }
+    if (auto erased = forget_telemetry(state, user); !erased)
+        return erased;
     if (state.messages != nullptr)
     {
         const std::scoped_lock lock(state.messages_mutex);
-        return state.messages->forget(user);
+        if (auto erased = state.messages->forget(user); !erased)
+            return erased;
+        return sweep_message_images(state);
     }
     return {};
 }

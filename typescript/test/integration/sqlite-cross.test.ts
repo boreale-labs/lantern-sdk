@@ -1,12 +1,13 @@
 /**
  * The same SQLite file opens on both sides: what the TypeScript stores of `lantern-protocol/node` write, the
  * Python library's stores read as it is, and the other way round (accounts, activity, journal, messages,
- * requests, sync). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
+ * requests, sync, telemetry, rankings, permits). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
  * `SqliteEventHub`'s table is TypeScript's own, and has no Python side to read.
  */
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,10 +18,22 @@ import {
   SqliteActivityStore,
   SqliteJournal,
   SqliteMessageStore,
+  SqliteOfflineStore,
   SqliteRequestStore,
   SqliteSyncStore,
+  SqliteTelemetryStore,
 } from "../../src/node/index.ts";
-import type { NewActivity, NewMessage } from "../../src/server/index.ts";
+import {
+  type NewActivity,
+  type NewMessage,
+  type Rankings,
+  rankingsDoc,
+  rankingsOf,
+  type StoredImage,
+  type StoredTelemetry,
+  type Target,
+  type TelemetryHistory,
+} from "../../src/server/index.ts";
 import { PACKAGE, PYTHON } from "../helpers.ts";
 
 const run = promisify(execFile);
@@ -45,6 +58,24 @@ const KEY = new Uint8Array(32).fill(107);
 const APP = { name: "Paper Shelf", version: "2.1.0" };
 const LATER = "2099-01-01T00:00:00Z";
 const NOW = Date.parse("2026-11-07T12:00:00Z");
+
+/** What write_message_targets of the Python side keeps, before the second console stops. */
+const SALON: Target = {
+  console: "k7Xc2Rj9TqLw4VbZs81NfA",
+  homebrew: "org.example.exampleshelf",
+  device: "Console du salon d'été",
+};
+const DECK: Target = { console: "Hq3mUe5YpB0dWt6KoGx9Cr", homebrew: "org.example.frostline-notes", device: "Deck" };
+const CHOSEN = [[SALON, DECK], [DECK], undefined];
+const chosenMessage = (n: number): NewMessage => ({
+  id: `m_${n}`,
+  sender: "server",
+  by: "ada",
+  user: "lea",
+  clientId: `client-000000000${n}`,
+  created: "2026-11-07T11:30:00Z",
+  body: "Hello",
+});
 
 /** What write_activity of the Python side keeps, the newest first. */
 const DEEDS: NewActivity[] = [
@@ -91,6 +122,87 @@ const SAID: NewMessage = {
   level: "important",
   expires: LATER,
   author: "Ada",
+};
+
+/** A message that holds more than a text, and its image. */
+const PICTURE = new TextEncoder().encode("a picture");
+const IMAGE: StoredImage = {
+  sha256: createHash("sha256").update(PICTURE).digest("hex"),
+  type: "image/png",
+  width: 128,
+  height: 72,
+  size: PICTURE.length,
+};
+const RICH: NewMessage = {
+  id: "m_1",
+  sender: "server",
+  by: "ada",
+  clientId: "client-0000000001",
+  created: "2026-11-07T11:30:00Z",
+  body: "Été",
+  level: "quiet",
+  display: "list",
+  rich: [{ kind: "paragraph", runs: [{ text: "Été", bold: true }] }],
+  image: IMAGE.sha256,
+  actions: [
+    {
+      kind: "answer",
+      choices: [
+        { id: "yes", label: "Oui" },
+        { id: "no", label: "Non" },
+      ],
+    },
+  ],
+};
+const [SEEN, ANSWERED] = ["2026-11-07T11:31:00Z", "2026-11-07T11:32:00Z"];
+
+/** What write_telemetry of the Python side keeps: an entry with its history, one without, and one that ended. */
+const ENTRY: Omit<StoredTelemetry, "seq"> = {
+  user: "lea",
+  console: "k7Xc2Rj9TqLw4VbZs81NfA",
+  homebrew: "org.example.exampleshelf",
+  platform: "switch",
+  consent: "Zk3vQ0s1T9bXhR7mWc2LpA",
+  received: "2026-12-22T19:30:00Z",
+  device: "Console du salon",
+  deviceId: "d_1",
+  uses: ["view", "history"],
+  sections: ["system"],
+  refused: ["apps", "play"],
+  stopped: ["messages"],
+  size: 75,
+  since: "2026-12-01",
+  historyDays: null,
+  historySize: 120,
+};
+const { since: _since, ...LIMITED } = {
+  ...ENTRY,
+  homebrew: "org.example.frostline-notes",
+  historyDays: 30,
+  historySize: 0,
+};
+const ENDED = { ...ENTRY, console: "Hq3mUe5YpB0dWt6KoGx9Cr" };
+const DOCUMENT = { app: { name: "Étagère", version: "2.7.0" }, system: { version: "23.0.1" } };
+const PAST: TelemetryHistory = {
+  changes: [{ day: "2026-12-01", part: "system", after: { version: "23.0.1" } }],
+  play: { "2026-W51": { "0100ABCD00010000": 340 } },
+};
+
+/** What write_rankings of the Python side keeps. */
+const { since: _never, ...PLAIN } = ENTRY;
+const RANKED = {
+  ...PLAIN,
+  uses: ["rankings"],
+  sections: ["play"],
+  historyDays: 0,
+  historySize: 0,
+  rankingsAccounts: 3,
+};
+const RANKINGS: Rankings = {
+  calculated: "2026-12-21",
+  period: ["2026-W48", "2026-W51"],
+  accounts: 3,
+  kinds: { "most-played": [{ platform: "switch", titleId: "0100ABCD00010000" }] },
 };
 
 describe("a file of the TypeScript stores is read by Python's", () => {
@@ -218,6 +330,50 @@ describe("a file of the TypeScript stores is read by Python's", () => {
     });
   });
 
+  test("permits, what was withdrawn, and cards (L-27.3-2)", async () => {
+    const path = file("offline");
+    const [a, b, c, d, e] = ["aa", "bb", "cc", "dd", "ee"].map((x) => x.repeat(32)) as [string, ...string[]];
+    const [one, two] = ["11".repeat(32), "22".repeat(32)];
+    const card = { peer: "0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23", device: "t1", exp: 300 };
+    const first = { device: "t1", platform: "switch", key: a, iat: 100, exp: 200, root: b as string };
+    const second = { device: "t2", platform: undefined, key: c as string, iat: 110, exp: 210, root: d as string };
+    const store = new SqliteOfflineStore(path);
+    const account = await store.changing((state) => {
+      state.add(first, [one, two]);
+      state.add(second, []);
+      state.withdraw(150, new Map([[e as string, 200]]), new Map([[one, 210]]));
+      state.keepCard(card);
+      return state.account("lea");
+    });
+    store.close();
+    assert.deepEqual(await python("read", "offline", path), {
+      permits: [
+        ["t1", "switch", a, 100, 200, b, 1, [one, two]],
+        ["t2", null, c, 110, 210, d, 2, []],
+      ],
+      withdrawn: [150, { [e as string]: 200 }, { [one]: 210 }],
+      cards: [[card.peer, "t1", 300]],
+      account,
+    });
+    const theirs = file("offline-python");
+    await python("write", "offline", theirs);
+    const read = new SqliteOfflineStore(theirs);
+    await read.changing((state) => {
+      assert.deepEqual(state.permits(), [
+        { ...first, id: 1 },
+        { ...second, id: 2 },
+      ]);
+      assert.deepEqual(state.files(b as string), [one, two]);
+      assert.deepEqual(state.withdrawn(), {
+        iat: 150,
+        keys: new Map([[e as string, 200]]),
+        files: new Map([[one, 210]]),
+      });
+      assert.deepEqual(state.cards(), [card]);
+    });
+    read.close();
+  });
+
   test("the journal", async () => {
     const path = file("journal");
     const journal = new SqliteJournal(path, 10);
@@ -295,6 +451,82 @@ describe("a file of the TypeScript stores is read by Python's", () => {
         { key: "b", value: 1, updated: "2026-11-07T11:00:00.000Z", rev: 2 },
       ],
     });
+  });
+
+  test("messages that hold more than a text", async () => {
+    const path = file("rich-messages");
+    const store = new SqliteMessageStore(path);
+    store.keepImage(IMAGE, PICTURE, RICH.created);
+    store.add(RICH, ["lea", "ada"]);
+    store.shareViews("lea", true);
+    store.saw("lea", ["m_1"], SEEN);
+    store.answer("lea", "m_1", "yes", ANSWERED);
+    store.hide("lea", "m_1");
+    store.close();
+    const { display, rich, image, actions } = RICH;
+    assert.deepEqual(await python("read", "rich-messages", path), {
+      parts: [{ display, rich, image, actions }],
+      images: [{ ...IMAGE, data: "a picture" }],
+      recipients: [
+        [
+          { user: "ada", views: false, seen: null, choice: null, answered: null },
+          { user: "lea", views: true, seen: SEEN, choice: "yes", answered: ANSWERED },
+        ],
+      ],
+      lea: { m_1: "yes" },
+    });
+  });
+
+  test("the consoles messages were chosen for, and one that stopped", async () => {
+    const path = file("message-targets");
+    const store = new SqliteMessageStore(path);
+    for (const [n, targets] of CHOSEN.entries()) store.add(chosenMessage(n + 1), [], targets);
+    store.untarget({ user: "lea", ...DECK });
+    store.close();
+    assert.deepEqual(await python("read", "message-targets", path), { m_1: [SALON], m_2: [] });
+  });
+
+  test("telemetry: an entry, its document and its history, and an agreement that ended", async () => {
+    const path = file("telemetry");
+    const store = new SqliteTelemetryStore(path);
+    store.save({ ...ENTRY, seq: 0 }, DOCUMENT, PAST);
+    store.save({ ...LIMITED, seq: 0 }, { app: {} });
+    store.save({ ...ENDED, seq: 0 }, DOCUMENT);
+    store.drop(ENDED, ENDED.consent);
+    store.close();
+    const asPython = ({
+      deviceId,
+      historyDays,
+      historySize,
+      since,
+      rankingsAccounts,
+      ...e
+    }: Omit<StoredTelemetry, "seq">) => ({
+      ...e,
+      device_id: deviceId,
+      history_days: historyDays,
+      history_size: historySize,
+      since: since ?? null,
+      rankings_accounts: rankingsAccounts ?? null,
+    });
+    assert.deepEqual(await python("read", "telemetry", path), {
+      entries: [
+        { ...asPython(ENTRY), seq: 1 },
+        { ...asPython(LIMITED), seq: 2 },
+      ],
+      documents: [DOCUMENT, { app: {} }],
+      histories: [PAST, null],
+      ended: ENDED.consent,
+    });
+  });
+
+  test("rankings: the number of accounts its user was told, and the last count", async () => {
+    const path = file("rankings");
+    const store = new SqliteTelemetryStore(path);
+    store.save({ ...RANKED, seq: 0 }, { app: {} });
+    store.keepRankings(rankingsDoc(RANKINGS));
+    store.close();
+    assert.deepEqual(await python("read", "rankings", path), { told: [3], rankings: rankingsDoc(RANKINGS) });
   });
 });
 
@@ -421,6 +653,69 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
         ],
       );
       assert.deepEqual((await store.overview("mira", ["wishes"])).collections["wishes"], { rev: 2, items: 2 });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("messages that hold more than a text", async () => {
+    const path = file("rich-messages");
+    await python("write", "rich-messages", path);
+    const store = new SqliteMessageStore(path);
+    try {
+      assert.deepEqual(store.every(), [{ ...RICH, seq: 1 }]);
+      assert.deepEqual(store.view("lea"), []);
+      assert.deepEqual(store.image(IMAGE.sha256), IMAGE);
+      assert.deepEqual(Uint8Array.from(store.imageData(IMAGE.sha256) ?? []), PICTURE);
+      assert.deepEqual(store.recipients("m_1"), [
+        { user: "ada", views: false },
+        { user: "lea", views: true, seen: SEEN, answer: { choice: "yes", time: ANSWERED } },
+      ]);
+      assert.deepEqual([...store.answers("lea")], [["m_1", "yes"]]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("the consoles messages were chosen for, and one that stopped", async () => {
+    const path = file("message-targets");
+    await python("write", "message-targets", path);
+    const store = new SqliteMessageStore(path);
+    try {
+      assert.deepEqual(Object.fromEntries(store.targets("lea")), { m_1: [SALON], m_2: [] });
+      assert.equal(store.every().length, 3);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("telemetry: an entry, its document and its history, and an agreement that ended", async () => {
+    const path = file("telemetry");
+    await python("write", "telemetry", path);
+    const store = new SqliteTelemetryStore(path);
+    try {
+      assert.deepEqual(store.entries(), [
+        { ...ENTRY, seq: 1 },
+        { ...LIMITED, seq: 2 },
+      ]);
+      assert.deepEqual([store.document(ENTRY), store.document(LIMITED)], [DOCUMENT, { app: {} }]);
+      assert.deepEqual([store.history(ENTRY), store.history(LIMITED)], [PAST, undefined]);
+      assert.deepEqual([store.ended(ENDED), store.ended(ENTRY)], [ENDED.consent, undefined]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("rankings: the number of accounts its user was told, and the last count", async () => {
+    const path = file("rankings");
+    await python("write", "rankings", path);
+    const store = new SqliteTelemetryStore(path);
+    try {
+      assert.deepEqual(
+        store.entries().map((e) => [e.uses, e.rankingsAccounts]),
+        [[["rankings"], 3]],
+      );
+      assert.deepEqual(rankingsOf(store.rankings()), RANKINGS);
     } finally {
       store.close();
     }

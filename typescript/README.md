@@ -12,20 +12,22 @@ scope and names it mirrors.
 **Status: early, complete for draft 0.11, client and server toolkit.** The client speaks every
 route of the protocol: pairing with a device key, requests signed by it
 (RFC 9421), the writes, LAN discovery (Node), events (a stream over fetch
-and long polls), grants, mirrors and peers, sync, end-to-end encrypted
-saves, static libraries and differential updates (a newer version put
+and long polls), grants, peers and mirrors, those a grant names included, sync, telemetry once its user
+agreed to it, a place in the line for a server's files, downloads that go on while the server is away, end-to-end encrypted
+saves, the apps' own backups, static libraries and differential updates (a newer version put
 together from the bytes of an older one, § 22). The server toolkit pairs devices, checks signed
 requests, and serves the read routes, sections, save backups (encrypted ones
-kept as sent), cheat writes, requests, invitations, rating caps, the
+kept as sent), the apps' own backups, cheat writes, requests, invitations, rating caps, the
 administration API (deleting accounts included), each account's devices and
-what they did, messages between accounts and administrators, events, grants and sync,
+what they did, messages between accounts and administrators, the telemetry their users agreed to, a line for its files, permits for when it is away, events, grants and sync,
 chunk indexes and the answers a browser's page needs (CORS), with a peer server and a static library generator beside it; it reaches
 every level of draft 0.11, **Lantern Core +titles +homebrew +saves +cheats
-+requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas**, in the
-specification's conformance suite, through `node:http` and through web
++requests +account +messages +admin +events +peers +sync +encrypted_saves
++app_backups +telemetry +deltas +offline**, every level of the
+specification's conformance suite, whose checks of the line for files (§ 25) it passes too, through `node:http` and through web
 Requests, and its static libraries reach **Lantern Static**. See
-[What is not there yet](#what-is-not-there-yet). Nothing is published on npm
-before the first release (`"private": true` until then).
+[What is not there yet](#what-is-not-there-yet). The versions
+are on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on npm yet (`"private": true` until then).
 
 ## TLS floor, HSTS and immutable caching (draft 0.11)
 
@@ -42,14 +44,52 @@ before the first release (`"private": true` until then).
   and `chunks/sha256/*`.
 - A configured `uid` must be a lower-case UUID v4 or v7, else the constructor throws.
 
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family            | Client | Server |
+| ----------------- | ------ | ------ |
+| `library`         | ✓      | ✓      |
+| `titles`          | ✓      | ✓      |
+| `changes`         | ✓      | ✓      |
+| `sections`        | ✓      | ✓      |
+| `homebrew`        | ✓      | ✓      |
+| `saves`           | ✓      | ✓      |
+| `cheats`          | ✓      | ✓      |
+| `requests`        | ✓      | ✓      |
+| `pairing`         | ✓      | ✓      |
+| `signatures`      | ✓      | ✓      |
+| `admin`           | ✓      | ✓      |
+| `events`          | ✓      | ✓      |
+| `peers`           | ✓      | ✓      |
+| `sync`            | ✓      | ✓      |
+| `encrypted_saves` | ✓      | ✓      |
+| `deltas`          | ✓      | ✓      |
+| `account`         | ✓      | ✓      |
+| `messages`        | ✓      | ✓      |
+| `app_backups`     | ✓      | ✓      |
+| `telemetry`       | ✓      | ✓      |
+| `pickups`         | –      | –      |
+| `queue`           | ✓      | ✓      |
+| `companions`      | –      | –      |
+| `offline`         | ✓      | ✓      |
+<!-- families:end -->
+
 ## Installing
 
 Node 22.20 or later (its OpenSSL 3.5 offers the hybrid post-quantum
 TLS exchange X25519MLKEM768), or a browser of 2025 (Chrome 137, Firefox 129,
 Safari 17: Ed25519 in WebCrypto). **No runtime dependency.** ESM only, typed.
 
+It is not on npm yet: take `lantern-protocol-<version>.tgz` from
+[the releases page](https://github.com/boreale-labs/lantern-sdk/releases).
+
 ```sh
-npm install lantern-protocol
+npm install ./lantern-protocol-<version>.tgz
 ```
 
 Three entries:
@@ -200,9 +240,138 @@ say (L-5.9-21 to L-5.9-23). With the scope `admin`, `iterAdminMessages({ user })
 `sendAdminMessage(body, { clientId, user: "lea" })` (or `everyone: true`) answers; the event `message` says when to
 read again, and never holds the text. After `signOut()`, forget the server's record in your `ServerStore` too.
 
+A message of the server may hold more than its text (§ 5.9): a level, a display, blocks, an image, buttons. Say what
+your app can do, and `shown` says what to draw; a part it does not know is never an error, and the text is always
+enough to read the message:
+
+```ts
+import { linkHost, shown } from "lantern-protocol";
+
+const able = { actions: ["open_title", "link", "answer"], screens: [], most: "poster", opening: true };
+for (const message of page.items) {
+  const s = shown(message, able); // level, badge, display ("list" … "poster"), text ("rich" or "body"), actions, stop
+  const picture = message.image && (await client.messageImage(message.image)); // checked; undefined: show it without
+  // a link: ask first, with linkHost(url), and open nothing by yourself (L-5.9-44)
+}
+await client.answerMessage(message.id, "yes"); // one of the choices of its action "answer"; the last one counts
+
+await client.shareViews(true); // only when the user says so: the administrators then see when a message was seen
+await client.saySeen([message.id]); // sends nothing, and gives false, while the account did not agree (L-5.9-56)
+```
+
+`playing: true` while a game runs keeps a message out of its way. An administrator's app writes the same parts. What the
+server does not announce in `hello.limits` rejects with a `LanternError` before anything is sent, since an older server
+would drop it in silence (L-5.9-27):
+
+```ts
+import { newClientId, plainRich, type RichBlock } from "lantern-protocol";
+
+const blocks: RichBlock[] = [{ kind: "heading", runs: [{ text: "Moon Garden is here" }] }];
+const image = await client.keepMessageImage(await readFile("poster.jpg")); // PNG or JPEG; its SHA-256
+const sent = await client.sendAdminMessage(plainRich(blocks) ?? "", {
+  clientId: newClientId(),
+  everyone: true,
+  level: "important",
+  display: "poster",
+  expires: "2027-01-10T00:00:00Z",
+  rich: blocks, // the text is their plain text (L-5.9-34)
+  image,
+  actions: [
+    {
+      kind: "answer",
+      choices: [
+        { id: "yes", label: "Thanks" },
+        { id: "no", label: "Not mine" },
+      ],
+    },
+  ],
+});
+for await (const who of client.iterAdminMessageRecipients(sent.id)) show(who); // `answer`, `seen` for who agreed
+```
+
 What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client.serverIcon()` gives its icon's bytes once checked, or `undefined`: then show something of your own. It
 proves nothing of who the server is.
+
+### Telemetry
+
+What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for
+it and once its user agreed, each section and each use on its own (§ 5.10). `telemetry` holds the rules, and does no
+input or output; the client sends nothing outside of them.
+
+```ts
+import { Agreement, Gone, newConsoleId, telemetry } from "lantern-protocol";
+
+const APP = "org.example.shelf"; // the app's own homebrew id
+const id = kept.console ?? newConsoleId(); // drawn at random, never from the hardware: keep it
+let agreed = kept.agreement ? Agreement.fromJSON(JSON.parse(kept.agreement)) : undefined;
+let plan = await client.planTelemetry(agreed);
+if (plan.ask) {
+  // Name the server, each section, each use, how long a history is kept, from how many accounts a game is ranked;
+  // nothing is ticked beforehand.
+  agreed = plan.answered(await myScreen(plan.ask)); // { sections, uses } they accepted; {}: refused, for good
+  kept.agreement = JSON.stringify(agreed);
+  plan = await client.planTelemetry(agreed);
+}
+
+const week = telemetry.weekOf(new Date(2026, 11, 14));
+const document = telemetry.document(
+  plan,
+  { name: "Paper Shelf", version: "2.7.0" },
+  {
+    system: { model: "switch-oled", version: "23.0.1" }, // leaves only if its user agreed to it
+    play: { first_week: week, last_week: week, titles: [{ title_id: "0100ABCD00010000", weeks: { [week]: 95 } }] },
+  },
+);
+if (document && agreed) {
+  // once a day at most
+  try {
+    agreed = agreed.taking(await client.sendTelemetry(id, APP, document, agreed));
+  } catch (e) {
+    if (!(e instanceof Gone)) throw e;
+    agreed = agreed.ended(); // stopped from elsewhere: their choice here too, and nothing asks again
+  }
+  kept.agreement = JSON.stringify(agreed);
+}
+
+await client.stopTelemetry(id, APP, "play"); // one section or use; without it, all of the app's; without any, everything
+agreed = agreed?.without("play");
+```
+
+- `planTelemetry()` asks for what is new only: a refused section is not asked again, and a longer history than the one
+  agreed to is asked once, as are rankings from fewer accounts. A server that does not announce telemetry gets nothing:
+  `ask` and `send` are `undefined`.
+- With the use `rankings`, the screen gives `plan.ask.rankingsAccounts`, and says so when it is 1: a game that one
+  person plays may then show in a list. The rankings themselves are sections (§ 6.5): `rankingOf(section)` says which
+  one a shelf is, to title it in the user's language, and nothing for a kind it does not know.
+- `document()` leaves out what was not agreed to, says what was refused, gives `undefined` when nothing may be sent, and
+  throws `DocumentError` for what a server would not take. A section not given is not known, which is not the same as an
+  empty one.
+- All of it asks for the scope `account`, sending included: ask for it when pairing. `iterTelemetry()` and
+  `telemetryEntry(id, APP)` give back what the server keeps, and `minutesPlayed()` tells the minutes of a week from a
+  week that is not known.
+- What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and
+  keeping telemetry out of its own backups.
+
+The section `transfers` says how fast the console downloads from this server and what slows it, without a game, a
+network or a day. The app measures its downloads; `transfers` picks the cause of each and makes the section:
+
+```ts
+import { telemetry, transfers } from "lantern-protocol";
+
+const done: transfers.Download = {
+  bytes: 4_200_000_000, // what this server and its mirrors gave, never a peer (`source` in onPace says which)
+  seconds: 512, // without the pauses, the console's sleep and the waits the server asked for
+  spent: { limited: 430, storage: 60 }, // by transfers.CAUSES; waiting for bytes is `network` when no pace was said
+  week: transfers.weekOf(new Date()),
+  link: "wifi",
+  bars: 2,
+  storage: "card",
+};
+transfers.slowedBy(done); // "limited": 70 % of the time or more
+if (transfers.counts(done)) kept.downloads.push(done); // 200 MB and 60 s at least; four weeks of them, on the device
+telemetry.document(plan, app, { transfers: transfers.section(kept.downloads, new Date()) });
+```
 
 ### Events
 
@@ -229,6 +398,78 @@ const later = await client.poll(kept.lastId, 60); // long polling: the changes, 
   (§ 18.1); `Gone` means the id is too old: read the library again, then
   open a stream without `since`.
 
+### A maintenance of the server
+
+A server may say that it is in maintenance (§ 4.4): it still answers, and closes some families for a while.
+
+```ts
+import { InMaintenance, type Maintenance } from "lantern-protocol";
+
+await client.handshake(); // an error only while the server cannot read its accounts
+const now = client.maintenance; // undefined, or { active, start, end, text, open, retry }
+if (now !== undefined) screen.banner(now.text, now.active, now.end); // plain text; `end` is a hope, not a promise
+
+try {
+  for await (const app of client.iterApps()) show(app);
+} catch (e) {
+  if (!(e instanceof InMaintenance)) throw e; // neither ServerError nor Unauthorized: keep the catalogue, the token, the files
+  screen.pause(e.maintenance, e.retryAfter);
+}
+```
+
+- What is closed is not asked for: after a first refusal the calls of those families throw `InMaintenance` at once, and
+  those of the families in `now.open` go on.
+- Once `retry` seconds have passed, the next call reads the handshake first, once for all that waits. An app that shows
+  the maintenance does it by itself: `client.handshakeDue` says in how many seconds (0: now, `undefined`: nothing asks
+  for it). The event `maintenance`, on the stream or in a long poll, sets it at random over the time the server gives,
+  so that a thousand consoles do not come back together. A stream that a maintenance closes waits for its end.
+- A user who presses "try again" is never held back: call `client.handshake()`.
+- A file keeps what arrived of it. `onMaintenance` has downloads wait for the end and go on where they stopped, however
+  long it takes (`patience` does not count here); without it they throw `InMaintenance`, and the next call resumes:
+
+```ts
+const client = new NodeLanternClient(url, {
+  onMaintenance: (now: Maintenance) => {
+    screen.pause(now); // each time the maintenance is still there; `onPace` hears the seconds left
+    return !cancelled;
+  },
+});
+```
+
+A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+### Waiting one's turn
+
+A server whose bytes are too few for all may serve some while the others wait in a line (§ 25). A file that waits has
+not failed: it begins by itself when its turn comes. An app that shows it gives `onQueue`:
+
+```ts
+import type { QueuePlace } from "lantern-protocol";
+
+const client = new NodeLanternClient(url, {
+  onQueue: (place: QueuePlace) => {
+    screen.waiting(place.position, place.wait, place.priority); // "4th in line, about 6 minutes"
+    return !cancelled;
+  },
+});
+await client.downloadAppTo(app, "game.nsp"); // waits however long: `patience` does not count here
+```
+
+- `position` and `wait`, in seconds, are hints: either may be absent, and both may grow. `client.place` holds the last
+  one, `undefined` when nothing waits.
+- The server is asked again after `place.retry` seconds, or at once when the event `turn` comes to the client's stream
+  or long poll; once for all the downloads of this client. Only files wait: the catalogue goes on.
+- `false` gives the place back and throws `Queued`, neither a `ServerError` nor an `Unavailable`; what arrived of the
+  file is kept.
+- **Without `onQueue`** the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+  Nor is it by `fetchFile()`, for the small files that are read whole.
+
+`client.queuePlace()` says where this device stands before it downloads, on a server that offers `queue`: `free`, `full`
+(a file asked now would wait, about `wait` seconds), `waiting` or `turn`; it takes no place. `client.leaveQueue()` gives
+back the place of this device. `client.useQueuePass()` has it go before the others for one of the account's
+`place.passes`: only when the user presses the button, for this wait. `Conflict` says that there is no place, or no pass
+left.
+
 ### Mirrors, grants and peers
 
 ```ts
@@ -237,7 +478,7 @@ const peers = await discoverPeers([directedBroadcast("192.168.1.20", 24)], { ser
 await client.downloadAppTo(app, "frostline.nsp", { peers, mirrors: true, onSource: (s) => console.log(s) });
 ```
 
-- A file comes from peers holding it (with a grant, two at most), then the
+- A file comes from the mirrors the grant names (below), then peers holding it (with a grant, two at most), then the
   app's mirrors, then the server: whatever a source serves is checked by
   the file's size and SHA-256 before anything is kept, a source that gives
   more bytes than the size is stopped, and one that fails is passed by
@@ -283,6 +524,93 @@ const client = new NodeLanternClient(url, {
   askPeer: async (q) => (await dialog(q.warning, q.presented)) ?? "refuse", // "trust-once" | "pin" | "refuse"
 });
 ```
+
+### Mirrors that ask for a grant
+
+A server may name, in the answer to a file's grant, mirrors that serve it to whoever holds the grant (§ 19.7). Once the
+handshake is read, every download of an app or a package asks for a grant and tries those first; the server is always the
+last source, so its own answer is the only error:
+
+```ts
+const mirrorMemory = new MirrorMemory(); // what is learnt of the mirrors, for an hour: share one between the clients of a server
+const client = new NodeLanternClient(url, {
+  mirrorMemory,
+  onSourceFailure: (f) => log(f.kind, f.url, f.lied, f.error),
+});
+await client.handshake();
+await client.downloadAppTo(app, "frostline.nsz", { onSource: (from) => console.log(from) }); // "source", "peer", "mirror" or "server"
+```
+
+- The file is read as ranges of 64 MiB, and each chunk checked by the server's index (`app.chunks`) before it is
+  written: a mirror that fails costs one chunk, and the next one goes on from there. After a cut, the next call checks
+  what the sink holds (the `.part`) and reads the rest. A file without an index is checked at its end, and read again
+  without the mirrors that gave it when it is wrong.
+- A mirror that lies is left at once, and for an hour for other files; one that refuses, redirects, stops, says nothing
+  for 10 seconds or slows down is left for this file. After a `403`, another grant is asked for, once.
+- From 100 MB, the first three are measured with bytes the file needs anyway, and another than the first is kept only
+  when it is twice as fast.
+- A mirror gets the grant and nothing else. When the server gives its `spki`, that key is what its certificate must have
+  (the node transport checks it before it sends a byte; `fetch()` cannot, and leaves that mirror out); otherwise the CA
+  store decides, and nobody is asked.
+- `{ named: false }` leaves them out. `downloadWithSeeds()` and `downloadPackage()` read from the same places.
+- One that answers `429`, or `503` with `Retry-After`, asks to come back later, which is no failure (Annex B.2): it is
+  passed by until then and asked again, the server serving meanwhile, and `onSourceFailure` hears nothing of it.
+- Each one left is told to `onSourceFailure`; without it, a mirror that lied goes to `console.warn`, the others to
+  `console.debug`. A sink of your own may have `truncate(size)`, to keep what was right of a cut download.
+
+An installer that takes a file as it comes (§ 22.5) uses `readChecked()`: whole chunks, each checked before it is given.
+What it installs becomes final only once the loop ended without an error:
+
+```ts
+try {
+  for await (const chunk of client.readChecked(app)) await install.write(chunk);
+  await install.commit();
+} catch (e) {
+  await install.undo(); // IntegrityError: the whole file is not the document's
+  throw e; // chunks.UnusableIndex, before any chunk: no index, use downloadApp()
+}
+```
+
+### While the server is away
+
+A server may sign in advance what a device may read (`features.offline`, § 27): with this _permit_, mirrors, and
+consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device
+key has one.
+
+```ts
+import { KeptPermit, offline } from "lantern-protocol";
+
+// At each refresh of the catalogue; it asks the server once a day at most, and gives back what is kept otherwise.
+let kept = await KeptPermit.fromJSON(store.permit); // undefined when it is absent, altered, or of a later schema
+try {
+  kept = await client.permit(kept); // undefined: this server gives none any more, so erase it
+} catch (e) {
+  if (offline.erases(e)) kept = undefined; // the token was revoked, or the account frozen (L-27.6-2)
+}
+store.save(catalogue, JSON.stringify(kept)); // both in one write, where the token is kept
+
+// A file of the catalogue kept, whether the server answers or not.
+await client.downloadWithoutServer(app, sink, kept, { peers: foundPeers });
+```
+
+- the server is asked first, always. The permit serves when it cannot be reached, says nothing for 10 seconds, or
+  answers `5xx` other than a waiting line; an answer such as `404` or `401` is thrown as usual. While a holder gives,
+  the server is tried again each minute, and goes on with the file from where it stands;
+- the permit's mirrors come first, then two consoles at most, of a private network, over HTTPS. One that drips, or asks
+  to wait for longer than `patience`, is left; a slow one alone is cut now and then to try the server. A mirror is known
+  by its `spki`, or by the CA store; a console by the card its server signed for its certificate, so it asks the user
+  nothing and changes no pin (L-27.5-7). Until then it is sent no permit;
+- each request is signed by the device key for the certificate the holder shows, so what a holder receives opens
+  nothing elsewhere. It holds no name, token or server address;
+- sizes, hashes and chunk indexes are the server's own, from the catalogue kept: a holder that lies is left, and the
+  next one goes on from the last chunk checked. A clock that drifted is put right by the holder's `Date`, once, for
+  these requests alone (L-27.6-5);
+- without anyone to give the file, the server's own error is thrown. `readWithoutServer()` is the same for an
+  installer, as `readChecked()`;
+- in a browser, which shows no certificate, only the mirrors that a CA vouches for are asked, and no console.
+
+A console that shares gives its server's _card_ (`client.shareCard(peerUid, spki)`, `dropCard()` once it stops), and
+asks each minute what was withdrawn: `PeerServer` does it with a `holder`, [below](#adding-lantern-to-a-node-server).
 
 ### Sync
 
@@ -353,6 +681,43 @@ const archive = await e2e.decryptBytes(SaveKey.fromPhrase(typed), await client.f
   moved it, WebCrypto keeps its own copy of the key HKDF imports until it
   is collected, a string (a phrase, a QR text) cannot be wiped, and nothing
   keeps memory from the swap.
+
+### An app's own backups
+
+What an app holds of its user and is no game's save (a play history, settings, lists), kept on a server that cannot
+read it (§ 9.5): the same save key and phrase as the saves', under a wrapping key of each homebrew's own.
+
+```ts
+const APP = "org.example.frostline"; // the app's own homebrew id
+if (await client.appBackupsOpen()) {
+  // offered to this account, and not closed to new ones
+  const sealed = await e2e.encryptBytes(key, content, { homebrew: APP });
+  await client.sendAppBackup(APP, sealed); // after a cut, the same `sealed` again: one backup is kept
+}
+
+for await (const backup of client.iterAppBackups({ homebrew: APP })) {
+  // the newest first
+  if (backup.encryption.key_id !== (await key.keyId())) continue; // ask for the phrase of that key
+  restore(await client.openAppBackup(APP, backup, key)); // DecryptionError: nothing given
+  break;
+}
+await client.deleteAppBackup(old);
+await client.deleteAppBackups(APP); // all of them, from every device
+```
+
+- `sendAppBackup()` takes bytes already encrypted, never the content nor the key: it refuses, before anything leaves,
+  what does not begin as a backup of this scheme, is above `limits.app_backup_size`, or goes to a server that does not
+  offer the family (L-9.5-2) or is closed to new ones (L-9.5-23). It tells the server the scheme and the key's id, and
+  nothing else (L-9.5-3).
+- A closed server still gives and erases what it has: `client.offers("app_backups")` is `true` there, and
+  `appBackupsOpen()` `false`.
+- `openAppBackup()` compares the key's id before it downloads anything (L-9.5-15). A backup of another homebrew, or a
+  save's, does not open.
+- What only the app can do is the app's: ask before the first backup, naming the server (L-9.5-12), and before a
+  restored one replaces what the device holds (L-9.5-18); show the phrase of a key it made before the first backup
+  (L-9.5-16); ask for the phrase before it makes a new key when backups are already there (L-9.5-15); put no token and
+  no key in the content (L-9.5-13).
+- The scope is `app_backups`; `saves` does not give it, so a device paired before asks for it by pairing again.
 
 ### Static libraries
 
@@ -454,6 +819,29 @@ consoleCheck(pack, "switch2", stated); // again, after it
 `preferVariant(variants, "switch2")` puts first the variants of an app made for this console. On the server,
 `makePackage()` gives the console the file states, and `addAppFile({ consoles })` an app's.
 
+### What slows a download
+
+A server or a mirror may say with a file's bytes that it holds them back, is busy or reads them from a slower place
+(`Lantern-Pace`, § 6.7), and a server may ask to come back later (`429`, or `503` with `Retry-After`). Both go to
+`onPace`:
+
+```ts
+const client = new NodeLanternClient(url, {
+  onPace: ({ source, pace, wait }) => {
+    if (cancelled) throw new Cancelled(); // stops the download with this error
+    if (wait > 0)
+      screen.later(wait); // once a second during a wait
+    else screen.pace = pace; // { word: "limited", on: "account", endsIn: 3600 }, "busy", "cold", or undefined
+  },
+});
+```
+
+- It is a hint for people: show it only once your app saw that the download waits for the network.
+- With `onPace`, a download waits for its server, the time it says or longer, and goes on from there. When the server
+  asks for more than `patience` seconds (600) without having given a byte, its error is thrown, with its `retryAfter`,
+  for your app to say when to try again.
+- Without `onPace`, nobody could stop that wait: the error is thrown at once.
+
 ### Differential updates
 
 A newer version of a package holds much of the version a device has
@@ -489,7 +877,8 @@ bytes came from it (`resumed`, part of `reused`). `StaticLibrary.downloadWithSee
 library whose source gives ranges (`HttpStaticSource`, `FileStaticSource`).
 The pieces are public in `chunks`: `cut`, `chunkSizeFor`, `chunkIndex`,
 `chunksRef`, `readChunkIndex`, `deltaPlan`, `rangesOf`, `assemble`,
-`assembleInto`.
+`assembleInto`; `fixedChunkIndex` makes an index by `lantern-fixed-1` from any
+async iterable, and `checkedChunks` checks a stream by an index, with no network.
 
 ### In a browser
 
@@ -629,7 +1018,7 @@ the device's free space (§ 6.3).
   the layout (§ 21.1). The specification's vectors (`signatures`,
   `ed25519-refused`, `spki`, `rating-caps`, `paths`, `homebrew-signatures`,
   `version-codes`, `requires`, `min-system`, `consoles`, `server-icon`, `peer-pinning`, `encrypted-saves`, `grants`, `sync-merge`,
-  `canonical-json`, `chunks`, `static-layout`) pass byte for byte.
+  `canonical-json`, `chunks`, `static-layout`, `app-backups`) pass byte for byte.
 - Stores (`lantern-protocol/node`): `FileServerStore` and `FileKeyPins` keep
   their files by the `schema` rule (a newer file is never written over,
   unknown keys are kept, a file is written whole or not at all).
@@ -687,7 +1076,7 @@ until it is lifted. Without `accounts`, an
 `authenticate(request)` hook resolves the server's own tokens to an
 `Account` (one with a `key` is still checked for its signature).
 
-A server that must remember its pairings, requests, messages, activity, sync data and library
+A server that must remember its pairings, requests, messages, activity, telemetry, sync data and library
 changes across a restart takes the stores that keep them in SQLite files
 (`node:sqlite`, Node 22.20 or later; nothing to install) from
 `lantern-protocol/node`:
@@ -701,6 +1090,7 @@ import {
   SqliteMessageStore,
   SqliteRequestStore,
   SqliteSyncStore,
+  SqliteTelemetryStore,
 } from "lantern-protocol/node";
 
 const app = new LanternApp(new MemoryLibrary({ journal: new SqliteJournal("journal.db") }), {
@@ -709,6 +1099,7 @@ const app = new LanternApp(new MemoryLibrary({ journal: new SqliteJournal("journ
   messages: new SqliteMessageStore("messages.db"),
   requests: new SqliteRequestStore("requests.db"),
   sync: new SqliteSyncStore("sync.db"),
+  telemetry: new SqliteTelemetryStore("telemetry.db"), // off until telemetrySettings names a use, below
   events: { hub: new SqliteEventHub("events.db") }, // one hub for the processes of a server
   secret: SECRET, // the same in each process, or one's `since` tokens are refused by the others
 });
@@ -718,7 +1109,8 @@ Each is its memory counterpart in a file, created readable by its owner alone
 (an invitation's code is kept as it was shown). The file carries its `schema`
 as SQLite's `user_version`: a newer one is refused (`StoreSchemaError`) and
 never written, and a column or table this version does not know is left as it
-is. The layouts are the Python stores', so the same file opens on both sides
+is. What a message holds beyond its text is in tables of its own, added to a file
+made before, which an older version still opens. The layouts are the Python stores', so the same file opens on both sides
 (`SqliteEventHub`'s excepted). `SqliteJournal` records the library's own
 changes (what `/v1/changes` answers); `SqliteEventHub` holds the events of
 requests, saves, pairings and sync, and wakes a stream or long poll of one
@@ -736,8 +1128,19 @@ hono.all("*", (c) => lantern(c.req.raw));
 ```
 
 Give `remote`: without it every caller has the same address and shares the
-limits of pairing (a `LanternWarning` says so once). Limits count an IPv6
+limits of pairing (a `LanternWarning` says so once; outside Node, on the console). Limits count an IPv6
 address by its /64.
+
+Behind a reverse proxy, name it: `nodeHandler(app, { trustedProxies:
+["10.0.0.0/8"] })`, and the same for `listen()` and `fetchHandler()` (whose
+`remote` then gives the connection's address). The limits of pairing, of event
+streams and of remembered signatures then count a client by its
+`X-Forwarded-For` address, as far as these proxies vouch for it. By default
+none is trusted: every client shares the proxy's allowance, and a client's own
+header never picks its address. Two cases have no limit of signatures by
+network: a proxy you did not name, when its address is local and it sends
+`X-Forwarded-For` or `Forwarded`, and a named one that does not say who its
+client is.
 
 What `LanternApp` serves, with `accounts`:
 
@@ -747,8 +1150,11 @@ What `LanternApp` serves, with `accounts`:
   refused; `boundOnly` refuses tokens without a key (`key_required`);
 - signed requests (§ 5.4): every request of a bound token is checked
   (components, parameters, the token's key, the window `skew`, a replay
-  cache of nonces kept twice the window), then its body against its
-  `Content-Digest`; a refusal carries `Accept-Signature`;
+  cache of nonces kept twice the window, `nonceLimit` of them, 200,000
+  unless told (some 200 bytes each), of which one key may hold a tenth and one
+  network, an IPv6 /64 or an IPv4 address, a quarter or `nonceNetworkLimit`:
+  past any, `429 slow_down`), then its body against its `Content-Digest`; a
+  refusal carries `Accept-Signature`;
 - the approval: the server's own page at `verify` (`pairPage`, which signs
   the user in and calls `app.desk.approve()`); without it, a page that shows
   the code and the server's fingerprint and approves nothing, approval then
@@ -763,7 +1169,8 @@ What `LanternApp` serves, with `accounts`:
 - the handshake, `library` (filters, sorts, sealed cursors, what is missing,
   files with `ETag`, `Repr-Digest` and ranges), `changes` with a journal,
   `sections` (§ 6.5: a Library's `sections()`, `MemoryLibrary.addSection()`;
-  their apps of the caller's platform and within its rating cap), `titles`,
+  their apps of the caller's platform and within its rating cap; the
+  [rankings](#rankings) come after them), `titles`,
   `homebrew`, `cheats`; problem+json for every error; `ETag` and `304`,
   `Cache-Control` and `Vary`; JSON compressed as `Accept-Encoding` asks
   (zstd, gzip); `Date` on every response;
@@ -788,15 +1195,18 @@ What `LanternApp` serves, with `accounts`:
   key id. `FileSaveStore` keeps them in a folder, its `index.json` read by
   the `schema` rule (a newer one turns the family off and is never written
   over; fields it does not know are kept);
+- the apps' own backups (§ 9.5, with `appBackups` and `appBackupsMode`): see [below](#the-apps-own-backups);
 - requests (§ 11, with `requests: true` or a `RequestStore`): made (`201`,
   or `200` with the open one), listed newest first with the title's name
   when the caller may see it, withdrawn by their account; done when their
   title comes into the library, or as the server decides
   (`app.setRequestStatus(id, "declined")`);
 - deleting an account (§ 5.7): `?confirm=` repeating its name, never the
-  caller's own, its devices, invitations, save backups, uploads, requests
-  activity, messages and sync data with it, at once (`Accounts.deleteUser`; a store without it
-  answers 409);
+  caller's own, its devices, invitations, save backups, uploads, its apps' own backups, requests,
+  activity, telemetry, messages, sync data and events with it, at once (`Accounts.deleteUser`; a store without it
+  answers 409). `await app.deleteAccount(name)` does it from the server's own pages, for an account your page
+  confirmed: `AccountError` 404 when there is none, 409 when the store does not delete it. Calling the store's
+  `deleteUser` alone would leave the rest to whoever takes the name next. A `SqliteEventHub` overwrites what it erases, in its file and in its log;
 - the account (§ 5.8): `GET /account` for any active token, its devices and its activity for the scope `account`,
   the device's new name, and signing out, a frozen account's device too. When each device last came is kept to
   the minute; its key and its address are never shown. Activity is kept only with `activity` (`true`, or an
@@ -810,6 +1220,15 @@ What `LanternApp` serves, with `accounts`:
   each account its own count of unread ones, and never the text. `app.writeMessage(body, { user, author })`,
   `app.everyMessage()` and `app.messageCounts()` are for the server's own pages. Give both scopes to the accounts
   that should have them (`updateUser(name, { scopes })`); a device paired before asks for them by pairing again;
+- what the administrators may put beyond the text is `messageParts`: `true` offers everything, `{ quiet, displays,
+  rich, image, actions, views }` what differs from it, nothing a text alone; `limits` announces each part. A part turned
+  off, which `await app.setMessageParts(…)` may do while the server runs, is refused, and left out of the messages
+  written before; turning `views` off erases what was seen. `app.writeMessage()` takes the same parts, with the
+  SHA-256 `await app.keepMessageImage(data)` gives, and `app.messageRecipients(id)` says who answered, and who saw it
+  among those who agreed. An image is given to those who see a message with it, and erased with the last one. An
+  account with a rating cap gets no button to a game (L-5.9-20);
+- telemetry (§ 5.10, with `telemetry: true` or a `TelemetryStore`): what the consoles say of themselves, for the
+  accounts that agreed; see [below](#telemetry-on-a-server);
 - events (§ 18, on by default; `events: false` turns them off): a stream of
   Server-Sent Events, never compressed, `retry` then `ready`, every event
   after `Last-Event-ID` or `?since=` (400 for an id never given, 410 for
@@ -832,22 +1251,211 @@ What `LanternApp` serves, with `accounts`:
   form (400), `limits.sync_items` (413), deletions kept 30 days, `DELETE`
   giving a new generation; `MemorySyncStore` keeps it in memory.
 
-A family it is not given (no `saves`, no `requests`, no `messages`, a Library without
-`sections()`) is at 0 in the handshake, and its routes answer `404`. The
+A family it is not given (no `saves`, no `requests`, no `messages`, no `telemetry`, a Library without
+`sections()` and no rankings) is at 0 in the handshake, and its routes answer `404`. The
 adapters read a body up to `app.bodyLimit` (a backup in one request, an
-upload's chunk, a cheat set), and answer `413` beyond it. Each piece is usable on its own:
+upload's chunk, an app's own backup, a cheat set, a telemetry document), and answer `413` beyond it. Each piece is usable on its own:
 `jsonResponse()`, `problemResponse()`, `fileResponse()`, `platformOf()`,
 `readDocument()`, `Cursors` and `SinceTokens` (sealed with the server's
 secret, nothing kept), `checkHomebrew()`, `makePackage()`, `zipManifest()`.
 `DiscoveryResponder.start(app, { httpsPort })` answers LAN discovery on UDP
 47115 (local networks only, a few times a second per address).
 
+#### The apps' own backups
+
+```ts
+import { FileAppBackupStore, LanternApp } from "lantern-protocol/server";
+
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  appBackups: await FileAppBackupStore.open("/var/lib/shelf/app-backups"), // or true, in memory, or an AppBackupStore
+  appBackupsMode: "open", // "off" by default: the server's owner decides
+  appBackupLimits: { size: 8 << 20, kept: 10, total: 256 << 20 },
+});
+app.appBackupsMode = "closed"; // later, from the server's own settings
+```
+
+What a homebrew keeps of its user (§ 9.5), for the accounts with the scope `app_backups`, which `saves` does not give:
+
+- the server cannot read them. It takes none in clear: `400` without `Lantern-Save-Encryption: lantern-app-e2e-1;
+  key_id=…`, or for bytes that do not begin with `LTNAPP01` and that key id, and nothing of them is kept or said back.
+  It never asks for the key nor the phrase, and has no field for them;
+- `appBackupsMode` is the owner's switch, and may change while the server runs: `"off"` (the family is at 0 and its
+  routes answer `404`; what was kept stays, given to nobody), `"open"`, or `"closed"` (every new backup gives `403`,
+  `limits.app_backups_new` is `false`, and those kept are still listed, given and erased);
+- `kept` per homebrew, platform and device: beyond it, the oldest of those goes, and no other's; `total` bounds an
+  account (`413`, and nothing is dropped). The same bytes sent again by the same device give the backup already kept
+  (`200`);
+- an account sees its own, from all its devices, and nobody sees another's, an administrator included. They are in no
+  activity and no event. Deleting the account erases them, whatever the mode;
+- `FileAppBackupStore` keeps an `index.json` with its `schema` (one of a newer schema is read as empty and never
+  written over) and the bytes as sent, in the same folder as the Python toolkit's `FileAppBackups`.
+
+#### Telemetry on a server
+
+```ts
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  telemetry: new SqliteTelemetryStore("telemetry.db"), // or true, in memory, or a TelemetryStore of the server's own
+  telemetrySettings: {
+    uses: ["view", "statistics", "history"], // none by default: off until the owner says what it is for
+    days: 180,
+    historyDays: null, // a history without a limit; 365 by default
+  },
+});
+for (const entry of await app.telemetry.entries({ use: "statistics" })) // of the accounts that agreed to that use alone
+  count(await app.telemetry.document(entry, { use: "statistics" }));
+await app.telemetry.setSettings({ uses: ["view"] }); // later, from the server's own settings
+await app.telemetry.sweep(); // once a day
+```
+
+- A document is kept only for the uses and the sections both announced and agreed to; one entry by account, console and
+  app, the last document in place of the one before. The server's own pages read it with `use`, which gives nothing to a
+  use that is not in effect.
+- `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the
+  shorter of the owner's days and the days its user agreed to (`null`: no limit); an entry's `historySize` says what it
+  weighs.
+- Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A
+  document sent later under an agreement that ended gets `410`. A device's sign-out erases what it sent last, an
+  account's deletion everything, and the owner's withdrawing of a use or a section what was kept for it.
+  `SqliteTelemetryStore` overwrites what it erases, in its file and in its journal: keep the file out of your backups.
+- The section `transfers` (what slows a console's downloads) is asked for with the others unless `sections` leaves it out,
+  and no history holds it (L-5.10-64).
+- What is older than `days` goes when something is read or sent, and at `sweep()`.
+- Nothing of a document is logged, or said in an error. An entry past `entries` (64) for one account gets `413`, and none
+  is dropped.
+- Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
+- With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```ts
+  const old: StoredTelemetry[] = [];
+  for (const entry of await app.telemetry.entries({ use: "messages" }))
+    if (runsAnOldSystem(await app.telemetry.document(entry, { use: "messages" }))) old.push(entry); // your own condition
+  const sent = await app.writeToConsoles("System 23.0.1 is out.", old, { clientId: keptWithTheDraft }); // one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was
+  chosen, or agreed anew, is left out: compare what was sent with what was asked. Whenever the use stops, by its user,
+  by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted
+  to the route with `targeted` or `targets` is refused (L-5.9-49). A `MessageStore` of the server's own keeps them with
+  `targets()`, `untarget()` and what `add()` is given.
+
+#### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (§ 5.10, § 6.5):
+
+```ts
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  activity: new SqliteActivityStore("activity.db"), // for the most downloaded; without it, the three others
+  telemetry: new SqliteTelemetryStore("telemetry.db"),
+  telemetrySettings: {
+    uses: ["view", "rankings"],
+    rankingsAccounts: 5, // from how many accounts a game is ranked: 1 or more, 5 by default
+    rankings: ["most-played", "rising", "most-installed", "most-downloaded"], // those the owner wants
+    unranked: [{ platform: "switch", titleId: "0100ABCD00010000" }], // games the owner leaves out
+  },
+  rankingTitles: { "most-played": { en: "Most played", fr: "Les plus joués" } }, // in English by default
+});
+await app.rankings(); // every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- A game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are
+  over; it is ranked from `rankingsAccounts` of them. No list, page or log says how many, or who.
+- The count is kept with the telemetry and made once a week, by whoever asks first: call `app.rankings()` on Mondays,
+  or the activity, kept for `activityDays`, may no longer hold what the most downloaded need. Raising the number counts
+  again at once; lowering it asks the users again, and counts only those who agreed to it.
+- A list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get
+  them, even where the library is public.
+- Turning the use off erases the lists. What a person stops is out of the next count.
+- `countRankings()` is the rule alone, without a store. A `TelemetryStore` of the server's own keeps the last count with
+  `rankings()` and `keepRankings()`.
+
 `PeerServer` is a console's sharing (§ 19.4): one route, a file served by
 its SHA-256 to the holder of a grant that verifies by its server's
 `peers.key`, to its own networks only, `slots` downloads at once and a few
 requests a second per address (429 beyond), problem+json without
 `WWW-Authenticate`; `peerFiles()` finds which of a folder's files are its
-server's, and `discovery()` answers the datagrams that ask for peers.
+server's, and `discovery()` answers the datagrams that ask for peers. With
+`mirror: true` it is a mirror its server names (below): any network, up to 256
+`slots`, still a grant for each file, and no answer to discovery. `listen({ tls: { key, cert } })` serves over HTTPS;
+without `tls` it speaks plain HTTP: on the internet, put it behind a proxy that has a certificate.
+
+With a `holder`, it also gives on the permits of a server that is away (§ 27), once its user said so:
+
+```ts
+import { Holder, peers } from "lantern-protocol";
+import { OfflineLink, PeerServer } from "lantern-protocol/server";
+
+const link = new OfflineLink(client, { peer: peerUid, spki }); // for a console; a mirror gives no `peer` nor `spki`
+const holder = new Holder({ uid: hello.uid, key: peers.grantKey(hello.peers)!, ask: () => link.ask(), account, spki });
+const peer = new PeerServer({ files, keys, uid: peerUid, holder, card: () => link.card, indexes });
+await peer.listen({ host: "192.168.1.20", tls: { key, cert } });
+const stop = holder.watch(); // asks each minute what was withdrawn
+```
+
+- `account` has a console give to the devices of its own account alone. It needs HTTPS and a card, which the link asks
+  for each day; it stops when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9);
+- `save` hears what the holder must keep, and `kept` gives it back, so that it starts again while its server is away
+  and never takes an older list; keep `link.card` too;
+- a mirror behind a proxy of the same device that holds the certificate listens on loopback, with `hosts:
+  ["north.example.org"]`;
+- one refusal, `403 forbidden`, answers every permit that is stolen, altered, expired, withdrawn, signed for another
+  holder or used twice, and never says which.
+
+### Mirrors the server names
+
+`peers.sources` names, in the answer to a grant, mirrors that serve the file to its holder (§ 19.7):
+
+```ts
+import { LanternApp, spread } from "lantern-protocol/server";
+
+new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  peers: {
+    seed: GRANT_SEED, // for grants alone
+    sources: (q) => {
+      // Name only a mirror that holds these bytes and checked them
+      const held = mirrors.filter((m) => m.checked.has(q.sha256));
+      const named = held.map((m) => ({ url: `${m.url}/v1/blobs/sha256/${q.sha256}`, spki: m.spki, load: m.load }));
+      return spread(named, q); // the least busy first, and not the same one for everybody
+    },
+  },
+});
+```
+
+The first one named is the default: to have a mirror used, name it first, or alone. The server keeps eight at most,
+leaves out (and tells `onError`) an address or an `spki` that is not one, and names a private address to a caller of a
+private network alone. A function that fails costs no grant.
+
+### Saying what slows a file
+
+```ts
+import { LanternApp } from "lantern-protocol/server";
+
+new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Fleet shelf",
+  pace: (q) => {
+    // sha256, size, address, account, device: only what is true of these bytes, a limit not reached slows nobody
+    if (limits.slows(q.account)) return { word: "limited", on: "account", endsIn: limits.secondsLeft(q.account) };
+    return downloads.many() ? { word: "busy" } : undefined;
+  },
+});
+```
+
+The toolkit sends it as `Lantern-Pace` (§ 6.7) with the bytes of a file, never with a `HEAD`, shows it to the pages of
+`corsOrigins`, and tells whose limit it is to a caller with a token alone. It holds nothing back: the limit is your
+server's. Slow the bytes rather than refuse them; to have a client come back later all the same, throw
+`new HttpProblem(429, "slow_down", "Later.", { headers: { "Retry-After": "30" } })` in the function. One that fails in
+another way is told to `onError`, and costs no file.
 
 ### What the server says of itself
 
@@ -868,11 +1476,112 @@ It is in the handshake of every caller, with or without a token (§ 4.2): put in
 icon is served at an address that holds its SHA-256, without a token. `motd` and `text` are one text, in `language`,
 or one per language, given in the best the caller accepts.
 
+### A maintenance
+
+```ts
+const now = Date.now() / 1000;
+app.maintenance.plan({
+  start: now + 3600, // now without it; planned, it is announced and closes nothing yet
+  end: now + 3 * 3600, // without it, it ends by itself after `longest` (a day)
+  text: { en: "The shelf moves to a larger disk.", fr: "Les jeux changent de disque." },
+  open: ["events", "saves"], // the families that go on; `peers` leaves the grants, and so the mirrors
+  spread: 900, // over how many seconds the consoles come back: 60 for a few, 900 for a thousand
+});
+app.maintenance.stop(); // over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed answers `503` with the code `maintenance`
+and a `Retry-After` drawn for each answer (§ 4.4). It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin` (`admin: false` changes it), and `plan()`
+  and `stop()` are calls of your program, which needs no token;
+- **the files begun before it go on** for `grace` seconds (900);
+- **`accounts: false`** says that the accounts cannot be read, while they are restored: a token gets `503`, never a
+  `401` that would have the consoles forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**, and one kept ends at the time it had:
+
+```ts
+await writeFile("maintenance.json", JSON.stringify(app.maintenance.planned ?? null)); // undefined once it is over
+
+const kept = JSON.parse(await readFile("maintenance.json", "utf8")); // at the next start
+if (kept !== null) app.maintenance.plan(kept);
+```
+
+Each process of a server has a `Maintenance` of its own (the option `maintenance` takes one you made): plan it in every
+one, with the same `start`. A host that adds routes, or serves the files itself, calls
+`app.checkOpen(request, account, "library", { file: id, length: size })` once it knows the caller: it throws the `503`
+when the family is closed.
+
+### A line for the files
+
+A server that cannot send its files to everyone at a good speed serves some while the others wait (§ 25). The line is
+yours, and the toolkit decides nothing: it asks before the bytes of an app or of a homebrew, and says what it was told.
+
+```ts
+import { type FileLine, LanternApp } from "lantern-protocol/server";
+
+const queue: FileLine = {
+  place: async (caller, file) => {
+    if (slots.take(caller.key)) return undefined; // it is served now
+    const { position, wait } = slots.standing(caller.key);
+    return { state: "waiting", position, wait, retry: 30, keep: 900 };
+  },
+  look: (caller) => slots.look(caller.key), // GET /v1/queue: free, full, waiting or turn; takes no place
+  leave: (caller) => slots.leave(caller.key), // it gives its place, or its turn, back
+  usePass: (caller) => slots.usePass(caller.key, caller.user), // undefined: no place, or no pass left (409)
+};
+const app = new LanternApp(library, { uid, name: "Fleet shelf", queue });
+await app.turnCame(callerKey, 60); // a turn has come: its device hears the event `turn`, and need not ask often
+```
+
+- `caller.key` names the device, whatever it opens, and holds no address nor token; `caller.user` is whose places are
+  served in turn. A device has one place.
+- `file.canWait` is false for a client older than the line: it takes its place like another, but its bytes are sent,
+  with `Lantern-Pace: busy`. Holding them back until its turn is your server's, around the answer's body, as for the
+  pace; so is knowing when an answer ends, which frees a turn.
+- What is refused anyway takes no place, a maintenance included; its time does not count in `keep`:
+  `app.maintenance.active` says when there is one.
+- A line that fails goes to `onError`, and the file is sent. `app.queue` may be set, or removed, while the server runs.
+
+### Permits, for when the server is away
+
+```ts
+import { SqliteOfflineStore } from "lantern-protocol/node";
+import { LanternApp, OfflineSettings } from "lantern-protocol/server";
+
+const offlineSettings = new OfflineSettings({ lifetime: 7 * 86400, peers: false });
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  peers: { seed: GRANT_SEED }, // signs the permits too
+  offline: new SqliteOfflineStore("offline.sqlite3"), // what it signed, to take it back: never in memory on a real server
+  offlineSettings,
+  offlineMirrors: () => [{ url: "https://north.example.org/lantern", spki: NORTH_SPKI }],
+});
+offlineSettings.peers = true; // its owner's switches, while it runs
+```
+
+- a permit cannot be called back from a holder that is cut off too: `lifetime` (an hour to 30 days) is the longest that
+  a right taken away can last there. Say so where the owner sets it (L-27.7-1);
+- what is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what
+  each device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file hidden or
+  removed are found there, and mirrors learn of them within a minute;
+- `offlineAway` gives the SHA-256 of the files that are away for a moment (a disk unplugged), which are not withdrawn
+  for that; `undefined` while the library is being read, which answers `503` rather than withdraw everything;
+- `offlineMirrors` is asked at each permit with a `MirrorQuery`: only HTTPS mirrors are named, and one of a private
+  address to a caller of a private network alone;
+- the SQLite file is the one of the Python library, and an `OfflineStore` of your own keeps the same promises: what it
+  was told is on the disk when `changing()` ends.
+
 ### Differential updates and browsers, served
 
 `MemoryLibrary` cuts every app and package of 128 KiB to 64 MiB into chunks
 when it is added (`new MemoryLibrary({ deltas: { min, max } })`, or `deltas:
-false` for none), once per SHA-256, and gives it `chunks`; the toolkit serves
+false` for none), once per SHA-256, and gives it `chunks`; `deltas: { fixed:
+true }` cuts every 4 MiB instead (`lantern-fixed-1`, § 22.4), files of any size
+and in one read, which is enough to check what a mirror sends, but finds far
+less of what a device already holds; the toolkit serves
 the index at `GET <base>/v1/chunks/sha256/{hex}` (scope `library`, the
 caller's platform and rating cap as for the file, `404` otherwise) and offers
 `features.deltas`. A library of your own implements `chunks(sha256)` (the
@@ -936,7 +1645,9 @@ A server's error answer throws the `ProblemError` of its status:
 `SignatureReplayed`), `Forbidden` and `AccountFrozen`, `NotFound`,
 `Conflict`, `Gone` (an expired cursor or token: read again from the start),
 `PreconditionFailed` (a sync write's `If-Match`), `TooLarge`,
-`Unprocessable`, `SlowDown`, `ServerError` and `Unavailable`.
+`Unprocessable`, `SlowDown`, `ServerError` and `Unavailable`, and
+`InMaintenance` (a `503` that says so, [apart from the others](#a-maintenance-of-the-server)),
+and `Queued` ([a file that waits](#waiting-ones-turn)).
 `e.status` is always there; `e.code` is the code when this library knows it,
 `undefined` otherwise (act on the status alone, SPEC.md § 12); `e.detail` is
 bounded and without control characters; `e.retryAfter` is in seconds.
@@ -951,17 +1662,14 @@ and `GenerationChanged` (sync). All derive from `LanternError`.
 
 ## What is not there yet
 
-- `PeerServer` over TLS (it speaks plain HTTP on a private network, as
-  § 19.4 allows).
 - DNS-SD in a browser, which has no UDP; and, on the responder, the
   tie-break of two probers of one name (RFC 6762 § 8.2) and the watch for a
   conflict once announced (§ 9).
 - Pinning in a browser: impossible (above).
 - Images of a library's folder served on the server's own origin (SPEC.md
   § 7.1's `media` route): a title's `icon` and the like stay external.
-- A download that keeps the chunks it checked to resume with after a lost
-  connection (SPEC.md § 22.3 leaves it to the client): a delta download that
-  fails reads the whole file.
+- A mirror program: `PeerServer` serves files it is given, and fetches none.
+  `python -m lantern.peer --mirror` is one.
 - Drawing the QR code of `verifyComplete` or of a save key: the client gives
   their text.
 - Installing: the library says what to write and where, and checks it; it

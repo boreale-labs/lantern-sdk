@@ -25,31 +25,47 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::extract::ConnectInfo;
 use common::demo;
-use lantern_protocol::client::Entropy;
+use common::line::Line;
+use common::peer::{Peer, announce};
+use lantern_protocol::bytes::to_base64;
+use lantern_protocol::client::{Client, ClientOptions, Entropy};
+use lantern_protocol::error::Error;
+use lantern_protocol::generated::models::GrantSource;
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::mdns::Responder;
+use lantern_protocol::server::rankings::period_of;
 use lantern_protocol::server::static_export::{
     FolderSink, StaticExportOptions, export_static_library,
 };
+#[cfg(feature = "sqlite")]
 use lantern_protocol::server::{
-    AccountInfo, ActivityStore, Auth, Discovery, EventOptions, MemoryAccounts, MemoryRequests,
-    MemorySaves, MemorySync, MemoryTokens, MessageStore, Options, PeersOptions, SaveOptions,
-    Server,
+    AccountAdmin, FileAppBackups, FileSaves, SqliteAccounts, SqliteActivity, SqliteEvents,
+    SqliteMessages, SqliteOffline, SqliteRequests, SqliteSync, SqliteTelemetry,
+};
+use lantern_protocol::server::{
+    AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, Holder,
+    HolderOptions, MemoryAccounts, MemoryAppBackups, MemoryOffline, MemoryRequests, MemorySaves,
+    MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore, OfflineOptions, Options,
+    PeersOptions, PlannedMaintenance, Request, SaveOptions, Server, TelemetrySettings,
+    TelemetryStore, TokenRecord, Tokens, spread, token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
-#[cfg(feature = "sqlite")]
-use lantern_protocol::server::{SqliteActivity, SqliteMessages};
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
+use lantern_protocol::telemetry::USES;
+use lantern_protocol::transfers::{Pace, PaceOn};
+use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
 use regex::Regex;
 
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller with a
 /// token that may use saves, requests and the administration: `tools/site_data.py` reads
 /// them from here for the site. Anonymously, it reaches [`ANONYMOUS_LEVELS`].
 #[rustfmt::skip]
-const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas";
+const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
 
 /// The levels reached without a token.
 const ANONYMOUS_LEVELS: &str = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -91,6 +107,7 @@ const REQUIRED: &[&str] = &[
     "missing.arrays",
     "missing.includes",
     "files.whole",
+    "files.pace",
     "files.ranges",
     "files.unsatisfiable",
     "files.unknown",
@@ -133,11 +150,17 @@ const REQUIRED: &[&str] = &[
     "cheats.text",
     "peers.handshake",
     "peers.grant",
+    "peers.sources",
     "deltas.index",
     "deltas.cut",
     "deltas.route",
     "deltas.update",
     "values.hex-case",
+    "queue.look",
+    "queue.file",
+    "queue.leave",
+    "queue.older",
+    "queue.cleanup",
 ];
 
 /// What the suite checks besides those, on a server that pairs and takes a token.
@@ -192,6 +215,12 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "admin.users-write",
     "admin.users-delete",
     "handshake.about",
+    "app-backups.limits",
+    "app-backups.list",
+    "app-backups.refused",
+    "app-backups.cycle",
+    "app-backups.kept",
+    "app-backups.erase",
     "account.offered",
     "account.view",
     "account.devices",
@@ -205,8 +234,22 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "messages.refused",
     "messages.write",
     "messages.admin",
+    "messages.parts",
+    "messages.quiet",
+    "messages.image",
+    "messages.answer",
+    "messages.views",
     "messages.event",
     "messages.rate-limit",
+    "telemetry.limits",
+    "telemetry.list",
+    "telemetry.refused",
+    "telemetry.cycle",
+    "telemetry.stop",
+    "telemetry.uses",
+    "telemetry.history",
+    "telemetry.transfers",
+    "telemetry.end",
     "pairing.unknown-scope",
     "sync.overview",
     "sync.write",
@@ -220,16 +263,37 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "schema.refused.saves",
     "schema.refused.requests",
     "events.rating-cap",
+    "queue.look",
+    "queue.file",
+    "queue.leave",
+    "queue.older",
+    "queue.cleanup",
+    "offline.handshake",
+    "offline.permit",
+    "offline.files",
+    "offline.withdrawn",
+    "offline.card",
+    "offline.holder",
+    "features.offline",
+    "peer.refused",
+    "peer.serves",
+    "peer.rate",
+    "peer.discovery",
 ];
 
+/// Never the same bytes twice, however many a run draws: two devices of a run must not get one token.
 struct Counter;
 impl Entropy for Counter {
     fn fill(&self, buffer: &mut [u8]) {
-        use std::sync::atomic::{AtomicU8, Ordering};
-        static NEXT: AtomicU8 = AtomicU8::new(1);
-        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // An odd factor: a different product for each count, spread over the 8 bytes.
+        let n = NEXT
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .to_le_bytes();
         for (i, byte) in buffer.iter_mut().enumerate() {
-            *byte = n.wrapping_add(u8::try_from(i % 251).unwrap());
+            *byte = n[i % 8].wrapping_add(u8::try_from(i % 251).unwrap());
         }
     }
 }
@@ -239,35 +303,54 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+/// The grant key is one of its own, never a device's.
+fn grant_key() -> DeviceKey {
+    DeviceKey::from_seed([0x6c; 32])
+}
+
 fn options() -> Options {
     let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
     options.base = demo::BASE.to_owned();
     options.motd = "A fictional library, for tests.".into();
+    // A cursor says when it was made, to a sixtieth of its lifetime: a page read
+    // twice would differ, and its ETag, when that time passes in between. One
+    // that never expires says nothing.
+    options.cursor_lifetime = Duration::from_secs(1 << 40);
+    options.pace = Some(Arc::new(|_| {
+        Ok(Some(Pace::Limited {
+            on: Some(PaceOn::Account),
+            ends_in: Some(3600),
+        }))
+    }));
     options.about = Some(demo::about());
     options.cors_origins = vec![demo::ORIGIN.to_owned()];
-    // The grant key is one of its own, never a device's.
-    let mut seed = [0u8; 32];
-    Counter.fill(&mut seed);
-    options.peers = Some(PeersOptions::new(DeviceKey::from_seed(seed)));
+    options.peers = Some(
+        PeersOptions::new(grant_key()).with_sources(Arc::new(|query| {
+            let url = format!("https://north.example.org/{}", query.sha256);
+            Ok(spread(vec![GrantSource::new(url)], query))
+        })),
+    );
     options
 }
 
-fn demo_server(options: Options) -> Arc<Server> {
-    Arc::new(
-        Server::new(
-            Arc::new(demo::library_with(Arc::new(Counter), true).unwrap()),
-            options,
-        )
-        .unwrap(),
-    )
+fn demo_server(mut options: Options) -> Arc<Server> {
+    let line = Arc::new(Line::wide());
+    options.queue = Some(Arc::clone(&line) as _);
+    let library = Arc::new(demo::library_with(Arc::new(Counter), true).unwrap());
+    let server = Arc::new(Server::new(library, options).unwrap());
+    line.joins(&server);
+    server
 }
 
 /// Serves `server` over loopback, with the callers' addresses, and gives the port.
 fn serve(server: &Arc<Server>) -> u16 {
+    serve_app(router(Arc::clone(server), false))
+}
+
+fn serve_app(app: axum::Router) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let app = router(Arc::clone(server), false);
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async move {
@@ -294,9 +377,80 @@ fn discover(server: &Arc<Server>, port: u16) -> u16 {
     udp
 }
 
-/// Runs the suite with `args` and checks what it reports: no failure, the
-/// `required` checks passed, the levels reached.
-fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
+/// The way of a client to a server of this process.
+struct Direct(Arc<Server>);
+
+impl Transport for Direct {
+    fn send(&self, request: &ClientRequest, _: Duration) -> Result<Response, Error> {
+        let url = url::Url::parse(&request.url).unwrap();
+        let mut headers = request.headers.clone();
+        headers.set("Host", url.authority());
+        let reply = self.0.handle(&Request {
+            method: request.method.clone(),
+            path: url.path().to_owned(),
+            query: url.query().unwrap_or("").to_owned(),
+            headers,
+            body: request.body.clone(),
+            secure: false,
+            remote: Some("127.0.0.1".parse().unwrap()),
+        });
+        let (status, headers) = (reply.status, reply.headers.clone());
+        Ok(Response {
+            status,
+            headers,
+            spki: None,
+            body: Box::new(std::io::Cursor::new(reply.into_bytes().unwrap())),
+        })
+    }
+}
+
+/// Serves a peer of the demo's files, over plain HTTP on loopback, that asks
+/// `server` what was withdrawn as the device of `token`: its port.
+fn serve_peer(server: &Arc<Server>, port: u16, token: &str, key: DeviceKey) -> u16 {
+    let library = demo::library_with(Arc::new(Counter), true).unwrap();
+    let shown = *grant_key().public_key();
+    let mut peer = Peer::new(&library, [(demo::UID.to_owned(), to_base64(&shown))].into());
+    let options = ClientOptions::new(Arc::new(Counter));
+    let address = format!("http://127.0.0.1:{port}");
+    let mut client = Client::new(&address, Direct(Arc::clone(server)), options).unwrap();
+    client.set_token(Some(token), Some(key)).unwrap();
+    let client = std::sync::Mutex::new(client);
+    let ask = Arc::new(move || client.lock().unwrap().ask_withdrawn());
+    peer.holder = Some(Holder::new(HolderOptions::new(demo::UID, &shown, ask)).unwrap());
+    let peer = Arc::new(peer);
+    let answer = move |ConnectInfo(from): ConnectInfo<std::net::SocketAddr>,
+                       request: axum::extract::Request| {
+        let peer = Arc::clone(&peer);
+        async move {
+            let mut headers = Headers::new();
+            for (name, value) in request.headers() {
+                headers.set(name.as_str(), value.to_str().unwrap_or(""));
+            }
+            let asked = Request {
+                method: request.method().to_string(),
+                path: request.uri().path().to_owned(),
+                query: request.uri().query().unwrap_or("").to_owned(),
+                headers,
+                body: Vec::new(),
+                secure: false,
+                remote: Some(from.ip()),
+            };
+            let reply = tokio::task::spawn_blocking(move || peer.handle(&asked))
+                .await
+                .unwrap();
+            let mut response = axum::http::Response::builder().status(reply.status);
+            for (name, value) in reply.headers.iter() {
+                response = response.header(name, value);
+            }
+            let body = axum::body::Body::from(reply.into_bytes().unwrap());
+            response.body(body).unwrap()
+        }
+    };
+    serve_app(axum::Router::new().fallback(answer))
+}
+
+/// Runs the suite with `args` and gives what it reports, without a failure.
+fn report_of(args: &[String], port: u16) -> String {
     let python = std::env::var("LANTERN_PYTHON").unwrap();
     let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/conformance/run.py");
     let output = Command::new(python)
@@ -312,13 +466,26 @@ fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.status.success(), "the suite:\n{}", tail(&report, 60));
+    let failed: Vec<&str> = report.lines().filter(|l| l.starts_with("FAIL")).collect();
+    let failed = failed.join("\n");
+    assert!(
+        output.status.success(),
+        "the suite:\n{failed}\n{}",
+        tail(&report, 60)
+    );
     eprintln!("{}", tail(&report, 20));
     let count = Regex::new(r"(\d+) passed, (\d+) failed")
         .unwrap()
         .captures(&report)
         .unwrap_or_else(|| panic!("no count in:\n{}", tail(&report, 20)));
-    assert_eq!(&count[2], "0", "failed checks:\n{}", tail(&report, 60));
+    assert_eq!(&count[2], "0", "failed checks:\n{failed}");
+    report
+}
+
+/// Runs the suite with `args` and checks what it reports: no failure, the
+/// `required` checks passed, the levels reached.
+fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
+    let report = report_of(args, port);
     for id in required {
         let passed = Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
         assert!(
@@ -338,7 +505,7 @@ fn run_suite(args: &[String], port: u16, required: &[&str], levels: &str) {
     assert_eq!(&reached[1], levels, "{}", tail(&report, 14));
 }
 
-/// Where this server keeps the activity and the messages: in files with the
+/// Where this server keeps the activity, the messages and the telemetry: in files with the
 /// feature `sqlite`, so that the suite runs over them too.
 #[cfg(feature = "sqlite")]
 struct Kept(std::path::PathBuf);
@@ -358,6 +525,34 @@ impl Kept {
 
     fn messages(&self) -> Arc<dyn MessageStore> {
         Arc::new(SqliteMessages::open(self.0.join("messages.sqlite3")).unwrap())
+    }
+
+    fn telemetry(&self) -> Arc<dyn TelemetryStore> {
+        Arc::new(SqliteTelemetry::open(self.0.join("telemetry.sqlite3")).unwrap())
+    }
+
+    /// The other stores, in the place of those in memory.
+    fn others(&self, options: &mut Options) {
+        let accounts = SqliteAccounts::open(self.0.join("accounts.sqlite3")).unwrap();
+        let lea = AccountInfo::new("lea", &demo::SCOPES);
+        accounts.create_user(lea).unwrap();
+        let accounts = Arc::new(accounts);
+        let auth = options.auth.as_mut().unwrap();
+        auth.accounts = accounts.clone();
+        auth.tokens = accounts.clone();
+        auth.admin = Some(accounts);
+        let saves = FileSaves::open(self.0.join("saves")).unwrap();
+        options.saves = Some(SaveOptions::new(Arc::new(saves)));
+        let backups = FileAppBackups::open(self.0.join("app-backups")).unwrap();
+        options.app_backups = Some(Arc::new(backups));
+        let requests = SqliteRequests::open(self.0.join("requests.sqlite3")).unwrap();
+        options.requests = Some(Arc::new(requests));
+        let sync = SqliteSync::open(self.0.join("sync.sqlite3")).unwrap();
+        options.sync = Some(Arc::new(sync));
+        let offline = SqliteOffline::open(self.0.join("offline.sqlite3")).unwrap();
+        options.offline = Some(OfflineOptions::new(Arc::new(offline)));
+        let events = SqliteEvents::open(self.0.join("events.sqlite3")).unwrap();
+        options.events.as_mut().unwrap().store = Some(Arc::new(events));
     }
 }
 
@@ -385,6 +580,12 @@ impl Kept {
     fn messages(&self) -> Arc<dyn MessageStore> {
         Arc::new(MemoryMessages::new())
     }
+
+    fn telemetry(&self) -> Arc<dyn TelemetryStore> {
+        Arc::new(MemoryTelemetry::new())
+    }
+
+    fn others(&self, _: &mut Options) {}
 }
 
 fn python_available() -> bool {
@@ -468,12 +669,19 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     let mut options = options();
     options.auth = Some(auth);
     options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+    options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+    options.app_backups_mode = AppBackupsMode::Open;
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
+    options.offline = Some(OfflineOptions::new(Arc::new(MemoryOffline::new())));
     let kept = Kept::new();
+    kept.others(&mut options);
     options.activity = Some(kept.activity());
     options.messages = Some(kept.messages());
+    options.message_parts = MessageParts::default();
+    options.telemetry = Some(kept.telemetry());
+    options.telemetry_settings = TelemetrySettings::new(&USES);
     let server = demo_server(options);
     let port = serve(&server);
     let udp = discover(&server, port);
@@ -540,7 +748,17 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
         let _ = responder.serve(&socket, Some(&["127.0.0.1".parse().unwrap()]));
     });
 
+    let peer = serve_peer(&server, port, &token, key);
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let announced = socket.local_addr().unwrap().port();
+    std::thread::spawn(move || announce(&socket, peer));
+
     let args: Vec<String> = [
+        "--peer",
+        &format!("http://127.0.0.1:{peer}{}", demo::BASE),
+        "--peer-offline",
+        "--peer-discover-port",
+        &announced.to_string(),
         "--admin-writes",
         "--token",
         &token,
@@ -557,6 +775,255 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     .to_vec();
     run_suite(&args, port, REQUIRED_WITH_TOKEN, LEVELS);
     std::fs::remove_file(seed_file).unwrap();
+}
+
+/// The telemetry with other uses than every one, for an account that has an entry of the use
+/// `view`, offered before.
+#[test]
+fn the_suite_passes_with_other_settings_of_telemetry() {
+    // L-5.10-5, L-5.10-23, L-5.10-36, L-5.10-43
+    if !python_available() {
+        return;
+    }
+    for uses in [&["view", "history"][..], &["statistics"], &[]] {
+        let accounts = Arc::new(MemoryAccounts::new());
+        accounts.insert(AccountInfo::new("mira", &["library", "account"]));
+        let tokens = Arc::new(MemoryTokens::new());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let scopes = vec!["library".to_owned(), "account".to_owned()];
+        let device = TokenRecord::new("d_1", "mira", "console", scopes, now.try_into().unwrap());
+        let token = "fictional-token-of-mira-0123456789abcdef";
+        tokens.insert(&token_hash(token), device).unwrap();
+        let mut settings = TelemetrySettings::new(&["view"]);
+        settings.history_days = None;
+        settings.size = 1 << 16;
+        let mut options = options();
+        options.auth = Some(Auth::new(accounts, tokens, Arc::new(Counter)));
+        options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+        options.telemetry_settings = settings.clone();
+        let server = demo_server(options);
+        let port = serve(&server);
+        let document = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "consent": "Zk3vQ0s1T9bXhR7mWc2LpA",
+            "uses": ["view"],
+            "app": {"name": "ExampleShelf", "version": "2.7.0"},
+            "system": {"model": "switch-oled", "version": "23.0.1"},
+        }))
+        .unwrap();
+        let headers = [
+            ("Authorization", format!("Bearer {token}")),
+            ("Content-Type", "application/json".to_owned()),
+            ("Lantern-Platform", "switch".to_owned()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
+        let path = "/api/lantern/v1/telemetry/k7Xc2Rj9TqLw4VbZs81NfA/org.example.exampleshelf";
+        let (status, answer) = http(port, "PUT", path, &headers, &document);
+        assert_eq!(status, 201, "{}", String::from_utf8_lossy(&answer));
+        settings.uses = uses.iter().map(|u| (*u).to_owned()).collect();
+        server.telemetry().unwrap().set_settings(settings).unwrap();
+
+        let report = report_of(&["--token".to_owned(), token.to_owned()], port);
+        let passed = |id: &str| {
+            Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id)))
+                .unwrap()
+                .is_match(&report)
+        };
+        assert!(passed("telemetry.list"), "{uses:?}:\n{report}");
+        assert_eq!(
+            passed("telemetry.cycle"),
+            !uses.is_empty(),
+            "{uses:?}:\n{report}"
+        );
+        assert_eq!(
+            report.contains("1 entries, 1 without a use in effect"),
+            !uses.contains(&"view"),
+            "{uses:?}:\n{report}"
+        );
+    }
+}
+
+/// A server that has rankings to give, of the games that this many accounts played.
+#[test]
+fn the_suite_passes_with_rankings() {
+    // L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49, L-5.10-55, L-6.5-3
+    if !python_available() {
+        return;
+    }
+    for asked in [1, 2] {
+        let scopes = ["library", "account"];
+        let accounts = Arc::new(MemoryAccounts::new());
+        let tokens = Arc::new(MemoryTokens::new());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .try_into()
+            .unwrap();
+        let token = |n: u32| format!("fictional-token-of-reader{n}-0123456789abcdef");
+        for n in 0..asked {
+            let user = format!("reader{n}");
+            accounts.insert(AccountInfo::new(&user, &scopes));
+            let scopes = scopes.map(str::to_owned).to_vec();
+            let device = TokenRecord::new(&format!("d_{n}"), &user, "console", scopes, now);
+            tokens.insert(&token_hash(&token(n)), device).unwrap();
+        }
+        let mut options = options();
+        options.auth = Some(Auth::new(accounts, tokens, Arc::new(Counter)));
+        options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+        options.telemetry_settings = TelemetrySettings::new(&["view", "rankings"]);
+        options.telemetry_settings.rankings_accounts = asked;
+        let server = demo_server(options);
+        let port = serve(&server);
+        let weeks = period_of(now);
+        let titles = ["0100CD3400020000", "0100AA7800040000", "0100AB1200010000"]
+            .map(|id| serde_json::json!({"title_id": id, "weeks": {&weeks[3]: 60}}));
+        let document = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "consent": "Zk3vQ0s1T9bXhR7mWc2LpA",
+            "uses": ["rankings"],
+            "rankings_accounts": asked,
+            "app": {"name": "ExampleShelf", "version": "2.7.0"},
+            "play": {"first_week": weeks[0], "last_week": weeks[3], "titles": titles},
+        }))
+        .unwrap();
+        for n in 0..asked {
+            let headers = [
+                ("Authorization", format!("Bearer {}", token(n))),
+                ("Content-Type", "application/json".to_owned()),
+                ("Lantern-Platform", "switch".to_owned()),
+            ]
+            .map(|(name, value)| (name.to_owned(), value));
+            let path = "/api/lantern/v1/telemetry/k7Xc2Rj9TqLw4VbZs81NfA/org.example.exampleshelf";
+            let (status, answer) = http(port, "PUT", path, &headers, &document);
+            assert_eq!(status, 201, "{}", String::from_utf8_lossy(&answer));
+        }
+        let report = report_of(&["--token".to_owned(), token(0)], port);
+        for id in [
+            "sections.rankings",
+            "telemetry.rankings",
+            "telemetry.limits",
+            "telemetry.refused",
+        ] {
+            let passed =
+                Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
+            assert!(passed.is_match(&report), "{id}, {asked}:\n{report}");
+        }
+    }
+}
+
+/// A server in maintenance, closed to its owner too (SPEC.md § 4.4), without a token then with one.
+#[test]
+fn the_suite_passes_in_a_maintenance() {
+    // L-4.4-1 to L-4.4-12
+    if !python_available() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .try_into()
+        .unwrap();
+    for with_token in [false, true] {
+        let token = "fictional-token-of-mira-0123456789abcdef";
+        let mut options = options();
+        let mut args = Vec::new();
+        if with_token {
+            let accounts = Arc::new(MemoryAccounts::new());
+            accounts.insert(AccountInfo::new("mira", &demo::SCOPES));
+            let tokens = Arc::new(MemoryTokens::new());
+            let scopes = demo::SCOPES.map(str::to_owned).to_vec();
+            let device = TokenRecord::new("d_1", "mira", "console", scopes, now);
+            tokens.insert(&token_hash(token), device).unwrap();
+            let auth = Auth::new(Arc::clone(&accounts) as _, tokens, Arc::new(Counter));
+            options.auth = Some(auth.with_admin(accounts));
+            options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+            options.requests = Some(Arc::new(MemoryRequests::new()));
+            options.events = Some(EventOptions::new(&Counter));
+            args = vec!["--token".to_owned(), token.to_owned()];
+        }
+        let server = demo_server(options);
+        let mut plan = PlannedMaintenance::default();
+        plan.end = Some(now + 3600);
+        plan.text = "The shelf moves to a larger disk.".into();
+        plan.admin = false;
+        server.maintenance().plan(plan).unwrap();
+        let report = report_of(&args, serve(&server));
+        for id in ["maintenance.said", "maintenance.closed"] {
+            let passed =
+                Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
+            assert!(passed.is_match(&report), "{id}, {with_token}:\n{report}");
+        }
+    }
+}
+
+/// The apps' own backups, few of them; closed to new ones; and off: what the run of every level
+/// does not reach.
+#[test]
+fn the_suite_passes_with_other_settings_of_the_apps_own_backups() {
+    // L-9.5-1, L-9.5-22
+    if !python_available() {
+        return;
+    }
+    let open: &[&str] = &[
+        "app-backups.limits",
+        "app-backups.list",
+        "app-backups.refused",
+        "app-backups.cycle",
+        "app-backups.kept",
+        "app-backups.erase",
+    ];
+    let closed: &[&str] = &[
+        "app-backups.limits",
+        "app-backups.list",
+        "app-backups.closed",
+    ];
+    for (mode, required) in [
+        (AppBackupsMode::Open, open),
+        (AppBackupsMode::Closed, closed),
+        (AppBackupsMode::Off, &[]),
+    ] {
+        let scopes = ["library", "account", "app_backups"];
+        let accounts = Arc::new(MemoryAccounts::new());
+        accounts.insert(AccountInfo::new("mira", &scopes));
+        let tokens = Arc::new(MemoryTokens::new());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let device = TokenRecord::new(
+            "d_1",
+            "mira",
+            "console",
+            scopes.map(str::to_owned).to_vec(),
+            now.try_into().unwrap(),
+        );
+        let token = "fictional-token-of-mira-0123456789abcdef";
+        tokens.insert(&token_hash(token), device).unwrap();
+        let mut options = options();
+        options.auth = Some(Auth::new(accounts, tokens, Arc::new(Counter)));
+        options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+        options.app_backups_mode = mode;
+        options.app_backup_limits.size = 1 << 20;
+        options.app_backup_limits.kept = 2;
+        let server = demo_server(options);
+        let port = serve(&server);
+        let report = report_of(&["--token".to_owned(), token.to_owned()], port);
+        for id in required {
+            let passed =
+                Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(id))).unwrap();
+            assert!(passed.is_match(&report), "{id}, {mode:?}:\n{report}");
+        }
+        assert_eq!(
+            report.contains("not +app_backups: not offered to this caller"),
+            mode == AppBackupsMode::Off,
+            "{mode:?}:\n{report}"
+        );
+    }
 }
 
 /// The static library the generator writes from the demo library, read by the suite's `--static`

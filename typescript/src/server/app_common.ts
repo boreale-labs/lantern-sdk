@@ -12,14 +12,22 @@ import { WORDS_MAX } from "../variants.ts";
 import type { LocalText, ServerAbout } from "./about.ts";
 import type { Accounts } from "./accounts.ts";
 import type { ActivityStore } from "./activity.ts";
+import type { AppBackupLimits, AppBackupStore, AppBackupsMode } from "./app_backups.ts";
 import type { Deprecated } from "./deprecation.ts";
 import type { EventHub } from "./events.ts";
 import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerResponse } from "./http.ts";
 import type { Account, Authenticate } from "./library.ts";
+import type { FileLine } from "./line.ts";
+import type { Maintenance } from "./maintenance.ts";
+import type { MessageParts } from "./message_parts.ts";
 import type { MessageLimits, MessageStore } from "./messages.ts";
+import type { MirrorNamer, OfflineSettings, OfflineStore } from "./offline.ts";
+import type { Pacer } from "./pace.ts";
 import type { RequestStore } from "./requests.ts";
 import type { SaveStore } from "./saves.ts";
+import type { SourceNamer } from "./sources.ts";
 import type { SyncStore } from "./sync.ts";
+import type { TelemetrySettings, TelemetryStore } from "./telemetry.ts";
 
 export const SCOPE_OF: Readonly<Record<string, string>> = {
   library: "library",
@@ -34,10 +42,15 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   requests: "requests",
   admin: "admin",
   "admin.messages": "admin",
+  "admin.messages.image": "admin",
   peers: "library",
   sync: "sync.read",
   "account.read": "account",
   messages: "messages",
+  app_backups: "app_backups",
+  telemetry: "account",
+  queue: "library",
+  offline: "library",
 };
 /** Browsers (SPEC.md § 2.5): an origin's form, what a preflight may ask for and what a page may read of an answer. */
 export const ORIGIN = /^https?:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/;
@@ -50,6 +63,7 @@ export const CORS_HEADERS = [
   "Signature-Input",
   "Accept-Schema",
   "Lantern-Platform",
+  "Lantern-Queue",
   "Lantern-Save-Kind",
   "Lantern-Save-Slot",
   "Lantern-Game-Version",
@@ -79,6 +93,7 @@ export const CORS_EXPOSED = [
   "Deprecation",
   "Sunset",
   "Link",
+  "Lantern-Pace",
 ].join(", ");
 export const CORS_MAX_AGE = 600;
 /** How long an invitation may live (SPEC.md § 5.5), and how many may wait at once. */
@@ -89,6 +104,8 @@ export const APP_SORTS = ["name", "added", "release"];
 export const ACCOUNT_FAMILIES = new Set([
   "admin",
   "admin.messages",
+  "admin.messages.image",
+  "messages.image",
   "sign_out",
   "sync",
   "saves",
@@ -97,6 +114,9 @@ export const ACCOUNT_FAMILIES = new Set([
   "account",
   "account.read",
   "messages",
+  "app_backups",
+  "telemetry",
+  "offline",
 ]);
 /** Save kinds (SPEC.md § 9.1), and a slot's form. */
 export const SAVE_KINDS = ["account", "device", "bcat", "cache", "other"];
@@ -129,8 +149,14 @@ export const ROUTES: Route[] = [
   { pattern: ["files", "{}"], methods: ["GET", "HEAD"], family: "library", handler: "hFile" },
   { pattern: ["changes"], methods: ["GET", "HEAD"], family: "changes|events", handler: "hChanges" },
   { pattern: ["events"], methods: ["GET"], family: "events", handler: "hEvents" },
+  { pattern: ["queue"], methods: ["GET", "HEAD", "DELETE"], family: "queue", handler: "hQueue" },
+  { pattern: ["queue", "pass"], methods: ["PUT"], family: "queue", handler: "hQueuePass" },
   { pattern: ["grants", "sha256", "{}"], methods: ["GET", "HEAD"], family: "peers", handler: "hGrant" },
   { pattern: ["chunks", "sha256", "{}"], methods: ["GET", "HEAD"], family: "deltas", handler: "hChunks" },
+  { pattern: ["offline"], methods: ["GET", "HEAD"], family: "offline", handler: "hOffline" },
+  { pattern: ["offline", "files", "{}"], methods: ["GET", "HEAD"], family: "offline", handler: "hOfflineFiles" },
+  { pattern: ["offline", "withdrawn"], methods: ["GET", "HEAD"], family: "offline", handler: "hOfflineWithdrawn" },
+  { pattern: ["offline", "card"], methods: ["PUT", "DELETE"], family: "offline", handler: "hOfflineCard" },
   { pattern: ["sync"], methods: ["GET", "HEAD", "DELETE"], family: "sync", handler: "hSync" },
   { pattern: ["sync", "{}"], methods: ["GET", "HEAD", "PATCH", "DELETE"], family: "sync", handler: "hSyncCollection" },
   { pattern: ["media", "{}"], methods: ["GET", "HEAD"], family: "titles", handler: "hMedia" },
@@ -150,10 +176,20 @@ export const ROUTES: Route[] = [
   { pattern: ["saves", "{}", "uploads"], methods: ["POST"], family: "saves", handler: "hUploadOpen" },
   { pattern: ["saves", "{}", "{}"], methods: ["GET", "HEAD", "DELETE"], family: "saves", handler: "hSave" },
   { pattern: ["uploads", "{}"], methods: ["HEAD", "PATCH", "DELETE"], family: "saves", handler: "hUpload" },
+  { pattern: ["app-backups"], methods: ["GET", "HEAD"], family: "app_backups", handler: "hAppBackups" },
+  { pattern: ["app-backups", "{}"], methods: ["POST"], family: "app_backups", handler: "hAppBackupPost" },
+  { pattern: ["app-backups", "{}"], methods: ["DELETE"], family: "app_backups", handler: "hAppBackupsErase" },
+  {
+    pattern: ["app-backups", "{}", "{}"],
+    methods: ["GET", "HEAD", "DELETE"],
+    family: "app_backups",
+    handler: "hAppBackup",
+  },
   { pattern: ["requests"], methods: ["GET", "HEAD", "POST"], family: "requests", handler: "hRequests" },
   { pattern: ["requests", "{}"], methods: ["DELETE"], family: "requests", handler: "hRequest" },
   { pattern: ["server", "icon", "{}"], methods: ["GET", "HEAD"], family: "icon", handler: "hServerIcon" },
   { pattern: ["account"], methods: ["GET", "HEAD"], family: "account", handler: "hAccount" },
+  { pattern: ["account"], methods: ["PATCH"], family: "messages", handler: "hAccountUpdate" },
   { pattern: ["account", "devices"], methods: ["GET", "HEAD"], family: "account.read", handler: "hAccountDevices" },
   {
     pattern: ["account", "devices", "current"],
@@ -171,12 +207,39 @@ export const ROUTES: Route[] = [
   { pattern: ["messages"], methods: ["GET", "HEAD", "POST"], family: "messages", handler: "hMessages" },
   { pattern: ["messages", "read"], methods: ["POST"], family: "messages", handler: "hMessagesRead" },
   { pattern: ["messages", "{}"], methods: ["DELETE"], family: "messages", handler: "hMessageDelete" },
+  { pattern: ["messages", "{}", "answer"], methods: ["PUT"], family: "messages", handler: "hMessageAnswer" },
+  {
+    pattern: ["messages", "images", "{}"],
+    methods: ["GET", "HEAD"],
+    family: "messages.image",
+    handler: "hMessageImage",
+  },
   {
     pattern: ["admin", "messages"],
     methods: ["GET", "HEAD", "POST"],
     family: "admin.messages",
     handler: "hAdminMessages",
   },
+  {
+    pattern: ["admin", "messages", "{}", "recipients"],
+    methods: ["GET", "HEAD"],
+    family: "admin.messages",
+    handler: "hAdminMessageRecipients",
+  },
+  {
+    pattern: ["admin", "messages", "images", "{}"],
+    methods: ["PUT"],
+    family: "admin.messages.image",
+    handler: "hAdminMessageImage",
+  },
+  { pattern: ["telemetry"], methods: ["GET", "HEAD", "DELETE"], family: "telemetry", handler: "hTelemetry" },
+  {
+    pattern: ["telemetry", "{}", "{}"],
+    methods: ["GET", "HEAD", "PUT", "DELETE"],
+    family: "telemetry",
+    handler: "hTelemetryOne",
+  },
+  { pattern: ["telemetry", "{}", "{}", "{}"], methods: ["DELETE"], family: "telemetry", handler: "hTelemetryChoice" },
   { pattern: ["pairing"], methods: ["POST"], family: "pairing", handler: "hPairStart" },
   { pattern: ["pairing", "{}"], methods: ["GET"], family: "pairing", handler: "hPairPoll" },
   { pattern: ["admin", "users"], methods: ["GET", "HEAD", "POST"], family: "admin", handler: "hAdminUsers" },
@@ -293,15 +356,20 @@ export function encryptionOf(value: { scheme?: unknown; key_id?: unknown }): Enc
   return { scheme: e2e.SCHEME, key_id: value.key_id };
 }
 
-/** Lantern-Save-Encryption: lantern-save-e2e-1; key_id=<16 hex> (SPEC.md § 9.4). */
-export function encryptionHeader(header: string): Encryption {
+/** What Lantern-Save-Encryption says, `<scheme>; key_id=<id>`, of whatever scheme and form. */
+export function encryptionField(header: string): { scheme: string; key_id: string | undefined } {
   const [scheme = "", ...params] = header.split(";");
   let keyId: string | undefined;
   for (const p of params) {
     const eq = p.indexOf("=");
     if (eq > 0 && p.slice(0, eq).trim() === "key_id") keyId = p.slice(eq + 1).trim();
   }
-  return encryptionOf({ scheme: scheme.trim(), key_id: keyId });
+  return { scheme: scheme.trim(), key_id: keyId };
+}
+
+/** Lantern-Save-Encryption: lantern-save-e2e-1; key_id=<16 hex> (SPEC.md § 9.4). */
+export function encryptionHeader(header: string): Encryption {
+  return encryptionOf(encryptionField(header));
 }
 
 /** The bytes a backup begins with: a zip's (in clear), or lantern-save-e2e-1's header and key id (SPEC.md § 9.4). */
@@ -364,6 +432,17 @@ export interface LanternAppOptions {
   boundOnly?: boolean;
   /** auth.skew, 60 to 900 seconds. */
   skew?: number;
+  /**
+   * How many signed requests are remembered against replays, for twice `skew` each: 200,000 by default, of which one
+   * device holds a tenth at most. Past either, 429 `slow_down`: raise it for a server that is asked more.
+   */
+  nonceLimit?: number;
+  /**
+   * How many of them one network holds (an IPv4 address, an IPv6 /64), a quarter of `nonceLimit` by default. Raise it
+   * where many devices come by one address; behind a proxy, name it instead (`trustedProxies` of the adapters). An
+   * address known to be a proxy's has no such limit.
+   */
+  nonceNetworkLimit?: number;
   /** The server's approval page (a path on its origin, or an absolute URL), `/pair` by default. */
   verify?: string;
   /** The SHA-256 of the server's TLS key (hex), which invitation links carry when no CA vouches for it (§ 5.5). */
@@ -397,9 +476,42 @@ export interface LanternAppOptions {
    * Grants (SPEC.md § 19.3): the seed (32 bytes) of the server's grant key,
    * kept with its secrets (a new key when absent, its grants then void at a
    * restart), and a grant's lifetime (at most 900 seconds; 600). Without it,
-   * the family `peers` is off.
+   * the family `peers` is off. `sources` names, in each grant's answer, the
+   * mirrors that serve the file to its holder (§ 19.7).
    */
-  peers?: { seed?: Uint8Array; lifetime?: number };
+  peers?: { seed?: Uint8Array; lifetime?: number; sources?: SourceNamer };
+  /**
+   * Says of the bytes a caller gets that the server holds them back, is busy or reads them from a slower place
+   * (Lantern-Pace, SPEC.md § 6.7).
+   */
+  pace?: Pacer;
+  /**
+   * The line of the application (SPEC.md § 25), asked before the bytes of a file are sent: who waits is told its place
+   * with a 503 `queued`, and asks again at the time it is given. `app.turnCame()` tells a device that its turn has come.
+   * LanternApp decides nothing. `app.queue` may be set, or removed, while the server runs.
+   */
+  queue?: FileLine;
+  /**
+   * What the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case. While it lasts, the
+   * handshake says so, the routes it closes answer 503 `maintenance`, and the files begun go on for a while; every
+   * stream hears when it begins, changes and ends. A host that adds routes of its own asks `app.checkOpen()` first.
+   */
+  maintenance?: Maintenance;
+  /**
+   * Permits, for when the server is away (SPEC.md § 27): where it keeps what it signed (true: MemoryOfflineStore, for
+   * tests and demos; `SqliteOfflineStore` of `lantern-protocol/node` in a file). They need `accounts`, and `peers` with
+   * a `seed` that is kept. Without it, the family is off.
+   */
+  offline?: OfflineStore | true;
+  /** Whether permits are given, for how long, and whether consoles give files on them; it may change meanwhile. */
+  offlineSettings?: OfflineSettings;
+  /** Names the mirrors that take permits (they run a `Holder`), for a caller. */
+  offlineMirrors?: MirrorNamer;
+  /**
+   * The SHA-256 of the files that are away for a moment, on a disk that was unplugged: they are not withdrawn. It gives
+   * undefined while what the server holds is not known, as when it reads its folders: the permits then answer 503.
+   */
+  offlineAway?: () => Iterable<string> | undefined | Promise<Iterable<string> | undefined>;
   /** Sync (SPEC.md § 20): where it is kept (true: MemorySyncStore), and limits.sync_items (10,000). */
   sync?: SyncStore | true;
   syncItems?: number;
@@ -431,9 +543,43 @@ export interface LanternAppOptions {
   /**
    * Messages between the accounts and the administrators (SPEC.md § 5.9): where they are kept (true:
    * MemoryMessageStore; `SqliteMessageStore` of `lantern-protocol/node` in a file). Without it, the family is off.
+   * With `telemetry`, `writeToConsoles()` writes to the accounts of the consoles chosen by it.
    */
   messages?: MessageStore | true;
   messageLimits?: Partial<MessageLimits>;
+  /**
+   * What the administrators' messages may hold beyond a text, and whether the accounts may say which ones they saw:
+   * true for everything, or what differs from it (`{ views: false }`). Without it, a text alone.
+   */
+  messageParts?: Partial<MessageParts> | true;
+  /**
+   * The apps' own backups (SPEC.md § 9.5), encrypted on the device under a key this server never has: where they are
+   * kept (true: MemoryAppBackupStore; FileAppBackupStore keeps them in a folder). `appBackupsMode` turns them on.
+   */
+  appBackups?: AppBackupStore | true;
+  /**
+   * `off` (the default: the family is at 0; what is kept stays, and is given to nobody), `open`, or `closed` (no new
+   * one; those kept are listed, given and erased). `app.appBackupsMode` changes it while the server runs.
+   */
+  appBackupsMode?: AppBackupsMode;
+  /** The largest backup, how many are kept per homebrew, platform and device, and an account's bytes in all. */
+  appBackupLimits?: Partial<AppBackupLimits>;
+  /**
+   * What the accounts' consoles say of themselves, once their user agreed (SPEC.md § 5.10): where it is kept (true:
+   * MemoryTelemetryStore; `SqliteTelemetryStore` of `lantern-protocol/node` in a file). `app.telemetry` gives it to
+   * this server's own pages.
+   */
+  telemetry?: TelemetryStore | true;
+  /**
+   * The sections the server wants, every use it makes of them (none by default: telemetry is then off), its size and
+   * how long it is kept; `app.telemetry.setSettings()` changes them while the server runs.
+   */
+  telemetrySettings?: Partial<TelemetrySettings>;
+  /**
+   * What the rankings are called, by kind (`most-played`, `rising`, `most-installed`, `most-downloaded`), each a text or
+   * one by language: in English by default. A title says neither who nor how many (L-5.10-53).
+   */
+  rankingTitles?: Readonly<Record<string, LocalText>>;
   /**
    * Browsers (SPEC.md § 2.5): the origins whose pages may read this server (`https://app.example.org`: a scheme,
    * a host and a port, no path), or `["*"]` for every one. None by default: no origin is allowed until the owner

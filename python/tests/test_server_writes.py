@@ -10,7 +10,9 @@ import base64
 import hashlib
 import io
 import json
+import sqlite3
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -22,8 +24,21 @@ from lantern import e2e, schema
 from lantern._base import DocumentError
 from lantern.digest import format_digest
 from lantern.models import RatingCap
-from lantern.server import FileSaveStore, LanternApp, MemoryLibrary, MemorySaveStore, SaveLimits, ServerResponse
+from lantern.server import (
+    FileSaveStore,
+    LanternApp,
+    MemoryLibrary,
+    MemoryRequests,
+    MemorySaveStore,
+    RequestStore,
+    SaveLimits,
+    ServerResponse,
+    StoredRequest,
+)
 from lantern.server import app_requests as app_requests_module
+from lantern.server.http import ProblemError
+from lantern.server.sqlite_requests import SqliteRequests
+from lantern.uid import new_uid
 from test_server import problem
 from test_server_auth import call, doc
 from test_server_v05 import Reader, device
@@ -98,7 +113,8 @@ def raw_call(app: LanternApp, method: str, path: str, data: bytes, **options: An
 def test_the_handshake_offers_every_family(app: LanternApp) -> None:
     hello = doc(mira(app, "GET", "/.well-known/lantern"))
     assert schema.validate("handshake", hello) == []
-    assert all(v == 1 for v in hello["features"].values()), hello["features"]
+    later = {"companions"}  # a family of the draft that this server does not serve yet
+    assert {f for f, v in hello["features"].items() if v != 1} == later, hello["features"]
     limits = hello["limits"]
     assert (limits["save_body"], limits["save_size"], limits["saves_kept_per_title"]) == (8 << 20, 1 << 30, 10)
     anon = doc(call(app, "GET", "/.well-known/lantern"))["features"]
@@ -136,7 +152,7 @@ def test_sections(app: LanternApp) -> None:
     assert isinstance(lib, MemoryLibrary)
     with pytest.raises(ValueError):
         lib.add_section("", "Nothing", [])
-    bare = make_lantern(MemoryLibrary(families=("library",)), accounts=demo_accounts())
+    bare = make_lantern(MemoryLibrary(families=("library",)), accounts=demo_accounts(), telemetry=None)
     assert doc(call(bare, "GET", "/.well-known/lantern"))["features"]["sections"] == 0
     problem(call(bare, "GET", V1 + "/sections"), 404, "not_found")
 
@@ -625,6 +641,95 @@ def test_answering_requests_and_their_events(app: LanternApp) -> None:
     assert "event: request" not in other.text  # another platform's stream (L-18.2-1)
     for s in (stream, other):
         s.close()
+
+
+class PlainRequests:
+    """A RequestStore without `decide()`."""
+
+    def __init__(self) -> None:
+        kept = MemoryRequests()
+        self.requests, self.add, self.set_status = kept.requests, kept.add, kept.set_status
+        self.remove, self.forget = kept.remove, kept.forget
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite", "plain"])
+def test_answering_many_requests_at_once(kind: str, tmp_path: Path) -> None:
+    kinds: dict[str, Callable[[], RequestStore]] = {
+        "memory": MemoryRequests,
+        "sqlite": lambda: SqliteRequests(tmp_path / "requests.db"),
+        "plain": PlainRequests,
+    }
+    store = kinds[kind]()
+    app = LanternApp(MemoryLibrary(), uid=new_uid(), name="Shelf", requests=store)
+    assert app.hub is not None
+    for n in range(6):
+        who = f"device:{n % 2}"
+        store.add(StoredRequest(f"r{n}", who, "switch", f"010000000000{n}000", "open", "2026-12-24T10:00:00Z"))
+    app.answer_request("r5", "done")
+    seq, turn = app.hub.seq, app.hub.turn
+    said = app.answer_requests(["r3", "r0", "gone", "r5", "r3", "r1"], "declined", "Not this year")
+    assert [(r.id, r.status, r.reason) for r in said.answered] == [
+        (rid, "declined", "Not this year") for rid in ("r3", "r0", "r1")
+    ]
+    assert [(r.id, r.status) for r in said.final] == [("r5", "done")] and said.missing == ["gone"]
+    events = app.hub.after(seq)
+    assert [(e.event, e.scope, e.user, e.data["id"], e.data["status"]) for e in events] == [
+        ("request", "requests", "device:1", "r3", "declined"),
+        ("request", "requests", "device:0", "r0", "declined"),
+        ("request", "requests", "device:1", "r1", "declined"),
+    ]
+    assert app.hub.turn == turn + 1  # the streams are woken once for all of them
+    # Made again, it changes nothing and tells nobody
+    kept = store.requests()
+    again = app.answer_requests(["r3", "r0", "r1"], "done")
+    assert again.answered == [] and [r.id for r in again.final] == ["r3", "r0", "r1"]
+    assert store.requests() == kept and app.hub.after(events[-1].seq) == []
+    assert {r.id for r in kept if r.status == "open"} == {"r2", "r4"}
+    with pytest.raises(ProblemError) as refused:
+        app.answer_request("r3", "done")
+    assert refused.value.status == 409
+    with pytest.raises(ValueError):
+        app.answer_requests(["r2"], "maybe")
+    if isinstance(store, PlainRequests):  # it fails at the second: the first, decided, is told
+        decide = store.set_status
+
+        def fails(request_id: str, status: str, **said: str | None) -> StoredRequest | None:
+            if request_id == "r4":
+                raise OSError("disk full")
+            return decide(request_id, status, **said)
+
+        store.set_status = fails
+        with pytest.raises(OSError):
+            app.answer_requests(["r2", "r4"], "done")
+        assert [e.data["id"] for e in app.hub.after(events[-1].seq)] == ["r2"]
+    if isinstance(store, SqliteRequests):
+        store.close()
+
+
+def test_answers_survive_a_restart_and_are_all_or_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with SqliteRequests(tmp_path / "requests.db") as store:
+        app = LanternApp(MemoryLibrary(), uid=new_uid(), name="Shelf", requests=store)
+        assert app.hub is not None
+        for n in range(4):
+            store.add(StoredRequest(f"r{n}", "device:a", "switch", TITLE, "open", "2026-12-24T10:00:00Z"))
+        # The second write fails: the first is undone, and no event is sent
+        store._file.db.execute(
+            "CREATE TEMP TRIGGER full BEFORE UPDATE ON requests WHEN NEW.id = 'r1' "
+            "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        )
+        with pytest.raises(sqlite3.Error):
+            app.answer_requests(["r0", "r1", "r2"], "done")
+        assert {r.status for r in store.requests()} == {"open"} and app.hub.seq == 0
+        store._file.db.execute("DROP TRIGGER full")
+
+        def reads_all(user: str | None = None) -> list[StoredRequest]:
+            raise AssertionError("an answer reads every request")
+
+        monkeypatch.setattr(store, "requests", reads_all)
+        assert len(app.answer_requests(["r0", "r1", "r2"], "done").answered) == 3
+        assert app.answer_request("r3", "declined", "No") is not None
+    with SqliteRequests(tmp_path / "requests.db") as store:
+        assert [r.status for r in store.requests()] == ["done", "done", "done", "declined"]
 
 
 def test_open_requests_are_bounded(app: LanternApp, monkeypatch: pytest.MonkeyPatch) -> None:

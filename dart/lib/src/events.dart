@@ -37,6 +37,8 @@ const List<String> knownEvents = <String>[
   'save',
   'sync',
   'message',
+  'maintenance',
+  'turn',
   'shutdown',
 ];
 
@@ -88,7 +90,7 @@ final class ServerEvent {
   final String? id;
 
   /// `ready`, `library`, `request`, `pairing`, `save`, `sync`,
-  /// `message` or `shutdown`.
+  /// `message`, `maintenance` or `shutdown`.
   final String event;
 
   /// The document, with its `schema`; the fields this version does not know

@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from collections.abc import Callable, Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TypeVar
@@ -42,6 +44,7 @@ SCOPE_OF = {
     "requests": "requests",
     "admin": "admin",
     "admin.messages": "admin",
+    "admin.messages.image": "admin",
     "peers": "library",
     "deltas": "library",
     "sync": "sync.read",
@@ -50,7 +53,44 @@ SCOPE_OF = {
     "messages": "messages",
     "app_backups": "app_backups",
     "telemetry": "account",
+    "pickups": "pickups",
+    "queue": "library",
+    "offline": "library",
 }
+
+
+class Underway:
+    """What is being done with what the accounts have, so that what an account deleted leaves is erased after it.
+
+    A request reads its token, then writes. An account deleted in between would leave what the request writes to
+    whoever is given its name next (L-5.7-7). So the account goes first, which no request that starts later passes;
+    then settle() waits for those that had started, and only then is what is kept of it erased."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._open: dict[object, int] = {}
+
+    @contextmanager
+    def work(self) -> Iterator[None]:
+        """Something that reads whether an account is there, then writes for it. Nothing holds it back."""
+        this = object()
+        with self._changed:
+            self._open[this] = threading.get_ident()
+        try:
+            yield
+        finally:
+            with self._changed:
+                del self._open[this]
+                self._changed.notify_all()
+
+    def settle(self) -> None:
+        """Returns once all the work open now, but this thread's own, has ended; what starts meanwhile is let be."""
+        me = threading.get_ident()
+        with self._changed:
+            before = {this for this, thread in self._open.items() if thread != me}
+            self._changed.wait_for(lambda: before.isdisjoint(self._open))
+
+
 #: How long an invitation may live (SPEC.md § 5.5), and how many may wait at once.
 INVITATION_DAYS = 30
 INVITATIONS_LIMIT = 1000
@@ -65,6 +105,7 @@ CORS_HEADERS = (
     "Signature-Input",
     "Accept-Schema",
     "Lantern-Platform",
+    "Lantern-Queue",
     "Lantern-Save-Kind",
     "Lantern-Save-Slot",
     "Lantern-Game-Version",
@@ -94,6 +135,7 @@ CORS_EXPOSED = (
     "Deprecation",
     "Sunset",
     "Link",
+    "Lantern-Pace",
 )
 CORS_MAX_AGE = 600
 #: What an address names by a SHA-256 never changes (SPEC.md § 14, L-14-5).
@@ -116,6 +158,8 @@ T = TypeVar("T")
 ACCOUNT_FAMILIES = (
     "admin",
     "admin.messages",
+    "admin.messages.image",
+    "messages.image",
     "sign_out",
     "sync",
     "sync.write",
@@ -127,6 +171,8 @@ ACCOUNT_FAMILIES = (
     "messages",
     "app_backups",
     "telemetry",
+    "pickups",
+    "offline",
 )
 Handler = Callable[[ServerRequest, Account, Sequence[str]], ServerResponse]
 
@@ -145,6 +191,8 @@ ROUTES = (
     Route(("files", "{}"), ("GET", "HEAD"), "library", "file"),
     Route(("changes",), ("GET", "HEAD"), "changes", "changes"),  # with wait, a long poll: family events
     Route(("events",), ("GET",), "events", "events"),
+    Route(("queue",), ("GET", "HEAD", "DELETE"), "queue", "queue"),
+    Route(("queue", "pass"), ("PUT",), "queue", "queue_pass"),
     Route(("grants", "sha256", "{}"), ("GET", "HEAD"), "peers", "grant"),
     Route(("chunks", "sha256", "{}"), ("GET", "HEAD"), "deltas", "chunk_index"),
     Route(("sync",), ("GET", "HEAD"), "sync", "sync_overview"),
@@ -175,10 +223,20 @@ ROUTES = (
     Route(("telemetry",), ("GET", "HEAD", "DELETE"), "telemetry", "telemetry"),
     Route(("telemetry", "{}", "{}"), ("GET", "HEAD", "PUT", "DELETE"), "telemetry", "telemetry_one"),
     Route(("telemetry", "{}", "{}", "{}"), ("DELETE",), "telemetry", "telemetry_choice"),
+    Route(("pickups",), ("GET", "HEAD", "POST"), "pickups", "pickups"),
+    Route(("pickups", "consoles"), ("GET", "HEAD"), "pickups", "pickup_consoles"),
+    Route(("pickups", "consoles", "current"), ("PUT",), "pickups", "pickup_accept"),
+    Route(("pickups", "{}"), ("DELETE",), "pickups", "pickup_withdraw"),
+    Route(("pickups", "{}", "state"), ("PUT",), "pickups", "pickup_state"),
+    Route(("offline",), ("GET", "HEAD"), "offline", "offline"),
+    Route(("offline", "files", "{}"), ("GET", "HEAD"), "offline", "offline_files"),
+    Route(("offline", "withdrawn"), ("GET", "HEAD"), "offline", "offline_withdrawn"),
+    Route(("offline", "card"), ("PUT", "DELETE"), "offline", "offline_card"),
     Route(("requests",), ("GET", "HEAD", "POST"), "requests", "requests"),
     Route(("requests", "{}"), ("DELETE",), "requests", "request_delete"),
     Route(("server", "icon", "{}"), ("GET", "HEAD"), "icon", "server_icon"),
     Route(("account",), ("GET", "HEAD"), "account", "account"),
+    Route(("account",), ("PATCH",), "messages", "account_update"),
     Route(("account", "devices"), ("GET", "HEAD"), "account.read", "account_devices"),
     Route(("account", "devices", "current"), ("PATCH",), "account", "account_device_update"),
     Route(("account", "devices", "current"), ("DELETE",), "sign_out", "account_sign_out"),
@@ -186,7 +244,11 @@ ROUTES = (
     Route(("messages",), ("GET", "HEAD", "POST"), "messages", "messages"),
     Route(("messages", "read"), ("POST",), "messages", "messages_read"),
     Route(("messages", "{}"), ("DELETE",), "messages", "message_delete"),
+    Route(("messages", "{}", "answer"), ("PUT",), "messages", "message_answer"),
+    Route(("messages", "images", "{}"), ("GET", "HEAD"), "messages.image", "message_image"),
     Route(("admin", "messages"), ("GET", "HEAD", "POST"), "admin.messages", "admin_messages"),
+    Route(("admin", "messages", "{}", "recipients"), ("GET", "HEAD"), "admin.messages", "admin_message_recipients"),
+    Route(("admin", "messages", "images", "{}"), ("PUT",), "admin.messages.image", "admin_message_image"),
     Route(("pairing",), ("POST",), "pairing", "pair_start"),
     Route(("pairing", "{}"), ("GET",), "pairing", "pair_poll"),
     Route(("admin", "users"), ("GET", "HEAD", "POST"), "admin", "admin_users"),

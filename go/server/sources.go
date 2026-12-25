@@ -62,7 +62,8 @@ type CheatInput struct {
 
 // SectionSource is the family `sections` (SPEC.md § 6.5): the shelves the library curates.
 type SectionSource interface {
-	// Sections are every shelf, its title in the best of languages it has. The server leaves out the apps a
+	// Sections are every shelf, its title in the best of languages it has. A ranking (lantern.RankingKinds) is not one to
+	// give here: the server makes them, of what its telemetry's users agreed to. The server leaves out the apps a
 	// caller does not see (another platform, a rating cap) and the shelves left empty.
 	Sections(ctx context.Context, languages []string) ([]lantern.Section, error)
 }

@@ -235,6 +235,19 @@ func TestEventsStream(t *testing.T) {
 	}
 }
 
+// Heartbeat is the longest silence a client may see, so the line leaves before it, not at it. 20 seconds and not the
+// least of 5, so that a slow machine keeps some seconds of margin. L-18.1-6
+func TestAHeartbeatLeavesBeforeItsLimit(t *testing.T) {
+	t.Parallel()
+	w := newWatch(t, server.Options{Events: &server.EventOptions{Heartbeat: 20, Wait: 30}})
+	started := time.Now()
+	s, _ := w.ready("et_lea", "/events")
+	beat, ok := s.next(40 * time.Second)
+	if silence := time.Since(started); !ok || !beat.comment || silence >= 20*time.Second {
+		t.Errorf("after %s: %+v", silence, beat)
+	}
+}
+
 // L-18.1-3, L-18.3-1, L-18.3-2, L-18.3-3
 func TestEventsResumeAndLongPoll(t *testing.T) {
 	w := newWatch(t, server.Options{})

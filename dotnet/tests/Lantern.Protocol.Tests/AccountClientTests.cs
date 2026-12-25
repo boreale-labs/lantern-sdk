@@ -39,6 +39,7 @@ public sealed class AccountClientTests
             Requests = new MemoryRequests(),
             Activity = new MemoryActivity(),
             Messages = new MemoryMessages(),
+            MessageParts = new MessageParts(),
         });
         var client = new LanternClient(served.Url, transport, new ClientOptions { Platform = "switch" });
         client.SetToken("et_demo");
@@ -106,6 +107,136 @@ public sealed class AccountClientTests
         Assert.Equal([answer.Id], (await client.MessagesAsync()).Items.Select(m => m.Id));
         Assert.Equal(2, (await AllAsync(client.AllAdminMessagesAsync(new AdminMessagesOptions { User = "mira" }))).Count);
         Assert.Equal(2, (await client.AdminMessagesAsync()).Total);
+    }
+
+    [Fact]
+    public async Task ARichMessageFromTheClient()
+    {
+        using var transport = new HttpTransport();
+        var (served, client) = await StartAsync(transport);
+        await using var _ = served;
+        var picture = MessagePartsTests.Picture;
+        IReadOnlyList<MessageBlock> rich = [new TextBlock("list") { Items = [[new("One "), new("two", Bold: true)]] }.ToBlock()];
+        var image = await client.KeepMessageImageAsync(picture);
+        Assert.Equal(Digests.Sha256Hex(picture), image);
+        var made = await client.SendAdminMessageAsync(new AdminMessageCreate
+        {
+            Schema = 1,
+            ClientId = client.NewClientId(),
+            Body = RichMessages.PlainRich(rich)!,
+            Everyone = true,
+            Display = "banner",
+            Expires = "2099-01-01T00:00:00Z",
+            Rich = rich,
+            Image = new AdminMessageCreateImage { Sha256 = image },
+            Actions = [new MessageButton("answer") { Choices = [new("yes", "It works"), new("no", "Still broken")] }.ToAction()],
+        });
+        var mine = Assert.Single((await client.MessagesAsync()).Items);
+        Assert.Equal((made.Id, "- One two"), (mine.Id, mine.Body));
+        var shown = new Abilities { Actions = ["answer"] }.Show(mine);
+        Assert.Equal(("banner", true), (shown.Display, shown.Rich));
+        Assert.Equal([0], shown.Actions);
+        Assert.Equal(picture, await client.MessageImageAsync(mine.Image!));
+
+        await client.AnswerMessageAsync(mine.Id, "yes");
+        Assert.Equal("yes", MessageButton.Read((await client.MessagesAsync()).Items[0].Actions![0]).Chosen);
+        Assert.False(await client.SaySeenAsync([mine.Id])); // L-5.9-56
+        Assert.True((await client.ShareViewsAsync(true)).Views);
+        Assert.True(await client.SaySeenAsync([mine.Id, mine.Id]));
+        var whom = Assert.Single(await AllAsync(client.AllAdminMessageRecipientsAsync(mine.Id, new AdminList { PageSize = 1 })));
+        Assert.Equal(("mira", true, "yes"), (whom.User, whom.Views, whom.Answer!.Choice));
+        Assert.NotNull(whom.Seen);
+        Assert.Equal(1, (await client.AdminMessageRecipientsAsync(mine.Id)).Total);
+        Assert.False((await client.ShareViewsAsync(false)).Views);
+    }
+
+    // L-5.9-27: an older server would drop it in silence
+    [Fact]
+    public async Task TheClientSendsOnlyWhatTheServerAnnounces()
+    {
+        static (LanternClient, FakeTransport) Admin(JsonObject limits)
+        {
+            var transport = new FakeTransport(r => r.Method == "GET"
+                ? Say.Json(200, Say.Handshake(h => h["limits"] = limits.DeepClone()))
+                : throw new InvalidOperationException(r.Url));
+            var client = Shelf.Client(transport);
+            client.SetToken("et_secret");
+            return (client, transport);
+        }
+
+        var action = new MessageButton("link") { Url = "https://games.example.org/" }.ToAction();
+        var block = new TextBlock("paragraph") { Runs = [new("Hello")] }.ToBlock();
+        var image = new AdminMessageCreateImage { Sha256 = new string('0', 64) };
+        static AdminMessageCreate Note(string body = "Hello", string? level = null, string? display = null, string? expires = null,
+            MessageBlock[]? rich = null, AdminMessageCreateImage? image = null, MessageAction[]? actions = null) => new()
+            {
+                Schema = 1,
+                ClientId = "client-id-0000000001",
+                Body = body,
+                User = "lea",
+                Level = level,
+                Display = display,
+                Expires = expires,
+                Rich = rich,
+                Image = image,
+                Actions = actions,
+            };
+
+        async Task RefusedAsync(LanternClient client, params (string Field, AdminMessageCreate Message)[] all)
+        {
+            foreach (var (field, message) in all)
+            {
+                Assert.Equal(field, (await Assert.ThrowsAsync<DocumentException>(() => client.SendAdminMessageAsync(message))).Where);
+            }
+        }
+
+        var (older, first) = Admin(new JsonObject { ["message_size"] = 2048 });
+        await RefusedAsync(
+            older,
+            ("level", Note(level: "quiet")),
+            ("display", Note(display: "brief")),
+            ("rich", Note(rich: [block])),
+            ("image", Note(image: image)),
+            ("actions", Note(actions: [action])));
+        await Assert.ThrowsAsync<DocumentException>(() => older.KeepMessageImageAsync(MessagePartsTests.Picture));
+
+        var (some, second) = Admin(new JsonObject
+        {
+            ["message_rich"] = 1,
+            ["message_image"] = 65536,
+            ["message_displays"] = new JsonArray("list", "banner"),
+            ["message_actions"] = new JsonArray("answer"),
+        });
+        await RefusedAsync(
+            some,
+            ("rich", Note(rich: [block, block])),
+            ("body", Note("Hello!", rich: [block])),
+            ("expires", Note(display: "banner")),
+            ("display", Note(display: "poster", expires: "2099-01-01T00:00:00Z")),
+            ("actions", Note(actions: [action])));
+        foreach (var data in (byte[][])[[.. MessagePartsTests.Picture, .. new byte[65536]], [.. "GIF89a"u8]])
+        {
+            await Assert.ThrowsAsync<DocumentException>(() => some.KeepMessageImageAsync(data));
+        }
+
+        Assert.Single(first.Requests); // the handshake, and nothing else
+        Assert.Single(second.Requests);
+    }
+
+    [Fact]
+    public async Task MessagesAreSaidSeenAHundredAtOnce()
+    {
+        var transport = Shelf.Serve(r => Shelf.Path(r).EndsWith("/account", StringComparison.Ordinal)
+            ? Shelf.Doc("account", o => o["views"] = true)
+            : Shelf.None(204));
+        var client = Shelf.Client(transport);
+        client.SetToken("et_secret");
+        Assert.True(await client.SaySeenAsync([]));
+        Assert.Empty(transport.Requests);
+        Assert.True(await client.SaySeenAsync(Enumerable.Range(0, 150).Select(n => "m_" + n)));
+        var sent = transport.Requests.Where(r => r.Method == "POST").Select(r => Shelf.Body(r).AsObject()).ToList();
+        Assert.Equal([100, 50], sent.Select(d => d["seen"]!.AsArray().Count));
+        Assert.All(sent, d => Assert.False(d.ContainsKey("up_to")));
     }
 
     // L-5.8-8, L-5.8-9: true only when no access is left, and the token forgotten whatever the answer

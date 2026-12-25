@@ -4,6 +4,8 @@
 
 #include <lantern/sha256.hpp>
 
+#include "image_internal.hpp"
+
 namespace lantern
 {
 
@@ -72,19 +74,29 @@ std::optional<ImageShape> image_shape(std::span<const std::byte> data) noexcept
     return std::nullopt;
 }
 
+IconProblem detail::image_problem(
+    const SaidImage& said, std::span<const std::byte> data, std::size_t limit, ImageShape& shape) noexcept
+{
+    if (data.size() != said.size || data.size() > limit)
+        return IconProblem::size;
+    if (Sha256::of(data) != said.sha256)
+        return IconProblem::sha256;
+    const auto found = image_shape(data);
+    if (!found || found->type != said.type)
+        return IconProblem::type;
+    shape = *found;
+    return found->animated ? IconProblem::animated : IconProblem::none;
+}
+
 IconProblem icon_problem(const ServerIcon& icon, std::span<const std::byte> data) noexcept
 {
-    if (data.size() != icon.size || data.size() > icon_limit)
-        return IconProblem::size;
-    if (Sha256::of(data) != icon.sha256)
-        return IconProblem::sha256;
-    const auto shape = image_shape(data);
-    if (!shape || shape->type != icon.type)
-        return IconProblem::type;
-    if (shape->animated)
-        return IconProblem::animated;
-    if (shape->width != shape->height || shape->width != icon.width || shape->width < icon_min_side
-        || shape->width > icon_max_side)
+    ImageShape shape;
+    if (const IconProblem problem
+        = detail::image_problem({ icon.size, icon.sha256, icon.type }, data, icon_limit, shape);
+        problem != IconProblem::none)
+        return problem;
+    if (shape.width != shape.height || shape.width != icon.width || shape.width < icon_min_side
+        || shape.width > icon_max_side)
         return IconProblem::dimensions;
     return IconProblem::none;
 }

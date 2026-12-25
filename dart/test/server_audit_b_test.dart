@@ -17,7 +17,7 @@ import '../example/_demo_library.dart';
 
 const String _pairing = '$demoBase/v1/pairing';
 
-/// Tokens whose `find` waits for [gate]: the point where a call to the server
+/// Tokens whose second `revoke` waits for [gate]: the point where a call to the server
 /// can slip in between two steps of another.
 final class _SlowTokens implements Tokens {
   final MemoryTokens inner = MemoryTokens();
@@ -29,23 +29,24 @@ final class _SlowTokens implements Tokens {
       inner.insert(hash, record);
 
   @override
-  Future<TokenRecord?> find(String hash) async {
-    final g = gate;
-    // The caller's own token is not what the test holds back
-    if (g != null && hash != tokenHash('tok_root')) {
-      if (!reached.isCompleted) {
-        reached.complete();
-      }
-      await g.future;
-    }
-    return inner.find(hash);
-  }
+  Future<TokenRecord?> find(String hash) async => inner.find(hash);
 
   @override
   Future<List<(String, TokenRecord)>> list() async => inner.list();
 
   @override
-  Future<bool> revoke(String hash) async => inner.revoke(hash);
+  Future<bool> revoke(String hash) async {
+    final g = gate;
+    // The devices go first, then the tokens of the table of pairings: those are
+    // gone already, and are what the test holds back
+    if (g != null && inner.find(hash) == null) {
+      if (!reached.isCompleted) {
+        reached.complete();
+      }
+      await g.future;
+    }
+    return inner.revoke(hash);
+  }
 
   @override
   Future<TokenRecord?> update(

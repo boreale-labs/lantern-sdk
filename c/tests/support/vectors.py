@@ -57,6 +57,267 @@ def request_fields(request):
     ])
 
 
+DISPLAYS = ["list", "brief", "banner", "poster"]
+ACTIONS = ["open_title", "open_homebrew", "get_title", "open_screen", "answer", "link"]
+SCREENS = ["updates", "downloads", "requests", "account", "telemetry"]
+
+
+def telemetry(lines, vectors):
+    """§ 5.10: the minutes of a week, what to ask and to send, the documents and the entries (telemetry.json)."""
+    sections = ["system", "apps", "homebrew", "play"]
+    uses = ["view", "statistics", "messages", "rankings", "downloads", "history"]
+
+    def text(value):
+        return c_string(json.dumps(value, separators=(",", ":")))
+
+    def bits(chosen, names):
+        return sum(1 << names.index(name) for name in chosen)
+
+    def yes(value):
+        return "true" if value else "false"
+
+    def choice(value):
+        if value is None:
+            return "{ 0, 0, 0, false, 0, 0 }"
+        history = "history" in value["uses"]
+        days = value.get("history_days", 0)
+        return (
+            f"{{ sizeof(lantern_telemetry_choice), {bits(value['sections'], sections)}, {bits(value['uses'], uses)}, "
+            f"{yes(history and days is None)}, {days or 0 if history else 0}, {value.get('rankings_accounts') or 0} }}"
+        )
+
+    lines.append("typedef struct minutes_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* document;")
+    lines.append("    const char* title_id;")
+    lines.append("    const char* week;")
+    lines.append("    bool known;")
+    lines.append("    uint64_t minutes;")
+    lines.append("    bool whole;")
+    lines.append("} minutes_case;")
+    lines.append("static const minutes_case minutes_cases[] = {")
+    for case in vectors["minutes"]:
+        lines.append(
+            f"    {{ {c_string(case['name'])}, {text(vectors['sent'][case['document']])}, {c_string(case['title_id'])}, "
+            f"{c_string(case['week'])}, {yes(case['minutes'] is not None)}, {case['minutes'] or 0}, {yes(case['whole'])} }},"
+        )
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct telemetry_plan_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* handshake;")
+    lines.append("    const char* agreed; /* NULL: never asked */")
+    lines.append("    lantern_telemetry_choice ask; /* a struct_size of 0: nothing */")
+    lines.append("    lantern_telemetry_choice send;")
+    lines.append("} telemetry_plan_case;")
+    lines.append("static const telemetry_plan_case telemetry_plan_cases[] = {")
+    for case in vectors["plans"]:
+        limits = {
+            "telemetry_history_days": case["history_days"],
+            "rankings_accounts": case["rankings_accounts"],
+        }
+        hello = {
+            "schema": 1,
+            "uid": "6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14",
+            "name": "Living room shelf",
+            "base": "/api/lantern",
+            "versions": [1],
+            "platforms": ["switch"],
+            "account": {"state": "active", "scopes": ["account"], "bound": False},
+            "features": {"library": 1, "telemetry": 1},
+            "telemetry": case["telemetry"],
+            "limits": {name: value for name, value in limits.items() if value is not None},
+        }
+        agreed = "NULL"
+        if case["agreed"] is not None:
+            agreed = text({"schema": 1, "consent": "Zk3vQ0s1T9bXhR7mWc2LpA", **case["agreed"]})
+        lines.append(
+            f"    {{ {c_string(case['name'])}, {text(hello)}, {agreed}, {choice(case['ask'])}, {choice(case['send'])} }},"
+        )
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct telemetry_document_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* document;")
+    lines.append("    bool good;")
+    lines.append("} telemetry_document_case;")
+    lines.append("static const telemetry_document_case telemetry_document_cases[] = {")
+    for case in vectors["documents"]:
+        lines.append(f"    {{ {c_string(case['name'])}, {text(case['document'])}, {yes('kept' in case)} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct telemetry_entry_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* entry;")
+    lines.append("    size_t uses;")
+    lines.append("    size_t sections;")
+    lines.append("} telemetry_entry_case;")
+    lines.append("static const telemetry_entry_case telemetry_entry_cases[] = {")
+    for case in vectors["entries"]:
+        entry = case["entry"]
+        lines.append(f"    {{ {c_string(case['name'])}, {text(entry)}, {len(entry['uses'])}, {len(entry['sections'])} }},")
+    lines.append("};")
+    lines.append("")
+
+
+def transfers(lines, vectors):
+    """§ 6.7 and § 5.10: what a client reads of Lantern-Pace, and what slows its downloads (transfers.json)."""
+    causes = ["network", "limited", "busy", "cold", "processing", "storage"]
+    week = c_string("2026-W52")
+
+    def download(value):
+        spent = ", ".join(str(value["spent"].get(cause, 0) * 1000) for cause in causes)
+        link = ["", "wifi", "wired"].index(value.get("link", ""))
+        storage = ["", "internal", "card"].index(value.get("storage", ""))
+        bars = f"true, {value['bars']}" if "bars" in value else "false, 0"
+        return f"{{ {value['bytes']}, {value['seconds'] * 1000}, {{ {spent} }}, {week}, {link}, {storage}, {bars} }}"
+
+    def group(value):
+        slowed = ", ".join(str(value["slowed_by"].get(cause, 0)) for cause in causes)
+        return (
+            f"{{ {c_string(value.get('link', ''))}, {c_string(value.get('storage', ''))}, {value.get('bars', -1)}, "
+            f"{value['downloads']}, {value['rate']}, {{ {slowed} }} }}"
+        )
+
+    lines.append("typedef struct pace_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* header; /* NULL: absent */")
+    lines.append("    lantern_pace reads;")
+    lines.append("} pace_case;")
+    lines.append("static const pace_case pace_cases[] = {")
+    for case in vectors["pace"]:
+        header = "NULL" if case["value"] is None else c_string(case["value"])
+        reads = case["reads"] or {}
+        word = ["", "limited", "busy", "cold"].index(reads.get("word", ""))
+        on = ["", "account", "device"].index(reads.get("on", ""))
+        lines.append(f"    {{ {c_string(case['name'])}, {header}, {{ {word}, {on}, {reads.get('for', 0)} }} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct cause_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    lantern_measured_download download;")
+    lines.append("    lantern_slow_cause cause; /* -1: none */")
+    lines.append("} cause_case;")
+    lines.append("static const cause_case cause_cases[] = {")
+    for case in vectors["causes"]:
+        cause = -1 if case["cause"] is None else causes.index(case["cause"])
+        lines.append(f"    {{ {c_string(case['name'])}, {download(case['download'])}, {cause} }},")
+    lines.append("};")
+    lines.append("")
+    most = max(len(case["downloads"]) for case in vectors["sections"])
+    groups = max(len(case["groups"]) for case in vectors["sections"])
+    lines.append("typedef struct transfer_group")
+    lines.append("{")
+    lines.append("    const char* link;")
+    lines.append("    const char* storage;")
+    lines.append("    int bars; /* -1: none */")
+    lines.append("    uint64_t downloads;")
+    lines.append("    uint64_t rate;")
+    lines.append("    uint64_t slowed_by[LANTERN_SLOW_CAUSES];")
+    lines.append("} transfer_group;")
+    lines.append("typedef struct transfers_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    size_t download_count;")
+    lines.append(f"    lantern_measured_download downloads[{most}];")
+    lines.append("    size_t group_count;")
+    lines.append(f"    transfer_group groups[{groups}];")
+    lines.append("} transfers_case;")
+    lines.append("static const transfers_case transfers_cases[] = {")
+    empty = "{ 0, 0, { 0, 0, 0, 0, 0, 0 }, NULL, 0, 0, false, 0 }"
+    nothing = "{ NULL, NULL, 0, 0, 0, { 0, 0, 0, 0, 0, 0 } }"
+    for case in vectors["sections"]:
+        downloads = ", ".join([download(one) for one in case["downloads"]] or [empty])
+        wanted = ", ".join([group(one) for one in case["groups"]] or [nothing])
+        lines.append(
+            f"    {{ {c_string(case['name'])}, {len(case['downloads'])}, {{ {downloads} }}, "
+            f"{len(case['groups'])}, {{ {wanted} }} }},"
+        )
+    lines.append("};")
+    lines.append("")
+
+
+def messages(lines, vectors, problems):
+    """§ 5.9: what a message holds beyond its text (messages.json), each in a message of the server."""
+    def document(**members):
+        message = {"schema": 1, "id": "m_61", "from": "server", "created": "2026-12-22T18:00:00Z", "body": "x", "level": "info"}
+        return c_string(json.dumps(dict(message, **members), separators=(",", ":")))
+
+    def bits(chosen, names):
+        return sum(1 << names.index(name) for name in chosen if name in names)
+
+    def yes(value):
+        return "true" if value else "false"
+
+    lines.append("typedef struct rich_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* message;")
+    lines.append("    const char* plain; /* NULL: a reader shows `body` */")
+    lines.append("} rich_case;")
+    lines.append("static const rich_case rich_cases[] = {")
+    for case in vectors["rich"]:
+        if case["readable"] and case["plain"] is None:
+            continue  # what a server alone refuses
+        plain = "NULL" if case["plain"] is None else c_string(case["plain"])
+        lines.append(f"    {{ {c_string(case['name'])}, {document(rich=case['rich'])}, {plain} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct link_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* url;")
+    lines.append("    const char* host; /* NULL: no button */")
+    lines.append("} link_case;")
+    lines.append("static const link_case link_cases[] = {")
+    for case in vectors["links"]:
+        host = "NULL" if case["host"] is None else c_string(case["host"])
+        lines.append(f"    {{ {c_string(case['name'])}, {c_string(case['url'])}, {host} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct shown_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* message;")
+    lines.append("    lantern_message_abilities client;")
+    lines.append("    lantern_shown_message shown;")
+    lines.append("} shown_case;")
+    lines.append("static const shown_case shown_cases[] = {")
+    for case in vectors["shown"]:
+        client, shown = case["client"], case["shown"]
+        places = shown["actions"]
+        places = ", ".join(str(place) for place in places + [0] * (3 - len(places)))
+        lines.append(f"    {{ {c_string(case['name'])}, {document(**case['message'])},")
+        lines.append(f"        {{ sizeof(lantern_message_abilities), {bits(client['actions'], ACTIONS)}, "
+                     f"{bits(client['screens'], SCREENS)}, {bits([client['most']], DISPLAYS)}, "
+                     f"{yes(client['opening'])}, {yes(client['playing'])} }},")
+        lines.append(f"        {{ sizeof(lantern_shown_message), {c_string(shown['level'])}, {yes(shown['badge'])}, "
+                     f"{bits([shown['display']], DISPLAYS)}, {yes(shown['text'] == 'rich')}, {{ {places} }}, "
+                     f"{len(shown['actions'])}, {yes(shown['stop'])} }} }},")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct message_image_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* message; /* whose image it is */")
+    lines.append("    const char* data; /* hex */")
+    lines.append("    lantern_icon_problem problem;")
+    lines.append("} message_image_case;")
+    lines.append("static const message_image_case message_image_cases[] = {")
+    for case in vectors["images"]:
+        image = dict(case["image"], url=f"/api/lantern/v1/messages/images/{case['image']['sha256']}")
+        lines.append(f"    {{ {c_string(case['name'])}, {document(image=image)}, "
+                     f"{c_string(base64.b64decode(case['data']).hex())}, LANTERN_ICON_{problems[case['problem']]} }},")
+    lines.append("};")
+    lines.append("")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--spec", required=True)
@@ -307,6 +568,38 @@ def main():
     for r in saves["refused"]:
         lines.append(f"    {{ {c_string(r['name'])}, {c_string(r['backup'] or '')}, {c_string(r['operation'])}, "
                      f"{c_string(r['save_key'])}, {c_string(r['sha256'])} }},")
+        assert r["opens"] is False
+    lines.append("};")
+    # An app's own backups (§ 9.5): the same, each under its homebrew's id
+    app_backups = json.loads((vectors / "app-backups.json").read_text(encoding="utf-8"))
+    lines.append("typedef struct app_backup_case")
+    lines.append("{")
+    lines.append("    const char* homebrew;")
+    lines.append("    backup_case sealed; /* archive: the content */")
+    lines.append("} app_backup_case;")
+    lines.append("static const app_backup_case app_backup_cases[] = {")
+    for b in app_backups["backups"]:
+        content = b["content"]
+        if isinstance(content, str):
+            text, size = c_string(content), len(content) // 2
+        else:
+            text, size = "NULL", content["size"]
+        lines.append(f"    {{ {c_string(b['homebrew'])}, {{ {c_string(b['name'])}, {c_string(b['save_key'])}, "
+                     f"{c_string(b['file_key'])}, {c_string(b['wrap_nonce'])}, {text}, {size}U, "
+                     f"{c_string(b['header'])}, {b['size']}U, {c_string(b['sha256'])}, "
+                     f"{c_string(b.get('encrypted', ''))} }} }},")
+    lines.append("};")
+    lines.append("typedef struct refused_app_backup")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* save_key;")
+    lines.append("    const char* homebrew;")
+    lines.append("    const char* data;")
+    lines.append("} refused_app_backup;")
+    lines.append("static const refused_app_backup refused_app_backups[] = {")
+    for r in app_backups["refused"]:
+        lines.append(f"    {{ {c_string(r['name'])}, {c_string(r['save_key'])}, {c_string(r['homebrew'])}, "
+                     f"{c_string(r['data'])} }},")
         assert r["opens"] is False
     lines.append("};")
     lines.append("typedef struct phrase_case")
@@ -608,6 +901,9 @@ def main():
                      f"{hex_of(case['data'])}, LANTERN_ICON_{problems[case['problem']]} }},")
     lines.append("};")
     lines.append("")
+    messages(lines, json.loads((vectors / "messages.json").read_text(encoding="utf-8")), problems)
+    telemetry(lines, json.loads((vectors / "telemetry.json").read_text(encoding="utf-8")))
+    transfers(lines, json.loads((vectors / "transfers.json").read_text(encoding="utf-8")))
     lines.append("#endif")
     lines.append("")
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")

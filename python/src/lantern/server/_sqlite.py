@@ -79,6 +79,11 @@ class SqliteFile:
         with self.lock:
             self.db.close()
 
+    def empty_log(self) -> None:
+        """What was erased leaves the write-ahead log too; another connection that reads puts it off, no more."""
+        with self.lock:
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
     @contextlib.contextmanager
     def snapshot(self) -> Iterator[sqlite3.Connection]:
         """A consistent read, without the write lock: what is read is one state of the file, and writers

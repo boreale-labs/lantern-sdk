@@ -1,0 +1,9 @@
+Lantern demo library
+base Frostline Tales
+update Frostline Tales
+dlc Frostline Tales: Harbor Pack
+base Glacier Post
+base Moss & Ember
+base Paper Comets
+base Quiet Orchard
+base Tidewalker

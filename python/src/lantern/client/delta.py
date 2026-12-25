@@ -140,12 +140,16 @@ def range_headers(start: int, end: int) -> dict[str, str]:
 
 def check_range(status: int, headers: Headers, *, start: int, end: int, size: int, sha256: str, what: str) -> None:
     """An answer to a request for `start`-`end`: 206 of exactly that range of a file of `size` bytes, whose
-    `Repr-Digest`, if sent, is the document's. UnexpectedResponse otherwise (a server that sends the whole
-    file for a range is not read further: L-22.3-3)."""
-    if status != 206:
+    `Repr-Digest`, if sent, is the document's. A 200 is as good for a range that is the whole file (RFC 9110
+    § 14.2). UnexpectedResponse otherwise (a server that sends the whole file for a part of it is not read
+    further: L-22.3-3)."""
+    whole = status == 200 and start == 0 and end == size - 1
+    if status != 206 and not whole:
         raise UnexpectedResponse(f"{what}: status {status} for bytes={start}-{end}", status)
     m = _CONTENT_RANGE.match(headers.get("Content-Range") or "")
-    if not m or (int(m.group(1)), int(m.group(2)), int(m.group(3))) != (start, end, size):
+    if whole:
+        pass
+    elif not m or (int(m.group(1)), int(m.group(2)), int(m.group(3))) != (start, end, size):
         raise UnexpectedResponse(
             f"{what}: Content-Range {headers.get('Content-Range')!r}, asked bytes {start}-{end}/{size}", status
         )

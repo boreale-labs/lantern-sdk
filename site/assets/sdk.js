@@ -1,82 +1,50 @@
-// The SDK page: the language chosen in an example's tabs is kept (in this browser only) and followed by the other
-// examples and by the tables, whose column of that language is tinted. The picker (hidden until here) sets it too, and
-// ?lang=python in the address chooses it. Without script the tabs and tables work as they are.
+// The language the visitor codes in: picked in the opening or in any group of tabs, it is kept (in this browser only)
+// and followed by every other group, on every page of the site; ?lang=python in the address chooses it, so a page
+// can be shared as one sees it. In the scene, its lantern shines more. Without script the tabs work on their own.
 'use strict';
 
 (function () {
   const KEY = 'lantern-sdk-language';
-  const main = document.querySelector('main');
-  if (!main) return;
-  let stored = '';
-  try { stored = localStorage.getItem(KEY) || ''; } catch (e) { stored = ''; }
+  const radios = Array.from(document.querySelectorAll('.tabs > input[data-lang]'));
+  const picks = Array.from(document.querySelectorAll('[data-pick]'));
+  const lanterns = document.querySelectorAll('[data-lantern]');
+  const known = (language) => radios.some((radio) => radio.dataset.lang === language);
+  let chosen = '';
 
-  const buttons = main.querySelectorAll('.picker [data-pick]');
-  const known = (language) => !!language && !!main.querySelector('[data-pick="' + CSS.escape(language) + '"], .tabs input[data-lang="' + CSS.escape(language) + '"]');
+  const light = (language) => { for (const one of lanterns) one.classList.toggle('lit', one.dataset.lantern === language); };
 
   function pick(language, remember) {
-    main.dataset.pick = language;
-    for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.pick === language));
-    for (const group of main.querySelectorAll('.tabs')) {
-      const radio = group.querySelector('input[data-lang="' + CSS.escape(language) + '"]');
-      if (radio) radio.checked = true;
+    chosen = language;
+    for (const radio of radios) if (radio.dataset.lang === language) radio.checked = true;
+    for (const link of picks) {
+      if (link.dataset.pick === language) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
     }
-    if (remember) {
-      try { localStorage.setItem(KEY, language); } catch (e) { /* kept for this visit only */ }
-      try {
-        const url = new URL(location.href);
-        url.searchParams.set('lang', language);
-        history.replaceState(null, '', url);
-      } catch (e) { /* the address stays as it is */ }
-    }
+    light(language);
+    if (!remember) return;
+    try { localStorage.setItem(KEY, language); } catch (e) { /* kept for this page only */ }
+    const url = new URL(location.href);
+    url.searchParams.set('lang', language);
+    history.replaceState(history.state, '', url);
   }
 
-  for (const radio of main.querySelectorAll('.tabs input[data-lang]')) {
-    radio.addEventListener('change', () => { if (radio.checked) pick(radio.dataset.lang, true); });
+  for (const radio of radios) {
+    radio.addEventListener('change', () => {
+      // The groups above change height too: what was pressed stays under the finger.
+      const before = radio.getBoundingClientRect().top;
+      pick(radio.dataset.lang, true);
+      window.scrollBy({ top: radio.getBoundingClientRect().top - before, behavior: 'instant' });
+    });
   }
-  for (const button of buttons) button.addEventListener('click', () => pick(button.dataset.pick, true));
-  const picker = main.querySelector('.picker');
-  if (picker) picker.hidden = false;
-  let asked = '';
-  try { asked = new URL(location.href).searchParams.get('lang') || ''; } catch (e) { asked = ''; }
+  for (const link of picks) {
+    link.addEventListener('click', () => pick(link.dataset.pick, true));
+    link.addEventListener('pointerenter', () => light(link.dataset.pick));
+    link.addEventListener('pointerleave', () => light(chosen));
+  }
+
+  const asked = new URL(location.href).searchParams.get('lang') || '';
+  let stored = '';
+  try { stored = localStorage.getItem(KEY) || ''; } catch (e) { stored = ''; }
   if (known(asked)) pick(asked, false);
   else if (known(stored)) pick(stored, false);
-
-  // On a phone the page is long: the parity, the calls and the examples start folded under their title, which is
-  // the button that opens them. A link that leads inside one (the sub-navigation, an address with a #) opens it.
-  // Without script, or on a wide screen, everything is shown.
-  const narrow = window.matchMedia('(max-width: 600px)');
-  const folds = [];
-  for (const id of ['parity', 'calls', 'examples']) {
-    const section = document.getElementById(id);
-    const head = section && section.querySelector('.section-head');
-    const title = head && head.querySelector('h2');
-    if (!title) continue;
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'fold-title';
-    button.append(...title.childNodes);
-    title.append(button);
-    const rest = Array.from(section.children).filter((el) => el !== head);
-    const lede = Array.from(head.children).filter((el) => el !== title);
-    const set = (open) => {
-      button.setAttribute('aria-expanded', String(open));
-      for (const el of rest.concat(lede)) el.hidden = !open;
-    };
-    button.addEventListener('click', () => set(button.getAttribute('aria-expanded') !== 'true'));
-    folds.push({ section, set });
-  }
-  const apply = () => {
-    for (const fold of folds) {
-      fold.section.classList.toggle('folds', narrow.matches);
-      fold.set(!narrow.matches || (!!location.hash && fold.section.querySelector(':target') !== null));
-    }
-  };
-  const openFor = () => {
-    const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-    for (const fold of folds) if (narrow.matches && target && fold.section.contains(target)) fold.set(true);
-    if (target && narrow.matches) target.scrollIntoView();
-  };
-  narrow.addEventListener('change', apply);
-  window.addEventListener('hashchange', openFor);
-  apply();
-  openFor();
 })();

@@ -6,7 +6,7 @@ use super::admin::json;
 use super::{AdminList, Call, Client, Error, Result, SCHEMA, Transport, document};
 use crate::generated::models::{
     AccountActivity, AccountDetails, AccountDevice, AccountDeviceUpdate, AccountDevices,
-    ActivityItem, ClientApp,
+    AccountUpdate, ActivityItem, ClientApp,
 };
 use crate::limits::NAME;
 use crate::problem::ProblemKind;
@@ -41,6 +41,29 @@ impl<T: Transport> Client<T> {
     /// elsewhere or expired: offer to pair again.
     pub fn account(&mut self) -> Result<AccountDetails> {
         let reply = self.send(&Call::get("account", "/account"))?;
+        document(&reply.body, "account")
+    }
+
+    /// Says whether the account agrees to tell which messages it saw (`views` in
+    /// [`account`](Self::account), `false` at first). Ask its user as for
+    /// telemetry, naming it, and take no other agreement for it (L-5.9-54,
+    /// L-5.9-55). `false` erases what the server kept.
+    ///
+    /// # Errors
+    ///
+    /// `403` for `true` on a server without `limits.message_views`, or any error
+    /// of the exchange.
+    pub fn share_views(&mut self, share: bool) -> Result<AccountDetails> {
+        let change = AccountUpdate {
+            schema: SCHEMA,
+            views: share,
+            ..AccountUpdate::default()
+        };
+        let mut call = Call::get("account", "/account");
+        call.method = "PATCH";
+        call.body = Some(json(&change)?);
+        call.json_body = true;
+        let reply = self.send(&call)?;
         document(&reply.body, "account")
     }
 
@@ -113,6 +136,10 @@ impl<T: Transport> Client<T> {
     /// own to erase too.
     #[must_use = "false says that the access may still exist on the server"]
     pub fn sign_out(&mut self) -> bool {
+        if self.holds(Some("account")).is_some() {
+            // It may be over: the user asks, and the token is about to be forgotten.
+            let _ = self.handshake();
+        }
         let asked = self.admin_delete("sign-out", "/account/devices/current", Vec::new());
         self.token = None;
         self.key = None;

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-create.json",
+  "title": "Games to leave for consoles",
+  "description": "POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "client_id": {
+      "$ref": "common.json#/$defs/client_id"
+    },
+    "platform": {
+      "$ref": "common.json#/$defs/served_platform"
+    },
+    "title_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/id"
+      }
+    },
+    "consoles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/opaque"
+      }
+    },
+    "all": {
+      "const": true
+    }
+  },
+  "required": [
+    "schema",
+    "client_id",
+    "platform",
+    "title_ids"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "consoles"
+      ]
+    },
+    {
+      "required": [
+        "all"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/title_ids_of_platform"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/companions.json",
+  "title": "A server's companions",
+  "description": "GET <base>/v1/companions (SPEC.md § 26.1).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "common.json#/$defs/companion"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "items"
+  ]
+}

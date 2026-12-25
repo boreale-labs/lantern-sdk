@@ -50,13 +50,22 @@ void append_number(String& out, std::int64_t value)
     out.append(buffer.data(), result.ptr);
 }
 
-// The components a request covers, in § 5.4's order.
+// The components a request covers, in § 5.4's order; or § 27.4's, on a permit.
+using ComponentNames = std::array<std::string_view, 5>;
+
 std::size_t expected_components(
-    bool with_token, bool with_body, std::array<std::string_view, 4>& out) noexcept
+    bool with_token, bool with_body, bool with_permit, ComponentNames& out) noexcept
 {
     std::size_t count = 0;
     out[count++]      = "@method";
     out[count++]      = "@target-uri";
+    if (with_permit)
+    {
+        out[count++] = "lantern-permit";
+        out[count++] = "lantern-proof";
+        out[count++] = "lantern-holder";
+        return count;
+    }
     if (with_token)
         out[count++] = "authorization";
     if (with_body)
@@ -174,9 +183,9 @@ Result<String> target_uri(std::string_view url, Allocator allocator)
 void signature_params(const SignedComponents& components, std::int64_t created, std::string_view nonce,
     std::string_view keyid, String& out)
 {
-    std::array<std::string_view, 4> names {};
-    const std::size_t count
-        = expected_components(!components.authorization.empty(), !components.content_digest.empty(), names);
+    ComponentNames names {};
+    const std::size_t count = expected_components(!components.authorization.empty(),
+        !components.content_digest.empty(), !components.permit.empty(), names);
     out.push_back('(');
     for (std::size_t i = 0; i < count; ++i)
     {
@@ -201,15 +210,25 @@ void signature_base(const SignedComponents& components, std::string_view params,
     out.append(components.method);
     out.append("\n\"@target-uri\": ");
     out.append(components.target_uri);
-    if (!components.authorization.empty())
+    const auto line = [&out](std::string_view name, std::string_view value)
     {
-        out.append("\n\"authorization\": ");
-        out.append(components.authorization);
+        out.append("\n\"");
+        out.append(name);
+        out.append("\": ");
+        out.append(value);
+    };
+    if (!components.permit.empty())
+    {
+        line("lantern-permit", components.permit);
+        line("lantern-proof", components.proof);
+        line("lantern-holder", components.holder);
     }
-    if (!components.content_digest.empty())
+    else
     {
-        out.append("\n\"content-digest\": ");
-        out.append(components.content_digest);
+        if (!components.authorization.empty())
+            line("authorization", components.authorization);
+        if (!components.content_digest.empty())
+            line("content-digest", components.content_digest);
     }
     out.append("\n\"@signature-params\": ");
     out.append(params);
@@ -280,23 +299,26 @@ Result<void> DeviceSigner::sign(const SigningInput& request, HeaderSink& headers
     const auto uri = target_uri(request.target, &arena);
     if (!uri)
         return std::unexpected(uri.error());
-    const auto nonce = make_nonce(*random_);
-    if (!nonce)
-        return std::unexpected(nonce.error());
     SignedComponents components;
     components.method         = request.method;
     components.target_uri     = *uri;
     components.authorization  = authorization;
     components.content_digest = content_digest;
     SignatureHeaders out(&arena);
-    const std::int64_t created = clock_->unix_seconds() + offset_;
-    if (auto signed_ok
-        = sign_components(key_, components, created, std::string_view(nonce->data(), nonce->size()), out);
-        !signed_ok)
+    if (auto signed_ok = sign(components, clock_->unix_seconds() + offset_, out); !signed_ok)
         return signed_ok;
     if (auto added = headers.add("Signature-Input", out.signature_input); !added)
         return added;
     return headers.add("Signature", out.signature);
+}
+
+Result<void> DeviceSigner::sign(
+    const SignedComponents& components, std::int64_t created, SignatureHeaders& out)
+{
+    const auto nonce = make_nonce(*random_);
+    if (!nonce)
+        return std::unexpected(nonce.error());
+    return sign_components(key_, components, created, std::string_view(nonce->data(), nonce->size()), out);
 }
 
 SignatureVerdict check_signature(const SignatureCheck& check) noexcept
@@ -340,9 +362,9 @@ SignatureVerdict check_signature(const SignatureCheck& check) noexcept
     verdict.nonce = nonce;
     verdict.keyid = keyid;
 
-    std::array<std::string_view, 4> wanted {};
+    ComponentNames wanted {};
     const std::size_t wanted_count
-        = expected_components(!check.authorization.empty(), check.has_body, wanted);
+        = expected_components(!check.authorization.empty(), check.has_body, !check.permit.empty(), wanted);
     if (count != wanted_count
         || !std::equal(wanted.begin(), wanted.begin() + static_cast<std::ptrdiff_t>(count), covered.begin()))
         return verdict;
@@ -369,12 +391,16 @@ SignatureVerdict check_signature(const SignatureCheck& check) noexcept
     components.target_uri     = check.target_uri;
     components.authorization  = check.authorization;
     components.content_digest = check.has_body ? trim(check.content_digest) : std::string_view {};
+    components.permit         = trim(check.permit);
+    components.proof          = trim(check.proof);
+    components.holder         = trim(check.holder);
     // The base holds the components and the params. A long target is fine (a
     // request may name 100 titles, § 7.2): it goes past the buffer to the
     // default resource. One beyond the largest head a server reads (64 KiB)
     // is refused rather than allocated for.
     const std::size_t needed = components.method.size() + components.target_uri.size()
-        + components.authorization.size() + components.content_digest.size() + params.size() + 128;
+        + components.authorization.size() + components.content_digest.size() + components.permit.size()
+        + components.proof.size() + components.holder.size() + params.size() + 192;
     if (needed > max_signed_base)
         return verdict;
     base.reserve(needed);

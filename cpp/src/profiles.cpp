@@ -328,6 +328,13 @@ bool is_served_platform(std::string_view name) noexcept
     return is_platform_name(name) && name != "web";
 }
 
+bool is_title_id(std::string_view platform, std::string_view title_id) noexcept
+{
+    const Profile* profile = find_profile(platform);
+    return is_core_id(title_id)
+        && (profile == nullptr || profile->title_id == nullptr || profile->title_id(title_id));
+}
+
 bool is_arch_name(std::string_view name) noexcept
 {
     return !name.empty() && name.size() <= 32

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -116,6 +117,21 @@ std::uint64_t feature(const Handshake& handshake, Family family) noexcept
         case Family::messages:
             value = f.messages;
             break;
+        case Family::app_backups:
+            value = f.app_backups;
+            break;
+        case Family::telemetry:
+            value = f.telemetry;
+            break;
+        case Family::offline:
+            value = f.offline;
+            break;
+        case Family::pickups:
+            value = f.pickups;
+            break;
+        case Family::queue:
+            value = f.queue;
+            break;
     }
     return value.value_or(0);
 }
@@ -160,6 +176,16 @@ std::string_view family_name(Family family) noexcept
             return "account";
         case Family::messages:
             return "messages";
+        case Family::app_backups:
+            return "app_backups";
+        case Family::telemetry:
+            return "telemetry";
+        case Family::pickups:
+            return "pickups";
+        case Family::queue:
+            return "queue";
+        case Family::offline:
+            return "offline";
     }
     return "";
 }
@@ -233,6 +259,8 @@ class Client::Collector final : public ResponseHandler
             response_.chunk_size.assign(value);
         else if (equal_ignoring_case(name, "Content-Encoding"))
             response_.content_encoding.assign(value);
+        else if (equal_ignoring_case(name, "Date"))
+            response_.date.assign(value);
         return true;
     }
 
@@ -276,12 +304,12 @@ class Client::Collector final : public ResponseHandler
 class Client::Retry final : public ResponseHandler
 {
   public:
-    Retry(Client& client, ResponseHandler& inner, bool hold_401, std::size_t max_body, bool untrusted)
+    Retry(Client& client, ResponseHandler& inner, bool hold_401, const Call& call)
         : client_(client)
         , inner_(inner)
         , hold_401_(hold_401)
-        , untrusted_(untrusted)
-        , max_body_(max_body)
+        , call_(call)
+        , max_body_(client.max_error_body_)
         , date_(client.allocator_)
         , deprecation_(client.allocator_)
         , sunset_(client.allocator_)
@@ -299,6 +327,12 @@ class Client::Retry final : public ResponseHandler
 
     bool on_header(std::string_view name, std::string_view value) override
     {
+        if (equal_ignoring_case(name, "Lantern-Pace"))
+        {
+            pace_ = read_pace(value);
+            if (pace_ && call_.untrusted)
+                pace_->on.reset(); // it knows no account (L-6.7-6)
+        }
         if (value.size() <= max_header_bytes)
         {
             if (equal_ignoring_case(name, "Date"))
@@ -307,7 +341,7 @@ class Client::Retry final : public ResponseHandler
                 deprecation_.assign(value);
             else if (equal_ignoring_case(name, "Sunset"))
                 sunset_.assign(value);
-            else if (!untrusted_ && status_ == 401 && equal_ignoring_case(name, "Accept-Signature"))
+            else if (!call_.untrusted && status_ == 401 && equal_ignoring_case(name, "Accept-Signature"))
                 client_.accept_signature_.assign(value);
         }
         if (!holding_)
@@ -323,15 +357,20 @@ class Client::Retry final : public ResponseHandler
     bool on_body(std::span<const std::byte> chunk) override
     {
         if (!holding_)
+        {
+            tell();
             return inner_.on_body(chunk);
+        }
         if (chunk.size() > max_body_ - std::min(max_body_, body_.size()))
             return false;
         body_.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
         return true;
     }
 
+    [[nodiscard]] std::uint16_t status() const noexcept { return status_; }
     [[nodiscard]] bool holding() const noexcept { return holding_; }
     [[nodiscard]] std::string_view date() const noexcept { return date_; }
+    [[nodiscard]] const std::optional<Pace>& pace() const noexcept { return pace_; }
     [[nodiscard]] std::string_view deprecation() const noexcept { return deprecation_; }
     [[nodiscard]] std::string_view sunset() const noexcept { return sunset_; }
 
@@ -379,11 +418,22 @@ class Client::Retry final : public ResponseHandler
     }
 
   private:
+    // The watch hears each answer once, as its bytes begin.
+    void tell()
+    {
+        if (told_ || call_.file == nullptr || client_.watch_ == nullptr || (status_ != 200 && status_ != 206))
+            return;
+        told_ = true;
+        client_.watch_->heard({ .file = *call_.file, .from = call_.from, .pace = pace_, .wait = {} });
+    }
+
     Client& client_;
     ResponseHandler& inner_;
     bool hold_401_;
-    // A mirror or a peer: what it says about the signature the server wants is not the server's
-    bool untrusted_;
+    // `untrusted`, a mirror or a peer: what it says about the signature the server wants is not the server's
+    const Call& call_;
+    std::optional<Pace> pace_;
+    bool told_ = false;
     std::size_t max_body_;
     std::uint16_t status_ = 0;
     bool holding_         = false;
@@ -410,6 +460,13 @@ Client::Client(Transport& transport, const ClientConfig& config)
     , platform_(config.platform, allocator_)
     , system_(config.system, allocator_)
     , system_decide_(config.system_decide)
+    , watch_(config.pace)
+    , longest_wait_(config.longest_wait)
+    , own_maintenance_(config.maintenance != nullptr
+              ? nullptr
+              : std::allocate_shared<ServerMaintenance>(allocator_, allocator_))
+    , maintenance_(config.maintenance != nullptr ? config.maintenance : own_maintenance_.get())
+    , line_(config.line)
     , accept_language_(config.accept_language, allocator_)
     , token_(allocator_)
     , base_(allocator_)
@@ -451,9 +508,12 @@ Result<void> Client::set_bearer_token(std::string_view token)
 {
     if (!bearer_token(token))
         return fail(Category::usage, "not a bearer token (RFC 6750)");
+    // A client's first token is the one of the clients it shares its line with
+    const bool another = !token_.empty() && token_ != token;
     wipe_token();
     token_.assign(token);
     signer_.reset();
+    another_caller(another);
     return {};
 }
 
@@ -493,6 +553,7 @@ void Client::clear_bearer_token() noexcept
 {
     wipe_token();
     signer_.reset();
+    another_caller(true);
 }
 
 Result<bool> Client::sign_in(CredentialStore& store)
@@ -541,7 +602,8 @@ void Client::update_accept_schema()
     for (const Family family :
         { Family::library, Family::titles, Family::changes, Family::sections, Family::homebrew, Family::saves,
             Family::cheats, Family::requests, Family::admin, Family::events, Family::peers, Family::sync,
-            Family::encrypted_saves, Family::deltas, Family::account, Family::messages })
+            Family::encrypted_saves, Family::deltas, Family::account, Family::messages, Family::app_backups,
+            Family::telemetry, Family::pickups, Family::queue, Family::offline })
     {
         if (feature(*handshake_, family) > known_schema)
         {
@@ -601,14 +663,19 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         Vector<Header> headers(allocator_);
         headers.reserve(4 + call.extra.size());
         headers.push_back({ "User-Agent", user_agent_ });
-        headers.push_back({ "Accept", call.accept });
+        if (!call.accept.empty())
+            headers.push_back({ "Accept", call.accept });
         for (const Header& header : call.extra)
             headers.push_back(header);
         Request request;
-        request.method  = call.method;
-        request.url     = call.url;
-        request.headers = headers;
-        request.check   = call.connection_check;
+        request.method   = call.method;
+        request.url      = call.url;
+        request.headers  = headers;
+        request.check    = call.connection_check;
+        request.by_ca    = call.by_ca;
+        request.patience = call.patience;
+        request.witness  = call.witness;
+        request.within   = call.within;
         return transport_->send(request, handler);
     }
     if (auto scheme = check_scheme(*target); !scheme)
@@ -668,6 +735,15 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         format_digest_field(*body_digest, digest_field);
         headers.push_back({ "Content-Digest", digest_field });
     }
+    else if (call.source != nullptr)
+    {
+        headers.push_back({ "Content-Type", call.content_type });
+        body_digest = call.source_sha256;
+        format_digest_field(*body_digest, digest_field);
+        headers.push_back({ "Content-Digest", digest_field });
+    }
+    if (call.asker != nullptr)
+        headers.push_back({ "Lantern-Queue", "?1" }); // it can wait (§ 25.1)
     for (const Header& header : call.extra)
         headers.push_back(header);
 
@@ -701,19 +777,41 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
     }
 
     Request request;
-    request.method  = call.method;
-    request.url     = call.url;
-    request.headers = headers;
-    request.body    = call.body;
+    request.method      = call.method;
+    request.url         = call.url;
+    request.headers     = headers;
+    request.body        = call.body;
+    request.source      = call.source;
+    request.source_size = call.source_size;
+    request.patience    = call.patience;
+    request.within      = call.within;
     return transport_->send(request, handler);
 }
 
 Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
 {
+    const bool file = call.file != nullptr && !call.untrusted;
+    if (!call.untrusted && !(file && maintenance_->begun(*call.file)))
+    {
+        if (auto entered = enter(family_at(call.url, file)); !entered)
+        {
+            if (call.asker != nullptr)
+                line_->release(call.asker);
+            return entered;
+        }
+    }
     const bool signed_request
         = !call.untrusted && (call.poll_signer != nullptr || (signer_ && !token_.empty() && !call.anonymous));
-    Retry first(*this, handler, signed_request, max_error_body_, call.untrusted);
-    auto sent                   = send_once(call, first);
+    const auto began = std::chrono::steady_clock::now();
+    Retry first(*this, handler, signed_request, call);
+    auto sent  = send_once(call, first);
+    last_pace_ = first.pace();
+    if (file && (first.status() == 200 || first.status() == 206))
+        maintenance_->began(*call.file);
+    else if (file && first.status() == 503)
+        maintenance_->stopped(*call.file);
+    if (call.asker != nullptr)
+        turn_answered(call.asker, first.status());
     const std::string_view date = first.date();
     if (call.take_date && !date.empty())
         take_server_date(date);
@@ -735,13 +833,21 @@ Result<void> Client::exchange(const Call& call, ResponseHandler& handler)
         if (call.poll_signer != nullptr)
             call.poll_signer->set_clock_offset(clock_offset_);
     }
-    Retry second(*this, handler, false, max_error_body_, call.untrusted);
-    return send_once(call, second);
+    Call again = call;
+    if (call.within.count() > 0) // of both
+        again.within = std::max(std::chrono::milliseconds(1),
+            call.within
+                - std::chrono::ceil<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began));
+    Retry second(*this, handler, false, again);
+    sent       = send_once(again, second);
+    last_pace_ = second.pace();
+    return sent;
 }
 
 Result<Client::Response> Client::fetch(const Call& call)
 {
     Response response(allocator_);
+    response.untrusted         = call.untrusted;
     const std::size_t max_body = call.max_body != 0 ? std::min(call.max_body, decode_.limits.max_document)
                                                     : decode_.limits.max_document;
     Collector collector(response, max_body, max_error_body_);
@@ -785,8 +891,11 @@ Result<Client::Response> Client::fetch(Method method, std::string_view url, std:
     return fetch(call);
 }
 
-Error Client::problem(std::uint16_t status, std::string_view body, std::string_view retry_after) const
+Error Client::problem(
+    std::uint16_t status, std::string_view body, std::string_view retry_after, bool untrusted)
 {
+    std::optional<Maintenance> maintenance;
+    std::optional<QueuePlace> place;
     Error error = Error::from_status(status);
     // § 12: a problem document says the code; one the library cannot read
     // (another schema, another form) leaves the status alone to act on
@@ -801,6 +910,10 @@ Error Client::problem(std::uint16_t status, std::string_view body, std::string_v
             error.set_code(code_from_name(p.code), p.code);
             error.set_detail(p.detail);
             error.set_title(p.title);
+            if (p.maintenance)
+                maintenance.emplace(*p.maintenance, allocator_);
+            if (p.queue)
+                place.emplace(*p.queue, allocator_);
         }
     }
     std::uint32_t seconds = 0;
@@ -808,13 +921,31 @@ Error Client::problem(std::uint16_t status, std::string_view body, std::string_v
     if (!retry_after.empty() && result.ec == std::errc {}
         && result.ptr == retry_after.data() + retry_after.size())
         error.set_retry_after(seconds);
+    else if (result.ec == std::errc::result_out_of_range)
+        error.set_retry_after(std::numeric_limits<std::uint32_t>::max());
+    if (error.code() == Code::maintenance)
+    {
+        // § 4.4; a mirror's says nothing of the server's
+        if (untrusted || status != 503)
+            error.set_code(Code::unknown, "maintenance");
+        else
+            error.set_retry_after(maintenance_refused(maintenance, error.retry_after()));
+    }
+    if (error.code() == Code::queued)
+    {
+        // § 25; neither has a line (L-25-1)
+        if (untrusted || status != 503)
+            error.set_code(Code::unknown, "queued");
+        else
+            error.set_retry_after(queued_refused(place, error.retry_after()));
+    }
     refine_signature_error(error);
     return error;
 }
 
-Error Client::problem(const Response& response) const
+Error Client::problem(const Response& response)
 {
-    return problem(response.status, response.body, response.retry_after);
+    return problem(response.status, response.body, response.retry_after, response.untrusted);
 }
 
 void Client::refine_signature_error(Error& error) const
@@ -855,11 +986,18 @@ Result<Client::Response> Client::expect(const Call& call)
 
 Read<Handshake> Client::handshake()
 {
+    return handshake(std::chrono::milliseconds(0));
+}
+
+Read<Handshake> Client::handshake(std::chrono::milliseconds within)
+{
     String url(origin_text_, allocator_);
     url.append("/.well-known/lantern");
     Call call;
     call.url       = url;
     call.take_date = true;
+    call.patience  = within;
+    call.within    = within;
     auto read_one  = read<Handshake>(call,
          [](std::string_view text, const DecodeOptions& options) { return read_handshake(text, options); });
     if (!read_one || !*read_one)
@@ -876,6 +1014,7 @@ Read<Handshake> Client::handshake()
     handshake_.emplace(document, allocator_);
     base_.assign(document.base);
     update_accept_schema();
+    maintenance_seen(document.maintenance);
     return read_one;
 }
 

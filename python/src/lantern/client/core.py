@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import secrets
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from email.utils import parsedate_to_datetime
+from datetime import UTC, datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from typing import Generic, NamedTuple, TypeVar
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
@@ -25,9 +27,11 @@ from lantern._generated.models import (
     AccountDevice,
     AccountDevices,
     AccountDeviceUpdate,
+    AccountUpdate,
     ActivityItem,
     AdminDevices,
     AdminMessageCreate,
+    AdminMessageRecipients,
     AdminMessages,
     AdminPairingDecision,
     AdminPairings,
@@ -48,6 +52,7 @@ from lantern._generated.models import (
     ClientApp,
     Grant,
     Handshake,
+    HandshakeOffline,
     HomebrewPage,
     HomebrewUpdatesRequest,
     InstalledApp,
@@ -55,15 +60,31 @@ from lantern._generated.models import (
     Invitation,
     InvitationCreate,
     Invitations,
+    Limits,
+    Maintenance,
     Message,
+    MessageAnswer,
     MessageCreate,
+    MessageImage,
     MessageRead,
     Messages,
     MessageSubject,
     MissingRequest,
+    OfflineCard,
+    OfflineCardRequest,
     PairingCode,
     PairingRequest,
     PairingToken,
+    Pickup,
+    PickupConsole,
+    PickupConsoles,
+    PickupConsoleUpdate,
+    PickupCreate,
+    PickupCreated,
+    Pickups,
+    PickupState,
+    Problem,
+    QueuePlace,
     RatingCap,
     RequestCreate,
     Save,
@@ -92,13 +113,16 @@ from lantern._generated.models import (
 from lantern._version import __version__
 from lantern.client.auth import Pairing
 from lantern.client.coding import accepted
+from lantern.client.line import Line
 from lantern.client.transport import Credentials, Pipeline, Request, RequestSigner
 from lantern.digest import format_digest, sha256_hex
 from lantern.documents import schema_of
 from lantern.errors import (
+    InMaintenance,
     InsecureTransport,
     LanternError,
     NewerSchema,
+    Queued,
     SignatureExpired,
     SignatureRefused,
     SignatureReplayed,
@@ -109,10 +133,17 @@ from lantern.errors import (
 from lantern.events import ServerEvent, event_of
 from lantern.grants import grant_key, read_grant
 from lantern.http import JSON, PLATFORM_HEADER, Headers, media_type, origin, plain_http_allowed
-from lantern.icon import ICON_LIMIT
+from lantern.icon import ICON_LIMIT, image_shape
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
+from lantern.line import read_place
+from lantern.maintenance import RETRY, RETRY_LIMIT, event_wait, family_of, may_ask, read_maintenance
+from lantern.messages import IMAGE_LIMIT, SEEN_AT_ONCE, plain_rich
+from lantern.offline import KeptPermit, permit_problem, read_mirrors, read_permit, vouched_for
+from lantern.pickups import ACCEPTS, CONSOLES_LIMIT, STATES, TITLES_LIMIT, said_ok
 from lantern.pinning import ServerRecord
+from lantern.profiles import served, title_id_ok
 from lantern.signatures import SKEW, DeviceKey
+from lantern.uid import check_uid
 from lantern.vocabulary import (
     BUILD_ID,
     CORE_ID,
@@ -120,6 +151,7 @@ from lantern.vocabulary import (
     FORMAT_WORD,
     HOMEBREW_ID,
     REQUIRES_TOKEN,
+    SHA256,
     decimal_text,
     is_platform,
 )
@@ -132,6 +164,8 @@ KNOWN: Mapping[str, int] = dict.fromkeys(FAMILIES, SCHEMA)
 #: The largest backup of an app that a server may take (SPEC.md § 9.5).
 APP_BACKUP_MOST = 64 << 20
 MISSING_WANTS = ("base", "update", "dlc")
+#: A client asks for a permit once in these seconds at most (SPEC.md § 27.6).
+PERMIT_EVERY = 86400
 
 
 log = logging.getLogger("lantern")
@@ -205,6 +239,10 @@ def _object(data: JSONValue) -> JSONObject:
     if not isinstance(data, dict):
         raise DocumentError("not an object")
     return data
+
+
+def _read_queue(data: JSONValue) -> QueuePlace | None:
+    return read_place(data)
 
 
 def _reject(data: JSONValue) -> None:
@@ -345,6 +383,15 @@ class ClientCore:
         self.last_spki: str | None = None
         #: What the server said is deprecated (SPEC.md § 3.4), once each.
         self.deprecations: list[Deprecation] = []
+        #: The server's maintenance (SPEC.md § 4.4), planned or under way, as last read; None without one.
+        self.maintenance: Maintenance | None = None
+        #: How many times it was read: who waited for the end of one sees that another call read it since.
+        self.maintenance_reads = 0
+        self._maintenance_at = 0.0
+        self._handshake_due: float | None = None
+        self.clock: Callable[[], float] = time.monotonic
+        #: This device's place in the line for the server's files (SPEC.md § 25).
+        self.line = Line(lambda: self.clock())  # noqa: PLW0108 (the clock can be replaced)
 
     def note(self, what: str, headers: Headers) -> None:
         """Records a Deprecation (and its Sunset) where developers see it: `deprecations`, and the log
@@ -375,6 +422,11 @@ class ClientCore:
         if when.tzinfo is None:
             return None
         return when.timestamp() - time.time()
+
+    def date(self, headers: Headers) -> float | None:
+        """The time an answer's Date says, in Unix seconds; None without a Date."""
+        offset = self.server_offset(headers)
+        return None if offset is None else time.time() + offset
 
     def adjust_clock(self, headers: Headers) -> bool:
         """Takes the offset of the server's Date (after a 401 signature_expired, SPEC.md § 5.4);
@@ -422,18 +474,19 @@ class ClientCore:
             raise LanternError("no base yet: read the handshake first")
         return self.root + self.base + "/v1" + path
 
-    def request(self, call: Call[T]) -> Request:
+    def address(self, call: Call[T]) -> str:
         if call.url is not None:
             url = call.url
         elif call.well_known:
             url = self.root + "/.well-known/lantern"
         else:
             url = self.v1(call.path)
-        if call.query:
-            url += "?" + urlencode(call.query, quote_via=quote, safe=",")
+        return url + ("?" + urlencode(call.query, quote_via=quote, safe=",") if call.query else "")
+
+    def request(self, call: Call[T]) -> Request:
         return self.prepare(
             call.method,
-            url,
+            self.address(call),
             call.body,
             call.headers,
             raw=call.raw,
@@ -491,10 +544,120 @@ class ClientCore:
             if call.well_known:
                 self.hello = self.accept_handshake(result)  # type: ignore[arg-type]
                 self.observe_clock(headers)
+                self.keep_maintenance(read_maintenance(self.hello.maintenance, self.server_time(headers)))
             return result
         if status in call.empty_statuses and call.empty is not None:
             return call.empty(status, headers)
-        raise self.error(call.what, status, headers, body)
+        raise self.refusal(call.what, status, headers, body)
+
+    # The line for files (SPEC.md § 25).
+
+    def queue_place(self) -> Call[QueuePlace | None]:
+        return Call("GET", "/queue", _read_queue, "queue")
+
+    def queue_leave(self) -> Call[None]:
+        return Call("DELETE", "/queue", _reject, "queue", statuses=(), empty_statuses=(204,), empty=_none)
+
+    def queue_pass(self) -> Call[QueuePlace | None]:
+        return Call("PUT", "/queue/pass", _read_queue, "queue pass")
+
+    @staticmethod
+    def not_waited(place: QueuePlace) -> Queued:
+        """The error of a file whose app chose not to wait for its turn."""
+        problem = Problem(
+            schema=SCHEMA,
+            type="https://lantern.boreale.dev/errors/queued",
+            title="Waiting for its turn",
+            status=503,
+            code="queued",
+            queue=place,
+        )
+        error = Queued(503, problem)
+        error.left = True
+        return error
+
+    # Maintenance (SPEC.md § 4.4).
+
+    def server_time(self, headers: Headers) -> datetime:
+        """The server's time as its answer says it (Annex B.9)."""
+        offset = self.server_offset(headers)
+        return datetime.fromtimestamp(time.time() + (self.clock_offset if offset is None else offset), UTC)
+
+    def keep_maintenance(self, found: Maintenance | None) -> None:
+        """What the server just said of its maintenance."""
+        self.maintenance, self._maintenance_at, self._handshake_due = found, self.clock(), None
+        self.maintenance_reads += 1
+
+    def refusal(self, what: str, status: int, headers: Headers, body: bytes) -> LanternError:
+        """The error of an answer of the server's own; its maintenance is kept when it says one."""
+        error = self.error(what, status, headers, body)
+        if isinstance(error, InMaintenance):
+            self.keep_maintenance(error.maintenance)
+        if isinstance(error, Queued):
+            self.line.said(error.place)
+        return error
+
+    def announced(self, event: ServerEvent) -> None:
+        """An event of the server's: `maintenance` has the handshake read again, after a wait of its own; `turn`, the
+        files that wait asked for now (SPEC.md § 25.2)."""
+        if event.event == "turn":
+            self.line.turn_came()
+        if event.event == "maintenance":
+            due = self.clock() + event_wait(event.data.get("spread"))
+            self._handshake_due = due if self._handshake_due is None else min(due, self._handshake_due)
+
+    def handshake_due(self) -> float | None:
+        """In how many seconds the handshake is to be read again because of a maintenance, 0 when it is time; None
+        when nothing asks for it."""
+        now, found = self.clock(), []
+        if self._handshake_due is not None:
+            found.append(self._handshake_due)
+        if self.maintenance is not None and self.maintenance.active:
+            found.append(self._maintenance_at + (self.maintenance.retry or RETRY))
+        return max(0.0, min(found) - now) if found else None
+
+    def holds(self, family: str | None) -> float | None:
+        """None when `family` may be called; else the seconds it waits, 0 when the handshake is read first."""
+        if family is None:
+            return None
+        if self._handshake_due is not None and self.clock() >= self._handshake_due:
+            return 0.0
+        if may_ask(self.maintenance, family, -1.0):
+            return None
+        return self.handshake_due()
+
+    def in_maintenance(self) -> InMaintenance:
+        """The error of a call that waits, without asking the server."""
+        said = replace(self.maintenance or Maintenance(active=True, open=[], retry=RETRY))
+        said.retry = min(RETRY_LIMIT, max(1, math.ceil(self.handshake_due() or 0.0)))
+        problem = Problem(
+            schema=SCHEMA,
+            type="https://lantern.boreale.dev/errors/maintenance",
+            title="Maintenance",
+            status=503,
+            code="maintenance",
+            detail=said.text,
+            maintenance=said,
+        )
+        return InMaintenance(503, problem, {"Date": format_datetime(datetime.fromtimestamp(self.now(), UTC), True)})
+
+    def family(self, url: str) -> str | None:
+        """The family of an address of the server's, None for one that no maintenance closes or of another host. A
+        file may be anywhere: `file_family()`."""
+        parts = urlsplit(url)
+        prefix = (self.base or "") + "/v1/"
+        if origin(url) != self.pipeline.server_origin or self.base is None or not parts.path.startswith(prefix):
+            return None
+        query = parts.query.split("&")
+        return family_of(parts.path[len(prefix) :], waits=any(q.startswith("wait=") for q in query))
+
+    def file_family(self, url: str) -> str | None:
+        """The family of the address a document gives for a file: `library` for one that is not below the base."""
+        try:
+            url = self.url(url)
+            return self.family(url) or ("library" if origin(url) == self.pipeline.server_origin else None)
+        except (UnexpectedResponse, ValueError):  # refused when it is asked
+            return None
 
     def observe_clock(self, headers: Headers) -> None:
         """After the handshake (Annex B.9): a server that checks signatures, and a clock off by half its
@@ -956,6 +1119,34 @@ class ClientCore:
     def account_erase_activity(self) -> Call[None]:
         return self._deletion("/account/activity", "activity")
 
+    def account_update(self, views: bool) -> Call[AccountDetails]:
+        doc = AccountUpdate(schema=SCHEMA, views=views)
+        return Call("PATCH", "/account", _model(AccountDetails), "account", body=doc.to_json())
+
+    @staticmethod
+    def _empty(
+        method: str,
+        path: str,
+        what: str,
+        *,
+        body: JSONObject | None = None,
+        raw: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Call[None]:
+        """A call answered without a document (204)."""
+        return Call(
+            method,
+            path,
+            _reject,
+            what,
+            body=body,
+            raw=raw,
+            headers=headers or {},
+            statuses=(),
+            empty_statuses=(204,),
+            empty=_none,
+        )
+
     @staticmethod
     def _deletion(path: str, what: str) -> Call[None]:
         return Call("DELETE", path, _reject, what, statuses=(), empty_statuses=(204,), empty=_none)
@@ -999,6 +1190,8 @@ class ClientCore:
             and set(document.uses) <= set(send.uses)
             and set(telemetering.SECTIONS) & doc.keys() <= set(send.sections)
             and ("history" not in document.uses or not telemetering.longer(document.history_days, send.history_days))
+            and ("rankings" not in document.uses or document.rankings_accounts == send.rankings_accounts)
+            and set(telemetering.SECTIONS) & doc.keys() <= set(telemetering.needed(document.uses))
         ):
             raise LanternError("this telemetry is not what its user agreed to: make it with telemetry.document()")
         limits = self.hello.limits if self.hello is not None else None
@@ -1045,13 +1238,15 @@ class ClientCore:
         )
         return Call("POST", "/messages", _model(Message), "message", body=doc.to_json(), statuses=(200, 201))
 
-    def messages_read(self, up_to: str) -> Call[None]:
+    def messages_read(self, up_to: str | None = None, seen: Sequence[str] | None = None) -> Call[None]:
+        if seen is not None and not 1 <= len(seen) <= SEEN_AT_ONCE:
+            raise ValueError(f"1 to {SEEN_AT_ONCE} messages are said seen at once")
         return Call(
             "POST",
             "/messages/read",
             _reject,
             "messages read",
-            body=MessageRead(schema=SCHEMA, up_to=up_to).to_json(),
+            body=MessageRead(schema=SCHEMA, up_to=up_to, seen=list(seen) if seen is not None else None).to_json(),
             statuses=(),
             empty_statuses=(204,),
             empty=_none,
@@ -1062,8 +1257,82 @@ class ClientCore:
             raise ValueError("an id is 1 to 128 characters")
         return self._deletion("/messages/" + quote(message_id, safe=""), "message")
 
+    def message_answer(self, message_id: str, choice: str) -> Call[None]:
+        if not message_id or len(message_id) > 128:
+            raise ValueError("an id is 1 to 128 characters")
+        return self._empty(
+            "PUT",
+            f"/messages/{quote(message_id, safe='')}/answer",
+            "answer",
+            body=MessageAnswer(schema=SCHEMA, choice=choice).to_json(),
+        )
+
+    def message_image_request(self, image: MessageImage) -> Request | None:
+        """The request for a message's image, on the server's origin alone; None for one no client reads (L-5.9-38)."""
+        if not 0 < image.size <= IMAGE_LIMIT:
+            return None
+        try:
+            url = self.on_origin(image.url, "image")
+        except UnexpectedResponse:
+            return None
+        return self.prepare("GET", url, headers={"Accept": image.type})
+
     def admin_messages(self, user: str | None, page_size: int | None, cursor: str | None) -> Call[AdminMessages]:
         return Call("GET", "/admin/messages", _model(AdminMessages), "messages", _listing(page_size, cursor, user=user))
+
+    @staticmethod
+    def more_than_a_text(doc: AdminMessageCreate) -> bool:
+        """Whether an administrator's message holds what only some servers take: their handshake says it."""
+        parts = (doc.display, doc.rich, doc.image, doc.actions)
+        return any(p is not None for p in parts) or doc.level not in (None, "info", "important")
+
+    def _message_parts(self, doc: AdminMessageCreate) -> None:
+        """Refuses what this server does not announce: an older one would drop it in silence, and what is sent to
+        everyone cannot be taken back (L-5.9-27)."""
+        limits = (self.hello.limits if self.hello is not None else None) or Limits()
+
+        def announced(name: str, value: str | None, known: Sequence[str] | None) -> None:
+            if value is not None and value not in (known or ()):
+                raise LanternError(f"this server does not take the {name} {value!r} in a message")
+
+        announced("level", doc.level, limits.message_levels or ("info", "important"))
+        announced("display", doc.display, limits.message_displays)
+        for action in doc.actions or ():
+            announced("button", action.kind, limits.message_actions)
+        if doc.image is not None and not limits.message_image:
+            raise LanternError("this server takes no image in a message")
+        if doc.rich is not None:
+            if not limits.message_rich:
+                raise LanternError("this server takes no text in blocks")
+            if not 1 <= len(doc.rich) <= limits.message_rich:
+                raise ValueError(f"a text is 1 to {limits.message_rich} blocks on this server")
+            if plain_rich(doc.rich) != doc.body:
+                raise ValueError("body is the plain text of rich: see lantern.messages.plain_rich()")
+        if doc.display in ("banner", "poster") and doc.expires is None:
+            raise ValueError("a banner or a poster needs expires")
+
+    def admin_message_image(self, data: bytes) -> tuple[str, Call[None]]:
+        """An image's SHA-256, and the call that sends it."""
+        limits = self.hello.limits if self.hello is not None else None
+        most = limits.message_image if limits is not None else None
+        if not most:
+            raise LanternError("this server takes no image in a message")
+        if len(data) > most:
+            raise ValueError(f"an image is {most} bytes at most on this server")
+        shape = image_shape(data)
+        if shape is None:
+            raise ValueError("an image is a PNG or a JPEG")
+        sha256 = sha256_hex(data)
+        headers = {"Content-Type": shape.type}
+        return sha256, self._empty("PUT", "/admin/messages/images/" + sha256, "image", raw=data, headers=headers)
+
+    def admin_message_recipients(
+        self, message_id: str, page_size: int | None, cursor: str | None
+    ) -> Call[AdminMessageRecipients]:
+        if not message_id or len(message_id) > 128:
+            raise ValueError("an id is 1 to 128 characters")
+        path = f"/admin/messages/{quote(message_id, safe='')}/recipients"
+        return Call("GET", path, _model(AdminMessageRecipients), "recipients", _listing(page_size, cursor))
 
     def admin_message_send(self, doc: AdminMessageCreate) -> Call[Message]:
         if (doc.user is None) == (doc.everyone is None):
@@ -1071,7 +1340,80 @@ class ClientCore:
         if doc.everyone is not None and doc.reply_to is not None:
             raise ValueError("an announcement answers no message")
         self._message_text(doc.body, doc.client_id)
+        if self.more_than_a_text(doc):
+            self._message_parts(doc)
         return Call("POST", "/admin/messages", _model(Message), "message", body=doc.to_json(), statuses=(200, 201))
+
+    # Games left for a console (SPEC.md § 23).
+
+    def pickup_consoles(self, platform: str | None, page_size: int | None, cursor: str | None) -> Call[PickupConsoles]:
+        query = _platform(platform) + _listing(page_size, cursor)
+        return Call("GET", "/pickups/consoles", _model(PickupConsoles), "pickup consoles", query)
+
+    def pickup_accept(self, accept: str, platform: str | None) -> Call[PickupConsole]:
+        if accept not in ACCEPTS:
+            raise ValueError(f"accept is one of {', '.join(ACCEPTS)}")
+        if platform is None and self.platform is None:
+            raise ValueError("a console says what it does with a pickup for a platform (SPEC.md § 23.1)")
+        body = PickupConsoleUpdate(schema=SCHEMA, accept=accept).to_json()
+        return Call(
+            "PUT",
+            "/pickups/consoles/current",
+            _model(PickupConsole),
+            "pickup console",
+            _platform(platform),
+            body=body,
+        )
+
+    def pickups(
+        self, console: str | None, state: str | None, platform: str | None, page_size: int | None, cursor: str | None
+    ) -> Call[Pickups]:
+        if state not in (None, "open", *STATES):
+            raise ValueError(f"state is open, or one of {', '.join(STATES)}")
+        query = _platform(platform) + _listing(page_size, cursor, console=console, state=state)
+        return Call("GET", "/pickups", _model(Pickups), "pickups", query)
+
+    def pickup_leave(
+        self, platform: str, title_ids: Iterable[str], consoles: Iterable[str] | None, client_id: str
+    ) -> Call[PickupCreated]:
+        """What a server would refuse is refused before it is sent (L-23.2-1)."""
+        if isinstance(title_ids, str) or isinstance(consoles, str):
+            raise ValueError("title_ids and consoles are lists")
+        ids, to = list(title_ids), None if consoles is None else list(consoles)
+        if not is_platform(platform) or not served(platform):
+            raise ValueError(f"{platform!r} is not a platform whose games are left for a console")
+        if not 1 <= len(ids) <= TITLES_LIMIT or len(set(ids)) != len(ids):
+            raise ValueError(f"1 to {TITLES_LIMIT} title ids, each once")
+        if bad := next((t for t in ids if not title_id_ok(platform, t)), None):
+            raise ValueError(f"{bad!r} is not a title id of {platform}")
+        if to is not None and (not 1 <= len(to) <= CONSOLES_LIMIT or len(set(to)) != len(to) or not all(to)):
+            raise ValueError(f"1 to {CONSOLES_LIMIT} ids of consoles, each once, or None for all of them")
+        if not _CLIENT_ID.fullmatch(client_id):
+            raise ValueError("client_id is 16 to 64 letters, digits, '_' and '-': see new_client_id()")
+        doc = PickupCreate(
+            schema=SCHEMA,
+            client_id=client_id,
+            platform=platform,
+            title_ids=ids,
+            consoles=to,
+            all=True if to is None else None,
+        )
+        return Call("POST", "/pickups", _model(PickupCreated), "pickups", body=doc.to_json(), statuses=(200, 201))
+
+    @staticmethod
+    def _pickup_path(pickup_id: str) -> str:
+        if not pickup_id or len(pickup_id) > 512:
+            raise ValueError("an id is 1 to 512 characters")
+        return "/pickups/" + quote(pickup_id, safe="")
+
+    def pickup_state(self, pickup_id: str, state: str, reason: str | None) -> Call[Pickup]:
+        if not said_ok(state, reason):
+            raise ValueError(f"a console does not say {state!r} with the reason {reason!r} (SPEC.md § 23.3)")
+        body = PickupState(schema=SCHEMA, state=state, reason=reason).to_json()
+        return Call("PUT", self._pickup_path(pickup_id) + "/state", _model(Pickup), "pickup", body=body)
+
+    def pickup_withdraw(self, pickup_id: str) -> Call[None]:
+        return self._deletion(self._pickup_path(pickup_id), "pickup")
 
     # Administration (SPEC.md § 5.7).
 
@@ -1195,6 +1537,87 @@ class ClientCore:
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise ValueError("a file is named by its SHA-256, lower-case hex")
         return Call("GET", "/grants/sha256/" + sha256, _model(Grant), "grant", _platform(platform))
+
+    # Permits, for when the server is away (SPEC.md § 27).
+
+    def device_key(self) -> DeviceKey:
+        """The key that the token is bound to; ValueError without one, which a permit needs."""
+        key = getattr(self.pipeline.signer, "key", None)
+        if not isinstance(key, DeviceKey):
+            raise ValueError("a permit is for a device whose token is bound to its key: give the client its key")
+        return key
+
+    def permit_terms(self) -> tuple[str, bytes, HandshakeOffline] | None:
+        """(the server's uid, its grant key, what its handshake says of permits); None when it gives no permit."""
+        hello = self.hello
+        key = grant_key(hello.peers.key) if hello is not None and hello.peers is not None else None
+        if hello is None or key is None or hello.offline is None or not self.offers("offline"):
+            return None
+        return hello.uid, key, hello.offline
+
+    def permit_due(self, kept: KeptPermit | None) -> bool:
+        """Whether to ask for a permit: once a day at most (§ 27.6), and when the server or its key changed."""
+        terms = self.permit_terms()
+        if kept is None or terms is None or (kept.uid, kept.key) != terms[:2]:
+            return True
+        return not kept.good(self.now()) or not 0 <= self.now() - kept.asked < PERMIT_EVERY
+
+    def permit(self, platform: str | None) -> Call[JSONObject]:
+        return Call("GET", "/offline", _object, "permit", _platform(platform))
+
+    def permit_files(self, answer: JSONObject, platform: str | None) -> Call[JSONObject]:
+        """The list that a permit stands for, at the address that § 27.2 gives it."""
+        files = answer.get("files")
+        root = str(files.get("url")).split("?", maxsplit=1)[0].rsplit("/", 1)[-1] if isinstance(files, dict) else ""
+        if not SHA256.match(root):
+            raise DocumentError("a permit without the list it stands for")
+        return Call("GET", "/offline/files/" + root, _object, "a permit's files", _platform(platform))
+
+    def permit_known(self, answer: JSONObject, kept: KeptPermit | None) -> list[JSONValue] | None:
+        """The list already kept, when the new permit stands for the same one."""
+        terms = self.permit_terms()
+        found = read_permit(answer.get("permit"), *terms[:2]) if terms is not None else None
+        return [*kept.files] if kept is not None and found is not None and found.root == kept.root else None
+
+    def permit_kept(self, answer: JSONObject, files: JSONValue) -> KeptPermit:
+        """What is kept of a permit and its list, once checked (L-27.2-2); IntegrityError when they are not right."""
+        from lantern.errors import IntegrityError
+
+        terms = self.permit_terms()
+        if terms is None:
+            raise IntegrityError("the server gives no permits any more")
+        uid, key, said = terms
+        text, now = answer.get("permit"), self.now()
+        device_key = self.device_key().public
+        wrong = permit_problem(text, files, uid=uid, key=key, device_key=device_key, lifetime=said.lifetime, now=now)
+        found = read_permit(text, uid, key)
+        if wrong is not None or found is None:
+            raise IntegrityError(f"{wrong}")
+        listed = [str(f) for f in files] if isinstance(files, list) else []
+        mirrors = read_mirrors(answer.get("mirrors"))
+        return KeptPermit.of(str(text), found, key, listed, mirrors, peers=said.peers is True, asked=int(now))
+
+    def withdrawn(self) -> Call[JSONValue]:
+        return Call("GET", "/offline/withdrawn", lambda d: d, "what was withdrawn")
+
+    def card(self, peer: str, spki: str) -> Call[OfflineCard]:
+        body = OfflineCardRequest(schema=SCHEMA, peer=check_uid(peer), spki=spki).to_json()
+        if not SHA256.match(spki):
+            raise ValueError("spki is the SHA-256 of the certificate's key, in lower-case hex")
+        return Call("PUT", "/offline/card", _model(OfflineCard), "card", body=body)
+
+    def check_card(self, card: str, peer: str, spki: str) -> None:
+        """IntegrityError for a card that no client would take."""
+        from lantern.errors import IntegrityError
+
+        terms = self.permit_terms()
+        if terms is None or not vouched_for(
+            card, uid=terms[0], key=terms[1], peer=peer, presented=spki, now=self.now()
+        ):
+            raise IntegrityError("the server's card is not one for this console")
+
+    def card_drop(self) -> Call[None]:
+        return self._deletion("/offline/card", "card")
 
     def check_grant(self, grant: Grant, sha256: str, size: int) -> None:
         """A grant the server gave, checked before it goes to a peer: of the file asked for, verifying by the

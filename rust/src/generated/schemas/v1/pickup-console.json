@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-console.json",
+  "title": "A console that takes games",
+  "description": "The answer to PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).",
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/pickup_console"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "$ref": "common.json#/$defs/schema1"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    }
+  ]
+}

@@ -14,30 +14,59 @@ library;
 export 'src/release.dart' show lanternVersion;
 export 'src/server/about.dart' show ServerAbout;
 export 'src/server/activity.dart';
+export 'src/server/app_backups.dart';
 export 'src/server/auth.dart';
 export 'src/server/body.dart' show readLimited, readRequestBody;
 export 'src/server/consoles.dart' show archiveConsole, packageConsoles;
 export 'src/server/events.dart'
-    show EventAudience, EventHub, EventOptions, HubEvent, eventScopes;
+    show
+        EventAudience,
+        EventOptions,
+        EventStore,
+        HubEvent,
+        MemoryEvents,
+        eventScopes;
 export 'src/server/library.dart';
+export 'src/server/maintenance.dart' show PlannedMaintenance, ServerMaintenance;
 export 'src/server/message.dart';
+export 'src/server/message_parts.dart' show MessageParts;
 export 'src/server/messages.dart'
-    show MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject;
+    show
+        MemoryMessages,
+        MessageLimits,
+        MessageStore,
+        Recipient,
+        StoredImage,
+        StoredMessage,
+        Subject,
+        Target,
+        UnknownImageException;
 export 'src/server/problem.dart';
+export 'src/server/proxies.dart' show TrustedProxies;
+export 'src/server/queue.dart';
+export 'src/server/rankings.dart';
 export 'src/server/requests.dart';
 export 'src/server/saves.dart';
 export 'src/server/server.dart'
     show
         AccountAdministration,
         AccountMessages,
+        AppBackupsAdministration,
         Caller,
         CallerState,
         ErrorHook,
         LanternServer,
         MessageCounts,
+        PaceQuery,
+        Pacer,
         PeersOptions,
         PendingPairing,
         ServerOptions,
+        SourceNamer,
+        SourceQuery,
         bodyLimit,
+        spread,
         wellKnown;
 export 'src/server/sync.dart';
+export 'src/server/telemetry.dart';
+export 'src/transfers.dart' show Pace, PaceOn, PaceWord, paceHeader;

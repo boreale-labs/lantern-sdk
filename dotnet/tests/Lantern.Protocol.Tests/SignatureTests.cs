@@ -198,7 +198,7 @@ public sealed class SignatureTests
     [Fact]
     public void TheNonceCacheRefusesRatherThanEvicts()
     {
-        var cache = new NonceCache(keep: 10, limit: 3);
+        var cache = new NonceCache(keep: 10, limit: 30); // a key holds 3 at most
         Assert.True(cache.Take("k", "a", 0));
         Assert.False(cache.Take("k", "a", 1));
         Assert.True(cache.Take("k", "b", 2));
@@ -223,7 +223,7 @@ public sealed class SignatureTests
     [Fact]
     public void OneKeyCannotFillTheNonceCacheForTheOthers()
     {
-        var cache = new NonceCache(keep: 10, limit: 8); // a key holds 6 at most
+        var cache = new NonceCache(keep: 10, limit: 60); // a key holds 6 at most
         for (var i = 0; i < 6; i++)
         {
             Assert.True(cache.Take("noisy", "n" + i, 0));
@@ -238,6 +238,11 @@ public sealed class SignatureTests
         // Its share is given back with the window
         Assert.True(cache.Take("noisy", "n7", 11));
         Assert.Equal(1, cache.Count);
+
+        // The cache as a whole is bounded too
+        var small = new NonceCache(keep: 10, limit: 1);
+        Assert.True(small.Take("noisy", "a", 0));
+        Assert.Throws<NonceCacheFullException>(() => small.Take("quiet", "b", 0));
     }
 
     [Fact]

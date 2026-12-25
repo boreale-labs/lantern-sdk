@@ -317,6 +317,10 @@ final class TokenRecord {
   /// When a request last came with it, Unix seconds, to the minute.
   final int? lastUsed;
 
+  /// Whether the server's owner holds the device back: it stays paired, and is
+  /// answered as a frozen account's would be until that is lifted.
+  final bool suspended;
+
   /// A token's record.
   const TokenRecord({
     required this.id,
@@ -330,6 +334,7 @@ final class TokenRecord {
     this.invitation,
     this.app,
     this.lastUsed,
+    this.suspended = false,
   });
 
   /// The same record, with what is given changed.
@@ -346,6 +351,7 @@ final class TokenRecord {
         invitation: invitation,
         app: app ?? this.app,
         lastUsed: lastUsed ?? this.lastUsed,
+        suspended: suspended,
       );
 }
 
@@ -469,8 +475,14 @@ final class ServerAuth {
 
   /// How many live nonces the server keeps (200 000 by default): past it a new
   /// nonce is refused with a 429 `slow_down`, never one forgotten before its
-  /// time (SPEC.md § 5.4).
+  /// time (SPEC.md § 5.4). One device holds a tenth of them at most.
   int nonceLimit;
+
+  /// How many of them one network holds (an IPv4 address, an IPv6 /64), a
+  /// quarter of [nonceLimit] when `null`. Raise it where many devices come by
+  /// one address; behind a proxy, name it instead (`trustedProxies` of `serve`
+  /// and `lanternHandler`). An address known to be a proxy's has no such limit.
+  int? nonceNetworkLimit;
 
   /// Who may approve on the pairing page; `null` has the application approve
   /// by [LanternServer.approvePairing].
@@ -500,6 +512,7 @@ final class ServerAuth {
     this.pairRate = (30, 60),
     this.pairAttempts = (10, 600),
     this.nonceLimit = 200000,
+    this.nonceNetworkLimit,
     this.approver,
     this.spki,
     this.admin,

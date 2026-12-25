@@ -57,13 +57,19 @@ def load_cpp_generator():
 # The sync values (gen_types.py's VALUES) given accessors here.
 C_VALUES = {"Wish"}
 
+# The parts of a document that a function of lantern.h gives alone, freed like one.
+C_GIVEN = ["Maintenance"]
+
+# What the C API already named otherwise: a name it has given never changes.
+C_NAMES = {"MessageBlock": "message_rich"}
+
 
 def snake(name):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
 def c_type(name):
-    return f"lantern_{snake(name)}"
+    return f"lantern_{C_NAMES.get(name) or snake(name)}"
 
 
 def draft():
@@ -90,13 +96,7 @@ class Model:
         g = gt.Generator(schemas)
         self.documents = []  # (file, C++ reader, C++ type)
         for file, function, type_name, direction in gt.DOCUMENTS:
-            schema = schemas.files[file]
-            named = g.ref_name(schema, file)
-            if named:
-                target, _, _ = schemas.resolve_ref(f"common.json#/$defs/{named}", file)
-                name = g.object_type(target, "common.json", gt.NAMED[named])
-            else:
-                name = g.object_type(schema, file, type_name)
+            name = g.document_type(file, type_name)
             if direction == "read":
                 self.documents.append((file, function, name))
         # The values of a sync item the C API reads through accessors (the
@@ -127,7 +127,7 @@ class Model:
         order = gt.ordered(g)
         self.order = [name for name in order if name in reachable]
         self.roots = []
-        for _, _, name in [*self.documents, *((None, None, v) for v in self.values)]:
+        for name in [*(name for _, _, name in self.documents), *self.values, *C_GIVEN]:
             if name not in self.roots:
                 self.roots.append(name)
 
@@ -185,6 +185,32 @@ def declarations(model, t):
                         f"const auto* v = as(value);\n    if (v == nullptr || index >= {member}.size())\n        return false;\n"
                         f"    if (key != nullptr)\n        *key = view({member}[index].first);\n"
                         f"    if (json != nullptr)\n        *json = view({member}[index].second);\n    return true;"))
+        elif kind == "u64_or_null":
+            absent = "" if f.required else f" || !{member}"
+            given = f"{member}." if f.required else f"{member}->"
+            out.append((f"bool {base}({arg}, bool* is_null, uint64_t* out)",
+                        f"const auto* v = as(value);\n    if (v == nullptr{absent})\n        return false;\n"
+                        f"    if (is_null != nullptr)\n        *is_null = !{given}value;\n"
+                        f"    if (out != nullptr)\n        *out = {given}value.value_or(0);\n    return true;"))
+        elif kind == "counts":
+            out.append((f"size_t {base}_count({arg})",
+                        f"const auto* v = as(value);\n    return v ? {member}.size() : 0;"))
+            out.append((f"bool {base}_at({arg}, size_t index, lantern_str* key, uint64_t* out)",
+                        f"const auto* v = as(value);\n    if (v == nullptr || index >= {member}.size())\n        return false;\n"
+                        f"    if (key != nullptr)\n        *key = view({member}[index].first);\n"
+                        f"    if (out != nullptr)\n        *out = {member}[index].second;\n    return true;"))
+        elif kind == "array" and f"{t.name}.{f.json_name}" in model.gt.PRESENT_ARRAYS:
+            # Absent (not known) is not empty: _has_ tells them apart
+            if f.info["element"].kind != "object":
+                raise ValueError(f"{t.name}.{f.json_name}: an optional array of {f.info['element'].kind}")
+            sub = c_type(f.info["element"].info["type"])
+            out.append((f"bool {tn}_has_{f.json_name}({arg})",
+                        f"const auto* v = as(value);\n    return v != nullptr && {member}.has_value();"))
+            out.append((f"size_t {base}_count({arg})",
+                        f"const auto* v = as(value);\n    return v && {member} ? {member}->size() : 0;"))
+            out.append((f"const {sub}* {base}_at({arg}, size_t index)",
+                        f"const auto* v = as(value);\n    if (v == nullptr || !{member} || index >= {member}->size())\n"
+                        f"        return nullptr;\n    return wrap(&(*{member})[index]);"))
         elif kind == "array":
             element = f.info["element"]
             out.append((f"size_t {base}_count({arg})",

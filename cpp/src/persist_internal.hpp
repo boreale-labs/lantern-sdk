@@ -83,6 +83,10 @@ class ExtrasMap
     // Keeps the members of `object` that are not among `known`, under `path`; forgets the path's earlier
     // ones.
     void keep(std::string_view path, const json::Value& object, std::span<const std::string_view> known);
+    // Keeps one member under `path`, in JSON.
+    void keep_raw(std::string_view path, std::string_view key, std::string_view raw);
+    // Whether something is kept under `path`.
+    [[nodiscard]] bool has(std::string_view path) const { return kept_.contains(path); }
     // Writes the members kept under `path`, inside an object the caller has opened.
     void write(json::Writer& w, std::string_view path) const;
     // Forgets a path, and every path under it.

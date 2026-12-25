@@ -39,7 +39,8 @@ final class EventsOptions {
 /// Nothing is sent until [events] is listened to. An error the exchange cannot
 /// mend (a refused token, a document that breaks a bound of § 13, a key that
 /// is not the pinned one) is given on the stream, which then ends; a `410`
-/// is given too, and the stream goes on from now (§ 18.1).
+/// is given too, and the stream goes on from now (§ 18.1). A maintenance that
+/// closes it (§ 4.4) is no error: the stream waits for its end, then goes on.
 final class EventStream {
   final Client _client;
   final EventsOptions _options;
@@ -173,6 +174,11 @@ final class EventStream {
     final next = _backoff.next(_retry, _jitter());
     final after = (retryAfter ?? 0).toDouble();
     _wait = next > after ? next : after;
+    if (kind == ProblemKind.inMaintenance) {
+      // No failure: asked again once the server says
+      _backoff.reset();
+      _wait = max(_retry / 1000.0, after);
+    }
   }
 
   static bool _waitsOn(ProblemException error) =>
@@ -199,6 +205,21 @@ final class EventStream {
       call.headers.add(('Last-Event-ID', since));
     }
     final url = await client._callUrl(call);
+    try {
+      await client._enter(client._familyOf(call));
+    } on TransportException {
+      if (!_options.reconnect) {
+        rethrow;
+      }
+      _dropped();
+      return null;
+    } on ProblemException catch (error) {
+      if (!_options.reconnect || !_waitsOn(error)) {
+        rethrow;
+      }
+      _refused(error.kind, error.retryAfter);
+      return null;
+    }
     for (var attempt = 0; attempt < 2; attempt++) {
       final request = await client._prepare(call, url);
       final Response response;
@@ -232,7 +253,7 @@ final class EventStream {
       } on LanternException {
         body = Uint8List(0);
       }
-      final error = Client._error('events', response.status, headers, body);
+      final error = client._refusal('events', response.status, headers, body);
       if (attempt == 0 && signed && error is ProblemException) {
         final retry = switch (error.kind) {
           ProblemKind.signatureExpired => client._adjustClock(headers),
@@ -287,6 +308,7 @@ final class EventStream {
         _wait = base > after ? base : after;
         leave = true;
       }
+      _client._announced(event);
       if (!_closed && !_controller.isClosed) {
         _controller.add(event);
       }
@@ -430,7 +452,13 @@ extension ClientEvents on Client {
         ('wait', '$seconds'),
       ]
       ..timeout = _options.timeout + Duration(seconds: seconds);
-    return _document((await _send(call)).body, 'changes', Changes.fromJson);
+    final changes = _document(
+      (await _send(call)).body,
+      'changes',
+      Changes.fromJson,
+    );
+    eventsOf(changes).forEach(_announced);
+    return changes;
   }
 
   /// The events of a long poll, read by the rules of § 18.1 (one of a type

@@ -9,9 +9,17 @@ using Xunit;
 namespace Lantern.Tests;
 
 /// <summary>
+/// The examples run with no other test beside them: <c>dotnet run</c> compiles them, and on the CI's Windows machine
+/// the first build held up the tests under way for 5 to 7 seconds, which failed those with a deadline.
+/// </summary>
+[CollectionDefinition(nameof(ExampleRunTests), DisableParallelization = true)]
+public class ExampleRunsAlone;
+
+/// <summary>
 /// The files of <c>examples/</c>, run as a user would run them (<c>dotnet run examples/name.cs</c>) against the
 /// demo server. The README and the site show these files, so they cannot drift from the library.
 /// </summary>
+[Collection(nameof(ExampleRunTests))]
 public class ExampleRunTests
 {
     private static string Root()

@@ -23,9 +23,9 @@ public sealed class ServerAccountTests
 
     private static int _ids;
 
-    private static string Cid() => "client-id-" + Interlocked.Increment(ref _ids).ToString("D10", CultureInfo.InvariantCulture);
+    internal static string Cid() => "client-id-" + Interlocked.Increment(ref _ids).ToString("D10", CultureInfo.InvariantCulture);
 
-    private sealed record Answer(ServerReply Reply, JsonObject? Json)
+    internal sealed record Answer(ServerReply Reply, JsonObject? Json)
     {
         public int Status => Reply.Status;
 
@@ -37,7 +37,7 @@ public sealed class ServerAccountTests
     }
 
     /// <summary>A server with two accounts, <c>lea</c> and <c>noa</c>, each with a device, and an administrator, <c>ada</c>.</summary>
-    private sealed class Desk
+    internal sealed class Desk
     {
         private int _devices;
 
@@ -91,7 +91,10 @@ public sealed class ServerAccountTests
                 new TokenRecord { Id = Ids[device], Account = user, Device = device, Scopes = scopes ?? All, Created = Now, App = app, RatingCap = cap });
         }
 
-        public async Task<Answer> AskAsync(string? device, string method, string path, JsonObject? body = null, params (string, string)[] more)
+        public Task<Answer> AskAsync(string? device, string method, string path, JsonObject? body = null, params (string, string)[] more) =>
+            SendAsync(device, method, path, body is null ? [] : Encoding.UTF8.GetBytes(body.ToJsonString()), body is null ? more : [("Content-Type", "application/json"), .. more]);
+
+        public async Task<Answer> SendAsync(string? device, string method, string path, byte[] bytes, params (string, string)[] more)
         {
             var cut = path.IndexOf('?', StringComparison.Ordinal);
             var headers = new Headers().Set("Host", "127.0.0.1");
@@ -103,13 +106,6 @@ public sealed class ServerAccountTests
             foreach (var (name, value) in more)
             {
                 headers.Set(name, value);
-            }
-
-            byte[] bytes = [];
-            if (body is not null)
-            {
-                headers.Set("Content-Type", "application/json");
-                bytes = Encoding.UTF8.GetBytes(body.ToJsonString());
             }
 
             var reply = await Server.HandleAsync(new ServerRequest(method, DemoLibrary.Base + "/v1" + (cut < 0 ? path : path[..cut]))
@@ -140,7 +136,7 @@ public sealed class ServerAccountTests
         }
     }
 
-    private static string Time(long seconds) =>
+    internal static string Time(long seconds) =>
         DateTimeOffset.FromUnixTimeSeconds(seconds).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
     private static T Read<T>(Answer answer, Func<JsonElement, T> from) => from(JsonSerializer.SerializeToElement(answer.Json));
@@ -533,8 +529,8 @@ public sealed class ServerAccountTests
 
         since = await SinceAsync();
         id = (string)(await desk.ReplyAsync("Hello all", new JsonObject { ["everyone"] = true })).Json!["id"]!;
-        await CheckAsync(since, "noa", $$"""{"schema":1,"id":"{{id}}","from":"server","unread":1}""");
-        await CheckAsync(since, "ada", $$"""{"schema":1,"id":"{{id}}","from":"server"}""");
+        await CheckAsync(since, "noa", $$"""{"schema":1,"id":"{{id}}","from":"server","level":"info","unread":1}""");
+        await CheckAsync(since, "ada", $$"""{"schema":1,"id":"{{id}}","from":"server","level":"info"}""");
 
         since = await SinceAsync();
         await desk.AskAsync("lea", "POST", "/messages/read", new JsonObject { ["schema"] = 1, ["up_to"] = id });

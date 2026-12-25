@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	lantern "github.com/boreale-labs/lantern-sdk/go"
 )
 
 // Browsers (SPEC.md § 2.5): what a preflight may ask for, and what a page may read of an answer.
@@ -19,13 +21,13 @@ var corsHeaders = []string{
 	"Authorization", "Content-Type", "Content-Digest", "Signature", "Signature-Input", "Accept-Schema",
 	"Lantern-Platform", "Lantern-Save-Kind", "Lantern-Save-Slot", "Lantern-Game-Version", "Lantern-Profile",
 	"Lantern-Note", "Lantern-Save-Encryption", "Upload-Offset", "If-Match", "If-None-Match", "If-Range",
-	"Range", "Last-Event-ID",
+	"Range", "Last-Event-ID", lantern.QueueHeader,
 }
 
 var corsExposed = strings.Join([]string{
 	"Date", "ETag", "Content-Range", "Accept-Ranges", "Repr-Digest", "Retry-After", "WWW-Authenticate",
 	"Accept-Signature", "Upload-Offset", "Upload-Length", "Lantern-Chunk-Size", "Allow", "Deprecation",
-	"Sunset", "Link",
+	"Sunset", "Link", lantern.PaceHeader,
 }, ", ")
 
 // regexpOrigin is an origin as a browser writes it: a scheme, a host and a port, without a path.
@@ -95,6 +97,8 @@ type responseWriter struct {
 	s     *Server
 	r     *http.Request
 	wrote bool
+	// answering is called once, before the first byte.
+	answering func()
 }
 
 func (w *responseWriter) WriteHeader(status int) {
@@ -102,6 +106,9 @@ func (w *responseWriter) WriteHeader(status int) {
 		return
 	}
 	w.wrote = true
+	if w.answering != nil {
+		w.answering()
+	}
 	h := w.Header()
 	// Nothing a server sends is HTML, whatever a request put in it: a browser must not guess otherwise.
 	h.Set("X-Content-Type-Options", "nosniff")

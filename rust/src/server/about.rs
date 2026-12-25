@@ -5,6 +5,7 @@
 //! It is public, with or without a token (L-4.2-11): put in it only what the
 //! server's owner chose to publish (L-4.2-12).
 
+use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use super::respond::etag_matches;
@@ -24,7 +25,8 @@ use crate::transport::Headers;
 /// let each = Text::by_language([("en", "The family's shelf."), ("fr", "L'étagère familiale.")]);
 /// assert!(!one.is_empty() && !each.is_empty());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
 #[non_exhaustive]
 pub enum Text {
     /// The same for everyone.
@@ -112,7 +114,7 @@ impl Text {
         }
     }
 
-    fn texts(&self) -> Vec<&str> {
+    pub(super) fn texts(&self) -> Vec<&str> {
         match self {
             Self::One(text) => vec![text],
             Self::ByLanguage(texts) => texts.iter().map(|(_, text)| text.as_str()).collect(),

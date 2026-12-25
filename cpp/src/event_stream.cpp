@@ -107,6 +107,10 @@ class Client::EventReceiver final : public ResponseHandler, private SseHandler
                 state_.retry_ms = std::max<std::uint32_t>(state_.retry_ms, static_cast<std::uint32_t>(ms));
             }
         }
+        if (*kind == EventKind::maintenance)
+            client_.maintenance_event(event.data);
+        if (*kind == EventKind::turn && client_.line_ != nullptr)
+            client_.line_->turn_came();
         StreamEvent out;
         out.kind = *kind;
         out.id   = event.id;
@@ -158,22 +162,21 @@ Result<void> Client::events(EventStreamState& state, EventHandler& handler, cons
     call.accept = "text/event-stream";
     call.extra  = std::span(extra.data(), extras);
     EventReceiver receiver(*this, state, handler);
-    const auto sent = exchange(call, receiver);
+    const auto sent              = exchange(call, receiver);
+    std::optional<Error> refused = receiver.error();
+    if (!refused && receiver.status() != 0 && receiver.status() != 200)
+        refused = problem(receiver.status(), receiver.error_body(), receiver.retry_after());
+    if (!refused && !sent)
+        refused = sent.error();
     if (receiver.status() == 200 && receiver.stream_type())
         state.failures = 0;
-    else
+    else if (!refused || refused->code() != Code::maintenance) // which is no failure (§ 4.4)
         ++state.failures;
-    if (receiver.error())
-        return std::unexpected(*receiver.error());
-    if (receiver.status() != 0 && receiver.status() != 200)
-    {
-        // § 18.1: a token too old, or never given: read again, without one
-        if (receiver.status() == 410 || receiver.status() == 400)
-            state.forget_position();
-        return std::unexpected(problem(receiver.status(), receiver.error_body(), receiver.retry_after()));
-    }
-    if (!sent)
-        return std::unexpected(sent.error());
+    // § 18.1: a token too old, or never given: read again, without one
+    if (receiver.status() == 410 || receiver.status() == 400)
+        state.forget_position();
+    if (refused)
+        return std::unexpected(*refused);
     if (receiver.status() == 0)
         return fail(Category::transport, "no answer");
     return {};
@@ -196,7 +199,18 @@ Read<Changes> Client::wait_changes(std::string_view since, std::uint32_t wait, c
     add_query(*url, first, "since", since);
     add_query(*url, first, "wait", std::optional<std::uint32_t>(seconds));
     add_query(*url, first, "platform", query.platform);
-    return read<Changes>(Method::get, *url, read_changes);
+    auto found = read<Changes>(Method::get, *url, read_changes);
+    if (found && *found)
+    {
+        for (const Event& event : (*found)->events)
+        {
+            if (event.event == "maintenance")
+                maintenance_event(event.data);
+            else if (event.event == "turn" && line_ != nullptr)
+                line_->turn_came();
+        }
+    }
+    return found;
 }
 
 std::chrono::seconds Client::event_silence_limit() const noexcept

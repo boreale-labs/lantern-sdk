@@ -15,11 +15,15 @@ from lantern.server import (
     MemoryActivity,
     MemoryAppBackups,
     MemoryMessages,
+    MemoryOffline,
+    MemoryPickups,
     MemoryRequests,
     MemoryTelemetry,
     SqliteActivity,
     SqliteJournal,
     SqliteMessages,
+    SqliteOffline,
+    SqlitePickups,
     SqliteSync,
     SqliteTelemetry,
 )
@@ -33,6 +37,8 @@ from lantern.server.contracts import (
     CHANGELOG_CONTRACT,
     INDEX_CONTRACT,
     MESSAGES_CONTRACT,
+    OFFLINE_CONTRACT,
+    PICKUPS_CONTRACT,
     REQUESTS_CONTRACT,
     SYNC_CONTRACT,
     TELEMETRY_CONTRACT,
@@ -41,6 +47,9 @@ from lantern.server.contracts import (
 from lantern.server.file_index import IndexStore, SqliteIndex
 from lantern.server.library import ChangeLog, MemoryJournal
 from lantern.server.messages import MessageStore
+from lantern.server.offline import OfflineStore
+from lantern.server.pickups import PickupStore
+from lantern.server.sqlite_requests import SqliteRequests
 from lantern.server.sync import MemorySync, SyncStore
 from lantern.server.telemetry import TelemetryStore
 from lantern.server.title_requests import RequestStore, StoredRequest
@@ -54,6 +63,12 @@ def test_memory_accounts(check: Callable[[Accounts], None]) -> None:
 @pytest.mark.parametrize("check", REQUESTS_CONTRACT, ids=lambda c: c.__name__)
 def test_memory_requests(check: Callable[[RequestStore], None]) -> None:
     check(MemoryRequests())
+
+
+@pytest.mark.parametrize("check", REQUESTS_CONTRACT, ids=lambda c: c.__name__)
+def test_sqlite_requests(check: Callable[[RequestStore], None], tmp_path: Path) -> None:
+    with SqliteRequests(tmp_path / "requests.db") as store:
+        check(store)
 
 
 def test_run_contract_runs_every_check_on_a_fresh_store() -> None:
@@ -147,6 +162,26 @@ def test_telemetry(check: Callable[[TelemetryStore], None], kind: str, tmp_path:
         check(MemoryTelemetry())
     else:
         with SqliteTelemetry(tmp_path / "telemetry.db") as store:
+            check(store)
+
+
+@pytest.mark.parametrize("check", PICKUPS_CONTRACT, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_pickups(check: Callable[[PickupStore], None], kind: str, tmp_path: Path) -> None:
+    if kind == "memory":
+        check(MemoryPickups())
+    else:
+        with SqlitePickups(tmp_path / "pickups.db") as store:
+            check(store)
+
+
+@pytest.mark.parametrize("check", OFFLINE_CONTRACT, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_offline(check: Callable[[OfflineStore], None], kind: str, tmp_path: Path) -> None:
+    if kind == "memory":
+        check(MemoryOffline())
+    else:
+        with SqliteOffline(tmp_path / "offline.db") as store:
             check(store)
 
 

@@ -25,6 +25,9 @@ public static class Limits
     /// <summary>The most an encrypted backup may weigh for a client that holds it in memory (the default of a caller's own limit).</summary>
     public const long MaxEncryptedSave = 512L << 20;
 
+    /// <summary>The largest app's own backup a server may take, in bytes (SPEC.md § 9.5).</summary>
+    public const int MaxAppBackup = 64 << 20;
+
     /// <summary>A string field, in UTF-8 bytes.</summary>
     public const int MaxString = 4096;
 

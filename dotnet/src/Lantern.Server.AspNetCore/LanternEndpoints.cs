@@ -10,18 +10,31 @@ namespace Lantern.Server;
 /// <summary>Puts a <see cref="LanternServer"/> on the routes of an ASP.NET Core application.</summary>
 public static class LanternEndpoints
 {
+    private static readonly TrustedProxies NoProxy = new();
+
     /// <summary>
     /// Maps the server's routes: the handshake at <c>/.well-known/lantern</c> and everything below its
     /// <see cref="LanternServer.Base"/>, and the pairing page when the server pairs, for every method. The server answers whatever it is asked, errors
     /// included, so a request that reaches a route is the server's to answer. The application keeps TLS (SPEC.md
     /// § 2): plain HTTP is for a loopback address only.
     /// </summary>
-    public static IEndpointConventionBuilder MapLantern(this IEndpointRouteBuilder endpoints, LanternServer server)
+    /// <param name="endpoints">The application's routes.</param>
+    /// <param name="server">The server.</param>
+    /// <param name="trustedProxies">
+    /// The networks of the reverse proxies in front of the application (<c>["10.0.0.0/8"]</c>): the limits by address then
+    /// count a client by its <c>X-Forwarded-For</c> address, as far as these proxies vouch for it
+    /// (<see cref="TrustedProxies"/>). None by default. Leave it out where the application already calls <c>UseForwardedHeaders</c>.
+    /// </param>
+    /// <param name="secure">Whether clients come over TLS, when a proxy ends it; what the connection says by default.</param>
+    /// <exception cref="DocumentException">A proxy that is not an address or a network.</exception>
+    public static IEndpointConventionBuilder MapLantern(
+        this IEndpointRouteBuilder endpoints, LanternServer server, IEnumerable<string>? trustedProxies = null, bool? secure = null)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(server);
         var group = endpoints.MapGroup(string.Empty);
-        RequestDelegate handle = context => HandleAsync(server, context);
+        var proxies = new TrustedProxies(trustedProxies);
+        RequestDelegate handle = context => HandleAsync(server, context, proxies, secure);
         group.Map(LanternServer.WellKnown, handle);
         group.Map(server.Base, handle);
         group.Map(server.Base + "/{**rest}", handle);
@@ -33,15 +46,18 @@ public static class LanternEndpoints
         return group;
     }
 
-    /// <summary>Answers one request with <paramref name="server"/>.</summary>
-    public static async Task HandleAsync(LanternServer server, HttpContext context)
+    /// <summary>
+    /// Answers one request with <paramref name="server"/>; <paramref name="proxies"/> and <paramref name="secure"/> are those
+    /// of <see cref="MapLantern"/>.
+    /// </summary>
+    public static async Task HandleAsync(LanternServer server, HttpContext context, TrustedProxies? proxies = null, bool? secure = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(context);
         var ct = context.RequestAborted;
         try
         {
-            var request = await ReadAsync(server, context, ct).ConfigureAwait(false);
+            var request = await ReadAsync(server, context, proxies ?? NoProxy, secure, ct).ConfigureAwait(false);
             var reply = await server.HandleAsync(request, ct).ConfigureAwait(false);
             try
             {
@@ -63,12 +79,41 @@ public static class LanternEndpoints
     }
 
     /// <summary>
+    /// For an endpoint of the application's own, before it answers: true when <paramref name="family"/> (one of the handshake's
+    /// features) goes on, else it answered with the 503 of the server's maintenance, or the 401 of a token it does not know
+    /// (<see cref="LanternServer.CheckOpenAsync"/>). The request's body is left unread.
+    /// </summary>
+    /// <param name="server">The server.</param>
+    /// <param name="context">The request, and where to answer.</param>
+    /// <param name="family">The family the endpoint belongs to.</param>
+    /// <param name="file">The id of the file about to be sent, if any: it goes on when it was begun before the maintenance.</param>
+    /// <param name="length">How many of its bytes.</param>
+    /// <param name="proxies">As in <see cref="MapLantern"/>.</param>
+    /// <param name="secure">As in <see cref="MapLantern"/>.</param>
+    public static async Task<bool> CheckOpenAsync(
+        LanternServer server, HttpContext context, string family, string? file = null, long length = 0, TrustedProxies? proxies = null, bool? secure = null)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(context);
+        var ct = context.RequestAborted;
+        var request = await ReadAsync(server, context, proxies ?? NoProxy, secure, ct, withBody: false).ConfigureAwait(false);
+        if (await server.CheckOpenAsync(request, family, file, length, ct).ConfigureAwait(false) is not { } reply)
+        {
+            return true;
+        }
+
+        await WriteAsync(context, reply, ct).ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>
     /// What to reserve for a body before any of it arrived: what the client announces is not a promise, so a held
     /// connection that announces the limit and sends nothing costs one page, not the limit.
     /// </summary>
     internal static int InitialCapacity(long? announced, int limit) => (int)Math.Min(announced ?? 0, Math.Min(limit + 1L, 1 << 16));
 
-    private static async Task<ServerRequest> ReadAsync(LanternServer server, HttpContext context, CancellationToken ct)
+    private static async Task<ServerRequest> ReadAsync(
+        LanternServer server, HttpContext context, TrustedProxies proxies, bool? secure, CancellationToken ct, bool withBody = true)
     {
         var http = context.Request;
 
@@ -97,7 +142,7 @@ public static class LanternEndpoints
         // Read no more than the server will look at, and less before it knows who sends it
         var limit = server.BodyLimitBeforeAuth(headers);
         byte[] body = [];
-        if (http.ContentLength is null or > 0)
+        if (withBody && http.ContentLength is null or > 0)
         {
             using var memory = new MemoryStream(InitialCapacity(http.ContentLength, limit));
             var buffer = new byte[1 << 14];
@@ -116,14 +161,15 @@ public static class LanternEndpoints
             body = memory.ToArray();
         }
 
-        var remote = context.Connection.RemoteIpAddress;
+        var (remote, shared) = proxies.Caller(context.Connection.RemoteIpAddress?.ToString(), headers);
         return new ServerRequest(http.Method, cut < 0 ? target : target[..cut])
         {
             Query = cut < 0 ? string.Empty : target[(cut + 1)..],
             Headers = headers,
             Body = body,
-            Secure = http.IsHttps,
-            Remote = remote is null ? null : (remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote).ToString(),
+            Secure = secure ?? http.IsHttps,
+            Remote = remote,
+            RemoteShared = shared,
         };
     }
 

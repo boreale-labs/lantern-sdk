@@ -233,6 +233,27 @@ func chunkNonce(i int64, last bool) []byte {
 	return nonce
 }
 
+// usage is what tells the two schemes apart: the first bytes of a backup and how its file key is wrapped. The key, its
+// id and the chunks are the same (SPEC.md § 9.4, § 9.5).
+type usage struct {
+	scheme, magic string
+	homebrew      string // the app's, for AppScheme; "" for a game's saves
+	unopened      string // why a header does not open
+}
+
+var forSaves = usage{scheme: SaveScheme, magic: saveMagic, unopened: "the header does not open"}
+
+// wrappingKey is the key, derived, that wraps the file keys of this use.
+func (u usage) wrappingKey(k *SaveKey) ([]byte, error) {
+	if u.scheme == SaveScheme {
+		return k.wrap[:], nil
+	}
+	if !IsHomebrewID(u.homebrew) {
+		return nil, fmt.Errorf("lantern: %q is not a homebrew's id (SPEC.md § 8.1)", Clip(u.homebrew, 40))
+	}
+	return hkdf.Key(sha256.New, k.key[:], nil, u.scheme+" wrap "+u.homebrew, 32)
+}
+
 // SaveBackup is an encrypted backup in the making: a new file key and a new wrap nonce (L-9.4-3),
 // the header made from them, and the means to encrypt the archive to the same bytes again and
 // again. A client that resumes an upload (SPEC.md § 9.3) keeps it, and encrypts again, without
@@ -256,17 +277,21 @@ var ErrArchiveChanged = errors.New("lantern: the archive changed since its chunk
 
 // NewSaveBackup makes a backup with a new file key and wrap nonce from the secure random source.
 func NewSaveBackup(key *SaveKey) (*SaveBackup, error) {
-	return newSaveBackup(key, rand.Reader)
+	return newBackup(key, forSaves, rand.Reader)
 }
 
 // NewSaveBackupFrom is NewSaveBackup with the file key (32 bytes) and the wrap nonce (24 bytes)
 // read from random, for tests with fixed values: never for a real backup.
 func NewSaveBackupFrom(key *SaveKey, random io.Reader) (*SaveBackup, error) {
-	return newSaveBackup(key, random)
+	return newBackup(key, forSaves, random)
 }
 
-func newSaveBackup(key *SaveKey, random io.Reader) (*SaveBackup, error) {
+func newBackup(key *SaveKey, use usage, random io.Reader) (*SaveBackup, error) {
 	if err := key.derive(); err != nil {
+		return nil, err
+	}
+	wrap, err := use.wrappingKey(key)
+	if err != nil {
 		return nil, err
 	}
 	b := &SaveBackup{}
@@ -281,13 +306,13 @@ func newSaveBackup(key *SaveKey, random io.Reader) (*SaveBackup, error) {
 	if err != nil {
 		return nil, err
 	}
-	head := append([]byte(saveMagic), id...)
-	aead, err := chacha20poly1305.NewX(key.wrap[:])
+	head := append([]byte(use.magic), id...)
+	aead, err := chacha20poly1305.NewX(wrap)
 	if err != nil {
 		return nil, err
 	}
 	b.header = append(append(head, nonce...), aead.Seal(nil, nonce, b.fileKey[:], head)...)
-	b.enc = &Encryption{Scheme: SaveScheme, KeyID: key.keyID}
+	b.enc = &Encryption{Scheme: use.scheme, KeyID: key.keyID}
 	return b, nil
 }
 
@@ -434,8 +459,10 @@ func EncryptBytes(key *SaveKey, archive []byte) ([]byte, error) {
 
 // SaveKeyIDOf is the key id an encrypted backup's header names, or "" when the bytes do not begin
 // with one.
-func SaveKeyIDOf(header []byte) string {
-	if len(header) < 16 || string(header[:8]) != saveMagic {
+func SaveKeyIDOf(header []byte) string { return forSaves.keyIDOf(header) }
+
+func (u usage) keyIDOf(header []byte) string {
+	if len(header) < 16 || string(header[:8]) != u.magic {
 		return ""
 	}
 	return fmt.Sprintf("%x", header[8:16])
@@ -446,11 +473,16 @@ func SaveKeyIDOf(header []byte) string {
 // backup cut, moved, dropped from or added to is only known at its end, where Read gives
 // ErrDecryption: restore nothing from an archive that did not end with io.EOF (L-9.4-1).
 func Decrypt(key *SaveKey, r io.Reader) io.Reader {
-	return &opener{key: key, in: bufio.NewReaderSize(r, SaveChunk+SaveTag+1)}
+	return newOpener(key, forSaves, r)
+}
+
+func newOpener(key *SaveKey, use usage, r io.Reader) *opener {
+	return &opener{key: key, use: use, in: bufio.NewReaderSize(r, SaveChunk+SaveTag+1)}
 }
 
 type opener struct {
 	key    *SaveKey
+	use    usage
 	in     *bufio.Reader
 	header []byte
 	aead   interface {
@@ -469,27 +501,32 @@ func (o *opener) start() {
 		o.err = err
 		return
 	}
+	wrapping, err := o.use.wrappingKey(o.key)
+	if err != nil {
+		o.err = err
+		return
+	}
 	o.header = make([]byte, SaveHeader)
 	if _, err := io.ReadFull(o.in, o.header); err != nil {
 		o.fail("not even a header")
 		return
 	}
-	if string(o.header[:8]) != saveMagic {
-		o.fail("not an encrypted backup")
+	if string(o.header[:8]) != o.use.magic {
+		o.fail("not an encrypted backup of " + o.use.scheme)
 		return
 	}
-	if SaveKeyIDOf(o.header) != o.key.keyID {
+	if o.use.keyIDOf(o.header) != o.key.keyID {
 		o.fail("another key's")
 		return
 	}
-	wrap, err := chacha20poly1305.NewX(o.key.wrap[:])
+	wrap, err := chacha20poly1305.NewX(wrapping)
 	if err != nil {
 		o.err = err
 		return
 	}
 	fileKey, err := wrap.Open(nil, o.header[16:40], o.header[40:], o.header[:16])
 	if err != nil {
-		o.fail("the header does not open")
+		o.fail(o.use.unopened)
 		return
 	}
 	o.aead, err = chacha20poly1305.NewX(fileKey)

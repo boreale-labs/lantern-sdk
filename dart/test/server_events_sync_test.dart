@@ -37,6 +37,7 @@ Future<List<String>> stream(
   String token,
   bool Function(List<String>) stop, {
   String? last,
+  Duration within = const Duration(seconds: 10),
 }) async {
   final client = HttpClient();
   try {
@@ -61,7 +62,7 @@ Future<List<String>> stream(
             done.complete();
           }
         });
-    await done.future.timeout(const Duration(seconds: 10));
+    await done.future.timeout(within);
     await subscription.cancel();
     return lines;
   } finally {
@@ -69,8 +70,301 @@ Future<List<String>> stream(
   }
 }
 
+/// The events of a journal that another process writes to as well.
+final class _Shared implements EventStore {
+  final MemoryEvents _events = MemoryEvents();
+
+  @override
+  Duration get poll => const Duration(milliseconds: 20);
+
+  @override
+  String get epoch => _events.epoch;
+
+  @override
+  int get seq => _events.seq;
+
+  @override
+  int get floor => _events.floor;
+
+  @override
+  HubEvent add(HubEvent Function(int seq) make, {required int keep}) =>
+      _events.add(make, keep: keep);
+
+  @override
+  List<HubEvent> after(int seq) => _events.after(seq);
+
+  @override
+  void forget(String user) => _events.forget(user);
+}
+
 void main() {
   group('events', () {
+    // [L-18.1-1, L-18.1-4]
+    test('an id holds for a server started again over its events', () async {
+      final store = MemoryEvents();
+      final secret = Uint8List.fromList(List<int>.filled(32, 5));
+      final library = await demoLibrary();
+      Future<(Running, String)> launch(LanternLibrary library) async {
+        final running = await start(
+          pairs: true,
+          backups: true,
+          library: library,
+          secret: secret,
+          events: EventOptions(store: store),
+        );
+        addTearDown(running.stop);
+        return (
+          running,
+          tokenOf(running, 'watcher', ['library', 'events', 'saves']),
+        );
+      }
+
+      Future<Raw> poll(Running running, String token, String since) => raw(
+        running,
+        'GET',
+        '$api/changes?since=${Uri.encodeQueryComponent(since)}&wait=0',
+        headers: auth(token),
+      );
+
+      final (first, before) = await launch(library);
+      final now = await raw(
+        first,
+        'GET',
+        '$api/changes',
+        headers: auth(before),
+      );
+      final since = now.json['since']! as String;
+      first.server.emit('save', {'title_id': '0100AB1200010000'});
+      first.server.shutdown();
+      await first.stop();
+
+      final (second, after) = await launch(library);
+      final read = await stream(
+        second,
+        after,
+        (l) => l.contains('event: save') && l.last.isEmpty,
+        last: since,
+      );
+      expect(read, contains('id: $since'), reason: 'ready is where it starts');
+      expect(read, isNot(contains('event: shutdown')));
+      final missed = await poll(second, after, since);
+      final [event] = list(missed.json['events']);
+      expect(read, contains('id: ${map(event)['id']}'));
+      expect(missed.json['since'], map(event)['id']);
+      final rest = await poll(second, after, missed.json['since']! as String);
+      expect(rest.json['events'], isEmpty);
+
+      // A library whose own journal began again cannot tell what changed
+      final (third, last) = await launch(await demoLibrary());
+      expect((await poll(third, last, since)).status, 410);
+    });
+
+    // The heartbeat option is the longest silence a client may see, so the
+    // line leaves before it, not at it. 20 seconds and not the least of 5, so
+    // that a slow machine keeps some seconds of margin. [L-18.1-6]
+    test('a heartbeat leaves before its limit', () async {
+      final running = await serving(events: const EventOptions(heartbeat: 20));
+      addTearDown(running.stop);
+      final token = tokenOf(running, 'watcher', ['library', 'events']);
+      final silence = Stopwatch()..start();
+      await stream(
+        running,
+        token,
+        (l) => l.contains(': heartbeat'),
+        within: const Duration(seconds: 40),
+      );
+      expect(silence.elapsed, lessThan(const Duration(seconds: 20)));
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('an event of another process reaches those that wait', () async {
+      final store = _Shared();
+      final running = await serving(events: EventOptions(store: store));
+      addTearDown(running.stop);
+      final token = tokenOf(running, 'watcher', ['library', 'events', 'saves']);
+      final now = await raw(
+        running,
+        'GET',
+        '$api/changes',
+        headers: auth(token),
+      );
+      final since = Uri.encodeQueryComponent(now.json['since']! as String);
+      final read = stream(running, token, (l) => l.contains('event: save'));
+      final poll = raw(
+        running,
+        'GET',
+        '$api/changes?since=$since&wait=30',
+        headers: auth(token),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final watch = Stopwatch()..start();
+      store.add(
+        (seq) => HubEvent(
+          seq: seq,
+          id: 'theirs',
+          event: 'save',
+          data: const {'schema': 1},
+          audience: const EventAudience(scope: 'saves'),
+        ),
+        keep: 10,
+      );
+      expect(await read, contains('id: theirs'));
+      expect(map(list((await poll).json['events']).single)['id'], 'theirs');
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    /// The account `lea`, made with a device, whose token this gives.
+    String lea(Running running, String device) {
+      const scopes = ['library', 'saves', 'requests', 'messages'];
+      running.accounts.insert(const AccountInfo('lea', scopes));
+      running.tokens.insert(
+        tokenHash('tok_$device'),
+        TokenRecord(
+          id: 'd_$device',
+          account: 'lea',
+          device: device,
+          scopes: scopes,
+          created: 0,
+        ),
+      );
+      return 'tok_$device';
+    }
+
+    Future<Raw> poll(Running running, String token, String since, int wait) =>
+        raw(
+          running,
+          'GET',
+          '$api/changes?since=${Uri.encodeQueryComponent(since)}&wait=$wait',
+          headers: auth(token),
+        );
+
+    Future<String> since(Running running, String token) async =>
+        (await raw(
+              running,
+              'GET',
+              '$api/changes',
+              headers: auth(token),
+            )).json['since']!
+            as String;
+
+    // [L-5.7-7]: not even with an id its devices had kept
+    test('an account made again reads none of the one deleted', () async {
+      final running = await serving();
+      addTearDown(running.stop);
+      final server = running.server;
+      final admin = tokenOf(running, 'phone', ['library', 'admin']);
+      final other = tokenOf(running, 'tablet', ['library', 'messages']);
+      const hers = EventAudience(user: 'lea');
+      Future<List<(Object?, Object?)>> told(String token, String from) async =>
+          [
+            for (final e in list(
+              (await poll(running, token, from, 0)).json['events'],
+            ))
+              (
+                map(e)['event'],
+                map(map(e)['data'])['user'] ?? map(map(e)['data'])['unread'],
+              ),
+          ];
+
+      final before = lea(running, 'before');
+      final old = await since(running, before);
+      server
+        ..emit('save', const {'save_id': 's_1'}, audience: hers)
+        ..emit('request', const {'id': 'r_1'}, audience: hers);
+      await server.writeMessage('Hello', user: 'lea');
+      await server.writeMessage('To all', everyone: true);
+      expect(await told(before, old), [
+        ('save', null),
+        ('request', null),
+        ('message', 1),
+        ('message', 2),
+      ]);
+      expect(await told(admin, old), contains(('request', 'lea')));
+
+      await server.deleteAccount('lea');
+      final after = lea(running, 'after');
+      expect(await told(after, old), isEmpty);
+      expect(await told(admin, old), [('message', null)]);
+      expect(await told(other, old), [('message', 1)]);
+      server.emit('save', const {'save_id': 's_2'}, audience: hers);
+      expect(await told(after, old), [('save', null)]);
+    });
+
+    // [L-18.1-8]: what is told of the new one is not told to the old one's
+    test('a device of an account deleted is told no more', () async {
+      final store = _Shared();
+      final running = await serving(events: EventOptions(store: store));
+      addTearDown(running.stop);
+      final before = lea(running, 'before');
+      final waiting = poll(running, before, await since(running, before), 30);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final request = await client.getUrl(
+        Uri.parse('${running.url}${api.substring(1)}/events'),
+      );
+      auth(before).forEach(request.headers.set);
+      final streamed = (await request.close()).transform(utf8.decoder).join();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // As another process does it: this one is woken by the event alone
+      running.accounts.deleteUser('lea');
+      running.tokens.revoke(tokenHash(before));
+      lea(running, 'after');
+      store.add(
+        (seq) => HubEvent(
+          seq: seq,
+          id: 'new',
+          event: 'save',
+          data: const {'schema': 1},
+          audience: const EventAudience(scope: 'saves', user: 'lea'),
+        ),
+        keep: 10,
+      );
+      expect((await waiting).status, 401);
+      expect(await streamed, isNot(contains('id: new')));
+    });
+
+    // [L-18.1-8]: revoked or frozen, the poll left waiting ends at once
+    for (final (end, status) in [('revoked', 401), ('frozen', 403)]) {
+      test('a long poll ends with its token, $end', () async {
+        final running = await serving();
+        addTearDown(running.stop);
+        final token = lea(running, 'console');
+        final admin = tokenOf(running, 'phone', ['library', 'admin']);
+        final waiting = poll(running, token, await since(running, token), 30);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (end == 'revoked') {
+          expect(await running.server.revokeDevice('d_console'), isTrue);
+        } else {
+          final frozen = await raw(
+            running,
+            'PATCH',
+            '$api/admin/users/lea',
+            headers: {...auth(admin), 'Content-Type': 'application/json'},
+            body: utf8.encode('{"schema":1,"state":"frozen"}'),
+          );
+          expect(frozen.status, 200);
+        }
+        expect(
+          (await waiting.timeout(const Duration(seconds: 10))).status,
+          status,
+        );
+      });
+    }
+
+    // [L-18.2-2]
+    test('a server that stops says so, and when to come back', () async {
+      final running = await serving();
+      addTearDown(running.stop);
+      final token = tokenOf(running, 'watcher', ['library', 'events']);
+      final read = stream(
+        running,
+        token,
+        (l) => l.contains('event: shutdown') && l.last.isEmpty,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      running.server.shutdown(retry: 7);
+      expect(await read, contains('data: {"schema":1,"retry":7}'));
+    });
+
     test('the long poll hands over an event after its token', () async {
       final running = await serving();
       addTearDown(running.stop);

@@ -41,6 +41,14 @@ bool _cheatLineOk(String line) => _cheatLine.hasMatch(line);
 const String _anyToken = '(a token)';
 const String _ownToken = '(its own token)';
 
+/// What stands for the scopes `messages` and `admin`, either of which reads a
+/// message's image (L-5.9-37).
+const String _messagesOrAdmin = '(messages or admin)';
+
+/// What stands for the scope `library` of an account: the rankings are for no
+/// one else, even where the library is public (L-5.10-55).
+const String _accountLibrary = '(library, with a token)';
+
 /// The scope a family is read or written with.
 String _scopeOfFamily(String family) => switch (family) {
   'cheats.write' => 'cheats.write',
@@ -51,9 +59,11 @@ String _scopeOfFamily(String family) => switch (family) {
   'sync' => 'sync.read',
   'account' => _anyToken,
   'sign_out' => _ownToken,
-  'account.read' => 'account',
+  'account.read' || 'telemetry' => 'account',
   'messages' => 'messages',
-  'admin.messages' => 'admin',
+  'app_backups' => 'app_backups',
+  'messages.image' => _messagesOrAdmin,
+  'admin.messages' || 'admin.messages.image' => 'admin',
   _ => 'library',
 };
 
@@ -121,6 +131,7 @@ extension _Families on LanternServer {
     'events' => _hub != null,
     'sync' => _gate != null && _sync != null,
     'peers' => _grantKey != null,
+    'queue' => queue != null,
     'cheats.write' =>
       _gate != null && _lib.offers('cheats') && _lib.writesCheats,
     'saves' => _gate != null && _saves != null,
@@ -130,9 +141,28 @@ extension _Families on LanternServer {
     'admin.requests' => _gate?.auth.admin != null && _requests != null,
     'account' || 'account.read' || 'sign_out' => _gate != null,
     'messages' => _messages != null,
+    'telemetry' => telemetry?.offered ?? false,
+    // Until the server's owner turns it on, nothing (L-9.5-1)
+    'app_backups' =>
+      _appBackups != null && _appBackupsMode != AppBackupsMode.off,
+    'messages.image' => _messages != null && _parts.image > 0,
     'admin.messages' => _gate?.auth.admin != null && _messages != null,
+    'admin.messages.image' =>
+      _gate?.auth.admin != null && _messages != null && _parts.image > 0,
+    'sections' => _curates || _ranks,
     final other => _lib.offers(other),
   };
+
+  /// Whether the library has shelves of its own.
+  bool get _curates => _lib.offers('sections');
+
+  /// Whether this server ranks its games: the use `rankings` of its telemetry.
+  bool get _ranks => telemetry?.settings.uses.contains('rankings') ?? false;
+
+  /// The scope a family is read or written with, on this server.
+  String _scopeHere(String family) => family == 'sections' && !_curates
+      ? _accountLibrary
+      : _scopeOfFamily(family);
 
   Future<_Hider> _hider(Caller caller) async {
     final cap = caller.ratingCap;
@@ -183,6 +213,12 @@ extension _Families on LanternServer {
     if (first == 'messages') {
       return _messageRoutes(segments.sublist(1));
     }
+    if (first == 'telemetry') {
+      return _telemetryRoutes(segments.sublist(1));
+    }
+    if (first == 'app-backups') {
+      return _appBackupRoutes(segments.sublist(1));
+    }
     if (n == 1) {
       return switch (first) {
         // Long polling is `changes` with `wait`: it needs events, not a journal
@@ -220,6 +256,13 @@ extension _Families on LanternServer {
             'POST',
           ], (r, c, s) => _requestsRoute(r, c)),
         ],
+        'queue' => [
+          route('queue', [
+            'GET',
+            'HEAD',
+            'DELETE',
+          ], (r, c, s) => _queueRoute(r, c)),
+        ],
         _ => const [],
       };
     }
@@ -254,6 +297,9 @@ extension _Families on LanternServer {
         ],
         'saves' => [
           route('saves', ['POST'], (r, c, s) => _savePost(r, c, second)),
+        ],
+        'queue' when second == 'pass' => [
+          route('queue', ['PUT'], (r, c, s) => _queuePass(r, c)),
         ],
         'uploads' => [
           route('saves', [
@@ -357,7 +403,7 @@ extension _Families on LanternServer {
     final hub = _hub;
     final token = hub == null
         ? _sinceToken('s', journal.epoch, current)
-        : _token(hub.seq, current);
+        : _token(hub.seq);
     var added = <App>[];
     var removed = <String>[];
     final since = q['since'];
@@ -550,9 +596,15 @@ extension _Families on LanternServer {
     final q = _query(request);
     final platform = _platformOf(request, q, false);
     final apps = await _visibleApps(caller);
-    final sections = await _lib.sections(_languages(request));
+    final sections = _curates
+        ? await _lib.sections(_languages(request))
+        : const <Section>[];
     final shelves = <Section>[];
     for (final section in sections) {
+      // Not the library's to make: who agreed to it is known here (L-5.10-57)
+      if (rankingOf(section) != null) {
+        continue;
+      }
       final ids = <String>[];
       for (final id in section.apps) {
         if (!ids.contains(id) &&
@@ -569,16 +621,128 @@ extension _Families on LanternServer {
             id: section.id,
             title: section.title,
             apps: ids,
+            kind: section.kind,
+            period: section.period,
+            calculated: section.calculated,
             extra: section.extra,
           ),
         );
       }
     }
+    shelves.addAll(await _rankingSections(request, caller, platform));
     return _jsonReply(
       request,
       200,
       Sections(schema: docs.schema, sections: shelves).toJson(),
     );
+  }
+
+  /// The rankings as this caller gets them (L-6.5-3): none without an account
+  /// (L-5.10-55), nor of fewer than [fewestRanked] games it may see.
+  Future<List<Section>> _rankingSections(
+    ServerRequest request,
+    Caller caller,
+    String? platform,
+  ) async {
+    if (caller.state == CallerState.anonymous || !_ranks) {
+      return const [];
+    }
+    final (found, bases) = await _ranked();
+    if (found == null) {
+      return const [];
+    }
+    final hider = await _hider(caller);
+    final out = <Section>[];
+    for (final MapEntry(key: kind, value: games) in found.kinds.entries) {
+      final seen = [
+        for (final game in games)
+          if (bases[game] case final app?
+              when (platform == null || app.platform == platform) &&
+                  !hider.hides(app.platform, app.titleId))
+            app.id,
+      ];
+      if (seen.length < fewestRanked) {
+        continue;
+      }
+      final titles = _rankingTitles[kind]!;
+      out.add(
+        Section(
+          id: 'ranking-$kind',
+          title: titles[languageOf(titles, _languages(request), _language)]!,
+          apps: seen.take(mostRanked).toList(),
+          kind: kind,
+          // What is installed is of one day
+          period: kind == 'most-installed'
+              ? null
+              : SectionsSectionsPeriod(
+                  firstWeek: found.firstWeek,
+                  lastWeek: found.lastWeek,
+                ),
+          calculated: found.calculated,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// The rankings, and the app that stands for each game: its newest base.
+  Future<(Rankings?, Map<RankedGame, App>)> _ranked() async {
+    final records = telemetry;
+    if (records == null || !_ranks) {
+      return (null, const <RankedGame, App>{});
+    }
+    final bases = <RankedGame, App>{};
+    for (final app in await _allApps()) {
+      final game = (app.platform, app.titleId);
+      final known = bases[game];
+      if (app.type == 'base' &&
+          (known == null || app.versionCode > known.versionCode)) {
+        bases[game] = app;
+      }
+    }
+    final names = {
+      for (final MapEntry(key: game, value: app) in bases.entries)
+        game: app.name ?? app.titleId,
+      if (_lib.offers('titles'))
+        for (final title in await _lib.titles(const []))
+          if (bases.containsKey((title.platform, title.titleId)))
+            (title.platform, title.titleId): title.name,
+    };
+    final found = await records.rankings(names, _downloadsSince);
+    if (found == null || _activity != null) {
+      return (found, bases);
+    }
+    // The activity was turned off since they were counted
+    final kinds = {...found.kinds}..remove('most-downloaded');
+    return (found.withKinds(kinds), bases);
+  }
+
+  /// What these accounts downloaded since the day [first]; `null` when the
+  /// activity does not go back that far.
+  Future<List<RankedDownload>?> _downloadsSince(
+    DateTime first,
+    Set<String> users,
+  ) async {
+    final store = _activity;
+    final start = first.millisecondsSinceEpoch ~/ 1000;
+    if (store == null || _now() - start > _activityDays * 86400) {
+      return null;
+    }
+    return [
+      for (final user in users)
+        for (final item in await store.activity(user, start - 1))
+          if (item case StoredActivity(
+            kind: 'download',
+            :final platform?,
+            :final titleId?,
+          ))
+            RankedDownload(
+              account: user,
+              deviceId: item.deviceId,
+              day: formatRfc3339(item.time).substring(0, 10),
+              game: (platform, titleId),
+            ),
+    ];
   }
 
   // Homebrew (SPEC.md § 8).

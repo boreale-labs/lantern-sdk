@@ -33,6 +33,7 @@ constexpr std::array cors_headers {
     std::string_view { "Signature-Input" },
     std::string_view { "Accept-Schema" },
     std::string_view { "Lantern-Platform" },
+    std::string_view { "Lantern-Queue" },
     std::string_view { "Lantern-Save-Kind" },
     std::string_view { "Lantern-Save-Slot" },
     std::string_view { "Lantern-Game-Version" },
@@ -398,7 +399,16 @@ String problem_document(const ServerState& state, const ProblemError& error)
         w.string(error.detail);
     }
     w.key("language");
-    w.string(language);
+    w.string(error.language.empty() ? language : std::string_view(error.language));
+    if (error.maintenance)
+        write_maintenance(w, *error.maintenance);
+    if (error.queue)
+    {
+        w.key("queue");
+        w.begin_object();
+        write_place(w, *error.queue);
+        w.end_object();
+    }
     w.end_object();
     return out;
 }
@@ -429,7 +439,8 @@ ServerResponse problem_response(
     for (const auto& [name, value] : error.headers.entries())
         response.headers.set(name, value);
     response.headers.set("Content-Type", "application/problem+json");
-    response.headers.set("Content-Language", language);
+    response.headers.set(
+        "Content-Language", error.language.empty() ? language : std::string_view(error.language));
     set_length(response.headers, body.size());
     if (request.method != "HEAD")
         response.body = std::move(body);
@@ -675,7 +686,12 @@ void add_cors_headers(const ServerState& state, const ServerRequest& request, Se
     {
         response.headers.set("Access-Control-Allow-Origin", *allow);
         if (response.status != 204 || request.method != "OPTIONS")
-            response.headers.set("Access-Control-Expose-Headers", cors_exposed);
+        {
+            String exposed(cors_exposed, state.allocator);
+            if (response.headers.get("Lantern-Pace"))
+                exposed.append(", Lantern-Pace");
+            response.headers.set("Access-Control-Expose-Headers", exposed);
+        }
     }
     if (!state.cors_origins.empty() && !state.cors_any && is_cors_route(state, request.path))
     {

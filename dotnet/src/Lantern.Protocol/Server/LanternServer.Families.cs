@@ -21,7 +21,7 @@ public sealed partial class LanternServer
     private static readonly string[] OfferedFamilies =
     [
         "library", "titles", "changes", "sections", "homebrew", "cheats", "saves", "encrypted_saves", "requests", "admin",
-        "events", "sync", "peers", "deltas", "account", "messages",
+        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry", "queue",
     ];
 
     // One run of blanks is read by one \s* only: two that share it cost O(N^2) on a line of N blanks then a stray character.
@@ -37,11 +37,13 @@ public sealed partial class LanternServer
         "cheats.write" => "cheats.write",
         "saves" or "encrypted_saves" => "saves",
         "requests" => "requests",
-        "admin" or "admin.requests" or "admin.messages" => "admin",
+        "admin" or "admin.requests" or "admin.messages" or "admin.messages.image" => "admin",
         "account" => AnyDevice,
-        "account.read" => "account",
+        "account.read" or "telemetry" => "account",
         "sign_out" => EvenFrozen,
         "messages" => "messages",
+        "app_backups" => "app_backups",
+        "messages.image" => MessagesOrAdmin,
         "events" => "events",
         "sync" => "sync.read",
         _ => "library",
@@ -61,7 +63,12 @@ public sealed partial class LanternServer
         "requests" => _gate is not null && _requests is not null,
         "account" or "account.read" or "sign_out" => _gate is not null,
         "messages" or "admin.messages" => _gate is not null && _messages is not null,
+        "messages.image" or "admin.messages.image" => _gate is not null && _messages is not null && MessageParts.Image > 0,
+        "app_backups" => _gate is not null && _appBackups is not null && AppBackupsMode != AppBackupsMode.Off, // L-9.5-1
+        "telemetry" => _telemetry is not null, // and OfferedAsync
+        "sections" => _library.Offers(family) || Ranks,
         "events" => _hub is not null,
+        "queue" => Queue is not null,
         "sync" => _gate is not null && _sync is not null,
         "peers" => _grantKey is not null,
         "admin" => _gate?.Auth.Admin is not null,
@@ -222,14 +229,24 @@ public sealed partial class LanternServer
                 case "saves":
                     Add("saves", Read, (r, c, _, t) => SaveListAsync(r, c, t));
                     break;
+                case "app-backups":
+                    Add("app_backups", Read, (r, c, _, t) => AppBackupListAsync(r, c, t));
+                    break;
                 case "account":
                     Add("account", Read, (r, c, _, t) => AccountRouteAsync(r, c, t));
+                    Add("messages", ["PATCH"], (r, c, _, t) => AccountUpdateAsync(r, c, t));
                     break;
                 case "messages":
                     Add("messages", ["GET", "HEAD", "POST"], (r, c, _, t) => MessagesRouteAsync(r, c, t));
                     break;
+                case "telemetry":
+                    Add("telemetry", ["GET", "HEAD", "DELETE"], (r, c, _, t) => TelemetryRouteAsync(r, c, t));
+                    break;
                 case "requests":
                     Add("requests", ["GET", "HEAD", "POST"], (r, c, _, t) => RequestsRouteAsync(r, c, t));
+                    break;
+                case "queue":
+                    Add("queue", ["GET", "HEAD", "DELETE"], (r, c, _, t) => QueueAsync(r, c, t));
                     break;
             }
 
@@ -243,6 +260,9 @@ public sealed partial class LanternServer
             {
                 case "apps" when second == "missing":
                     Add("library", ["POST"], (r, c, _, t) => MissingAsync(r, c, t));
+                    break;
+                case "queue" when second == "pass":
+                    Add("queue", ["PUT"], (r, c, _, t) => QueuePassAsync(r, c, t));
                     break;
                 case "files":
                     Add("library", Read, (r, c, _, t) => FileAsync(r, c, second, t));
@@ -275,6 +295,10 @@ public sealed partial class LanternServer
                 case "uploads":
                     Add("saves", ["HEAD", "PATCH", "DELETE"], (r, c, _, t) => UploadRouteAsync(r, c, second, t));
                     break;
+                case "app-backups":
+                    Add("app_backups", ["POST"], (r, c, _, t) => AppBackupPostAsync(r, c, second, t));
+                    Add("app_backups", ["DELETE"], (r, c, _, t) => AppBackupsEraseAsync(r, c, second, t));
+                    break;
                 case "account" when second == "devices":
                     Add("account.read", Read, (r, c, _, t) => AccountDevicesAsync(r, c, t));
                     break;
@@ -301,6 +325,44 @@ public sealed partial class LanternServer
         {
             Add("account", ["PATCH"], (r, c, _, t) => AccountDeviceUpdateAsync(r, c, t));
             Add("sign_out", ["DELETE"], (r, c, _, t) => SignOutAsync(r, c, t));
+            return routes;
+        }
+
+        if (n == 3 && first == "messages" && segments[1].Length > 0 && segments[2].Length > 0)
+        {
+            string id = segments[1], last = segments[2];
+            if (id == "images")
+            {
+                Add("messages.image", Read, (r, c, _, t) => MessageImageRouteAsync(r, c, last, t));
+            }
+            else if (last == "answer")
+            {
+                Add("messages", ["PUT"], (r, c, _, t) => MessageAnswerAsync(r, c, id, t));
+            }
+
+            return routes;
+        }
+
+        if (n == 3 && first == "app-backups" && segments[1].Length > 0 && segments[2].Length > 0)
+        {
+            string homebrew = segments[1], backup = segments[2];
+            Add("app_backups", ["GET", "HEAD", "DELETE"], (r, c, _, t) => AppBackupOneAsync(r, c, homebrew, backup, t));
+            return routes;
+        }
+
+        if (first == "telemetry" && n is 3 or 4 && segments.TrueForAll(s => s.Length > 0))
+        {
+            string console = segments[1], app = segments[2];
+            if (n == 3)
+            {
+                Add("telemetry", ["GET", "HEAD", "PUT", "DELETE"], (r, c, _, t) => TelemetryOneAsync(r, c, console, app, t));
+            }
+            else
+            {
+                var choice = segments[3];
+                Add("telemetry", ["DELETE"], (r, c, _, t) => TelemetryChoiceAsync(r, c, console, app, choice, t));
+            }
+
             return routes;
         }
 
@@ -523,7 +585,10 @@ public sealed partial class LanternServer
         var platform = PlatformOf(request, q, required: false);
         var apps = await VisibleAppsAsync(caller, ct).ConfigureAwait(false);
         var shelves = new List<Section>();
-        foreach (var section in await _library.SectionsAsync(Languages(request), ct).ConfigureAwait(false))
+        var curated = _library.Offers("sections") ? await _library.SectionsAsync(Languages(request), ct).ConfigureAwait(false) : [];
+
+        // A ranking is not the library's to make: who agreed to it is known here (L-5.10-57)
+        foreach (var section in curated.Where(s => TelemetryRules.RankingOf(s) is null))
         {
             var ids = new List<string>();
             foreach (var id in section.Apps)
@@ -537,9 +602,20 @@ public sealed partial class LanternServer
             // A shelf of nothing this caller sees is left out.
             if (ids.Count > 0)
             {
-                shelves.Add(new Section { Id = section.Id, Title = section.Title, Apps = ids, Extra = section.Extra });
+                shelves.Add(new Section
+                {
+                    Id = section.Id,
+                    Title = section.Title,
+                    Apps = ids,
+                    Kind = section.Kind,
+                    Period = section.Period,
+                    Calculated = section.Calculated,
+                    Extra = section.Extra,
+                });
             }
         }
+
+        shelves.AddRange(await RankingSectionsAsync(caller, apps, platform, Languages(request), ct).ConfigureAwait(false));
 
         return JsonReply(request, 200, new Sections { Schema = Documents.Schema, SectionsValue = shelves }.ToJson());
     }
