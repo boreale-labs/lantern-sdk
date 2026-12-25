@@ -312,6 +312,45 @@ with `Last-Event-ID`. A server that no longer knows that id raises `Gone`:
 read again what the app shows, and iterate again. `AsyncLanternClient`
 has the same, `async for event in client.events()`.
 
+### A maintenance of the server
+
+A server may say that it is in maintenance (§ 4.4): it still answers, and closes some families for a while.
+
+```python
+import lantern
+from lantern.models import Maintenance
+
+hello = client.handshake()  # never an error, even during one
+if (m := client.maintenance) is not None:  # Maintenance(active, start, end, text, open, retry)
+    screen.banner(m.text, active=m.active, end=m.end)  # plain text; `end` is a hope, not a promise
+
+try:
+    apps = list(client.iter_apps())
+except lantern.InMaintenance as e:  # neither ServerError nor Unauthorized: keep the catalogue, the token, the files
+    screen.pause(e.maintenance, retry=e.retry_after)
+```
+
+- What is closed is not asked for: after a first refusal the calls of those families raise `InMaintenance` at once,
+  and those of the families in `m.open` go on.
+- Once `retry` seconds have passed, the next call reads the handshake first, once for all that waits (threads or
+  tasks). An app that shows the maintenance does it by itself: `client.handshake_due` says in how many seconds (0: now,
+  `None`: nothing asks for it). The event `maintenance` of `client.events()` sets it at random over the time the server
+  gives, so that a thousand consoles do not come back together.
+- A user who presses "try again" is never held back: call `client.handshake()`.
+- A file keeps its `.part` file. `on_maintenance` has downloads wait for the end and go on where they stopped, however
+  long it takes (`patience` does not count here); without it, they raise `InMaintenance`, and the next call resumes:
+
+```python
+def wait(m: Maintenance) -> bool:  # each time the maintenance is still there; the waits also go to `on_pace`
+    screen.pause(m, retry=m.retry)
+    return not screen.cancelled
+
+
+client = LanternClient(url, on_maintenance=wait)
+```
+
+A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
 ### Mirrors and peers
 
 ```python
@@ -878,6 +917,43 @@ It is in the handshake of every caller, with or without a token (§ 4.2): put in
 icon is served at an address that holds its SHA-256, without a token. `motd` and `text` are one text, in `language`,
 or one per language, given in the best the caller accepts.
 
+### A maintenance
+
+```python
+import dataclasses, json, time
+
+app.maintenance.plan(
+    start=time.time() + 3600,  # now without it; planned, it is announced and closes nothing yet
+    end=time.time() + 3 * 3600,  # without it, it ends by itself after `longest` (a day)
+    text={"en": "The shelf moves to a larger disk.", "fr": "Les jeux changent de disque."},
+    open=("events", "saves"),  # the families that go on; `peers` leaves the grants, and so the mirrors
+    spread=900,  # over how many seconds the consoles come back: 60 for a few, 900 for a thousand
+)
+app.maintenance.stop()  # over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed answers `503` with the code `maintenance`
+and a `Retry-After` drawn for each answer (§ 4.4). It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin` (`admin=False` changes it), and
+  `plan()` and `stop()` are calls of your program, which needs no token;
+- **the files begun before it go on** for `grace` seconds (900);
+- **`accounts=False`** says that the accounts cannot be read, while they are restored: a token gets `503`, never a
+  `401` that would have the consoles forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**, and one kept ends at the time it had:
+
+```python
+planned = app.maintenance.planned  # None without one, or once it is over
+Path("maintenance.json").write_text(json.dumps(planned and dataclasses.asdict(planned)))
+
+if kept := json.loads(Path("maintenance.json").read_text()):  # at the next start
+    app.maintenance.plan(**kept)
+```
+
+Each process of a server has its own `Maintenance`: plan it in every one, with the same `start`. A host that adds
+routes, or serves the files itself, calls `app.check_open(request, account, "library", file=app_id, length=size)` once
+it knows the caller: it raises the `503` when the family is closed.
+
 ### Tokens issued by the toolkit
 
 Rather than an `authenticate` hook over tokens of its own, a server can let
@@ -1430,7 +1506,8 @@ A server's error answer raises the `lantern.ProblemError` of its status:
 (`SignatureRequired`, `SignatureInvalid`, `SignatureExpired`,
 `SignatureReplayed`), `Forbidden` and `AccountFrozen`, `NotFound`, `Conflict`, `Gone` (an expired cursor or token:
 read again from the start), `TooLarge`, `Unprocessable`, `SlowDown`,
-`ServerError` and `Unavailable`, and `PreconditionFailed` (412, a sync
+`ServerError` and `Unavailable`, `InMaintenance` (a `503` that says so, [apart from the
+others](#a-maintenance-of-the-server)), and `PreconditionFailed` (412, a sync
 write against a revision gone). `e.status` is always there; `e.code` is
 the code when this library knows it, `None` otherwise (act on the status
 alone, SPEC.md § 12); `e.detail` is bounded and without control characters;
@@ -1456,7 +1533,7 @@ points elsewhere, a redirect; and draft 0.5's: a forged or expired grant,
 an event of 64 KiB, a mirror that serves other bytes, a static library of
 a newer schema; messages whose image is not the one said; and a grant whose
 sources lie, stop or lead elsewhere; and a file to come back for in
-thirty years. `tests/test_hostile.py` proves this client
+thirty years; and a maintenance that is wrong everywhere. `tests/test_hostile.py` proves this client
 refuses each one. It is shared: any language's CI starts it from the
 command line.
 
@@ -1472,7 +1549,7 @@ that a harness checks what its client sent. The TLS scenarios need the
 
 ## What is not there yet
 
-- Event streams, and the locks of saves and requests, live in one process:
+- Event streams, a maintenance, and the locks of saves and requests, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,
   `SqliteActivity`, `SqliteMessages`, `SqliteTelemetry`, `SqliteRequests`,

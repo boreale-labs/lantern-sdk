@@ -55,6 +55,7 @@ from lantern.server.library import (
     make_package,
     zip_manifest,
 )
+from lantern.server.maintenance import Maintenance, Planned
 from lantern.server.message_parts import MessageParts
 from lantern.server.messages import (
     MemoryMessages,
@@ -124,6 +125,7 @@ __all__ = [
     "LanternApp",
     "Library",
     "Limiter",
+    "Maintenance",
     "MediaSource",
     "MemoryAccounts",
     "MemoryActivity",
@@ -141,6 +143,7 @@ __all__ = [
     "Pacer",
     "PairingDesk",
     "Pending",
+    "Planned",
     "ProblemError",
     "Rankings",
     "Recipient",

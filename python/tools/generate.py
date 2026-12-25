@@ -74,13 +74,21 @@ LENIENT = {("Homebrew", "kind")}
 # Optional fields a reader ignores when they are not of their form, rather than refusing the document: an app whose
 # `min_system` or `consoles` it does not understand is installed as it would be without the field (SPEC.md § 6.1,
 # vectors/min-system.json), a server is shown without what it says of itself (§ 4.2), and a message without a
-# subject of a later kind (§ 5.9, L-5.9-3) or a part it cannot show (L-5.9-28). The other generators have the same list.
+# subject of a later kind (§ 5.9, L-5.9-3) or a part it cannot show (L-5.9-28), a maintenance without what cannot be
+# read of it (§ 4.4, L-4.4-14). The other generators have the same list.
 IGNORED = {
     ("App", "min_system"),
     ("App", "consoles"),
     ("Package", "consoles"),
     ("Homebrew", "console_packages"),
     ("Handshake", "about"),
+    ("Handshake", "maintenance"),
+    ("Problem", "maintenance"),
+    ("Maintenance", "start"),
+    ("Maintenance", "end"),
+    ("Maintenance", "text"),
+    ("Maintenance", "open"),
+    ("Maintenance", "retry"),
     ("Message", "subject"),
     ("Message", "display"),
     ("Message", "rich"),

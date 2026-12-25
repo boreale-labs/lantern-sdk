@@ -219,7 +219,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 40
+define LANTERN_C_API_VERSION: 41
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -752,6 +752,7 @@ function lantern_handshake_get_base: lantern_str lantern_handshake_get_base(cons
 function lantern_handshake_get_features: const lantern_handshake_features*lantern_handshake_get_features(const lantern_handshake*value)
 function lantern_handshake_get_language: lantern_str lantern_handshake_get_language(const lantern_handshake*value)
 function lantern_handshake_get_limits: const lantern_handshake_limits*lantern_handshake_get_limits(const lantern_handshake*value)
+function lantern_handshake_get_maintenance: const lantern_maintenance*lantern_handshake_get_maintenance(const lantern_handshake*value)
 function lantern_handshake_get_motd: lantern_str lantern_handshake_get_motd(const lantern_handshake*value)
 function lantern_handshake_get_name: lantern_str lantern_handshake_get_name(const lantern_handshake*value)
 function lantern_handshake_get_peers: const lantern_handshake_peers*lantern_handshake_get_peers(const lantern_handshake*value)
@@ -941,6 +942,13 @@ function lantern_library_event_get_platforms_count: size_t lantern_library_event
 function lantern_library_free: void lantern_library_free(lantern_library*library)
 function lantern_library_observer_changed: void lantern_library_observer_changed(lantern_library_observer*observer, const lantern_library_change*changes, size_t count)
 function lantern_link_host: lantern_status lantern_link_host(const char*url, const lantern_allocator*allocator, lantern_string**out, lantern_error*error)
+function lantern_maintenance_get_active: bool lantern_maintenance_get_active(const lantern_maintenance*value, bool*out)
+function lantern_maintenance_get_end: lantern_str lantern_maintenance_get_end(const lantern_maintenance*value)
+function lantern_maintenance_get_open_at: lantern_str lantern_maintenance_get_open_at(const lantern_maintenance*value, size_t index)
+function lantern_maintenance_get_open_count: size_t lantern_maintenance_get_open_count(const lantern_maintenance*value)
+function lantern_maintenance_get_retry: bool lantern_maintenance_get_retry(const lantern_maintenance*value, uint64_t*out)
+function lantern_maintenance_get_start: lantern_str lantern_maintenance_get_start(const lantern_maintenance*value)
+function lantern_maintenance_get_text: lantern_str lantern_maintenance_get_text(const lantern_maintenance*value)
 function lantern_make_app_backup_header: lantern_status lantern_make_app_backup_header(const lantern_save_key*key, lantern_random*random, const char*homebrew, uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error*error)
 function lantern_make_app_backup_header_with: lantern_status lantern_make_app_backup_header_with(const lantern_save_key*key, const uint8_t file_key[32], const uint8_t wrap_nonce[24], const char*homebrew, uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error*error)
 function lantern_make_save_header: lantern_status lantern_make_save_header(const lantern_save_key*key, lantern_random*random, uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error*error)
@@ -1183,6 +1191,7 @@ function lantern_problem_free: void lantern_problem_free(lantern_problem*value)
 function lantern_problem_get_code: lantern_str lantern_problem_get_code(const lantern_problem*value)
 function lantern_problem_get_detail: lantern_str lantern_problem_get_detail(const lantern_problem*value)
 function lantern_problem_get_language: lantern_str lantern_problem_get_language(const lantern_problem*value)
+function lantern_problem_get_maintenance: const lantern_maintenance*lantern_problem_get_maintenance(const lantern_problem*value)
 function lantern_problem_get_status: bool lantern_problem_get_status(const lantern_problem*value, uint64_t*out)
 function lantern_problem_get_title: lantern_str lantern_problem_get_title(const lantern_problem*value)
 function lantern_problem_get_type: lantern_str lantern_problem_get_type(const lantern_problem*value)
@@ -1834,6 +1843,7 @@ opaque lantern_launch_check
 opaque lantern_library
 opaque lantern_library_event
 opaque lantern_library_observer
+opaque lantern_maintenance
 opaque lantern_manifest_entry
 opaque lantern_message
 opaque lantern_message_action

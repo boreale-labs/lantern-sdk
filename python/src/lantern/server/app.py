@@ -141,6 +141,10 @@ class LanternApp(
       `app.telemetry.settings` changes them while it runs. With the use `rankings`, /v1/sections gives the accounts
       the week's rankings (SPEC.md § 6.5), and `app.rankings()` gives them to this server's own pages;
       `ranking_titles` names them by kind, each a text or one by language, that says neither who nor how many.
+    - `maintenance`: what the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case: see
+      lantern.server.maintenance. While it lasts, the handshake says so, the routes it closes answer 503 `maintenance`,
+      and the files begun go on for a while; every stream hears when it begins, changes and ends. A host that adds
+      routes of its own asks `check_open()` first.
     - `cheat_writes`: with a library that writes cheat sets (a CheatWriter,
       as MemoryLibrary is), take them from the accounts with cheats.write
       (SPEC.md § 10); without, writing answers 405.

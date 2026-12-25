@@ -202,11 +202,15 @@ class ProblemError(Exception):
         *,
         title: str | None = None,
         headers: Mapping[str, str] | None = None,
+        language: str | None = None,
+        members: JSONObject | None = None,
     ) -> None:
+        """`language`: the detail's, the toolkit's own (English) without one; `members`: those the code adds."""
         super().__init__(f"{status} {code}: {detail or ''}")
         self.status, self.code, self.detail = status, code, detail
         self.title = title or TITLES.get(status, "Error")
         self.headers = dict(headers or {})
+        self.language, self.members = language or LANGUAGE, dict(members or {})
 
     def document(self) -> JSONObject:
         doc: JSONObject = {
@@ -218,7 +222,8 @@ class ProblemError(Exception):
         }
         if self.detail:
             doc["detail"] = self.detail
-        doc["language"] = LANGUAGE
+        doc["language"] = self.language
+        doc.update(self.members)
         return doc
 
 
@@ -261,7 +266,7 @@ def problem_response(request: ServerRequest, error: ProblemError) -> ServerRespo
     headers = caching_headers(request)
     headers.update(error.headers)
     headers["Content-Type"] = PROBLEM_JSON
-    headers["Content-Language"] = LANGUAGE
+    headers["Content-Language"] = error.language
     headers["Content-Length"] = str(len(body))
     return ServerResponse(error.status, headers, b"" if request.method == "HEAD" else body)
 

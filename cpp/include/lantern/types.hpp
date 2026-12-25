@@ -558,6 +558,51 @@ struct HandshakeTelemetry
     ~HandshakeTelemetry()                          = default;
 };
 
+// A server's maintenance, planned or under way.
+struct Maintenance
+{
+    using allocator_type = Allocator;
+
+    bool active = false;
+    String start;
+    String end;
+    String text;
+    Vector<String> open;
+    std::optional<std::uint64_t> retry;
+
+    Maintenance() : Maintenance(allocator_type{}) {}
+    explicit Maintenance(const allocator_type& allocator)
+        : start(allocator),
+          end(allocator),
+          text(allocator),
+          open(allocator)
+    {
+    }
+    Maintenance(const Maintenance& other, const allocator_type& allocator)
+        : active(other.active),
+          start(other.start, allocator),
+          end(other.end, allocator),
+          text(other.text, allocator),
+          open(other.open, allocator),
+          retry(other.retry)
+    {
+    }
+    Maintenance(Maintenance&& other, const allocator_type& allocator)
+        : active(other.active),
+          start(std::move(other.start), allocator),
+          end(std::move(other.end), allocator),
+          text(std::move(other.text), allocator),
+          open(std::move(other.open), allocator),
+          retry(other.retry)
+    {
+    }
+    Maintenance(const Maintenance&)            = default;
+    Maintenance(Maintenance&&) noexcept        = default;
+    Maintenance& operator=(const Maintenance&) = default;
+    Maintenance& operator=(Maintenance&&)      = default;
+    ~Maintenance()                          = default;
+};
+
 // GET /.well-known/lantern and GET <base>/v1/.
 struct Handshake
 {
@@ -579,6 +624,7 @@ struct Handshake
     std::optional<HandshakeStatic> static_;
     std::optional<About> about;
     std::optional<HandshakeTelemetry> telemetry;
+    std::optional<Maintenance> maintenance;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -609,7 +655,8 @@ struct Handshake
           peers(with_allocator(other.peers, allocator)),
           static_(with_allocator(other.static_, allocator)),
           about(with_allocator(other.about, allocator)),
-          telemetry(with_allocator(other.telemetry, allocator))
+          telemetry(with_allocator(other.telemetry, allocator)),
+          maintenance(with_allocator(other.maintenance, allocator))
     {
     }
     Handshake(Handshake&& other, const allocator_type& allocator)
@@ -628,7 +675,8 @@ struct Handshake
           peers(with_allocator(std::move(other.peers), allocator)),
           static_(with_allocator(std::move(other.static_), allocator)),
           about(with_allocator(std::move(other.about), allocator)),
-          telemetry(with_allocator(std::move(other.telemetry), allocator))
+          telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          maintenance(with_allocator(std::move(other.maintenance), allocator))
     {
     }
     Handshake(const Handshake&)            = default;
@@ -2370,6 +2418,7 @@ struct Problem
     String detail;
     String code;
     String language;
+    std::optional<Maintenance> maintenance;
 
     Problem() : Problem(allocator_type{}) {}
     explicit Problem(const allocator_type& allocator)
@@ -2386,7 +2435,8 @@ struct Problem
           status(other.status),
           detail(other.detail, allocator),
           code(other.code, allocator),
-          language(other.language, allocator)
+          language(other.language, allocator),
+          maintenance(with_allocator(other.maintenance, allocator))
     {
     }
     Problem(Problem&& other, const allocator_type& allocator)
@@ -2395,7 +2445,8 @@ struct Problem
           status(other.status),
           detail(std::move(other.detail), allocator),
           code(std::move(other.code), allocator),
-          language(std::move(other.language), allocator)
+          language(std::move(other.language), allocator),
+          maintenance(with_allocator(std::move(other.maintenance), allocator))
     {
     }
     Problem(const Problem&)            = default;
@@ -5754,6 +5805,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Website& out);
 [[nodiscard]] bool bind(BindContext& c, About& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeTelemetry& out);
+[[nodiscard]] bool bind(BindContext& c, Maintenance& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import NamedTuple
 
-from lantern._generated.models import TelemetryTransferGroup, TelemetryTransfers
+from lantern._generated.models import Maintenance, TelemetryTransferGroup, TelemetryTransfers
 
 #: The header, the words this library knows of it, and whom a limit is placed on.
 PACE_HEADER = "Lantern-Pace"
@@ -106,6 +106,8 @@ class Heard(NamedTuple):
 
 
 OnPace = Callable[[Heard], None]
+#: Whether a file waits for the end of a maintenance, SPEC.md § 4.4 (`on_maintenance` of the clients).
+OnMaintenance = Callable[[Maintenance], bool]
 
 
 def week_of(day: date) -> str:
@@ -193,6 +195,7 @@ __all__ = [
     "WEEKS",
     "Download",
     "Heard",
+    "OnMaintenance",
     "OnPace",
     "Pace",
     "read_pace",

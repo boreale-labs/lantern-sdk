@@ -146,6 +146,20 @@ internal static class Read
         }
     }
 
+    /// <summary>A field of a value type that is ignored when it is not of its form, as when it is absent.</summary>
+    internal static T? LenientValue<T>(JsonElement o, string key, string where, Reader<T> read)
+        where T : struct
+    {
+        try
+        {
+            return OptionalValue(o, key, where, read);
+        }
+        catch (DocumentException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>A field of a value type the document may leave out.</summary>
     internal static T? OptionalValue<T>(JsonElement o, string key, string where, Reader<T> read)
         where T : struct => o.TryGetProperty(key, out var v) ? read(v, where + "." + key) : null;

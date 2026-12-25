@@ -70,6 +70,7 @@ COVERED = {
     "pairing-interval",
     "redirect",
     "later-for-ever",
+    "maintenance-hostile",
     "forged-grant",
     "expired-grant",
     "oversized-event",
@@ -177,6 +178,22 @@ def test_a_wait_of_years(hostile: HostileServer, tmp_path: Path) -> None:
     assert e.value.retry_after == 999999999
     assert read_pace(e.value.headers["Lantern-Pace"]) is None
     assert sum("/files/" in r["path"] for r in hostile.requests) == 1
+
+
+@pytest.mark.parametrize("hostile", ["maintenance-hostile"], indirect=True)
+def test_a_maintenance_that_is_wrong_everywhere(hostile: HostileServer, tmp_path: Path) -> None:
+    with client(hostile) as c:
+        app = the_app(c)
+        for _ in range(3):
+            with pytest.raises(lantern.InMaintenance) as e:
+                c.download_from(app, tmp_path / "frost.nsp")
+            said = e.value.maintenance
+            assert (said.active, said.end, said.text, said.open) == (True, None, None, [])
+            assert 598 <= e.value.retry_after <= 600
+        c.handshake()  # the user asks: it says nothing of a maintenance, so that calls go on, with the token
+        assert the_app(c) == app
+    assert sum("/files/" in r["path"] for r in hostile.requests) == 1
+    assert all(r["authorization"] for r in hostile.requests)
 
 
 @pytest.mark.parametrize("hostile", ["truncated"], indirect=True)

@@ -624,6 +624,54 @@ bool bind(BindContext& c, HandshakeTelemetry& out)
     return true;
 }
 
+bool bind(BindContext& c, Maintenance& out)
+{
+    if (!c.begin_object("Maintenance"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "active")
+        {
+            if (!c.once(seen, 0, "Maintenance.active") || !c.boolean(out.active, "Maintenance.active"))
+                return false;
+        }
+        else if (key == "start")
+        {
+            if (!c.once(seen, 1, "Maintenance.start") || !bind_ignored(c, out.start, "Maintenance.start", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "Maintenance.start"); }))
+                return false;
+        }
+        else if (key == "end")
+        {
+            if (!c.once(seen, 2, "Maintenance.end") || !bind_ignored(c, out.end, "Maintenance.end", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "Maintenance.end"); }))
+                return false;
+        }
+        else if (key == "text")
+        {
+            if (!c.once(seen, 3, "Maintenance.text") || !bind_ignored(c, out.text, "Maintenance.text", [](BindContext& inner, auto& value) { return inner.string(value, 512, "Maintenance.text"); }))
+                return false;
+        }
+        else if (key == "open")
+        {
+            if (!c.once(seen, 4, "Maintenance.open") || !bind_ignored(c, out.open, "Maintenance.open", [](BindContext& inner, auto& value) { return inner.strings(value, 32, 4096, "Maintenance.open"); }))
+                return false;
+        }
+        else if (key == "retry")
+        {
+            if (!c.once(seen, 5, "Maintenance.retry") || !bind_ignored(c, out.retry, "Maintenance.retry", [](BindContext& inner, auto& value) { return inner.u64(value, 1U, 3600U, "Maintenance.retry"); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "Maintenance.active", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Handshake& out)
 {
     if (!c.begin_object("Handshake"))
@@ -710,6 +758,11 @@ bool bind(BindContext& c, Handshake& out)
         else if (key == "telemetry")
         {
             if (!c.once(seen, 15, "Handshake.telemetry") || !(out.telemetry.emplace(c.allocator()), bind(c, *out.telemetry)))
+                return false;
+        }
+        else if (key == "maintenance")
+        {
+            if (!c.once(seen, 16, "Handshake.maintenance") || !bind_ignored(c, out.maintenance, "Handshake.maintenance", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
                 return false;
         }
         else if (!c.skip())
@@ -2695,6 +2748,11 @@ bool bind(BindContext& c, Problem& out)
         else if (key == "language")
         {
             if (!c.once(seen, 5, "Problem.language") || !c.string(out.language, 35, "Problem.language"))
+                return false;
+        }
+        else if (key == "maintenance")
+        {
+            if (!c.once(seen, 6, "Problem.maintenance") || !bind_ignored(c, out.maintenance, "Problem.maintenance", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
                 return false;
         }
         else if (!c.skip())

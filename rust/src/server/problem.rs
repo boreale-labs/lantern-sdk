@@ -130,6 +130,7 @@ impl Problem {
             detail: (!self.detail.is_empty()).then(|| self.detail.clone()),
             code: self.code.clone(),
             language: Some(PROBLEM_LANGUAGE.to_owned()),
+            maintenance: None,
             extra: serde_json::Map::new(),
         }
     }
