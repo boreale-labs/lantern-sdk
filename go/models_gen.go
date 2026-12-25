@@ -40,6 +40,7 @@ var Scopes = []string{
 	"account",
 	"messages",
 	"app_backups",
+	"pickups",
 }
 
 // SaveKinds A save's kinds (SPEC.md § 9.1).
@@ -1204,6 +1205,7 @@ type Handshake struct {
 	About       *About              `json:"about" lantern:"tolerant"`
 	Telemetry   *HandshakeTelemetry `json:"telemetry"`
 	Maintenance *Maintenance        `json:"maintenance" lantern:"tolerant"`
+	Pages       []string            `json:"pages"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1280,6 +1282,9 @@ type Limits struct {
 	TelemetryDays        *int64   `json:"telemetry_days"`
 	TelemetryHistoryDays *int64   `json:"telemetry_history_days"`
 	RankingsAccounts     *int64   `json:"rankings_accounts"`
+	PickupDays           *int64   `json:"pickup_days"`
+	PickupsPerConsole    *int64   `json:"pickups_per_console"`
+	PickupsPerAccount    *int64   `json:"pickups_per_account"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2081,6 +2086,176 @@ func (m *PairingToken) UnmarshalJSON(data []byte) error { return model.Decode(da
 // MarshalJSON writes PairingToken with the fields it kept.
 func (m PairingToken) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// Pickup is A game left for a console (SPEC.md § 23).
+//
+// From common.json#/$defs/pickup.
+type Pickup struct {
+	Schema   *int64  `json:"schema"`
+	ID       string  `json:"id" lantern:"required"`
+	Platform string  `json:"platform" lantern:"required"`
+	TitleID  string  `json:"title_id" lantern:"required"`
+	Name     *string `json:"name"`
+	Console  string  `json:"console" lantern:"required"`
+	State    string  `json:"state" lantern:"required"`
+	Reason   *string `json:"reason"`
+	By       *string `json:"by"`
+	Created  string  `json:"created" lantern:"required"`
+	Updated  string  `json:"updated" lantern:"required"`
+	Expires  *string `json:"expires"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Pickup, keeping the fields it does not know.
+func (m *Pickup) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Pickup with the fields it kept.
+func (m Pickup) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupConsole is A console of the account that said what it does with a pickup (SPEC.md § 23.1).
+//
+// From common.json#/$defs/pickup_console.
+type PickupConsole struct {
+	Schema   *int64  `json:"schema"`
+	ID       string  `json:"id" lantern:"required"`
+	Device   string  `json:"device" lantern:"required"`
+	Platform string  `json:"platform" lantern:"required"`
+	Accept   string  `json:"accept" lantern:"required"`
+	Current  *bool   `json:"current"`
+	LastUsed *string `json:"last_used"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupConsole, keeping the fields it does not know.
+func (m *PickupConsole) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupConsole with the fields it kept.
+func (m PickupConsole) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupConsoleUpdate is PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).
+//
+// From pickup-console-update.
+type PickupConsoleUpdate struct {
+	Schema int64  `json:"schema" lantern:"required"`
+	Accept string `json:"accept" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupConsoleUpdate, keeping the fields it does not know.
+func (m *PickupConsoleUpdate) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupConsoleUpdate with the fields it kept.
+func (m PickupConsoleUpdate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupConsoles is GET <base>/v1/pickups/consoles (SPEC.md § 23.1).
+//
+// From pickup-consoles.
+type PickupConsoles struct {
+	Schema int64           `json:"schema" lantern:"required"`
+	Items  []PickupConsole `json:"items" lantern:"required"`
+	Total  *int64          `json:"total"`
+	Next   *string         `json:"next" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupConsoles, keeping the fields it does not know.
+func (m *PickupConsoles) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupConsoles with the fields it kept.
+func (m PickupConsoles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupCreate is POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.
+//
+// From pickup-create.
+type PickupCreate struct {
+	Schema   int64    `json:"schema" lantern:"required"`
+	ClientID string   `json:"client_id" lantern:"required"`
+	Platform string   `json:"platform" lantern:"required"`
+	TitleIds []string `json:"title_ids" lantern:"required"`
+	Consoles []string `json:"consoles"`
+	All      *bool    `json:"all"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupCreate, keeping the fields it does not know.
+func (m *PickupCreate) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupCreate with the fields it kept.
+func (m PickupCreate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupCreated is the answer to POST <base>/v1/pickups (SPEC.md § 23.2).
+//
+// From pickup-created.
+type PickupCreated struct {
+	Schema  int64                  `json:"schema" lantern:"required"`
+	Items   []Pickup               `json:"items" lantern:"required"`
+	Refused []PickupCreatedRefused `json:"refused" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupCreated, keeping the fields it does not know.
+func (m *PickupCreated) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupCreated with the fields it kept.
+func (m PickupCreated) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupCreatedRefused is pickupCreatedRefused.
+//
+// From pickup-created/refused[].
+type PickupCreatedRefused struct {
+	TitleID string `json:"title_id" lantern:"required"`
+	Console string `json:"console" lantern:"required"`
+	Reason  string `json:"reason" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupCreatedRefused, keeping the fields it does not know.
+func (m *PickupCreatedRefused) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupCreatedRefused with the fields it kept.
+func (m PickupCreatedRefused) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupState is PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).
+//
+// From pickup-state.
+type PickupState struct {
+	Schema int64   `json:"schema" lantern:"required"`
+	State  string  `json:"state" lantern:"required"`
+	Reason *string `json:"reason"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupState, keeping the fields it does not know.
+func (m *PickupState) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupState with the fields it kept.
+func (m PickupState) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Pickups is GET <base>/v1/pickups: the account's, newest first (SPEC.md § 23).
+//
+// From pickups.
+type Pickups struct {
+	Schema int64    `json:"schema" lantern:"required"`
+	Items  []Pickup `json:"items" lantern:"required"`
+	Total  *int64   `json:"total"`
+	Next   *string  `json:"next" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Pickups, keeping the fields it does not know.
+func (m *Pickups) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Pickups with the fields it kept.
+func (m Pickups) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // Problem is every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 //
 // From problem.
@@ -2247,6 +2422,26 @@ func (m *SectionsSectionsPeriod) UnmarshalJSON(data []byte) error { return model
 
 // MarshalJSON writes SectionsSectionsPeriod with the fields it kept.
 func (m SectionsSectionsPeriod) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// SharedTitles is the message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.
+//
+// From shared-titles.
+type SharedTitles struct {
+	Schema   int64    `json:"schema" lantern:"required"`
+	Lantern  string   `json:"lantern" lantern:"required"`
+	State    string   `json:"state" lantern:"required"`
+	Platform string   `json:"platform" lantern:"required"`
+	TitleIds []string `json:"title_ids" lantern:"required"`
+	Complete bool     `json:"complete" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads SharedTitles, keeping the fields it does not know.
+func (m *SharedTitles) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes SharedTitles with the fields it kept.
+func (m SharedTitles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Sync is GET <base>/v1/sync (SPEC.md § 20.3): what the account keeps, and the caller's device id.
 //
@@ -2862,6 +3057,14 @@ var DocumentNames = []string{
 	"pairing-code",
 	"pairing-request",
 	"pairing-token",
+	"pickup",
+	"pickup-console",
+	"pickup-console-update",
+	"pickup-consoles",
+	"pickup-create",
+	"pickup-created",
+	"pickup-state",
+	"pickups",
 	"problem",
 	"request",
 	"request-create",
@@ -2869,6 +3072,7 @@ var DocumentNames = []string{
 	"save",
 	"saves",
 	"sections",
+	"shared-titles",
 	"sync",
 	"sync-collection",
 	"sync-write",
@@ -2979,6 +3183,22 @@ func NewDocument(name string) any {
 		return new(PairingRequest)
 	case "pairing-token":
 		return new(PairingToken)
+	case "pickup":
+		return new(Pickup)
+	case "pickup-console":
+		return new(PickupConsole)
+	case "pickup-console-update":
+		return new(PickupConsoleUpdate)
+	case "pickup-consoles":
+		return new(PickupConsoles)
+	case "pickup-create":
+		return new(PickupCreate)
+	case "pickup-created":
+		return new(PickupCreated)
+	case "pickup-state":
+		return new(PickupState)
+	case "pickups":
+		return new(Pickups)
 	case "problem":
 		return new(Problem)
 	case "request":
@@ -2993,6 +3213,8 @@ func NewDocument(name string) any {
 		return new(Saves)
 	case "sections":
 		return new(Sections)
+	case "shared-titles":
+		return new(SharedTitles)
 	case "sync":
 		return new(Sync)
 	case "sync-collection":

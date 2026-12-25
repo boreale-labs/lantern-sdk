@@ -57,6 +57,11 @@ from lantern._generated.models import (
     MessageSubject,
     Package,
     PairingToken,
+    Pickup,
+    PickupConsole,
+    PickupConsoles,
+    PickupCreated,
+    Pickups,
     RatingCap,
     Save,
     Saves,
@@ -1801,6 +1806,71 @@ class LanternClient:
     ) -> Iterator[MessageRecipient]:
         call = self.core.admin_message_recipients(message_id, page_size, None)
         return self._pages(call, lambda p: p.items, lambda p: p.next)
+
+    # Games left for a console (SPEC.md § 23): lantern.pickups says what a console does with one.
+
+    def pickup_consoles(
+        self, *, platform: str | None = None, page_size: int | None = None, cursor: str | None = None
+    ) -> PickupConsoles:
+        """The account's consoles that said what they do with a game left for them (scopes pickups and library). One
+        whose `accept` is `none` takes none; show `last_used`: a console takes a game at its next visit (L-23.2-6)."""
+        return self._send(self.core.pickup_consoles(platform, page_size, cursor))
+
+    def iter_pickup_consoles(
+        self, *, platform: str | None = None, page_size: int | None = None
+    ) -> Iterator[PickupConsole]:
+        return self._pages(self.core.pickup_consoles(platform, page_size, None), lambda p: p.items, lambda p: p.next)
+
+    def say_what_pickups_do(self, accept: str, *, platform: str | None = None) -> PickupConsole:
+        """Says what this console does with a game left for it: `none`, `ask` (where a client starts, L-23.1-1) or
+        `auto`, which only its user chooses, on this console, told that the server learns what becomes of each game
+        (L-23.1-2, L-23.1-3). It needs a platform, this client's or this one. Forbidden (403) for `auto` with a rating
+        cap. Once its user stops, say `none` as soon as the server answers (L-23.4-6)."""
+        return self._send(self.core.pickup_accept(accept, platform))
+
+    def pickups(
+        self,
+        *,
+        console: str | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        page_size: int | None = None,
+        cursor: str | None = None,
+    ) -> Pickups:
+        """The games left for the account's consoles, the newest first: of one `console` (its id, or `current` for this
+        one), in one `state` (or `open`). A console reads `console="current", state="open"` and acts on no other
+        (L-23.4-1): when it opens, when it wakes and at the event `pickup`."""
+        return self._send(self.core.pickups(console, state, platform, page_size, cursor))
+
+    def iter_pickups(
+        self,
+        *,
+        console: str | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        page_size: int | None = None,
+    ) -> Iterator[Pickup]:
+        return self._pages(
+            self.core.pickups(console, state, platform, page_size, None), lambda p: p.items, lambda p: p.next
+        )
+
+    def leave_pickups(
+        self, platform: str, title_ids: Iterable[str], consoles: Iterable[str] | None = None, *, client_id: str
+    ) -> PickupCreated:
+        """Leaves 1 to 8 games for 1 to 32 consoles (their ids), or for all that take one when `consoles` is None.
+        `items` are those left, `refused` the others with why: nothing is raised for them. `client_id` is drawn once per
+        press, with new_client_id(): after a cut, send again with the same one, and the games are left once."""
+        return self._send(self.core.pickup_leave(platform, title_ids, consoles, client_id))
+
+    def say_pickup(self, pickup_id: str, state: str, reason: str | None = None) -> Pickup:
+        """Says what became of a game left for this console: `seen`, `queued`, `installed`, `declined`, or `failed` with
+        one of lantern.pickups.FAILURES. Conflict (409) for a step its state does not allow; NotFound (404) once
+        withdrawn."""
+        return self._send(self.core.pickup_state(pickup_id, state, reason))
+
+    def withdraw_pickup(self, pickup_id: str) -> None:
+        """Withdraws a game left for a console, whatever its state, from any device of the account."""
+        self._send(self.core.pickup_withdraw(pickup_id))
 
     # Administration (SPEC.md § 5.7, scope admin).
 

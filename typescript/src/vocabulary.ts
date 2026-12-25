@@ -35,6 +35,7 @@ export const FAMILIES = [
   "messages",
   "app_backups",
   "telemetry",
+  "pickups",
 ] as const;
 export type Family = (typeof FAMILIES)[number];
 /** A platform's name (SPEC.md § 4.3). */

@@ -70,6 +70,7 @@ from lantern.server import (
     MemoryAppBackups,
     MemoryLibrary,
     MemoryMessages,
+    MemoryPickups,
     MemoryTelemetry,
     MessageParts,
     ServerAbout,
@@ -543,6 +544,7 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
         options.setdefault("messages", MemoryMessages())
         options.setdefault("message_parts", MessageParts())
         options.setdefault("app_backups", MemoryAppBackups())
+        options.setdefault("pickups", MemoryPickups())
         options.setdefault("app_backups_mode", "open")
         if "telemetry" not in options:
             options["telemetry"] = MemoryTelemetry()

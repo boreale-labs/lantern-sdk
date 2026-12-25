@@ -274,6 +274,15 @@ LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshak
     return true;
 }
 
+LANTERN_API bool lantern_handshake_features_get_pickups(const lantern_handshake_features* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->pickups)
+        return false;
+    *out = *v->pickups;
+    return true;
+}
+
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value)
 {
     const auto* v = as(value);
@@ -547,6 +556,33 @@ LANTERN_API bool lantern_handshake_limits_get_rankings_accounts(const lantern_ha
     if (v == nullptr || out == nullptr || !v->rankings_accounts)
         return false;
     *out = *v->rankings_accounts;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_pickup_days(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->pickup_days)
+        return false;
+    *out = *v->pickup_days;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_pickups_per_console(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->pickups_per_console)
+        return false;
+    *out = *v->pickups_per_console;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_pickups_per_account(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->pickups_per_account)
+        return false;
+    *out = *v->pickups_per_account;
     return true;
 }
 
@@ -879,6 +915,20 @@ LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const l
 {
     const auto* v = as(value);
     return v && v->maintenance ? wrap(&*v->maintenance) : nullptr;
+}
+
+LANTERN_API size_t lantern_handshake_get_pages_count(const lantern_handshake* value)
+{
+    const auto* v = as(value);
+    return v ? v->pages.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_handshake_get_pages_at(const lantern_handshake* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->pages.size())
+        return empty_str();
+    return view(v->pages[index]);
 }
 
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value)

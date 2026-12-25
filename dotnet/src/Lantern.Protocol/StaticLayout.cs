@@ -21,7 +21,7 @@ public static class StaticLayout
     public static IReadOnlyList<string> NotStatic { get; } =
     [
         "changes", "sections", "saves", "encrypted_saves", "requests", "pairing", "signatures", "admin", "events",
-        "peers", "sync", "account", "messages", "app_backups", "telemetry",
+        "peers", "sync", "account", "messages", "app_backups", "telemetry", "pickups",
     ];
 
     /// <summary>The handshake, <c>lantern.json</c>.</summary>

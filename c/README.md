@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 41).
+specification's **draft 0.11** (C API version 42).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -61,6 +61,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `messages` | ✓ | ✓ |
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
+| `pickups` | – | – |
 <!-- families:end -->
 
 ## Building
@@ -746,6 +747,10 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 42 of the API only added to version 41: the accessors of what a handshake says of the games left for a console
+(SPEC.md § 23) and of the pages a web site may link to (§ 24): `lantern_handshake_features_get_pickups()`, its three
+limits, and `lantern_handshake_get_pages_count()` with `_at()`.
 
 Version 41 of the API only added to version 40: the accessors of a server's maintenance (SPEC.md § 4.4), which the
 handshake and a problem may hold (`lantern_handshake_get_maintenance()`, `lantern_problem_get_maintenance()`). The client

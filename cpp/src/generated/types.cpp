@@ -223,6 +223,11 @@ bool bind(BindContext& c, HandshakeFeatures& out)
             if (!c.once(seen, 19, "HandshakeFeatures.telemetry") || !c.u64(out.telemetry, 0U, UINT64_MAX, "HandshakeFeatures.telemetry"))
                 return false;
         }
+        else if (key == "pickups")
+        {
+            if (!c.once(seen, 20, "HandshakeFeatures.pickups") || !c.u64(out.pickups, 0U, UINT64_MAX, "HandshakeFeatures.pickups"))
+                return false;
+        }
         else if (!c.keep_member(out.extra, key, "HandshakeFeatures"))
             return false;
     }
@@ -372,6 +377,21 @@ bool bind(BindContext& c, HandshakeLimits& out)
         else if (key == "rankings_accounts")
         {
             if (!c.once(seen, 26, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
+                return false;
+        }
+        else if (key == "pickup_days")
+        {
+            if (!c.once(seen, 27, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
+                return false;
+        }
+        else if (key == "pickups_per_console")
+        {
+            if (!c.once(seen, 28, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
+                return false;
+        }
+        else if (key == "pickups_per_account")
+        {
+            if (!c.once(seen, 29, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
                 return false;
         }
         else if (!c.skip())
@@ -763,6 +783,11 @@ bool bind(BindContext& c, Handshake& out)
         else if (key == "maintenance")
         {
             if (!c.once(seen, 16, "Handshake.maintenance") || !bind_ignored(c, out.maintenance, "Handshake.maintenance", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
+                return false;
+        }
+        else if (key == "pages")
+        {
+            if (!c.once(seen, 17, "Handshake.pages") || !c.strings(out.pages, 16, 4096, "Handshake.pages"))
                 return false;
         }
         else if (!c.skip())

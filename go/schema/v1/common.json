@@ -154,7 +154,8 @@
         "sync.write",
         "account",
         "messages",
-        "app_backups"
+        "app_backups",
+        "pickups"
       ]
     },
     "app": {
@@ -3669,6 +3670,72 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "pickup"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "id": {
+                    "$ref": "common.json#/$defs/opaque"
+                  },
+                  "console": {
+                    "$ref": "common.json#/$defs/opaque"
+                  },
+                  "platform": {
+                    "$ref": "common.json#/$defs/platform"
+                  },
+                  "title_id": {
+                    "$ref": "common.json#/$defs/id"
+                  },
+                  "state": {
+                    "enum": [
+                      "waiting",
+                      "seen",
+                      "queued",
+                      "installed",
+                      "declined",
+                      "failed",
+                      "expired"
+                    ]
+                  },
+                  "deleted": {
+                    "const": true
+                  },
+                  "name": false,
+                  "by": false
+                },
+                "required": [
+                  "id",
+                  "console",
+                  "platform",
+                  "title_id"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "state"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "deleted"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -4685,6 +4752,281 @@
             "required": [
               "expires"
             ]
+          }
+        }
+      ]
+    },
+    "pickup_accept": {
+      "description": "What a console does with a game left for it (SPEC.md § 23.1).",
+      "enum": [
+        "none",
+        "ask",
+        "auto"
+      ]
+    },
+    "pickup_reason": {
+      "description": "Why a pickup failed (SPEC.md § 23.3).",
+      "enum": [
+        "space",
+        "incompatible",
+        "gone",
+        "download",
+        "install",
+        "other"
+      ]
+    },
+    "title_ids_of_platform": {
+      "description": "The form of the ids of title_ids on the platforms that have one (SPEC.md Annex A).",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "switch"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/switch_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "3ds"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/3ds_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "vita"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/vita_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "ps4"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/ps4_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "android"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/android_package"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pickup_console": {
+      "description": "A console of the account that said what it does with a pickup (SPEC.md § 23.1).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "accept": {
+          "$ref": "common.json#/$defs/pickup_accept"
+        },
+        "current": {
+          "const": true,
+          "description": "On the calling device only."
+        },
+        "last_used": {
+          "$ref": "common.json#/$defs/minute"
+        },
+        "address": false,
+        "token": false,
+        "key": false,
+        "rating_cap": false
+      },
+      "required": [
+        "id",
+        "device",
+        "platform",
+        "accept"
+      ]
+    },
+    "pickup": {
+      "description": "A game left for a console (SPEC.md § 23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "title_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "console": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "seen",
+            "queued",
+            "installed",
+            "declined",
+            "failed",
+            "expired"
+          ]
+        },
+        "reason": {
+          "$ref": "common.json#/$defs/pickup_reason"
+        },
+        "by": {
+          "$ref": "common.json#/$defs/name",
+          "description": "The device that left it; absent when a page of the server did."
+        },
+        "created": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "updated": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "expires": {
+          "$ref": "common.json#/$defs/time",
+          "description": "While it is open."
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "title_id",
+        "console",
+        "state",
+        "created",
+        "updated"
+      ],
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/profile_ids"
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "properties": {
+              "reason": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "waiting",
+                  "seen",
+                  "queued"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "expires"
+            ]
+          },
+          "else": {
+            "properties": {
+              "expires": false
+            }
           }
         }
       ]

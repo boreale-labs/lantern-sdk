@@ -59,6 +59,7 @@ export const NOT_STATIC = [
   "messages",
   "app_backups",
   "telemetry",
+  "pickups",
 ] as const;
 
 /** The routes a static library has a file for. */

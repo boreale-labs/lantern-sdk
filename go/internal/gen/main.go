@@ -456,10 +456,27 @@ func onlySchema(properties any) bool {
 	return true
 }
 
+// onlyNarrows is whether a part of an allOf is a definition that only narrows fields by others' values (if/then): it has
+// no field of its own to write.
+func (g *generator) onlyNarrows(part object) bool {
+	ref, ok := part["$ref"].(string)
+	if !ok {
+		return false
+	}
+	_, target := g.ref(ref)
+	conditions := anyList(target["allOf"])
+	for _, p := range conditions {
+		if o, ok := p.(object); !ok || o["if"] == nil {
+			return false
+		}
+	}
+	return target["properties"] == nil && len(conditions) > 0
+}
+
 // extends is whether a document is a definition of common.json with fields of its own.
-func extends(node object) bool {
+func (g *generator) extends(node object) bool {
 	for _, p := range anyList(node["allOf"]) {
-		if o, ok := p.(object); ok && o["$ref"] != nil {
+		if o, ok := p.(object); ok && o["$ref"] != nil && !g.onlyNarrows(o) {
 			return true
 		}
 	}
@@ -481,10 +498,10 @@ func (g *generator) run() {
 		case node["$ref"] != nil:
 			where, target := g.ref(node["$ref"].(string))
 			model = g.model(where, target)
-		case node["allOf"] != nil && (onlySchema(node["properties"]) || extends(node)):
+		case node["allOf"] != nil && (onlySchema(node["properties"]) || g.extends(node)):
 			var parts []object
 			for _, p := range anyList(node["allOf"]) {
-				if o, ok := p.(object); ok {
+				if o, ok := p.(object); ok && !g.onlyNarrows(o) {
 					parts = append(parts, o)
 				}
 			}
