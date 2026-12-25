@@ -4648,6 +4648,252 @@ struct TelemetryEntries
     ~TelemetryEntries()                          = default;
 };
 
+// A game left for a console.
+struct Pickup
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String platform;
+    String title_id;
+    String name;
+    String console;
+    String state;
+    String reason;
+    String by;
+    String created;
+    String updated;
+    String expires;
+
+    Pickup() : Pickup(allocator_type{}) {}
+    explicit Pickup(const allocator_type& allocator)
+        : id(allocator),
+          platform(allocator),
+          title_id(allocator),
+          name(allocator),
+          console(allocator),
+          state(allocator),
+          reason(allocator),
+          by(allocator),
+          created(allocator),
+          updated(allocator),
+          expires(allocator)
+    {
+    }
+    Pickup(const Pickup& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          platform(other.platform, allocator),
+          title_id(other.title_id, allocator),
+          name(other.name, allocator),
+          console(other.console, allocator),
+          state(other.state, allocator),
+          reason(other.reason, allocator),
+          by(other.by, allocator),
+          created(other.created, allocator),
+          updated(other.updated, allocator),
+          expires(other.expires, allocator)
+    {
+    }
+    Pickup(Pickup&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          platform(std::move(other.platform), allocator),
+          title_id(std::move(other.title_id), allocator),
+          name(std::move(other.name), allocator),
+          console(std::move(other.console), allocator),
+          state(std::move(other.state), allocator),
+          reason(std::move(other.reason), allocator),
+          by(std::move(other.by), allocator),
+          created(std::move(other.created), allocator),
+          updated(std::move(other.updated), allocator),
+          expires(std::move(other.expires), allocator)
+    {
+    }
+    Pickup(const Pickup&)            = default;
+    Pickup(Pickup&&) noexcept        = default;
+    Pickup& operator=(const Pickup&) = default;
+    Pickup& operator=(Pickup&&)      = default;
+    ~Pickup()                          = default;
+};
+
+// GET <base>/v1/pickups: the account's, newest first.
+struct Pickups
+{
+    using allocator_type = Allocator;
+
+    Vector<Pickup> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    Pickups() : Pickups(allocator_type{}) {}
+    explicit Pickups(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    Pickups(const Pickups& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    Pickups(Pickups&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    Pickups(const Pickups&)            = default;
+    Pickups(Pickups&&) noexcept        = default;
+    Pickups& operator=(const Pickups&) = default;
+    Pickups& operator=(Pickups&&)      = default;
+    ~Pickups()                          = default;
+};
+
+struct PickupRefusal
+{
+    using allocator_type = Allocator;
+
+    String title_id;
+    String console;
+    String reason;
+
+    PickupRefusal() : PickupRefusal(allocator_type{}) {}
+    explicit PickupRefusal(const allocator_type& allocator)
+        : title_id(allocator),
+          console(allocator),
+          reason(allocator)
+    {
+    }
+    PickupRefusal(const PickupRefusal& other, const allocator_type& allocator)
+        : title_id(other.title_id, allocator),
+          console(other.console, allocator),
+          reason(other.reason, allocator)
+    {
+    }
+    PickupRefusal(PickupRefusal&& other, const allocator_type& allocator)
+        : title_id(std::move(other.title_id), allocator),
+          console(std::move(other.console), allocator),
+          reason(std::move(other.reason), allocator)
+    {
+    }
+    PickupRefusal(const PickupRefusal&)            = default;
+    PickupRefusal(PickupRefusal&&) noexcept        = default;
+    PickupRefusal& operator=(const PickupRefusal&) = default;
+    PickupRefusal& operator=(PickupRefusal&&)      = default;
+    ~PickupRefusal()                          = default;
+};
+
+// The answer to POST <base>/v1/pickups.
+struct PickupCreated
+{
+    using allocator_type = Allocator;
+
+    Vector<Pickup> items;
+    Vector<PickupRefusal> refused;
+
+    PickupCreated() : PickupCreated(allocator_type{}) {}
+    explicit PickupCreated(const allocator_type& allocator)
+        : items(allocator),
+          refused(allocator)
+    {
+    }
+    PickupCreated(const PickupCreated& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          refused(other.refused, allocator)
+    {
+    }
+    PickupCreated(PickupCreated&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          refused(std::move(other.refused), allocator)
+    {
+    }
+    PickupCreated(const PickupCreated&)            = default;
+    PickupCreated(PickupCreated&&) noexcept        = default;
+    PickupCreated& operator=(const PickupCreated&) = default;
+    PickupCreated& operator=(PickupCreated&&)      = default;
+    ~PickupCreated()                          = default;
+};
+
+// A console of the account that said what it does with a pickup.
+struct PickupConsole
+{
+    using allocator_type = Allocator;
+
+    String id;
+    String device;
+    String platform;
+    String accept;
+    std::optional<bool> current;
+    String last_used;
+
+    PickupConsole() : PickupConsole(allocator_type{}) {}
+    explicit PickupConsole(const allocator_type& allocator)
+        : id(allocator),
+          device(allocator),
+          platform(allocator),
+          accept(allocator),
+          last_used(allocator)
+    {
+    }
+    PickupConsole(const PickupConsole& other, const allocator_type& allocator)
+        : id(other.id, allocator),
+          device(other.device, allocator),
+          platform(other.platform, allocator),
+          accept(other.accept, allocator),
+          current(other.current),
+          last_used(other.last_used, allocator)
+    {
+    }
+    PickupConsole(PickupConsole&& other, const allocator_type& allocator)
+        : id(std::move(other.id), allocator),
+          device(std::move(other.device), allocator),
+          platform(std::move(other.platform), allocator),
+          accept(std::move(other.accept), allocator),
+          current(other.current),
+          last_used(std::move(other.last_used), allocator)
+    {
+    }
+    PickupConsole(const PickupConsole&)            = default;
+    PickupConsole(PickupConsole&&) noexcept        = default;
+    PickupConsole& operator=(const PickupConsole&) = default;
+    PickupConsole& operator=(PickupConsole&&)      = default;
+    ~PickupConsole()                          = default;
+};
+
+// GET <base>/v1/pickups/consoles.
+struct PickupConsoles
+{
+    using allocator_type = Allocator;
+
+    Vector<PickupConsole> items;
+    std::optional<std::uint64_t> total;
+    String next;
+
+    PickupConsoles() : PickupConsoles(allocator_type{}) {}
+    explicit PickupConsoles(const allocator_type& allocator)
+        : items(allocator),
+          next(allocator)
+    {
+    }
+    PickupConsoles(const PickupConsoles& other, const allocator_type& allocator)
+        : items(other.items, allocator),
+          total(other.total),
+          next(other.next, allocator)
+    {
+    }
+    PickupConsoles(PickupConsoles&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator),
+          total(other.total),
+          next(std::move(other.next), allocator)
+    {
+    }
+    PickupConsoles(const PickupConsoles&)            = default;
+    PickupConsoles(PickupConsoles&&) noexcept        = default;
+    PickupConsoles& operator=(const PickupConsoles&) = default;
+    PickupConsoles& operator=(PickupConsoles&&)      = default;
+    ~PickupConsoles()                          = default;
+};
+
 struct InstalledApp
 {
     using allocator_type = Allocator;
@@ -5425,6 +5671,106 @@ struct AdminMessageCreate
     ~AdminMessageCreate()                          = default;
 };
 
+// POST <base>/v1/pickups.
+struct PickupCreate
+{
+    using allocator_type = Allocator;
+
+    String client_id;
+    String platform;
+    Vector<String> title_ids;
+    Vector<String> consoles;
+    std::optional<bool> all;
+
+    PickupCreate() : PickupCreate(allocator_type{}) {}
+    explicit PickupCreate(const allocator_type& allocator)
+        : client_id(allocator),
+          platform(allocator),
+          title_ids(allocator),
+          consoles(allocator)
+    {
+    }
+    PickupCreate(const PickupCreate& other, const allocator_type& allocator)
+        : client_id(other.client_id, allocator),
+          platform(other.platform, allocator),
+          title_ids(other.title_ids, allocator),
+          consoles(other.consoles, allocator),
+          all(other.all)
+    {
+    }
+    PickupCreate(PickupCreate&& other, const allocator_type& allocator)
+        : client_id(std::move(other.client_id), allocator),
+          platform(std::move(other.platform), allocator),
+          title_ids(std::move(other.title_ids), allocator),
+          consoles(std::move(other.consoles), allocator),
+          all(other.all)
+    {
+    }
+    PickupCreate(const PickupCreate&)            = default;
+    PickupCreate(PickupCreate&&) noexcept        = default;
+    PickupCreate& operator=(const PickupCreate&) = default;
+    PickupCreate& operator=(PickupCreate&&)      = default;
+    ~PickupCreate()                          = default;
+};
+
+// PUT <base>/v1/pickups/{id}/state, from that console.
+struct PickupState
+{
+    using allocator_type = Allocator;
+
+    String state;
+    String reason;
+
+    PickupState() : PickupState(allocator_type{}) {}
+    explicit PickupState(const allocator_type& allocator)
+        : state(allocator),
+          reason(allocator)
+    {
+    }
+    PickupState(const PickupState& other, const allocator_type& allocator)
+        : state(other.state, allocator),
+          reason(other.reason, allocator)
+    {
+    }
+    PickupState(PickupState&& other, const allocator_type& allocator)
+        : state(std::move(other.state), allocator),
+          reason(std::move(other.reason), allocator)
+    {
+    }
+    PickupState(const PickupState&)            = default;
+    PickupState(PickupState&&) noexcept        = default;
+    PickupState& operator=(const PickupState&) = default;
+    PickupState& operator=(PickupState&&)      = default;
+    ~PickupState()                          = default;
+};
+
+// PUT <base>/v1/pickups/consoles/current.
+struct PickupConsoleUpdate
+{
+    using allocator_type = Allocator;
+
+    String accept;
+
+    PickupConsoleUpdate() : PickupConsoleUpdate(allocator_type{}) {}
+    explicit PickupConsoleUpdate(const allocator_type& allocator)
+        : accept(allocator)
+    {
+    }
+    PickupConsoleUpdate(const PickupConsoleUpdate& other, const allocator_type& allocator)
+        : accept(other.accept, allocator)
+    {
+    }
+    PickupConsoleUpdate(PickupConsoleUpdate&& other, const allocator_type& allocator)
+        : accept(std::move(other.accept), allocator)
+    {
+    }
+    PickupConsoleUpdate(const PickupConsoleUpdate&)            = default;
+    PickupConsoleUpdate(PickupConsoleUpdate&&) noexcept        = default;
+    PickupConsoleUpdate& operator=(const PickupConsoleUpdate&) = default;
+    PickupConsoleUpdate& operator=(PickupConsoleUpdate&&)      = default;
+    ~PickupConsoleUpdate()                          = default;
+};
+
 // A peer's answer, unicast, to a discovery request that asks for peers.
 struct PeerReply
 {
@@ -5917,6 +6263,12 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, TelemetryEntryHistory& out);
 [[nodiscard]] bool bind(BindContext& c, TelemetryEntry& out);
 [[nodiscard]] bool bind(BindContext& c, TelemetryEntries& out);
+[[nodiscard]] bool bind(BindContext& c, Pickup& out);
+[[nodiscard]] bool bind(BindContext& c, Pickups& out);
+[[nodiscard]] bool bind(BindContext& c, PickupRefusal& out);
+[[nodiscard]] bool bind(BindContext& c, PickupCreated& out);
+[[nodiscard]] bool bind(BindContext& c, PickupConsole& out);
+[[nodiscard]] bool bind(BindContext& c, PickupConsoles& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledApp& out);
 [[nodiscard]] bool bind(BindContext& c, MissingRequest& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledHomebrew& out);
@@ -5939,6 +6291,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AccountUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreateImage& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreate& out);
+[[nodiscard]] bool bind(BindContext& c, PickupCreate& out);
+[[nodiscard]] bool bind(BindContext& c, PickupState& out);
+[[nodiscard]] bool bind(BindContext& c, PickupConsoleUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, PeerReply& out);
 [[nodiscard]] bool bind(BindContext& c, GrantSource& out);
 [[nodiscard]] bool bind(BindContext& c, Grant& out);
@@ -5953,6 +6308,8 @@ struct Installed
 [[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);
 // A grant's `sources` (§ 19.7): those a client cannot use are left out (src/lenient.cpp).
 [[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);
+// A list of pickups (§ 23.3): those that name no game this library can read are left out (src/lenient.cpp).
+[[nodiscard]] bool bind_lenient(BindContext& c, Vector<Pickup>& out);
 
 // The documents, read with the `schema` rule: an empty optional for a newer schema.
 // handshake.json
@@ -6035,6 +6392,16 @@ struct Installed
 [[nodiscard]] Read<TelemetryEntry> read_telemetry_entry(std::string_view text, const DecodeOptions& options = {});
 // telemetry-entries.json
 [[nodiscard]] Read<TelemetryEntries> read_telemetry_entries(std::string_view text, const DecodeOptions& options = {});
+// pickups.json
+[[nodiscard]] Read<Pickups> read_pickups(std::string_view text, const DecodeOptions& options = {});
+// pickup.json
+[[nodiscard]] Read<Pickup> read_pickup(std::string_view text, const DecodeOptions& options = {});
+// pickup-created.json
+[[nodiscard]] Read<PickupCreated> read_pickup_created(std::string_view text, const DecodeOptions& options = {});
+// pickup-consoles.json
+[[nodiscard]] Read<PickupConsoles> read_pickup_consoles(std::string_view text, const DecodeOptions& options = {});
+// pickup-console.json
+[[nodiscard]] Read<PickupConsole> read_pickup_console(std::string_view text, const DecodeOptions& options = {});
 // discovery-peer.json
 [[nodiscard]] Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options = {});
 // grant.json
@@ -6087,6 +6454,9 @@ void write(json::Writer& w, const TelemetrySlowedBy& value);
 void write(json::Writer& w, const TelemetryTransferGroup& value);
 void write(json::Writer& w, const TelemetryTransfers& value);
 void write(json::Writer& w, const Telemetry& value);
+void write(json::Writer& w, const PickupCreate& value);
+void write(json::Writer& w, const PickupState& value);
+void write(json::Writer& w, const PickupConsoleUpdate& value);
 void write(json::Writer& w, const SyncItem& value);
 void write(json::Writer& w, const SyncWrite& value);
 void write(json::Writer& w, const Wish& value);
@@ -6130,6 +6500,12 @@ void write_account_update(const AccountUpdate& value, String& out);
 void write_admin_message_create(const AdminMessageCreate& value, String& out);
 // telemetry.json
 void write_telemetry(const Telemetry& value, String& out);
+// pickup-create.json
+void write_pickup_create(const PickupCreate& value, String& out);
+// pickup-state.json
+void write_pickup_state(const PickupState& value, String& out);
+// pickup-console-update.json
+void write_pickup_console_update(const PickupConsoleUpdate& value, String& out);
 // sync-write.json
 void write_sync_write(const SyncWrite& value, String& out);
 

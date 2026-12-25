@@ -56,7 +56,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `messages` | ✓ | ✓ |
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
-| `pickups` | – | – |
+| `pickups` | ✓ | – |
 <!-- families:end -->
 
 ## What it does
@@ -120,6 +120,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   being one; nothing leaves outside of that agreement. `ranking_of()` says which ranking a
   section is (§ 6.5). A server keeps it, with its history, for the uses its owner named and
   each user agreed to, and makes the rankings, from as many accounts as its owner chooses.
+- **Games left for a console** (§ 23, `pickups.hpp`): what this console does with one left from elsewhere
+  (`none`, `ask` or `auto`, its user's choice), those that wait for it, what became of each, and leaving some for the
+  account's consoles. A pickup gives no right and skips no check.
 - **What a server says of itself** (§ 4.2, `icon.hpp`): `about` in the
   handshake, and its icon, checked before anything decodes it.
 - **A maintenance of the server** (§ 4.4, `maintenance.hpp`): the families it
@@ -1401,6 +1404,53 @@ client->stop_telemetry(kept.console, app, lantern::TelemetrySection::play);   //
   135 KB; checking it takes 12 KB more, and writing it brings the peak to 710 KB, all from the app's allocator.
   Measured on a 64-bit desktop, not on a console: release the document as soon as it is sent.
 
+## Games left for a console
+
+A game chosen elsewhere, on a phone or on a page of the server, waits on the server until the console comes for it
+(§ 23, scopes `pickups` and `library`). It is no order: the console, and whoever holds it, has the last word.
+`pickup_action()` says what to do with one, without input or output.
+
+```cpp
+// Once its user chose, on this console: "none", "ask" (where an app starts) or "auto" (L-23.1-1 to L-23.1-3)
+const auto me = client->say_what_pickups_do("ask");
+
+// When the app opens, when the console wakes and at the event `pickup`, and no other than these (L-23.4-1)
+const auto page = client->pickups({.console = "current", .state = "open"});
+for (const lantern::Pickup& left : page.value()->items)
+    switch (lantern::pickup_action(left, {.console = me.value()->id, .accept = "ask", .held = is_installed(left.title_id)}))
+    {
+        case lantern::PickupAction::skip: break;                                   // nothing to do, nothing to say
+        case lantern::PickupAction::decline: client->say_pickup(left.id, "declined"); break;
+        case lantern::PickupAction::installed: client->say_pickup(left.id, "installed"); break;
+        case lantern::PickupAction::ask: ask_its_user(left); break;                // the game and `left.by`
+        case lantern::PickupAction::queue: enqueue(left); client->say_pickup(left.id, "queued"); break;
+    }
+client->say_pickup(id, "failed", "space");    // later: "installed", or why not (lantern::pickup_failures)
+```
+
+- `accept` is what the user chose on this console, kept by the app, never what the server says; `capped` is set when
+  the token has a rating cap, with which `auto` asks. Say `none` as soon as the server answers once its user stops
+  (L-23.4-6).
+- A game put in the queue meets all that one its user asked for there meets: its title and its packages read from the
+  server's own routes, the settings, the parental control and every question (L-23.4-3). Nothing is deleted, moved,
+  launched or replaced because of a pickup (L-23.4-4).
+- `say_pickup()` fails with `Code::conflict` for a step the state does not allow, and with a 404 once the game was
+  withdrawn: drop it then.
+- A token given before the server had this family lacks the scope `pickups`: the device pairs again to have it.
+
+From an app that leaves games, `pickup_consoles()` lists the consoles that take some, with `last_used`: a console takes
+a game at its next visit (L-23.2-6).
+
+```cpp
+lantern::PickupCreate games;
+games.client_id = *client->new_client_id();   // one per press: after a cut, the same one again leaves them once
+games.platform  = "switch";
+games.title_ids.emplace_back("0100ABCD00010000");
+games.all       = true;                       // or `consoles`, 1 to 32 ids
+const auto left = client->leave_pickups(games);   // `items`, and `refused` with why: no error for these
+client->withdraw_pickup(left.value()->items.front().id);
+```
+
 ## Which console a package is for
 
 An app, and a homebrew's package, may say the consoles they are made for (`consoles`, § 6.1: `switch1`,
@@ -1882,6 +1932,8 @@ if (done)
   (`lantern/inflate.hpp`, no dependency, the limits of § 13 applying once
   decompressed); it does not read `zstd` or `br`, which a platform brings by
   an adapter later. The server writes them (see above).
+- **The server's side of § 23 and § 24**: `lantern::Server` takes no game for a console and has no page a web site may
+  link to; the Python library has both.
 - **The server's side of § 19.7**: `lantern::Server` names no source in the
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are

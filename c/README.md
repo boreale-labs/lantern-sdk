@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 43).
+specification's **draft 0.11** (C API version 44).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -747,6 +747,10 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 44 of the API only added to version 43: `LANTERN_FAMILY_PICKUPS`, for `lantern_client_offers()`, and
+`LANTERN_EVENT_PICKUP`, which an event stream gives when a game is left for a console (SPEC.md § 23), and the accessors
+of that family's documents. The client's calls are the C++ library's alone for now.
 
 Version 43 of the API only added to version 42: `LANTERN_CODE_MAINTENANCE` and `LANTERN_EVENT_MAINTENANCE`. The client
 now acts on a server's maintenance (SPEC.md § 4.4): the calls of the families it closes fail with that code at once,

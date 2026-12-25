@@ -39,6 +39,7 @@
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
 #include <lantern/persist.hpp>
+#include <lantern/pickups.hpp>
 #include <lantern/pinning.hpp>
 #include <lantern/profiles.hpp>
 #include <lantern/rankings.hpp>

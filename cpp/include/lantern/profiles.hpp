@@ -95,6 +95,8 @@ struct Profile
 [[nodiscard]] bool is_homebrew_id(std::string_view id) noexcept;
 // A title or app id of the core (§ 6.1): 1 to 128 letters, digits, ".", "_", "-".
 [[nodiscard]] bool is_core_id(std::string_view id) noexcept;
+// A title_id of `platform`: of the core's form, and of its profile's where there is one (Annex A).
+[[nodiscard]] bool is_title_id(std::string_view platform, std::string_view title_id) noexcept;
 
 // Annex A.2: a 3DS version_code's version_name, major.minor.micro from its
 // top 6, next 6 and low 4 bits (2069 is "2.1.5"); nothing above 65535.
