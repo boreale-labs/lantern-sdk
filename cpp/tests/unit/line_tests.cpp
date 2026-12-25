@@ -139,7 +139,7 @@ struct Shelf
                 return a;
             }
             const std::string* range = r.header("Range");
-            const std::size_t from   = range == nullptr ? 0 : std::stoull(range->substr(6));
+            const auto from = static_cast<std::size_t>(range == nullptr ? 0 : std::stoull(range->substr(6)));
             a.headers.clear();
             if (range != nullptr)
             {

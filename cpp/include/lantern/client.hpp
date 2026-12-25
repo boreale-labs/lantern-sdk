@@ -831,7 +831,7 @@ class Client
     [[nodiscard]] bool queues() const noexcept;
     [[nodiscard]] std::uint32_t queued_refused(
         const std::optional<QueuePlace>& said, std::uint32_t retry_after);
-    [[nodiscard]] Result<bool> wait_turn(const Asker& who, const Digest& file,
+    [[nodiscard]] Result<bool> wait_turn(const Asker& asker, const Digest& file,
         const std::atomic<bool>* stop = nullptr, std::optional<std::chrono::milliseconds> at_most = {});
     void turn_answered(const void* who, std::uint16_t status);
     // chunk_index(), a maintenance waited for when the watch says so.

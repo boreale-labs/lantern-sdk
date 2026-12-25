@@ -36,14 +36,11 @@ std::uint64_t retry_of(const QueuePlace& place) noexcept
     return place.retry.value_or(queue_retry);
 }
 
-} // namespace
-
-std::optional<QueuePlace> read_place(const QueuePlace& said, const Allocator& allocator)
+// read_place(), of a state that is known.
+QueuePlace read_known(const QueuePlace& said, const Allocator& allocator)
 {
     const bool waits = said.state == place_waiting;
     const bool full  = said.state == place_full;
-    if (!waits && !full && said.state != place_free && said.state != place_turn)
-        return std::nullopt;
     QueuePlace out(allocator);
     out.state  = said.state;
     out.passes = within(said.passes, 0, 1000);
@@ -54,11 +51,22 @@ std::optional<QueuePlace> read_place(const QueuePlace& said, const Allocator& al
     }
     if (waits)
     {
-        out.retry    = within(said.retry, 1, 300).value_or(queue_retry);
-        out.keep     = within(said.keep, 60, 86'400).value_or(2 * *out.retry);
-        out.priority = said.priority.value_or(false);
+        const auto retry = within(said.retry, 1, 300).value_or(queue_retry);
+        out.retry        = retry;
+        out.keep         = within(said.keep, 60, 86'400).value_or(2 * retry);
+        out.priority     = said.priority.value_or(false);
     }
     return out;
+}
+
+} // namespace
+
+std::optional<QueuePlace> read_place(const QueuePlace& said, const Allocator& allocator)
+{
+    if (said.state != place_waiting && said.state != place_full && said.state != place_free
+        && said.state != place_turn)
+        return std::nullopt;
+    return read_known(said, allocator);
 }
 
 QueuePlace read_refused_place(
@@ -71,13 +79,13 @@ QueuePlace read_refused_place(
     if (!within(refused.retry, 1, 300) && retry_after != 0)
     {
         refused.retry.reset();
-        auto read = *read_place(refused, allocator);
+        auto read = read_known(refused, allocator);
         if (!within(refused.keep, 60, 86'400))
             read.keep = 2 * std::uint64_t { retry_after };
         read.retry = retry_after;
         return read;
     }
-    return *read_place(refused, allocator);
+    return read_known(refused, allocator);
 }
 
 bool may_take(const std::optional<QueuePlace>& place, std::chrono::seconds waited, bool told) noexcept
@@ -199,8 +207,8 @@ Read<QueuePlace> Client::ask_queue(Method method, std::string_view path)
     if (!said)
         return said;
     std::optional<QueuePlace> place;
-    if (*said)
-        place = read_place(**said, allocator_);
+    if (const std::optional<QueuePlace>& document = *said; document)
+        place = read_place(*document, allocator_);
     if (line_ != nullptr)
         line_->said(place);
     return place;
@@ -274,8 +282,9 @@ Result<bool> Client::wait_turn(const Asker& asker, const Digest& file, const std
     // The app gave up: the place goes back when nothing else waits (L-25.5-6)
     const auto given_up = [&](Error why) -> Result<bool>
     {
-        if (waits.end() && line_->place(allocator_))
-            static_cast<void>(leave_queue());
+        // Best effort: a place not given back ends by itself after `keep` seconds
+        if (waits.end() && line_->place(allocator_) && !leave_queue())
+            line_->said(std::nullopt);
         return std::unexpected(why);
     };
     const auto stopped = Error::make(Category::usage, "the download was stopped");
