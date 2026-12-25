@@ -6,8 +6,8 @@
 // the handshake with the server's icon, a page of apps with the console each is
 // for, the account and the messages; Messages.kt what a message holds beyond its
 // text, Saves.kt the encrypted saves, Sections.kt the lists of games, Sources.kt
-// the downloads, from the server and its mirrors, and Telemetry.kt the
-// telemetry. The CI compiles them and runs their tests
+// the downloads, from the server and its mirrors, Offline.kt those that go on
+// while the server is away, and Telemetry.kt the telemetry. The CI compiles them and runs their tests
 // (c/bindings/kotlin/src/test) against the library.
 package dev.boreale.lantern
 
@@ -38,7 +38,13 @@ fun interface Transport {
 }
 
 /** A lantern_error: its status (LANTERN_ERROR_*), the HTTP status and § 12's code when the server sent one. */
-class LanternException(val status: Int, val httpStatus: Int, val code: String, message: String) : Exception(message)
+class LanternException(val status: Int, val httpStatus: Int, val code: String, message: String) : Exception(message) {
+    /**
+     * Erase what `Client.permit()` gave, when any call throws this: the token was revoked, or the account frozen.
+     * False when the server is only away (L-27.6-2).
+     */
+    val erasesPermit: Boolean get() = Native.offlineErases(httpStatus, code)
+}
 
 /** What the handshake says of the server. */
 data class Server(val uid: String, val name: String, val base: String)
@@ -215,6 +221,12 @@ class Client(
         Native.clientSetToken(handle, token)
     }
 
+    /** A token bound to `key`, the one this device paired with: every request that carries it is signed. */
+    fun setToken(token: String, key: DeviceKey) {
+        check(handle != 0L) { "closed" }
+        Native.clientSetBoundToken(handle, token, key.seed)
+    }
+
     /** The account of the token (SPEC.md 5.8); null for a document of a newer schema. */
     fun account(): Account? {
         check(handle != 0L) { "closed" }
@@ -339,6 +351,15 @@ internal object Native {
     external fun clientUploadSave(handle: Long, titleId: String, sealed: ByteArray): ArrayList<ByteArray>?
     external fun clientOpenSave(handle: Long, id: String, key: ByteArray): ByteArray
     external fun clientSections(handle: Long): ArrayList<ByteArray>?
+    external fun deviceKeyPublic(seed: ByteArray): ByteArray
+    external fun clientSetBoundToken(handle: Long, token: String, seed: ByteArray)
+    external fun clientPermit(handle: Long, kept: Long, platform: String?): Long
+    external fun permitRead(json: ByteArray): Long
+    external fun permitWrite(handle: Long): ByteArray
+    external fun permitLists(handle: Long, sha256: String, now: Long): Boolean
+    external fun permitEnds(handle: Long): Long
+    external fun permitFree(handle: Long)
+    external fun offlineErases(httpStatus: Int, code: String): Boolean
     external fun checkAccepts(check: Long, certificate: ByteArray): Boolean
     external fun sourceMemoryCreate(): Long
     external fun sourceMemoryFree(handle: Long)
@@ -346,6 +367,11 @@ internal object Native {
         handle: Long, memory: Long, places: Array<ByteArray?>, size: Long, chunksSize: Long,
         mirrors: Array<ByteArray?>, resume: ByteArray?,
     ): Long
+    external fun clientOpenNearby(
+        handle: Long, memory: Long, permit: Long, places: Array<ByteArray?>, size: Long, chunksSize: Long,
+        consoles: Array<ByteArray?>, ports: IntArray, resume: ByteArray?,
+    ): Long
+    external fun fileServerAway(handle: Long): Boolean
     external fun fileFree(handle: Long)
     external fun fileCancel(handle: Long)
     external fun fileChunkCount(handle: Long): Int

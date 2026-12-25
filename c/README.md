@@ -172,6 +172,13 @@ runs on, the account and its messages, writes one, and signs out. Beside it:
 - `Sources.swift`: a file from the mirrors its grant names, then from the
   server: whole, stopped and resumed, or by the chunks an installer needs. The
   app's `MirrorTransport` asks the mirrors, apart from its `Transport`.
+- `Offline.swift`: what goes on while the server is away: the device's key, the
+  permit the app keeps as JSON, and the consoles of the same network. With them
+  `openNearby` reads a file from the server, and once it is away from the
+  mirrors of the permit, then from those consoles. A transport that does not
+  show a mirror's or a console's certificate to `accepts` gets no permit to
+  send. The other side, a phone that gives its files to consoles, has no
+  binding: it stays the C API's (`lantern_peer_gate_*`).
 - `Transfers.swift`: what the server and its mirrors say of their own pace, to
   the app's `PaceWatch`, which can also cancel the wait for a server that asks
   to come back later, or for its turn in the line of a `ServerLine`; a `MeasuredDownload`, its cause and what telemetry tells
@@ -200,9 +207,9 @@ that calls `handle()` in the process. Like the C server, it must not call
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
 stack, errors as exceptions), with `Messages.kt`, `Saves.kt`, `Sections.kt`,
-`Sources.kt`, `Transfers.kt` and `Telemetry.kt` for the same calls as the Swift
+`Sources.kt`, `Offline.kt`, `Transfers.kt` and `Telemetry.kt` for the same calls as the Swift
 files of these names, and its JNI side (`lantern_jni.c`, `lantern_jni_account.c`,
-`lantern_jni_sources.c`, `lantern_jni_telemetry.c`, `lantern_jni_transfers.c`), one native method per call. Names and messages
+`lantern_jni_sources.c`, `lantern_jni_offline.c`, `lantern_jni_telemetry.c`, `lantern_jni_transfers.c`), one native method per call. Names and messages
 cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
 another way. It is a Gradle
 build too: the CI (`kotlin` in `c.yml`) compiles the files with warnings as
@@ -1754,5 +1761,5 @@ the reference server.
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
 | `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) and keeps its state in a folder (`--state`, `folder_blobs.h`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors, what slows them, telemetry, a small server), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors and while the server is away, what slows them, telemetry, a small server), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

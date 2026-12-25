@@ -17,6 +17,9 @@ data class AppFile(
     val mirrors: List<String> = emptyList(),
 )
 
+/** The texts of a file that the JNI side reads. */
+internal fun AppFile.places() = texts(url, sha256, chunks?.url, chunks?.sha256)
+
 internal fun Fields.appFile(): AppFile? {
     val url = text()
     val size = long()
@@ -26,14 +29,17 @@ internal fun Fields.appFile(): AppFile? {
     return file.takeIf { url.isNotEmpty() }
 }
 
-/** A GET to a mirror, for `MirrorTransport`. */
+/** A GET to a mirror, or to a console nearby (Offline.kt), for `MirrorTransport`. */
 class MirrorRequest(
     val url: String,
     /** As `Transport.send()`'s: send these and no other of the server's, no cookie nor token above all. */
     val headers: Array<String>,
     /** Give up once no byte came for this long; 0: your own timeout. */
     val patienceMillis: Int,
+    /** Give up once the whole exchange, its connection included, took this long; 0: no limit. */
+    val limitMillis: Int,
     private var check: Long,
+    private var witness: Long,
 ) {
     /**
      * How the mirror proves itself. True: its certificate is given to `accepts()`, whatever its name, its dates
@@ -42,13 +48,20 @@ class MirrorRequest(
     val pinned = check != 0L
 
     /**
-     * Whether the certificate (in DER, `X509Certificate.getEncoded()`) is the mirror's, when `pinned`: ask once
-     * the TLS handshake is done, on each connection, before anything is sent; close it on false. Only until
-     * `send()` returns.
+     * True: once the system's authorities vouched for the mirror, its certificate is given to `accepts()` too,
+     * which signs the permit for it (SPEC.md 27.4). Never with `pinned`.
+     */
+    val witnessed = witness != 0L
+
+    /**
+     * Whether the certificate (in DER, `X509Certificate.getEncoded()`) is the mirror's, when `pinned` or
+     * `witnessed`: ask once the TLS handshake is done, on each connection, before anything is sent; close it on
+     * false. Only until `send()` returns.
      */
     fun accepts(certificate: ByteArray): Boolean {
-        check(check != 0L) { "nothing to ask of this request" }
-        return Native.checkAccepts(check, certificate)
+        val asked = if (check != 0L) check else witness
+        check(asked != 0L) { "nothing to ask of this request" }
+        return Native.checkAccepts(asked, certificate)
     }
 
     /** Called by the JNI side. */
@@ -58,6 +71,7 @@ class MirrorRequest(
             transport.send(this)
         } finally {
             check = 0L
+            witness = 0L
         }
 }
 
@@ -127,22 +141,22 @@ class SourceMemory : Shared(Native.sourceMemoryCreate()) {
 }
 
 /**
- * One file and where it is read, from `Client.openFile()`. Several clients of the
- * same server, each on its thread, may `readChunks()` of the same one at once;
- * `cancel()` and what it tells may be called from any thread.
+ * One file and where it is read: a `FileSources`, or a `NearbyFile`. Several
+ * clients of the same server, each on its thread, may `readChunks()` of the same
+ * one at once; `cancel()` and what it tells may be called from any thread.
  */
-class FileSources internal constructor(handle: Long, private val memory: SourceMemory) : Shared(handle) {
+abstract class OpenFile internal constructor(handle: Long, private val uses: List<Shared>) : Shared(handle) {
     private val downloading = java.util.concurrent.atomic.AtomicBoolean()
 
     override fun free(handle: Long) {
         Native.fileFree(handle)
-        memory.release()
+        uses.forEach { it.release() }
     }
 
     /** How many chunks the index has; 0 without one: the file is then downloaded whole. */
     val chunkCount: Int get() = lend { Native.fileChunkCount(it) }
 
-    /** How many mirrors may still be tried before the server. */
+    /** How many others than the server may still be tried. */
     val sourcesLeft: Int get() = lend { Native.fileSourcesLeft(it) }
 
     /** The bytes that came from the mirrors so far. */
@@ -168,8 +182,9 @@ class FileSources internal constructor(handle: Long, private val memory: SourceM
     val received: Long get() = alone { Native.fileReceived(it) }
 
     /**
-     * Where `Client.download()` stopped, to keep beside the partial file and give to `Client.openFile()`; null when
-     * a newer version of the app wrote what it was given: leave that one as it is. Not while it runs.
+     * Where `Client.download()` stopped, to keep beside the partial file and give to `Client.openFile()` or
+     * `openNearby()`; null when a newer version of the app wrote what it was given: leave that one as it is. Not
+     * while it runs.
      */
     fun saveState(): ByteArray? = alone { Native.fileSaveState(it) }
 
@@ -187,6 +202,9 @@ class FileSources internal constructor(handle: Long, private val memory: SourceM
     }
 }
 
+/** A file read from the server and the mirrors its grant names, from `Client.openFile()`. */
+class FileSources internal constructor(handle: Long, memory: SourceMemory) : OpenFile(handle, listOf(memory))
+
 /**
  * Asks where `file` may be read: its index, a grant, the mirrors that the server
  * names. What the server does not give is passed by, and the file then comes from
@@ -198,8 +216,8 @@ fun Client.openFile(file: AppFile, memory: SourceMemory, resume: ByteArray? = nu
     val held = memory.hold()
     try {
         val handle = Native.clientOpenFile(
-            client, held, texts(file.url, file.sha256, file.chunks?.url, file.chunks?.sha256), file.size,
-            file.chunks?.size ?: 0L, texts(*file.mirrors.toTypedArray()), resume,
+            client, held, file.places(), file.size, file.chunks?.size ?: 0L, texts(*file.mirrors.toTypedArray()),
+            resume,
         )
         return FileSources(handle, memory)
     } catch (failure: Throwable) {
@@ -210,17 +228,18 @@ fun Client.openFile(file: AppFile, memory: SourceMemory, resume: ByteArray? = nu
 
 /**
  * The file whole into `sink`, from what `file` has received on: from the mirrors,
- * then from the server, which alone may fail. Its SHA-256 is checked. After a cut,
- * call again: it goes on from there.
+ * then from the server, or the other way round for a `NearbyFile`. The error is
+ * the server's. Its SHA-256 is checked. After a cut, call again: it goes on from
+ * there.
  */
-fun Client.download(file: FileSources, sink: DownloadSink) = file.alone { Native.clientDownload(open(), it, sink) }
+fun Client.download(file: OpenFile, sink: DownloadSink) = file.alone { Native.clientDownload(open(), it, sink) }
 
 /**
  * These chunks of the file, in their order, each checked before `sink` gets it
  * whole: for an installer that reads as it installs. One that read them all still
  * checks the file's SHA-256 before it makes anything final (L-22.5-3).
  */
-fun Client.readChunks(file: FileSources, chunks: IntRange, sink: DownloadSink) {
+fun Client.readChunks(file: OpenFile, chunks: IntRange, sink: DownloadSink) {
     require(!chunks.isEmpty() && chunks.first >= 0) { "no chunk to read" }
     file.lend { Native.clientReadChunks(open(), it, chunks.first, chunks.last - chunks.first + 1, sink) }
 }

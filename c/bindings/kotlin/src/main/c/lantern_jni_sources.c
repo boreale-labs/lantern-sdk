@@ -1,6 +1,7 @@
 /*
  * The JNI side of Sources.kt: a file read from the mirrors its grant names
- * (SPEC.md § 19.7), whole or by chunks (§ 22.5). A file's native side may be
+ * (SPEC.md § 19.7), or from who holds it while the server is away (§ 27.6),
+ * whole or by chunks (§ 22.5). A file's native side may be
  * used by several clients, each on its thread: Kotlin frees it once none does.
  */
 #include "lantern_jni.h"
@@ -11,7 +12,8 @@
 typedef struct native_file
 {
     lantern_app_chunks* chunks; /* NULL: the document names no index */
-    lantern_file_sources* sources;
+    lantern_file_sources* sources; /* one of the two */
+    lantern_nearby_file* nearby;
     lantern_download_state* state;
     lantern_stop* stop;
 } native_file;
@@ -35,6 +37,11 @@ JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_sourceMemoryFree(
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientOpenFile(JNIEnv* env, jobject self,
     jlong handle, jlong memory, jobjectArray places, jlong size, jlong chunks_size, jobjectArray mirrors,
     jbyteArray resume);
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientOpenNearby(JNIEnv* env, jobject self,
+    jlong handle, jlong memory, jlong permit, jobjectArray places, jlong size, jlong chunks_size,
+    jobjectArray consoles, jintArray ports, jbyteArray resume);
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_fileServerAway(
+    JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_fileFree(JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_fileCancel(JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_fileChunkCount(
@@ -126,6 +133,7 @@ JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_sourceMemoryFree(
 static void free_file(native_file* file)
 {
     lantern_file_sources_free(file->sources);
+    lantern_nearby_file_free(file->nearby);
     lantern_app_chunks_free(file->chunks);
     lantern_download_state_free(file->state);
     lantern_stop_free(file->stop);
@@ -133,57 +141,39 @@ static void free_file(native_file* file)
 }
 
 /* `places`: the file's url and SHA-256, its index's (NULL: none) */
-static lantern_status open_file(native_file* file, lantern_client* client, lantern_source_memory* memory,
-    char* const* places, uint64_t size, uint64_t chunks_size, const text_list* mirrors, lantern_error* error)
+static lantern_status describe_file(native_file* file, char* const* places, uint64_t size,
+    uint64_t chunks_size, lantern_download_target* target, lantern_error* error)
 {
-    lantern_download_target target = LANTERN_INIT(lantern_download_target);
-    target.url                     = places[0];
-    target.size                    = size;
+    target->url  = places[0];
+    target->size = size;
     uint8_t index[32];
-    if (!lantern_digest_from_hex(places[1], target.sha256)
+    if (!lantern_digest_from_hex(places[1], target->sha256)
         || (places[2] != NULL && !lantern_digest_from_hex(places[3], index)))
     {
         lantern_error_set(error, LANTERN_ERROR_USAGE, "a SHA-256 is 64 hexadecimal digits");
         return LANTERN_ERROR_USAGE;
     }
-    lantern_status status = lantern_file_sources_create(memory, &target, NULL, &file->sources, error);
-    if (status == LANTERN_OK && places[2] != NULL)
+    lantern_status status = LANTERN_OK;
+    if (places[2] != NULL)
         status = lantern_app_chunks_create(places[2], chunks_size, index, NULL, &file->chunks, error);
     if (status == LANTERN_OK)
         status = lantern_download_state_create(NULL, &file->state, error);
     if (status == LANTERN_OK)
         status = lantern_stop_create(NULL, &file->stop, error);
-    if (status == LANTERN_OK)
-        status = lantern_client_find_sources(client, file->sources, file->chunks, error);
-    if (status == LANTERN_OK)
-        status = lantern_file_sources_add_mirrors(
-            file->sources, (const char* const*)mirrors->items, mirrors->count, error);
     return status;
 }
 
-JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientOpenFile(JNIEnv* env, jobject self,
-    jlong handle, jlong memory, jobjectArray places, jlong size, jlong chunks_size, jobjectArray mirrors,
-    jbyteArray resume)
+/* What an earlier download kept of itself, then the file as Kotlin holds it; 0, with an exception, on an
+ * error */
+static jlong opened(
+    JNIEnv* env, native_file* file, lantern_status status, jbyteArray resume, lantern_error* error)
 {
-    (void)self;
-    lantern_error error   = LANTERN_INIT(lantern_error);
-    text_list texts       = read_texts(env, places);
-    text_list urls        = read_texts(env, mirrors);
-    native_file* file     = calloc(1, sizeof(native_file));
-    lantern_status status = LANTERN_ERROR_STORAGE;
-    lantern_error_set(&error, status, "no memory left");
-    if (file != NULL && !texts.failed && !urls.failed)
-        status = open_file(file, ((native_client*)(intptr_t)handle)->client,
-            (lantern_source_memory*)(intptr_t)memory, texts.items, (uint64_t)size, (uint64_t)chunks_size,
-            &urls, &error);
-    free_texts(&texts);
-    free_texts(&urls);
     if (status == LANTERN_OK && resume != NULL)
     {
         jbyte* json = (*env)->GetByteArrayElements(env, resume, NULL);
         status      = json == NULL ? LANTERN_ERROR_STORAGE
                                    : lantern_download_state_load(file->state, (const char*)json,
-                                         (size_t)(*env)->GetArrayLength(env, resume), &error);
+                                         (size_t)(*env)->GetArrayLength(env, resume), error);
         if (json != NULL)
             (*env)->ReleaseByteArrayElements(env, resume, json, JNI_ABORT);
     }
@@ -192,11 +182,112 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientOpenFile(JNIEnv* e
         if (file != NULL)
             free_file(file);
         if (!(*env)->ExceptionCheck(env))
-            throw_error(env, &error);
+            throw_error(env, error);
         return 0;
     }
     /* LANTERN_ABSENT: a state of a newer version of the app; the file starts over, and that state is kept */
     return (jlong)(intptr_t)file;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientOpenFile(JNIEnv* env, jobject self,
+    jlong handle, jlong memory, jobjectArray places, jlong size, jlong chunks_size, jobjectArray mirrors,
+    jbyteArray resume)
+{
+    (void)self;
+    lantern_client* client         = ((native_client*)(intptr_t)handle)->client;
+    lantern_error error            = LANTERN_INIT(lantern_error);
+    lantern_download_target target = LANTERN_INIT(lantern_download_target);
+    text_list texts                = read_texts(env, places);
+    text_list urls                 = read_texts(env, mirrors);
+    native_file* file              = calloc(1, sizeof(native_file));
+    lantern_status status          = LANTERN_ERROR_STORAGE;
+    lantern_error_set(&error, status, "no memory left");
+    if (file != NULL && !texts.failed && !urls.failed)
+        status = describe_file(file, texts.items, (uint64_t)size, (uint64_t)chunks_size, &target, &error);
+    if (status == LANTERN_OK)
+        status = lantern_file_sources_create(
+            (lantern_source_memory*)(intptr_t)memory, &target, NULL, &file->sources, &error);
+    if (status == LANTERN_OK)
+        status = lantern_client_find_sources(client, file->sources, file->chunks, &error);
+    if (status == LANTERN_OK)
+        status = lantern_file_sources_add_mirrors(
+            file->sources, (const char* const*)urls.items, urls.count, &error);
+    free_texts(&texts);
+    free_texts(&urls);
+    return opened(env, file, status, resume, &error);
+}
+
+enum
+{
+    CONSOLES_MAX = 64
+};
+
+/* `texts`: each console's host, base, uid and SHA-256 of its key (NULL: not announced) */
+static lantern_status create_nearby(native_file* file, lantern_client* client, lantern_source_memory* memory,
+    const lantern_kept_permit* permit, const lantern_download_target* target, const text_list* texts,
+    const jint* ports, lantern_error* error)
+{
+    lantern_peer_endpoint endpoints[CONSOLES_MAX];
+    lantern_peer_identity identities[CONSOLES_MAX];
+    const lantern_peer_endpoint* peers[CONSOLES_MAX];
+    const lantern_peer_identity* said[CONSOLES_MAX];
+    size_t count = texts->count / 4;
+    if (count > CONSOLES_MAX)
+        count = CONSOLES_MAX;
+    for (size_t i = 0; i < count; ++i)
+    {
+        char* const* text                    = texts->items + 4 * i;
+        const lantern_peer_endpoint endpoint = LANTERN_INIT(lantern_peer_endpoint);
+        const lantern_peer_identity identity = LANTERN_INIT(lantern_peer_identity);
+        endpoints[i]                         = endpoint;
+        endpoints[i].host                    = text[0];
+        endpoints[i].port                    = (uint16_t)ports[i];
+        endpoints[i].base                    = text[1];
+        endpoints[i].tls                     = true;
+        identities[i]                        = identity;
+        identities[i].uid                    = text[2];
+        identities[i].has_spki = text[3] != NULL && lantern_digest_from_hex(text[3], identities[i].spki);
+        peers[i]               = &endpoints[i];
+        said[i]                = &identities[i];
+    }
+    return lantern_nearby_file_create(memory, target, permit, peers, said, count,
+        lantern_client_server_time(client), NULL, &file->nearby, error);
+}
+
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientOpenNearby(JNIEnv* env, jobject self,
+    jlong handle, jlong memory, jlong permit, jobjectArray places, jlong size, jlong chunks_size,
+    jobjectArray consoles, jintArray ports, jbyteArray resume)
+{
+    (void)self;
+    lantern_client* client         = ((native_client*)(intptr_t)handle)->client;
+    lantern_error error            = LANTERN_INIT(lantern_error);
+    lantern_download_target target = LANTERN_INIT(lantern_download_target);
+    text_list texts                = read_texts(env, places);
+    text_list found                = read_texts(env, consoles);
+    jint* numbers                  = (*env)->GetIntArrayElements(env, ports, NULL);
+    native_file* file              = calloc(1, sizeof(native_file));
+    lantern_status status          = LANTERN_ERROR_STORAGE;
+    lantern_error_set(&error, status, "no memory left");
+    if (file != NULL && !texts.failed && !found.failed && numbers != NULL)
+        status = describe_file(file, texts.items, (uint64_t)size, (uint64_t)chunks_size, &target, &error);
+    if (status == LANTERN_OK)
+        status = create_nearby(file, client, (lantern_source_memory*)(intptr_t)memory,
+            (const lantern_kept_permit*)(intptr_t)permit, &target, &found, numbers, &error);
+    if (status == LANTERN_OK)
+        status = lantern_client_find_index(client, file->nearby, file->chunks, &error);
+    if (numbers != NULL)
+        (*env)->ReleaseIntArrayElements(env, ports, numbers, JNI_ABORT);
+    free_texts(&texts);
+    free_texts(&found);
+    return opened(env, file, status, resume, &error);
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_fileServerAway(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    return lantern_nearby_file_away(file_of(handle)->nearby) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_fileFree(JNIEnv* env, jobject self, jlong handle)
@@ -217,7 +308,9 @@ JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_fileChunkCount(JNIEnv* en
 {
     (void)env;
     (void)self;
-    const lantern_chunk_index* index = lantern_file_sources_index(file_of(handle)->sources);
+    const native_file* file          = file_of(handle);
+    const lantern_chunk_index* index = file->nearby != NULL ? lantern_nearby_file_index(file->nearby)
+                                                            : lantern_file_sources_index(file->sources);
     return index == NULL ? 0 : (jint)lantern_chunk_index_count(index);
 }
 
@@ -226,7 +319,9 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_fileOffsetOf(
 {
     (void)env;
     (void)self;
-    return (jlong)lantern_file_sources_offset_of(file_of(handle)->sources, (size_t)chunk);
+    const native_file* file = file_of(handle);
+    return (jlong)(file->nearby != NULL ? lantern_nearby_file_offset_of(file->nearby, (size_t)chunk)
+                                        : lantern_file_sources_offset_of(file->sources, (size_t)chunk));
 }
 
 /* [the first, how many], NULL for none */
@@ -234,10 +329,13 @@ JNIEXPORT jintArray JNICALL Java_dev_boreale_lantern_Native_fileChunksOf(
     JNIEnv* env, jobject self, jlong handle, jlong first_byte, jlong last_byte)
 {
     (void)self;
-    size_t first = 0;
-    size_t count = 0;
-    if (!lantern_file_sources_chunks_of(
-            file_of(handle)->sources, (uint64_t)first_byte, (uint64_t)last_byte, &first, &count))
+    const native_file* file = file_of(handle);
+    const uint64_t from     = (uint64_t)first_byte;
+    const uint64_t to       = (uint64_t)last_byte;
+    size_t first            = 0;
+    size_t count            = 0;
+    if (!(file->nearby != NULL ? lantern_nearby_file_chunks_of(file->nearby, from, to, &first, &count)
+                               : lantern_file_sources_chunks_of(file->sources, from, to, &first, &count)))
         return NULL;
     const jint found[] = { (jint)first, (jint)count };
     jintArray out      = (*env)->NewIntArray(env, 2);
@@ -251,20 +349,27 @@ JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_fileSourcesLeft(
 {
     (void)env;
     (void)self;
-    return (jint)lantern_file_sources_left(file_of(handle)->sources);
+    const native_file* file = file_of(handle);
+    return (jint)(file->nearby != NULL ? lantern_nearby_file_left(file->nearby)
+                                       : lantern_file_sources_left(file->sources));
 }
 
-/* [from the sources, from the server] */
+/* [from the mirrors, from the server, from the consoles] */
 JNIEXPORT jlongArray JNICALL Java_dev_boreale_lantern_Native_fileRead(JNIEnv* env, jobject self, jlong handle)
 {
     (void)self;
-    uint64_t from_sources = 0;
-    uint64_t from_server  = 0;
-    lantern_file_sources_read(file_of(handle)->sources, &from_sources, &from_server);
-    const jlong read[] = { (jlong)from_sources, (jlong)from_server };
-    jlongArray out     = (*env)->NewLongArray(env, 2);
+    const native_file* file = file_of(handle);
+    uint64_t from_mirrors   = 0;
+    uint64_t from_consoles  = 0;
+    uint64_t from_server    = 0;
+    if (file->nearby != NULL)
+        lantern_nearby_file_read(file->nearby, &from_mirrors, &from_consoles, &from_server);
+    else
+        lantern_file_sources_read(file->sources, &from_mirrors, &from_server);
+    const jlong read[] = { (jlong)from_mirrors, (jlong)from_server, (jlong)from_consoles };
+    jlongArray out     = (*env)->NewLongArray(env, 3);
     if (out != NULL)
-        (*env)->SetLongArrayRegion(env, out, 0, 2, read);
+        (*env)->SetLongArrayRegion(env, out, 0, 3, read);
     return out;
 }
 
@@ -357,11 +462,15 @@ static void read_into(
     callbacks.restart                    = sink_restart;
     lantern_status status                = lantern_download_sink_create(&callbacks, NULL, &sink, &error);
     if (status == LANTERN_OK && count < 0)
-        status = lantern_client_download_with_sources(
-            client, file->sources, file->state, sink, file->stop, &error);
+        status = file->nearby != NULL ? lantern_client_download_without_server(
+                                            client, file->nearby, file->state, sink, file->stop, &error)
+                                      : lantern_client_download_with_sources(
+                                            client, file->sources, file->state, sink, file->stop, &error);
     else if (status == LANTERN_OK)
-        status = lantern_client_read_chunks(
-            client, file->sources, (size_t)first, (size_t)count, sink, file->stop, &error);
+        status = file->nearby != NULL ? lantern_client_read_nearby_chunks(client, file->nearby, (size_t)first,
+                                            (size_t)count, sink, file->stop, &error)
+                                      : lantern_client_read_chunks(client, file->sources, (size_t)first,
+                                            (size_t)count, sink, file->stop, &error);
     lantern_download_sink_free(sink);
     const jthrowable pace_thrown = owner->pace_thrown;
     owner->pace_thrown           = NULL;
