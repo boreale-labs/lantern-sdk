@@ -168,6 +168,9 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> app_backups;
     std::optional<std::uint64_t> telemetry;
     std::optional<std::uint64_t> pickups;
+    std::optional<std::uint64_t> queue;
+    std::optional<std::uint64_t> companions;
+    std::optional<std::uint64_t> offline;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -197,6 +200,9 @@ struct HandshakeFeatures
           app_backups(other.app_backups),
           telemetry(other.telemetry),
           pickups(other.pickups),
+          queue(other.queue),
+          companions(other.companions),
+          offline(other.offline),
           extra(other.extra, allocator)
     {
     }
@@ -222,6 +228,9 @@ struct HandshakeFeatures
           app_backups(other.app_backups),
           telemetry(other.telemetry),
           pickups(other.pickups),
+          queue(other.queue),
+          companions(other.companions),
+          offline(other.offline),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -615,6 +624,28 @@ struct Maintenance
     ~Maintenance()                          = default;
 };
 
+// Permits, for when the server is away.
+struct HandshakeOffline
+{
+    using allocator_type = Allocator;
+
+    std::uint64_t lifetime = 0;
+    std::optional<bool> peers;
+
+    HandshakeOffline() : HandshakeOffline(allocator_type{}) {}
+    explicit HandshakeOffline(const allocator_type& /*allocator*/) {}
+    HandshakeOffline(const HandshakeOffline& other, const allocator_type& /*allocator*/)
+        : lifetime(other.lifetime),
+          peers(other.peers)
+    {
+    }
+    HandshakeOffline(const HandshakeOffline&)            = default;
+    HandshakeOffline(HandshakeOffline&&) noexcept        = default;
+    HandshakeOffline& operator=(const HandshakeOffline&) = default;
+    HandshakeOffline& operator=(HandshakeOffline&&)      = default;
+    ~HandshakeOffline()                          = default;
+};
+
 // GET /.well-known/lantern and GET <base>/v1/.
 struct Handshake
 {
@@ -638,6 +669,7 @@ struct Handshake
     std::optional<HandshakeTelemetry> telemetry;
     std::optional<Maintenance> maintenance;
     Vector<String> pages;
+    std::optional<HandshakeOffline> offline;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -671,7 +703,8 @@ struct Handshake
           about(with_allocator(other.about, allocator)),
           telemetry(with_allocator(other.telemetry, allocator)),
           maintenance(with_allocator(other.maintenance, allocator)),
-          pages(other.pages, allocator)
+          pages(other.pages, allocator),
+          offline(with_allocator(other.offline, allocator))
     {
     }
     Handshake(Handshake&& other, const allocator_type& allocator)
@@ -692,7 +725,8 @@ struct Handshake
           about(with_allocator(std::move(other.about), allocator)),
           telemetry(with_allocator(std::move(other.telemetry), allocator)),
           maintenance(with_allocator(std::move(other.maintenance), allocator)),
-          pages(std::move(other.pages), allocator)
+          pages(std::move(other.pages), allocator),
+          offline(with_allocator(std::move(other.offline), allocator))
     {
     }
     Handshake(const Handshake&)            = default;
@@ -2423,6 +2457,51 @@ struct CheatSets
     ~CheatSets()                          = default;
 };
 
+// With the code queued: where the device stands in the line.
+struct ProblemQueue
+{
+    using allocator_type = Allocator;
+
+    String state;
+    std::optional<std::uint64_t> position;
+    std::optional<std::uint64_t> wait;
+    std::optional<std::uint64_t> retry;
+    std::optional<std::uint64_t> keep;
+    std::optional<bool> priority;
+    std::optional<std::uint64_t> passes;
+
+    ProblemQueue() : ProblemQueue(allocator_type{}) {}
+    explicit ProblemQueue(const allocator_type& allocator)
+        : state(allocator)
+    {
+    }
+    ProblemQueue(const ProblemQueue& other, const allocator_type& allocator)
+        : state(other.state, allocator),
+          position(other.position),
+          wait(other.wait),
+          retry(other.retry),
+          keep(other.keep),
+          priority(other.priority),
+          passes(other.passes)
+    {
+    }
+    ProblemQueue(ProblemQueue&& other, const allocator_type& allocator)
+        : state(std::move(other.state), allocator),
+          position(other.position),
+          wait(other.wait),
+          retry(other.retry),
+          keep(other.keep),
+          priority(other.priority),
+          passes(other.passes)
+    {
+    }
+    ProblemQueue(const ProblemQueue&)            = default;
+    ProblemQueue(ProblemQueue&&) noexcept        = default;
+    ProblemQueue& operator=(const ProblemQueue&) = default;
+    ProblemQueue& operator=(ProblemQueue&&)      = default;
+    ~ProblemQueue()                          = default;
+};
+
 // Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 struct Problem
 {
@@ -2435,6 +2514,7 @@ struct Problem
     String code;
     String language;
     std::optional<Maintenance> maintenance;
+    std::optional<ProblemQueue> queue;
 
     Problem() : Problem(allocator_type{}) {}
     explicit Problem(const allocator_type& allocator)
@@ -2452,7 +2532,8 @@ struct Problem
           detail(other.detail, allocator),
           code(other.code, allocator),
           language(other.language, allocator),
-          maintenance(with_allocator(other.maintenance, allocator))
+          maintenance(with_allocator(other.maintenance, allocator)),
+          queue(with_allocator(other.queue, allocator))
     {
     }
     Problem(Problem&& other, const allocator_type& allocator)
@@ -2462,7 +2543,8 @@ struct Problem
           detail(std::move(other.detail), allocator),
           code(std::move(other.code), allocator),
           language(std::move(other.language), allocator),
-          maintenance(with_allocator(std::move(other.maintenance), allocator))
+          maintenance(with_allocator(std::move(other.maintenance), allocator)),
+          queue(with_allocator(std::move(other.queue), allocator))
     {
     }
     Problem(const Problem&)            = default;
@@ -5822,6 +5904,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, About& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeTelemetry& out);
 [[nodiscard]] bool bind(BindContext& c, Maintenance& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeOffline& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);
@@ -5864,6 +5947,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Saves& out);
 [[nodiscard]] bool bind(BindContext& c, CheatSet& out);
 [[nodiscard]] bool bind(BindContext& c, CheatSets& out);
+[[nodiscard]] bool bind(BindContext& c, ProblemQueue& out);
 [[nodiscard]] bool bind(BindContext& c, Problem& out);
 [[nodiscard]] bool bind(BindContext& c, PairingCode& out);
 [[nodiscard]] bool bind(BindContext& c, PairingToken& out);

@@ -67,6 +67,8 @@ NAMES = {
     "common#about/website": "Website",
     "admin-message-recipients/items[]": "MessageRecipient",
     "admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
+    "offline/files": "OfflineList",  # `OfflineFiles` is the list's own document
+    "offline/mirrors[]": "OfflineMirror",
 }
 # Fields a reader takes even when a writer must give them (SPEC.md § 8.1: a
 # kind it does not know, or none, is an app).

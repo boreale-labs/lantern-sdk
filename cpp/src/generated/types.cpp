@@ -228,6 +228,21 @@ bool bind(BindContext& c, HandshakeFeatures& out)
             if (!c.once(seen, 20, "HandshakeFeatures.pickups") || !c.u64(out.pickups, 0U, UINT64_MAX, "HandshakeFeatures.pickups"))
                 return false;
         }
+        else if (key == "queue")
+        {
+            if (!c.once(seen, 21, "HandshakeFeatures.queue") || !c.u64(out.queue, 0U, UINT64_MAX, "HandshakeFeatures.queue"))
+                return false;
+        }
+        else if (key == "companions")
+        {
+            if (!c.once(seen, 22, "HandshakeFeatures.companions") || !c.u64(out.companions, 0U, UINT64_MAX, "HandshakeFeatures.companions"))
+                return false;
+        }
+        else if (key == "offline")
+        {
+            if (!c.once(seen, 23, "HandshakeFeatures.offline") || !c.u64(out.offline, 0U, UINT64_MAX, "HandshakeFeatures.offline"))
+                return false;
+        }
         else if (!c.keep_member(out.extra, key, "HandshakeFeatures"))
             return false;
     }
@@ -692,6 +707,34 @@ bool bind(BindContext& c, Maintenance& out)
     return true;
 }
 
+bool bind(BindContext& c, HandshakeOffline& out)
+{
+    if (!c.begin_object("HandshakeOffline"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "lifetime")
+        {
+            if (!c.once(seen, 0, "HandshakeOffline.lifetime") || !c.u64(out.lifetime, 3600U, 2592000U, "HandshakeOffline.lifetime"))
+                return false;
+        }
+        else if (key == "peers")
+        {
+            if (!c.once(seen, 1, "HandshakeOffline.peers") || !c.boolean(out.peers, "HandshakeOffline.peers"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "HandshakeOffline.lifetime", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Handshake& out)
 {
     if (!c.begin_object("Handshake"))
@@ -788,6 +831,11 @@ bool bind(BindContext& c, Handshake& out)
         else if (key == "pages")
         {
             if (!c.once(seen, 17, "Handshake.pages") || !c.strings(out.pages, 16, 4096, "Handshake.pages"))
+                return false;
+        }
+        else if (key == "offline")
+        {
+            if (!c.once(seen, 18, "Handshake.offline") || !(out.offline.emplace(c.allocator()), bind(c, *out.offline)))
                 return false;
         }
         else if (!c.skip())
@@ -2737,6 +2785,59 @@ bool bind(BindContext& c, CheatSets& out)
     return true;
 }
 
+bool bind(BindContext& c, ProblemQueue& out)
+{
+    if (!c.begin_object("ProblemQueue"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "state")
+        {
+            if (!c.once(seen, 0, "ProblemQueue.state") || !c.string(out.state, 4096, "ProblemQueue.state"))
+                return false;
+        }
+        else if (key == "position")
+        {
+            if (!c.once(seen, 1, "ProblemQueue.position") || !c.u64(out.position, 1U, 1000000U, "ProblemQueue.position"))
+                return false;
+        }
+        else if (key == "wait")
+        {
+            if (!c.once(seen, 2, "ProblemQueue.wait") || !c.u64(out.wait, 0U, 604800U, "ProblemQueue.wait"))
+                return false;
+        }
+        else if (key == "retry")
+        {
+            if (!c.once(seen, 3, "ProblemQueue.retry") || !c.u64(out.retry, 1U, 300U, "ProblemQueue.retry"))
+                return false;
+        }
+        else if (key == "keep")
+        {
+            if (!c.once(seen, 4, "ProblemQueue.keep") || !c.u64(out.keep, 60U, 86400U, "ProblemQueue.keep"))
+                return false;
+        }
+        else if (key == "priority")
+        {
+            if (!c.once(seen, 5, "ProblemQueue.priority") || !c.boolean(out.priority, "ProblemQueue.priority"))
+                return false;
+        }
+        else if (key == "passes")
+        {
+            if (!c.once(seen, 6, "ProblemQueue.passes") || !c.u64(out.passes, 0U, 1000U, "ProblemQueue.passes"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "ProblemQueue.state", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Problem& out)
 {
     if (!c.begin_object("Problem"))
@@ -2778,6 +2879,11 @@ bool bind(BindContext& c, Problem& out)
         else if (key == "maintenance")
         {
             if (!c.once(seen, 6, "Problem.maintenance") || !bind_ignored(c, out.maintenance, "Problem.maintenance", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
+                return false;
+        }
+        else if (key == "queue")
+        {
+            if (!c.once(seen, 7, "Problem.queue") || !(out.queue.emplace(c.allocator()), bind(c, *out.queue)))
                 return false;
         }
         else if (!c.skip())

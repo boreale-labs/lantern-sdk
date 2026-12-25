@@ -19,6 +19,7 @@ var (
 		"library", "titles", "changes", "sections", "homebrew", "saves", "cheats", "requests",
 		"pairing", "signatures", "admin", "events", "peers", "sync", "encrypted_saves", "deltas",
 		"account", "messages", "app_backups", "telemetry", "pickups",
+		"queue", "companions", "offline",
 	}
 )
 

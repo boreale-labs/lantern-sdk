@@ -129,6 +129,9 @@ NOT_STATIC = (
     "app_backups",
     "telemetry",
     "pickups",
+    "queue",
+    "companions",
+    "offline",
 )
 #: A path relative to the root (SPEC.md § 21.1): no scheme, no leading /, no .. part, no backslash, no control
 #: character, no query.

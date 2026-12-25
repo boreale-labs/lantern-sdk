@@ -3201,6 +3201,155 @@ public sealed class ChunkIndexChunker
     }
 }
 
+/// <summary>POST &lt;base&gt;/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone. From `companion-invitation`.</summary>
+public sealed class CompanionInvitation
+{
+    public required long Schema { get; init; }
+
+    public required string Uid { get; init; }
+
+    public required string Code { get; init; }
+
+    public required IReadOnlyList<string> Scopes { get; init; }
+
+    public RatingCap? RatingCap { get; init; }
+
+    public required string Expires { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "uid", "code", "scopes", "rating_cap", "expires"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static CompanionInvitation FromJson(JsonElement data, string where = "CompanionInvitation")
+    {
+        Read.Object(data, where);
+        return new CompanionInvitation
+        {
+            Schema = Read.Required(data, "schema", where, Read.Long),
+            Uid = Read.Required(data, "uid", where, Read.String),
+            Code = Read.Required(data, "code", where, Read.String),
+            Scopes = Read.Required(data, "scopes", where, Read.List(Read.String)),
+            RatingCap = Read.Optional(data, "rating_cap", where, RatingCap.FromJson),
+            Expires = Read.Required(data, "expires", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["schema"] = JsonValue.Create(Schema);
+        o["uid"] = JsonValue.Create(Uid);
+        o["code"] = JsonValue.Create(Code);
+        o["scopes"] = Write.List(Scopes, e44 => JsonValue.Create(e44));
+        if (RatingCap is { } f4)
+        {
+            o["rating_cap"] = f4.ToJson();
+        }
+
+        o["expires"] = JsonValue.Create(Expires);
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>GET &lt;base&gt;/v1/companions (SPEC.md § 26.1). From `companions`.</summary>
+public sealed class Companions
+{
+    public required long Schema { get; init; }
+
+    public required IReadOnlyList<Companion> Items { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "items"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static Companions FromJson(JsonElement data, string where = "Companions")
+    {
+        Read.Object(data, where);
+        return new Companions
+        {
+            Schema = Read.Required(data, "schema", where, Read.Long),
+            Items = Read.Required(data, "items", where, Read.List(Companion.FromJson)),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["schema"] = JsonValue.Create(Schema);
+        o["items"] = Write.List(Items, e46 => e46.ToJson());
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it. From `common.json#/$defs/companion`.</summary>
+public sealed class Companion
+{
+    public required string Uid { get; init; }
+
+    public required string Name { get; init; }
+
+    public required IReadOnlyList<string> Urls { get; init; }
+
+    public string? Spki { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["uid", "name", "urls", "spki"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static Companion FromJson(JsonElement data, string where = "Companion")
+    {
+        Read.Object(data, where);
+        return new Companion
+        {
+            Uid = Read.Required(data, "uid", where, Read.String),
+            Name = Read.Required(data, "name", where, Read.String),
+            Urls = Read.Required(data, "urls", where, Read.List(Read.String)),
+            Spki = Read.Optional(data, "spki", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["uid"] = JsonValue.Create(Uid);
+        o["name"] = JsonValue.Create(Name);
+        o["urls"] = Write.List(Urls, e45 => JsonValue.Create(e45));
+        if (Spki is { } f3)
+        {
+            o["spki"] = JsonValue.Create(f3);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
 /// <summary>A server's answer, unicast, to a discovery request on UDP 47115 (SPEC.md § 4.1). From `discovery`.</summary>
 public sealed class Discovery
 {
@@ -3250,7 +3399,7 @@ public sealed class Discovery
         o["name"] = JsonValue.Create(Name);
         o["port"] = JsonValue.Create(Port);
         o["base"] = JsonValue.Create(Base);
-        o["versions"] = Write.List(Versions, e44 => JsonValue.Create(e44));
+        o["versions"] = Write.List(Versions, e47 => JsonValue.Create(e47));
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -3325,7 +3474,7 @@ public sealed class DiscoveryPeer
         }
 
         o["slots"] = JsonValue.Create(Slots);
-        o["servers"] = Write.List(Servers, e45 => JsonValue.Create(e45));
+        o["servers"] = Write.List(Servers, e48 => JsonValue.Create(e48));
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -3429,7 +3578,7 @@ public sealed class Grant
         o["expires"] = JsonValue.Create(Expires);
         if (Sources is { } f5)
         {
-            o["sources"] = Write.List(f5, e46 => e46.ToJson());
+            o["sources"] = Write.List(f5, e49 => e49.ToJson());
         }
 
         foreach (var (key, value) in Extra)
@@ -3533,10 +3682,12 @@ public sealed class Handshake
 
     public IReadOnlyList<string>? Pages { get; init; }
 
+    public HandshakeOffline? Offline { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance", "pages"];
+    private static readonly HashSet<string> Keys = ["schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance", "pages", "offline"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Handshake FromJson(JsonElement data, string where = "Handshake")
@@ -3563,6 +3714,7 @@ public sealed class Handshake
             Telemetry = Read.Optional(data, "telemetry", where, HandshakeTelemetry.FromJson),
             Maintenance = Read.Lenient(data, "maintenance", where, Maintenance.FromJson),
             Pages = Read.Optional(data, "pages", where, Read.List(Read.String)),
+            Offline = Read.Optional(data, "offline", where, HandshakeOffline.FromJson),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -3580,15 +3732,15 @@ public sealed class Handshake
         }
 
         o["base"] = JsonValue.Create(Base);
-        o["versions"] = Write.List(Versions, e47 => JsonValue.Create(e47));
-        o["platforms"] = Write.List(Platforms, e48 => JsonValue.Create(e48));
+        o["versions"] = Write.List(Versions, e50 => JsonValue.Create(e50));
+        o["platforms"] = Write.List(Platforms, e51 => JsonValue.Create(e51));
         if (Motd is { } f7)
         {
             o["motd"] = JsonValue.Create(f7);
         }
 
         o["account"] = Account.ToJson();
-        o["features"] = Write.Map(Features, e50 => JsonValue.Create(e50));
+        o["features"] = Write.Map(Features, e53 => JsonValue.Create(e53));
         if (Limits is { } f10)
         {
             o["limits"] = f10.ToJson();
@@ -3631,7 +3783,12 @@ public sealed class Handshake
 
         if (Pages is { } f18)
         {
-            o["pages"] = Write.List(f18, e57 => JsonValue.Create(e57));
+            o["pages"] = Write.List(f18, e60 => JsonValue.Create(e60));
+        }
+
+        if (Offline is { } f19)
+        {
+            o["offline"] = f19.ToJson();
         }
 
         foreach (var (key, value) in Extra)
@@ -3733,7 +3890,7 @@ public sealed class Account
         }
 
         o["state"] = JsonValue.Create(State);
-        o["scopes"] = Write.List(Scopes, e49 => JsonValue.Create(e49));
+        o["scopes"] = Write.List(Scopes, e52 => JsonValue.Create(e52));
         if (Bound is { } f3)
         {
             o["bound"] = JsonValue.Create(f3);
@@ -3937,17 +4094,17 @@ public sealed class HandshakeLimits
 
         if (MessageLevels is { } f14)
         {
-            o["message_levels"] = Write.List(f14, e51 => JsonValue.Create(e51));
+            o["message_levels"] = Write.List(f14, e54 => JsonValue.Create(e54));
         }
 
         if (MessageDisplays is { } f15)
         {
-            o["message_displays"] = Write.List(f15, e52 => JsonValue.Create(e52));
+            o["message_displays"] = Write.List(f15, e55 => JsonValue.Create(e55));
         }
 
         if (MessageActions is { } f16)
         {
-            o["message_actions"] = Write.List(f16, e53 => JsonValue.Create(e53));
+            o["message_actions"] = Write.List(f16, e56 => JsonValue.Create(e56));
         }
 
         if (MessageRich is { } f17)
@@ -4330,8 +4487,8 @@ public sealed class HandshakeTelemetry
     public JsonObject ToJson()
     {
         var o = new JsonObject();
-        o["sections"] = Write.List(Sections, e54 => JsonValue.Create(e54));
-        o["uses"] = Write.List(Uses, e55 => JsonValue.Create(e55));
+        o["sections"] = Write.List(Sections, e57 => JsonValue.Create(e57));
+        o["uses"] = Write.List(Uses, e58 => JsonValue.Create(e58));
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -4399,12 +4556,55 @@ public sealed class Maintenance
 
         if (Open is { } f4)
         {
-            o["open"] = Write.List(f4, e56 => JsonValue.Create(e56));
+            o["open"] = Write.List(f4, e59 => JsonValue.Create(e59));
         }
 
         if (Retry is { } f5)
         {
             o["retry"] = JsonValue.Create(f5);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them. From `handshake/offline`.</summary>
+public sealed class HandshakeOffline
+{
+    public required long Lifetime { get; init; }
+
+    public bool? Peers { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["lifetime", "peers"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static HandshakeOffline FromJson(JsonElement data, string where = "HandshakeOffline")
+    {
+        Read.Object(data, where);
+        return new HandshakeOffline
+        {
+            Lifetime = Read.Required(data, "lifetime", where, Read.Long),
+            Peers = Read.OptionalValue(data, "peers", where, Read.Bool),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["lifetime"] = JsonValue.Create(Lifetime);
+        if (Peers is { } f1)
+        {
+            o["peers"] = JsonValue.Create(f1);
         }
 
         foreach (var (key, value) in Extra)
@@ -4547,12 +4747,12 @@ public sealed class Homebrew
 
         if (Genres is { } f7)
         {
-            o["genres"] = Write.List(f7, e58 => JsonValue.Create(e58));
+            o["genres"] = Write.List(f7, e61 => JsonValue.Create(e61));
         }
 
         if (Tags is { } f8)
         {
-            o["tags"] = Write.List(f8, e59 => JsonValue.Create(e59));
+            o["tags"] = Write.List(f8, e62 => JsonValue.Create(e62));
         }
 
         o["version"] = JsonValue.Create(Version);
@@ -4594,7 +4794,7 @@ public sealed class Homebrew
 
         if (Screenshots is { } f18)
         {
-            o["screenshots"] = Write.List(f18, e60 => e60.ToJson());
+            o["screenshots"] = Write.List(f18, e63 => e63.ToJson());
         }
 
         if (Requires is { } f19)
@@ -4610,12 +4810,12 @@ public sealed class Homebrew
         o["package"] = Package.ToJson();
         if (Packages is { } f22)
         {
-            o["packages"] = Write.List(f22, e68 => e68.ToJson());
+            o["packages"] = Write.List(f22, e71 => e71.ToJson());
         }
 
         if (ConsolePackages is { } f23)
         {
-            o["console_packages"] = Write.List(f23, e69 => e69.ToJson());
+            o["console_packages"] = Write.List(f23, e72 => e72.ToJson());
         }
 
         if (Signature is { } f24)
@@ -4635,7 +4835,7 @@ public sealed class Homebrew
 
         if (Ratings is { } f27)
         {
-            o["ratings"] = Write.List(f27, e75 => e75.ToJson());
+            o["ratings"] = Write.List(f27, e78 => e78.ToJson());
         }
 
         foreach (var (key, value) in Extra)
@@ -4757,17 +4957,17 @@ public sealed class Requires
         o["text"] = JsonValue.Create(Text);
         if (Min is { } f1)
         {
-            o["min"] = Write.Map(f1, e61 => Write.Any(e61));
+            o["min"] = Write.Map(f1, e64 => Write.Any(e64));
         }
 
         if (Gpu is { } f2)
         {
-            o["gpu"] = Write.List(f2, e62 => JsonValue.Create(e62));
+            o["gpu"] = Write.List(f2, e65 => JsonValue.Create(e65));
         }
 
         if (Homebrew is { } f3)
         {
-            o["homebrew"] = Write.List(f3, e63 => e63.ToJson());
+            o["homebrew"] = Write.List(f3, e66 => e66.ToJson());
         }
 
         foreach (var (key, value) in Extra)
@@ -4894,12 +5094,12 @@ public sealed class Package
 
         if (Manifest is { } f6)
         {
-            o["manifest"] = Write.List(f6, e64 => e64.ToJson());
+            o["manifest"] = Write.List(f6, e67 => e67.ToJson());
         }
 
         if (Arch is { } f7)
         {
-            o["arch"] = Write.List(f7, e65 => JsonValue.Create(e65));
+            o["arch"] = Write.List(f7, e68 => JsonValue.Create(e68));
         }
 
         if (Signature is { } f8)
@@ -4919,7 +5119,7 @@ public sealed class Package
 
         if (Mirrors is { } f11)
         {
-            o["mirrors"] = Write.List(f11, e66 => e66.ToJson());
+            o["mirrors"] = Write.List(f11, e69 => e69.ToJson());
         }
 
         if (Chunks is { } f12)
@@ -4929,7 +5129,7 @@ public sealed class Package
 
         if (Consoles is { } f13)
         {
-            o["consoles"] = Write.List(f13, e67 => JsonValue.Create(e67));
+            o["consoles"] = Write.List(f13, e70 => JsonValue.Create(e70));
         }
 
         foreach (var (key, value) in Extra)
@@ -5068,7 +5268,7 @@ public sealed class Port
         o["engine"] = Engine.ToJson();
         o["data_root"] = JsonValue.Create(DataRoot);
         o["assets"] = JsonValue.Create(Assets);
-        o["requires_data"] = Write.List(RequiresData, e74 => e74.ToJson());
+        o["requires_data"] = Write.List(RequiresData, e77 => e77.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -5131,7 +5331,7 @@ public sealed class PortOriginal
 
         if (Stores is { } f3)
         {
-            o["stores"] = Write.List(f3, e70 => e70.ToJson());
+            o["stores"] = Write.List(f3, e73 => e73.ToJson());
         }
 
         if (Title is { } f4)
@@ -5338,7 +5538,7 @@ public sealed class RequiredFile : RequiredData
 
         if (Accept is { } f2)
         {
-            o["accept"] = Write.List(f2, e71 => e71.ToJson());
+            o["accept"] = Write.List(f2, e74 => e74.ToJson());
         }
 
         o["hint"] = JsonValue.Create(Hint);
@@ -5443,7 +5643,7 @@ public sealed class RequiredDataGroup : RequiredData
     public override JsonObject ToJson()
     {
         var o = new JsonObject();
-        o["one_of"] = Write.List(OneOf, e73 => Write.List(e73, e72 => e72.ToJson()));
+        o["one_of"] = Write.List(OneOf, e76 => Write.List(e76, e75 => e75.ToJson()));
         if (Optional is { } f1)
         {
             o["optional"] = JsonValue.Create(f1);
@@ -5532,13 +5732,13 @@ public sealed class HomebrewPage
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e76 => e76.ToJson());
+        o["items"] = Write.List(Items, e79 => e79.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
         }
 
-        o["next"] = (Next is { } e77 ? JsonValue.Create(e77) : null);
+        o["next"] = (Next is { } e80 ? JsonValue.Create(e80) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -5577,7 +5777,7 @@ public sealed class HomebrewUpdatesRequest
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["installed"] = Write.List(Installed, e78 => e78.ToJson());
+        o["installed"] = Write.List(Installed, e81 => e81.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -5693,7 +5893,7 @@ public sealed class Invitation
         o["code"] = JsonValue.Create(Code);
         o["link"] = JsonValue.Create(Link);
         o["user"] = JsonValue.Create(User);
-        o["scopes"] = Write.List(Scopes, e79 => JsonValue.Create(e79));
+        o["scopes"] = Write.List(Scopes, e82 => JsonValue.Create(e82));
         o["expires"] = JsonValue.Create(Expires);
         o["devices"] = JsonValue.Create(Devices);
         o["used"] = JsonValue.Create(Used);
@@ -5770,7 +5970,7 @@ public sealed class InvitationCreate
         }
 
         o["user"] = JsonValue.Create(User);
-        o["scopes"] = Write.List(Scopes, e80 => JsonValue.Create(e80));
+        o["scopes"] = Write.List(Scopes, e83 => JsonValue.Create(e83));
         o["expires"] = JsonValue.Create(Expires);
         o["devices"] = JsonValue.Create(Devices);
         if (RatingCap is { } f5)
@@ -5831,13 +6031,13 @@ public sealed class Invitations
             o["schema"] = JsonValue.Create(f0);
         }
 
-        o["items"] = Write.List(Items, e81 => e81.ToJson());
+        o["items"] = Write.List(Items, e84 => e84.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
         }
 
-        o["next"] = (Next is { } e82 ? JsonValue.Create(e82) : null);
+        o["next"] = (Next is { } e85 ? JsonValue.Create(e85) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -5992,7 +6192,7 @@ public sealed class MessageRead
 
         if (Seen is { } f2)
         {
-            o["seen"] = Write.List(f2, e83 => JsonValue.Create(e83));
+            o["seen"] = Write.List(f2, e86 => JsonValue.Create(e86));
         }
 
         foreach (var (key, value) in Extra)
@@ -6045,7 +6245,7 @@ public sealed class Messages
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e84 => e84.ToJson());
+        o["items"] = Write.List(Items, e87 => e87.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
@@ -6057,7 +6257,7 @@ public sealed class Messages
             o["unread_quiet"] = JsonValue.Create(f4);
         }
 
-        o["next"] = (Next is { } e85 ? JsonValue.Create(e85) : null);
+        o["next"] = (Next is { } e88 ? JsonValue.Create(e88) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -6105,16 +6305,16 @@ public sealed class MissingRequest
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["installed"] = Write.List(Installed, e86 => e86.ToJson());
-        o["want"] = Write.List(Want, e87 => JsonValue.Create(e87));
+        o["installed"] = Write.List(Installed, e89 => e89.ToJson());
+        o["want"] = Write.List(Want, e90 => JsonValue.Create(e90));
         if (Formats is { } f3)
         {
-            o["formats"] = Write.List(f3, e88 => JsonValue.Create(e88));
+            o["formats"] = Write.List(f3, e91 => JsonValue.Create(e91));
         }
 
         if (Satisfies is { } f4)
         {
-            o["satisfies"] = Write.List(f4, e89 => JsonValue.Create(e89));
+            o["satisfies"] = Write.List(f4, e92 => JsonValue.Create(e92));
         }
 
         foreach (var (key, value) in Extra)
@@ -6156,6 +6356,331 @@ public sealed class InstalledApp
         var o = new JsonObject();
         o["app_id"] = JsonValue.Create(AppId);
         o["version_code"] = JsonValue.Create(VersionCode);
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>GET &lt;base&gt;/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key. From `offline`.</summary>
+public sealed class Offline
+{
+    public required long Schema { get; init; }
+
+    public required string Permit { get; init; }
+
+    public required string Expires { get; init; }
+
+    public required OfflineList Files { get; init; }
+
+    public IReadOnlyList<OfflineMirror>? Mirrors { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "permit", "expires", "files", "mirrors"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static Offline FromJson(JsonElement data, string where = "Offline")
+    {
+        Read.Object(data, where);
+        return new Offline
+        {
+            Schema = Read.Required(data, "schema", where, Read.Long),
+            Permit = Read.Required(data, "permit", where, Read.String),
+            Expires = Read.Required(data, "expires", where, Read.String),
+            Files = Read.Required(data, "files", where, OfflineList.FromJson),
+            Mirrors = Read.Optional(data, "mirrors", where, Read.List(OfflineMirror.FromJson)),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["schema"] = JsonValue.Create(Schema);
+        o["permit"] = JsonValue.Create(Permit);
+        o["expires"] = JsonValue.Create(Expires);
+        o["files"] = Files.ToJson();
+        if (Mirrors is { } f4)
+        {
+            o["mirrors"] = Write.List(f4, e93 => e93.ToJson());
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>The list of files that the permit stands for (SPEC.md § 27.2). From `offline/files`.</summary>
+public sealed class OfflineList
+{
+    public required string Url { get; init; }
+
+    public required long Count { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["url", "count"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static OfflineList FromJson(JsonElement data, string where = "OfflineList")
+    {
+        Read.Object(data, where);
+        return new OfflineList
+        {
+            Url = Read.Required(data, "url", where, Read.String),
+            Count = Read.Required(data, "count", where, Read.Long),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["url"] = JsonValue.Create(Url);
+        o["count"] = JsonValue.Create(Count);
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>OfflineMirror. From `offline/mirrors[]`.</summary>
+public sealed class OfflineMirror
+{
+    public required string Url { get; init; }
+
+    public string? Spki { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["url", "spki"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static OfflineMirror FromJson(JsonElement data, string where = "OfflineMirror")
+    {
+        Read.Object(data, where);
+        return new OfflineMirror
+        {
+            Url = Read.Required(data, "url", where, Read.String),
+            Spki = Read.Optional(data, "spki", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["url"] = JsonValue.Create(Url);
+        if (Spki is { } f1)
+        {
+            o["spki"] = JsonValue.Create(f1);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>PUT &lt;base&gt;/v1/offline/card and, from the console itself, GET &lt;peer base&gt;/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's. From `offline-card`.</summary>
+public sealed class OfflineCard
+{
+    public required long Schema { get; init; }
+
+    public required string Card { get; init; }
+
+    public string? Expires { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "card", "expires"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static OfflineCard FromJson(JsonElement data, string where = "OfflineCard")
+    {
+        Read.Object(data, where);
+        return new OfflineCard
+        {
+            Schema = Read.Required(data, "schema", where, Read.Long),
+            Card = Read.Required(data, "card", where, Read.String),
+            Expires = Read.Optional(data, "expires", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["schema"] = JsonValue.Create(Schema);
+        o["card"] = JsonValue.Create(Card);
+        if (Expires is { } f2)
+        {
+            o["expires"] = JsonValue.Create(f2);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>PUT &lt;base&gt;/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint. From `offline-card-request`.</summary>
+public sealed class OfflineCardRequest
+{
+    public required long Schema { get; init; }
+
+    public required string Peer { get; init; }
+
+    public required string Spki { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "peer", "spki"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static OfflineCardRequest FromJson(JsonElement data, string where = "OfflineCardRequest")
+    {
+        Read.Object(data, where);
+        return new OfflineCardRequest
+        {
+            Schema = Read.Required(data, "schema", where, Read.Long),
+            Peer = Read.Required(data, "peer", where, Read.String),
+            Spki = Read.Required(data, "spki", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["schema"] = JsonValue.Create(Schema);
+        o["peer"] = JsonValue.Create(Peer);
+        o["spki"] = JsonValue.Create(Spki);
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>GET &lt;base&gt;/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order. From `offline-files`.</summary>
+public sealed class OfflineFiles
+{
+    public required long Schema { get; init; }
+
+    public required IReadOnlyList<string> Files { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "files"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static OfflineFiles FromJson(JsonElement data, string where = "OfflineFiles")
+    {
+        Read.Object(data, where);
+        return new OfflineFiles
+        {
+            Schema = Read.Required(data, "schema", where, Read.Long),
+            Files = Read.Required(data, "files", where, Read.List(Read.String)),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["schema"] = JsonValue.Create(Schema);
+        o["files"] = Write.List(Files, e94 => JsonValue.Create(e94));
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>GET &lt;base&gt;/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key. From `offline-withdrawn`.</summary>
+public sealed class OfflineWithdrawn
+{
+    public required long Schema { get; init; }
+
+    public required string Purpose { get; init; }
+
+    public required string Uid { get; init; }
+
+    public required long Iat { get; init; }
+
+    public required IReadOnlyList<IReadOnlyList<JsonNode?>> KeysValue { get; init; }
+
+    public required IReadOnlyList<IReadOnlyList<JsonNode?>> Files { get; init; }
+
+    public required string Signature { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "purpose", "uid", "iat", "keys", "files", "signature"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static OfflineWithdrawn FromJson(JsonElement data, string where = "OfflineWithdrawn")
+    {
+        Read.Object(data, where);
+        return new OfflineWithdrawn
+        {
+            Schema = Read.Required(data, "schema", where, Read.Long),
+            Purpose = Read.Required(data, "purpose", where, Read.String),
+            Uid = Read.Required(data, "uid", where, Read.String),
+            Iat = Read.Required(data, "iat", where, Read.Long),
+            KeysValue = Read.Required(data, "keys", where, Read.List(Read.List(Read.Any))),
+            Files = Read.Required(data, "files", where, Read.List(Read.List(Read.Any))),
+            Signature = Read.Required(data, "signature", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["schema"] = JsonValue.Create(Schema);
+        o["purpose"] = JsonValue.Create(Purpose);
+        o["uid"] = JsonValue.Create(Uid);
+        o["iat"] = JsonValue.Create(Iat);
+        o["keys"] = Write.List(KeysValue, e96 => Write.List(e96, e95 => Write.Any(e95)));
+        o["files"] = Write.List(Files, e98 => Write.List(e98, e97 => Write.Any(e97)));
+        o["signature"] = JsonValue.Create(Signature);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -6266,7 +6791,7 @@ public sealed class PairingRequest
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
         o["device"] = JsonValue.Create(Device);
-        o["scopes"] = Write.List(Scopes, e90 => JsonValue.Create(e90));
+        o["scopes"] = Write.List(Scopes, e99 => JsonValue.Create(e99));
         if (Key is { } f3)
         {
             o["key"] = f3.ToJson();
@@ -6372,7 +6897,7 @@ public sealed class PairingToken
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
         o["token"] = JsonValue.Create(Token);
-        o["scopes"] = Write.List(Scopes, e91 => JsonValue.Create(e91));
+        o["scopes"] = Write.List(Scopes, e100 => JsonValue.Create(e100));
         if (Expires is { } f3)
         {
             o["expires"] = JsonValue.Create(f3);
@@ -6641,13 +7166,13 @@ public sealed class PickupConsoles
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e92 => e92.ToJson());
+        o["items"] = Write.List(Items, e101 => e101.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
         }
 
-        o["next"] = (Next is { } e93 ? JsonValue.Create(e93) : null);
+        o["next"] = (Next is { } e102 ? JsonValue.Create(e102) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -6700,10 +7225,10 @@ public sealed class PickupCreate
         o["schema"] = JsonValue.Create(Schema);
         o["client_id"] = JsonValue.Create(ClientId);
         o["platform"] = JsonValue.Create(Platform);
-        o["title_ids"] = Write.List(TitleIds, e94 => JsonValue.Create(e94));
+        o["title_ids"] = Write.List(TitleIds, e103 => JsonValue.Create(e103));
         if (Consoles is { } f4)
         {
-            o["consoles"] = Write.List(f4, e95 => JsonValue.Create(e95));
+            o["consoles"] = Write.List(f4, e104 => JsonValue.Create(e104));
         }
 
         if (All is { } f5)
@@ -6752,8 +7277,8 @@ public sealed class PickupCreated
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e96 => e96.ToJson());
-        o["refused"] = Write.List(Refused, e97 => e97.ToJson());
+        o["items"] = Write.List(Items, e105 => e105.ToJson());
+        o["refused"] = Write.List(Refused, e106 => e106.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -6888,13 +7413,13 @@ public sealed class Pickups
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e98 => e98.ToJson());
+        o["items"] = Write.List(Items, e107 => e107.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
         }
 
-        o["next"] = (Next is { } e99 ? JsonValue.Create(e99) : null);
+        o["next"] = (Next is { } e108 ? JsonValue.Create(e108) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -6923,10 +7448,12 @@ public sealed class Problem
 
     public Maintenance? Maintenance { get; init; }
 
+    public Queue? Queue { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "type", "title", "status", "detail", "code", "language", "maintenance"];
+    private static readonly HashSet<string> Keys = ["schema", "type", "title", "status", "detail", "code", "language", "maintenance", "queue"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Problem FromJson(JsonElement data, string where = "Problem")
@@ -6942,6 +7469,7 @@ public sealed class Problem
             Code = Read.Required(data, "code", where, Read.String),
             Language = Read.Optional(data, "language", where, Read.String),
             Maintenance = Read.Lenient(data, "maintenance", where, Maintenance.FromJson),
+            Queue = Read.Optional(data, "queue", where, Queue.FromJson),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -6976,6 +7504,102 @@ public sealed class Problem
         if (Maintenance is { } f7)
         {
             o["maintenance"] = f7.ToJson();
+        }
+
+        if (Queue is { } f8)
+        {
+            o["queue"] = f8.ToJson();
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Where the calling device stands in the line for files (SPEC.md § 25). From `common.json#/$defs/queue`.</summary>
+public sealed class Queue
+{
+    public long? Schema { get; init; }
+
+    public required string State { get; init; }
+
+    public long? Position { get; init; }
+
+    public long? Wait { get; init; }
+
+    public long? Retry { get; init; }
+
+    public long? Keep { get; init; }
+
+    public bool? Priority { get; init; }
+
+    public long? Passes { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["schema", "state", "position", "wait", "retry", "keep", "priority", "passes"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static Queue FromJson(JsonElement data, string where = "Queue")
+    {
+        Read.Object(data, where);
+        return new Queue
+        {
+            Schema = Read.OptionalValue(data, "schema", where, Read.Long),
+            State = Read.Required(data, "state", where, Read.String),
+            Position = Read.OptionalValue(data, "position", where, Read.Long),
+            Wait = Read.OptionalValue(data, "wait", where, Read.Long),
+            Retry = Read.OptionalValue(data, "retry", where, Read.Long),
+            Keep = Read.OptionalValue(data, "keep", where, Read.Long),
+            Priority = Read.OptionalValue(data, "priority", where, Read.Bool),
+            Passes = Read.OptionalValue(data, "passes", where, Read.Long),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        if (Schema is { } f0)
+        {
+            o["schema"] = JsonValue.Create(f0);
+        }
+
+        o["state"] = JsonValue.Create(State);
+        if (Position is { } f2)
+        {
+            o["position"] = JsonValue.Create(f2);
+        }
+
+        if (Wait is { } f3)
+        {
+            o["wait"] = JsonValue.Create(f3);
+        }
+
+        if (Retry is { } f4)
+        {
+            o["retry"] = JsonValue.Create(f4);
+        }
+
+        if (Keep is { } f5)
+        {
+            o["keep"] = JsonValue.Create(f5);
+        }
+
+        if (Priority is { } f6)
+        {
+            o["priority"] = JsonValue.Create(f6);
+        }
+
+        if (Passes is { } f7)
+        {
+            o["passes"] = JsonValue.Create(f7);
         }
 
         foreach (var (key, value) in Extra)
@@ -7063,7 +7687,7 @@ public sealed class TitleRequests
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["requests"] = Write.List(Requests, e100 => e100.ToJson());
+        o["requests"] = Write.List(Requests, e109 => e109.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -7260,7 +7884,7 @@ public sealed class Saves
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["saves"] = Write.List(SavesValue, e101 => e101.ToJson());
+        o["saves"] = Write.List(SavesValue, e110 => e110.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -7299,7 +7923,7 @@ public sealed class Sections
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["sections"] = Write.List(SectionsValue, e103 => e103.ToJson());
+        o["sections"] = Write.List(SectionsValue, e112 => e112.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -7351,7 +7975,7 @@ public sealed class Section
         var o = new JsonObject();
         o["id"] = JsonValue.Create(Id);
         o["title"] = JsonValue.Create(Title);
-        o["apps"] = Write.List(Apps, e102 => JsonValue.Create(e102));
+        o["apps"] = Write.List(Apps, e111 => JsonValue.Create(e111));
         if (Kind is { } f3)
         {
             o["kind"] = JsonValue.Create(f3);
@@ -7459,7 +8083,7 @@ public sealed class SharedTitles
         o["lantern"] = JsonValue.Create(Lantern);
         o["state"] = JsonValue.Create(State);
         o["platform"] = JsonValue.Create(Platform);
-        o["title_ids"] = Write.List(TitleIds, e104 => JsonValue.Create(e104));
+        o["title_ids"] = Write.List(TitleIds, e113 => JsonValue.Create(e113));
         o["complete"] = JsonValue.Create(Complete);
         foreach (var (key, value) in Extra)
         {
@@ -7511,7 +8135,7 @@ public sealed class Sync
             o["device"] = JsonValue.Create(f2);
         }
 
-        o["collections"] = Write.Map(Collections, e105 => e105.ToJson());
+        o["collections"] = Write.Map(Collections, e114 => e114.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -7608,7 +8232,7 @@ public sealed class SyncCollection
         o["collection"] = JsonValue.Create(Collection);
         o["generation"] = JsonValue.Create(Generation);
         o["rev"] = JsonValue.Create(Rev);
-        o["items"] = Write.List(Items, e106 => e106.ToJson());
+        o["items"] = Write.List(Items, e115 => e115.ToJson());
         if (Next is { } f5)
         {
             o["next"] = JsonValue.Create(f5);
@@ -7731,7 +8355,7 @@ public sealed class SyncWrite
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
         o["generation"] = JsonValue.Create(Generation);
-        o["items"] = Write.List(Items, e108 => e108.ToJson());
+        o["items"] = Write.List(Items, e117 => e117.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -7809,7 +8433,7 @@ public sealed class Telemetry
         }
 
         o["consent"] = JsonValue.Create(Consent);
-        o["uses"] = Write.List(Uses, e109 => JsonValue.Create(e109));
+        o["uses"] = Write.List(Uses, e118 => JsonValue.Create(e118));
         if (HistoryDays is { } f3)
         {
             o["history_days"] = JsonValue.Create(f3);
@@ -7826,7 +8450,7 @@ public sealed class Telemetry
 
         if (Refused is { } f5)
         {
-            o["refused"] = Write.List(f5, e111 => JsonValue.Create(e111));
+            o["refused"] = Write.List(f5, e120 => JsonValue.Create(e120));
         }
 
         o["app"] = App.ToJson();
@@ -7837,12 +8461,12 @@ public sealed class Telemetry
 
         if (Apps is { } f8)
         {
-            o["apps"] = Write.List(f8, e113 => e113.ToJson());
+            o["apps"] = Write.List(f8, e122 => e122.ToJson());
         }
 
         if (Homebrew is { } f9)
         {
-            o["homebrew"] = Write.List(f9, e114 => e114.ToJson());
+            o["homebrew"] = Write.List(f9, e123 => e123.ToJson());
         }
 
         if (Play is { } f10)
@@ -7915,7 +8539,7 @@ public sealed class TelemetrySystem
 
         if (Modules is { } f3)
         {
-            o["modules"] = Write.List(f3, e112 => e112.ToJson());
+            o["modules"] = Write.List(f3, e121 => e121.ToJson());
         }
 
         foreach (var (key, value) in Extra)
@@ -8185,10 +8809,10 @@ public sealed class TelemetryPlay
         o["last_week"] = JsonValue.Create(LastWeek);
         if (Partial is { } f2)
         {
-            o["partial"] = Write.List(f2, e115 => JsonValue.Create(e115));
+            o["partial"] = Write.List(f2, e124 => JsonValue.Create(e124));
         }
 
-        o["titles"] = Write.List(Titles, e117 => e117.ToJson());
+        o["titles"] = Write.List(Titles, e126 => e126.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8227,7 +8851,7 @@ public sealed class TelemetryPlayTitles
     {
         var o = new JsonObject();
         o["title_id"] = JsonValue.Create(TitleId);
-        o["weeks"] = Write.Map(Weeks, e116 => JsonValue.Create(e116));
+        o["weeks"] = Write.Map(Weeks, e125 => JsonValue.Create(e125));
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8270,7 +8894,7 @@ public sealed class TelemetryTransfers
         var o = new JsonObject();
         o["first_week"] = JsonValue.Create(FirstWeek);
         o["last_week"] = JsonValue.Create(LastWeek);
-        o["groups"] = Write.List(Groups, e119 => e119.ToJson());
+        o["groups"] = Write.List(Groups, e128 => e128.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8337,7 +8961,7 @@ public sealed class TelemetryTransferGroup
 
         o["downloads"] = JsonValue.Create(Downloads);
         o["rate"] = JsonValue.Create(Rate);
-        o["slowed_by"] = Write.Map(SlowedBy, e118 => JsonValue.Create(e118));
+        o["slowed_by"] = Write.Map(SlowedBy, e127 => JsonValue.Create(e127));
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8382,13 +9006,13 @@ public sealed class TelemetryEntries
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e125 => e125.ToJson());
+        o["items"] = Write.List(Items, e134 => e134.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
         }
 
-        o["next"] = (Next is { } e126 ? JsonValue.Create(e126) : null);
+        o["next"] = (Next is { } e135 ? JsonValue.Create(e135) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8474,10 +9098,10 @@ public sealed class TelemetryEntry
         o["size"] = JsonValue.Create(Size);
         o["device"] = JsonValue.Create(Device);
         o["device_id"] = JsonValue.Create(DeviceId);
-        o["uses"] = Write.List(Uses, e120 => JsonValue.Create(e120));
-        o["sections"] = Write.List(Sections, e121 => JsonValue.Create(e121));
-        o["refused"] = Write.List(Refused, e122 => JsonValue.Create(e122));
-        o["stopped"] = Write.List(Stopped, e123 => JsonValue.Create(e123));
+        o["uses"] = Write.List(Uses, e129 => JsonValue.Create(e129));
+        o["sections"] = Write.List(Sections, e130 => JsonValue.Create(e130));
+        o["refused"] = Write.List(Refused, e131 => JsonValue.Create(e131));
+        o["stopped"] = Write.List(Stopped, e132 => JsonValue.Create(e132));
         if (History is { } f12)
         {
             o["history"] = f12.ToJson();
@@ -8526,7 +9150,7 @@ public sealed class TelemetryEntryHistory
     {
         var o = new JsonObject();
         o["since"] = JsonValue.Create(Since);
-        o["days"] = (Days is { } e124 ? JsonValue.Create(e124) : null);
+        o["days"] = (Days is { } e133 ? JsonValue.Create(e133) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8656,12 +9280,12 @@ public sealed class Title
 
         if (Genres is { } f9)
         {
-            o["genres"] = Write.List(f9, e127 => JsonValue.Create(e127));
+            o["genres"] = Write.List(f9, e136 => JsonValue.Create(e136));
         }
 
         if (Tags is { } f10)
         {
-            o["tags"] = Write.List(f10, e128 => JsonValue.Create(e128));
+            o["tags"] = Write.List(f10, e137 => JsonValue.Create(e137));
         }
 
         if (Players is { } f11)
@@ -8671,12 +9295,12 @@ public sealed class Title
 
         if (Ratings is { } f12)
         {
-            o["ratings"] = Write.List(f12, e129 => e129.ToJson());
+            o["ratings"] = Write.List(f12, e138 => e138.ToJson());
         }
 
         if (Languages is { } f13)
         {
-            o["languages"] = Write.List(f13, e130 => JsonValue.Create(e130));
+            o["languages"] = Write.List(f13, e139 => JsonValue.Create(e139));
         }
 
         if (Summary is { } f14)
@@ -8701,7 +9325,7 @@ public sealed class Title
 
         if (Screenshots is { } f18)
         {
-            o["screenshots"] = Write.List(f18, e131 => e131.ToJson());
+            o["screenshots"] = Write.List(f18, e140 => e140.ToJson());
         }
 
         if (Video is { } f19)
@@ -8866,8 +9490,8 @@ public sealed class TitleChanges
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(Titles, e132 => e132.ToJson());
-        o["removed"] = Write.List(Removed, e133 => e133.ToJson());
+        o["titles"] = Write.List(Titles, e141 => e141.ToJson());
+        o["removed"] = Write.List(Removed, e142 => e142.ToJson());
         o["since"] = JsonValue.Create(Since);
         o["more"] = JsonValue.Create(More);
         foreach (var (key, value) in Extra)
@@ -8957,8 +9581,8 @@ public sealed class Titles
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(TitlesValue, e134 => e134.ToJson());
-        o["unknown"] = Write.List(Unknown, e135 => JsonValue.Create(e135));
+        o["titles"] = Write.List(TitlesValue, e143 => e143.ToJson());
+        o["unknown"] = Write.List(Unknown, e144 => JsonValue.Create(e144));
         if (Next is { } f3)
         {
             o["next"] = JsonValue.Create(f3);
@@ -9184,6 +9808,10 @@ public static partial class Documents
                 return CheatSets.FromJson(value).ToJson();
             case "chunk-index":
                 return ChunkIndex.FromJson(value).ToJson();
+            case "companion-invitation":
+                return CompanionInvitation.FromJson(value).ToJson();
+            case "companions":
+                return Companions.FromJson(value).ToJson();
             case "discovery":
                 return Discovery.FromJson(value).ToJson();
             case "discovery-peer":
@@ -9220,6 +9848,16 @@ public static partial class Documents
                 return Messages.FromJson(value).ToJson();
             case "missing-request":
                 return MissingRequest.FromJson(value).ToJson();
+            case "offline":
+                return Offline.FromJson(value).ToJson();
+            case "offline-card":
+                return OfflineCard.FromJson(value).ToJson();
+            case "offline-card-request":
+                return OfflineCardRequest.FromJson(value).ToJson();
+            case "offline-files":
+                return OfflineFiles.FromJson(value).ToJson();
+            case "offline-withdrawn":
+                return OfflineWithdrawn.FromJson(value).ToJson();
             case "pairing-code":
                 return PairingCode.FromJson(value).ToJson();
             case "pairing-request":
@@ -9244,6 +9882,8 @@ public static partial class Documents
                 return Pickups.FromJson(value).ToJson();
             case "problem":
                 return Problem.FromJson(value).ToJson();
+            case "queue":
+                return Queue.FromJson(value).ToJson();
             case "request":
                 return TitleRequest.FromJson(value).ToJson();
             case "request-create":

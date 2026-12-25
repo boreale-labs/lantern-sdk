@@ -10,6 +10,8 @@ that key, under the label `lantern`:
 - its parameters, in this order: created (Unix seconds), nonce (22 to 64
   characters of base64url, 128 random bits at least), keyid (the base64url
   of the SHA-256 of the key's 32 bytes, unpadded) and alg="ed25519";
+- a request on a permit (§ 27.4) carries no token and no body, and covers three
+  headers of its own instead, given as `named`, after "@target-uri";
 - the signature base: one line per component, then "@signature-params",
   joined by a line feed, without one at the end.
 
@@ -29,7 +31,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -153,10 +155,10 @@ def received_uri(scheme: str, host: str, target: str) -> str:
     return target_uri(f"{scheme}://{host}{target if target.startswith('/') else '/' + target}")
 
 
-def components(with_token: bool, with_body: bool) -> list[str]:
-    """The components a request covers, in their order."""
+def components(with_token: bool, with_body: bool, named: Sequence[str] = ()) -> list[str]:
+    """The components a request covers, in their order; `named`: the headers of a request on a permit (§ 27.4)."""
     return (
-        ["@method", "@target-uri"]
+        ["@method", "@target-uri", *named]
         + (["authorization"] if with_token else [])
         + (["content-digest"] if with_body else [])
     )
@@ -168,9 +170,18 @@ def signature_params(covered: list[str], created: int, nonce: str, key_id: str) 
     return f'({inner});created={created};nonce="{nonce}";keyid="{key_id}";alg="{ALG}"'
 
 
-def signature_base(method: str, uri: str, authorization: str | None, digest: str | None, params: str) -> str:
-    """The signature base (RFC 9421 § 2.5) of SPEC.md § 5.4's components."""
-    lines = [f'"@method": {method}', f'"@target-uri": {uri}']
+def signature_base(
+    method: str,
+    uri: str,
+    authorization: str | None,
+    digest: str | None,
+    params: str,
+    *,
+    named: Sequence[tuple[str, str]] = (),
+) -> str:
+    """The signature base (RFC 9421 § 2.5) of SPEC.md § 5.4's components; `named`: (a header's name in lower case, its
+    value) of those a request on a permit covers (§ 27.4)."""
+    lines = [f'"@method": {method}', f'"@target-uri": {uri}', *(f'"{name}": {value}' for name, value in named)]
     if authorization is not None:
         lines.append(f'"authorization": {authorization}')
     if digest is not None:
@@ -196,10 +207,11 @@ def sign_request(
     *,
     created: int | None = None,
     nonce: str | None = None,
+    named: Sequence[str] = (),
 ) -> None:
     """Signs a request in place (SPEC.md § 5.4): adds Content-Digest when it
     has a body and none, then Signature-Input and Signature. It covers
-    `authorization` when `headers` has an Authorization."""
+    `authorization` when `headers` has an Authorization, and the headers `named` (lower case), which it must have."""
     method = method.upper()
     authorization = _get(headers, "Authorization")
     digest = None
@@ -212,8 +224,13 @@ def sign_request(
     if not _NONCE.fullmatch(nonce):
         raise ValueError("a nonce is 22 to 64 characters of base64url")
     when = int(time.time()) if created is None else int(created)
-    params = signature_params(components(authorization is not None, bool(body)), when, nonce, key.keyid)
-    base = signature_base(method, target_uri(url), authorization, digest, params)
+    covered = [(name, _get(headers, name)) for name in named]
+    if missing := [name for name, value in covered if value is None]:
+        raise ValueError(f"the request has no {missing[0]} to sign")
+    params = signature_params(components(authorization is not None, bool(body), named), when, nonce, key.keyid)
+    base = signature_base(
+        method, target_uri(url), authorization, digest, params, named=[(n, v or "") for n, v in covered]
+    )
     headers["Signature-Input"] = f"{LABEL}={params}"
     headers["Signature"] = f"{LABEL}=:" + base64.b64encode(key.sign(base.encode())).decode() + ":"
 
@@ -341,11 +358,13 @@ def verify_request(
     skew: int = SKEW,
     now: float | None = None,
     group: str | None = None,
+    named: Sequence[str] = (),
 ) -> Verified:
     """Checks a request's signature by the key `public` (32 bytes), in the
     order of SPEC.md § 5.4; raises Refused. `uri` is the request's
     @target-uri (received_uri()). The body's match with its Content-Digest
-    is the caller's to check after (422 `digest_mismatch`)."""
+    is the caller's to check after (422 `digest_mismatch`). `named`: the headers
+    (lower case) that a request on a permit covers besides (§ 27.4)."""
     sig_input, value = _get(headers, "Signature-Input"), _get(headers, "Signature")
     if not sig_input or not value:
         raise Refused(
@@ -361,12 +380,15 @@ def verify_request(
             "(the label lantern alone, its parameters in their order).",
         )
     covered = [c.strip('"') for c in m.group(1).split(" ")]
-    wanted = components(with_token, with_body)
+    wanted = components(with_token, with_body, named)
     if covered != wanted:
         raise Refused("signature_invalid", "The signature covers " + " ".join(covered) + ", not " + " ".join(wanted))
     digest = _get(headers, "Content-Digest")
     if with_body and not digest:
         raise Refused("signature_invalid", "A signed request with a body carries its Content-Digest.")
+    values = [(name, (_get(headers, name) or "").strip()) for name in named]
+    if not all(value for _, value in values):
+        raise Refused("signature_invalid", "A header that the signature covers is missing.")
     if m.group(4) != keyid(public):
         raise Refused("signature_invalid", "keyid is not this token's key.")
     params = sig_input.strip()[len(LABEL) + 1 :]
@@ -376,6 +398,7 @@ def verify_request(
         _get(headers, "Authorization") if with_token else None,
         digest if with_body else None,
         params,
+        named=values,
     )
     if not ed25519.verify(public, base.encode(), base64.b64decode(v.group(1))):
         raise Refused("signature_invalid", "The signature does not verify over the signature base of SPEC.md § 5.4.")

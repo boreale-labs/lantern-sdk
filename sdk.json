@@ -909,10 +909,121 @@
           "server": "no"
         }
       }
+    },
+    {
+      "family": "queue",
+      "support": {
+        "cpp": {
+          "client": "no",
+          "server": "no"
+        },
+        "c": {
+          "client": "no",
+          "server": "no"
+        },
+        "python": {
+          "client": "no",
+          "server": "no"
+        },
+        "typescript": {
+          "client": "no",
+          "server": "no"
+        },
+        "go": {
+          "client": "no",
+          "server": "no"
+        },
+        "rust": {
+          "client": "no",
+          "server": "no"
+        },
+        "dart": {
+          "client": "no",
+          "server": "no"
+        },
+        "dotnet": {
+          "client": "no",
+          "server": "no"
+        }
+      }
+    },
+    {
+      "family": "companions",
+      "support": {
+        "cpp": {
+          "client": "no",
+          "server": "no"
+        },
+        "c": {
+          "client": "no",
+          "server": "no"
+        },
+        "python": {
+          "client": "no",
+          "server": "no"
+        },
+        "typescript": {
+          "client": "no",
+          "server": "no"
+        },
+        "go": {
+          "client": "no",
+          "server": "no"
+        },
+        "rust": {
+          "client": "no",
+          "server": "no"
+        },
+        "dart": {
+          "client": "no",
+          "server": "no"
+        },
+        "dotnet": {
+          "client": "no",
+          "server": "no"
+        }
+      }
+    },
+    {
+      "family": "offline",
+      "support": {
+        "cpp": {
+          "client": "no",
+          "server": "no"
+        },
+        "c": {
+          "client": "no",
+          "server": "no"
+        },
+        "python": {
+          "client": "yes",
+          "server": "yes"
+        },
+        "typescript": {
+          "client": "no",
+          "server": "no"
+        },
+        "go": {
+          "client": "no",
+          "server": "no"
+        },
+        "rust": {
+          "client": "no",
+          "server": "no"
+        },
+        "dart": {
+          "client": "no",
+          "server": "no"
+        },
+        "dotnet": {
+          "client": "no",
+          "server": "no"
+        }
+      }
     }
   ],
   "levels": {
-    "python": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas",
+    "python": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas +offline",
 
     "typescript": "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas",
 

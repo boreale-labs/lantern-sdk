@@ -70,9 +70,11 @@ from lantern.server import (
     MemoryAppBackups,
     MemoryLibrary,
     MemoryMessages,
+    MemoryOffline,
     MemoryPickups,
     MemoryTelemetry,
     MessageParts,
+    OfflineSettings,
     ServerAbout,
     ServerRequest,
     make_package,
@@ -545,6 +547,9 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
         options.setdefault("message_parts", MessageParts())
         options.setdefault("app_backups", MemoryAppBackups())
         options.setdefault("pickups", MemoryPickups())
+        if options["grant_seed"] is not None:
+            options.setdefault("offline", MemoryOffline())
+            options.setdefault("offline_settings", OfflineSettings(peers=True))
         options.setdefault("app_backups_mode", "open")
         if "telemetry" not in options:
             options["telemetry"] = MemoryTelemetry()

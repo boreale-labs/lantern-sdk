@@ -5426,6 +5426,34 @@ const Map<String, String> schemas = <String, String>{
           "if": {
             "properties": {
               "event": {
+                "const": "turn"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "hold": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 600
+                  }
+                },
+                "required": [
+                  "hold"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
                 "const": "shutdown"
               }
             },
@@ -6872,8 +6900,245 @@ const Map<String, String> schemas = <String, String>{
           }
         }
       ]
+    },
+    "queue": {
+      "description": "Where the calling device stands in the line for files (SPEC.md § 25).",
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "free",
+            "full",
+            "waiting",
+            "turn"
+          ]
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "Its place, 1 for the next to be served; with full, the one it would get."
+        },
+        "wait": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 604800,
+          "description": "In about how many seconds its turn comes."
+        },
+        "retry": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300,
+          "description": "In how many seconds to ask again."
+        },
+        "keep": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "description": "For how many seconds the place is kept for a device that does not ask."
+        },
+        "priority": {
+          "type": "boolean",
+          "description": "Whether the place goes before the others (SPEC.md § 25.4)."
+        },
+        "passes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "How many times the account may still ask for that."
+        },
+        "waiting": false,
+        "ahead": false
+      },
+      "required": [
+        "state"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "retry",
+              "keep"
+            ]
+          },
+          "else": {
+            "properties": {
+              "retry": false,
+              "keep": false,
+              "priority": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "free",
+                  "turn"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "position": false,
+              "wait": false
+            }
+          }
+        }
+      ]
+    },
+    "companion": {
+      "description": "Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it. It says nothing of who paired there.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        },
+        "urls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "description": "An https origin: a host in lower case, a port if need be, and nothing after.",
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^https://([a-z0-9][a-z0-9.-]{0,252}|\\[[0-9a-f:]{2,45}\\])(:[1-9][0-9]{0,4})?$"
+          }
+        },
+        "spki": {
+          "$ref": "common.json#/$defs/sha256"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "urls"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "code"
+            ]
+          },
+          {
+            "required": [
+              "token"
+            ]
+          },
+          {
+            "required": [
+              "invitation"
+            ]
+          },
+          {
+            "required": [
+              "paired"
+            ]
+          }
+        ]
+      }
+    },
+    "invited_scopes": {
+      "description": "What an invitation to a companion opens (SPEC.md § 26.2): never admin.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "common.json#/$defs/scope"
+          },
+          {
+            "not": {
+              "const": "admin"
+            }
+          }
+        ]
+      }
     }
   }
+}
+''',
+  'companion-invitation': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/companion-invitation.json",
+  "title": "An invitation to a companion",
+  "description": "POST <base>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "uid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "code": {
+      "$ref": "common.json#/$defs/invitation_code"
+    },
+    "scopes": {
+      "$ref": "common.json#/$defs/invited_scopes"
+    },
+    "rating_cap": {
+      "$ref": "common.json#/$defs/rating_cap"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    }
+  },
+  "required": [
+    "schema",
+    "uid",
+    "code",
+    "scopes",
+    "expires"
+  ]
+}
+''',
+  'companions': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/companions.json",
+  "title": "A server's companions",
+  "description": "GET <base>/v1/companions (SPEC.md § 26.1).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "common.json#/$defs/companion"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "items"
+  ]
 }
 ''',
   'discovery-peer': r'''{
@@ -7242,6 +7507,18 @@ const Map<String, String> schemas = <String, String>{
         "pickups": {
           "type": "integer",
           "minimum": 0
+        },
+        "queue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "companions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offline": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -7545,6 +7822,23 @@ const Map<String, String> schemas = <String, String>{
         "pattern": "^[a-z][a-z0-9_]{0,31}$"
       },
       "description": "The pages a web site may link to: title, share (SPEC.md § 24). A reader skips another name."
+    },
+    "offline": {
+      "type": "object",
+      "description": "Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.",
+      "properties": {
+        "lifetime": {
+          "type": "integer",
+          "minimum": 3600,
+          "maximum": 2592000
+        },
+        "peers": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lifetime"
+      ]
     }
   },
   "required": [
@@ -7826,6 +8120,50 @@ const Map<String, String> schemas = <String, String>{
     },
     {
       "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "offline": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "offline"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "features": {
+            "properties": {
+              "peers": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "peers"
+            ]
+          },
+          "account": {
+            "properties": {
+              "bound": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "offline",
+          "peers"
+        ]
+      }
+    },
+    {
+      "if": {
         "required": [
           "static"
         ]
@@ -7888,6 +8226,12 @@ const Map<String, String> schemas = <String, String>{
               },
               "pickups": {
                 "const": 0
+              },
+              "queue": {
+                "const": 0
+              },
+              "offline": {
+                "const": 0
               }
             }
           },
@@ -7896,7 +8240,8 @@ const Map<String, String> schemas = <String, String>{
               "account_url": false
             }
           },
-          "pages": false
+          "pages": false,
+          "offline": false
         }
       }
     }
@@ -8404,6 +8749,218 @@ const Map<String, String> schemas = <String, String>{
   ]
 }
 ''',
+  'offline-card-request': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-card-request.json",
+  "title": "A console that shares",
+  "description": "PUT <base>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "peer": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "spki": {
+      "$ref": "common.json#/$defs/sha256"
+    }
+  },
+  "required": [
+    "schema",
+    "peer",
+    "spki"
+  ]
+}
+''',
+  'offline-card': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-card.json",
+  "title": "A console's card",
+  "description": "PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "card": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{86}$"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    }
+  },
+  "required": [
+    "schema",
+    "card"
+  ]
+}
+''',
+  'offline-files': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-files.json",
+  "title": "The files of a permit",
+  "description": "GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/sha256"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "files"
+  ]
+}
+''',
+  'offline-withdrawn': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-withdrawn.json",
+  "title": "What was withdrawn",
+  "description": "GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "purpose": {
+      "const": "lantern-withdrawn-1"
+    },
+    "uid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "iat": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "keys": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          {
+            "$ref": "common.json#/$defs/uint53"
+          }
+        ],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "$ref": "common.json#/$defs/sha256"
+          },
+          {
+            "$ref": "common.json#/$defs/uint53"
+          }
+        ],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{86}==$"
+    }
+  },
+  "required": [
+    "schema",
+    "purpose",
+    "uid",
+    "iat",
+    "keys",
+    "files",
+    "signature"
+  ]
+}
+''',
+  'offline': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline.json",
+  "title": "A permit",
+  "description": "GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "permit": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{86}$"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    },
+    "files": {
+      "type": "object",
+      "description": "The list of files that the permit stands for (SPEC.md § 27.2).",
+      "properties": {
+        "url": {
+          "$ref": "common.json#/$defs/url"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "url",
+        "count"
+      ]
+    },
+    "mirrors": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "The mirrors that take permits, in the order to try them.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https://[^/?#@\\s]+(?:/[^?#\\s]*[^/?#\\s])?$"
+          },
+          "spki": {
+            "$ref": "common.json#/$defs/sha256"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "permit",
+    "expires",
+    "files"
+  ]
+}
+''',
   'pairing-code': r'''{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/pairing-code.json",
@@ -8888,7 +9445,8 @@ const Map<String, String> schemas = <String, String>{
         "slow_down",
         "internal",
         "unavailable",
-        "maintenance"
+        "maintenance",
+        "queued"
       ]
     },
     "language": {
@@ -8898,6 +9456,10 @@ const Map<String, String> schemas = <String, String>{
     "maintenance": {
       "$ref": "common.json#/$defs/maintenance",
       "description": "With the code maintenance: what the handshake gives this caller (SPEC.md § 4.4)."
+    },
+    "queue": {
+      "$ref": "common.json#/$defs/queue",
+      "description": "With the code queued: where the device stands in the line (SPEC.md § 25)."
     }
   },
   "required": [
@@ -8905,33 +9467,87 @@ const Map<String, String> schemas = <String, String>{
     "status",
     "code"
   ],
-  "if": {
-    "properties": {
-      "code": {
-        "const": "maintenance"
-      }
-    },
-    "required": [
-      "code"
-    ]
-  },
-  "then": {
-    "properties": {
-      "status": {
-        "const": 503
-      },
-      "maintenance": {
+  "allOf": [
+    {
+      "if": {
         "properties": {
-          "active": {
-            "const": true
+          "code": {
+            "const": "maintenance"
           }
-        }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "maintenance": {
+            "properties": {
+              "active": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "maintenance"
+        ]
       }
     },
-    "required": [
-      "maintenance"
-    ]
-  }
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "queued"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "queue": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            }
+          }
+        },
+        "required": [
+          "queue"
+        ]
+      }
+    }
+  ]
+}
+''',
+  'queue': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/queue.json",
+  "title": "Where a device stands in the line",
+  "description": "GET <base>/v1/queue and PUT <base>/v1/queue/pass (SPEC.md § 25.2, § 25.4).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/queue"
+    }
+  ]
 }
 ''',
   'request-create': r'''{
