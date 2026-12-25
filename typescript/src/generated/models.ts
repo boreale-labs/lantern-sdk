@@ -2940,7 +2940,7 @@ export interface Problem {
   code: string;
   language?: string;
   maintenance?: Maintenance;
-  queue?: Queue;
+  queue?: QueuePlace;
 }
 
 export function readProblem(value: unknown, where = "Problem"): Problem {
@@ -2953,7 +2953,7 @@ export function readProblem(value: unknown, where = "Problem"): Problem {
   m.req(o, "code", where, m.str);
   m.opt(o, "language", where, m.str);
   m.lenient(o, "maintenance", where, readMaintenance);
-  m.opt(o, "queue", where, readQueue);
+  m.lenient(o, "queue", where, readQueuePlace);
   return o as unknown as Problem;
 }
 
@@ -2962,7 +2962,7 @@ export function readProblem(value: unknown, where = "Problem"): Problem {
  *
  * From common.json#/$defs/queue.
  */
-export interface Queue {
+export interface QueuePlace {
   schema?: number;
   state: string;
   position?: number;
@@ -2973,17 +2973,17 @@ export interface Queue {
   passes?: number;
 }
 
-export function readQueue(value: unknown, where = "Queue"): Queue {
+export function readQueuePlace(value: unknown, where = "QueuePlace"): QueuePlace {
   const o = m.obj(value, where);
   m.opt(o, "schema", where, m.int);
   m.req(o, "state", where, m.str);
-  m.opt(o, "position", where, m.int);
-  m.opt(o, "wait", where, m.int);
-  m.opt(o, "retry", where, m.int);
-  m.opt(o, "keep", where, m.int);
-  m.opt(o, "priority", where, m.bool);
-  m.opt(o, "passes", where, m.int);
-  return o as unknown as Queue;
+  m.lenient(o, "position", where, m.int);
+  m.lenient(o, "wait", where, m.int);
+  m.lenient(o, "retry", where, m.int);
+  m.lenient(o, "keep", where, m.int);
+  m.lenient(o, "priority", where, m.bool);
+  m.lenient(o, "passes", where, m.int);
+  return o as unknown as QueuePlace;
 }
 
 /**
@@ -3868,7 +3868,7 @@ export interface Documents {
   "pickup-state": PickupState;
   "pickups": Pickups;
   "problem": Problem;
-  "queue": Queue;
+  "queue": QueuePlace;
   "request": TitleRequest;
   "request-create": RequestCreate;
   "requests": TitleRequests;
@@ -3954,7 +3954,7 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "pickup-state": readPickupState,
   "pickups": readPickups,
   "problem": readProblem,
-  "queue": readQueue,
+  "queue": readQueuePlace,
   "request": readTitleRequest,
   "request-create": readRequestCreate,
   "requests": readTitleRequests,

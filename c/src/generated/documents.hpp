@@ -963,21 +963,21 @@ inline lantern_cheat_sets* wrap_mutable(lantern::CheatSets* value) noexcept
     return reinterpret_cast<lantern_cheat_sets*>(value);
 }
 
-inline const lantern::ProblemQueue* as(const lantern_problem_queue* value) noexcept
+inline const lantern::QueuePlace* as(const lantern_queue_place* value) noexcept
 {
-    return reinterpret_cast<const lantern::ProblemQueue*>(value);
+    return reinterpret_cast<const lantern::QueuePlace*>(value);
 }
-inline lantern::ProblemQueue* as_mutable(lantern_problem_queue* value) noexcept
+inline lantern::QueuePlace* as_mutable(lantern_queue_place* value) noexcept
 {
-    return reinterpret_cast<lantern::ProblemQueue*>(value);
+    return reinterpret_cast<lantern::QueuePlace*>(value);
 }
-inline const lantern_problem_queue* wrap(const lantern::ProblemQueue* value) noexcept
+inline const lantern_queue_place* wrap(const lantern::QueuePlace* value) noexcept
 {
-    return reinterpret_cast<const lantern_problem_queue*>(value);
+    return reinterpret_cast<const lantern_queue_place*>(value);
 }
-inline lantern_problem_queue* wrap_mutable(lantern::ProblemQueue* value) noexcept
+inline lantern_queue_place* wrap_mutable(lantern::QueuePlace* value) noexcept
 {
-    return reinterpret_cast<lantern_problem_queue*>(value);
+    return reinterpret_cast<lantern_queue_place*>(value);
 }
 
 inline const lantern::Problem* as(const lantern_problem* value) noexcept
@@ -1879,6 +1879,108 @@ inline const lantern_telemetry_entries* wrap(const lantern::TelemetryEntries* va
 inline lantern_telemetry_entries* wrap_mutable(lantern::TelemetryEntries* value) noexcept
 {
     return reinterpret_cast<lantern_telemetry_entries*>(value);
+}
+
+inline const lantern::Pickup* as(const lantern_pickup* value) noexcept
+{
+    return reinterpret_cast<const lantern::Pickup*>(value);
+}
+inline lantern::Pickup* as_mutable(lantern_pickup* value) noexcept
+{
+    return reinterpret_cast<lantern::Pickup*>(value);
+}
+inline const lantern_pickup* wrap(const lantern::Pickup* value) noexcept
+{
+    return reinterpret_cast<const lantern_pickup*>(value);
+}
+inline lantern_pickup* wrap_mutable(lantern::Pickup* value) noexcept
+{
+    return reinterpret_cast<lantern_pickup*>(value);
+}
+
+inline const lantern::Pickups* as(const lantern_pickups* value) noexcept
+{
+    return reinterpret_cast<const lantern::Pickups*>(value);
+}
+inline lantern::Pickups* as_mutable(lantern_pickups* value) noexcept
+{
+    return reinterpret_cast<lantern::Pickups*>(value);
+}
+inline const lantern_pickups* wrap(const lantern::Pickups* value) noexcept
+{
+    return reinterpret_cast<const lantern_pickups*>(value);
+}
+inline lantern_pickups* wrap_mutable(lantern::Pickups* value) noexcept
+{
+    return reinterpret_cast<lantern_pickups*>(value);
+}
+
+inline const lantern::PickupRefusal* as(const lantern_pickup_refusal* value) noexcept
+{
+    return reinterpret_cast<const lantern::PickupRefusal*>(value);
+}
+inline lantern::PickupRefusal* as_mutable(lantern_pickup_refusal* value) noexcept
+{
+    return reinterpret_cast<lantern::PickupRefusal*>(value);
+}
+inline const lantern_pickup_refusal* wrap(const lantern::PickupRefusal* value) noexcept
+{
+    return reinterpret_cast<const lantern_pickup_refusal*>(value);
+}
+inline lantern_pickup_refusal* wrap_mutable(lantern::PickupRefusal* value) noexcept
+{
+    return reinterpret_cast<lantern_pickup_refusal*>(value);
+}
+
+inline const lantern::PickupCreated* as(const lantern_pickup_created* value) noexcept
+{
+    return reinterpret_cast<const lantern::PickupCreated*>(value);
+}
+inline lantern::PickupCreated* as_mutable(lantern_pickup_created* value) noexcept
+{
+    return reinterpret_cast<lantern::PickupCreated*>(value);
+}
+inline const lantern_pickup_created* wrap(const lantern::PickupCreated* value) noexcept
+{
+    return reinterpret_cast<const lantern_pickup_created*>(value);
+}
+inline lantern_pickup_created* wrap_mutable(lantern::PickupCreated* value) noexcept
+{
+    return reinterpret_cast<lantern_pickup_created*>(value);
+}
+
+inline const lantern::PickupConsole* as(const lantern_pickup_console* value) noexcept
+{
+    return reinterpret_cast<const lantern::PickupConsole*>(value);
+}
+inline lantern::PickupConsole* as_mutable(lantern_pickup_console* value) noexcept
+{
+    return reinterpret_cast<lantern::PickupConsole*>(value);
+}
+inline const lantern_pickup_console* wrap(const lantern::PickupConsole* value) noexcept
+{
+    return reinterpret_cast<const lantern_pickup_console*>(value);
+}
+inline lantern_pickup_console* wrap_mutable(lantern::PickupConsole* value) noexcept
+{
+    return reinterpret_cast<lantern_pickup_console*>(value);
+}
+
+inline const lantern::PickupConsoles* as(const lantern_pickup_consoles* value) noexcept
+{
+    return reinterpret_cast<const lantern::PickupConsoles*>(value);
+}
+inline lantern::PickupConsoles* as_mutable(lantern_pickup_consoles* value) noexcept
+{
+    return reinterpret_cast<lantern::PickupConsoles*>(value);
+}
+inline const lantern_pickup_consoles* wrap(const lantern::PickupConsoles* value) noexcept
+{
+    return reinterpret_cast<const lantern_pickup_consoles*>(value);
+}
+inline lantern_pickup_consoles* wrap_mutable(lantern::PickupConsoles* value) noexcept
+{
+    return reinterpret_cast<lantern_pickup_consoles*>(value);
 }
 
 inline const lantern::PeerReply* as(const lantern_peer_reply* value) noexcept

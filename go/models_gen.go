@@ -2462,7 +2462,7 @@ type Problem struct {
 	Code        string       `json:"code" lantern:"required"`
 	Language    *string      `json:"language"`
 	Maintenance *Maintenance `json:"maintenance" lantern:"tolerant"`
-	Queue       *Queue       `json:"queue"`
+	Queue       *QueuePlace  `json:"queue" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2473,27 +2473,27 @@ func (m *Problem) UnmarshalJSON(data []byte) error { return model.Decode(data, m
 // MarshalJSON writes Problem with the fields it kept.
 func (m Problem) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// Queue is where the calling device stands in the line for files (SPEC.md § 25).
+// QueuePlace is where the calling device stands in the line for files (SPEC.md § 25).
 //
 // From common.json#/$defs/queue.
-type Queue struct {
+type QueuePlace struct {
 	Schema   *int64 `json:"schema"`
 	State    string `json:"state" lantern:"required"`
-	Position *int64 `json:"position"`
-	Wait     *int64 `json:"wait"`
-	Retry    *int64 `json:"retry"`
-	Keep     *int64 `json:"keep"`
-	Priority *bool  `json:"priority"`
-	Passes   *int64 `json:"passes"`
+	Position *int64 `json:"position" lantern:"tolerant"`
+	Wait     *int64 `json:"wait" lantern:"tolerant"`
+	Retry    *int64 `json:"retry" lantern:"tolerant"`
+	Keep     *int64 `json:"keep" lantern:"tolerant"`
+	Priority *bool  `json:"priority" lantern:"tolerant"`
+	Passes   *int64 `json:"passes" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
 
-// UnmarshalJSON reads Queue, keeping the fields it does not know.
-func (m *Queue) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+// UnmarshalJSON reads QueuePlace, keeping the fields it does not know.
+func (m *QueuePlace) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
 
-// MarshalJSON writes Queue with the fields it kept.
-func (m Queue) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+// MarshalJSON writes QueuePlace with the fields it kept.
+func (m QueuePlace) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // RequestCreate is POST <base>/v1/requests (SPEC.md § 11); platform defaults to the client's.
 //
@@ -3441,7 +3441,7 @@ func NewDocument(name string) any {
 	case "problem":
 		return new(Problem)
 	case "queue":
-		return new(Queue)
+		return new(QueuePlace)
 	case "request":
 		return new(TitleRequest)
 	case "request-create":

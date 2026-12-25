@@ -5202,7 +5202,7 @@ class Problem:
     code: str
     language: str | None = None
     maintenance: Maintenance | None = None
-    queue: Queue | None = None
+    queue: QueuePlace | None = None
     extra: JSONObject = field(default_factory=dict)
 
     KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "type", "title", "status", "detail", "code", "language", "maintenance", "queue"})
@@ -5219,7 +5219,7 @@ class Problem:
             code=_m.req(o, "code", where, _m.as_str),
             language=_m.opt(o, "language", where, _m.as_str),
             maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
-            queue=_m.opt(o, "queue", where, Queue.from_json),
+            queue=_m.opt(o, "queue", where, _m.ignoring(QueuePlace.from_json)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -5245,7 +5245,7 @@ class Problem:
 
 
 @dataclass(kw_only=True, slots=True)
-class Queue:
+class QueuePlace:
     """Where the calling device stands in the line for files (SPEC.md § 25).
 
     From common.json#/$defs/queue.
@@ -5264,17 +5264,17 @@ class Queue:
     KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "state", "position", "wait", "retry", "keep", "priority", "passes"})
 
     @classmethod
-    def from_json(cls, data: JSONValue, where: str = "Queue") -> Queue:
+    def from_json(cls, data: JSONValue, where: str = "QueuePlace") -> QueuePlace:
         o = _m.obj(data, where)
         return cls(
             schema=_m.opt(o, "schema", where, _m.as_int),
             state=_m.req(o, "state", where, _m.as_str),
-            position=_m.opt(o, "position", where, _m.as_int),
-            wait=_m.opt(o, "wait", where, _m.as_int),
-            retry=_m.opt(o, "retry", where, _m.as_int),
-            keep=_m.opt(o, "keep", where, _m.as_int),
-            priority=_m.opt(o, "priority", where, _m.as_bool),
-            passes=_m.opt(o, "passes", where, _m.as_int),
+            position=_m.opt(o, "position", where, _m.ignoring(_m.as_int)),
+            wait=_m.opt(o, "wait", where, _m.ignoring(_m.as_int)),
+            retry=_m.opt(o, "retry", where, _m.ignoring(_m.as_int)),
+            keep=_m.opt(o, "keep", where, _m.ignoring(_m.as_int)),
+            priority=_m.opt(o, "priority", where, _m.ignoring(_m.as_bool)),
+            passes=_m.opt(o, "passes", where, _m.ignoring(_m.as_int)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -6832,7 +6832,7 @@ DOCUMENTS: dict[str, type[Any]] = {
     "pickup-state": PickupState,
     "pickups": Pickups,
     "problem": Problem,
-    "queue": Queue,
+    "queue": QueuePlace,
     "request": TitleRequest,
     "request-create": RequestCreate,
     "requests": TitleRequests,
@@ -6971,7 +6971,7 @@ __all__ = [
     "PortStore",
     "PortTitle",
     "Problem",
-    "Queue",
+    "QueuePlace",
     "REQUEST_STATUSES",
     "Rating",
     "RatingCap",

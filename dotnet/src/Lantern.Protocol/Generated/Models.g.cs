@@ -7448,7 +7448,7 @@ public sealed class Problem
 
     public Maintenance? Maintenance { get; init; }
 
-    public Queue? Queue { get; init; }
+    public QueuePlace? Queue { get; init; }
 
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
@@ -7469,7 +7469,7 @@ public sealed class Problem
             Code = Read.Required(data, "code", where, Read.String),
             Language = Read.Optional(data, "language", where, Read.String),
             Maintenance = Read.Lenient(data, "maintenance", where, Maintenance.FromJson),
-            Queue = Read.Optional(data, "queue", where, Queue.FromJson),
+            Queue = Read.Lenient(data, "queue", where, QueuePlace.FromJson),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -7521,7 +7521,7 @@ public sealed class Problem
 }
 
 /// <summary>Where the calling device stands in the line for files (SPEC.md § 25). From `common.json#/$defs/queue`.</summary>
-public sealed class Queue
+public sealed class QueuePlace
 {
     public long? Schema { get; init; }
 
@@ -7545,19 +7545,19 @@ public sealed class Queue
     private static readonly HashSet<string> Keys = ["schema", "state", "position", "wait", "retry", "keep", "priority", "passes"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
-    public static Queue FromJson(JsonElement data, string where = "Queue")
+    public static QueuePlace FromJson(JsonElement data, string where = "QueuePlace")
     {
         Read.Object(data, where);
-        return new Queue
+        return new QueuePlace
         {
             Schema = Read.OptionalValue(data, "schema", where, Read.Long),
             State = Read.Required(data, "state", where, Read.String),
-            Position = Read.OptionalValue(data, "position", where, Read.Long),
-            Wait = Read.OptionalValue(data, "wait", where, Read.Long),
-            Retry = Read.OptionalValue(data, "retry", where, Read.Long),
-            Keep = Read.OptionalValue(data, "keep", where, Read.Long),
-            Priority = Read.OptionalValue(data, "priority", where, Read.Bool),
-            Passes = Read.OptionalValue(data, "passes", where, Read.Long),
+            Position = Read.LenientValue(data, "position", where, Read.Long),
+            Wait = Read.LenientValue(data, "wait", where, Read.Long),
+            Retry = Read.LenientValue(data, "retry", where, Read.Long),
+            Keep = Read.LenientValue(data, "keep", where, Read.Long),
+            Priority = Read.LenientValue(data, "priority", where, Read.Bool),
+            Passes = Read.LenientValue(data, "passes", where, Read.Long),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -9883,7 +9883,7 @@ public static partial class Documents
             case "problem":
                 return Problem.FromJson(value).ToJson();
             case "queue":
-                return Queue.FromJson(value).ToJson();
+                return QueuePlace.FromJson(value).ToJson();
             case "request":
                 return TitleRequest.FromJson(value).ToJson();
             case "request-create":

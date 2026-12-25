@@ -113,6 +113,7 @@ enum class EventKind : std::uint8_t
     shutdown,
     message,
     maintenance,
+    pickup,
 };
 
 [[nodiscard]] std::optional<EventKind> event_kind(std::string_view name) noexcept;
@@ -232,6 +233,27 @@ struct MessageEvent
     }
 };
 
+// `pickup`: a game was left for a console, changed state or was withdrawn (§ 23). It says nothing of what to
+// do: that console reads its open ones again (L-23.4-1).
+struct PickupEvent
+{
+    using allocator_type = Allocator;
+    String id;
+    String console; // the console it was left for: another one has nothing to do
+    String platform;
+    String title_id;
+    String state; // empty once withdrawn
+    bool deleted = false;
+    explicit PickupEvent(const allocator_type& allocator = {})
+        : id(allocator)
+        , console(allocator)
+        , platform(allocator)
+        , title_id(allocator)
+        , state(allocator)
+    {
+    }
+};
+
 // `shutdown`: the server stops; connect again after `retry` seconds.
 struct ShutdownEvent
 {
@@ -258,6 +280,7 @@ struct MaintenanceEvent
 [[nodiscard]] Read<SaveEvent> read_save_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<SyncEvent> read_sync_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions& options = {});
+[[nodiscard]] Read<PickupEvent> read_pickup_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<ShutdownEvent> read_shutdown_event(
     std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<MaintenanceEvent> read_maintenance_event(

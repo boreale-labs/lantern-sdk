@@ -751,9 +751,13 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
-Version 44 of the API only added to version 43: the accessors of what a handshake says of permits for when a server is
+Version 45 of the API only added to version 44: the accessors of what a handshake says of permits for when a server is
 away (SPEC.md § 27: `lantern_handshake_get_offline()`), of a waiting line (§ 25: `lantern_problem_get_queue()`) and of
 companion apps (§ 26). The client acts on none of them yet.
+
+Version 44 of the API only added to version 43: `LANTERN_FAMILY_PICKUPS`, for `lantern_client_offers()`, and
+`LANTERN_EVENT_PICKUP`, which an event stream gives when a game is left for a console (SPEC.md § 23), and the accessors
+of that family's documents. The client's calls are the C++ library's alone for now.
 
 Version 43 of the API only added to version 42: `LANTERN_CODE_MAINTENANCE` and `LANTERN_EVENT_MAINTENANCE`. The client
 now acts on a server's maintenance (SPEC.md § 4.4): the calls of the families it closes fail with that code at once,

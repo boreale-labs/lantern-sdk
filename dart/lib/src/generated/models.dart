@@ -7243,7 +7243,7 @@ final class Problem {
   final String code;
   final String? language;
   final Maintenance? maintenance;
-  final Queue? queue;
+  final QueuePlace? queue;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -7273,7 +7273,7 @@ final class Problem {
       code: req<String>(o, 'code', where, asString),
       language: opt<String>(o, 'language', where, asString),
       maintenance: opt<Maintenance>(o, 'maintenance', where, lenient(Maintenance.fromJson)),
-      queue: opt<Queue>(o, 'queue', where, Queue.fromJson),
+      queue: opt<QueuePlace>(o, 'queue', where, lenient(QueuePlace.fromJson)),
       extra: extras(o, keys),
     );
   }
@@ -7319,7 +7319,7 @@ final class Problem {
 /// Where the calling device stands in the line for files (SPEC.md § 25).
 ///
 /// From `common.json#/$defs/queue`.
-final class Queue {
+final class QueuePlace {
   final int? schema;
   final String state;
   final int? position;
@@ -7331,7 +7331,7 @@ final class Queue {
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
-  const Queue({
+  const QueuePlace({
     this.schema,
     required this.state,
     this.position,
@@ -7345,17 +7345,17 @@ final class Queue {
 
   static const Set<String> keys = <String>{'schema', 'state', 'position', 'wait', 'retry', 'keep', 'priority', 'passes'};
 
-  factory Queue.fromJson(Object? data, [String where = 'Queue']) {
+  factory QueuePlace.fromJson(Object? data, [String where = 'QueuePlace']) {
     final o = asObject(data, where);
-    return Queue(
+    return QueuePlace(
       schema: opt<int>(o, 'schema', where, asInt),
       state: req<String>(o, 'state', where, asString),
-      position: opt<int>(o, 'position', where, asInt),
-      wait: opt<int>(o, 'wait', where, asInt),
-      retry: opt<int>(o, 'retry', where, asInt),
-      keep: opt<int>(o, 'keep', where, asInt),
-      priority: opt<bool>(o, 'priority', where, asBool),
-      passes: opt<int>(o, 'passes', where, asInt),
+      position: opt<int>(o, 'position', where, lenient(asInt)),
+      wait: opt<int>(o, 'wait', where, lenient(asInt)),
+      retry: opt<int>(o, 'retry', where, lenient(asInt)),
+      keep: opt<int>(o, 'keep', where, lenient(asInt)),
+      priority: opt<bool>(o, 'priority', where, lenient(asBool)),
+      passes: opt<int>(o, 'passes', where, lenient(asInt)),
       extra: extras(o, keys),
     );
   }
@@ -9569,7 +9569,7 @@ Map<String, Object?>? roundTrip(String document, Object? value) {
     case 'problem':
       return Problem.fromJson(value).toJson();
     case 'queue':
-      return Queue.fromJson(value).toJson();
+      return QueuePlace.fromJson(value).toJson();
     case 'request':
       return TitleRequest.fromJson(value).toJson();
     case 'request-create':
