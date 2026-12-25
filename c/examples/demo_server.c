@@ -36,7 +36,9 @@
  * Its handshake says who runs it (`about`, § 4.2), with an icon.
  * `--private` asks for a token on the library; `--maintenance` starts it in
  * maintenance for an hour, closed to its administrators too (§ 4.4). Its files have a
- * line with room for everyone (§ 25). The library is this
+ * line with room for everyone (§ 25). With accounts, it signs in advance what a device
+ * may read, for when it is away, and says which consoles may give its files (§ 27);
+ * `--state` keeps what it signed. The library is this
  * file's callbacks, and the HTTP server a few lines of POSIX sockets, one
  * thread per connection, which only read the request, give it to
  * lantern_server_handle() and send what it answers. Plain HTTP on 127.0.0.1;
@@ -1306,6 +1308,7 @@ typedef struct demo_stores
     lantern_message_store* messages;
     lantern_app_backup_store* app_backups;
     lantern_telemetry_store* telemetry;
+    lantern_offline_store* offline;
     lantern_event_log* event_log;
     uint8_t secret[32];
 } demo_stores;
@@ -1326,6 +1329,8 @@ static lantern_status open_in_memory(demo_stores* s, lantern_random* random, lan
         status = lantern_app_backup_store_create_memory(NULL, &s->app_backups, error);
     if (status == LANTERN_OK)
         status = lantern_telemetry_store_create_memory(NULL, &s->telemetry, error);
+    if (status == LANTERN_OK)
+        status = lantern_offline_store_create_memory(NULL, &s->offline, error);
     return status;
 }
 
@@ -1344,6 +1349,8 @@ static lantern_status open_over_blobs(demo_stores* s, lantern_random* random, la
         status = lantern_app_backup_store_create_durable(s->blobs, NULL, NULL, &s->app_backups, error);
     if (status == LANTERN_OK)
         status = lantern_telemetry_store_create_durable(s->blobs, NULL, NULL, &s->telemetry, error);
+    if (status == LANTERN_OK)
+        status = lantern_offline_store_create_durable(s->blobs, NULL, NULL, &s->offline, error);
     if (status == LANTERN_OK)
         status = lantern_event_log_create_durable(s->blobs, NULL, NULL, &s->event_log, error);
     if (status == LANTERN_OK)
@@ -1367,6 +1374,7 @@ static lantern_status open_stores(demo_stores* s, lantern_random* random, lanter
 static void close_stores(demo_stores* s)
 {
     lantern_event_log_free(s->event_log);
+    lantern_offline_store_free(s->offline);
     lantern_telemetry_store_free(s->telemetry);
     lantern_app_backup_store_free(s->app_backups);
     lantern_message_store_free(s->messages);
@@ -2178,7 +2186,12 @@ int main(int argc, char** argv)
     options.heartbeat              = 5;
     options.wait_limit             = 30;
     options.line                   = line;
-    lantern_server* server         = NULL;
+    /* Its consoles may give the files on a permit too (§ 27.5) */
+    lantern_offline_settings offline_settings = LANTERN_INIT(lantern_offline_settings);
+    offline_settings.peers                    = true;
+    options.offline                           = stores.offline;
+    options.offline_settings                  = with_accounts ? &offline_settings : NULL;
+    lantern_server* server                    = NULL;
     /* A cursor says when it was given, to a sixtieth of its life: a page read twice by a test would differ,
      * and its ETag, when a minute ends in between. A hundred years, where an hour is a server's. */
     options.cursor_lifetime = 3153600000U;

@@ -1461,6 +1461,12 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     told->user                = given.maintenance_user;
     made.maintenance_observer = told.get();
     made.line                 = line_of(given.line);
+    // Permits (§ 27): the app's store, borrowed; the core says what they need
+    if (given.offline != nullptr)
+        made.offline = given.offline->impl;
+    if (given.offline_settings != nullptr)
+        made.offline_settings = offline_settings_of(*given.offline_settings);
+    made.offline_app = offline_app_of(given.offline_app);
     library->base.assign(base);
     auto server = lantern::Server::create(*library, made, *random, *clock, memory);
     if (made.secret)

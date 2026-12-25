@@ -105,6 +105,12 @@
 //   a file at <base>/v1/chunks/sha256/<hex>, for the apps and homebrew
 //   packages a Library gives `chunks` (MemoryLibrary::offer_deltas() writes
 //   them once per file); the chunks themselves are ranges of the file;
+// - with an OfflineStore (offline_store.hpp), accounts and a grant key, the
+//   family `offline` of § 27: the permits that let a mirror or a console
+//   nearby give a device its games while this server is away, the list each
+//   one stands for, what was withdrawn, compared at each request of the family
+//   with what each device may read now, and the cards of the consoles that
+//   share when the server's owner lets them;
 //
 // Approving a pairing is the app's, or an admin's: the app's own page, once
 // the user is signed in there, calls Server::approve_pairing(); an admin app
@@ -137,6 +143,7 @@
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/offline_store.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/rankings.hpp>
 #include <lantern/sha256.hpp>
@@ -1170,6 +1177,14 @@ struct ServerOptions
     // The line for the files of the apps and of the homebrews (§ 25, file_line.hpp), which offers the family
     // `queue`; null: none. Server::set_line() changes it while the server runs. It must outlive the server.
     FileLine* line = nullptr;
+    // What the server signs for when it is away (§ 27, offline_store.hpp), which offers the family `offline`
+    // to the devices whose token is bound to a key: where it keeps what it signed. Needs `accounts` and
+    // `grant_seed`, which signs; null: none. Server::set_offline_settings() changes the settings while the
+    // server runs. `offline_app` names the mirrors that take permits and the files that are away for a
+    // moment; null: none. Both must outlive the server.
+    OfflineStore* offline = nullptr;
+    OfflineSettings offline_settings;
+    OfflineApp* offline_app = nullptr;
     // Told when a maintenance is planned, begins or ends (§ 4.4, Server::plan_maintenance()), as the streams
     // of events are; null: nobody. It must outlive the server.
     MaintenanceObserver* maintenance_observer = nullptr;
@@ -1365,6 +1380,12 @@ class Server
     // is erased at once (L-5.10-42). Category::usage for settings a server does not take, or without a store.
     [[nodiscard]] TelemetrySettings telemetry_settings() const;
     [[nodiscard]] Result<void> set_telemetry_settings(const TelemetrySettings& settings) const;
+    // What the server's owner chose of the permits (§ 27), from the next request on; `off` without a store.
+    // The permits given already stay good until they end: a shorter lifetime is for the next ones.
+    // Category::usage for a lifetime out of 3600 to 2592000 seconds, or without ServerOptions::offline.
+    [[nodiscard]] OfflineSettings offline_settings() const;
+    [[nodiscard]] Result<void> set_offline_settings(const OfflineSettings& settings) const;
+
     // Erases what is too old, and what a device that is gone sent. Reading and sending do too: call it once a
     // day, for a server that nobody asks.
     [[nodiscard]] Result<void> sweep_telemetry() const;

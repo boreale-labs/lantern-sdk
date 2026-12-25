@@ -70,6 +70,8 @@ extern const size_t durable_server_test_count;
 extern const test_case homebrew_server_tests[];
 extern const size_t homebrew_server_test_count;
 
+extern const test_case offline_server_tests[];
+extern const size_t offline_server_test_count;
 extern const test_case offline_tests[];
 extern const size_t offline_test_count;
 

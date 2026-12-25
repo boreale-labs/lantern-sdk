@@ -102,6 +102,7 @@ add_library(lantern
     src/nearby_reads.cpp
     src/offline.cpp
     src/offline_client.cpp
+    src/offline_store.cpp
     src/peers.cpp
     src/pickups.cpp
     src/pinning.cpp
@@ -136,6 +137,7 @@ add_library(lantern
     src/server_maintenance.cpp
     src/server_missing.cpp
     src/server_network.cpp
+    src/server_offline.cpp
     src/server_params.cpp
     src/server_peers.cpp
     src/server_rankings.cpp

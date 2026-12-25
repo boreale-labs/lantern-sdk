@@ -60,13 +60,7 @@ std::optional<QueuePlace> said_of(const QueuePlace& place, const Allocator& allo
 // The answer the line gives by failing, or nothing when its failure is its own.
 std::optional<ProblemError> refusal(const ServerState& state, const Error& error)
 {
-    if (error.status() < 400 || error.status() > 599)
-        return std::nullopt;
-    ProblemError problem = detail::make_problem(
-        state, error.status(), error.effective_code(), error.detail(), "The line refused it");
-    if (error.retry_after() != 0)
-        problem.headers.set("Retry-After", detail::number_text(error.retry_after(), state.allocator));
-    return problem;
+    return detail::refused_by_app(state, error, "The line refused it");
 }
 
 ProblemError failure(const ServerState& state, const Error& error)

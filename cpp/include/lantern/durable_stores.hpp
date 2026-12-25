@@ -18,6 +18,8 @@
 //   asked. What a user stops is removed, not only left out. The week's rankings are in the list, which name
 //   games and nobody.
 // - messages: the conversations and the announcements, what each account removed from its view and read.
+// - permits (§ 27): what a server signed for when it is away, and what it took back, in the blob `<name>`,
+//   and the list of each permit that is still good in `<name>.<its root>`, read when it is compared.
 // - sync: per account, the generation, the collections with their revision, floor and items, deletions
 //   included; the blob `<name>.<account>`.
 // Not the nonces of signed requests: after a restart a request signed before it may be replayed within
@@ -45,6 +47,7 @@
 #include <lantern/activity.hpp>
 #include <lantern/app_backups.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/offline_store.hpp>
 #include <lantern/persist.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/sync_store.hpp>
@@ -293,6 +296,45 @@ class DurableTelemetryStore final : public TelemetryStore
     std::uint64_t seq_  = 0;
     Vector<Kept> kept_;
     String rankings_; // in JSON
+    std::unique_ptr<detail::ExtrasMap> extras_;
+};
+
+// What a server signed for when it is away. A list that is gone or damaged, or that a later version
+// wrote, is one it does not have: what its permits opened is withdrawn.
+class DurableOfflineStore final : public OfflineStore
+{
+  public:
+    // `name` is the blob, and the prefix of the lists': 31 bytes at most.
+    [[nodiscard]] static Result<std::unique_ptr<DurableOfflineStore>> open(
+        BlobStore& blobs, std::string_view name = "offline", const Allocator& allocator = {});
+
+    ~DurableOfflineStore() override;
+    DurableOfflineStore(const DurableOfflineStore&)            = delete;
+    DurableOfflineStore& operator=(const DurableOfflineStore&) = delete;
+    DurableOfflineStore(DurableOfflineStore&&)                 = delete;
+    DurableOfflineStore& operator=(DurableOfflineStore&&)      = delete;
+
+    [[nodiscard]] Result<OfflineRecords> records(const Allocator& allocator) override;
+    [[nodiscard]] Result<std::optional<Vector<Digest>>> list(
+        const Digest& root, const Allocator& allocator) override;
+    [[nodiscard]] Result<void> keep(
+        const OfflineRecords& records, std::span<const PermitList> added) override;
+
+    [[nodiscard]] DurableState state() const noexcept { return state_; }
+
+  private:
+    DurableOfflineStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
+    [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> save(const OfflineRecords& records) const;
+    [[nodiscard]] Result<void> write_list(const PermitList& list) const;
+    [[nodiscard]] String blob_of(const Digest& root) const;
+
+    Allocator allocator_;
+    BlobStore* blobs_;
+    String name_;
+    std::mutex mutex_;
+    DurableState state_ = DurableState::nothing;
+    OfflineRecords records_;
     std::unique_ptr<detail::ExtrasMap> extras_;
 };
 

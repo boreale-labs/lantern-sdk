@@ -9,7 +9,8 @@ sorts, pages and cursors, what a device is missing, and the files with their ran
 (`--accounts`, the library's store in memory: mira, noor and the demo console's token, as the C++ demo's), the tokens,
 the pairing, the invitations, the signed requests and the administration API of § 5, and the requests for games of § 11
 (the library's store in memory), which the administration API decides, the account's own page (§ 5.8),
-the messages with the administrators (§ 5.9), the telemetry with its lists of games (§ 5.10, § 6.5), the apps' own backups (§ 9.5) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
+the messages with the administrators (§ 5.9), the telemetry with its lists of games (§ 5.10, § 6.5), the apps' own backups (§ 9.5) and the sync data of § 20 (the library's stores in memory),
+and the permits it signs for when it is away (§ 27). The library also gives the differential updates (§ 22: the chunk
 indexes of the two updates of a game, cut at start) and the peers' grants (§ 19.3), and a second server of the same files, with no
 token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs nine times,
 each against a demo of its own (the pairing and invitation checks leave their address rate limited for a while):
@@ -84,9 +85,9 @@ LIBRARY_ONLY = cpp.LIBRARY + cpp.ABOUT + CORE_MORE + TITLES_MORE + cpp.DELTAS + 
 # token, the save backups (the encrypted ones too), the requests for games, the account and its messages, the
 # telemetry where the demo asks for it, and the administration API, which decides the requests
 ACCOUNTS = LIBRARY_ONLY + cpp.PAIRING + cpp.WITH_TOKEN + cpp.SAVES + cpp.REQUESTS + cpp.ACCOUNT + cpp.MESSAGES \
-    + cpp.MESSAGE_PARTS + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC
+    + cpp.MESSAGE_PARTS + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC + cpp.OFFLINE
 LEVELS = ("Lantern Core", "+homebrew", "+saves", "+cheats", "+requests", "+account", "+messages", "+admin",
-          "+events", "+peers", "+sync", "+deltas")
+          "+events", "+peers", "+sync", "+deltas", "+offline")
 # What no demo can pass yet, and why
 EXPECTED_FAILURES = {}
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)

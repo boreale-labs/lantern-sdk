@@ -26,16 +26,18 @@
 // account agreed to send, with its history (§ 5.10), and ranks the games of the accounts that agreed to it,
 // among the sections (§ 6.5). An account with the scope admin runs the administration
 // API: accounts, devices, pairings, invitations, requests, messages. Its files have a line (§ 25,
-// demo_line.hpp), with room for everyone.
+// demo_line.hpp), with room for everyone. It signs in advance what a device may read, for when it is away,
+// and says which consoles may give its files (§ 27).
 // `--private` asks for a token on the library; `--no-encrypted-saves` keeps
 // no save encrypted on the device (a 400, § 9.4); `--app-backups closed` takes no new backup of an app, `off`
 // does not offer them. `--telemetry USES` says what telemetry is asked for, as `view,history`, and
 // `off` that none is; `--rankings-accounts N` how many accounts a game needs to be in a ranking (5).
 // `--state DIR` keeps the accounts, their activity,
-// their telemetry, their messages and their apps' backups, the requests, the sync data, the journal of events
-// and the secret of the cursors in files of DIR, so that a restart finds them (persist.hpp): the demo
-// accounts are made the first time only. `--source URL` names in each grant a mirror that serves the files to
-// its holder at URL/<sha256> (§ 19.7); `--fixed-chunks` cuts the indexes by lantern-fixed-1 (§ 22.4).
+// their telemetry, their messages and their apps' backups, the requests, the sync data, what it signed for
+// when it is away, the journal of events and the secret of the cursors in files of DIR, so that a restart
+// finds them (persist.hpp): the demo accounts are made the first time only. `--source URL` names in each
+// grant a mirror that serves the files to its holder at URL/<sha256> (§ 19.7); `--fixed-chunks` cuts the
+// indexes by lantern-fixed-1 (§ 22.4).
 // `--pace "limited;on=account;for=60"` says it with each file, as a server that slows them would (§ 6.7; this
 // one does not). `--maintenance` starts it in maintenance for an hour, closed to its administrators too
 // (§ 4.4). Plain HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a free
@@ -304,6 +306,7 @@ int main(int argc, char** argv)
     std::unique_ptr<lantern::DurableMessageStore> durable_messages;
     std::unique_ptr<lantern::DurableAppBackupStore> durable_app_backups;
     std::unique_ptr<lantern::DurableTelemetryStore> durable_telemetry;
+    std::unique_ptr<lantern::DurableOfflineStore> durable_offline;
     std::unique_ptr<lantern::DurableEventLog> event_log;
     lantern::MemoryAccountStore memory_accounts;
     lantern::MemoryRequestStore memory_requests;
@@ -312,6 +315,7 @@ int main(int argc, char** argv)
     lantern::MemoryMessageStore memory_messages;
     lantern::MemoryAppBackupStore memory_app_backups;
     lantern::MemoryTelemetryStore memory_telemetry;
+    lantern::MemoryOfflineStore memory_offline;
     lantern::AccountStore* account_store   = &memory_accounts;
     lantern::RequestStore* request_store   = &memory_requests;
     lantern::SyncStore* sync_store         = &memory_sync;
@@ -319,6 +323,7 @@ int main(int argc, char** argv)
     lantern::MessageStore* message_store   = &memory_messages;
     lantern::AppBackupStore* app_backups   = &memory_app_backups;
     lantern::TelemetryStore* telemetry     = &memory_telemetry;
+    lantern::OfflineStore* offline         = &memory_offline;
     std::optional<std::array<std::uint8_t, 32>> secret;
     bool fresh_accounts = true;
     if (!state_dir.empty())
@@ -334,6 +339,7 @@ int main(int argc, char** argv)
         auto messages_open  = lantern::DurableMessageStore::open(*blobs);
         auto apps_open      = lantern::DurableAppBackupStore::open(*blobs);
         auto telemetry_open = lantern::DurableTelemetryStore::open(*blobs);
+        auto offline_open   = lantern::DurableOfflineStore::open(*blobs);
         auto kept_secret    = lantern::durable_secret(*blobs, "secret", random);
         if (!activity_open || !messages_open)
             return report(!activity_open ? activity_open.error() : messages_open.error());
@@ -341,6 +347,8 @@ int main(int argc, char** argv)
             return report(apps_open.error());
         if (!telemetry_open)
             return report(telemetry_open.error());
+        if (!offline_open)
+            return report(offline_open.error());
         if (!accounts_open || !requests_open || !sync_open || !kept_secret)
             return report(!accounts_open ? accounts_open.error()
                     : !requests_open     ? requests_open.error()
@@ -353,6 +361,7 @@ int main(int argc, char** argv)
         durable_messages    = std::move(*messages_open);
         durable_app_backups = std::move(*apps_open);
         durable_telemetry   = std::move(*telemetry_open);
+        durable_offline     = std::move(*offline_open);
         event_log           = std::make_unique<lantern::DurableEventLog>(*blobs);
         account_store       = durable_accounts.get();
         request_store       = durable_requests.get();
@@ -361,6 +370,7 @@ int main(int argc, char** argv)
         message_store       = durable_messages.get();
         app_backups         = durable_app_backups.get();
         telemetry           = durable_telemetry.get();
+        offline             = durable_offline.get();
         secret              = kept_secret->secret;
         fresh_accounts      = durable_accounts->state() != lantern::DurableState::loaded;
     }
@@ -400,6 +410,8 @@ int main(int argc, char** argv)
     options.secret                               = secret;
     options.event_log                            = event_log.get();
     options.grant_seed                           = lantern::demo::grant_seed();
+    options.offline                              = offline;
+    options.offline_settings.peers               = true;
     options.pace                                 = pace.said ? &pace : nullptr;
     options.line                                 = &line;
     options.sources                              = sources.url.empty() ? nullptr : &sources;

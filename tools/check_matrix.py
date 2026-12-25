@@ -57,6 +57,7 @@ CPP_CONFORMANCE = {
     "app_backups": "app-backups.cycle",
     "telemetry": "telemetry.cycle",
     "queue": "queue.file",
+    "offline": "offline.permit",
     "deltas": "features.deltas",
 }
 #: The calls that read each family in the Rust client (`fn name`, under rust/src), the Go client (`func … Name`, under

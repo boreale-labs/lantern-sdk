@@ -71,6 +71,10 @@ struct Route
         telemetry_choice, // a use or a section of it
         queue,
         queue_pass,
+        offline,
+        offline_files,
+        offline_withdrawn,
+        offline_card,
     };
     Kind kind = Kind::none;
     std::string_view allowed; // the methods it takes
@@ -164,6 +168,14 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::queue, "GET, HEAD, DELETE", {}, {} };
     if (count == 2 && segments[0] == "queue" && segments[1] == "pass")
         return { Route::Kind::queue_pass, "PUT", {}, {} };
+    if (count == 1 && segments[0] == "offline")
+        return { Route::Kind::offline, "GET, HEAD", {}, {} };
+    if (count == 2 && segments[0] == "offline" && segments[1] == "withdrawn")
+        return { Route::Kind::offline_withdrawn, "GET, HEAD", {}, {} };
+    if (count == 2 && segments[0] == "offline" && segments[1] == "card")
+        return { Route::Kind::offline_card, "PUT, DELETE", {}, {} };
+    if (count == 3 && segments[0] == "offline" && segments[1] == "files" && !segments[2].empty())
+        return { Route::Kind::offline_files, "GET, HEAD", segments[2], {} };
     if (count == 1 && segments[0] == "events")
         return { Route::Kind::events, "GET", {}, {} };
     if (count == 1 && segments[0] == "sync")
@@ -222,6 +234,12 @@ bool is_telemetry_route(Route::Kind kind) noexcept
 {
     return kind == Route::Kind::telemetry || kind == Route::Kind::telemetry_one
         || kind == Route::Kind::telemetry_choice;
+}
+
+bool is_offline_route(Route::Kind kind) noexcept
+{
+    return kind == Route::Kind::offline || kind == Route::Kind::offline_files
+        || kind == Route::Kind::offline_withdrawn || kind == Route::Kind::offline_card;
 }
 
 // The family a maintenance closes a route with (§ 4.4); empty for a file, which its own route looks at.
@@ -291,6 +309,11 @@ std::string_view family_of(Route::Kind kind, bool long_poll) noexcept
         case Route::Kind::queue:
         case Route::Kind::queue_pass:
             return "queue";
+        case Route::Kind::offline:
+        case Route::Kind::offline_files:
+        case Route::Kind::offline_withdrawn:
+        case Route::Kind::offline_card:
+            return "offline";
         case Route::Kind::pairing_start:
         case Route::Kind::pairing_poll:
             return "pairing";
@@ -413,6 +436,12 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::queue_pass:
             offered = state.line.load() != nullptr;
             break;
+        case Route::Kind::offline:
+        case Route::Kind::offline_files:
+        case Route::Kind::offline_withdrawn:
+        case Route::Kind::offline_card:
+            offered = !detail::offline_now(state).off;
+            break;
         case Route::Kind::icon:
             offered = state.about && state.about->icon;
             break;
@@ -529,6 +558,12 @@ Answer route(const ServerState& state, const ServerRequest& request)
         {
             return std::unexpected(std::move(*refused));
         }
+        // A permit is for a device and its key, even where the library is public (L-27-1, L-27.1-2)
+        if (is_offline_route(chosen.kind))
+        {
+            if (auto refused = detail::check_bound(state, *caller))
+                return std::unexpected(std::move(*refused));
+        }
     }
     // What a maintenance closes, once the caller is known to have it (L-4.4-4). A request held and asked
     // again was let in, and hears the event that says why it is over.
@@ -575,6 +610,14 @@ Answer route(const ServerState& state, const ServerRequest& request)
             return detail::queue_route(state, request, *caller);
         case Route::Kind::queue_pass:
             return detail::queue_pass_route(state, request, *caller);
+        case Route::Kind::offline:
+            return detail::offline_route(state, request, *caller);
+        case Route::Kind::offline_files:
+            return detail::offline_files_route(state, request, *caller, chosen.name);
+        case Route::Kind::offline_withdrawn:
+            return detail::offline_withdrawn_route(state, request, *caller);
+        case Route::Kind::offline_card:
+            return detail::offline_card_route(state, request, *caller);
         case Route::Kind::homebrew_list:
             return detail::homebrew_list_route(state, request, *caller);
         case Route::Kind::homebrew_updates:
@@ -783,6 +826,14 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
 
     if (options.sources != nullptr && !options.grant_seed)
         return fail(Category::usage, "sources need grant_seed: a mirror asks for a grant (SPEC.md 19.7)");
+    if (options.offline != nullptr && (options.accounts == nullptr || !options.grant_seed))
+        return fail(Category::usage,
+            "offline needs accounts, whose devices the permits are for, and grant_seed, which signs them");
+    if (options.offline == nullptr
+        && (options.offline_app != nullptr || options.offline_settings != OfflineSettings {}))
+        return fail(Category::usage, "offline_settings and offline_app need offline, a store");
+    if (const auto problem = detail::offline_settings_problem(options.offline_settings); !problem.empty())
+        return fail(Category::usage, problem);
 
     if (options.events
         && (options.heartbeat < 5 || options.heartbeat > 60 || options.event_streams < 1
@@ -866,6 +917,9 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         state->grant_lifetime = options.grant_lifetime;
         state->sources        = options.sources;
     }
+    state->offline              = options.offline;
+    state->offline_app          = options.offline_app;
+    state->offline_settings     = options.offline_settings;
     state->maintenance_observer = options.maintenance_observer;
 
     state->pace   = options.pace;

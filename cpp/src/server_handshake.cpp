@@ -36,7 +36,8 @@ bool Offered::has(std::string_view family) const noexcept
 // server has accounts, `deltas` for one who reads the library when the server offers them, `account`
 // for every token of an account that is not frozen, and `messages` for one with that scope when there
 // is a store, `app_backups` for one with that scope once the server's owner turned them on (L-9.5-1),
-// `telemetry` for one with the scope `account` once they said what it is for (L-5.10-1)
+// `telemetry` for one with the scope `account` once they said what it is for (L-5.10-1), `offline` for a
+// device that reads the library with a token bound to its key, when there is a store (L-27-1)
 std::expected<Offered, ProblemError> offered_to(const ServerState& state, const Caller& caller)
 {
     const bool reads_library = !check_library(state, caller).has_value();
@@ -55,6 +56,7 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
     const bool peers    = state.peers && reads_library;
     const bool deltas   = state.deltas && reads_library;
     const bool queue    = state.line.load() != nullptr && reads_library;
+    const bool offline  = reads_library && may_have_permit(caller) && !offline_now(state).off;
     const bool sync     = state.sync != nullptr && !check_scope(state, caller, "sync.read").has_value();
     const bool account  = state.accounts != nullptr && caller.state == Caller::State::active;
     const bool messages = state.messages != nullptr && !check_scope(state, caller, "messages").has_value();
@@ -82,6 +84,7 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
             || (family == "deltas" && deltas) || (family == "account" && account)
             || (family == "messages" && messages) || (family == "app_backups" && app_backups)
             || (family == "telemetry" && telemetry) || (family == "queue" && queue)
+            || (family == "offline" && offline)
             || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
     }
     return out;
@@ -219,6 +222,17 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.string(key);
         w.key("grant_lifetime");
         w.number(static_cast<std::uint64_t>(state.grant_lifetime));
+        w.end_object();
+    }
+    if (offered->has("offline"))
+    {
+        const OfflineSettings permits = offline_now(state);
+        w.key("offline");
+        w.begin_object();
+        w.key("lifetime");
+        w.number(static_cast<std::uint64_t>(permits.lifetime));
+        w.key("peers");
+        w.boolean(permits.peers);
         w.end_object();
     }
     if (telemetry)

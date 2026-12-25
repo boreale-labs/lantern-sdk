@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -31,6 +32,7 @@
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/offline_store.hpp>
 #include <lantern/rankings.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
@@ -395,6 +397,27 @@ struct EventHub
     }
 };
 
+// What was worked out of the permits (§ 27), behind their mutex: the roots of the lists, by the SHA-256 of
+// each, since the tree of a large library is long to make and changes only with it; the pairs of roots of
+// which nothing of the first is missing in the second; and the last list of what was withdrawn, signed.
+struct OfflineRuntime
+{
+    static constexpr std::size_t roots_kept    = 64;
+    static constexpr std::size_t complete_kept = 1024;
+
+    std::pmr::map<Digest, Digest> roots;
+    std::pmr::set<std::pair<Digest, Digest>> complete;
+    std::optional<std::int64_t> signed_iat;
+    String signed_text;
+
+    explicit OfflineRuntime(const Allocator& memory)
+        : roots(memory)
+        , complete(memory)
+        , signed_text(memory)
+    {
+    }
+};
+
 // The server's configuration, fixed at create(): every request reads it.
 struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerState>
 {
@@ -506,6 +529,15 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     PaceTeller* pace             = nullptr; // what slows a file, said with its bytes (§ 6.7)
     // The line for the files (§ 25), which the app may change while the server runs; null: none.
     mutable std::atomic<FileLine*> line { nullptr };
+    // What the server signs for when it is away (§ 27), and its store: `offline_mutex` makes a comparison
+    // with what the devices may read, what it withdraws and what is signed then one step, and guards
+    // `offline_runtime`. The settings change while the server runs, behind a mutex of their own.
+    OfflineStore* offline   = nullptr;
+    OfflineApp* offline_app = nullptr;
+    mutable std::mutex offline_mutex;
+    mutable OfflineRuntime offline_runtime;
+    mutable OfflineSettings offline_settings;
+    mutable std::mutex offline_settings_mutex;
     // The maintenance (§ 4.4), and whom the app has told of it.
     mutable MaintenanceRuntime maintenance;
     MaintenanceObserver* maintenance_observer = nullptr;
@@ -547,6 +579,7 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
         , usage(memory)
         , message_runtime(memory)
         , telemetry_settings { .uses = {}, .unranked = Vector<RankedGame>(memory) }
+        , offline_runtime(memory)
         , maintenance(memory)
         , hub(memory)
         , compressed(memory)
@@ -602,6 +635,9 @@ using Answer = std::expected<ServerResponse, ProblemError>;
 [[nodiscard]] ProblemError gone(const ServerState& state, std::string_view detail);
 [[nodiscard]] ProblemError method_not_allowed(const ServerState& state, std::string_view allowed);
 [[nodiscard]] ProblemError internal_error(const ServerState& state);
+// The answer that something of the app's gives by failing with a status; nothing when it gives none.
+[[nodiscard]] std::optional<ProblemError> refused_by_app(
+    const ServerState& state, const Error& error, std::string_view title);
 
 // The problem+json response of `error`, with the caching headers of § 14.
 [[nodiscard]] ServerResponse problem_response(
@@ -1103,7 +1139,7 @@ inline constexpr std::array served_families { std::string_view { "library" }, st
     std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
     std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
     std::string_view { "messages" }, std::string_view { "app_backups" }, std::string_view { "telemetry" },
-    std::string_view { "queue" } };
+    std::string_view { "queue" }, std::string_view { "offline" } };
 struct Offered
 {
     std::array<bool, served_families.size()> on {}; // in the order of `served_families`
@@ -1148,6 +1184,28 @@ void write_place(json::Writer& w, const QueuePlace& said);
     const ServerState& state, const ServerRequest& request, const Caller& caller);
 // The event `turn`, for the caller that line_key() names `key` and nobody else (L-25.2-5).
 void record_turn(const ServerState& state, std::string_view key, std::uint32_t hold);
+
+// Whether an address is of a private network or of this machine (L-19.7-4).
+[[nodiscard]] bool on_private_network(std::string_view host) noexcept;
+
+// What the server signs for when it is away (§ 27). The settings in force: `off` without a store.
+[[nodiscard]] OfflineSettings offline_now(const ServerState& state);
+// Why settings are not of § 27; empty when they are.
+[[nodiscard]] std::string_view offline_settings_problem(const OfflineSettings& settings) noexcept;
+// Whether a permit can be made for the caller: a device of an account, whose token is bound to its key.
+[[nodiscard]] bool may_have_permit(const Caller& caller) noexcept;
+[[nodiscard]] std::optional<ProblemError> check_bound(const ServerState& state, const Caller& caller);
+[[nodiscard]] Answer offline_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer offline_files_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view root);
+[[nodiscard]] Answer offline_withdrawn_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer offline_card_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+// Forgets the value of an account that was deleted: another of the same name gets another. Its permits are
+// withdrawn at the next request of the family, with its devices.
+[[nodiscard]] Result<void> forget_offline(const ServerState& state, std::string_view user);
 
 // What the server says of itself (§ 4.2): `about`, `motd` and `language` of the handshake, checked at
 // create(), and the icon, for whoever reaches the server.

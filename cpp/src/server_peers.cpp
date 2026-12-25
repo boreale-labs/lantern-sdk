@@ -50,11 +50,6 @@ std::expected<std::optional<std::uint64_t>, ProblemError> readable_size(const Se
     return std::optional<std::uint64_t> {};
 }
 
-bool on_private_network(std::string_view host) noexcept
-{
-    return is_private_host(host) || is_loopback_host(host);
-}
-
 // The sources to name (§ 19.7): those the app gives that a client can use (L-19.7-1), one at a private
 // address for a caller of a private network alone (L-19.7-4), which a proxy's address does not say, 8 at
 // most. A mirror is a hint: the app's failure to name them costs no grant.
@@ -107,6 +102,11 @@ void write_sources(json::Writer& w, std::span<const GrantSource> sources)
 }
 
 } // namespace
+
+bool on_private_network(std::string_view host) noexcept
+{
+    return is_private_host(host) || is_loopback_host(host);
+}
 
 Answer grant_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view hex)

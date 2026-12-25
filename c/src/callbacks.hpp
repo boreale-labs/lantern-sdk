@@ -601,6 +601,15 @@ struct lantern_telemetry_store
     lantern_durable_state state;
 };
 
+// A store of what a server signed for when it is away, as the activity store above.
+struct lantern_offline_store
+{
+    lantern::OfflineStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
+};
+
 // A server, and what it was made of: borrowed, held for as long as it lives.
 struct lantern_server
 {
@@ -708,6 +717,10 @@ namespace lantern_c
 {
 // The app's line for a server's files; null for none.
 [[nodiscard]] lantern::FileLine* line_of(lantern_file_line* line) noexcept;
+// What a server asks of its app for the permits; null for nothing.
+[[nodiscard]] lantern::OfflineApp* offline_app_of(lantern_offline_app* app) noexcept;
+// The settings an app gave of them, each 0 the default.
+[[nodiscard]] lantern::OfflineSettings offline_settings_of(const lantern_offline_settings& settings) noexcept;
 
 [[nodiscard]] lantern::DownloadTarget target_of(const lantern_download_target& target) noexcept;
 // A peer and what it says it is; `identity` null for one that cannot be identified.

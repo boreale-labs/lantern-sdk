@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 51).
+specification's **draft 0.11** (C API version 52).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -64,7 +64,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups` | – | – |
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
-| `offline` | ✓ | – |
+| `offline` | ✓ | ✓ |
 <!-- families:end -->
 
 ## Building
@@ -422,6 +422,7 @@ where it is given a `lantern_error`.
 | `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own, in memory (`lantern_account_store_create_memory()`) or kept over a `lantern_blob_store`, or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
 | `lantern_activity_store`, `lantern_message_store` | Where a server keeps what the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own, in memory or kept over a `lantern_blob_store`, or your database |
 | `lantern_app_backup_store` | Where a server keeps the apps' own encrypted backups (§ 9.5): the library's own, in memory or kept over a `lantern_blob_store`, or your disk |
+| `lantern_offline_store`, `lantern_offline_app` | Where a server keeps what it signed for when it is away (§ 27): in memory, or over a `lantern_blob_store`; and what it asks of its app for it, the mirrors that take permits and the files that are away for a moment ([below](#while-the-server-is-away)) |
 | `lantern_blob_store` | Named blobs, read, replaced whole, added to and removed, where the library's own stores, the event log and the server's secret are kept across a restart ([below](#what-survives-a-restart)) |
 | `lantern_static_files` | A static library's files (§ 21): the app's own (a USB key, an SD card), pushed into the sink it is lent with `lantern_download_sink_write()`; or `lantern_static_files_create_http()` |
 | `lantern_static_sink` | Where a static library is written (§ 21): a folder, a card, memory; `begin()`, `append()`, `end()` for each file, so that a reader never sees half of one |
@@ -761,6 +762,11 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 52 of the API only added to version 51, for the permits a `lantern_server` signs for when it is away
+(SPEC.md § 27, [below](#while-the-server-is-away)): `lantern_offline_store`, in memory or durable,
+`lantern_offline_app` and its callbacks, `lantern_offline_settings`, `offline`, `offline_settings` and `offline_app` in
+the server's options, `lantern_server_offline_settings()` and `lantern_server_set_offline_settings()`.
+
 Version 51 of the API only added to version 50, for the line of a `lantern_server` for its files (SPEC.md § 25,
 [below](#waiting-ones-turn)): `lantern_file_line` and `lantern_file_line_create()`, `line` in the server's options,
 `lantern_server_set_line()` and `lantern_server_turn_came()`.
@@ -1032,6 +1038,36 @@ lantern_client_download_without_server(client, file, state, sink, stop, &error);
   its card each day (`lantern_client_share_card()`, `lantern_offline_holder_set_card()`), and calls
   `lantern_offline_holder_follow()` every few seconds from a thread of its own. It fills the members of
   `lantern_peer_request` from `host` on, and sends every header of the answer.
+
+Since version 52, a `lantern_server` signs these permits. It needs `accounts` and `grant_seed`, which signs them too:
+
+```c
+lantern_offline_store* store = NULL;      /* what it signed, to take it back: never in memory on a real server */
+lantern_offline_store_create_durable(blobs, NULL, NULL, &store, &error);
+
+lantern_offline_app_callbacks callbacks = LANTERN_INIT(lantern_offline_app_callbacks);
+callbacks.user    = &shelf;
+callbacks.mirrors = mirrors;              /* those that take permits: lantern_offline_mirror_sink_add(sink, url, spki) */
+callbacks.away    = away;                 /* the files on a disk that was unplugged */
+lantern_offline_app* app = NULL;          /* or none: each callback is optional */
+lantern_offline_app_create(&callbacks, NULL, &app, &error);
+
+options.offline     = store;              /* the family `offline`; both are freed after the server */
+options.offline_app = app;
+
+lantern_offline_settings settings = LANTERN_INIT(lantern_offline_settings);
+settings.peers = true;                    /* consoles may give files too; lifetime 0: 7 days */
+lantern_server_set_offline_settings(server, &settings, &error);   /* or options.offline_settings */
+```
+
+- A permit cannot be called back from a holder that is cut off too: `lifetime` (an hour to 30 days) is the longest that a
+  right taken away can last there. Say so where the owner sets it (L-27.7-1).
+- What is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what each
+  device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file removed are found
+  there, and mirrors learn of them within a minute.
+- `away` gives the SHA-256 of the files that are away for a moment, which are not withdrawn for that; let it fail while
+  your library is being read, rather than withdraw everything.
+- A server whose store cannot be written signs nothing: the request is a `500`.
 
 [The C++ README](../cpp/README.md#while-the-server-is-away) says more of what is checked, and by whom.
 
@@ -1524,6 +1560,7 @@ options.events = true; options.event_log = event_log; options.secret = secret;  
 | What the cursors, the `since` tokens and the event ids are sealed with | `lantern_durable_secret()` | 36 | |
 | What the devices did, the messages | `lantern_activity_store_create_durable()`, `lantern_message_store_create_durable()` | 27 | `remove` for the messages' images |
 | The apps' own backups, the telemetry | `lantern_app_backup_store_create_durable()`, `lantern_telemetry_store_create_durable()` | 32, 35 | `remove` |
+| What was signed for when the server is away, a blob more for each list of files | `lantern_offline_store_create_durable()` | 52 | `remove` |
 
 - **A change is written before the call that made it returns**; a write that fails makes the request a 500. An event
   that could not be written fails nothing: only a restart loses it.

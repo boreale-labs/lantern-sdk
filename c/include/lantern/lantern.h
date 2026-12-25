@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 51
+#define LANTERN_C_API_VERSION 52
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -4713,7 +4713,8 @@ typedef struct lantern_blob_callbacks
     /* Since API 32. Removes the blob; one that is not there is LANTERN_OK.
      * Only the stores that keep one blob per thing need it, and refuse blobs
      * without it: lantern_app_backup_store_create_durable(),
-     * lantern_telemetry_store_create_durable() and
+     * lantern_telemetry_store_create_durable(),
+     * lantern_offline_store_create_durable() and
      * lantern_sync_store_create_durable(). */
     lantern_status (*remove)(void* user, lantern_str name, lantern_error* error);
     /* Since API 36. Adds the bytes to the end of the blob, creating it. After a
@@ -5627,6 +5628,90 @@ LANTERN_API lantern_status lantern_file_line_create(const lantern_file_line_call
     const lantern_allocator* allocator, lantern_file_line** out, lantern_error* error);
 LANTERN_API void lantern_file_line_free(lantern_file_line* line);
 
+/* ------------ What a server signs for when it is away (§ 27; API 52) */
+
+/* Where a server keeps what it signed. A permit cannot be called back: the
+ * server remembers those that are still good, compares them at each request of
+ * the family with what their device may read now, and withdraws what changed,
+ * whatever took the right away (L-27.3-1). A server that forgot them would never
+ * withdraw any (L-27.3-2): a real one keeps them with a durable store. Two
+ * servers do not share one. */
+typedef struct lantern_offline_store lantern_offline_store;
+/* In memory, behind a mutex: lost with the store. For tests and demos. */
+LANTERN_API lantern_status lantern_offline_store_create_memory(
+    const lantern_allocator* allocator, lantern_offline_store** out, lantern_error* error);
+/* In the blob `name` (NULL: "offline"; 31 bytes at most), read back here, and the
+ * list of each permit in a blob of its own. `blobs`, which may be an app's
+ * database, is borrowed: it outlives the store. USAGE when it has no `remove`,
+ * which forgetting a list needs; STORAGE when what it holds cannot be read, or is
+ * not the library's. What a later version wrote is never written over, and the
+ * server then signs nothing. */
+LANTERN_API lantern_status lantern_offline_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_offline_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_offline_store_state(const lantern_offline_store* store);
+LANTERN_API void lantern_offline_store_free(lantern_offline_store* store);
+
+/* What the server's owner chose of the permits. */
+typedef struct lantern_offline_settings
+{
+    size_t struct_size;
+    bool off; /* offers the family to nobody */
+    /* How many seconds a permit is good, 3600 to 2592000 (0: 604800, 7 days): the
+     * longest that a right withdrawn can last at a holder cut off from the
+     * server. Say so to an owner where they set it (L-27.7-1). */
+    uint32_t lifetime;
+    bool peers; /* consoles may give files on a permit too (§ 27.5) */
+} lantern_offline_settings;
+
+/* Who asks for a permit. Borrowed for the call. */
+typedef struct lantern_offline_query
+{
+    size_t struct_size;
+    lantern_str platform; /* the one the caller named; empty: none */
+    lantern_str address; /* the caller's network address */
+    lantern_str account;
+    lantern_str device_id;
+} lantern_offline_query;
+
+/* Adds a mirror; `spki`, 32 bytes, is the SHA-256 of its certificate's key, NULL
+ * when a certificate authority vouches for it. Both are copied. */
+typedef struct lantern_offline_mirror_sink lantern_offline_mirror_sink;
+LANTERN_API lantern_status lantern_offline_mirror_sink_add(
+    lantern_offline_mirror_sink* sink, const char* url, const uint8_t* spki);
+/* Adds a file by its SHA-256, 32 bytes. */
+typedef struct lantern_offline_file_sink lantern_offline_file_sink;
+LANTERN_API lantern_status lantern_offline_file_sink_add(
+    lantern_offline_file_sink* sink, const uint8_t* sha256);
+
+/* What a server asks of its app for the permits, each optional (NULL). Called
+ * from the threads that handle requests, one at a time for `away`: answer from
+ * what is already known, and call no function of the server. */
+typedef struct lantern_offline_app_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* The mirrors that take permits (§ 27.1), in the order to try them: each
+     * checks them with a lantern_offline_holder. The server names 8 at most, and
+     * one at a private address to a caller of a private network alone. A failure
+     * costs no permit: it goes without any. */
+    lantern_status (*mirrors)(void* user, const lantern_offline_query* query,
+        lantern_offline_mirror_sink* sink, lantern_error* error);
+    /* One that is not named, because its address is not HTTPS or is not one: a
+     * mistake in the app's settings, for its log. */
+    void (*left_out)(void* user, lantern_str url);
+    /* The files that are away for a moment, on a disk that was unplugged, in any
+     * order: the library does not list them now, and their permits stay good.
+     * When it fails nothing is withdrawn, and an `http_status` of 400 or more in
+     * `error` gives the answer, with its `retry_after`; a 500 otherwise. */
+    lantern_status (*away)(void* user, lantern_offline_file_sink* sink, lantern_error* error);
+    void (*release)(void* user);
+} lantern_offline_app_callbacks;
+
+typedef struct lantern_offline_app lantern_offline_app;
+LANTERN_API lantern_status lantern_offline_app_create(const lantern_offline_app_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_offline_app** out, lantern_error* error);
+LANTERN_API void lantern_offline_app_free(lantern_offline_app* app);
+
 /* What a server is: zero (or NULL) members keep the defaults. */
 typedef struct lantern_server_options
 {
@@ -5859,6 +5944,16 @@ typedef struct lantern_server_options
      * lantern_server_set_line() changes it while the server runs. Borrowed: it
      * outlives the server. */
     lantern_file_line* line;
+    /* Since API 52. The permits of a device whose token is bound to a key (§ 27),
+     * which offers the family `offline`: where they are kept, what the owner
+     * chose (NULL: the defaults; copied) and what the app adds (NULL: nothing).
+     * `offline` needs `accounts` and `grant_seed`, which signs, and both others
+     * need `offline`. lantern_server_set_offline_settings() changes the settings
+     * while the server runs. The store and the app are borrowed: they outlive the
+     * server. */
+    lantern_offline_store* offline;
+    const lantern_offline_settings* offline_settings;
+    lantern_offline_app* offline_app;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -6000,6 +6095,13 @@ LANTERN_API void lantern_server_set_line(const lantern_server* server, lantern_f
  * (LANTERN_ERROR_USAGE otherwise). The line's callbacks may call it. */
 LANTERN_API lantern_status lantern_server_turn_came(
     const lantern_server* server, lantern_str key, uint32_t hold, lantern_error* error);
+/* Since API 52. What the server's owner says of the permits (§ 27), from the next
+ * request on. A shorter lifetime ends no permit already given. USAGE for a
+ * lifetime out of bounds, or without `offline`. The first gives them as they are
+ * now, `off` for a server that signs none. */
+LANTERN_API void lantern_server_offline_settings(const lantern_server* server, lantern_offline_settings* out);
+LANTERN_API lantern_status lantern_server_set_offline_settings(
+    const lantern_server* server, const lantern_offline_settings* settings, lantern_error* error);
 /* Since API 18. Events (§ 18), for a server made with the option `events`.
  * The server stops on purpose (L-18.2-2): every stream gives `shutdown` and
  * ends, and the held long polls answer at once; later streams begin with
